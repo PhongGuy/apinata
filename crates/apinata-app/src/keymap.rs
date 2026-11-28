@@ -113,6 +113,7 @@ pub fn bindings_with(overrides: &Overrides, cx: &App) -> Vec<KeyBinding> {
         }
     }
     b.extend(fixed_bindings());
+    b.extend(crate::editor_keys::bindings());
     b
 }
 

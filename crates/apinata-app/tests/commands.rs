@@ -486,6 +486,47 @@ fn today() -> Vec<Triple> {
     ] {
         e.push(("ctrl-y".into(), a, c));
     }
+    // The Emacs and Sublime key maps, inside a code editor.
+    let emacs = "EmacsEditor > Input";
+    for (k, a) in [
+        ("ctrl-a", "input::MoveHome"),
+        ("ctrl-e", "input::MoveEnd"),
+        ("ctrl-f", "input::MoveRight"),
+        ("ctrl-b", "input::MoveLeft"),
+        ("ctrl-n", "input::MoveDown"),
+        ("ctrl-p", "input::MoveUp"),
+        ("alt-f", "input::MoveToNextWord"),
+        ("alt-b", "input::MoveToPreviousWord"),
+        ("ctrl-d", "input::Delete"),
+        ("alt-d", "input::DeleteToNextWordEnd"),
+        ("alt-backspace", "input::DeleteToPreviousWordStart"),
+        ("ctrl-k", "editor_keys::KillLine"),
+        ("ctrl-y", "input::Paste"),
+        ("ctrl-w", "input::Cut"),
+        ("alt-w", "input::Copy"),
+        ("ctrl-/", "input::Undo"),
+        ("ctrl-v", "input::MovePageDown"),
+        ("alt-v", "input::MovePageUp"),
+        ("ctrl-g", "input::Escape"),
+    ] {
+        e.push((k.into(), a, emacs));
+    }
+    let sublime = "SublimeEditor > Input";
+    let (up, down) = match cfg!(target_os = "macos") {
+        true => ("ctrl-cmd-up", "ctrl-cmd-down"),
+        false => ("ctrl-shift-up", "ctrl-shift-down"),
+    };
+    for (k, a) in [
+        (secondary("shift-d"), "editor_keys::DuplicateLines"),
+        ("ctrl-shift-k".into(), "editor_keys::DeleteLines"),
+        (up.into(), "editor_keys::MoveLinesUp"),
+        (down.into(), "editor_keys::MoveLinesDown"),
+        (secondary("j"), "editor_keys::JoinLines"),
+        (secondary("l"), "editor_keys::SelectLines"),
+        (secondary("d"), "editor_keys::SelectNextOccurrence"),
+    ] {
+        e.push((k, a, sublime));
+    }
     let mut t: Vec<Triple> = e
         .into_iter()
         .map(|(k, a, c)| (k, a.to_string(), c.to_string()))

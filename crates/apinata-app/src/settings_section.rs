@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use crate::app::AppState;
 use crate::command::Edit;
+use crate::editor_keys::EditorKeys;
 use crate::kv_table::set_text;
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::section::SectionEdit;
@@ -23,7 +24,6 @@ use crate::settings::HttpVersionPref;
 use crate::style::{self, FORM_INPUT_WIDTH, SPACE_1, SPACE_2};
 use crate::tag_input::{TagField, TagsChanged};
 use crate::ui;
-use crate::vim::Vim;
 
 /// Why a typed custom timeout was refused: the limit is lifted by No limit, never by 0.
 pub const TIMEOUT_ZERO_NOTE: &str = "Enter a number above 0, or choose No limit.";
@@ -837,9 +837,9 @@ pub struct DocsSection {
     mode: DocsMode,
     /// Set by the first `load` or any `set_mode`; after that only the toggle moves the mode.
     mode_chosen: bool,
-    vim: Entity<Vim>,
+    keys: Entity<EditorKeys>,
     _sub: Subscription,
-    _vim_sub: Subscription,
+    _keys_sub: Subscription,
 }
 
 impl EventEmitter<SectionEdit> for DocsSection {}
@@ -858,15 +858,15 @@ impl DocsSection {
                 cx.emit(SectionEdit::new(Edit::Docs(text)));
             }
         });
-        let vim = cx.new(|cx| Vim::new(&code, cx));
-        let vim_sub = cx.observe(&vim, |_, _, cx| cx.notify());
+        let keys = cx.new(|cx| EditorKeys::new(&code, cx));
+        let keys_sub = cx.observe(&keys, |_, _, cx| cx.notify());
         DocsSection {
             code,
             mode: DocsMode::Edit,
             mode_chosen: false,
-            vim,
+            keys,
             _sub: sub,
-            _vim_sub: vim_sub,
+            _keys_sub: keys_sub,
         }
     }
 
@@ -904,9 +904,9 @@ impl DocsSection {
         self.code.read(cx).value()
     }
 
-    /// The Vim key map of the markdown editor.
-    pub fn vim(&self) -> &Entity<Vim> {
-        &self.vim
+    /// The key map of the markdown editor.
+    pub fn keys(&self) -> &Entity<EditorKeys> {
+        &self.keys
     }
 
     /// The markdown editor.
@@ -936,9 +936,11 @@ impl Render for DocsSection {
         );
         // The preview takes the editor's slot so switching views never moves the layout.
         let body = match self.mode {
-            DocsMode::Edit => crate::vim::scope(div().id("docs-code"), &self.vim, cx).child(
-                ui::ringed_editor(Editor::new(&self.code).h_full(), &self.code),
-            ),
+            DocsMode::Edit => {
+                crate::editor_keys::scope(div().id("docs-code"), &self.keys, cx).child(
+                    ui::ringed_editor(Editor::new(&self.code).h_full(), &self.code),
+                )
+            }
             DocsMode::Preview => {
                 let text = self.preview_text(cx);
                 let content = if text.trim().is_empty() {
@@ -958,11 +960,9 @@ impl Render for DocsSection {
                 div().id("docs-preview").child(content)
             }
         };
-        let header = h_flex()
-            .gap(SPACE_2)
-            .items_center()
-            .child(toggle)
-            .children(crate::vim::mode_label("docs-vim-mode", &self.vim, cx));
+        let header = h_flex().gap(SPACE_2).items_center().child(toggle).children(
+            crate::editor_keys::mode_label("docs-vim-mode", &self.keys, cx),
+        );
         v_flex().w_full().flex_1().gap(SPACE_2).child(header).child(
             body.test_support()
                 .w_full()

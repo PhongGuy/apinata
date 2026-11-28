@@ -1,8 +1,8 @@
 //! The script sections: one JavaScript code editor per script phase, grouped under a
 //! Pre-request / Post-response switch, with the tests editor under the post-response one.
 
+use crate::editor_keys::EditorKeys;
 use crate::ui::SolidRing as _;
-use crate::vim::Vim;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -40,7 +40,7 @@ struct PhaseEditor {
     redo_text: Option<String>,
     // Whether this editor wraps long lines.
     wrap: bool,
-    vim: Entity<Vim>,
+    keys: Entity<EditorKeys>,
 }
 
 /// Edits the scripts of some phases; each change goes out as [`Edit::Script`] for its phase.
@@ -333,8 +333,8 @@ impl ScriptSection {
                 }),
             );
             let id = format!("script-{}-code", phase.as_str()).into();
-            let vim = cx.new(|cx| Vim::new(&code, cx));
-            subs.push(cx.observe(&vim, |_, _, cx| cx.notify()));
+            let keys = cx.new(|cx| EditorKeys::new(&code, cx));
+            subs.push(cx.observe(&keys, |_, _, cx| cx.notify()));
             editors.push(PhaseEditor {
                 phase,
                 id,
@@ -342,7 +342,7 @@ impl ScriptSection {
                 typed: false,
                 redo_text: None,
                 wrap: default_wrap,
-                vim,
+                keys,
             });
         }
         let id = if phases == [ScriptPhase::Tests] {
@@ -608,12 +608,12 @@ impl ScriptSection {
             .unwrap_or(0)
     }
 
-    /// The Vim key map of `phase`'s editor, if this section shows it.
-    pub fn vim(&self, phase: ScriptPhase) -> Option<&Entity<Vim>> {
+    /// The key map of `phase`'s editor, if this section shows it.
+    pub fn keys(&self, phase: ScriptPhase) -> Option<&Entity<EditorKeys>> {
         self.editors
             .iter()
             .find(|e| e.phase == phase)
-            .map(|e| &e.vim)
+            .map(|e| &e.keys)
     }
 
     /// The editor of `phase`, if this section shows it.
@@ -744,7 +744,11 @@ impl Render for ScriptSection {
                                             .map(|s| snippet_button(s, e.phase, this.clone(), cx)),
                                     ),
                             )
-                            .children(crate::vim::mode_label("script-vim-mode", &e.vim, cx))
+                            .children(crate::editor_keys::mode_label(
+                                "script-vim-mode",
+                                &e.keys,
+                                cx,
+                            ))
                             .child({
                                 let (this, phase) = (this.clone(), e.phase);
                                 ui::checkbox("script-wrap-toggle", e.wrap)
@@ -760,7 +764,7 @@ impl Render for ScriptSection {
                         col.child(error_banner(note, this.clone(), cx))
                     })
                     .child(
-                        crate::vim::scope(div().id(e.id.clone()), &e.vim, cx)
+                        crate::editor_keys::scope(div().id(e.id.clone()), &e.keys, cx)
                             .test_support()
                             .w_full()
                             .flex_1()

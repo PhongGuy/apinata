@@ -1371,6 +1371,19 @@ For the full page, Open in browser hands your browser a copy that blocks
 scripts, network loads and forms, with secrets redacted. The copy is a private
 temporary file that a later start of the app removes.
 
+Editor key map in Preferences sets the keys of the body, script and docs
+editors: Default, Vim, Emacs or Sublime. Vim has Normal and Insert modes, with
+the mode shown under the editor. Emacs moves with Ctrl+A, E, F, B, N and P and
+Alt+F and B; Ctrl+K cuts to the line's end, and kills in a row collect on the
+clipboard for Ctrl+Y; Ctrl+W, Alt+W, Ctrl+/ and Ctrl+G cut, copy, undo and
+cancel. Sublime adds Duplicate line (Ctrl+Shift+D), Delete line (Ctrl+Shift+K),
+Move line up and down (Ctrl+Shift+Up and Down), Join lines (Ctrl+J), Select
+line (Ctrl+L) and Select next occurrence (Ctrl+D). On macOS these take Cmd in
+place of Ctrl, except Delete line, and lines move with Ctrl+Cmd+Up and Down.
+Inside an editor these keys win over the app's shortcuts on the same chord,
+which still work everywhere else; Save keeps its chord. Emacs search, the mark and Sublime's toggle comment
+are not offered.
+
 ### Team workspaces
 
 Join team server in the command palette signs in to a self-hosted
