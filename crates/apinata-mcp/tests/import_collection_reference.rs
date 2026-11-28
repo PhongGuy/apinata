@@ -229,3 +229,63 @@ async fn an_update_from_a_link_is_offered_as_the_next_updates_source() {
     assert!(root.contains(&format!("      source: {url}\n")), "{root}");
     assert!(root.contains("      - sourceUrl: gone.json\n"), "{root}");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_file_linked_out_of_the_collection_is_refused() {
+    let server = reference_only("spec.json", "tags").await;
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("spec.json"), V2).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("spec.json"),
+        server.root().join("spec.json"),
+    )
+    .unwrap();
+    let message = server
+        .err("import_collection", json!({"update": true}))
+        .await;
+    assert!(message.contains("outside"), "{message}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_named_pipe_is_refused_without_waiting() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let server = reference_only("spec.json", "tags").await;
+    let pipe = server.root().join("spec.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // A read stuck on the pipe for 5 s is freed by opening it read-write, and the test fails.
+    let (done, rescued) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let watchdog = {
+        let (done, rescued, pipe) = (done.clone(), rescued.clone(), pipe.clone());
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            rescued.store(true, Ordering::SeqCst);
+            let _writer = fs::OpenOptions::new().read(true).write(true).open(&pipe);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        })
+    };
+    let message = server
+        .err("import_collection", json!({"update": true}))
+        .await;
+    done.store(true, Ordering::SeqCst);
+    watchdog.join().unwrap();
+    assert!(
+        !rescued.load(Ordering::SeqCst),
+        "blocked on the pipe: {message}"
+    );
+    assert!(message.contains("recorded spec"), "{message}");
+}

@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use regress::Regex;
 
-use crate::file_access::{FileScope, ReadFailure};
+use crate::file_access::{FileReadError, FileScope};
 use crate::mime_table::MIME_TYPES;
 
 /// One part of a multipart body: a field name, its text or file value, and an optional
@@ -176,7 +176,7 @@ pub(crate) async fn encode(
     parts: &[Part],
     boundary: &str,
     files: &FileScope,
-) -> Result<Vec<u8>, (PathBuf, ReadFailure)> {
+) -> Result<Vec<u8>, (PathBuf, FileReadError)> {
     let mut body = Vec::new();
     for part in parts {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());

@@ -3,6 +3,7 @@
 use crate::config_file::{CollectionFile, FolderFile};
 use crate::document::{DiskState, Document, hash_bytes, is_special_file, read_regular, rebase};
 use crate::error::{FileError, OpenError};
+use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -175,6 +176,19 @@ impl Collection {
     /// The collection directory.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The bytes of the regular file `path` names (relative to the root, or absolute), read
+    /// under `access`. A pipe, socket or device is never waited on and fails as
+    /// [`FileReadError::Io`]; under [`FileAccess::Collection`] a path or link leaving the root
+    /// is [`FileReadError::Outside`].
+    pub fn read_file(&self, path: &Path, access: FileAccess) -> Result<Vec<u8>, FileReadError> {
+        let scope = FileScope::new(self.root.clone(), access);
+        match scope.relative(path) {
+            Some(given) => scope.read(given),
+            None if access == FileAccess::Anywhere => scope.read(path),
+            None => Err(FileReadError::Outside),
+        }
     }
 
     /// `info.name` from `opencollection.yml`, else the directory name.

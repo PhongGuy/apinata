@@ -1,6 +1,5 @@
 //! The script modules layer: the POSIX `path` module and `require` of collection files.
 
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +8,7 @@ use serde_json::json;
 
 use super::engine::Installer;
 use super::host::HostState;
-use crate::document::open_regular;
+use crate::file_access::{FileAccess, FileReadError, FileScope};
 
 const MODULES_JS: &str = include_str!("modules.js");
 
@@ -32,32 +31,35 @@ pub(crate) fn installer(state: Arc<HostState>) -> Installer {
     })
 }
 
-/// Reads module `name` (relative to `root`, or absolute) as JSON `{source, dir}`. Both paths
-/// are canonicalised before the containment check, so `..` and symlinks cannot leave the root.
+/// Reads module `name` (relative to `root`, or absolute) as JSON `{source, dir}`. The file is
+/// opened beneath the root in one lookup, so neither `..` nor a link can lead out of it.
 fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<String> {
-    let mut file = root.join(name);
+    let mut file = PathBuf::from(name);
     if Path::new(name).extension().is_none() {
         file.as_mut_os_string().push(".js");
     }
     let missing = || Exception::throw_message(ctx, &format!("Cannot find module {name}"));
-    let (Ok(canonical_root), Ok(canonical)) = (root.canonicalize(), file.canonicalize()) else {
-        return Err(missing());
-    };
-    if !canonical.starts_with(&canonical_root) {
-        return Err(Exception::throw_message(
-            ctx,
-            "Access to files outside of the collectionPath is not allowed.",
-        ));
-    }
     let unreadable =
         || Exception::throw_message(ctx, &format!("Error loading local module {name}"));
-    // Read one byte past the cap, so a file that grows after any size check still fails here.
-    let mut bytes = Vec::new();
-    let read =
-        open_regular(&canonical).and_then(|f| f.take(MAX_MODULE_BYTES + 1).read_to_end(&mut bytes));
-    if read.is_err() || bytes.len() as u64 > MAX_MODULE_BYTES {
-        return Err(unreadable());
-    }
+    let scope = FileScope::new(root, FileAccess::Collection);
+    // Read one byte past the cap, so a file over it is told apart from one exactly at it.
+    let read = match scope.relative(&file) {
+        Some(given) => scope.read_limited(given, MAX_MODULE_BYTES + 1),
+        None => Err(FileReadError::Outside),
+    };
+    // A name that finds nothing reads as missing wherever it points, as before the read.
+    let found = root.join(&file).exists();
+    let bytes = match read {
+        Ok(bytes) if bytes.len() as u64 <= MAX_MODULE_BYTES => bytes,
+        _ if !found => return Err(missing()),
+        Err(FileReadError::Outside) => {
+            return Err(Exception::throw_message(
+                ctx,
+                "Access to files outside of the collectionPath is not allowed.",
+            ));
+        }
+        _ => return Err(unreadable()),
+    };
     let dir = root.join(name);
     let dir = normalise(dir.parent().unwrap_or(root));
     Ok(json!({

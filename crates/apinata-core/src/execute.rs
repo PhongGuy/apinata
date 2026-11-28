@@ -25,7 +25,7 @@ use crate::cookies::CookieJar;
 use crate::default_headers::{defaults_without, omits};
 use crate::digest;
 use crate::edgegrid;
-use crate::file_access::ReadFailure;
+use crate::file_access::FileReadError;
 use crate::hawk;
 use crate::host_guard::{
     Guard, HostPolicy, Lookup, SystemLookup, judge_with_overrides, refusal_in,
@@ -679,15 +679,15 @@ fn confine(req: &ResolvedRequest) -> Result<(), ExecError> {
 }
 
 /// The error for a body file that could not be read, naming it as the request file wrote it.
-fn file_error(req: &ResolvedRequest, joined: &Path, failure: ReadFailure) -> ExecError {
+fn file_error(req: &ResolvedRequest, joined: &Path, failure: FileReadError) -> ExecError {
     let path = req
         .files()
         .iter()
         .find(|f| f.path == joined)
         .map_or_else(|| joined.to_path_buf(), |f| f.written.clone());
     match failure {
-        ReadFailure::Outside => ExecError::FileOutsideCollection { path },
-        ReadFailure::Io(e) => ExecError::File {
+        FileReadError::Outside => ExecError::FileOutsideCollection { path },
+        FileReadError::Io(e) => ExecError::File {
             path,
             message: e.to_string(),
         },
