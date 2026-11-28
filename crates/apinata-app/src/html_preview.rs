@@ -5,13 +5,15 @@
 //! images carried inline as `data:` URLs are shown; no other URL ever reaches a loader.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::body_text::ImageKind;
 use crate::image_guard::{self, Refusal};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::{
-    App, Asset, ElementId, ImageCacheError, ImageSource, RenderImage, SharedString, SharedUri,
+    App, Asset, Context, ElementId, Entity, ImageCacheError, ImageSource, RenderImage,
+    SharedString, SharedUri, WeakEntity, Window,
 };
 use html5ever::tendril::{StrTendril, TendrilSink as _};
 use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
@@ -70,26 +72,157 @@ pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     })
 }
 
+/// Most decoded bytes one page's images hold together; an image that would pass it is refused.
+pub const MAX_PAGE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The images one preview has decoded. Each sits in gpui's asset cache under this store's id,
+/// and leaves it, with its texture, when the page changes or the store is released.
+pub struct PreviewImages {
+    owner: u64,
+    budget: u64,
+    bytes: u64,
+    page: Option<SharedString>,
+    asked: HashSet<SharedUri>,
+    held: HashMap<SharedUri, Arc<RenderImage>>,
+    refused: HashSet<SharedUri>,
+}
+
+impl PreviewImages {
+    /// An empty store with the [`MAX_PAGE_IMAGE_BYTES`] budget.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // gpui keeps a loaded asset for the app's lifetime, so the store hands its own back.
+        cx.on_release(|images, cx| images.release(None, cx))
+            .detach();
+        Self {
+            owner: cx.entity_id().as_u64(),
+            budget: MAX_PAGE_IMAGE_BYTES,
+            bytes: 0,
+            page: None,
+            asked: HashSet::new(),
+            held: HashMap::new(),
+            refused: HashSet::new(),
+        }
+    }
+
+    /// The store with a budget of `bytes` instead.
+    pub fn with_budget(mut self, bytes: u64) -> Self {
+        self.budget = bytes;
+        self
+    }
+
+    /// The decoded images the store holds.
+    pub fn images(&self) -> Vec<Arc<RenderImage>> {
+        self.held.values().map(Arc::clone).collect()
+    }
+
+    /// The decoded bytes the store holds.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    // A different page releases the images of the one shown before it.
+    fn show(&mut self, page: &SharedString, window: &mut Window, cx: &mut App) {
+        let same = self.page.as_ref().is_some_and(|shown| {
+            (shown.as_ptr() == page.as_ptr() && shown.len() == page.len()) || shown == page
+        });
+        if !same {
+            self.release(Some(window), cx);
+            self.page = Some(page.clone());
+        }
+    }
+
+    // Drops every load this store started, pending or done, and each decoded image's texture.
+    // `window` is the window being drawn, which gpui leaves out of the app's window list.
+    fn release(&mut self, mut window: Option<&mut Window>, cx: &mut App) {
+        for uri in self.asked.drain() {
+            cx.remove_asset::<DataImage>(&(self.owner, uri));
+        }
+        for (_, image) in self.held.drain() {
+            cx.drop_image(image, window.as_deref_mut());
+        }
+        self.refused.clear();
+        self.bytes = 0;
+    }
+
+    // An image that would take the page past its budget is refused and dropped at once, and
+    // stays refused, so it is not decoded again on the next frame.
+    fn load(
+        &mut self,
+        uri: &SharedUri,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        if self.refused.contains(uri) {
+            return Some(Err(over_budget()));
+        }
+        if let Some(image) = self.held.get(uri) {
+            return Some(Ok(Arc::clone(image)));
+        }
+        let key = (self.owner, uri.clone());
+        self.asked.insert(uri.clone());
+        let image = match window.use_asset::<DataImage>(&key, cx)? {
+            Ok(image) => image,
+            refused => return Some(refused),
+        };
+        let bytes = decoded_bytes(&image);
+        if self.bytes + bytes > self.budget {
+            cx.remove_asset::<DataImage>(&key);
+            self.asked.remove(uri);
+            self.refused.insert(uri.clone());
+            return Some(Err(over_budget()));
+        }
+        self.bytes += bytes;
+        self.held.insert(uri.clone(), Arc::clone(&image));
+        Some(Ok(image))
+    }
+}
+
+fn over_budget() -> ImageCacheError {
+    ImageCacheError::Asset("over the page's image budget".into())
+}
+
+fn decoded_bytes(image: &RenderImage) -> u64 {
+    (0..image.frame_count())
+        .filter_map(|frame| image.as_bytes(frame))
+        .map(|bytes| bytes.len() as u64)
+        .sum()
+}
+
+/// The image store of the preview keyed `id`, kept while the preview renders frame after
+/// frame and released on the first frame without it.
+pub fn images(
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<PreviewImages> {
+    window.use_keyed_state(id, cx, |_, cx| PreviewImages::new(cx))
+}
+
 /// Where a previewed image comes from: a raster `data:` image decoded off the main thread under
-/// the preview caps. Any other URL, or a refused image, loads as an error and shows nothing, so
-/// nothing is fetched.
-pub fn image_source(uri: &SharedUri) -> ImageSource {
-    let uri = uri.clone();
+/// the preview caps into `images`. Any other URL, or a refused image, loads as an error and
+/// shows nothing, so nothing is fetched.
+pub fn image_source(images: &WeakEntity<PreviewImages>, uri: &SharedUri) -> ImageSource {
+    let (images, uri) = (images.clone(), uri.clone());
     ImageSource::Custom(Arc::new(move |window, cx| {
-        window.use_asset::<DataImage>(&uri, cx)
+        images
+            .update(cx, |images, cx| images.load(&uri, window, cx))
+            .unwrap_or_else(|_| Some(Err(ImageCacheError::Asset("preview closed".into()))))
     }))
 }
 
-// Loads a `data:` image on gpui's background executor, cached by its URL.
+// Loads a `data:` image on gpui's background executor, cached by its store and URL.
 enum DataImage {}
 
 impl Asset for DataImage {
-    type Source = SharedUri;
+    type Source = (u64, SharedUri);
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
     // An async fn would capture the App borrow, and the trait wants a 'static future.
     #[allow(clippy::manual_async_fn)]
-    fn load(uri: SharedUri, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(
+        (_, uri): (u64, SharedUri),
+        _: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
         async move {
             load_data_image(&uri)
                 .map_err(|refusal| ImageCacheError::Asset(format!("{refusal:?}").into()))
@@ -107,13 +240,22 @@ pub fn load_data_image(uri: &str) -> Result<Arc<RenderImage>, Refusal> {
     image_guard::decode_preview(kind, &bytes, &image_guard::PREVIEW_LIMITS)
 }
 
-/// The preview of `markdown`, scrolling in its own list. Raw HTML is off and links are inert,
-/// so nothing in the page reaches the HTML parser or the system opener.
-pub fn view(id: impl Into<ElementId>, markdown: SharedString) -> TextView {
+/// The preview of `markdown`, scrolling in its own list, its images decoded into `images`.
+/// Raw HTML is off and links are inert, so nothing in the page reaches the HTML parser or the
+/// system opener.
+pub fn view(
+    id: impl Into<ElementId>,
+    markdown: SharedString,
+    images: &Entity<PreviewImages>,
+    window: &mut Window,
+    cx: &mut App,
+) -> TextView {
+    images.update(cx, |images, cx| images.show(&markdown, window, cx));
+    let images = images.downgrade();
     TextView::markdown(id, markdown)
         .markdown_extensions(MarkdownExtensions::default().raw_html(false))
         .scrollable(true)
-        .image_source(image_source)
+        .image_source(move |uri| image_source(&images, uri))
         .on_link_click(|_, _, _, _| {})
 }
 

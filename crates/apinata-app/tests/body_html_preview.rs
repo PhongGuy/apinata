@@ -11,9 +11,10 @@ use apinata_app::image_guard::Refusal;
 use apinata_core::{Outcome, RequestResult, Response};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, ImageSource, SharedUri, TestAppContext, WindowOptions,
-    point, px,
+    AnyWindowHandle, AppContext, Entity, ImageSource, RenderImage, SharedString, SharedUri,
+    TestAppContext, WeakEntity, WindowOptions, point, px,
 };
+use html_preview::PreviewImages;
 use support::*;
 
 fn typed(content_type: &str, body: &str) -> Arc<RequestResult> {
@@ -109,7 +110,10 @@ fn a_remote_or_file_image_is_never_handed_to_the_loader() {
         "file:///etc/passwd",
         "p.png",
     ] {
-        let source = html_preview::image_source(&SharedUri::from(uri.to_string()));
+        let source = html_preview::image_source(
+            &WeakEntity::new_invalid(),
+            &SharedUri::from(uri.to_string()),
+        );
         assert!(
             !matches!(source, ImageSource::Resource(_)),
             "{uri} would be fetched"
@@ -122,7 +126,7 @@ fn a_data_image_is_never_handed_to_gpui_as_raw_bytes() {
     // The eight-byte PNG signature, base64.
     let uri = SharedUri::from("data:image/png;base64,iVBORw0KGgo=".to_string());
     assert!(matches!(
-        html_preview::image_source(&uri),
+        html_preview::image_source(&WeakEntity::new_invalid(), &uri),
         ImageSource::Custom(_)
     ));
 }
@@ -167,6 +171,150 @@ fn a_data_image_over_the_payload_cap_is_refused_unread() {
     );
 }
 
+// A window showing the preview of `markdown` while `shown`. It keeps only a weak handle on
+// the preview's image store, so the store lives exactly as long as the preview renders. A
+// `budget` gives the store a smaller byte budget than the app's.
+struct Shown {
+    markdown: SharedString,
+    shown: bool,
+    budget: Option<u64>,
+    images: WeakEntity<PreviewImages>,
+}
+
+impl gpui_kit::Render for Shown {
+    fn render(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        let root = gpui_kit::div().size_full();
+        if !self.shown {
+            return root;
+        }
+        let images = match self.budget {
+            Some(bytes) => window.use_keyed_state("imgs", cx, |_, cx| {
+                PreviewImages::new(cx).with_budget(bytes)
+            }),
+            None => html_preview::images("imgs", window, cx),
+        };
+        self.images = images.downgrade();
+        root.child(
+            html_preview::view("page", self.markdown.clone(), &images, window, cx).size_full(),
+        )
+    }
+}
+
+fn gifs(sizes: &[u16]) -> SharedString {
+    let md: Vec<String> = sizes
+        .iter()
+        .map(|&n| format!("![](<{}>)", data_gif(n, n)))
+        .collect();
+    md.join("\n\n").into()
+}
+
+fn show_images(
+    cx: &mut TestAppContext,
+    markdown: SharedString,
+    budget: Option<u64>,
+) -> (Entity<Shown>, AnyWindowHandle) {
+    support::init(cx);
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Shown {
+                    markdown,
+                    shown: true,
+                    budget,
+                    images: WeakEntity::new_invalid(),
+                })
+            })
+        })
+        .unwrap();
+    settle(cx, win);
+    (view, win)
+}
+
+// Draws until every image load has landed and been drawn.
+fn settle(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    for _ in 0..3 {
+        frame(cx, win);
+    }
+}
+
+fn held(cx: &mut TestAppContext, view: &Entity<Shown>) -> Vec<std::sync::Weak<RenderImage>> {
+    cx.update(|cx| {
+        let images = view
+            .read(cx)
+            .images
+            .upgrade()
+            .expect("the preview is shown");
+        images
+            .read(cx)
+            .images()
+            .iter()
+            .map(Arc::downgrade)
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn closing_the_preview_releases_its_decoded_images(cx: &mut TestAppContext) {
+    let (view, win) = show_images(cx, gifs(&[2, 3]), None);
+    let held = held(cx, &view);
+    assert_eq!(held.len(), 2);
+
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.shown = false;
+            cx.notify();
+        })
+    });
+    settle(cx, win);
+    assert!(cx.update(|cx| view.read(cx).images.upgrade().is_none()));
+    assert!(
+        held.iter().all(|i| i.upgrade().is_none()),
+        "a decoded image outlived its preview"
+    );
+}
+
+#[gpui_kit::test]
+fn a_new_page_releases_the_old_pages_images(cx: &mut TestAppContext) {
+    let (view, win) = show_images(cx, gifs(&[2, 3]), None);
+    let old = held(cx, &view);
+    assert_eq!(old.len(), 2);
+
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.markdown = gifs(&[4]);
+            cx.notify();
+        })
+    });
+    settle(cx, win);
+    assert!(
+        old.iter().all(|i| i.upgrade().is_none()),
+        "the old page's images stayed"
+    );
+    assert_eq!(held(cx, &view).len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_pages_images_share_one_byte_budget(cx: &mut TestAppContext) {
+    // A budget one byte short of both images, so whichever lands second is refused.
+    let decoded = |n| {
+        let image = html_preview::load_data_image(&data_gif(n, n)).unwrap();
+        image.as_bytes(0).unwrap().len() as u64
+    };
+    let budget = decoded(2) + decoded(3) - 1;
+    let (view, _win) = show_images(cx, gifs(&[2, 3]), Some(budget));
+    assert_eq!(held(cx, &view).len(), 1);
+    let bytes = cx.update(|cx| {
+        let images = view.read(cx).images.upgrade().unwrap();
+        images.read(cx).bytes()
+    });
+    assert!(bytes > 0 && bytes <= budget, "{bytes} of {budget}");
+}
+
 // A bare window laying out Markdown `page` with `view`, under the text selection layer the
 // app's root mounts, so link clicks are handled as in the app. The preview writes no links
 // itself; this guards the view should one ever appear.
@@ -178,14 +326,15 @@ struct Page {
 impl gpui_kit::Render for Page {
     fn render(
         &mut self,
-        _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::Context<Self>,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
     ) -> impl gpui_kit::IntoElement {
         use gpui_kit::{ParentElement as _, Styled as _};
         let page = if self.kit_default {
             gpui_kit::component::text::TextView::markdown("page", self.markdown.clone())
         } else {
-            html_preview::view("page", self.markdown.clone())
+            let images = html_preview::images("page-images", window, cx);
+            html_preview::view("page", self.markdown.clone(), &images, window, cx)
         };
         gpui_kit::div()
             .size_full()
