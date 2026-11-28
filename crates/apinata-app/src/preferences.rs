@@ -91,9 +91,11 @@ const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Aut
     HTTP/2 when a secure (https) server supports it. HTTP/2 uses it for every request, even \
     without https, and fails on servers that do not support it.";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
-const EDITOR_KEYMAPS: [(EditorKeymap, &str); 2] = [
+const EDITOR_KEYMAPS: [(EditorKeymap, &str); 4] = [
     (EditorKeymap::Default, "Default"),
     (EditorKeymap::Vim, "Vim"),
+    (EditorKeymap::Emacs, "Emacs"),
+    (EditorKeymap::Sublime, "Sublime"),
 ];
 const ORIENTATIONS: [(Orientation, &str); 2] = [
     (Orientation::Vertical, "Stacked"),

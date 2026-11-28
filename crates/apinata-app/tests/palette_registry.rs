@@ -18,7 +18,8 @@ use support::secondary;
 // in the query editor; neither is an app command.
 // Context-specific saves go through Save, positional tab keys through next, previous and
 // last, the breadcrumb's rename through Rename, and the palette does not list itself.
-// `NoAction` only masks a key, so it is no command.
+// `NoAction` only masks a key, so it is no command, and the Emacs and Sublime keys are editor
+// keys, not commands.
 const NOT_LISTED: &[&str] = &[
     "apinata::SaveRequest",
     "apinata::SendRequest",
@@ -70,6 +71,32 @@ const NOT_LISTED: &[&str] = &[
     "list_keys::ListBack",
     "vim::EnterNormal",
     "zed::NoAction",
+    "input::MoveHome",
+    "input::MoveEnd",
+    "input::MoveRight",
+    "input::MoveLeft",
+    "input::MoveDown",
+    "input::MoveUp",
+    "input::MoveToNextWord",
+    "input::MoveToPreviousWord",
+    "input::Delete",
+    "input::DeleteToNextWordEnd",
+    "input::DeleteToPreviousWordStart",
+    "input::Paste",
+    "input::Cut",
+    "input::Copy",
+    "input::Undo",
+    "input::MovePageDown",
+    "input::MovePageUp",
+    "input::Escape",
+    "editor_keys::KillLine",
+    "editor_keys::DuplicateLines",
+    "editor_keys::DeleteLines",
+    "editor_keys::MoveLinesUp",
+    "editor_keys::MoveLinesDown",
+    "editor_keys::JoinLines",
+    "editor_keys::SelectLines",
+    "editor_keys::SelectNextOccurrence",
 ];
 
 // Bound only inside the sidebar tree, whose chain a single palette context cannot name, so the

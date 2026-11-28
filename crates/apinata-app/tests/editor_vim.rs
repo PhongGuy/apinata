@@ -28,7 +28,7 @@ fn the_key_map_defaults_to_default_and_round_trips() {
 
 #[test]
 fn an_unknown_key_map_reads_as_default_and_keeps_other_settings() {
-    let s: Settings = serde_json::from_str(r#"{"editor_keymap":"emacs","autosave":true}"#).unwrap();
+    let s: Settings = serde_json::from_str(r#"{"editor_keymap":"helix","autosave":true}"#).unwrap();
     assert_eq!(s.editor_keymap, EditorKeymap::Default);
     assert!(s.autosave);
 }
@@ -46,8 +46,13 @@ fn body(cx: &mut TestAppContext, text: &str, vim: bool) -> Body {
     let body = host.read_with(cx, |h, _| h.view.clone());
     cx.update_window(win, |_, w, cx| {
         body.update(cx, |s, cx| s.load(&BodySpec::Text(text.into()), w, cx));
-        let vim_state = body.read(cx).vim().clone();
-        vim_state.update(cx, |v, cx| v.set_enabled(vim, cx));
+        let keys = body.read(cx).keys().clone();
+        let keymap = if vim {
+            EditorKeymap::Vim
+        } else {
+            EditorKeymap::Default
+        };
+        keys.update(cx, |k, cx| k.set_keymap(keymap, cx));
         w.activate_window();
         let code = body.read(cx).code().clone();
         code.read(cx).focus_handle(cx).focus(w, cx);
@@ -73,7 +78,7 @@ fn cursor(cx: &mut TestAppContext, b: &Body) -> usize {
 }
 
 fn mode(cx: &mut TestAppContext, b: &Body) -> Option<VimMode> {
-    b.body.read_with(cx, |s, cx| s.vim().read(cx).mode())
+    b.body.read_with(cx, |s, cx| s.keys().read(cx).mode())
 }
 
 #[gpui_kit::test]
@@ -143,8 +148,8 @@ fn the_default_key_map_types_every_key(cx: &mut TestAppContext) {
 fn turning_vim_off_leaves_the_editor_typing(cx: &mut TestAppContext) {
     let b = body(cx, "", true);
     cx.update(|cx| {
-        let vim = b.body.read(cx).vim().clone();
-        vim.update(cx, |v, cx| v.set_enabled(false, cx));
+        let keys = b.body.read(cx).keys().clone();
+        keys.update(cx, |k, cx| k.set_keymap(EditorKeymap::Default, cx));
     });
     keys(cx, &b, "x");
     assert_eq!(text(cx, &b), "x");
@@ -165,12 +170,12 @@ fn the_preference_reaches_open_editors(cx: &mut TestAppContext) {
     let modes = |cx: &mut TestAppContext| {
         cx.update(|cx| {
             [
-                body.read(cx).vim().read(cx).mode(),
+                body.read(cx).keys().read(cx).mode(),
                 script
                     .read(cx)
-                    .vim(PreRequest)
+                    .keys(PreRequest)
                     .and_then(|v| v.read(cx).mode()),
-                docs.read(cx).vim().read(cx).mode(),
+                docs.read(cx).keys().read(cx).mode(),
             ]
         })
     };

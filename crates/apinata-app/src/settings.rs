@@ -202,6 +202,10 @@ pub enum HttpVersionPref {
 pub enum EditorKeymap {
     /// Vim's Normal and Insert modes.
     Vim,
+    /// Emacs movement and kill chords.
+    Emacs,
+    /// Sublime Text's line and multi-cursor chords.
+    Sublime,
     /// The editor's own keys. A key map this version does not know reads as this one.
     #[default]
     #[serde(other)]
