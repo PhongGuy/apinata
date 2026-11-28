@@ -757,6 +757,11 @@ impl RunError {
     /// The hint rendered for the command line by [`UndefinedHint::cli_text`].
     pub fn cli_hint(&self) -> Option<String> {
         match self {
+            RunError::Resolve(ResolveError::FileOutsideCollection { .. })
+            | RunError::Exec(ExecError::FileOutsideCollection { .. })
+            | RunError::OAuth2(OAuth2Error::Exec(ExecError::FileOutsideCollection { .. })) => {
+                Some("pass --allow-outside-files to read files outside the collection".to_owned())
+            }
             RunError::Resolve(e) | RunError::OAuth2(OAuth2Error::Resolve(e)) => e.cli_hint(),
             _ => None,
         }
@@ -2498,6 +2503,12 @@ impl RequestResult {
     /// for a caller that prints script-derived text such as a test name or an error.
     pub fn redact(&self, text: &str) -> String {
         Redactor::new(&self.log_values).redact(text)
+    }
+
+    /// [`RequestResult::redact`] for many texts, with the secrets' forms built once.
+    pub fn redactor(&self) -> impl Fn(&str) -> String + '_ {
+        let redactor = Redactor::new(&self.log_values);
+        move |text| redactor.redact(text)
     }
 
     /// A header value as the session log shows it: replaced whole for a credential header,
