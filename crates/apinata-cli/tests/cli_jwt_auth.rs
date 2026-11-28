@@ -86,3 +86,29 @@ fn regex_like(token: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         })
 }
+
+#[test]
+fn a_missing_key_file_named_with_a_secret_is_reported_as_written() {
+    let secret = "s3cr3t-value-1053";
+    let request = "info:\n  name: J\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:9/up\"\n  auth:\n    type: jwt\n    algorithm: RS256\n    privateKey:\n      type: file\n      value: \"keys/{{secret}}.pem\"\n    payload: '{\"sub\":\"me\"}'\n";
+    let env = "name: e\nvariables:\n  - name: secret\n    value: \"\"\n    secret: true\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("j.yml", request),
+        ("environments/e.yml", env),
+    ]);
+    let var = format!("secret={secret}");
+    let out = common::apinata()
+        .current_dir(dir.path())
+        .args(["run", ".", "--no-scripts", "--env", "e", "--env-var", &var])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stderr.contains(secret), "{stderr}");
+    assert!(!stdout.contains(secret), "{stdout}");
+    assert!(
+        format!("{stdout}{stderr}").contains("keys/{{secret}}.pem"),
+        "{stdout}{stderr}"
+    );
+}
