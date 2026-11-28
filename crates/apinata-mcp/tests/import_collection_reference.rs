@@ -122,9 +122,13 @@ async fn a_recorded_file_over_the_import_size_limit_is_refused() {
     let message = server
         .err("import_collection", json!({"update": true}))
         .await;
+    let shown = server.root().join("spec.json");
     assert_eq!(
         message,
-        "cannot read the recorded spec spec.json: it is larger than 67108864 bytes"
+        format!(
+            "cannot read the recorded spec {}: it is larger than 67108864 bytes",
+            shown.display()
+        )
     );
 }
 

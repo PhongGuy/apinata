@@ -254,8 +254,12 @@ fn a_recorded_file_over_the_import_size_limit_is_refused() {
     // Sparse, so the test never writes the bytes it claims.
     let big = std::fs::File::create(root.join("spec.json")).unwrap();
     big.set_len((64 << 20) + 1).unwrap();
-    update(&root).failure().stderr(
-        contains("cannot read the recorded spec spec.json")
-            .and(contains("it is larger than 67108864 bytes")),
-    );
+    update(&root)
+        .failure()
+        .stderr(
+            contains("cannot read the recorded spec").and(contains(format!(
+                "{}: it is larger than 67108864 bytes",
+                root.join("spec.json").display()
+            ))),
+        );
 }
