@@ -298,21 +298,70 @@ fn a_new_page_releases_the_old_pages_images(cx: &mut TestAppContext) {
     assert_eq!(held(cx, &view).len(), 1);
 }
 
+// The decoded bytes of `data_gif(n, n)`.
+fn decoded(n: u16) -> u64 {
+    let image = html_preview::load_data_image(&data_gif(n, n)).unwrap();
+    image.as_bytes(0).unwrap().len() as u64
+}
+
+fn store<R>(cx: &mut TestAppContext, view: &Entity<Shown>, f: impl Fn(&PreviewImages) -> R) -> R {
+    cx.update(|cx| {
+        let images = view
+            .read(cx)
+            .images
+            .upgrade()
+            .expect("the preview is shown");
+        f(images.read(cx))
+    })
+}
+
+fn redraw(cx: &mut TestAppContext, view: &Entity<Shown>, win: AnyWindowHandle) {
+    cx.update(|cx| view.update(cx, |_, cx| cx.notify()));
+    settle(cx, win);
+}
+
 #[gpui_kit::test]
 fn a_pages_images_share_one_byte_budget(cx: &mut TestAppContext) {
-    // A budget one byte short of both images, so whichever lands second is refused.
-    let decoded = |n| {
-        let image = html_preview::load_data_image(&data_gif(n, n)).unwrap();
-        image.as_bytes(0).unwrap().len() as u64
-    };
+    // A budget one byte short of both images, so whichever reserves second is refused.
     let budget = decoded(2) + decoded(3) - 1;
     let (view, _win) = show_images(cx, gifs(&[2, 3]), Some(budget));
     assert_eq!(held(cx, &view).len(), 1);
-    let bytes = cx.update(|cx| {
-        let images = view.read(cx).images.upgrade().unwrap();
-        images.read(cx).bytes()
-    });
+    let bytes = store(cx, &view, PreviewImages::bytes);
     assert!(bytes > 0 && bytes <= budget, "{bytes} of {budget}");
+}
+
+#[gpui_kit::test]
+fn an_image_refused_for_the_budget_is_not_decoded_again(cx: &mut TestAppContext) {
+    let budget = decoded(2) + decoded(3) - 1;
+    let (view, win) = show_images(cx, gifs(&[2, 3]), Some(budget));
+    assert_eq!(store(cx, &view, PreviewImages::decodes), 2);
+    redraw(cx, &view, win);
+    redraw(cx, &view, win);
+    assert_eq!(store(cx, &view, PreviewImages::decodes), 2);
+    assert_eq!(held(cx, &view).len(), 1);
+}
+
+#[gpui_kit::test]
+fn closing_the_preview_takes_its_textures_out_of_the_atlas(cx: &mut TestAppContext) {
+    let (view, win) = show_images(cx, gifs(&[2]), None);
+    let image = store(cx, &view, |images| images.images().remove(0));
+    let in_atlas = |cx: &mut TestAppContext| {
+        cx.update_window(win, |_, w, _| w.has_image_atlas_entry(&image))
+            .unwrap()
+    };
+    assert!(in_atlas(cx), "the shown image was never painted");
+
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.shown = false;
+            cx.notify();
+        })
+    });
+    settle(cx, win);
+    assert!(
+        !in_atlas(cx),
+        "the closed preview's texture stayed in the atlas"
+    );
 }
 
 // A bare window laying out Markdown `page` with `view`, under the text selection layer the

@@ -6,7 +6,9 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::body_text::ImageKind;
 use crate::image_guard::{self, Refusal};
@@ -72,19 +74,57 @@ pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     })
 }
 
-/// Most decoded bytes one page's images hold together; an image that would pass it is refused.
+/// Most decoded bytes one page's images hold or are decoding together; an image that would
+/// pass it is refused before its pixels are decoded.
 pub const MAX_PAGE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The images one preview has decoded. Each sits in gpui's asset cache under this store's id,
 /// and leaves it, with its texture, when the page changes or the store is released.
 pub struct PreviewImages {
     owner: u64,
-    budget: u64,
-    bytes: u64,
+    budget: Arc<Budget>,
     page: Option<SharedString>,
     asked: HashSet<SharedUri>,
     held: HashMap<SharedUri, Arc<RenderImage>>,
-    refused: HashSet<SharedUri>,
+}
+
+// One page's decoded bytes, shared with its loads off the main thread. A load reserves each
+// frame before decoding it and keeps what it holds once done, so the total bounds the peak.
+struct Budget {
+    cap: u64,
+    used: Mutex<u64>,
+    decodes: AtomicUsize,
+}
+
+impl Budget {
+    fn new(cap: u64) -> Arc<Self> {
+        Arc::new(Self {
+            cap,
+            used: Mutex::new(0),
+            decodes: AtomicUsize::new(0),
+        })
+    }
+
+    fn reserve(&self, bytes: u64) -> bool {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let fits = used
+            .checked_add(bytes)
+            .is_some_and(|total| total <= self.cap);
+        if fits {
+            *used += bytes;
+        }
+        fits
+    }
+
+    // Moves a load's reservation to the bytes it keeps.
+    fn settle(&self, reserved: u64, kept: u64) {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        *used = (*used + kept).saturating_sub(reserved);
+    }
+
+    fn used(&self) -> u64 {
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl PreviewImages {
@@ -95,18 +135,16 @@ impl PreviewImages {
             .detach();
         Self {
             owner: cx.entity_id().as_u64(),
-            budget: MAX_PAGE_IMAGE_BYTES,
-            bytes: 0,
+            budget: Budget::new(MAX_PAGE_IMAGE_BYTES),
             page: None,
             asked: HashSet::new(),
             held: HashMap::new(),
-            refused: HashSet::new(),
         }
     }
 
     /// The store with a budget of `bytes` instead.
     pub fn with_budget(mut self, bytes: u64) -> Self {
-        self.budget = bytes;
+        self.budget = Budget::new(bytes);
         self
     }
 
@@ -115,9 +153,14 @@ impl PreviewImages {
         self.held.values().map(Arc::clone).collect()
     }
 
-    /// The decoded bytes the store holds.
+    /// The decoded bytes the page's images hold or have reserved.
     pub fn bytes(&self) -> u64 {
-        self.bytes
+        self.budget.used()
+    }
+
+    /// How many decodes the page's images have started.
+    pub fn decodes(&self) -> usize {
+        self.budget.decodes.load(Ordering::Relaxed)
     }
 
     // A different page releases the images of the one shown before it.
@@ -132,53 +175,43 @@ impl PreviewImages {
     }
 
     // Drops every load this store started, pending or done, and each decoded image's texture.
+    // A fresh budget follows, since a decode already running keeps charging the old one.
     // `window` is the window being drawn, which gpui leaves out of the app's window list.
     fn release(&mut self, mut window: Option<&mut Window>, cx: &mut App) {
-        for uri in self.asked.drain() {
-            cx.remove_asset::<DataImage>(&(self.owner, uri));
+        for uri in std::mem::take(&mut self.asked) {
+            cx.remove_asset::<DataImage>(&self.source(uri));
         }
         for (_, image) in self.held.drain() {
             cx.drop_image(image, window.as_deref_mut());
         }
-        self.refused.clear();
-        self.bytes = 0;
+        self.budget = Budget::new(self.budget.cap);
     }
 
-    // An image that would take the page past its budget is refused and dropped at once, and
-    // stays refused, so it is not decoded again on the next frame.
+    fn source(&self, uri: SharedUri) -> DataSource {
+        DataSource {
+            owner: self.owner,
+            uri,
+            budget: Arc::clone(&self.budget),
+        }
+    }
+
+    // A refused image stays in gpui's cache as its error, so it is not decoded again.
     fn load(
         &mut self,
         uri: &SharedUri,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        if self.refused.contains(uri) {
-            return Some(Err(over_budget()));
-        }
         if let Some(image) = self.held.get(uri) {
             return Some(Ok(Arc::clone(image)));
         }
-        let key = (self.owner, uri.clone());
         self.asked.insert(uri.clone());
-        let image = match window.use_asset::<DataImage>(&key, cx)? {
-            Ok(image) => image,
-            refused => return Some(refused),
-        };
-        let bytes = decoded_bytes(&image);
-        if self.bytes + bytes > self.budget {
-            cx.remove_asset::<DataImage>(&key);
-            self.asked.remove(uri);
-            self.refused.insert(uri.clone());
-            return Some(Err(over_budget()));
+        let loaded = window.use_asset::<DataImage>(&self.source(uri.clone()), cx)?;
+        if let Ok(image) = &loaded {
+            self.held.insert(uri.clone(), Arc::clone(image));
         }
-        self.bytes += bytes;
-        self.held.insert(uri.clone(), Arc::clone(&image));
-        Some(Ok(image))
+        Some(loaded)
     }
-}
-
-fn over_budget() -> ImageCacheError {
-    ImageCacheError::Asset("over the page's image budget".into())
 }
 
 fn decoded_bytes(image: &RenderImage) -> u64 {
@@ -210,22 +243,51 @@ pub fn image_source(images: &WeakEntity<PreviewImages>, uri: &SharedUri) -> Imag
     }))
 }
 
-// Loads a `data:` image on gpui's background executor, cached by its store and URL.
+// A `data:` image of one store, cached by the store and URL; the budget is not part of the key.
+#[derive(Clone)]
+struct DataSource {
+    owner: u64,
+    uri: SharedUri,
+    budget: Arc<Budget>,
+}
+
+impl Hash for DataSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.owner, &self.uri).hash(state);
+    }
+}
+
+// Loads a `data:` image on gpui's background executor against its page's budget.
 enum DataImage {}
 
 impl Asset for DataImage {
-    type Source = (u64, SharedUri);
+    type Source = DataSource;
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
     // An async fn would capture the App borrow, and the trait wants a 'static future.
     #[allow(clippy::manual_async_fn)]
     fn load(
-        (_, uri): (u64, SharedUri),
+        source: DataSource,
         _: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         async move {
-            load_data_image(&uri)
-                .map_err(|refusal| ImageCacheError::Asset(format!("{refusal:?}").into()))
+            let budget = &source.budget;
+            budget.decodes.fetch_add(1, Ordering::Relaxed);
+            let mut reserved = 0;
+            let mut reserve = |bytes| {
+                let fits = budget.reserve(bytes);
+                reserved += if fits { bytes } else { 0 };
+                fits
+            };
+            let decoded = data_image(&source.uri).and_then(|(kind, bytes)| {
+                let limits = &image_guard::PREVIEW_LIMITS;
+                image_guard::decode_preview_reserving(kind, &bytes, limits, &mut reserve)
+            });
+            budget.settle(
+                reserved,
+                decoded.as_ref().map_or(0, |image| decoded_bytes(image)),
+            );
+            decoded.map_err(|refusal| ImageCacheError::Asset(format!("{refusal:?}").into()))
         }
     }
 }
