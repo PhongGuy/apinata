@@ -423,3 +423,51 @@ fn a_certificate_the_disk_adds_after_the_context_is_never_hashed() {
     std::fs::write(&out, "second").unwrap();
     assert_eq!(hash(), first);
 }
+
+/// The value of the secret variable `secret`; no file error may ever carry it.
+const SECRET_VALUE: &str = "s3cr3t-value-1053";
+
+fn with_secret() -> ContextOptions {
+    ContextOptions::new().sensitive_env_var("secret", SECRET_VALUE)
+}
+
+#[test]
+fn a_missing_key_file_is_named_as_written_without_the_secret() {
+    let cases: [(&str, AuthFor); 2] = [
+        ("jwt/rsa.pem", jwt_auth),
+        ("oauth1/rsa-pkcs8.pem", oauth1_auth),
+    ];
+    for (pem, auth) in cases {
+        let tmp = key_layout(&fixture(pem));
+        let key = "keys/{{secret}}.pem";
+        let err = resolve_in(
+            tmp.path(),
+            "http://127.0.0.1:9/up",
+            &auth(key),
+            with_secret(),
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(!text.contains(SECRET_VALUE), "{pem}: {text}");
+        assert!(text.contains(key), "{pem}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn missing_multipart_and_certificate_files_are_named_without_the_secret() {
+    let tmp = layout();
+    let coll = tmp.path().join("coll");
+    let part = "data/{{secret}}.txt";
+    let req = multipart(tmp.path(), "http://127.0.0.1:9/up", part, with_secret());
+    let text = exec().send(&req).await.unwrap_err().to_string();
+    assert!(!text.contains(SECRET_VALUE), "{text}");
+    assert!(text.contains(part), "{text}");
+    std::fs::copy(fixture("network/client.pem"), coll.join("c.pem")).unwrap();
+    let key = "{{secret}}.key";
+    std::fs::write(coll.join("opencollection.yml"), cert_root("c.pem", key)).unwrap();
+    let req =
+        resolve_in(tmp.path(), "https://127.0.0.1:9/up", "", with_secret()).expect("resolves");
+    let text = exec().send(&req).await.unwrap_err().to_string();
+    assert!(!text.contains(SECRET_VALUE), "{text}");
+    assert!(text.contains(key), "{text}");
+}

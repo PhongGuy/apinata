@@ -1864,7 +1864,7 @@ fn place_jwt_token(
                 let written = spec.private_key.as_ref().map_or("", |k| k.value.as_str());
                 read_key_file(files, written, &path).map_err(|e| {
                     e.unwrap_or_else(|e| {
-                        fail(format!("cannot read the private key file `{path}`: {e}"))
+                        fail(format!("cannot read the private key file `{written}`: {e}"))
                     })
                 })?
             }
@@ -2206,7 +2206,7 @@ fn oauth1_signer(
             match read_key_file(files, written, &path) {
                 Ok(pem) => Some(pem),
                 Err(Err(e)) => {
-                    return fail(format!("cannot read the private key file `{path}`: {e}"));
+                    return fail(format!("cannot read the private key file `{written}`: {e}"));
                 }
                 Err(Ok(outside)) => return Err(outside),
             }
