@@ -246,3 +246,16 @@ fn a_recorded_device_is_refused() {
         .failure()
         .stderr(contains("cannot read the recorded spec").and(contains("/dev/null")));
 }
+
+#[test]
+fn a_recorded_file_over_the_import_size_limit_is_refused() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = reference_only(parent.path(), "spec.json", "tags");
+    // Sparse, so the test never writes the bytes it claims.
+    let big = std::fs::File::create(root.join("spec.json")).unwrap();
+    big.set_len((64 << 20) + 1).unwrap();
+    update(&root).failure().stderr(
+        contains("cannot read the recorded spec spec.json")
+            .and(contains("it is larger than 67108864 bytes")),
+    );
+}

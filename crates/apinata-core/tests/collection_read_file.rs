@@ -63,6 +63,22 @@ fn a_directory_is_an_io_error() {
     assert!(matches!(got, Err(FileReadError::Io(_))), "{got:?}");
 }
 
+#[test]
+fn a_file_over_the_import_size_limit_is_refused_without_reading_it_whole() {
+    let (_dir, c) = layout();
+    // Sparse, so the test never writes the bytes it claims.
+    let big = fs::File::create(c.root().join("big.json")).unwrap();
+    big.set_len((64 << 20) + 1).unwrap();
+    for access in [FileAccess::Collection, FileAccess::Anywhere] {
+        let got = c.read_file(Path::new("big.json"), access);
+        let Err(FileReadError::Io(e)) = &got else {
+            panic!("{access:?}: {:?}", got.map(|b| b.len()));
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::FileTooLarge, "{e}");
+        assert_eq!(e.to_string(), "it is larger than 67108864 bytes");
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
