@@ -67,6 +67,7 @@ mod codegen_masked;
 mod collection_create;
 #[cfg(unix)]
 mod collection_fifo;
+mod collection_read_file;
 mod collection_rename;
 mod compare;
 mod compare_cap;

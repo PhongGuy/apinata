@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::document::{is_special_file, read_regular};
+use crate::document::{is_special_file, open_regular};
 
 /// Where the files a collection names (body files, multipart parts, key files and client
 /// certificates) may be read from.
@@ -34,11 +34,14 @@ pub(crate) fn escapes_root(given: &Path) -> bool {
 }
 
 /// Why a collection file was not read.
-#[derive(Debug)]
-pub(crate) enum ReadFailure {
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FileReadError {
     /// The path leaves the collection root, so nothing was opened.
+    #[error("it is outside the collection")]
     Outside,
-    /// The file could not be read.
+    /// The file could not be read; a pipe, socket or device is `NotFound`.
+    #[error(transparent)]
     Io(io::Error),
 }
 
@@ -68,42 +71,61 @@ impl FileScope {
     }
 
     /// Whether `given` names something a read could find, judged by the same lookup beneath the
-    /// root as a read, so a link leading out is [`ReadFailure::Outside`]. Only metadata is read.
-    pub(crate) fn probe(&self, given: &Path) -> Result<(), ReadFailure> {
+    /// root as a read, so a link leading out is [`FileReadError::Outside`]. Only metadata is read.
+    pub(crate) fn probe(&self, given: &Path) -> Result<(), FileReadError> {
         if self.access == FileAccess::Anywhere {
             return std::fs::metadata(self.root.join(given))
                 .map(drop)
-                .map_err(ReadFailure::Io);
+                .map_err(FileReadError::Io);
         }
         if escapes_root(given) {
-            return Err(ReadFailure::Outside);
+            return Err(FileReadError::Outside);
         }
         let ambient = cap_std::ambient_authority();
         let found = cap_std::fs::Dir::open_ambient_dir(&self.root, ambient)
             .and_then(|dir| dir.metadata(or_root(given)));
         match found {
             Ok(_) => Ok(()),
-            Err(e) if self.leaves_root(given, &e) => Err(ReadFailure::Outside),
-            Err(e) => Err(ReadFailure::Io(e)),
+            Err(e) if self.leaves_root(given, &e) => Err(FileReadError::Outside),
+            Err(e) => Err(FileReadError::Io(e)),
         }
     }
 
     /// The bytes of the regular file `given` names, relative to the root.
-    pub(crate) fn read(&self, given: &Path) -> Result<Vec<u8>, ReadFailure> {
-        self.read_as(given, Kind::Regular)
+    pub(crate) fn read(&self, given: &Path) -> Result<Vec<u8>, FileReadError> {
+        self.read_as(given, Kind::Regular, u64::MAX)
     }
 
-    fn read_as(&self, given: &Path, kind: Kind) -> Result<Vec<u8>, ReadFailure> {
+    /// [`FileScope::read`] stopping after `max` bytes, so a caller seeing exactly `max` knows
+    /// the file may be longer.
+    pub(crate) fn read_limited(&self, given: &Path, max: u64) -> Result<Vec<u8>, FileReadError> {
+        self.read_as(given, Kind::Regular, max)
+    }
+
+    /// `path` relative to the root: a relative path as it is, an absolute one when it lies under
+    /// the root as given or as resolved (a recorded path that climbs is joined to the resolved
+    /// root), else `None`.
+    pub(crate) fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        if !path.is_absolute() {
+            return Some(path);
+        }
+        path.strip_prefix(&self.root).ok().or_else(|| {
+            let real = std::fs::canonicalize(&self.root).ok()?;
+            path.strip_prefix(real).ok()
+        })
+    }
+
+    fn read_as(&self, given: &Path, kind: Kind, max: u64) -> Result<Vec<u8>, FileReadError> {
         let joined = self.root.join(given);
         if self.access == FileAccess::Anywhere {
             let read = match kind {
-                Kind::Regular => read_regular(&joined),
+                Kind::Regular => open_regular(&joined).and_then(|file| read_up_to(file, max)),
                 Kind::Body => std::fs::read(&joined),
             };
-            return read.map_err(ReadFailure::Io);
+            return read.map_err(FileReadError::Io);
         }
         if escapes_root(given) {
-            return Err(ReadFailure::Outside);
+            return Err(FileReadError::Outside);
         }
         // A body may stream from a named pipe, opened so it waits for a writer; any other
         // special file seen before the open is never opened, since opening some devices acts.
@@ -113,18 +135,16 @@ impl FileScope {
         }
         // One open resolves every component beneath the root, so a link swapped in after any
         // earlier look still cannot lead out of it.
-        let mut file = match open_beneath(&self.root, given, !pipe) {
+        let file = match open_beneath(&self.root, given, !pipe) {
             Ok(file) => file,
-            Err(e) if self.leaves_root(given, &e) => return Err(ReadFailure::Outside),
-            Err(e) => return Err(ReadFailure::Io(e)),
+            Err(e) if self.leaves_root(given, &e) => return Err(FileReadError::Outside),
+            Err(e) => return Err(FileReadError::Io(e)),
         };
-        let opened = file.metadata().map_err(ReadFailure::Io)?.file_type();
+        let opened = file.metadata().map_err(FileReadError::Io)?.file_type();
         if !opened.is_file() && !opened.is_dir() && !(pipe && is_fifo_type(opened)) {
             return Err(not_regular());
         }
-        let mut bytes = Vec::new();
-        io::Read::read_to_end(&mut file, &mut bytes).map_err(ReadFailure::Io)?;
-        Ok(bytes)
+        read_up_to(file, max).map_err(FileReadError::Io)
     }
 
     /// [`FileScope::read`] on a blocking thread.
@@ -147,9 +167,9 @@ impl FileScope {
     /// Starts reading `given` at once; `None` is a path already known to leave the root.
     fn spawn_read(&self, given: Option<PathBuf>, kind: Kind) -> ReadTask {
         let scope = self.clone();
-        ReadTask(
-            given.map(|given| tokio::task::spawn_blocking(move || scope.read_as(&given, kind))),
-        )
+        ReadTask(given.map(|given| {
+            tokio::task::spawn_blocking(move || scope.read_as(&given, kind, u64::MAX))
+        }))
     }
 
     /// Whether a failed open was a link leading out of the root rather than a missing or
@@ -165,20 +185,20 @@ impl FileScope {
 }
 
 /// A read running on a blocking thread; `None` refuses a path already known to leave the root.
-pub(crate) struct ReadTask(Option<tokio::task::JoinHandle<Result<Vec<u8>, ReadFailure>>>);
+pub(crate) struct ReadTask(Option<tokio::task::JoinHandle<Result<Vec<u8>, FileReadError>>>);
 
 impl Future for ReadTask {
-    type Output = Result<Vec<u8>, ReadFailure>;
+    type Output = Result<Vec<u8>, FileReadError>;
 
     fn poll(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         match self.0.as_mut() {
-            None => std::task::Poll::Ready(Err(ReadFailure::Outside)),
-            Some(task) => std::pin::Pin::new(task)
-                .poll(cx)
-                .map(|joined| joined.unwrap_or_else(|e| Err(ReadFailure::Io(io::Error::other(e))))),
+            None => std::task::Poll::Ready(Err(FileReadError::Outside)),
+            Some(task) => std::pin::Pin::new(task).poll(cx).map(|joined| {
+                joined.unwrap_or_else(|e| Err(FileReadError::Io(io::Error::other(e))))
+            }),
         }
     }
 }
@@ -192,8 +212,15 @@ enum Kind {
     Body,
 }
 
-fn not_regular() -> ReadFailure {
-    ReadFailure::Io(io::Error::new(
+/// At most `max` bytes of `file`.
+fn read_up_to(file: std::fs::File, max: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(file, max), &mut bytes)?;
+    Ok(bytes)
+}
+
+fn not_regular() -> FileReadError {
+    FileReadError::Io(io::Error::new(
         io::ErrorKind::NotFound,
         "not a regular file",
     ))

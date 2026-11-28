@@ -7,7 +7,7 @@ use pkcs8::der::pem::LineEnding;
 
 use crate::document::read_regular;
 use crate::execute::ExecError;
-use crate::file_access::ReadFailure;
+use crate::file_access::FileReadError;
 
 use super::{CertPath, CertificateFiles, Preloaded, ResolvedCertificate};
 
@@ -137,10 +137,10 @@ pub(crate) async fn read(file: &CertPath) -> Result<Vec<u8>, ExecError> {
         .read_async(&file.given)
         .await
         .map_err(|e| match e {
-            ReadFailure::Outside => ExecError::FileOutsideCollection {
+            FileReadError::Outside => ExecError::FileOutsideCollection {
                 path: PathBuf::from(&file.written),
             },
-            ReadFailure::Io(e) => failure(&file.written, e.to_string()),
+            FileReadError::Io(e) => failure(&file.written, e.to_string()),
         })
 }
 

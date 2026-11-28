@@ -201,3 +201,22 @@ async fn a_module_that_throws_is_attributed_to_the_requiring_script() {
     let message = script_error(&result);
     assert_eq!(message, "this request's script, line 2: Error: boom");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_pipe_module_is_refused_without_waiting() {
+    let dir = write_tree(&[]);
+    let pipe = dir.path().join("pipe.js");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let code = r#"try { require("./pipe"); } catch (e) { console.log(e.message); }"#;
+    let scripts = script("tests", code);
+    let sent = send_in(dir.path(), &scripts, "");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), sent)
+        .await
+        .expect("blocked on the pipe");
+    assert_eq!(console(&result), ["log:Error loading local module ./pipe"]);
+}

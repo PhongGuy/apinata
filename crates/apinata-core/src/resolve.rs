@@ -27,7 +27,7 @@ use crate::edit::{
 use crate::edit::{Param, ParamKind};
 use crate::encode_url::{authority_span, encode_url};
 use crate::error::ResolveError;
-use crate::file_access::{FileAccess, FileScope, ReadFailure};
+use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
@@ -1802,10 +1802,10 @@ fn read_key_file(
     path: &str,
 ) -> Result<String, Result<ResolveError, std::io::Error>> {
     let bytes = files.read(Path::new(path)).map_err(|e| match e {
-        ReadFailure::Outside => Ok(ResolveError::FileOutsideCollection {
+        FileReadError::Outside => Ok(ResolveError::FileOutsideCollection {
             path: PathBuf::from(written),
         }),
-        ReadFailure::Io(e) => Err(e),
+        FileReadError::Io(e) => Err(e),
     })?;
     String::from_utf8(bytes)
         .map_err(|e| Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))

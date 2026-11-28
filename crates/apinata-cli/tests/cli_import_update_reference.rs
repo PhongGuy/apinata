@@ -217,3 +217,32 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out.sort();
     out
 }
+
+#[cfg(unix)]
+#[test]
+fn a_recorded_named_pipe_beside_the_collection_is_refused_without_waiting() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = reference_only(parent.path(), "../spec.json", "tags");
+    let made = std::process::Command::new("mkfifo")
+        .arg(parent.path().join("spec.json"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    apinata()
+        .args(["import", "collection", "--update", "--into"])
+        .arg(&root)
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .failure()
+        .stderr(contains("cannot read the recorded spec").and(contains("spec.json")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recorded_device_is_refused() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = reference_only(parent.path(), "/dev/null", "tags");
+    update(&root)
+        .failure()
+        .stderr(contains("cannot read the recorded spec").and(contains("/dev/null")));
+}

@@ -18,8 +18,8 @@ use apinata_core::import::{
     place_items, plan_update, read_reason, recorded_spec, store_request_secrets, write_collection,
 };
 use apinata_core::{
-    Collection, Folder, ItemPath, PacSource, SecretError, SecretKey, SecretStore, SystemTrash,
-    TrashLog,
+    Collection, FileAccess, FileReadError, Folder, ItemPath, PacSource, SecretError, SecretKey,
+    SecretStore, SystemTrash, TrashLog,
 };
 use clap::Subcommand;
 use serde_json::json;
@@ -628,7 +628,7 @@ fn update_bundle(args: &CollectionArgs, c: &Collection) -> anyhow::Result<Import
                     "--update needs FILE_OR_URL: this collection records no spec to update from"
                 )
             })?;
-            let (input, name) = read_recorded(&recorded.location, &args.fetch)?;
+            let (input, name) = read_recorded(c, &recorded.location, &args.fetch)?;
             (
                 input,
                 name,
@@ -1067,6 +1067,7 @@ fn read_source(
 
 /// The bytes of the spec a collection records, fetched with the same flags as a given link.
 fn read_recorded(
+    c: &Collection,
     location: &SpecLocation,
     fetch: &FetchNetworkArgs,
 ) -> anyhow::Result<(Vec<u8>, Option<String>)> {
@@ -1080,7 +1081,7 @@ fn read_recorded(
     eprintln!("Updating from the recorded source {shown}");
     let read = match location {
         SpecLocation::Link(url) => fetch_link(url, fetch).map(|b| (b, default_import_name(url))),
-        SpecLocation::File(path) => read_file(path).map(|b| (b, file_stem(path))),
+        SpecLocation::File(path) => read_recorded_file(c, path).map(|b| (b, file_stem(path))),
         _ => Err(unknown()),
     };
     read.with_context(|| format!("cannot read the recorded spec {shown}"))
@@ -1088,6 +1089,19 @@ fn read_recorded(
 
 const FOLDER_NEEDS_INPUT: &str =
     "the recorded source updates the whole collection; give a spec file or link to update a folder";
+
+/// A recorded spec file, which may sit beside the collection as the import records it, read as
+/// a regular file only: the user never typed the path, so a pipe or device is never opened.
+fn read_recorded_file(c: &Collection, path: &Path) -> anyhow::Result<Vec<u8>> {
+    c.read_file(path, FileAccess::Anywhere).map_err(|e| {
+        let reason = match &e {
+            // A pipe or device carries its own reason; a plain kind gets the usual words.
+            FileReadError::Io(io) if io.get_ref().is_none() => read_reason(io),
+            other => other.to_string(),
+        };
+        anyhow!("cannot read {}: {reason}", path.display())
+    })
+}
 
 fn read_file(path: &Path) -> anyhow::Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| anyhow!("cannot read {}: {}", path.display(), read_reason(&e)))

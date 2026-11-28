@@ -15,7 +15,7 @@ use apinata_core::import::{
     TakeSpec, UpdateOptions, UpdateSummary, apply_update, can_update, ensure_folder,
     parse_collections, place_items, plan_update, recorded_spec,
 };
-use apinata_core::{Collection, ItemPath, SecretStore, Trash, TrashLog};
+use apinata_core::{Collection, FileAccess, FileReadError, ItemPath, SecretStore, Trash, TrashLog};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -241,25 +241,6 @@ impl Plan {
     }
 }
 
-/// Whether `path`, read as written, stays under `root`: no absolute part and no `..` that
-/// climbs above it.
-fn stays_inside(root: &std::path::Path, path: &std::path::Path) -> bool {
-    use std::path::Component;
-    let Ok(rel) = path.strip_prefix(root) else {
-        return false;
-    };
-    let mut depth = 0usize;
-    for part in rel.components() {
-        match part {
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::ParentDir if depth > 0 => depth -= 1,
-            _ => return false,
-        }
-    }
-    true
-}
-
 /// The spec an update with no input takes from the served collection.
 pub(crate) struct Recorded {
     pub source: RecordedSource,
@@ -289,18 +270,11 @@ pub(crate) fn recorded(c: &mut Collection) -> Result<Recorded, String> {
             let outside = || {
                 format!("the recorded spec {shown} is outside the collection, so it is not read")
             };
-            // Refuse a path that climbs out before touching it, then again once links resolve.
-            if !stays_inside(c.root(), &path) {
-                return Err(outside());
-            }
-            let real = fs::canonicalize(&path)
-                .map_err(|e| format!("cannot read the recorded spec {shown}: {e}"))?;
-            let root = fs::canonicalize(c.root()).map_err(|e| e.to_string())?;
-            if !real.starts_with(&root) {
-                return Err(outside());
-            }
-            let bytes = fs::read(&real)
-                .map_err(|e| format!("cannot read the recorded spec {shown}: {e}"))?;
+            let bytes = match c.read_file(&path, FileAccess::Collection) {
+                Ok(bytes) => bytes,
+                Err(FileReadError::Outside) => return Err(outside()),
+                Err(e) => return Err(format!("cannot read the recorded spec {shown}: {e}")),
+            };
             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
             RecordedSource::Read { bytes, name, path }
         }
