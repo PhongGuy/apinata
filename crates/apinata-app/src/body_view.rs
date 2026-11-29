@@ -302,6 +302,8 @@ pub struct BodyView {
     mode: BodyMode,
     // Whether an HTML body is laid out instead of shown as text; kept across bodies.
     preview: bool,
+    // A kept body whose page could show a secret its text no longer names; shown as text.
+    preview_locked: bool,
     binary_mode: BinaryMode,
     image_scale: ImageScale,
     editing: bool,
@@ -580,6 +582,7 @@ impl BodyView {
             image_task: None,
             mode: BodyMode::Pretty,
             preview: false,
+            preview_locked: false,
             binary_mode: BinaryMode::Hex,
             image_scale: ImageScale::Fit,
             editing: false,
@@ -687,6 +690,11 @@ impl BodyView {
     /// cannot reveal them.
     pub fn set_scrubbed(&mut self, scrubbed: bool) {
         self.scrubbed = scrubbed;
+    }
+
+    /// Locks the preview of the body shown next, which then shows as its masked source.
+    pub fn set_preview_locked(&mut self, locked: bool) {
+        self.preview_locked = locked;
     }
 
     /// Whether the body shows an eye: a text body that redaction changed.
@@ -973,10 +981,11 @@ impl BodyView {
         cx.notify();
     }
 
-    /// Whether the body is laid out as a page: Preview was chosen, the body is HTML text in
-    /// the editor, and it is not being edited.
+    /// Whether the body is laid out as a page: Preview was chosen and is not locked, the body
+    /// is HTML text in the editor, and it is not being edited.
     pub fn previewing(&self) -> bool {
         self.preview
+            && !self.preview_locked
             && self.kind == Some(BodyKind::Html)
             && self.shown == Shown::Editor
             && !self.edit_on()
@@ -1904,6 +1913,7 @@ impl BodyView {
         let (mode, wrap, kind, detected) = (self.mode, self.wrap, self.kind, self.detected);
         let preview = self.preview_markdown().is_some();
         let page = kind == Some(BodyKind::Html) && self.shown == Shown::Editor;
+        let locked = self.preview_locked;
         let button = Button::new("body-format-button")
             .solid_ring(cx)
             .ghost()
@@ -1927,9 +1937,10 @@ impl BodyView {
                             |v, w, cx| v.set_mode(BodyMode::Raw, w, cx),
                         ))
                         .when(page, |menu| {
-                            menu.item(format_item("Preview", preview, &view, |v, w, cx| {
+                            let item = format_item("Preview", preview, &view, |v, w, cx| {
                                 v.set_preview(true, w, cx)
-                            }))
+                            });
+                            menu.item(item.disabled(locked))
                         })
                         .separator()
                         .item(format_item("Wrap", wrap, &view, |v, w, cx| {

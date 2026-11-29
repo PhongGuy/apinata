@@ -19,8 +19,9 @@ use gpui_kit::{App, AppContext, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
+use crate::html_preview;
 use crate::persist;
-use crate::scrub::{Forms, scrub_url};
+use crate::scrub::{Forms, REDACTED, scrub_url};
 use crate::stale::{is_within, rebase};
 
 /// The on-disk format version of the index.
@@ -52,7 +53,7 @@ pub const STREAM_BODY_LIMIT: usize = 1024 * 1024;
 
 /// The version of the at-rest masks the startup sweep last applied; a new mask rule bumps it so
 /// kept sends are swept again.
-const SWEEP_VERSION: u32 = 3;
+const SWEEP_VERSION: u32 = 4;
 /// The file in the store dir recording that the sweep finished at [`SWEEP_VERSION`].
 const SWEEP_MARKER: &str = "remask.done";
 /// How old an unlisted send file must be before the sweep removes it; a younger one may belong
@@ -103,6 +104,9 @@ pub struct Stored {
     pub header_digests: Option<KeptDigests>,
     /// Whether a hop of the send skipped the certificate check.
     pub tls_unverified: bool,
+    /// Whether the HTML preview of the kept text shows no secret, so it may be laid out
+    /// without the send's secret values.
+    pub preview_clean: bool,
 }
 
 /// How much a save may keep.
@@ -293,6 +297,13 @@ struct Entry {
     // A hop skipped the certificate check; left out unless set, and false in an older file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tls_unverified: bool,
+    // The HTML preview of `text` masks nothing more, so it may show without the secrets; an
+    // older file is never previewed.
+    #[serde(default)]
+    preview_clean: bool,
+    // `text` was scrubbed of secrets as drawn; an older file's text is checked once on read.
+    #[serde(default)]
+    drawn_checked: bool,
 }
 
 // Just enough of an entry file to read its snapshot without rebuilding the body.
@@ -476,10 +487,12 @@ impl ResponseStore {
         let Some(response) = &result.response else {
             return Ok(None);
         };
+        // Every value a live view of this send masks, so the kept copy hides no less.
         let secrets: Vec<String> = secrets
             .iter()
             .chain(result.script_sensitive_values())
             .chain(result.derived_credentials())
+            .chain(result.hidden_values())
             .cloned()
             .collect();
         let forms = Forms::new(&secrets);
@@ -875,7 +888,9 @@ impl ResponseStore {
             }
             let _guard = self.guard();
             clean &= match remasked_entry(&path) {
-                Ok(Some((entry, true))) => persist::save_json(&path, &entry).is_ok(),
+                Ok(Some((entry, true, dropped_body))) => {
+                    save_remasked(&path, &entry, dropped_body).is_ok()
+                }
                 Ok(_) => true,
                 Err(_) => false,
             };
@@ -1085,8 +1100,8 @@ impl ResponseStore {
         item: &ItemPath,
         rewrite: bool,
     ) -> Option<(Stored, bool)> {
-        let (entry, changed) = remasked_entry(json).ok()??;
-        let rewritten = changed && rewrite && persist::save_json(json, &entry).is_ok();
+        let (entry, changed, dropped_body) = remasked_entry(json).ok()??;
+        let rewritten = changed && rewrite && save_remasked(json, &entry, dropped_body).is_ok();
         let body = if entry.has_body_file {
             Some(std::fs::read(body).ok()?)
         } else {
@@ -1264,10 +1279,11 @@ fn epoch_ms(at: SystemTime) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The entry in `json`, re-masked, and whether the mask changed it; None when it is unparsable
-/// (invalid UTF-8 included) or of a foreign entry version; Err when it cannot be read, a missing
-/// file included, since the sweep must not count a send renamed away as done.
-fn remasked_entry(json: &Path) -> io::Result<Option<(Entry, bool)>> {
+/// The entry in `json`, re-masked, whether the mask changed it and whether it dropped the body
+/// file; None when it is unparsable (invalid UTF-8 included) or of a foreign entry version; Err
+/// when it cannot be read, a missing file included, since the sweep must not count a send
+/// renamed away as done.
+fn remasked_entry(json: &Path) -> io::Result<Option<(Entry, bool, bool)>> {
     let bytes = std::fs::read(json)?;
     let Ok(mut entry) = serde_json::from_slice::<Entry>(&bytes) else {
         return Ok(None);
@@ -1275,13 +1291,42 @@ fn remasked_entry(json: &Path) -> io::Result<Option<(Entry, bool)>> {
     if entry.version != ENTRY_VERSION {
         return Ok(None);
     }
+    let had_body_file = entry.has_body_file;
     let changed = entry.remask();
-    Ok(Some((entry, changed)))
+    let dropped_body = had_body_file && !entry.has_body_file;
+    Ok(Some((entry, changed, dropped_body)))
+}
+
+/// Saves the re-masked `entry` over `json`. A body file the mask dropped goes first, so a crash
+/// between leaves a send whose missing body makes it a cache miss, never a kept raw body.
+fn save_remasked(json: &Path, entry: &Entry, dropped_body: bool) -> io::Result<()> {
+    if dropped_body {
+        remove_if_present(&json.with_extension("body"))?;
+    }
+    persist::save_json(json, entry)
+}
+
+/// Whether the preview of the kept `text` shows nothing the live preview would mask: laid out
+/// with every secret matched as the preview draws it, it reads the same as without them.
+fn preview_clean(text: &str, secrets: &[String]) -> bool {
+    if text.is_empty() || secrets.iter().all(String::is_empty) {
+        return true;
+    }
+    let mask = apinata_core::SecretMask::with_shown(secrets, html_preview::shown_forms);
+    let masked = html_preview::prepare(text, &|t| mask.redact(t)).map(|p| p.markdown);
+    let plain = html_preview::prepare(text, &|t| t.to_owned()).map(|p| p.markdown);
+    masked == plain
+}
+
+/// Whether `text` holds a character a display draws as nothing, a leading byte order mark aside.
+fn draws_a_hidden_char(text: &str) -> bool {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    apinata_core::shown_text(text).chars().count() != text.chars().count()
 }
 
 /// Whether the send file `json` would be rewritten by the mask, or cannot be read to tell.
 fn needs_remask(json: &Path) -> bool {
-    remasked_entry(json).map_or(true, |e| e.is_some_and(|(_, changed)| changed))
+    remasked_entry(json).map_or(true, |e| e.is_some_and(|(_, changed, _)| changed))
 }
 
 /// Snapshot `json` with its url passwords dropped, or None when that changes nothing or it does
@@ -1389,7 +1434,6 @@ impl Entry {
             encoded_size: response.encoded_size(),
             truncated: response.truncated(),
             body_dropped,
-            text,
             has_body_file,
             masked,
             body_edited: Some(result.body_edited),
@@ -1406,6 +1450,9 @@ impl Entry {
             redirects_followed: response.redirects_followed(),
             redirect_limit_stop: response.stopped_at_redirect_limit(),
             tls_unverified: tls_unverified(response),
+            preview_clean: preview_clean(&text, secrets),
+            drawn_checked: true,
+            text,
         }
     }
 
@@ -1425,6 +1472,17 @@ impl Entry {
         self.masked_headers.dedup();
         if let Some(request) = self.request.as_deref().and_then(remasked_snapshot) {
             self.request = Some(request);
+            changed = true;
+        }
+        // Text kept before secrets were matched as drawn may hold one split by a character drawn
+        // as nothing; with the values gone, any such character costs the whole body.
+        if !self.drawn_checked {
+            if draws_a_hidden_char(&self.text) {
+                self.text = REDACTED.to_owned();
+                self.masked = true;
+                self.has_body_file = false;
+            }
+            self.drawn_checked = true;
             changed = true;
         }
         // A send kept before urls lost their username still holds one; the snapshot keeps its own.
@@ -1494,6 +1552,7 @@ impl Entry {
             }),
             masked_headers: self.masked_headers,
             tls_unverified: self.tls_unverified,
+            preview_clean: self.preview_clean,
         }
     }
 }

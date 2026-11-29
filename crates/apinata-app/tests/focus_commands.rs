@@ -174,6 +174,7 @@ fn with_body(
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     model.update(cx, |m, cx| m.restore(Arc::new(result), restored, cx));
 }

@@ -881,6 +881,7 @@ impl RequestEditor {
                 masked_headers: stored.masked_headers,
                 header_digests: stored.header_digests,
                 tls_unverified: stored.tls_unverified,
+                preview_clean: stored.preview_clean,
             };
             let result = Arc::new(stored.result);
             let _ = model.update(cx, |m, cx| m.restore(result, restored, cx));

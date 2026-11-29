@@ -243,6 +243,7 @@ fn a_kept_response_has_no_connection_card(cx: &mut TestAppContext) {
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     idle.update(cx, |m, cx| m.restore(Arc::new(kept), restored, cx));
     let s = Sent { model: idle, ..s };
@@ -337,6 +338,7 @@ fn an_unchecked_send_is_kept_and_restored_with_its_mark(cx: &mut TestAppContext)
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: stored.tls_unverified,
+        preview_clean: stored.preview_clean,
     };
     idle.update(cx, |m, cx| m.restore(Arc::new(stored.result), restored, cx));
     let s = Sent { model: idle, ..s };

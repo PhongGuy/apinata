@@ -12,7 +12,7 @@ const URL_PASSWORD: &str = "hunter2pw";
 const OLD_RAW: [&str; 3] = [URL_PASSWORD, "cookievalue1", "tok123secret"];
 const MARKER: &str = "remask.done";
 // The marker version the current sweep writes.
-const SWEEP: u32 = 3;
+const SWEEP: u32 = 4;
 
 fn ip(s: &str) -> ItemPath {
     ItemPath::new(s).unwrap()
@@ -545,4 +545,58 @@ fn a_migrated_version_1_index_holds_no_url_username(_cx: &mut TestAppContext) {
         "{index}"
     );
     assert!(!index.contains(USERNAME), "{index}");
+}
+
+// A store of one old send `k.0` of `a.yml` whose kept text is `text`, with a body file.
+fn old_text_store(dir: &Path, text: &str) -> ResponseStore {
+    let store = old_store(dir);
+    let mut entry: serde_json::Value = serde_json::from_slice(&old_entry(1000)).unwrap();
+    entry["text"] = serde_json::json!(text);
+    entry["has_body_file"] = serde_json::json!(true);
+    std::fs::write(
+        store.dir().join("k.0.json"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(store.dir().join("k.0.body"), text.as_bytes()).unwrap();
+    store
+}
+
+#[gpui_kit::test]
+fn the_sweep_wipes_an_old_text_holding_a_character_drawn_as_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = old_text_store(dir.path(), "key=s3cr3t-\u{200B}value-123");
+    sweep(&store, cx);
+    assert!(store_holds(store.dir(), "value-123").is_empty());
+    assert!(!store.dir().join("k.0.body").exists());
+    let stored = store.load_send(dir.path(), &ip("a.yml"), 0).expect("kept");
+    assert!(stored.body_masked);
+    assert!(!stored.preview_clean);
+}
+
+#[gpui_kit::test]
+fn loading_an_old_text_holding_a_character_drawn_as_nothing_wipes_it(_cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = old_text_store(dir.path(), "key=s3cr3t-\u{200B}value-123");
+    let stored = store.load_send(dir.path(), &ip("a.yml"), 0).expect("kept");
+    assert_eq!(
+        stored.result.response.expect("a response").text(),
+        "[redacted]"
+    );
+    assert!(store_holds(store.dir(), "value-123").is_empty());
+    assert!(!store.dir().join("k.0.body").exists());
+}
+
+#[gpui_kit::test]
+fn the_sweep_keeps_an_old_plain_text_with_its_preview_locked(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = old_text_store(dir.path(), "<p>plain page</p>");
+    sweep(&store, cx);
+    assert!(store.dir().join("k.0.body").exists());
+    let stored = store.load_send(dir.path(), &ip("a.yml"), 0).expect("kept");
+    assert_eq!(
+        stored.result.response.expect("a response").text(),
+        "<p>plain page</p>"
+    );
+    assert!(!stored.preview_clean);
 }

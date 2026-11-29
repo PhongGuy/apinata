@@ -2522,6 +2522,12 @@ impl RequestResult {
         self.secrets_known
     }
 
+    /// Every value the session log hides for this send, for a caller that masks kept text
+    /// as the live views do; empty for a result rebuilt from kept parts.
+    pub fn hidden_values(&self) -> &[String] {
+        &self.log_values
+    }
+
     /// [`RequestResult::redact`] for many texts, with the secrets' forms built once.
     pub fn redactor(&self) -> impl Fn(&str) -> String + '_ {
         let redactor = Redactor::new(&self.log_values);
@@ -2576,6 +2582,15 @@ mod tests {
         let rebuilt = RequestResult::from_parts(path, "a", Outcome::Passed, None, Vec::new());
         assert!(!rebuilt.secrets_known());
         assert!(!rebuilt.hides_nothing());
+    }
+
+    #[test]
+    fn hidden_values_are_the_values_the_session_log_hides() {
+        let path = ItemPath::new("a.yml").unwrap();
+        let mut result = RequestResult::from_parts(path, "a", Outcome::Passed, None, Vec::new());
+        assert!(result.hidden_values().is_empty());
+        result.log_values = vec!["tainted-value".to_owned()];
+        assert_eq!(result.hidden_values(), ["tainted-value".to_owned()]);
     }
 
     fn plan_with(load_errors: Vec<FileError>) -> RunPlan {
