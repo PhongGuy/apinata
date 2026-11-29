@@ -880,6 +880,7 @@ impl RequestEditor {
                 body_masked: stored.body_masked,
                 masked_headers: stored.masked_headers,
                 header_digests: stored.header_digests,
+                tls_unverified: stored.tls_unverified,
             };
             let result = Arc::new(stored.result);
             let _ = model.update(cx, |m, cx| m.restore(result, restored, cx));
@@ -3425,7 +3426,8 @@ impl RequestEditor {
         if view.settings.verify_tls != TlsVerify::Off {
             return None;
         }
-        let label = "Certificate checks are off for this request";
+        let label =
+            "Certificate checks are off for this request. Cookies are shared with checked sends.";
         let button = Button::new("tls-unverified-button")
             .solid_ring(cx)
             .ghost()

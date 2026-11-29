@@ -523,6 +523,7 @@ pub fn detail_text(e: &NetworkEntry) -> String {
     }
     for h in &e.hops {
         out.push(hop_label(h));
+        out.extend(h.tls().map(crate::network_cards::tls_line));
         out.extend(hop_override_label(h));
         out.extend(hop_pac_label(h));
     }
@@ -671,6 +672,19 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
                 .text_color(muted)
                 .child(text)
         });
+        let tls = h.tls().map(|tls| {
+            let text = crate::network_cards::tls_line(tls);
+            div()
+                .id(("dock-hop-tls", ix))
+                .test_support()
+                .aria_label(text.clone())
+                .text_color(if tls.verified {
+                    muted
+                } else {
+                    cx.theme().warning
+                })
+                .child(text)
+        });
         let mapped = hop_override_label(h).map(|text| {
             div()
                 .id(("dock-hop-override", ix))
@@ -688,6 +702,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
                     .child(label),
             )
             .children(timing)
+            .children(tls)
             .children(mapped)
             .children(pac)
     });

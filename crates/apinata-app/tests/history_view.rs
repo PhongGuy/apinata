@@ -35,6 +35,7 @@ fn stored(status: u16, ms: u64) -> Stored {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     }
 }
 
@@ -45,6 +46,7 @@ fn restored(ms: u64) -> Restored {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     }
 }
 
