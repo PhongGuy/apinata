@@ -1,0 +1,558 @@
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::latency::Percentiles;
+use super::options::LoadShape;
+use super::tally::ErrorTally;
+use crate::{FileError, ItemPath};
+
+/// How many requests a load run, or one of its requests, sent and how they ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoadCounts {
+    /// Requests started.
+    pub sent: u64,
+    /// Requests whose assertions and tests all passed.
+    pub passed: u64,
+    /// Requests that got a response but failed an assertion or test.
+    pub failed: u64,
+    /// Requests that ended in an error.
+    pub errored: u64,
+    /// Requests cut short when the run stopped; they have no verdict.
+    pub interrupted: u64,
+}
+
+impl LoadCounts {
+    /// passed + failed + errored: the requests that reached a verdict.
+    pub fn completed(&self) -> u64 {
+        self.passed + self.failed + self.errored
+    }
+
+    /// (failed + errored) / completed; 0 when none completed.
+    pub fn error_rate(&self) -> f64 {
+        share(self.failed + self.errored, self.completed())
+    }
+}
+
+/// One request's figures, in plan order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RequestStats {
+    /// The request file.
+    pub item: ItemPath,
+    /// How its sends ended.
+    pub counts: LoadCounts,
+    /// Its response times.
+    pub latency: Percentiles,
+}
+
+/// Why a load run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LoadStop {
+    /// Every bound was reached.
+    Completed,
+    /// The run was cancelled.
+    Cancelled,
+    /// A request was headed for a host not confirmed for the run.
+    HostRefused {
+        /// The refused host, redacted.
+        host: String,
+    },
+}
+
+/// What a load run measured. Holds no URL, header or body; error messages and the refused host
+/// arrive redacted.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LoadReport {
+    /// The settings the run used.
+    pub shape: LoadShape,
+    /// Wall time from start to stop.
+    pub elapsed: Duration,
+    /// The most users running at once.
+    pub peak_users: usize,
+    /// Iterations started.
+    pub iterations: u64,
+    /// Totals across every request.
+    pub counts: LoadCounts,
+    /// Response times across every request.
+    pub latency: Percentiles,
+    /// Figures per request, in plan order.
+    pub by_request: Vec<RequestStats>,
+    /// How many responses carried each status code.
+    pub statuses: BTreeMap<u16, u64>,
+    /// Errors grouped by kind and message.
+    pub errors: Vec<ErrorTally>,
+    /// Why the run ended.
+    pub stop: LoadStop,
+    /// Files that could not be loaded.
+    pub load_errors: Vec<FileError>,
+}
+
+impl LoadReport {
+    /// Completed requests per second of elapsed time; 0 when no time elapsed.
+    pub fn requests_per_second(&self) -> f64 {
+        let secs = self.elapsed.as_secs_f64();
+        if secs == 0.0 {
+            0.0
+        } else {
+            self.counts.completed() as f64 / secs
+        }
+    }
+
+    /// The report as plain text for a terminal, one fact per line.
+    pub fn to_text(&self) -> String {
+        let c = &self.counts;
+        let done = c.completed();
+        let mut lines = vec![format!("Load test: {}, closed model", self.settings())];
+        for error in &self.load_errors {
+            lines.push(format!("Could not load: {error}"));
+        }
+        lines.push(format!(
+            "Requests: {} sent over {} iterations in {:.1}s, {:.1}/s",
+            c.sent,
+            self.iterations,
+            self.elapsed.as_secs_f64(),
+            self.requests_per_second()
+        ));
+        lines.push(format!(
+            "Passed: {} ({:.1}%)  Failed: {} ({:.1}%)  Errored: {} ({:.1}%)  Interrupted: {}",
+            c.passed,
+            percent(c.passed, done),
+            c.failed,
+            percent(c.failed, done),
+            c.errored,
+            percent(c.errored, done),
+            c.interrupted
+        ));
+        lines.push(format!("Latency ms: {}", quantiles_text(&self.latency)));
+        if !self.statuses.is_empty() {
+            let statuses: Vec<String> = self
+                .statuses
+                .iter()
+                .map(|(code, n)| format!("{code} x{n}"))
+                .collect();
+            lines.push(format!("Statuses: {}", statuses.join(", ")));
+        }
+        if !self.errors.is_empty() {
+            lines.push("Errors:".into());
+            for tally in &self.errors {
+                lines.push(format!(
+                    "  {} x{}: {} (first in {})",
+                    kind_name(tally),
+                    tally.count,
+                    tally.message,
+                    tally.first_item
+                ));
+            }
+        }
+        if !self.by_request.is_empty() {
+            lines.push("Per request:".into());
+            for stats in &self.by_request {
+                let c = &stats.counts;
+                lines.push(format!(
+                    "  {}  sent {}  passed {}  failed {}  errored {}  {}",
+                    stats.item,
+                    c.sent,
+                    c.passed,
+                    c.failed,
+                    c.errored,
+                    quantiles_text(&stats.latency)
+                ));
+            }
+        }
+        match &self.stop {
+            LoadStop::Completed => {}
+            LoadStop::Cancelled => lines.push("Stopped: cancelled".into()),
+            LoadStop::HostRefused { host } => lines.push(format!(
+                "Stopped: host `{host}` is not confirmed for this load run"
+            )),
+        }
+        let mut text = lines.join("\n");
+        text.push('\n');
+        text
+    }
+
+    /// Pretty-printed with a trailing newline.
+    pub fn to_json(&self) -> String {
+        let stop = match &self.stop {
+            LoadStop::Completed => json!({"reason": "completed"}),
+            LoadStop::Cancelled => json!({"reason": "cancelled"}),
+            LoadStop::HostRefused { host } => json!({"reason": "host_refused", "host": host}),
+        };
+        let statuses: serde_json::Map<String, Value> = self
+            .statuses
+            .iter()
+            .map(|(code, n)| (code.to_string(), json!(n)))
+            .collect();
+        let value = json!({
+            "model": "closed",
+            "users": self.shape.users,
+            "ramp_up_ms": whole_ms(self.shape.ramp_up),
+            "duration_ms": self.shape.duration.map(whole_ms),
+            "iteration_limit": self.shape.iterations,
+            "elapsed_ms": ms(self.elapsed),
+            "peak_users": self.peak_users,
+            "iterations": self.iterations,
+            "requests_per_second": self.requests_per_second(),
+            "error_rate": self.counts.error_rate(),
+            "counts": counts_json(&self.counts),
+            "latency_ms": latency_json(&self.latency),
+            "by_request": self.by_request.iter().map(|s| json!({
+                "item": s.item.as_str(),
+                "counts": counts_json(&s.counts),
+                "latency_ms": latency_json(&s.latency),
+            })).collect::<Vec<_>>(),
+            "statuses": statuses,
+            "errors": self.errors.iter().map(|t| json!({
+                "kind": kind_name(t),
+                "message": t.message,
+                "count": t.count,
+                "first_item": t.first_item.as_str(),
+            })).collect::<Vec<_>>(),
+            "stop": stop,
+            "load_errors": self.load_errors.iter().map(|e| json!({
+                "path": e.path().display().to_string(),
+                "message": e.message(),
+            })).collect::<Vec<_>>(),
+        });
+        // Every number is finite thanks to the rate guards, so serializing cannot fail.
+        let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+
+    /// 130 when cancelled; else 1 for a refused host, any failed or errored request or any
+    /// load error; else 0.
+    pub fn exit_code(&self) -> u8 {
+        let failed = self.counts.failed + self.counts.errored > 0;
+        match self.stop {
+            LoadStop::Cancelled => 130,
+            LoadStop::HostRefused { .. } => 1,
+            LoadStop::Completed if failed || !self.load_errors.is_empty() => 1,
+            LoadStop::Completed => 0,
+        }
+    }
+
+    /// The header's settings phrase: users, an optional ramp-up and the bounds.
+    fn settings(&self) -> String {
+        let shape = &self.shape;
+        let mut out = match shape.users {
+            1 => "1 user".to_string(),
+            n => format!("{n} users"),
+        };
+        if !shape.ramp_up.is_zero() {
+            let _ = write!(out, ", ramp-up {}", setting_secs(shape.ramp_up));
+        }
+        match (shape.duration, shape.iterations) {
+            (Some(d), Some(n)) => {
+                let _ = write!(out, ", for {} or up to {n} iterations", setting_secs(d));
+            }
+            (Some(d), None) => {
+                let _ = write!(out, ", for {}", setting_secs(d));
+            }
+            (None, Some(n)) => {
+                let _ = write!(out, ", up to {n} iterations");
+            }
+            (None, None) => {}
+        }
+        out
+    }
+}
+
+/// `part / whole`, or 0 when the whole is empty, so no NaN reaches a rendering.
+fn share(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        part as f64 / whole as f64
+    }
+}
+
+fn percent(part: u64, whole: u64) -> f64 {
+    share(part, whole) * 100.0
+}
+
+/// A setting prints as whole seconds when it has no fraction, else with one decimal.
+fn setting_secs(d: Duration) -> String {
+    if d.subsec_nanos() == 0 {
+        format!("{}s", d.as_secs())
+    } else {
+        format!("{:.1}s", d.as_secs_f64())
+    }
+}
+
+/// Milliseconds via whole microseconds, which stays exact where seconds times 1000 can drift.
+fn ms(d: Duration) -> f64 {
+    d.as_micros() as f64 / 1000.0
+}
+
+fn whole_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A tally folded past the cap has no kind and reads as `other`.
+fn kind_name(tally: &ErrorTally) -> &'static str {
+    tally.kind.map_or("other", |kind| kind.as_str())
+}
+
+fn quantiles_text(p: &Percentiles) -> String {
+    format!(
+        "p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}",
+        ms(p.p50),
+        ms(p.p95),
+        ms(p.p99),
+        ms(p.max)
+    )
+}
+
+fn counts_json(c: &LoadCounts) -> Value {
+    json!({
+        "sent": c.sent,
+        "passed": c.passed,
+        "failed": c.failed,
+        "errored": c.errored,
+        "interrupted": c.interrupted,
+    })
+}
+
+fn latency_json(p: &Percentiles) -> Value {
+    json!({
+        "min": ms(p.min),
+        "mean": ms(p.mean),
+        "p50": ms(p.p50),
+        "p95": ms(p.p95),
+        "p99": ms(p.p99),
+        "max": ms(p.max),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load::tally::LoadErrorKind;
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn path(rel: &str) -> ItemPath {
+        ItemPath::new(rel).unwrap()
+    }
+
+    fn pct(base: u64) -> Percentiles {
+        Percentiles {
+            min: ms(base),
+            mean: ms(base * 2),
+            p50: ms(base * 2),
+            p95: ms(base * 4),
+            p99: ms(base * 5),
+            max: ms(base * 6),
+        }
+    }
+
+    fn counts(passed: u64, failed: u64, errored: u64, interrupted: u64) -> LoadCounts {
+        LoadCounts {
+            sent: passed + failed + errored + interrupted,
+            passed,
+            failed,
+            errored,
+            interrupted,
+        }
+    }
+
+    fn fixture() -> LoadReport {
+        LoadReport {
+            shape: LoadShape {
+                users: 4,
+                ramp_up: ms(2000),
+                duration: Some(ms(10_000)),
+                iterations: None,
+            },
+            elapsed: ms(10_000),
+            peak_users: 4,
+            iterations: 30,
+            counts: counts(50, 6, 4, 1),
+            latency: pct(10),
+            by_request: vec![
+                RequestStats {
+                    item: path("users/list.yml"),
+                    counts: counts(30, 0, 0, 1),
+                    latency: pct(10),
+                },
+                RequestStats {
+                    item: path("users/create.yml"),
+                    counts: counts(20, 6, 4, 0),
+                    latency: pct(20),
+                },
+            ],
+            statuses: BTreeMap::from([(200, 50), (500, 6)]),
+            errors: vec![ErrorTally {
+                kind: Some(LoadErrorKind::Transport),
+                message: "connection refused".into(),
+                count: 4,
+                first_item: path("users/create.yml"),
+            }],
+            stop: LoadStop::Completed,
+            load_errors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rates_are_shares_of_completed_requests() {
+        let report = fixture();
+        assert_eq!(report.counts.completed(), 60);
+        assert_eq!(report.requests_per_second(), 6.0);
+        assert_eq!(report.counts.error_rate(), 10.0 / 60.0);
+    }
+
+    #[test]
+    fn rates_are_zero_when_nothing_completed_or_no_time_passed() {
+        let mut report = fixture();
+        report.counts = counts(0, 0, 0, 3);
+        report.elapsed = Duration::ZERO;
+        assert_eq!(report.counts.error_rate(), 0.0);
+        assert_eq!(report.requests_per_second(), 0.0);
+        let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["error_rate"], json!(0.0));
+        assert_eq!(json["requests_per_second"], json!(0.0));
+    }
+
+    #[test]
+    fn the_text_report_reads_top_down() {
+        let expected = "\
+Load test: 4 users, ramp-up 2s, for 10s, closed model
+Requests: 61 sent over 30 iterations in 10.0s, 6.0/s
+Passed: 50 (83.3%)  Failed: 6 (10.0%)  Errored: 4 (6.7%)  Interrupted: 1
+Latency ms: p50 20.00  p95 40.00  p99 50.00  max 60.00
+Statuses: 200 x50, 500 x6
+Errors:
+  transport x4: connection refused (first in users/create.yml)
+Per request:
+  users/list.yml  sent 31  passed 30  failed 0  errored 0  p50 20.00  p95 40.00  p99 50.00  max 60.00
+  users/create.yml  sent 30  passed 20  failed 6  errored 4  p50 40.00  p95 80.00  p99 100.00  max 120.00
+";
+        assert_eq!(fixture().to_text(), expected);
+    }
+
+    #[test]
+    fn the_text_header_names_each_bound_and_the_stop() {
+        let mut report = fixture();
+        report.shape = LoadShape {
+            users: 1,
+            ramp_up: Duration::ZERO,
+            duration: None,
+            iterations: Some(100),
+        };
+        report.stop = LoadStop::HostRefused {
+            host: "remote.test".into(),
+        };
+        report.statuses.clear();
+        report.errors.clear();
+        report.load_errors = vec![FileError::new(Path::new("bad.yml"), "not YAML")];
+        let text = report.to_text();
+        assert!(text.starts_with("Load test: 1 user, up to 100 iterations, closed model\nCould not load: bad.yml: not YAML\n"), "{text}");
+        assert!(
+            text.ends_with("Stopped: host `remote.test` is not confirmed for this load run\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Statuses:") && !text.contains("Errors:"),
+            "{text}"
+        );
+        report.shape = LoadShape {
+            users: 2,
+            ramp_up: ms(1500),
+            duration: Some(ms(90_000)),
+            iterations: Some(5),
+        };
+        report.stop = LoadStop::Cancelled;
+        let text = report.to_text();
+        assert!(
+            text.starts_with(
+                "Load test: 2 users, ramp-up 1.5s, for 90s or up to 5 iterations, closed model\n"
+            ),
+            "{text}"
+        );
+        assert!(text.ends_with("Stopped: cancelled\n"), "{text}");
+    }
+
+    #[test]
+    fn the_json_report_has_every_field_in_snake_case() {
+        let latency = |b: f64| json!({"min": b, "mean": b * 2.0, "p50": b * 2.0, "p95": b * 4.0, "p99": b * 5.0, "max": b * 6.0});
+        let counts = |p: u64, f: u64, e: u64, i: u64| json!({"sent": p + f + e + i, "passed": p, "failed": f, "errored": e, "interrupted": i});
+        let expected = json!({
+            "model": "closed",
+            "users": 4,
+            "ramp_up_ms": 2000,
+            "duration_ms": 10000,
+            "iteration_limit": null,
+            "elapsed_ms": 10000.0,
+            "peak_users": 4,
+            "iterations": 30,
+            "requests_per_second": 6.0,
+            "error_rate": 10.0 / 60.0,
+            "counts": counts(50, 6, 4, 1),
+            "latency_ms": latency(10.0),
+            "by_request": [
+                {"item": "users/list.yml", "counts": counts(30, 0, 0, 1), "latency_ms": latency(10.0)},
+                {"item": "users/create.yml", "counts": counts(20, 6, 4, 0), "latency_ms": latency(20.0)},
+            ],
+            "statuses": {"200": 50, "500": 6},
+            "errors": [{"kind": "transport", "message": "connection refused", "count": 4, "first_item": "users/create.yml"}],
+            "stop": {"reason": "completed"},
+            "load_errors": [],
+        });
+        let text = fixture().to_json();
+        assert!(text.ends_with("}\n"), "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+    }
+
+    #[test]
+    fn the_json_stop_names_the_reason_and_folded_errors_are_other() {
+        let mut report = fixture();
+        report.stop = LoadStop::HostRefused {
+            host: "remote.test".into(),
+        };
+        report.errors[0].kind = None;
+        report.load_errors = vec![FileError::new(Path::new("bad.yml"), "not YAML")];
+        let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(
+            json["stop"],
+            json!({"reason": "host_refused", "host": "remote.test"})
+        );
+        assert_eq!(json["errors"][0]["kind"], json!("other"));
+        assert_eq!(
+            json["load_errors"],
+            json!([{"path": "bad.yml", "message": "not YAML"}])
+        );
+        report.stop = LoadStop::Cancelled;
+        let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["stop"], json!({"reason": "cancelled"}));
+    }
+
+    #[test]
+    fn the_exit_code_is_clean_only_without_failures() {
+        let mut report = fixture();
+        assert_eq!(report.exit_code(), 1);
+        report.counts = counts(10, 0, 0, 2);
+        assert_eq!(report.exit_code(), 0);
+        report.stop = LoadStop::HostRefused {
+            host: "remote.test".into(),
+        };
+        assert_eq!(report.exit_code(), 1);
+        report.stop = LoadStop::Cancelled;
+        report.counts = counts(10, 3, 0, 0);
+        assert_eq!(report.exit_code(), 130);
+        report.stop = LoadStop::Completed;
+        report.counts = counts(10, 0, 0, 0);
+        report.load_errors = vec![FileError::new(Path::new("bad.yml"), "not YAML")];
+        assert_eq!(report.exit_code(), 1);
+    }
+}

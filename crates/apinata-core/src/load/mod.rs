@@ -6,8 +6,10 @@
 
 mod latency;
 mod options;
+mod report;
 mod tally;
 
 pub use latency::Percentiles;
 pub use options::{LoadError, LoadOptions, LoadShape, MAX_USERS};
+pub use report::{LoadCounts, LoadReport, LoadStop, RequestStats};
 pub use tally::{ErrorTally, LoadErrorKind};
