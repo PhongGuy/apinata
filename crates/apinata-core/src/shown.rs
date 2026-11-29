@@ -68,6 +68,12 @@ impl Drawn {
     }
 }
 
+// Whether byte `b` is ASCII that a display draws as itself: anything but a hidden control.
+// A byte test, so plain ASCII text skips the Unicode tables.
+fn draws_as_is(b: u8) -> bool {
+    b.is_ascii() && (!b.is_ascii_control() || matches!(b, b'\t' | b'\n' | b'\r'))
+}
+
 /// A text's drawn form, ASCII upper-cased, with the way back to the text's own byte offsets,
 /// so a secret found in what a display draws masks the bytes that draw it.
 pub(crate) struct Shown<'a> {
@@ -82,10 +88,7 @@ impl<'a> Shown<'a> {
     pub(crate) fn new(text: &'a str) -> Shown<'a> {
         let mut folded = String::with_capacity(text.len());
         let mut marks = Vec::new();
-        if text
-            .bytes()
-            .all(|b| b.is_ascii() && shown_char(char::from(b)) == Some(char::from(b)))
-        {
+        if text.bytes().all(draws_as_is) {
             folded.push_str(&text.to_ascii_uppercase());
             return Shown {
                 text,
@@ -195,5 +198,19 @@ impl<'a> Shown<'a> {
             };
         }
         spans
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ascii_fast_path_keeps_exactly_the_bytes_drawn_as_themselves() {
+        for b in 0..=u8::MAX {
+            let c = char::from(b);
+            let as_is = b.is_ascii() && shown_char(c) == Some(c);
+            assert_eq!(draws_as_is(b), as_is, "byte {b:#04x}");
+        }
     }
 }
