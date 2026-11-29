@@ -644,6 +644,50 @@ fn a_secret_spelled_with_xml_named_entities_is_masked_in_the_filter_output(
 }
 
 #[gpui_kit::test]
+fn a_secret_in_a_matched_xml_element_is_masked_in_the_filter_output(cx: &mut TestAppContext) {
+    // The element is written back with `&amp;`, which the mask must still find.
+    let body = "<r><k>&#115;3cr/et&amp;val-123</k></r>";
+    let (shown, copied) = filtered(cx, body, "application/xml", "//k");
+    for text in [&shown, &copied] {
+        assert!(!text.contains("s3cr/et&amp;val-123"), "{text}");
+        assert!(!text.contains(ESCAPED), "{text}");
+        assert!(text.contains("<k>[redacted]</k>"), "{text}");
+    }
+}
+
+#[gpui_kit::test]
+fn filter_output_too_long_for_the_editor_is_masked_in_its_rows_and_copy(cx: &mut TestAppContext) {
+    use apinata_app::body_view::Shown;
+    let item = format!(r#"{{"k":"{U}0073{U}0033cr/et&val-123"}}"#);
+    let body = format!("[{}]", vec![item; 25_000].join(","));
+    let response = ResponseTemplate::new(200).set_body_raw(body, "application/json");
+    let fx = setup_secret(cx, ResponseTab::Body, response, ESCAPED);
+    cx.run_until_parked();
+    let view = body_of(cx, &fx);
+    cx.update_window(fx.win, |_, w, cx| {
+        view.update(cx, |b, cx| b.set_filter("$[*].k", w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, fx.win);
+    assert!(matches!(
+        view.read_with(cx, |b, _| b.shown()),
+        Shown::Lines(_)
+    ));
+    let rows = view.read_with(cx, |b, _| {
+        b.shown_rows()
+            .iter()
+            .map(|r| r.to_string())
+            .collect::<String>()
+    });
+    assert!(!rows.contains(ESCAPED));
+    assert!(rows.contains("[redacted]"));
+    let copied = body_copy(cx, &fx);
+    assert!(!copied.contains(ESCAPED));
+    assert!(copied.contains("[redacted]"));
+}
+
+#[gpui_kit::test]
 fn a_revealed_body_shows_the_decoded_secret_in_the_filter_output(cx: &mut TestAppContext) {
     // The plain copy gives the body an eye; the escaped one is what the filter decodes.
     let body = format!(r#"{{"p":"s3cr/et&val-123","k":"{U}0073{U}0033cr/et&val-123"}}"#);
