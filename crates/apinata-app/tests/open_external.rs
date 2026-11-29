@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use apinata_app::body_view::BodyView;
 use apinata_app::body_view::{
-    MASKED, OPEN_PAGE_TIP, OPEN_PREVIEW_TIP, SIMPLIFIED_NOTE, SVG_SECRET_TIP, UNSENT_OPEN_TIP,
+    BINARY_SECRET_TIP, MASKED, OPEN_PAGE_TIP, OPEN_PREVIEW_TIP, SIMPLIFIED_NOTE, SVG_SECRET_TIP,
+    UNSENT_OPEN_TIP,
 };
 use apinata_app::open_external::{
     self, FileOpener, INERT_CSP, OPEN_DIR_PREFIX, extension, inert_html,
@@ -185,7 +186,8 @@ fn a_stale_dir_is_pruned_even_when_its_pid_is_live(cx: &mut TestAppContext) {
 fn open_writes_a_private_file_and_calls_the_opener(cx: &mut TestAppContext) {
     let base = tempfile::tempdir().unwrap();
     let (dir, seen) = installed_dir(cx, &base);
-    let (win, view) = host(cx, pdf(body(), false));
+    let (sent, _keep) = plain_send(cx, "application/pdf", &body());
+    let (win, view) = host(cx, sent);
     assert!(cx.update(|cx| view.read(cx).can_open(cx)));
     let disabled = cx
         .update_window(win, |_, w, cx| {
@@ -232,6 +234,11 @@ fn a_truncated_body_cannot_be_opened(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(disabled, Some(true), "the button is offered, disabled");
     assert!(!cx.update(|cx| view.read(cx).can_open(cx)));
+    // The cut is the reason given, ahead of the restored result's unknown secrets.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.open_tooltip()),
+        Some("The body was cut at the size limit, so it cannot be opened")
+    );
     click_open(cx, win);
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -241,7 +248,8 @@ fn a_lost_session_dir_is_replaced_by_a_fresh_one(cx: &mut TestAppContext) {
     let base = tempfile::tempdir().unwrap();
     let (old, seen) = installed_dir(cx, &base);
     std::fs::remove_dir_all(&old).unwrap();
-    let (win, _view) = host(cx, pdf(body(), false));
+    let (sent, _keep) = plain_send(cx, "application/pdf", &body());
+    let (win, _view) = host(cx, sent);
     click_open(cx, win);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "the open still reaches the opener");
@@ -273,7 +281,8 @@ fn a_recreated_dir_with_the_session_name_is_not_trusted(cx: &mut TestAppContext)
     std::fs::create_dir(&impostor).unwrap();
     std::fs::remove_dir_all(&old).unwrap();
     std::fs::rename(&impostor, &old).unwrap();
-    let (win, _view) = host(cx, pdf(body(), false));
+    let (sent, _keep) = plain_send(cx, "application/pdf", &body());
+    let (win, _view) = host(cx, sent);
     click_open(cx, win);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
@@ -624,7 +633,8 @@ fn no_active_file(seen: &[PathBuf], dir: &std::path::Path) {
 fn an_invalid_utf8_html_body_opens_only_as_raw_bytes(cx: &mut TestAppContext) {
     let base = tempfile::tempdir().unwrap();
     let (dir, seen) = installed_dir(cx, &base);
-    let (win, _view) = host(cx, typed("text/html", b"<script>x</script>\xff", false));
+    let (sent, _keep) = plain_send(cx, "text/html", b"<script>x</script>\xff");
+    let (win, _view) = host(cx, sent);
     assert!(present(cx, win, "body-open"), "offered as a binary body");
     click_open(cx, win);
     let seen = seen.lock().unwrap().clone();
@@ -825,4 +835,72 @@ fn a_simplified_page_keeps_only_data_images_and_safe_links() {
     for bad in ["[x](javascript:alert(1))", "![x](file:///etc/passwd)"] {
         assert_eq!(open_external::simplified_html(bad, false), None, "{bad}");
     }
+}
+
+#[gpui_kit::test]
+fn a_binary_body_from_a_send_with_secrets_is_not_opened(cx: &mut TestAppContext) {
+    // Raw bytes cannot be masked reliably, so the lock follows the send, not a scan: a body
+    // without the secret's text locks as well.
+    let base = tempfile::tempdir().unwrap();
+    let (dir, seen) = installed_dir(cx, &base);
+    for (ct, body) in [
+        ("application/pdf", format!("%PDF-1.4 token {SECRET}")),
+        (
+            "application/zip",
+            "PK\u{3}\u{4}\0 no secret text here".to_owned(),
+        ),
+    ] {
+        let (result, _keep) = secret_send(cx, ct, body);
+        let (win, view) = host(cx, result);
+        assert_eq!(
+            open_label(cx, win).as_deref(),
+            Some("Open with system app"),
+            "{ct}: offered, but locked"
+        );
+        assert!(!cx.update(|cx| view.read(cx).can_open(cx)), "{ct}");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.open_tooltip()),
+            Some(BINARY_SECRET_TIP),
+            "{ct}"
+        );
+        click_open(cx, win);
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "nothing written"
+    );
+}
+
+#[gpui_kit::test]
+fn a_restored_binary_body_whose_secrets_are_unknown_is_not_opened(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    let (dir, seen) = installed_dir(cx, &base);
+    let (win, view) = host(cx, pdf(body(), false));
+    assert!(present(cx, win, "body-open"), "offered, but locked");
+    assert!(!cx.update(|cx| view.read(cx).can_open(cx)));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.open_tooltip()),
+        Some(UNSENT_OPEN_TIP)
+    );
+    click_open(cx, win);
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "nothing written"
+    );
+}
+
+#[test]
+fn the_lock_tooltips_name_no_single_open_path() {
+    // One wording serves both the browser and the system app.
+    assert!(!UNSENT_OPEN_TIP.contains("browser"), "{UNSENT_OPEN_TIP}");
+    assert!(BINARY_SECRET_TIP.contains("secret"), "{BINARY_SECRET_TIP}");
+    assert!(
+        BINARY_SECRET_TIP.contains("Save body"),
+        "{BINARY_SECRET_TIP}"
+    );
 }
