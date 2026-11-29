@@ -13,6 +13,10 @@ use gpui_kit::{App, AppContext as _, Global, Task};
 /// Opens a file in its default app; only `main.rs` installs `App::open_with_system`.
 pub type FileOpener = Arc<dyn Fn(&Path, &mut App)>;
 
+/// The line atop a page opened as the preview's simplified copy.
+pub const SIMPLIFIED_NOTE: &str =
+    "Simplified copy: the page's own styling is left out so secrets stay hidden";
+
 /// The name prefix of each process's private directory under the base.
 pub const OPEN_DIR_PREFIX: &str = "apinata-open-";
 
@@ -57,6 +61,32 @@ fn srcdoc_escape(body: &str) -> String {
         }
     }
     out
+}
+
+/// The preview's Markdown for a page as an HTML body for [`inert_html`], under the
+/// [`SIMPLIFIED_NOTE`] line: only the text the preview shows, with no raw HTML, author
+/// styling or attributes. `cut` says only the page's start is there. `None` if it fails.
+pub fn simplified_html(markdown: &str, cut: bool) -> Option<String> {
+    use markdown::{CompileOptions, Options, ParseOptions};
+    // Raw HTML stays escaped; the preview's only URLs are its checked data: images, which
+    // the default protocol list (http and https only) would drop.
+    let options = Options {
+        parse: ParseOptions::gfm(),
+        compile: CompileOptions {
+            allow_dangerous_html: false,
+            allow_dangerous_protocol: true,
+            ..CompileOptions::gfm()
+        },
+    };
+    let body = markdown::to_html_with_options(markdown, &options).ok()?;
+    let start = if cut {
+        " Only the page's start is shown."
+    } else {
+        ""
+    };
+    Some(format!(
+        "<!doctype html><meta charset=\"utf-8\"><style>body{{font-family:sans-serif;max-width:60em;margin:1em auto;padding:0 1em}}img{{max-width:100%}}.note{{opacity:.7}}</style><p class=\"note\">{SIMPLIFIED_NOTE}{start}</p>\n{body}"
+    ))
 }
 
 /// An SVG body as an inert HTML page showing it as a data: image, where SVG runs no script and
@@ -183,13 +213,14 @@ pub fn open_bytes(
         "html" | "svg" => "bin",
         ext => ext,
     };
-    open_made(ext, move || bytes, cx)
+    open_made(ext, move || Ok(bytes), cx)
 }
 
 /// [`open_bytes`] for a page `make` builds off the main thread (where redaction and wrapping
-/// cost nothing on the UI), always written as a `.html` file.
+/// cost nothing on the UI), always written as a `.html` file. An `Err` from `make` writes
+/// nothing and comes back as the open's error.
 pub fn open_page(
-    make: impl FnOnce() -> String + Send + 'static,
+    make: impl FnOnce() -> Result<String, String> + Send + 'static,
     cx: &mut App,
 ) -> Task<Result<(), String>> {
     open_made("html", make, cx)
@@ -198,7 +229,7 @@ pub fn open_page(
 // The shared write-then-open path: `make` runs on the background thread that writes its output.
 fn open_made<B: AsRef<[u8]>>(
     ext: &'static str,
-    make: impl FnOnce() -> B + Send + 'static,
+    make: impl FnOnce() -> Result<B, String> + Send + 'static,
     cx: &mut App,
 ) -> Task<Result<(), String>> {
     let state = cx.try_global::<OpenExternal>();
@@ -214,7 +245,8 @@ fn open_made<B: AsRef<[u8]>>(
             Ok(meta) if meta.is_dir() && identity(&meta) == dir.identity => dir,
             _ => create_session_dir(&base)?,
         };
-        write_private(&dir.path, ext, make().as_ref()).map(|path| (dir, path))
+        let bytes = make().map_err(std::io::Error::other)?;
+        write_private(&dir.path, ext, bytes.as_ref()).map(|path| (dir, path))
     });
     cx.spawn(async move |cx| {
         let (dir, path) = write.await.map_err(|e| e.to_string())?;
