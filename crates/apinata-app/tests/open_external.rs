@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use apinata_app::body_view::BodyView;
-use apinata_app::body_view::{MASKED, OPEN_PAGE_TIP};
+use apinata_app::body_view::{
+    MASKED, OPEN_PAGE_TIP, OPEN_PREVIEW_TIP, SIMPLIFIED_NOTE, SVG_SECRET_TIP, UNSENT_OPEN_TIP,
+};
 use apinata_app::open_external::{
     self, FileOpener, INERT_CSP, OPEN_DIR_PREFIX, extension, inert_html,
 };
@@ -363,7 +365,8 @@ fn a_hostile_html_body_opened_by_click_stays_framed(cx: &mut TestAppContext) {
     let body = HOSTILE[1];
     let base = tempfile::tempdir().unwrap();
     let (_dir, seen) = installed_dir(cx, &base);
-    let (win, _view) = host(cx, typed("text/html", body.as_bytes(), false));
+    let (result, _keep) = plain_send(cx, "text/html", body.as_bytes());
+    let (win, _view) = host(cx, result);
     click_open(cx, win);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
@@ -425,12 +428,15 @@ const PAGE: &str = "<!doctype html><html><body><h1>Hi</h1><script>alert(1)</scri
 fn an_html_body_opens_as_an_inert_page(cx: &mut TestAppContext) {
     let base = tempfile::tempdir().unwrap();
     let (dir, seen) = installed_dir(cx, &base);
-    let (win, view) = host(
-        cx,
-        typed("text/html; charset=utf-8", PAGE.as_bytes(), false),
-    );
+    // A send that used no secret opens the whole page.
+    let (result, _keep) = plain_send(cx, "text/html; charset=utf-8", PAGE.as_bytes());
+    let (win, view) = host(cx, result);
     assert!(cx.update(|cx| view.read(cx).can_open(cx)));
     assert_eq!(open_label(cx, win).as_deref(), Some("Open in browser"));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.open_tooltip()),
+        Some(OPEN_PAGE_TIP)
+    );
     click_open(cx, win);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
@@ -524,7 +530,8 @@ fn an_svg_body_opens_as_an_image_in_an_html_page(cx: &mut TestAppContext) {
     use base64::Engine as _;
     let base = tempfile::tempdir().unwrap();
     let (dir, seen) = installed_dir(cx, &base);
-    let (win, view) = host(cx, typed("image/svg+xml", SVG.as_bytes(), false));
+    let (result, _keep) = plain_send(cx, "image/svg+xml", SVG.as_bytes());
+    let (win, view) = host(cx, result);
     assert!(cx.update(|cx| view.read(cx).can_open(cx)));
     assert_eq!(open_label(cx, win).as_deref(), Some("Open in browser"));
     click_open(cx, win);
@@ -598,35 +605,6 @@ const PNG: &[u8] = &[
     1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89,
 ];
 
-#[gpui_kit::test]
-fn an_opened_svg_page_holds_no_secret(cx: &mut TestAppContext) {
-    use base64::Engine as _;
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><text>{SECRET}</text></svg>"#);
-    let (result, _keep) = secret_send(cx, "image/svg+xml", svg);
-    let base = tempfile::tempdir().unwrap();
-    let (_dir, seen) = installed_dir(cx, &base);
-    let (win, view) = host(cx, result);
-    assert!(cx.update(|cx| view.read(cx).can_open(cx)));
-    click_open(cx, win);
-    let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1);
-    let written = std::fs::read_to_string(&seen[0]).unwrap();
-    let b64 = written
-        .split("data:image/svg+xml;base64,")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("a data: image");
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .unwrap();
-    let decoded = String::from_utf8(decoded).unwrap();
-    assert!(!decoded.contains(SECRET), "{decoded}");
-    assert!(
-        decoded.contains(&format!("<text>{MASKED}</text>")),
-        "{decoded}"
-    );
-}
-
 // Whatever the opener received, never as a page a browser would run.
 fn no_active_file(seen: &[PathBuf], dir: &std::path::Path) {
     for path in seen {
@@ -693,4 +671,158 @@ fn a_previewed_html_page_holds_no_secret(cx: &mut TestAppContext) {
     // The page text is escaped for its Markdown layout, brackets included.
     assert_eq!(MASKED, "[redacted]");
     assert!(html.contains("token \\[redacted\\]"), "{html}");
+}
+
+// The text a browser draws from `page`'s srcdoc, roughly: tags dropped, the references the
+// fixtures use decoded, and the characters a browser draws as nothing left out.
+fn drawn_text(page: &str) -> String {
+    let srcdoc = page.split("srcdoc=\"").nth(1).expect("a srcdoc frame");
+    let html = unescaped(srcdoc.split('"').next().unwrap());
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text.replace("&#101;", "e").replace("&amp;", "&");
+    text.chars()
+        .filter(|c| !matches!(c, '\u{200B}' | '\u{AD}'))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn an_opened_html_page_never_draws_a_split_secret(cx: &mut TestAppContext) {
+    let page = concat!(
+        "<html><head><style>i::before{content:\"s3cr3t-\"}</style></head><body>",
+        "<p>tag s3cr3t-<b>value-123</b></p>",
+        "<p>ref s3cr3t-valu&#101;-123</p>",
+        "<p>gap s3cr3t-\u{200B}value-123</p>",
+        "<p>shy s3cr3t-\u{AD}value-123</p>",
+        "<p>css <i>value-123</i></p>",
+        "</body></html>"
+    );
+    let (result, _keep) = secret_send(cx, "text/html", page.to_owned());
+    let base = tempfile::tempdir().unwrap();
+    let (_dir, seen) = installed_dir(cx, &base);
+    let (win, view) = host(cx, result);
+    click_open(cx, win);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let written = std::fs::read_to_string(&seen[0]).unwrap();
+    assert!(written.starts_with(&prefix()), "still the inert wrapper");
+    let drawn = drawn_text(&written);
+    assert!(!drawn.contains(SECRET), "{drawn}");
+    assert!(drawn.contains(SIMPLIFIED_NOTE), "{drawn}");
+    assert_eq!(drawn.matches(MASKED).count(), 4, "{drawn}");
+    // The page's own styling never reaches the browser, where it could put a secret together.
+    assert!(!written.contains("::before"), "{written}");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.open_tooltip()),
+        Some(OPEN_PREVIEW_TIP),
+        "the tooltip says the page's styling is left out"
+    );
+}
+
+#[gpui_kit::test]
+fn an_svg_that_could_show_a_secret_is_not_opened(cx: &mut TestAppContext) {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><text>s3cr3t-<tspan>value-123</tspan></text></svg>"#;
+    let (result, _keep) = secret_send(cx, "image/svg+xml", svg.to_owned());
+    let base = tempfile::tempdir().unwrap();
+    let (dir, seen) = installed_dir(cx, &base);
+    let (win, view) = host(cx, result);
+    assert!(present(cx, win, "body-open"), "offered, but locked");
+    assert!(!cx.update(|cx| view.read(cx).can_open(cx)));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.open_tooltip()),
+        Some(SVG_SECRET_TIP)
+    );
+    click_open(cx, win);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.is_empty());
+    no_active_file(&seen, &dir);
+}
+
+#[gpui_kit::test]
+fn a_restored_page_whose_secrets_are_unknown_is_not_opened(cx: &mut TestAppContext) {
+    // A response rebuilt from kept parts no longer knows the values its send hid.
+    let base = tempfile::tempdir().unwrap();
+    let (dir, seen) = installed_dir(cx, &base);
+    for (ct, body) in [
+        ("text/html", "<p>s3cr3t-<b>value-123</b></p>"),
+        ("image/svg+xml", SVG),
+    ] {
+        let (win, view) = host(cx, typed(ct, body.as_bytes(), false));
+        assert!(present(cx, win, "body-open"), "{ct}: offered, but locked");
+        assert!(!cx.update(|cx| view.read(cx).can_open(cx)), "{ct}");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.open_tooltip()),
+            Some(UNSENT_OPEN_TIP),
+            "{ct}"
+        );
+        click_open(cx, win);
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
+    no_active_file(&seen, &dir);
+}
+
+#[gpui_kit::test]
+fn an_image_source_holding_a_secret_is_not_written(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let packed = base64::engine::general_purpose::STANDARD.encode(SECRET);
+    let page = format!(
+        "<p>a <img alt=\"one\" src=\"data:image/png,s3cr3t&#45;value-123\"></p>\
+         <p>b <img alt=\"two\" src=\"data:image/png;base64,{packed}\"></p>"
+    );
+    let (result, _keep) = secret_send(cx, "text/html", page);
+    let base = tempfile::tempdir().unwrap();
+    let (_dir, seen) = installed_dir(cx, &base);
+    let (win, _view) = host(cx, result);
+    click_open(cx, win);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let written = std::fs::read_to_string(&seen[0]).unwrap();
+    assert!(!written.contains(SECRET), "{written}");
+    assert!(!written.contains(&packed), "{written}");
+    // Each image falls back to its alt text.
+    let drawn = drawn_text(&written);
+    assert!(
+        drawn.contains("a one") && drawn.contains("b two"),
+        "{drawn}"
+    );
+}
+
+#[test]
+fn a_cut_page_says_only_its_start_is_shown() {
+    let whole = open_external::simplified_html("text", false).unwrap();
+    let cut = open_external::simplified_html("text", true).unwrap();
+    assert!(whole.contains(SIMPLIFIED_NOTE), "{whole}");
+    assert!(
+        !whole.contains("Only the page's start is shown."),
+        "{whole}"
+    );
+    assert!(cut.contains("Only the page's start is shown."), "{cut}");
+}
+
+#[test]
+fn simplified_table_cells_are_drawn_apart() {
+    // A secret split across cells must not read as one word, so cells get borders and padding.
+    let page = open_external::simplified_html("| a | b |\n| - | - |\n| x | y |\n", false).unwrap();
+    assert!(page.contains("<td>x</td>"), "{page}");
+    assert!(page.contains("td,th{border:1px solid"), "{page}");
+    assert!(page.contains("padding:"), "{page}");
+}
+
+#[test]
+fn a_simplified_page_keeps_only_data_images_and_safe_links() {
+    let ok = "![a](data:image/png;base64,iVBORw0KGgo=) <https://example.com>";
+    let page = open_external::simplified_html(ok, false).unwrap();
+    assert!(page.contains("src=\"data:image/png;base64,"), "{page}");
+    for bad in ["[x](javascript:alert(1))", "![x](file:///etc/passwd)"] {
+        assert_eq!(open_external::simplified_html(bad, false), None, "{bad}");
+    }
 }

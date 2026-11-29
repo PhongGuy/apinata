@@ -2474,3 +2474,31 @@ pub fn painted_edges(
     })
     .unwrap()
 }
+
+/// A real send of a request that uses no secret, answered with `body` as `ct`, so the
+/// result knows it hid nothing; the server and files stay alive with the returned guard.
+pub fn plain_send(
+    cx: &mut gpui_kit::TestAppContext,
+    ct: &str,
+    body: &[u8],
+) -> (
+    std::sync::Arc<apinata_core::RequestResult>,
+    impl Sized + use<>,
+) {
+    http_ready(cx);
+    let server = mock_server(
+        cx,
+        wiremock::ResponseTemplate::new(200).set_body_raw(body.to_vec(), ct),
+    );
+    let a = format!(
+        "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"{}/ok\"\n",
+        server.uri()
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a)]);
+    let s = started_on(cx, &col, |_| {}, std::sync::Arc::new(MemoryStore::new()));
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    let result = finished(cx, &model);
+    assert!(result.error.is_none(), "{:?}", result.error);
+    (result, (server, col, s, model))
+}

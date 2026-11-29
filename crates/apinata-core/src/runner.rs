@@ -864,6 +864,9 @@ pub struct RequestResult {
     /// The kept response was saved before these marks were recorded, so none of them can be
     /// trusted.
     pub saved_unmarked: bool,
+    // Whether `log_values` is the whole set this send hid; a result rebuilt from kept parts
+    // never knows it.
+    secrets_known: bool,
 }
 
 // The sensitive values a script read are secrets, so Debug shows their count only.
@@ -2422,6 +2425,7 @@ impl RequestResult {
             response_scrubbed: false,
             body_dropped: false,
             saved_unmarked: false,
+            secrets_known: false,
         }
     }
 
@@ -2472,6 +2476,7 @@ impl RequestResult {
             response_scrubbed: false,
             body_dropped: false,
             saved_unmarked: false,
+            secrets_known: true,
         }
     }
 
@@ -2503,6 +2508,18 @@ impl RequestResult {
     /// for a caller that prints script-derived text such as a test name or an error.
     pub fn redact(&self, text: &str) -> String {
         Redactor::new(&self.log_values).redact(text)
+    }
+
+    /// Whether the send is known to have hid no value at all, so no secret can be in its
+    /// text in any form. False for a result rebuilt from kept parts, whose secrets are unknown.
+    pub fn hides_nothing(&self) -> bool {
+        self.secrets_known && self.log_values.is_empty()
+    }
+
+    /// Whether this result knows every value its send hid: true for a send made in this
+    /// process, false for one rebuilt with [`RequestResult::from_parts`].
+    pub fn secrets_known(&self) -> bool {
+        self.secrets_known
     }
 
     /// [`RequestResult::redact`] for many texts, with the secrets' forms built once.
@@ -2552,6 +2569,14 @@ impl RequestResult {
 mod tests {
     use super::*;
     use crate::script::RunnerControl;
+
+    #[test]
+    fn a_result_rebuilt_from_parts_never_claims_to_hide_nothing() {
+        let path = ItemPath::new("a.yml").unwrap();
+        let rebuilt = RequestResult::from_parts(path, "a", Outcome::Passed, None, Vec::new());
+        assert!(!rebuilt.secrets_known());
+        assert!(!rebuilt.hides_nothing());
+    }
 
     fn plan_with(load_errors: Vec<FileError>) -> RunPlan {
         RunPlan {

@@ -1060,7 +1060,7 @@ impl<'a> Writer<'a> {
         let alt = attr("alt").unwrap_or_default();
         let src: Option<String> =
             attr("src").map(|s| s.chars().filter(|c| !c.is_ascii_whitespace()).collect());
-        match src.filter(|s| data_image(s).is_ok() && self.code.is_none()) {
+        match src.filter(|s| self.code.is_none() && self.clean_image(s)) {
             Some(src) if self.table.is_none() || self.cell => {
                 self.word_start();
                 self.line.push_str("![");
@@ -1080,6 +1080,16 @@ impl<'a> Writer<'a> {
             }
             _ => self.text(&alt),
         }
+    }
+
+    // Whether `src` is a raster data: image that carries no secret, in its URL or its bytes,
+    // so writing it out can never hand a secret to whoever copies or opens the image.
+    fn clean_image(&self, src: &str) -> bool {
+        let Ok((_, bytes)) = data_image(src) else {
+            return false;
+        };
+        let bytes = String::from_utf8_lossy(&bytes);
+        (self.redact)(src) == src && (self.redact)(&bytes) == bytes
     }
 
     // Ends the paragraph being written; inside a table cell it only leaves a space.
