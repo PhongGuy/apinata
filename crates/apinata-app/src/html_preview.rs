@@ -48,8 +48,14 @@ pub struct Page {
 }
 
 /// The page `html` as the preview shows it, or `None` when the parser fails on it. `redact`
-/// masks secrets in each piece of text exactly as it will be shown.
+/// masks secrets in each piece of text exactly as it will be shown. An image whose URL holds
+/// a secret falls back to its alt text; its decoded bytes are only drawn, so they go unchecked.
 pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
+    prepare_with(html, redact, false)
+}
+
+// The page as [`prepare`] makes it, also checking each image's decoded bytes when `bytes`.
+fn prepare_with(html: &str, redact: &dyn Fn(&str) -> String, bytes: bool) -> Option<Page> {
     // The arena freezes at the bound and stands in a placeholder for later nodes; should the
     // tree builder trip over that, the page is not previewed rather than taking the app down.
     let parsed = std::panic::catch_unwind(|| {
@@ -68,10 +74,17 @@ pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     let mut arena = parsed.ok()?;
     arena.join_text();
     Some(Page {
-        markdown: Writer::new(&arena, redact).write(),
+        markdown: Writer::new(&arena, redact, bytes).write(),
         cut: arena.full,
         nodes: arena.nodes.len(),
     })
+}
+
+/// The page `html` simplified for a browser, as [`prepare`] makes it, except that a `data:`
+/// image whose decoded bytes hold a secret also falls back to its alt text, since a browser
+/// lets whoever opens the page save the image and read its bytes back.
+pub fn prepare_for_browser(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
+    prepare_with(html, redact, true)
 }
 
 /// The forms one text form of a secret shows as in the preview, for
@@ -325,6 +338,8 @@ pub fn view(
 ) -> TextView {
     images.update(cx, |images, cx| images.show(&markdown, window, cx));
     let images = images.downgrade();
+    // A selection copies as plain text, never as Markdown source, so an image's unchecked
+    // bytes stay pixels and cannot be copied out of the preview.
     TextView::markdown(id, markdown)
         .markdown_extensions(MarkdownExtensions::default().raw_html(false))
         .scrollable(true)
@@ -690,6 +705,8 @@ struct Writer<'a> {
     arena: &'a Arena,
     // Masks secrets in text as it will be shown, before its Markdown escapes.
     redact: &'a dyn Fn(&str) -> String,
+    // Whether an image's decoded bytes are checked for a secret as well as its URL.
+    check_bytes: bool,
     out: String,
     line: String,
     // The text `line` shows, unmasked and as masked run by run; the two tell whether markup
@@ -713,10 +730,11 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn new(arena: &'a Arena, redact: &'a dyn Fn(&str) -> String) -> Writer<'a> {
+    fn new(arena: &'a Arena, redact: &'a dyn Fn(&str) -> String, check_bytes: bool) -> Writer<'a> {
         Writer {
             arena,
             redact,
+            check_bytes,
             out: String::new(),
             line: String::new(),
             probe: String::new(),
@@ -1081,14 +1099,21 @@ impl<'a> Writer<'a> {
         }
     }
 
-    // Whether `src` is a raster data: image that carries no secret, in its URL or its bytes,
-    // so writing it out can never hand a secret to whoever copies or opens the image.
+    // Whether `src` is a raster data: image whose URL carries no secret, nor its bytes when
+    // they can be read back. A short secret matches by chance inside large binary data, so the
+    // bytes are checked only where that cost buys something.
     fn clean_image(&self, src: &str) -> bool {
         let Ok((_, bytes)) = data_image(src) else {
             return false;
         };
+        if (self.redact)(src) != src {
+            return false;
+        }
+        if !self.check_bytes {
+            return true;
+        }
         let bytes = String::from_utf8_lossy(&bytes);
-        (self.redact)(src) == src && (self.redact)(&bytes) == bytes
+        (self.redact)(&bytes) == bytes
     }
 
     // Ends the paragraph being written; inside a table cell it only leaves a space.

@@ -6,11 +6,11 @@ use crate::support;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use apinata_app::body_view::BodyView;
 use apinata_app::body_view::{
     BINARY_SECRET_TIP, MASKED, OPEN_PAGE_TIP, OPEN_PREVIEW_TIP, SIMPLIFIED_NOTE, SVG_SECRET_TIP,
     UNSENT_OPEN_TIP,
 };
+use apinata_app::body_view::{BodyView, Shown};
 use apinata_app::open_external::{
     self, FileOpener, INERT_CSP, OPEN_DIR_PREFIX, extension, inert_html,
 };
@@ -784,9 +784,12 @@ fn a_restored_page_whose_secrets_are_unknown_is_not_opened(cx: &mut TestAppConte
 fn an_image_source_holding_a_secret_is_not_written(cx: &mut TestAppContext) {
     use base64::Engine as _;
     let packed = base64::engine::general_purpose::STANDARD.encode(SECRET);
+    // Shifted by a byte, the secret's base64 never shows in the URL; only its bytes hold it.
+    let shifted = base64::engine::general_purpose::STANDARD.encode(format!("x{SECRET}"));
     let page = format!(
         "<p>a <img alt=\"one\" src=\"data:image/png,s3cr3t&#45;value-123\"></p>\
-         <p>b <img alt=\"two\" src=\"data:image/png;base64,{packed}\"></p>"
+         <p>b <img alt=\"two\" src=\"data:image/png;base64,{packed}\"></p>\
+         <p>c <img alt=\"three\" src=\"data:image/png;base64,{shifted}\"></p>"
     );
     let (result, _keep) = secret_send(cx, "text/html", page);
     let base = tempfile::tempdir().unwrap();
@@ -798,10 +801,11 @@ fn an_image_source_holding_a_secret_is_not_written(cx: &mut TestAppContext) {
     let written = std::fs::read_to_string(&seen[0]).unwrap();
     assert!(!written.contains(SECRET), "{written}");
     assert!(!written.contains(&packed), "{written}");
+    assert!(!written.contains(&shifted), "{written}");
     // Each image falls back to its alt text.
     let drawn = drawn_text(&written);
     assert!(
-        drawn.contains("a one") && drawn.contains("b two"),
+        drawn.contains("a one") && drawn.contains("b two") && drawn.contains("c three"),
         "{drawn}"
     );
 }
@@ -902,5 +906,71 @@ fn the_lock_tooltips_name_no_single_open_path() {
     assert!(
         BINARY_SECRET_TIP.contains("Save body"),
         "{BINARY_SECRET_TIP}"
+    );
+}
+
+// Checks an SVG body shows as source with its note and no drawn image, and returns the text.
+fn svg_shown(cx: &mut TestAppContext, win: AnyWindowHandle, view: &Entity<BodyView>) -> String {
+    assert_eq!(view.read_with(cx, |v, _| v.shown()), Shown::Editor);
+    assert!(!present(cx, win, "body-image"), "an SVG is never drawn");
+    assert!(present(cx, win, "body-svg-source"));
+    view.read_with(cx, |v, cx| v.editor().read(cx).value().to_string())
+}
+
+#[gpui_kit::test]
+fn an_svg_from_a_secret_send_is_never_drawn_whole(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    installed_dir(cx, &base);
+    // Markup that a renderer would join into the secret stays split in the shown source.
+    for svg in [
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><text>s3cr3t-<tspan>value-123</tspan></text></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><text>&#115;3cr3t-value-123</text></svg>"#,
+    ] {
+        let (result, _keep) = secret_send(cx, "image/svg+xml", svg.to_owned());
+        let (win, view) = host(cx, result);
+        let text = svg_shown(cx, win, &view);
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!cx.update(|cx| view.read(cx).can_open(cx)), "{svg}");
+    }
+    // A whole secret in the source is masked like any text body.
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><text>{SECRET}</text></svg>"#);
+    let (result, _keep) = secret_send(cx, "image/svg+xml", svg);
+    let (win, view) = host(cx, result);
+    let text = svg_shown(cx, win, &view);
+    assert!(!text.contains(SECRET) && text.contains(MASKED), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_restored_svg_is_never_drawn(cx: &mut TestAppContext) {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><text>s3cr3t-<tspan>value-123</tspan></text></svg>"#;
+    let (win, view) = host(cx, typed("image/svg+xml", svg.as_bytes(), false));
+    svg_shown(cx, win, &view);
+}
+
+#[gpui_kit::test]
+fn an_svg_from_a_plain_send_shows_its_whole_source(cx: &mut TestAppContext) {
+    let base = tempfile::tempdir().unwrap();
+    installed_dir(cx, &base);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><text>ab<tspan>cd</tspan></text></svg>"#;
+    let (result, _keep) = plain_send(cx, "image/svg+xml", svg.as_bytes());
+    let (win, view) = host(cx, result);
+    // Pretty mode indents the markup but leaves the text run whole.
+    let text = svg_shown(cx, win, &view);
+    assert!(text.contains("<text>ab<tspan>cd</tspan></text>"), "{text}");
+    assert!(cx.update(|cx| view.read(cx).can_open(cx)));
+}
+
+#[gpui_kit::test]
+fn svg_bytes_under_a_raster_type_are_not_drawn(cx: &mut TestAppContext) {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><text>s3cr3t-<tspan>value-123</tspan></text></svg>"#;
+    let (result, _keep) = secret_send(cx, "image/png", svg.to_owned());
+    let (win, view) = host(cx, result);
+    assert!(matches!(
+        view.read_with(cx, |v, _| v.shown()),
+        Shown::Image(_)
+    ));
+    assert!(
+        present(cx, win, "body-image-error"),
+        "the raster decoder refuses SVG"
     );
 }

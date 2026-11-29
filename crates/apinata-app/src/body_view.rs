@@ -2753,7 +2753,7 @@ impl BodyView {
                     // back together in a browser, so a send with secrets opens as the
                     // preview's masked text instead, or not at all.
                     let redact = result.redactor_shown_as(html_preview::shown_forms);
-                    html_preview::prepare(&result.redact(text), &redact)
+                    html_preview::prepare_for_browser(&result.redact(text), &redact)
                         .and_then(|page| open_external::simplified_html(&page.markdown, page.cut))
                         .map(|body| open_external::inert_html(&body))
                         .ok_or_else(|| {
