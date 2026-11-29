@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::body_text::ImageKind;
 use crate::image_guard::{self, Refusal};
+use crate::scrub::REDACTED;
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::{
     App, Asset, Context, ElementId, Entity, ImageCacheError, ImageSource, RenderImage,
@@ -37,6 +38,10 @@ pub const MAX_NEST: usize = 6;
 // grows quadratically before it costs much.
 const CHUNK: usize = 1024;
 
+/// What the preview writes after an image's alt when the image was hidden because it matched
+/// a secret, so a missing image does not read as a broken page.
+pub const SECRET_IMAGE_NOTE: &str = "[image hidden: it matched a secret from the request]";
+
 /// A page ready for the preview.
 pub struct Page {
     /// The page as Markdown.
@@ -49,7 +54,8 @@ pub struct Page {
 
 /// The page `html` as the preview shows it, or `None` when the parser fails on it. `redact`
 /// masks secrets in each piece of text exactly as it will be shown. An image whose URL holds
-/// a secret falls back to its alt text; its decoded bytes are only drawn, so they go unchecked.
+/// a secret, or was masked, shows as its alt and [`SECRET_IMAGE_NOTE`]; its decoded bytes are
+/// only drawn, so they go unchecked.
 pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     prepare_with(html, redact, false)
 }
@@ -81,7 +87,7 @@ fn prepare_with(html: &str, redact: &dyn Fn(&str) -> String, bytes: bool) -> Opt
 }
 
 /// The page `html` simplified for a browser, as [`prepare`] makes it, except that a `data:`
-/// image whose decoded bytes hold a secret also falls back to its alt text, since a browser
+/// image whose decoded bytes hold a secret is also hidden behind the note, since a browser
 /// lets whoever opens the page save the image and read its bytes back.
 pub fn prepare_for_browser(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     prepare_with(html, redact, true)
@@ -354,20 +360,8 @@ fn data_image(uri: &str) -> Result<(ImageKind, Vec<u8>), Refusal> {
 }
 
 fn data_parts(uri: &str) -> Option<Result<(ImageKind, Vec<u8>), Refusal>> {
-    let rest = uri
-        .get(..5)?
-        .eq_ignore_ascii_case("data:")
-        .then(|| &uri[5..])?;
-    let (header, data) = rest.split_once(',')?;
-    let mime = header.split(';').next()?.trim().to_ascii_lowercase();
-    let kind = match mime.as_str() {
-        "image/png" => ImageKind::Png,
-        "image/jpeg" | "image/jpg" => ImageKind::Jpeg,
-        "image/gif" => ImageKind::Gif,
-        "image/webp" => ImageKind::Webp,
-        "image/bmp" => ImageKind::Bmp,
-        _ => return None,
-    };
+    let (header, data) = data_header(uri)?;
+    let kind = raster_kind(header)?;
     if data.len() > MAX_DATA_IMAGE_BYTES {
         return Some(Err(Refusal::Oversized));
     }
@@ -382,6 +376,48 @@ fn data_parts(uri: &str) -> Option<Result<(ImageKind, Vec<u8>), Refusal>> {
         percent_encoding::percent_decode_str(data).collect()
     };
     Some(Ok((kind, bytes)))
+}
+
+// What becomes of an image: drawn, hidden because it matched a secret, or shown as its alt
+// because the preview never draws it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Show,
+    Secret,
+    Plain,
+}
+
+// The header and payload of a `data:<header>,<payload>` URL.
+fn data_header(uri: &str) -> Option<(&str, &str)> {
+    let rest = uri
+        .get(..5)?
+        .eq_ignore_ascii_case("data:")
+        .then(|| &uri[5..])?;
+    rest.split_once(',')
+}
+
+// The raster kind a `data:` header names, or `None` for any other type, SVG among them.
+fn raster_kind(header: &str) -> Option<ImageKind> {
+    let mime = header.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "image/png" => Some(ImageKind::Png),
+        "image/jpeg" | "image/jpg" => Some(ImageKind::Jpeg),
+        "image/gif" => Some(ImageKind::Gif),
+        "image/webp" => Some(ImageKind::Webp),
+        "image/bmp" => Some(ImageKind::Bmp),
+        _ => None,
+    }
+}
+
+// Whether a masked payload could have decoded before the mask: a base64 one holds only the
+// base64 alphabet outside its placeholders, and any other payload always decodes.
+fn decodable_but_for_placeholders(header: &str, payload: &str) -> bool {
+    let base64 = (header.split(';').skip(1)).any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    !base64
+        || payload
+            .split(REDACTED)
+            .flat_map(str::bytes)
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
 // The parsed page: nodes in a flat list, linked by index, so neither building nor dropping it
@@ -1077,7 +1113,8 @@ impl<'a> Writer<'a> {
         let alt = attr("alt").unwrap_or_default();
         let src: Option<String> =
             attr("src").map(|s| s.chars().filter(|c| !c.is_ascii_whitespace()).collect());
-        match src.filter(|s| self.code.is_none() && self.clean_image(s)) {
+        let verdict = src.as_deref().map_or(Verdict::Plain, |s| self.verdict(s));
+        match src.filter(|_| verdict == Verdict::Show) {
             Some(src) if self.table.is_none() || self.cell => {
                 self.word_start();
                 self.line.push_str("![");
@@ -1095,26 +1132,48 @@ impl<'a> Writer<'a> {
                 self.line.push_str(&destination(&src));
                 self.line.push(')');
             }
+            _ if verdict == Verdict::Secret => {
+                self.text(&alt);
+                self.gap();
+                self.text(SECRET_IMAGE_NOTE);
+            }
             _ => self.text(&alt),
         }
     }
 
-    // Whether `src` is a raster data: image whose URL carries no secret, nor its bytes when
-    // they can be read back. A short secret matches by chance inside large binary data, so the
-    // bytes are checked only where that cost buys something.
-    fn clean_image(&self, src: &str) -> bool {
-        let Ok((_, bytes)) = data_image(src) else {
-            return false;
+    // Whether `src` shows, or why not. Only an image the preview would otherwise draw is
+    // hidden for a secret: a raster data: image outside code, within the size cap, whose
+    // payload decodes, or would but for the placeholder the mask put in it. A short secret
+    // matches by chance inside large binary data, so the bytes are checked only where that
+    // cost buys something.
+    fn verdict(&self, src: &str) -> Verdict {
+        let Some((header, payload)) = data_header(src) else {
+            return Verdict::Plain;
         };
-        // A URL the body's own masking already cut a secret from held one too.
-        if (self.redact)(src) != src || src.contains(crate::body_view::MASKED) {
-            return false;
+        let raster = raster_kind(header).is_some() || header.contains(REDACTED);
+        if !raster || self.code.is_some() || payload.len() > MAX_DATA_IMAGE_BYTES {
+            return Verdict::Plain;
         }
-        if !self.check_bytes {
-            return true;
+        if src.contains(REDACTED) {
+            return if decodable_but_for_placeholders(header, payload) {
+                Verdict::Secret
+            } else {
+                Verdict::Plain
+            };
         }
-        let bytes = String::from_utf8_lossy(&bytes);
-        (self.redact)(&bytes) == bytes
+        let Ok((_, bytes)) = data_image(src) else {
+            return Verdict::Plain;
+        };
+        if (self.redact)(src) != src {
+            return Verdict::Secret;
+        }
+        if self.check_bytes {
+            let bytes = String::from_utf8_lossy(&bytes);
+            if (self.redact)(&bytes) != bytes {
+                return Verdict::Secret;
+            }
+        }
+        Verdict::Show
     }
 
     // Ends the paragraph being written; inside a table cell it only leaves a space.

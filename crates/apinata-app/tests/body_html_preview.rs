@@ -997,8 +997,163 @@ fn the_browser_copy_drops_an_image_whose_bytes_hold_a_secret() {
     assert_eq!(redact(&uri), uri, "the URL itself holds no secret");
     let html = format!(r#"<p>a <img alt="logo" src="{uri}"></p>"#);
     let page = html_preview::prepare_for_browser(&html, &redact).expect("the page parses");
-    assert_eq!(page.markdown, "a logo\n");
+    assert_eq!(
+        page.markdown,
+        format!("a logo {}\n", escaped(html_preview::SECRET_IMAGE_NOTE))
+    );
     // The in-app preview draws the same image, whose bytes it never shows.
     let page = html_preview::prepare(&html, &redact).expect("the page parses");
     assert_eq!(page.markdown, format!("a ![logo]({uri})\n"));
+}
+
+// The note as the preview writes it in Markdown, each punctuation mark escaped.
+fn escaped(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            (c.is_ascii_punctuation().then_some('\\'))
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
+// A large image's base64 that spells a short secret by chance, as random bytes do.
+const SPELLS_TEST: &str = "data:image/png;base64,iVBORw0KGgoAAAAtestAAAAA";
+
+// The app masks the body before the preview reads it, so an image whose base64 spelled a
+// secret arrives broken; the preview says why it is missing instead of showing only its alt.
+#[test]
+fn an_image_hidden_by_a_secret_in_the_masked_body_says_why() {
+    let mask = apinata_core::SecretMask::new(&["test".to_owned()]);
+    let html = format!(r#"<p>a <img alt="logo" src="{SPELLS_TEST}"> b</p>"#);
+    let masked = mask.redact(&html);
+    assert!(
+        masked.contains("[redacted]"),
+        "the mask rewrote the URL: {masked}"
+    );
+    let page = html_preview::prepare(&masked, &|t| mask.redact(t)).expect("the page parses");
+    let note = escaped(html_preview::SECRET_IMAGE_NOTE);
+    assert_eq!(page.markdown, format!("a logo {note} b\n"));
+    assert!(
+        !page.markdown.to_ascii_lowercase().contains("test"),
+        "{}",
+        page.markdown
+    );
+}
+
+// Laid out from the unmasked body with a masking closure, the image is hidden the same way.
+#[test]
+fn an_image_whose_url_holds_a_secret_says_why_from_the_raw_body() {
+    let html = format!(r#"<img alt="logo" src="{SPELLS_TEST}">"#);
+    let page = html_preview::prepare(&html, &masking_ignoring_case("test")).expect("parses");
+    let note = escaped(html_preview::SECRET_IMAGE_NOTE);
+    assert_eq!(page.markdown, format!("logo {note}\n"));
+}
+
+// An image with no alt still says why it is missing.
+#[test]
+fn an_image_hidden_by_a_secret_without_alt_shows_the_note_alone() {
+    let html = format!(r#"<p><img src="{SPELLS_TEST}"></p>"#);
+    let page = html_preview::prepare(&html, &masking_ignoring_case("test")).expect("parses");
+    let note = escaped(html_preview::SECRET_IMAGE_NOTE);
+    assert_eq!(page.markdown, format!("{note}\n"));
+}
+
+// In a table cell the note stays inside its cell.
+#[test]
+fn the_note_keeps_to_a_table_cell() {
+    let redact = masking_ignoring_case("test");
+    let note = escaped(html_preview::SECRET_IMAGE_NOTE);
+    let cell = format!(
+        r#"<table><tr><th>h</th></tr><tr><td><img alt="logo" src="{SPELLS_TEST}"></td></tr></table>"#
+    );
+    let md = html_preview::prepare(&cell, &redact)
+        .expect("parses")
+        .markdown;
+    assert!(md.contains(&format!("| logo {note} |")), "{md}");
+}
+
+// Images the preview would not draw even without a secret: one over the size cap, one whose
+// payload never decodes, and one inside code.
+fn never_drawn_pages() -> Vec<(&'static str, String)> {
+    let mut big = "A".repeat(html_preview::MAX_DATA_IMAGE_BYTES);
+    big.push_str("test");
+    vec![
+        (
+            "oversized",
+            format!(r#"<p>a <img alt="logo" src="data:image/png;base64,{big}"></p>"#),
+        ),
+        (
+            "undecodable",
+            r#"<p>a <img alt="logo" src="data:image/png;base64,!!!!test"></p>"#.to_owned(),
+        ),
+        (
+            "in code",
+            format!(r#"<p><code>a <img alt="logo" src="{SPELLS_TEST}"></code></p>"#),
+        ),
+    ]
+}
+
+// An image the preview never draws is not hidden by a secret, so it gets no note, from the
+// raw body or from the body the app masked.
+#[test]
+fn an_image_never_drawn_gets_no_note_even_when_it_matches_a_secret() {
+    let redact = masking_ignoring_case("test");
+    let mut noted = Vec::new();
+    for (label, html) in never_drawn_pages() {
+        let raw = html_preview::prepare(&html, &redact)
+            .expect("parses")
+            .markdown;
+        let masked = html_preview::prepare(&redact(&html), &redact)
+            .expect("parses")
+            .markdown;
+        if raw.contains("image hidden") || masked.contains("image hidden") {
+            noted.push(label);
+        }
+    }
+    assert!(noted.is_empty(), "noted: {noted:?}");
+}
+
+// A kept preview is locked when masking changes its layout; an image that was never drawn
+// lays out the same masked or not, so it does not lock the preview.
+#[test]
+fn an_image_never_drawn_lays_out_the_same_masked_or_not() {
+    let redact = masking_ignoring_case("test");
+    let mut changed = Vec::new();
+    for (label, html) in never_drawn_pages() {
+        let masked = html_preview::prepare(&html, &redact)
+            .expect("parses")
+            .markdown;
+        let plain = html_preview::prepare(&html, &|t| t.to_owned())
+            .expect("parses")
+            .markdown;
+        if masked != plain {
+            changed.push(label);
+        }
+    }
+    assert!(changed.is_empty(), "changed: {changed:?}");
+}
+
+// An image that matches no secret shows as before, with no note.
+#[test]
+fn an_image_matching_no_secret_shows_without_a_note() {
+    let html = format!(r#"<img alt="logo" src="{SPELLS_TEST}">"#);
+    let page = html_preview::prepare(&html, &masking_ignoring_case("s3cret")).expect("parses");
+    assert_eq!(page.markdown, format!("![logo]({SPELLS_TEST})\n"));
+}
+
+// Only a raster data: image the preview would have drawn earns the note; an image it never
+// draws, or an undecodable one, keeps its plain alt with or without a secret around.
+#[test]
+fn an_image_the_preview_never_draws_gets_no_note() {
+    let redact = masking_ignoring_case("test");
+    for src in [
+        "http://127.0.0.1:9/test.png",
+        "data:image/svg+xml;base64,PHN2Zz4test",
+        "data:image/png;base64,!!!!",
+    ] {
+        let html = format!(r#"<img alt="logo" src="{src}">"#);
+        let page = html_preview::prepare(&html, &redact).expect("parses");
+        assert_eq!(page.markdown, "logo\n", "{src}");
+    }
 }
