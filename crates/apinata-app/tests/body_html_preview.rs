@@ -565,6 +565,88 @@ fn a_secret_split_by_a_comment_is_masked() {
     }
 }
 
+// Markup the preview shows as nothing, or as the text either side run together, put inside
+// the secret at a split point: an element around its middle, or something before its middle.
+const SPLITS: &[(&str, &str)] = &[
+    ("<b>", "</b>"),
+    ("<i>", "</i>"),
+    ("<a href=\"http://127.0.0.1:9/\">", "</a>"),
+    ("<code>", "</code>"),
+    ("<span>", "</span>"),
+    ("<img src=\"http://127.0.0.1:9/p.png\" alt=\"", "\">"),
+    ("<span></span>", ""),
+    ("<wbr>", ""),
+    ("<script>x</script>", ""),
+    ("<template>x</template>", ""),
+    ("<svg><text>x</text></svg>", ""),
+    ("<img alt=\"\" src=\"http://127.0.0.1:9/p.png\">", ""),
+    ("\u{200b}", ""),
+    ("&shy;", ""),
+    ("&#x2060;", ""),
+    ("&#xFEFF;", ""),
+    ("&#x34F;", ""),
+];
+
+// The secret as the source spells it with `open` and `close` around its middle.
+fn split_secret(open: &str, close: &str) -> String {
+    format!("s&amp;k{open}&lt;&eacute;{close}-9")
+}
+
+// A secret is masked as it shows on screen, whatever markup splits it in the source.
+#[test]
+fn a_secret_split_by_markup_or_invisible_characters_is_masked() {
+    for (open, close) in SPLITS {
+        let secret = split_secret(open, close);
+        let md = redacted(&format!("<p>a {secret} b</p>"));
+        assert_eq!(md, "a [redacted] b\n", "{open}{close}");
+        for page in [
+            format!("<h2>a {secret} b</h2>"),
+            format!("<table><tr><td>a {secret} b</td></tr></table>"),
+            format!("<pre>a {secret} b</pre>"),
+            format!("<ul><li><i>a</i> {secret} b</li></ul>"),
+        ] {
+            let md = redacted(&page);
+            let shown = md.replace(['*', '`'], "");
+            assert!(!shown.contains(SECRET), "{page}: {md}");
+            // An image in a code block shows nothing, so that split leaves no secret to mask.
+            let masked = md.contains("[redacted]") || !md.contains("<\u{e9}");
+            assert!(masked, "{page}: {md}");
+        }
+    }
+}
+
+// A table cell shows a line break as a space, so a secret with a space split by one shows whole.
+#[test]
+fn a_secret_split_by_a_break_in_a_table_cell_is_masked() {
+    let md = redacted("<table><tr><td>pa<br>ss</td></tr></table>");
+    assert!(!md.contains("pa ss"), "{md}");
+    assert!(md.contains("[redacted]"), "{md}");
+}
+
+#[test]
+fn a_secret_with_a_no_break_space_is_masked() {
+    let md = redacted("<p>a pa&nbsp;ss b</p>");
+    assert_eq!(md, "a [redacted] b\n");
+}
+
+// A bidi override can draw reversed text as the secret, so none reaches the screen.
+#[test]
+fn bidi_overrides_are_left_out_of_the_preview() {
+    let md = redacted("<p>a &#x202E;9-\u{e9}&lt;k&amp;s&#x202C; b</p>");
+    assert!(
+        !md.contains('\u{202e}') && !md.contains('\u{202c}'),
+        "{md:?}"
+    );
+}
+
+// Only the block a split secret shows in loses its styling; the others keep theirs.
+#[test]
+fn a_block_without_a_split_secret_keeps_its_styling() {
+    let secret = split_secret("<b>", "</b>");
+    let md = redacted(&format!("<p><b>x</b> y</p><p>{secret}</p>"));
+    assert_eq!(md, "**x** y\n\n[redacted]\n");
+}
+
 const CHILD: &str = "APINATA_HTML_PREVIEW_CHILD";
 
 #[test]
