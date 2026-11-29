@@ -19,6 +19,7 @@ serde_path_to_error.workspace = true
 serde_json_path.workspace = true
 uppsala.workspace = true
 ryu-js.workspace = true
+hdrhistogram.workspace = true
 regress.workspace = true
 markdown.workspace = true
 notify-debouncer-full.workspace = true
