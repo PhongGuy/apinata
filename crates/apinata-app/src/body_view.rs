@@ -51,7 +51,7 @@ use crate::body_node::{
 use crate::body_text::{
     self, BINARY_VIEW_CAP, BinaryMode, BodyKind, Chunked, EDITOR_MAX_BYTES, ImageInfo, ImageKind,
     Prepared, ROW_WIDTH, binary_rows, body_kind, cells, chunk_lines, display_text, format_size,
-    image_caption, json_problem, prepare, prepare_body, size_labels, wrap_columns,
+    image_caption, json_problem, prepare_body, prepare_finished, size_labels, wrap_columns,
 };
 use crate::download_model::{DownloadModel, DownloadPolicy, DownloadState, download_policy};
 use crate::follow_url::{NO_URL, OPEN_URL, OpenUrl, OpenUrlAsRequest, url_at};
@@ -2402,7 +2402,12 @@ impl BodyView {
             ),
             _ => return display_text(kind, text, self.mode == BodyMode::Pretty).map(|(t, _)| t),
         };
-        display_text(kind, &out, true).map(|(t, _)| t)
+        // As in the prepare job, decoded output is masked again unless the eye revealed it.
+        let shown = display_text(kind, &out, true)?.0;
+        match self.result.as_ref().filter(|_| !self.reveal) {
+            Some(result) => Some(result.redact(&shown)),
+            None => Some(shown),
+        }
     }
 
     // The response text the body shows: redacted unless the eye revealed it. A redacted copy
@@ -2880,6 +2885,9 @@ impl BodyView {
                 if filter.is_some() && stop() {
                     return None;
                 }
+                // The filter decodes escapes the body mask could not see through, so its
+                // formatted output is masked again unless the eye revealed the body.
+                let remask = |t: String| if reveal { t } else { result.redact(&t) };
                 let filtered = match (kind, filter) {
                     (BodyKind::Json, Some((expr, slot))) => {
                         // The expression is checked first, so its error wins over the body's.
@@ -2894,7 +2902,8 @@ impl BodyView {
                             return None;
                         }
                         out.map(|out| {
-                            let prepared = prepare(kind, &out, out.len() as u64, true);
+                            let prepared =
+                                prepare_finished(kind, &out, out.len() as u64, true, remask);
                             (prepared, (expr, out == "[]"))
                         })
                     }
@@ -2917,7 +2926,9 @@ impl BodyView {
                         }
                         out.map(|out| {
                             let shown = xpath_shown(&out);
-                            let prepared = prepare(BodyKind::Text, shown, shown.len() as u64, true);
+                            let size = shown.len() as u64;
+                            let prepared =
+                                prepare_finished(BodyKind::Text, shown, size, true, remask);
                             (prepared, (expr, out.is_empty()))
                         })
                     }

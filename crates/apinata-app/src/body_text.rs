@@ -816,12 +816,24 @@ pub fn display_text(kind: BodyKind, text: &str, pretty: bool) -> Option<(String,
 /// Prepares a decoded body for display, pretty or raw, picking the editor
 /// when the text is within the editor limits and plain rows otherwise.
 pub fn prepare(kind: BodyKind, text: &str, size: u64, pretty: bool) -> Prepared {
+    prepare_finished(kind, text, size, pretty, |t| t)
+}
+
+/// [`prepare`], with `finish` applied to the formatted text before it is split for display.
+pub fn prepare_finished(
+    kind: BodyKind,
+    text: &str,
+    size: u64,
+    pretty: bool,
+    finish: impl FnOnce(String) -> String,
+) -> Prepared {
     let Some((text, language)) = display_text(kind, text, pretty) else {
         return match kind {
             BodyKind::Empty => Prepared::Empty,
             _ => Prepared::Binary { size },
         };
     };
+    let text = finish(text);
     let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
     if text.len() <= EDITOR_MAX_BYTES && lines <= EDITOR_MAX_LINES {
         Prepared::Editor { text, language }
