@@ -115,7 +115,7 @@ impl<'a> Shown<'a> {
     /// share characters, else they are found left to right.
     pub(crate) fn find(&self, needle: &Drawn, overlap: bool) -> Vec<(usize, usize)> {
         let hidden = |c: Option<char>| c.filter(|&c| shown_char(c).is_none());
-        let mut spans = Vec::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut from = 0;
         while let Some(found) = self.folded[from..].find(&needle.text) {
             let (start, end) = (from + found, from + found + needle.text.len());
@@ -126,10 +126,19 @@ impl<'a> Shown<'a> {
             }
             let last_len = self.text[last..].chars().next().map_or(1, char::len_utf8);
             let (mut lead, mut tail) = (self.text_at(start), last + last_len);
+            // Found left to right, a span stops at the one before it, so the two never cross.
+            let floor = if overlap {
+                0
+            } else {
+                spans.last().map_or(0, |&(_, e)| e)
+            };
             for _ in 0..needle.lead {
                 let Some(c) = hidden(self.text[..lead].chars().next_back()) else {
                     break;
                 };
+                if lead - c.len_utf8() < floor {
+                    break;
+                }
                 lead -= c.len_utf8();
             }
             for _ in 0..needle.trail {

@@ -339,6 +339,34 @@ mod tests {
         assert_eq!(r.redact("xabcdy"), "x[redacted]y");
     }
 
+    // Every mix of a secret's pieces, invisible characters and spaces is redacted without a
+    // panic and keeps no drawn secret.
+    #[test]
+    fn no_drawn_value_is_left_in_any_mix() {
+        let pieces = [
+            "a", "b", "c", "d", "ab", "cd", "abcd", "\u{200b}", "\u{ad}", " ", "\u{a0}", "x",
+        ];
+        let values = ["\u{200b}abcd\u{200b}", "abcd", "ab\u{ad}cd", "\u{ad}a bc"];
+        let mut texts = vec![String::new()];
+        for _ in 0..5 {
+            let longer: Vec<String> = (texts.iter())
+                .flat_map(|t| pieces.iter().map(move |p| format!("{t}{p}")))
+                .collect();
+            texts.extend(longer.into_iter().filter(|t| t.chars().count() <= 10));
+            texts.sort();
+            texts.dedup();
+        }
+        for value in values {
+            let r = Redactor::new(&[value]);
+            let drawn = crate::shown_text(value).to_ascii_uppercase();
+            for text in &texts {
+                let out = r.redact(text);
+                let shown = crate::shown_text(&out).to_ascii_uppercase();
+                assert!(!shown.contains(&drawn), "{value:?} in {text:?}: {out:?}");
+            }
+        }
+    }
+
     // A shown form stands in for a page that draws the no-break space as a space.
     fn as_spaces(form: &str) -> Vec<String> {
         vec![form.replace('\u{a0}', " ")]

@@ -211,6 +211,40 @@ fn replace_ascii_ci_masks_a_needles_own_invisible_edges() {
     );
 }
 
+// One match's edge may reach the invisible character another match already took.
+#[test]
+fn replace_ascii_ci_never_reaches_back_into_an_earlier_match() {
+    let needle = "\u{200b}abcd\u{200b}";
+    assert_eq!(replace_ascii_ci("abcd\u{200b}abcd", needle, "-"), "--");
+}
+
+// Every text up to five pieces long, built from a secret's pieces, invisible characters and
+// spaces, is replaced without a panic and keeps no drawn secret.
+#[test]
+fn replace_ascii_ci_leaves_no_drawn_needle_in_any_mix() {
+    let pieces = [
+        "a", "b", "c", "d", "ab", "cd", "abcd", "\u{200b}", "\u{ad}", " ", "\u{a0}", "x",
+    ];
+    let needles = ["\u{200b}abcd\u{200b}", "abcd", "ab\u{ad}cd", "\u{ad}a bc"];
+    let mut texts = vec![String::new()];
+    for _ in 0..5 {
+        let longer: Vec<String> = (texts.iter())
+            .flat_map(|t| pieces.iter().map(move |p| format!("{t}{p}")))
+            .collect();
+        texts.extend(longer.into_iter().filter(|t| t.chars().count() <= 10));
+        texts.sort();
+        texts.dedup();
+    }
+    for needle in needles {
+        let drawn = apinata_core::shown_text(needle).to_ascii_uppercase();
+        for text in &texts {
+            let out = replace_ascii_ci(text, needle, "-");
+            let shown = apinata_core::shown_text(&out).to_ascii_uppercase();
+            assert!(!shown.contains(&drawn), "{needle:?} in {text:?}: {out:?}");
+        }
+    }
+}
+
 #[test]
 fn html_and_non_ascii_escapes_vary_in_hex_case_independently() {
     let forms = texts(UNI, p());
