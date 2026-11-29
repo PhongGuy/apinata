@@ -57,6 +57,8 @@ pub struct Restored {
     pub header_digests: Option<KeptDigests>,
     /// Whether a hop of the send skipped the certificate check; a kept response has no hops.
     pub tls_unverified: bool,
+    /// Whether its HTML preview shows no secret; a locked one shows the masked source.
+    pub preview_clean: bool,
 }
 
 /// One tab's send: at most one at a time, cancellable while planning or in flight.
@@ -543,6 +545,7 @@ impl SendModel {
             masked_headers: stored.masked_headers,
             header_digests: stored.header_digests,
             tls_unverified: stored.tls_unverified,
+            preview_clean: stored.preview_clean,
         });
         self.shown_secrets.clear();
         self.track_restored(cx);
@@ -769,12 +772,10 @@ impl SendModel {
             if let Some((file, ctx)) = self.secrets_of.take() {
                 extend_unique(&mut secrets, secret_values(&file, &ctx));
             }
-            // A draft's snapshot also hides what its scripts marked sensitive and what core
-            // derived as sent, such as a password typed into the url.
+            // A draft's snapshot hides every value a live view masks, such as a password typed
+            // into the url or a value a script tainted.
             let request = self.snapshot.take().map(|mut snap| {
-                let mut hidden = secrets.clone();
-                hidden.extend(result.script_sensitive_values().iter().cloned());
-                hidden.extend(result.derived_credentials().iter().cloned());
+                let hidden = last_response::kept_secrets(&secrets, &result);
                 scrub::scrub_snapshot(&mut snap, &hidden);
                 snap.to_json()
             });

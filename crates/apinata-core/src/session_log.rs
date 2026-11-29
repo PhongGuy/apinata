@@ -10,6 +10,7 @@ mod retained;
 mod test_support;
 
 pub(crate) use hold::{HoldGuard, SendHold};
+pub use redact::SecretMask;
 pub(crate) use retained::Logged;
 pub(crate) use {capture::Exchange, redact::Redactor};
 

@@ -3,7 +3,7 @@
 use apinata_core::{FormKind, FormPolicy};
 use percent_encoding::percent_decode_str;
 
-const REDACTED: &str = "[redacted]";
+pub(crate) const REDACTED: &str = "[redacted]";
 
 /// Whether `text` holds the placeholder a scrub leaves where a secret was.
 pub(crate) fn holds_placeholder(text: &str) -> bool {

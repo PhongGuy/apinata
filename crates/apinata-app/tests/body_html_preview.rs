@@ -102,6 +102,32 @@ fn preview_stays_on_for_the_next_html_body_only(cx: &mut TestAppContext) {
     assert!(cx.update(|cx| view.read(cx).previewing()));
 }
 
+#[gpui_kit::test]
+fn a_locked_preview_shows_the_source_until_unlocked(cx: &mut TestAppContext) {
+    let (win, view) = host(cx, typed("text/html", PAGE));
+    choose_format(cx, win, "Preview");
+    let show = |cx: &mut TestAppContext, locked: bool| {
+        cx.update_window(win, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.set_preview_locked(locked);
+                v.show(Some(typed("text/html", PAGE)), w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        frame(cx, win);
+    };
+    show(cx, true);
+    assert!(!cx.update(|cx| view.read(cx).previewing()));
+    assert!(present(cx, win, "body-editor"));
+    assert!(cx.update(|cx| view.read(cx).preview_markdown()).is_none());
+    choose_format(cx, win, "Preview");
+    assert!(!cx.update(|cx| view.read(cx).previewing()));
+
+    show(cx, false);
+    assert!(cx.update(|cx| view.read(cx).previewing()));
+}
+
 #[test]
 fn a_remote_or_file_image_is_never_handed_to_the_loader() {
     for uri in [

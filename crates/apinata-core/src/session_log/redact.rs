@@ -250,6 +250,34 @@ fn is_b64(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_' | b'=')
 }
 
+/// Every secret in a list masked as the session log masks it: in each wire form and as a
+/// display draws it, for a caller that keeps text at rest without the values.
+#[non_exhaustive]
+pub struct SecretMask {
+    redactor: Redactor,
+}
+
+impl SecretMask {
+    /// The mask of every non-empty value in `values`.
+    pub fn new(values: &[String]) -> SecretMask {
+        SecretMask {
+            redactor: Redactor::new(values),
+        }
+    }
+
+    /// [`SecretMask::new`], also matching each text form as `shown` says it is shown.
+    pub fn with_shown(values: &[String], shown: impl Fn(&str) -> Vec<String>) -> SecretMask {
+        SecretMask {
+            redactor: Redactor::with_shown(values, shown),
+        }
+    }
+
+    /// `text` with every match replaced by `[redacted]`.
+    pub fn redact(&self, text: &str) -> String {
+        self.redactor.redact(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

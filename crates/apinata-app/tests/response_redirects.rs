@@ -92,6 +92,7 @@ fn a_kept_stop_shows_the_masked_location_and_no_count_without_a_timeline(cx: &mu
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     model.update(cx, |m, cx| m.restore(Arc::new(result), restored, cx));
     let (win, _view) = pane(cx, &model);
@@ -144,6 +145,7 @@ fn a_kept_stop_whose_body_was_dropped_still_shows_the_note(cx: &mut TestAppConte
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     model.update(cx, |m, cx| m.restore(Arc::new(result), restored, cx));
     let (win, _view) = pane(cx, &model);

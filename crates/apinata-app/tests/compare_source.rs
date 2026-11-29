@@ -128,6 +128,7 @@ fn a_stored_send_whose_body_was_dropped_is_dropped() {
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     assert_eq!(snapshot_of_stored(&stored).body_state(), BodyState::Dropped);
 }
@@ -181,6 +182,7 @@ fn both_compare_sides_mask_response_headers_as_the_cli_does() {
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     assert_masked(&snapshot_of_stored(&stored));
 }
