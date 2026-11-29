@@ -4076,7 +4076,8 @@ impl Render for BodyView {
             );
         }
         if !self.compact && self.open_offered(cx) {
-            // A cut body or an SVG that could show a secret is offered but disabled.
+            // A locked open (a cut body, or one that could show a secret) stays offered but
+            // disabled, with the lock's reason as its tooltip.
             let locked = self.open_lock().is_some();
             let page = self.browser_page().is_some();
             let name = if page {

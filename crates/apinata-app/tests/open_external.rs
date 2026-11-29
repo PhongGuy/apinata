@@ -234,6 +234,11 @@ fn a_truncated_body_cannot_be_opened(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(disabled, Some(true), "the button is offered, disabled");
     assert!(!cx.update(|cx| view.read(cx).can_open(cx)));
+    // The cut is the reason given, ahead of the restored result's unknown secrets.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.open_tooltip()),
+        Some("The body was cut at the size limit, so it cannot be opened")
+    );
     click_open(cx, win);
     assert!(seen.lock().unwrap().is_empty());
 }
