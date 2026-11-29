@@ -1063,6 +1063,12 @@ pub enum BinaryMode {
 
 /// One row per 16 bytes, as the reference hex view lays them out.
 pub fn hex_rows(bytes: &[u8]) -> Vec<SharedString> {
+    hex_rows_hiding(bytes, &[])
+}
+
+// `hex_rows` with each byte whose flag in `hidden` is set drawn as `**` and `*`; a byte past
+// the flags' end shows as it is.
+fn hex_rows_hiding(bytes: &[u8], hidden: &[bool]) -> Vec<SharedString> {
     use std::fmt::Write as _;
 
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
@@ -1076,14 +1082,20 @@ pub fn hex_rows(bytes: &[u8]) -> Vec<SharedString> {
             let _ = write!(row, "{:08x}: ", ix * 16);
             // Each byte takes "XX " and the column is padded to 48, so the
             // trailing space of the last byte doubles as part of the padding.
-            for &b in chunk {
-                row.push(DIGITS[usize::from(b >> 4)] as char);
-                row.push(DIGITS[usize::from(b & 0xf)] as char);
+            let hid = |at: usize| hidden.get(ix * 16 + at).copied().unwrap_or(false);
+            for (at, &b) in chunk.iter().enumerate() {
+                if hid(at) {
+                    row.push_str("**");
+                } else {
+                    row.push(DIGITS[usize::from(b >> 4)] as char);
+                    row.push(DIGITS[usize::from(b & 0xf)] as char);
+                }
                 row.push(' ');
             }
             row.extend(std::iter::repeat_n(' ', 48 - chunk.len() * 3));
             row.push(' ');
-            row.extend(chunk.iter().map(|&b| match b {
+            row.extend(chunk.iter().enumerate().map(|(at, &b)| match b {
+                _ if hid(at) => '*',
                 32..=126 => b as char,
                 _ => '.',
             }));
@@ -1100,6 +1112,37 @@ pub const BASE64_ROW_WIDTH: usize = 76;
 pub fn base64_text(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// [`binary_rows`] with each byte in a `hidden` range masked: `**` in the hex digits and `*` in
+/// the text column, and every Base64 group that encodes one of them as `****`, so all views
+/// agree and the layout stays. Ranges past the cap are ignored; no ranges give the plain rows.
+pub fn masked_binary_rows(
+    bytes: &[u8],
+    mode: BinaryMode,
+    hidden: &[std::ops::Range<usize>],
+) -> Vec<SharedString> {
+    if hidden.is_empty() {
+        return binary_rows(bytes, mode);
+    }
+    let shown = &bytes[..bytes.len().min(BINARY_VIEW_CAP)];
+    let mut flags = vec![false; shown.len()];
+    for range in hidden {
+        let end = range.end.min(shown.len());
+        flags[range.start.min(end)..end].fill(true);
+    }
+    match mode {
+        BinaryMode::Hex => hex_rows_hiding(shown, &flags),
+        BinaryMode::Base64 if shown.is_empty() => Vec::new(),
+        BinaryMode::Base64 => {
+            // Each 4-character group encodes 3 bytes, so a group holding any hidden bit goes.
+            let groups: Vec<bool> = flags.chunks(3).map(|g| g.contains(&true)).collect();
+            let text: String = (base64_text(shown).chars().enumerate())
+                .map(|(at, c)| if groups[at / 4] { '*' } else { c })
+                .collect();
+            rows(&text, BASE64_ROW_WIDTH)
+        }
+    }
 }
 
 /// The rows `mode` shows for the first `BINARY_VIEW_CAP` bytes of `bytes`;

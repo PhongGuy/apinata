@@ -374,3 +374,89 @@ fn a_secret_mask_with_shown_forms_also_masks_those() {
     let mask = apinata_core::SecretMask::with_shown(&values, |f| vec![f.replace('-', " ")]);
     assert_eq!(mask.redact("x s3cr3t value 123 y"), "x [redacted] y");
 }
+
+// Raw bytes around each copy that are not UTF-8, so the search cannot lean on a text decode.
+fn binary_with(parts: &[&[u8]]) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+    let mut body = vec![0xFF, 0x00];
+    let mut spans = Vec::new();
+    for part in parts {
+        spans.push(body.len()..body.len() + part.len());
+        body.extend_from_slice(part);
+        body.extend([0xFE, 0x01]);
+    }
+    (body, spans)
+}
+
+#[test]
+fn byte_spans_find_each_copy_of_a_secret_in_binary_bytes() {
+    let secret = "s3cr3t-value-123";
+    let mask = apinata_core::SecretMask::new(&[secret.to_owned()]);
+    let wide = |big: bool| -> Vec<u8> {
+        secret
+            .encode_utf16()
+            .flat_map(|u| {
+                if big {
+                    u.to_be_bytes()
+                } else {
+                    u.to_le_bytes()
+                }
+            })
+            .collect()
+    };
+    let b64 = STANDARD.encode(secret);
+    let (body, spans) = binary_with(&[
+        secret.as_bytes(),
+        b"S3CR3T-VALUE-123",
+        b64.as_bytes(),
+        &wide(false),
+        &wide(true),
+    ]);
+    assert_eq!(mask.byte_spans(&body), spans);
+}
+
+#[test]
+fn byte_spans_cover_a_base64_copy_at_any_alignment() {
+    let secret = "s3cr3t-value-123";
+    let mask = apinata_core::SecretMask::new(&[secret.to_owned()]);
+    for lead in ["", "x", "xy"] {
+        let encoded = STANDARD.encode(format!("{lead}{secret}"));
+        let (body, _) = binary_with(&[encoded.as_bytes()]);
+        let spans = mask.byte_spans(&body);
+        assert!(!spans.is_empty(), "lead {lead:?}");
+        let covered: Vec<u8> = spans
+            .iter()
+            .flat_map(|s| body[s.clone()].to_vec())
+            .collect();
+        // What is left once the spans are cut out must not decode back to the secret.
+        let mut left = body.clone();
+        for s in spans.iter().rev() {
+            left.drain(s.clone());
+        }
+        assert!(
+            !String::from_utf8_lossy(&left).contains(&encoded[4..encoded.len() - 4]),
+            "lead {lead:?}: {covered:?}"
+        );
+    }
+}
+
+#[test]
+fn byte_spans_are_empty_without_a_secret_or_a_match() {
+    let (body, _) = binary_with(&[b"nothing to hide here"]);
+    assert!(
+        apinata_core::SecretMask::new(&[])
+            .byte_spans(&body)
+            .is_empty()
+    );
+    let mask = apinata_core::SecretMask::new(&["s3cr3t-value-123".to_owned()]);
+    assert!(mask.byte_spans(&body).is_empty());
+}
+
+#[test]
+fn byte_spans_merge_overlapping_copies() {
+    let mask = apinata_core::SecretMask::new(&["abcdef-123".to_owned(), "def-123-xyz".to_owned()]);
+    let (body, _) = binary_with(&[b"abcdef-123-xyz"]);
+    assert_eq!(
+        mask.byte_spans(&body),
+        std::iter::once(2..16).collect::<Vec<_>>()
+    );
+}

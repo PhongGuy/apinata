@@ -336,19 +336,7 @@ pub(crate) fn redact_wide<'a>(
 ) -> Option<Vec<u8>> {
     // Every copy of every value in both orders is found in the original bytes, then
     // overlapping copies merge into one span, so no copy can split another or leave a tail.
-    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
-    for value in values {
-        if !wide_searched(value) {
-            continue;
-        }
-        for big in [false, true] {
-            let needle = utf16_bytes(value, big);
-            for_each_match(bytes, &needle, |start| {
-                spans.push((start, start + needle.len(), big));
-                true
-            });
-        }
-    }
+    let mut spans = wide_spans(bytes, values);
     if spans.is_empty() {
         return None;
     }
@@ -371,6 +359,28 @@ pub(crate) fn redact_wide<'a>(
     }
     out.extend_from_slice(&bytes[kept..]);
     Some(out)
+}
+
+/// Each UTF-16LE and UTF-16BE copy of each searched value in `bytes`, unsorted, as start, end
+/// and whether the copy is big endian.
+pub(crate) fn wide_spans<'a>(
+    bytes: &[u8],
+    values: impl IntoIterator<Item = &'a str>,
+) -> Vec<(usize, usize, bool)> {
+    let mut spans = Vec::new();
+    for value in values {
+        if !wide_searched(value) {
+            continue;
+        }
+        for big in [false, true] {
+            let needle = utf16_bytes(value, big);
+            for_each_match(bytes, &needle, |start| {
+                spans.push((start, start + needle.len(), big));
+                true
+            });
+        }
+    }
+    spans
 }
 
 /// Whether any of `secrets` appears in `bytes`.
@@ -421,7 +431,7 @@ pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 
 // Knuth-Morris-Pratt, so a search stays linear in the haystack whatever the needle repeats.
 // Calls `hit` with each match's start, overlapping ones included, until it returns false.
-fn for_each_match(haystack: &[u8], needle: &[u8], mut hit: impl FnMut(usize) -> bool) {
+pub(crate) fn for_each_match(haystack: &[u8], needle: &[u8], mut hit: impl FnMut(usize) -> bool) {
     if needle.is_empty() {
         hit(0);
         return;
@@ -643,19 +653,40 @@ fn decoded_prefix(engine: &GeneralPurpose, run: &str) -> Vec<u8> {
 /// is dropped; values under 4 characters are ignored. A line break (LF or CRLF) between two
 /// lines of a wrapped blob does not end a run.
 pub fn redact_base64_runs(text: &str, values: &[&str], replacement: &str) -> String {
+    // The replacement's own letters are not a run to inspect.
+    let own = replacement.trim_matches(['[', ']']);
+    let spans = base64_run_spans(text.as_bytes(), values, own);
+    if spans.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for span in spans {
+        out.push_str(&text[done..span.start]);
+        out.push_str(replacement);
+        done = span.end;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// Where [`redact_base64_runs`] replaces in `bytes`: each hit's run from its latest hit start
+/// to the run's end, in order. A run that reads exactly `own` is skipped.
+pub(crate) fn base64_run_spans(
+    bytes: &[u8],
+    values: &[&str],
+    own: &str,
+) -> Vec<std::ops::Range<usize>> {
     let values: Vec<&[u8]> = values
         .iter()
         .filter(|v| v.chars().count() >= MIN_CHARS)
         .map(|v| v.as_bytes())
         .collect();
+    let mut spans = Vec::new();
     if values.is_empty() {
-        return text.to_owned();
+        return spans;
     }
-    let bytes = text.as_bytes();
-    // The replacement's own letters are not a run to inspect.
-    let own = replacement.trim_matches(['[', ']']);
-    let mut out = String::with_capacity(text.len());
-    let (mut done, mut i) = (0, 0);
+    let mut i = 0;
     // The run's characters with line breaks dropped, and where each sits in `text`.
     let (mut run, mut origin) = (String::new(), Vec::new());
     while i < bytes.len() {
@@ -697,13 +728,10 @@ pub fn redact_base64_runs(text: &str, values: &[&str], replacement: &str) -> Str
             continue;
         }
         if let Some(at) = latest_hit_start(&run, &values) {
-            out.push_str(&text[done..origin[at].max(start)]);
-            out.push_str(replacement);
-            done = i;
+            spans.push(origin[at].max(start)..i);
         }
     }
-    out.push_str(&text[done..]);
-    out
+    spans
 }
 
 /// The latest start in `run` from which a decode holds one of `values`, so the redaction

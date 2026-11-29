@@ -1,6 +1,8 @@
 //! Redaction of secret values, in every form they take on the wire, before logging.
 
-use crate::secret_names::{contains_bytes, utf16_bytes};
+use crate::secret_names::{
+    base64_run_spans, contains_bytes, for_each_match, utf16_bytes, wide_spans,
+};
 use crate::shown::{Drawn, Shown};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
 
@@ -35,6 +37,26 @@ impl Form {
     /// The form as drawn, when it is matched that way.
     pub(crate) fn drawn(&self) -> Option<&Drawn> {
         self.drawn.as_ref()
+    }
+
+    // The span a match at `start` in `bytes` takes: the form itself, or for a base64 fragment
+    // also the up to two neighbours its edges share bits with and any padding after it.
+    fn widened(&self, bytes: &[u8], start: usize) -> (usize, usize) {
+        let mut end = start + self.needle.len();
+        let mut lead = start;
+        if self.kind == FormKind::Base64Fragment {
+            while start - lead < 2 && lead > 0 && is_b64(bytes[lead - 1]) {
+                lead -= 1;
+            }
+            let after = end;
+            while end - after < 2 && end < bytes.len() && is_b64(bytes[end]) {
+                end += 1;
+            }
+            while end < bytes.len() && bytes[end] == b'=' {
+                end += 1;
+            }
+        }
+        (lead, end)
     }
 }
 
@@ -159,23 +181,7 @@ impl Redactor {
             let mut from = 0;
             while let Some(found) = hay[from..].find(form.needle.as_str()) {
                 let start = from + found;
-                let mut end = start + form.needle.len();
-                let mut lead = start;
-                if form.kind == FormKind::Base64Fragment {
-                    // The fragment's edges share bits with up to two neighbours, and any
-                    // padding after it belongs to the same encoding.
-                    while start - lead < 2 && lead > 0 && is_b64(bytes[lead - 1]) {
-                        lead -= 1;
-                    }
-                    let after = end;
-                    while end - after < 2 && end < bytes.len() && is_b64(bytes[end]) {
-                        end += 1;
-                    }
-                    while end < bytes.len() && bytes[end] == b'=' {
-                        end += 1;
-                    }
-                }
-                spans.push((lead, end));
+                spans.push(form.widened(bytes, start));
                 from = start + hay[start..].chars().next().map_or(1, char::len_utf8);
             }
         }
@@ -200,6 +206,43 @@ impl Redactor {
         // A short value only shows in a whole base64 run, which no fixed form covers.
         let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
         redact_base64_runs(&out, &values, REDACTED)
+    }
+
+    /// Where a value sits in raw `bytes`, sorted with overlapping or touching spans merged: each
+    /// form searched in the bytes as `redact` searches text, each UTF-16 copy, and each base64
+    /// run that decodes to a value. Offsets index `bytes` itself, which need not be UTF-8.
+    pub(crate) fn byte_spans(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+        if self.forms.is_empty() {
+            return Vec::new();
+        }
+        // ASCII upper case keeps every offset, so text forms match their folded needles here.
+        let folded = bytes.to_ascii_uppercase();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for form in &self.forms {
+            let hay = if form.kind == FormKind::Text {
+                &folded[..]
+            } else {
+                bytes
+            };
+            for_each_match(hay, form.needle.as_bytes(), |start| {
+                spans.push(form.widened(bytes, start));
+                true
+            });
+        }
+        let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
+        let wide = wide_spans(bytes, values.iter().copied());
+        spans.extend(wide.into_iter().map(|(start, end, _)| (start, end)));
+        let runs = base64_run_spans(bytes, &values, "");
+        spans.extend(runs.into_iter().map(|run| (run.start, run.end)));
+        spans.sort_unstable();
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some(last) if start <= last.end => last.end = last.end.max(end),
+                _ => merged.push(start..end),
+            }
+        }
+        merged
     }
 
     /// A header value, replaced whole for a credential header, masked as a shown response
@@ -275,6 +318,12 @@ impl SecretMask {
     /// `text` with every match replaced by `[redacted]`.
     pub fn redact(&self, text: &str) -> String {
         self.redactor.redact(text)
+    }
+
+    /// Where a secret sits in raw `bytes`, which need not be UTF-8: sorted byte ranges with
+    /// overlapping ones merged, empty when nothing matched.
+    pub fn byte_spans(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+        self.redactor.byte_spans(bytes)
     }
 }
 
