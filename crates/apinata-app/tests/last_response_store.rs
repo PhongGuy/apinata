@@ -1193,14 +1193,18 @@ fn a_secret_split_by_a_character_drawn_as_nothing_never_reaches_disk() {
 }
 
 #[test]
-fn a_page_that_splits_or_encodes_a_secret_is_kept_with_its_preview_locked() {
-    for page in [
-        "<p>s3cr3t-<b>value-123</b></p>",
-        "<p>&#115;3cr3t-value-123</p>",
-    ] {
-        let (_dir, _store, stored) = kept_page("text/html", page);
-        assert!(!stored.preview_clean, "{page}");
-    }
+fn a_page_that_splits_a_secret_is_kept_with_its_preview_locked() {
+    let page = "<p>s3cr3t-<b>value-123</b></p>";
+    let (_dir, _store, stored) = kept_page("text/html", page);
+    assert!(!stored.preview_clean, "{page}");
+}
+
+#[test]
+fn a_page_that_writes_a_secret_with_a_character_reference_keeps_none_of_it() {
+    let (_dir, _store, stored) = kept_page("text/html", "<p>&#115;3cr3t-value-123</p>");
+    let response = stored.result.response.as_ref().expect("a kept response");
+    assert_eq!(response.text(), "<p>[redacted]</p>");
+    assert!(stored.preview_clean);
 }
 
 #[test]
