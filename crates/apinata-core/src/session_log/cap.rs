@@ -85,8 +85,8 @@ pub(crate) fn recap(
 
 /// The shared core of `cap_bytes` and `recap`: redact, cut at `cap`, trim, mark with `total`.
 fn cap_window(r: &Redactor, bytes: &[u8], cap: usize, total: u64) -> (String, Option<Cut>) {
-    // Redact a window one longest form past the cap, so a value starting before the cut is
-    // either whole in the window or straddles its end as a prefix the trim then removes.
+    // Redact a window one longest form as drawn past the cap, so a value starting before the
+    // cut is either whole in the window or straddles its end as a prefix the trim then removes.
     let mut window = window_end(bytes, cap, r.longest_form());
     // End the window on a character start, so a value's prefix is never followed by U+FFFD.
     while window < bytes.len() && bytes[window] & 0xC0 == 0x80 {
@@ -100,9 +100,12 @@ fn cap_window(r: &Redactor, bytes: &[u8], cap: usize, total: u64) -> (String, Op
     recut(r, text, cap, total)
 }
 
-/// The end of a window holding `drawn` bytes as drawn after `cap`: characters drawn as nothing
-/// do not count, so they cannot push a value that starts before the cut out of the window.
+/// The end of a window holding `drawn` bytes as drawn after `cap`. Characters drawn as nothing
+/// do not count, up to a budget past which the window ends, since the trim covers any value
+/// they push past it.
 fn window_end(bytes: &[u8], cap: usize, drawn: usize) -> usize {
+    // Enough for a three-byte invisible character after every drawn byte of the longest form.
+    let mut hidden = drawn.saturating_mul(3);
     let mut end = cap.min(bytes.len());
     let mut owed = drawn;
     for chunk in bytes[end..].utf8_chunks() {
@@ -110,13 +113,18 @@ fn window_end(bytes: &[u8], cap: usize, drawn: usize) -> usize {
             if owed == 0 {
                 return end;
             }
-            owed = owed.saturating_sub(shown_char(c).map_or(0, char::len_utf8));
+            match shown_char(c) {
+                Some(d) => owed = owed.saturating_sub(d.len_utf8()),
+                None if hidden < c.len_utf8() => return end,
+                None => hidden -= c.len_utf8(),
+            }
             end += c.len_utf8();
         }
         if owed == 0 {
             return end;
         }
-        // An invalid sequence decodes to one visible U+FFFD.
+        // Bytes that do not decode, or the rest of a character the cap split, count as drawn,
+        // which can only end the window sooner by bytes the trim still sees.
         owed = owed.saturating_sub(chunk.invalid().len());
         end += chunk.invalid().len();
     }
@@ -495,7 +503,9 @@ mod tests {
     #[test]
     fn invisible_characters_cannot_push_a_secret_past_the_window() {
         let r = Redactor::new(&["s3cr3t-value"]);
-        let body = format!("abc s3c\u{200B}r3t-v{}alue tail", "\u{200B}".repeat(200));
+        // A run longer than the longest form, which a raw-byte window would stop inside.
+        let run = "\u{200B}".repeat(r.longest_form() / 3 + 1);
+        let body = format!("abc s3c\u{200B}r3t-v{run}alue tail");
         let stored = cap_text(&r, &body, 17);
         let (kept, _, _) = split_marker(&stored).expect("cut");
         assert!(
@@ -504,6 +514,18 @@ mod tests {
         );
         // Widened past the invisible run, the window redacts the whole value.
         assert!(stored.starts_with("abc [red"), "{stored:?}");
+    }
+
+    #[test]
+    fn a_huge_invisible_tail_is_not_scanned_whole() {
+        let r = Redactor::new(&["s3cr3t-value"]);
+        let tail = "\u{200B}".repeat(1 << 20);
+        let body = format!("abc s3c\u{200B}r3t-v{tail}alue");
+        let end = window_end(body.as_bytes(), 17, r.longest_form());
+        assert!(end <= 17 + 4 * r.longest_form(), "{end}");
+        let stored = cap_text(&r, &body, 17);
+        let (kept, _, _) = split_marker(&stored).expect("cut");
+        assert_eq!(kept, "abc ", "{stored:?}");
     }
 
     // Characters a display draws as nothing, mixed into generated bodies and secrets.
@@ -529,7 +551,12 @@ mod tests {
             let secrets: Vec<String> = (0..count)
                 .map(|_| {
                     let len = 4 + rng.below(6);
-                    word(&mut rng, len)
+                    let w = word(&mut rng, len);
+                    if rng.below(3) == 0 {
+                        sprinkle(&mut rng, &w)
+                    } else {
+                        w
+                    }
                 })
                 .collect();
             let r = Redactor::new(&secrets);
@@ -539,7 +566,15 @@ mod tests {
                 let filler = word(&mut rng, filler);
                 text.push_str(&sprinkle(&mut rng, &filler));
                 let secret = &secrets[rng.below(secrets.len())];
-                text.push_str(&sprinkle(&mut rng, secret));
+                let swap = rng.below(2) == 0;
+                let copy: String = (secret.chars())
+                    .map(|c| match c {
+                        _ if !swap => c,
+                        'a'..='z' => c.to_ascii_uppercase(),
+                        _ => c.to_ascii_lowercase(),
+                    })
+                    .collect();
+                text.push_str(&sprinkle(&mut rng, &copy));
             }
             let cap = rng.below(text.len() + 4);
             let total = if rng.below(4) == 0 {
