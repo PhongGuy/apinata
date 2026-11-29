@@ -409,6 +409,17 @@ fn raster_kind(header: &str) -> Option<ImageKind> {
     }
 }
 
+// Whether a masked payload could have decoded before the mask: a base64 one holds only the
+// base64 alphabet outside its placeholders, and any other payload always decodes.
+fn decodable_but_for_placeholders(header: &str, payload: &str) -> bool {
+    let base64 = (header.split(';').skip(1)).any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    !base64
+        || payload
+            .split(REDACTED)
+            .flat_map(str::bytes)
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
 // The parsed page: nodes in a flat list, linked by index, so neither building nor dropping it
 // recurses however deep the page nests.
 struct Arena {
@@ -1103,7 +1114,7 @@ impl<'a> Writer<'a> {
         let src: Option<String> =
             attr("src").map(|s| s.chars().filter(|c| !c.is_ascii_whitespace()).collect());
         let verdict = src.as_deref().map_or(Verdict::Plain, |s| self.verdict(s));
-        match src.filter(|_| self.code.is_none() && verdict == Verdict::Show) {
+        match src.filter(|_| verdict == Verdict::Show) {
             Some(src) if self.table.is_none() || self.cell => {
                 self.word_start();
                 self.line.push_str("![");
@@ -1130,22 +1141,32 @@ impl<'a> Writer<'a> {
         }
     }
 
-    // Whether `src` shows, or why not. Only a raster data: image the preview would draw is
-    // hidden for a secret; its URL arrives masked, or matches when the text was not. A short
-    // secret matches by chance inside large binary data, so the bytes are checked only where
-    // that cost buys something.
+    // Whether `src` shows, or why not. Only an image the preview would otherwise draw is
+    // hidden for a secret: a raster data: image outside code, within the size cap, whose
+    // payload decodes, or would but for the placeholder the mask put in it. A short secret
+    // matches by chance inside large binary data, so the bytes are checked only where that
+    // cost buys something.
     fn verdict(&self, src: &str) -> Verdict {
-        let raster = data_header(src)
-            .is_some_and(|(header, _)| raster_kind(header).is_some() || header.contains(REDACTED));
-        if !raster {
+        let Some((header, payload)) = data_header(src) else {
+            return Verdict::Plain;
+        };
+        let raster = raster_kind(header).is_some() || header.contains(REDACTED);
+        if !raster || self.code.is_some() || payload.len() > MAX_DATA_IMAGE_BYTES {
             return Verdict::Plain;
         }
-        if src.contains(REDACTED) || (self.redact)(src) != src {
-            return Verdict::Secret;
+        if src.contains(REDACTED) {
+            return if decodable_but_for_placeholders(header, payload) {
+                Verdict::Secret
+            } else {
+                Verdict::Plain
+            };
         }
         let Ok((_, bytes)) = data_image(src) else {
             return Verdict::Plain;
         };
+        if (self.redact)(src) != src {
+            return Verdict::Secret;
+        }
         if self.check_bytes {
             let bytes = String::from_utf8_lossy(&bytes);
             if (self.redact)(&bytes) != bytes {

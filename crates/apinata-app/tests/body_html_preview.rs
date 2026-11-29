@@ -1059,9 +1059,9 @@ fn an_image_hidden_by_a_secret_without_alt_shows_the_note_alone() {
     assert_eq!(page.markdown, format!("{note}\n"));
 }
 
-// In a table cell the note stays inside its cell, and in code it joins the span.
+// In a table cell the note stays inside its cell.
 #[test]
-fn the_note_keeps_to_a_table_cell_and_a_code_span() {
+fn the_note_keeps_to_a_table_cell() {
     let redact = masking_ignoring_case("test");
     let note = escaped(html_preview::SECRET_IMAGE_NOTE);
     let cell = format!(
@@ -1071,12 +1071,67 @@ fn the_note_keeps_to_a_table_cell_and_a_code_span() {
         .expect("parses")
         .markdown;
     assert!(md.contains(&format!("| logo {note} |")), "{md}");
-    let code = format!(r#"<p><code>x <img alt="logo" src="{SPELLS_TEST}"></code></p>"#);
-    let md = html_preview::prepare(&code, &redact)
-        .expect("parses")
-        .markdown;
-    assert!(md.contains(html_preview::SECRET_IMAGE_NOTE), "{md}");
-    assert!(md.starts_with('`'), "{md}");
+}
+
+// Images the preview would not draw even without a secret: one over the size cap, one whose
+// payload never decodes, and one inside code.
+fn never_drawn_pages() -> Vec<(&'static str, String)> {
+    let mut big = "A".repeat(html_preview::MAX_DATA_IMAGE_BYTES);
+    big.push_str("test");
+    vec![
+        (
+            "oversized",
+            format!(r#"<p>a <img alt="logo" src="data:image/png;base64,{big}"></p>"#),
+        ),
+        (
+            "undecodable",
+            r#"<p>a <img alt="logo" src="data:image/png;base64,!!!!test"></p>"#.to_owned(),
+        ),
+        (
+            "in code",
+            format!(r#"<p><code>a <img alt="logo" src="{SPELLS_TEST}"></code></p>"#),
+        ),
+    ]
+}
+
+// An image the preview never draws is not hidden by a secret, so it gets no note, from the
+// raw body or from the body the app masked.
+#[test]
+fn an_image_never_drawn_gets_no_note_even_when_it_matches_a_secret() {
+    let redact = masking_ignoring_case("test");
+    let mut noted = Vec::new();
+    for (label, html) in never_drawn_pages() {
+        let raw = html_preview::prepare(&html, &redact)
+            .expect("parses")
+            .markdown;
+        let masked = html_preview::prepare(&redact(&html), &redact)
+            .expect("parses")
+            .markdown;
+        if raw.contains("image hidden") || masked.contains("image hidden") {
+            noted.push(label);
+        }
+    }
+    assert!(noted.is_empty(), "noted: {noted:?}");
+}
+
+// A kept preview is locked when masking changes its layout; an image that was never drawn
+// lays out the same masked or not, so it does not lock the preview.
+#[test]
+fn an_image_never_drawn_lays_out_the_same_masked_or_not() {
+    let redact = masking_ignoring_case("test");
+    let mut changed = Vec::new();
+    for (label, html) in never_drawn_pages() {
+        let masked = html_preview::prepare(&html, &redact)
+            .expect("parses")
+            .markdown;
+        let plain = html_preview::prepare(&html, &|t| t.to_owned())
+            .expect("parses")
+            .markdown;
+        if masked != plain {
+            changed.push(label);
+        }
+    }
+    assert!(changed.is_empty(), "changed: {changed:?}");
 }
 
 // An image that matches no secret shows as before, with no note.
