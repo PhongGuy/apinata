@@ -903,7 +903,7 @@ impl<'a> Writer<'a> {
             }
             Opened::Pre => {
                 if let Some(text) = self.pre.take() {
-                    let text = (self.redact)(&text);
+                    let text = (self.redact)(&visible(&(self.redact)(&text)));
                     let text = text.trim_end_matches('\n');
                     let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
                     self.block(&format!("{fence}\n{text}\n{fence}"));
@@ -952,7 +952,7 @@ impl<'a> Writer<'a> {
     // escaped. It is masked in the form it shows in, each whitespace run as one space; a code
     // block or span is masked whole when it ends.
     fn text(&mut self, text: &str) {
-        let text = visible(text);
+        let text = plain(text);
         if let Some(pre) = &mut self.pre {
             pre.push_str(&text);
             return;
@@ -964,7 +964,7 @@ impl<'a> Writer<'a> {
         let masked = if self.code.is_some() {
             text
         } else {
-            let masked = (self.redact)(&text);
+            let masked = self.mask(&text);
             self.probe.push_str(&text);
             self.shown.push_str(&masked);
             masked
@@ -1019,7 +1019,7 @@ impl<'a> Writer<'a> {
         if code.is_empty() || self.table.is_some() && !self.cell {
             return;
         }
-        let masked = (self.redact)(code);
+        let masked = self.mask(code);
         self.probe.push_str(code);
         self.shown.push_str(&masked);
         let code = if self.cell {
@@ -1053,8 +1053,8 @@ impl<'a> Writer<'a> {
             Some(src) if self.table.is_none() || self.cell => {
                 self.word_start();
                 self.line.push_str("![");
-                let shown: String = visible(&alt).chars().filter(|c| !c.is_control()).collect();
-                let masked = (self.redact)(&shown);
+                let shown: String = plain(&alt).chars().filter(|c| !c.is_control()).collect();
+                let masked = (self.redact)(&visible(&(self.redact)(&shown)));
                 self.probe.push_str(&shown);
                 self.shown.push_str(&masked);
                 for c in masked.chars() {
@@ -1086,6 +1086,12 @@ impl<'a> Writer<'a> {
         }
     }
 
+    // Collapsed text as it shows, masked: first as the page sent it, so a secret holding a
+    // character the preview redraws still matches, then as it shows.
+    fn mask(&self, text: &str) -> String {
+        (self.redact)(&collapse(&visible(&(self.redact)(text))))
+    }
+
     // A space the layout shows between two pieces of text, kept in the text a secret is
     // matched in so that it matches as it shows.
     fn gap(&mut self) {
@@ -1100,7 +1106,7 @@ impl<'a> Writer<'a> {
     fn settle(&mut self) {
         let probe = std::mem::take(&mut self.probe);
         let shown = std::mem::take(&mut self.shown);
-        let whole = (self.redact)(&collapse(&probe));
+        let whole = self.mask(&collapse(&probe));
         if collapse(&shown) == whole {
             return;
         }
@@ -1221,21 +1227,28 @@ fn plain(text: &str) -> String {
     text.chars().map(plain).collect()
 }
 
-// Page text as it shows: `plain`, without the format and other default-ignorable characters
-// that draw nothing or reorder what is around them, and every other space as a plain space.
+// Plain text as it shows: without format and default-ignorable characters, which draw
+// nothing or reorder what is around them, and every other space as a plain space.
 fn visible(text: &str) -> String {
     let shown = |c: &char| {
         let ignorable = matches!(
             u32::from(*c),
-            0x34F
+            0xAD | 0x34F
+                | 0x61C
                 | 0x115F..=0x1160
                 | 0x17B4..=0x17B5
                 | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x206F
                 | 0x3164
                 | 0xFE00..=0xFE0F
+                | 0xFEFF
                 | 0xFFA0
                 | 0xFFF0..=0xFFF8
-                | 0xE0100..=0xE01EF
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
         );
         !ignorable && c.general_category() != GeneralCategory::Format
     };
@@ -1243,7 +1256,7 @@ fn visible(text: &str) -> String {
         GeneralCategory::SpaceSeparator => ' ',
         _ => c,
     };
-    plain(text).chars().filter(shown).map(space).collect()
+    text.chars().filter(shown).map(space).collect()
 }
 
 // `text` with each run of HTML whitespace as one space, as the preview shows it.

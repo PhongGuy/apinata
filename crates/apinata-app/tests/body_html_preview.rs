@@ -500,6 +500,9 @@ fn prepare(html: &str) -> html_preview::Page {
 
 const SECRET: &str = "s&k<\u{e9}-9";
 const SPACED: &str = "pa ss";
+// Secrets holding characters the preview draws differently or not at all.
+const NO_BREAK: &str = "hunter\u{a0}22";
+const EMOJI: &str = "k\u{2764}\u{fe0f}y";
 
 // The page as the preview shows it with `SECRET` and `SPACED` masked, its Markdown escapes
 // taken out.
@@ -507,6 +510,8 @@ fn redacted(html: &str) -> String {
     let redact = |t: &str| {
         t.replace(SECRET, "[redacted]")
             .replace(SPACED, "[redacted]")
+            .replace(NO_BREAK, "[redacted]")
+            .replace(EMOJI, "[redacted]")
     };
     let page = html_preview::prepare(html, &redact).expect("the page parses");
     page.markdown.replace('\\', "")
@@ -585,6 +590,8 @@ const SPLITS: &[(&str, &str)] = &[
     ("&#x2060;", ""),
     ("&#xFEFF;", ""),
     ("&#x34F;", ""),
+    ("&#x2065;", ""),
+    ("&#xE0041;", ""),
 ];
 
 // The secret as the source spells it with `open` and `close` around its middle.
@@ -627,6 +634,26 @@ fn a_secret_split_by_a_break_in_a_table_cell_is_masked() {
 fn a_secret_with_a_no_break_space_is_masked() {
     let md = redacted("<p>a pa&nbsp;ss b</p>");
     assert_eq!(md, "a [redacted] b\n");
+}
+
+// A secret holding a no-break space or a variation selector is masked in the form the page
+// sent it, before the preview draws those as a space or as nothing.
+#[test]
+fn a_secret_holding_characters_the_preview_redraws_is_masked() {
+    for spelling in [
+        "hunter&nbsp;22",
+        "k&#x2764;&#xFE0F;y",
+        "hunter<b>&nbsp;</b>22",
+    ] {
+        let md = redacted(&format!("<p>a {spelling} b</p>"));
+        assert_eq!(md, "a [redacted] b\n", "{spelling}");
+        let md = redacted(&format!("<pre>a {spelling} b</pre>"));
+        assert_eq!(md, "```\na [redacted] b\n```\n", "{spelling}");
+        let md = redacted(&format!("<p>a <code>{spelling}</code> b</p>"));
+        assert_eq!(md, "a `[redacted]` b\n", "{spelling}");
+    }
+    let md = redacted(r#"<img alt="hunter&nbsp;22" src="data:image/png;base64,iVBORw0KGgo=">"#);
+    assert_eq!(md, "![[redacted]](data:image/png;base64,iVBORw0KGgo=)\n");
 }
 
 // A bidi override can draw reversed text as the secret, so none reaches the screen.
