@@ -50,6 +50,8 @@ pub enum Refusal {
     Crashed,
     /// The encoded bytes are over the size cap, so they were not read.
     Oversized,
+    /// The decoded frames would pass the memory budget they share with other images.
+    OverBudget,
 }
 
 impl Refusal {
@@ -75,6 +77,9 @@ impl Refusal {
             )),
             Refusal::Crashed => Some("Image not shown: its decoder failed on these bytes.".into()),
             Refusal::Oversized => Some("Image not shown: its data is over the size limit.".into()),
+            Refusal::OverBudget => {
+                Some("Image not shown: the page's images are over the memory limit.".into())
+            }
             Refusal::Undecodable => None,
         }
     }
@@ -82,6 +87,11 @@ impl Refusal {
 
 /// Checks a raster's declared size against the caps without decoding pixels.
 pub fn check(kind: ImageKind, bytes: &[u8], limits: &ImageLimits) -> Result<(), Refusal> {
+    declared(kind, bytes, limits).map(|_| ())
+}
+
+// The width and height a raster's header declares, refused when over the caps.
+fn declared(kind: ImageKind, bytes: &[u8], limits: &ImageLimits) -> Result<(u32, u32), Refusal> {
     let decoder = image::ImageReader::with_format(Cursor::new(bytes), raster_format(kind))
         .into_decoder()
         .map_err(|_| Refusal::Undecodable)?;
@@ -92,7 +102,7 @@ pub fn check(kind: ImageKind, bytes: &[u8], limits: &ImageLimits) -> Result<(), 
     if over {
         return Err(Refusal::TooLarge { width, height });
     }
-    Ok(())
+    Ok((width, height))
 }
 
 /// Decodes untrusted raster bytes, such as a response body or a `data:` image, into the
@@ -103,9 +113,27 @@ pub fn decode_preview(
     bytes: &[u8],
     limits: &ImageLimits,
 ) -> Result<Arc<RenderImage>, Refusal> {
+    decode_preview_reserving(kind, bytes, limits, &mut |_| true)
+}
+
+/// [`decode_preview`], asking `reserve` for each frame's decoded bytes before that frame is
+/// decoded: the first from the header, each later one before it is pulled, so at most one
+/// canvas is reserved past the frames kept. A `false` refuses the image as
+/// [`Refusal::OverBudget`]; giving reservations back is the caller's.
+pub fn decode_preview_reserving(
+    kind: ImageKind,
+    bytes: &[u8],
+    limits: &ImageLimits,
+    reserve: &mut dyn FnMut(u64) -> bool,
+) -> Result<Arc<RenderImage>, Refusal> {
     contained(|| {
-        check(kind, bytes, limits)?;
-        let frames = decode_raster(raster_format(kind), bytes, limits)?;
+        let (width, height) = declared(kind, bytes, limits)?;
+        let canvas = u64::from(width) * u64::from(height) * 4;
+        if !reserve(canvas) {
+            return Err(Refusal::OverBudget);
+        }
+        let mut next_frame = |kept: usize| kept == 0 || reserve(canvas);
+        let frames = decode_raster(raster_format(kind), bytes, limits, &mut next_frame)?;
         Ok(Arc::new(RenderImage::new(frames)))
     })
 }
@@ -138,10 +166,13 @@ fn decoder_limits(limits: &ImageLimits) -> image::Limits {
     l
 }
 
+// `next_frame` is asked, with the count of frames kept, before an animation's next frame is
+// pulled; a `false` refuses the image.
 fn decode_raster(
     format: image::ImageFormat,
     bytes: &[u8],
     limits: &ImageLimits,
+    next_frame: &mut dyn FnMut(usize) -> bool,
 ) -> Result<Vec<image::Frame>, Refusal> {
     let undecodable = |_| Refusal::Undecodable;
     match format {
@@ -151,7 +182,7 @@ fn decode_raster(
             decoder
                 .set_limits(decoder_limits(limits))
                 .map_err(undecodable)?;
-            counted_frames(decoder, limits)
+            counted_frames(decoder, limits, next_frame)
         }
         image::ImageFormat::WebP => {
             let mut decoder =
@@ -161,7 +192,7 @@ fn decode_raster(
                 .map_err(undecodable)?;
             if decoder.has_animation() {
                 let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-                counted_frames(decoder, limits)
+                counted_frames(decoder, limits, next_frame)
             } else {
                 still(decoder)
             }
@@ -186,11 +217,18 @@ fn still(mut decoder: impl image::ImageDecoder) -> Result<Vec<image::Frame>, Ref
 fn counted_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
     limits: &ImageLimits,
+    next_frame: &mut dyn FnMut(usize) -> bool,
 ) -> Result<Vec<image::Frame>, Refusal> {
     let mut frames = Vec::new();
     let mut total = 0u64;
-    for frame in decoder.into_frames() {
-        let Ok(frame) = frame else { break };
+    let mut pulled = decoder.into_frames();
+    loop {
+        if !next_frame(frames.len()) {
+            return Err(Refusal::OverBudget);
+        }
+        let Some(Ok(frame)) = pulled.next() else {
+            break;
+        };
         total += frame.buffer().as_raw().len() as u64;
         if frames.len() == limits.max_frames || total > limits.max_total_bytes {
             return Err(Refusal::TooManyFrames);

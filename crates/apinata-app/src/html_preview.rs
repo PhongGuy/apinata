@@ -5,13 +5,17 @@
 //! images carried inline as `data:` URLs are shown; no other URL ever reaches a loader.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::body_text::ImageKind;
 use crate::image_guard::{self, Refusal};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::{
-    App, Asset, ElementId, ImageCacheError, ImageSource, RenderImage, SharedString, SharedUri,
+    App, Asset, Context, ElementId, Entity, ImageCacheError, ImageSource, RenderImage,
+    SharedString, SharedUri, WeakEntity, Window,
 };
 use html5ever::tendril::{StrTendril, TendrilSink as _};
 use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
@@ -70,29 +74,220 @@ pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     })
 }
 
+/// Most decoded bytes one page's images hold or are decoding together; an image that would
+/// pass it is refused before its pixels are decoded.
+pub const MAX_PAGE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The images one preview has decoded. Each sits in gpui's asset cache under this store's id,
+/// and leaves it, with its texture, when the page changes or the store is released.
+pub struct PreviewImages {
+    owner: u64,
+    budget: Arc<Budget>,
+    page: Option<SharedString>,
+    asked: HashSet<SharedUri>,
+    held: HashMap<SharedUri, Arc<RenderImage>>,
+}
+
+// One page's decoded bytes, shared with its loads off the main thread. A load reserves each
+// frame before decoding it and keeps what it holds once done, so the total bounds the peak.
+struct Budget {
+    cap: u64,
+    used: Mutex<u64>,
+    decodes: AtomicUsize,
+}
+
+impl Budget {
+    fn new(cap: u64) -> Arc<Self> {
+        Arc::new(Self {
+            cap,
+            used: Mutex::new(0),
+            decodes: AtomicUsize::new(0),
+        })
+    }
+
+    fn reserve(&self, bytes: u64) -> bool {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        let fits = used
+            .checked_add(bytes)
+            .is_some_and(|total| total <= self.cap);
+        if fits {
+            *used += bytes;
+        }
+        fits
+    }
+
+    // Moves a load's reservation to the bytes it keeps.
+    fn settle(&self, reserved: u64, kept: u64) {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        *used = (*used + kept).saturating_sub(reserved);
+    }
+
+    fn used(&self) -> u64 {
+        *self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl PreviewImages {
+    /// An empty store with the [`MAX_PAGE_IMAGE_BYTES`] budget.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // gpui keeps a loaded asset for the app's lifetime, so the store hands its own back.
+        cx.on_release(|images, cx| images.release(None, cx))
+            .detach();
+        Self {
+            owner: cx.entity_id().as_u64(),
+            budget: Budget::new(MAX_PAGE_IMAGE_BYTES),
+            page: None,
+            asked: HashSet::new(),
+            held: HashMap::new(),
+        }
+    }
+
+    /// The store with a budget of `bytes` instead.
+    pub fn with_budget(mut self, bytes: u64) -> Self {
+        self.budget = Budget::new(bytes);
+        self
+    }
+
+    /// The decoded images the store holds.
+    pub fn images(&self) -> Vec<Arc<RenderImage>> {
+        self.held.values().map(Arc::clone).collect()
+    }
+
+    /// The decoded bytes the page's images hold or have reserved.
+    pub fn bytes(&self) -> u64 {
+        self.budget.used()
+    }
+
+    /// How many decodes the page's images have started.
+    pub fn decodes(&self) -> usize {
+        self.budget.decodes.load(Ordering::Relaxed)
+    }
+
+    // A different page releases the images of the one shown before it.
+    fn show(&mut self, page: &SharedString, window: &mut Window, cx: &mut App) {
+        let same = self.page.as_ref().is_some_and(|shown| {
+            (shown.as_ptr() == page.as_ptr() && shown.len() == page.len()) || shown == page
+        });
+        if !same {
+            self.release(Some(window), cx);
+            self.page = Some(page.clone());
+        }
+    }
+
+    // Drops every load this store started, pending or done, and each decoded image's texture.
+    // A fresh budget follows, since a decode already running keeps charging the old one.
+    // `window` is the window being drawn, which gpui leaves out of the app's window list.
+    fn release(&mut self, mut window: Option<&mut Window>, cx: &mut App) {
+        for uri in std::mem::take(&mut self.asked) {
+            cx.remove_asset::<DataImage>(&self.source(uri));
+        }
+        for (_, image) in self.held.drain() {
+            cx.drop_image(image, window.as_deref_mut());
+        }
+        self.budget = Budget::new(self.budget.cap);
+    }
+
+    fn source(&self, uri: SharedUri) -> DataSource {
+        DataSource {
+            owner: self.owner,
+            uri,
+            budget: Arc::clone(&self.budget),
+        }
+    }
+
+    // A refused image stays in gpui's cache as its error, so it is not decoded again.
+    fn load(
+        &mut self,
+        uri: &SharedUri,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        if let Some(image) = self.held.get(uri) {
+            return Some(Ok(Arc::clone(image)));
+        }
+        self.asked.insert(uri.clone());
+        let loaded = window.use_asset::<DataImage>(&self.source(uri.clone()), cx)?;
+        if let Ok(image) = &loaded {
+            self.held.insert(uri.clone(), Arc::clone(image));
+        }
+        Some(loaded)
+    }
+}
+
+fn decoded_bytes(image: &RenderImage) -> u64 {
+    (0..image.frame_count())
+        .filter_map(|frame| image.as_bytes(frame))
+        .map(|bytes| bytes.len() as u64)
+        .sum()
+}
+
+/// The image store of the preview keyed `id`, kept while the preview renders frame after
+/// frame and released on the first frame without it.
+pub fn images(
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<PreviewImages> {
+    window.use_keyed_state(id, cx, |_, cx| PreviewImages::new(cx))
+}
+
 /// Where a previewed image comes from: a raster `data:` image decoded off the main thread under
-/// the preview caps. Any other URL, or a refused image, loads as an error and shows nothing, so
-/// nothing is fetched.
-pub fn image_source(uri: &SharedUri) -> ImageSource {
-    let uri = uri.clone();
+/// the preview caps into `images`. Any other URL, or a refused image, loads as an error and
+/// shows nothing, so nothing is fetched.
+pub fn image_source(images: &WeakEntity<PreviewImages>, uri: &SharedUri) -> ImageSource {
+    let (images, uri) = (images.clone(), uri.clone());
     ImageSource::Custom(Arc::new(move |window, cx| {
-        window.use_asset::<DataImage>(&uri, cx)
+        images
+            .update(cx, |images, cx| images.load(&uri, window, cx))
+            .unwrap_or_else(|_| Some(Err(ImageCacheError::Asset("preview closed".into()))))
     }))
 }
 
-// Loads a `data:` image on gpui's background executor, cached by its URL.
+// A `data:` image of one store, cached by the store and URL; the budget is not part of the key.
+#[derive(Clone)]
+struct DataSource {
+    owner: u64,
+    uri: SharedUri,
+    budget: Arc<Budget>,
+}
+
+impl Hash for DataSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.owner, &self.uri).hash(state);
+    }
+}
+
+// Loads a `data:` image on gpui's background executor against its page's budget.
 enum DataImage {}
 
 impl Asset for DataImage {
-    type Source = SharedUri;
+    type Source = DataSource;
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
     // An async fn would capture the App borrow, and the trait wants a 'static future.
     #[allow(clippy::manual_async_fn)]
-    fn load(uri: SharedUri, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(
+        source: DataSource,
+        _: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
         async move {
-            load_data_image(&uri)
-                .map_err(|refusal| ImageCacheError::Asset(format!("{refusal:?}").into()))
+            let budget = &source.budget;
+            budget.decodes.fetch_add(1, Ordering::Relaxed);
+            let mut reserved = 0;
+            let mut reserve = |bytes| {
+                let fits = budget.reserve(bytes);
+                reserved += if fits { bytes } else { 0 };
+                fits
+            };
+            let decoded = data_image(&source.uri).and_then(|(kind, bytes)| {
+                let limits = &image_guard::PREVIEW_LIMITS;
+                image_guard::decode_preview_reserving(kind, &bytes, limits, &mut reserve)
+            });
+            budget.settle(
+                reserved,
+                decoded.as_ref().map_or(0, |image| decoded_bytes(image)),
+            );
+            decoded.map_err(|refusal| ImageCacheError::Asset(format!("{refusal:?}").into()))
         }
     }
 }
@@ -107,13 +302,22 @@ pub fn load_data_image(uri: &str) -> Result<Arc<RenderImage>, Refusal> {
     image_guard::decode_preview(kind, &bytes, &image_guard::PREVIEW_LIMITS)
 }
 
-/// The preview of `markdown`, scrolling in its own list. Raw HTML is off and links are inert,
-/// so nothing in the page reaches the HTML parser or the system opener.
-pub fn view(id: impl Into<ElementId>, markdown: SharedString) -> TextView {
+/// The preview of `markdown`, scrolling in its own list, its images decoded into `images`.
+/// Raw HTML is off and links are inert, so nothing in the page reaches the HTML parser or the
+/// system opener.
+pub fn view(
+    id: impl Into<ElementId>,
+    markdown: SharedString,
+    images: &Entity<PreviewImages>,
+    window: &mut Window,
+    cx: &mut App,
+) -> TextView {
+    images.update(cx, |images, cx| images.show(&markdown, window, cx));
+    let images = images.downgrade();
     TextView::markdown(id, markdown)
         .markdown_extensions(MarkdownExtensions::default().raw_html(false))
         .scrollable(true)
-        .image_source(image_source)
+        .image_source(move |uri| image_source(&images, uri))
         .on_link_click(|_, _, _, _| {})
 }
 

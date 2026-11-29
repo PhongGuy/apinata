@@ -4304,7 +4304,11 @@ impl Render for BodyView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(html_preview::view("body-html-preview-page", page).size_full())
+                .child({
+                    let images = html_preview::images("body-html-preview-images", window, cx);
+                    html_preview::view("body-html-preview-page", page, &images, window, cx)
+                        .size_full()
+                })
                 .into_any_element(),
             Shown::Editor => div()
                 .id("body-editor")

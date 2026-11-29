@@ -142,3 +142,57 @@ fn a_decoder_panic_is_contained_as_a_refusal() {
     assert_eq!(decoded.err(), Some(Refusal::Crashed));
     assert!(Refusal::Crashed.note(&PREVIEW_LIMITS).is_some());
 }
+
+// Decodes `bytes` under the preview caps with a reservation that grants `room` bytes in all,
+// returning the result and every size asked for, in order.
+fn reserving(kind: ImageKind, bytes: &[u8], room: u64) -> (Result<u64, Refusal>, Vec<u64>) {
+    let (mut asked, mut left) = (Vec::new(), room);
+    let mut reserve = |bytes: u64| {
+        asked.push(bytes);
+        let fits = bytes <= left;
+        if fits {
+            left -= bytes;
+        }
+        fits
+    };
+    let decoded = image_guard::decode_preview_reserving(kind, bytes, &PREVIEW_LIMITS, &mut reserve)
+        .map(|image| {
+            (0..image.frame_count())
+                .map(|f| image.as_bytes(f).unwrap().len() as u64)
+                .sum()
+        });
+    (decoded, asked)
+}
+
+#[test]
+fn a_still_is_reserved_from_its_header_before_it_is_decoded() {
+    // 4 x 4 BGRA is 64 bytes; one short of it is refused without decoding a pixel.
+    assert_eq!(
+        reserving(ImageKind::Png, &red_png(), 63),
+        (Err(Refusal::OverBudget), vec![64])
+    );
+    assert_eq!(
+        reserving(ImageKind::Png, &red_png(), 64),
+        (Ok(64), vec![64])
+    );
+}
+
+#[test]
+fn each_animation_frame_is_reserved_before_it_is_decoded() {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        let frames = (0..4).map(|_| image::Frame::new(image::RgbaImage::new(8, 8)));
+        encoder.encode_frames(frames).unwrap();
+    }
+    // Each 8 x 8 canvas is 256 bytes: room for two refuses the third before it is pulled.
+    assert_eq!(
+        reserving(ImageKind::Gif, &bytes, 512),
+        (Err(Refusal::OverBudget), vec![256, 256, 256])
+    );
+    // With room, at most one canvas is reserved past the frames kept, for the caller to return.
+    let (decoded, asked) = reserving(ImageKind::Gif, &bytes, u64::MAX);
+    let asked: u64 = asked.iter().sum();
+    assert_eq!(decoded, Ok(1024));
+    assert!((1024..=1024 + 256).contains(&asked), "{asked}");
+}
