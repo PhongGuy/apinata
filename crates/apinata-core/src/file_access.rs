@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::document::{is_special_file, open_regular};
+use crate::document::open_regular;
 
 /// Where the files a collection names (body files, multipart parts, key files and client
 /// certificates) may be read from.
@@ -81,14 +81,10 @@ impl FileScope {
         if escapes_root(given) {
             return Err(FileReadError::Outside);
         }
-        let ambient = cap_std::ambient_authority();
-        let found = cap_std::fs::Dir::open_ambient_dir(&self.root, ambient)
-            .and_then(|dir| dir.metadata(or_root(given)));
-        match found {
-            Ok(_) => Ok(()),
-            Err(e) if self.leaves_root(given, &e) => Err(FileReadError::Outside),
-            Err(e) => Err(FileReadError::Io(e)),
-        }
+        self.root_dir()?
+            .metadata(or_root(given))
+            .map(drop)
+            .map_err(refusal)
     }
 
     /// The bytes of the regular file `given` names, relative to the root.
@@ -127,19 +123,17 @@ impl FileScope {
         if escapes_root(given) {
             return Err(FileReadError::Outside);
         }
-        // A body may stream from a named pipe, opened so it waits for a writer; any other
-        // special file seen before the open is never opened, since opening some devices acts.
-        let pipe = kind == Kind::Body && is_fifo(&joined);
-        if !pipe && is_special_file(&joined) {
+        // The first look resolves beneath the root like the open, so a link out is refused before
+        // its target is examined. A body may stream from a named pipe, opened so it waits for a
+        // writer; any other special file is never opened, since opening some devices acts.
+        let dir = self.root_dir()?;
+        let seen = dir.metadata(or_root(given)).map_err(refusal)?.file_type();
+        let pipe = kind == Kind::Body && is_fifo_seen(seen);
+        if !pipe && !seen.is_file() && !seen.is_dir() {
             return Err(not_regular());
         }
-        // One open resolves every component beneath the root, so a link swapped in after any
-        // earlier look still cannot lead out of it.
-        let file = match open_beneath(&self.root, given, !pipe) {
-            Ok(file) => file,
-            Err(e) if self.leaves_root(given, &e) => return Err(FileReadError::Outside),
-            Err(e) => return Err(FileReadError::Io(e)),
-        };
+        // The opened handle decides, since the file may have been swapped since the look.
+        let file = open_beneath(&dir, given, !pipe).map_err(refusal)?;
         let opened = file.metadata().map_err(FileReadError::Io)?.file_type();
         if !opened.is_file() && !opened.is_dir() && !(pipe && is_fifo_type(opened)) {
             return Err(not_regular());
@@ -172,15 +166,22 @@ impl FileScope {
         }))
     }
 
-    /// Whether a failed open was a link leading out of the root rather than a missing or
-    /// unreadable file. Only metadata is read.
-    fn leaves_root(&self, given: &Path, err: &io::Error) -> bool {
-        let real = |p: &Path| std::fs::canonicalize(p).ok();
-        match (real(&self.root), real(&self.root.join(given))) {
-            (Some(root), Some(file)) => !file.starts_with(root),
-            // A dangling link out of the root: the open refused the escape itself.
-            _ => err.kind() == io::ErrorKind::PermissionDenied,
-        }
+    /// The root opened as the directory every lookup beneath it starts from.
+    fn root_dir(&self) -> Result<cap_std::fs::Dir, FileReadError> {
+        cap_std::fs::Dir::open_ambient_dir(&self.root, cap_std::ambient_authority())
+            .map_err(FileReadError::Io)
+    }
+}
+
+/// A failed lookup beneath the root as the caller sees it: the lookup's own refusal of a path or
+/// link leading out (an absolute link included) is [`FileReadError::Outside`], and anything
+/// else, a folder without search permission among them, keeps its real cause.
+fn refusal(err: io::Error) -> FileReadError {
+    // The escape refusal is the one permission error not raised by the operating system.
+    if err.kind() == io::ErrorKind::PermissionDenied && err.raw_os_error().is_none() {
+        FileReadError::Outside
+    } else {
+        FileReadError::Io(err)
     }
 }
 
@@ -226,10 +227,6 @@ fn not_regular() -> FileReadError {
     ))
 }
 
-fn is_fifo(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| is_fifo_type(m.file_type()))
-}
-
 #[cfg(unix)]
 fn is_fifo_type(kind: std::fs::FileType) -> bool {
     std::os::unix::fs::FileTypeExt::is_fifo(&kind)
@@ -240,11 +237,25 @@ fn is_fifo_type(_: std::fs::FileType) -> bool {
     false
 }
 
-/// `given` opened for reading beneath `root`, no component (links included) resolving outside
+/// [`is_fifo_type`] for a type found by a lookup beneath the root.
+#[cfg(unix)]
+fn is_fifo_seen(kind: cap_std::fs::FileType) -> bool {
+    cap_std::fs::FileTypeExt::is_fifo(&kind)
+}
+
+#[cfg(not(unix))]
+fn is_fifo_seen(_: cap_std::fs::FileType) -> bool {
+    false
+}
+
+/// `given` opened for reading beneath `dir`, no component (links included) resolving outside
 /// it; with `nonblocking` the open never waits on a pipe.
-fn open_beneath(root: &Path, given: &Path, nonblocking: bool) -> io::Result<std::fs::File> {
-    use cap_std::fs::{Dir, OpenOptions};
-    let dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+fn open_beneath(
+    dir: &cap_std::fs::Dir,
+    given: &Path,
+    nonblocking: bool,
+) -> io::Result<std::fs::File> {
+    use cap_std::fs::OpenOptions;
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

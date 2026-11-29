@@ -111,6 +111,51 @@ mod unix {
     }
 
     #[test]
+    fn links_that_leave_and_reenter_the_root_are_outside() {
+        let (dir, c) = layout();
+        let root = c.root();
+        std::os::unix::fs::symlink(root.join("spec.json"), root.join("absolute.json")).unwrap();
+        std::os::unix::fs::symlink("../col/spec.json", root.join("reenter.json")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), root.join("up")).unwrap();
+        for given in ["absolute.json", "reenter.json", "up/col/spec.json"] {
+            let got = c.read_file(Path::new(given), FileAccess::Collection);
+            assert!(
+                matches!(got, Err(FileReadError::Outside)),
+                "{given}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_device_outside_the_root_is_outside_not_a_device() {
+        let (_dir, c) = layout();
+        std::os::unix::fs::symlink("/dev/null", c.root().join("null.json")).unwrap();
+        let got = c.read_file(Path::new("null.json"), FileAccess::Collection);
+        assert!(matches!(got, Err(FileReadError::Outside)), "{got:?}");
+    }
+
+    #[test]
+    fn a_folder_without_search_permission_is_an_io_error_not_outside() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, c) = layout();
+        let locked = c.root().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("spec.json"), "in").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // A process that ignores permissions (root) reads it anyway, so there is nothing to see.
+        let bypassed = fs::metadata(locked.join("spec.json")).is_ok();
+        let got = c.read_file(Path::new("locked/spec.json"), FileAccess::Collection);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if bypassed {
+            return;
+        }
+        let Err(FileReadError::Io(e)) = &got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    }
+
+    #[test]
     fn an_absolute_path_under_a_linked_root_is_read() {
         let (dir, _) = layout();
         std::os::unix::fs::symlink(dir.path().join("col"), dir.path().join("alias")).unwrap();
@@ -148,5 +193,25 @@ mod unix {
         let (_dir, c) = layout();
         let got = c.read_file(Path::new("/dev/null"), FileAccess::Anywhere);
         assert!(matches!(got, Err(FileReadError::Io(_))), "{got:?}");
+    }
+}
+
+// Windows opens a reserved device name in any folder as the device, so a collection naming one
+// must fail rather than read the device.
+#[cfg(windows)]
+#[test]
+fn windows_reserved_device_names_are_refused() {
+    let (_dir, c) = layout();
+    fs::create_dir(c.root().join("sub")).unwrap();
+    for given in [
+        "NUL",
+        "nul.txt",
+        "COM1",
+        "con.json",
+        "sub/LPT1",
+        "sub/aux.txt",
+    ] {
+        let got = c.read_file(Path::new(given), FileAccess::Collection);
+        assert!(matches!(got, Err(FileReadError::Io(_))), "{given}: {got:?}");
     }
 }
