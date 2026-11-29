@@ -4,11 +4,13 @@
     expect(dead_code, reason = "the load engine that calls these lands next")
 )]
 
+mod aggregate;
 mod latency;
 mod options;
 mod report;
 mod tally;
 
+pub use aggregate::LoadSnapshot;
 pub use latency::Percentiles;
 pub use options::{LoadError, LoadOptions, LoadShape, MAX_USERS};
 pub use report::{LoadCounts, LoadReport, LoadStop, RequestStats};

@@ -2429,6 +2429,14 @@ impl RequestResult {
         }
     }
 
+    /// The result with `values` as the values its send hid, for redaction tests.
+    #[cfg(test)]
+    pub(crate) fn hiding(mut self, values: &[&str]) -> RequestResult {
+        self.log_values = values.iter().map(|v| (*v).to_owned()).collect();
+        self.secrets_known = true;
+        self
+    }
+
     /// A stream's send at its final response's headers: the hops before it, hidden as the
     /// finished result will hide them, which adds only what the later phases read.
     fn in_flight(
