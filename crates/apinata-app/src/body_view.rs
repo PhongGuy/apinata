@@ -106,8 +106,11 @@ pub const OPEN_PREVIEW_TIP: &str = "Opens the preview in your browser, inert and
 pub const SVG_SECRET_TIP: &str =
     "This image could show a secret from the request, so it does not open in the browser";
 
-/// The open button's tooltip for an HTML or SVG body whose send's secrets are not known.
-pub const UNSENT_OPEN_TIP: &str = "This response was not sent in this session, so it could hold a secret that cannot be hidden; send the request again to open it in the browser";
+/// The open button's tooltip for a binary body when the request used secrets.
+pub const BINARY_SECRET_TIP: &str = "This file could hold a secret from the request that cannot be hidden, so it does not open in another app; use Save body to keep a copy";
+
+/// The open button's tooltip for a body whose send's secrets are not known.
+pub const UNSENT_OPEN_TIP: &str = "This response was not sent in this session, so it could hold a secret that cannot be hidden; send the request again to open it";
 
 /// The line atop a page opened as the preview's simplified copy.
 pub const SIMPLIFIED_NOTE: &str = open_external::SIMPLIFIED_NOTE;
@@ -764,25 +767,34 @@ impl BodyView {
     /// The open button's tooltip: why it is locked, or what opening a page does.
     pub fn open_tooltip(&self) -> Option<&'static str> {
         let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
-        self.open_lock().or(match self.browser_page()? {
+        if let Some(lock) = self.open_lock() {
+            return Some(lock);
+        }
+        match self.browser_page()? {
             BrowserPage::Html if secrets => Some(OPEN_PREVIEW_TIP),
             _ => Some(OPEN_PAGE_TIP),
-        })
+        }
     }
 
-    // Why the open button is locked: a cut body would open broken, a page whose send's
-    // secrets are unknown could show one, and an SVG drawn by the browser could put a secret
-    // split across its text back together.
+    // Why the open button is locked: a cut body would open broken, a body whose send's
+    // secrets are unknown could show one, and neither an SVG drawn by the browser nor raw
+    // bytes handed to another app can be masked, so a send with secrets locks both.
     fn open_lock(&self) -> Option<&'static str> {
         if self.truncated() {
             return Some("The body was cut at the size limit, so it cannot be opened");
         }
-        let unknown = self.result.as_ref().is_some_and(|r| !r.secrets_known());
-        if unknown && self.browser_page().is_some() {
+        let result = self.result.as_ref()?;
+        if !result.secrets_known() {
             return Some(UNSENT_OPEN_TIP);
         }
-        let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
-        (secrets && matches!(self.browser_page(), Some(BrowserPage::Svg))).then_some(SVG_SECRET_TIP)
+        if result.hides_nothing() {
+            return None;
+        }
+        match self.browser_page() {
+            Some(BrowserPage::Svg) => Some(SVG_SECRET_TIP),
+            Some(BrowserPage::Html) => None,
+            None => Some(BINARY_SECRET_TIP),
+        }
     }
 
     /// Whether the open button would act: a binary, HTML or UTF-8 SVG body that was not cut
@@ -2732,6 +2744,8 @@ impl BodyView {
                 },
                 cx,
             ),
+            // Checked again at the write, so a stale lock can never hand raw bytes out.
+            None if !result.hides_nothing() => return,
             None => {
                 let content_type = (result.response.iter())
                     .flat_map(|r| r.headers())
