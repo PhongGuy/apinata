@@ -50,8 +50,8 @@ use crate::body_node::{
 };
 use crate::body_text::{
     self, BINARY_VIEW_CAP, BinaryMode, BodyKind, Chunked, EDITOR_MAX_BYTES, ImageInfo, ImageKind,
-    Prepared, ROW_WIDTH, binary_rows, body_kind, cells, chunk_lines, display_text, format_size,
-    image_caption, json_problem, prepare_body, prepare_finished, size_labels, wrap_columns,
+    Prepared, ROW_WIDTH, body_kind, cells, chunk_lines, display_text, format_size, image_caption,
+    json_problem, masked_binary_rows, prepare_body, prepare_finished, size_labels, wrap_columns,
 };
 use crate::download_model::{DownloadModel, DownloadPolicy, DownloadState, download_policy};
 use crate::follow_url::{NO_URL, OPEN_URL, OpenUrl, OpenUrlAsRequest, url_at};
@@ -73,6 +73,8 @@ struct Mask {
     text: OnceLock<Option<Arc<str>>>,
     // The preview's copy of the shown text, made once so a frame never copies the body.
     page: OnceLock<Option<(SharedString, bool)>>,
+    // Where the send's secrets sit in the body's raw bytes, for the Hex and Base64 views.
+    bytes: OnceLock<Vec<std::ops::Range<usize>>>,
     runs: AtomicUsize,
 }
 
@@ -90,6 +92,23 @@ impl Mask {
     // Whether redaction changed the body, which is when it is worth an eye.
     fn changed(&self) -> bool {
         matches!(self.text.get(), Some(Some(_)))
+    }
+
+    // The byte ranges a binary view masks, found once per result; none for a send that hid
+    // nothing.
+    fn hidden_bytes(&self, result: &RequestResult, body: &[u8]) -> &[std::ops::Range<usize>] {
+        self.bytes.get_or_init(|| {
+            if result.hides_nothing() {
+                Vec::new()
+            } else {
+                result.hidden_spans(body)
+            }
+        })
+    }
+
+    // Whether the binary views mask any byte.
+    fn bytes_hidden(&self) -> bool {
+        self.bytes.get().is_some_and(|b| !b.is_empty())
     }
 }
 
@@ -700,9 +719,13 @@ impl BodyView {
         self.preview_locked = locked;
     }
 
-    /// Whether the body shows an eye: a text body that redaction changed.
+    /// Whether the body shows an eye: a text body that redaction changed, or a binary view
+    /// that masks a secret's bytes.
     pub fn maskable(&self) -> bool {
-        self.is_text() && self.mask.changed()
+        match self.shown {
+            Shown::Binary(_) => self.mask.bytes_hidden(),
+            _ => self.is_text() && self.mask.changed(),
+        }
     }
 
     /// Shows the raw body (`true`) or the redacted one. With scratch edits it first asks, and
@@ -2935,7 +2958,12 @@ impl BodyView {
                     _ => {
                         let prepared = whole();
                         let binary = match prepared {
-                            Prepared::Binary { .. } => binary_rows(r.body(), binary_mode),
+                            // The spans are found even when revealed, so the eye stays.
+                            Prepared::Binary { .. } => {
+                                let hidden = mask.hidden_bytes(&result, r.body());
+                                let hidden = if reveal { &[][..] } else { hidden };
+                                masked_binary_rows(r.body(), binary_mode, hidden)
+                            }
                             _ => Vec::new(),
                         };
                         // A cut body would always fail to parse, so only a whole one is checked.

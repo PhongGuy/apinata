@@ -407,14 +407,17 @@ fn the_body_search_runs_on_the_shown_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_binary_body_is_not_masked(cx: &mut TestAppContext) {
+fn a_binary_body_masks_the_secret_bytes_not_a_text_copy(cx: &mut TestAppContext) {
     let mut bytes = vec![0xff, 0xfe, 0x00, 0x80];
     bytes.extend_from_slice(SECRET.as_bytes());
     let fx = setup(cx, ResponseTab::Body, bytes, "application/octet-stream");
     cx.run_until_parked();
     frame(cx, fx.win);
-    assert!(!present(cx, fx.win, "body-reveal"));
-    assert!(!present(cx, fx.win, "body-hide"));
+    // The Hex view masks the bytes themselves and offers the eye; no text copy is redacted.
+    let body = fx.view.read_with(cx, |p, _| p.body().clone());
+    let rows = body.read_with(cx, |b, _| b.shown_rows().join("\n"));
+    assert!(!rows.contains("s3cr3t"), "{rows}");
+    assert!(present(cx, fx.win, "body-reveal"));
     assert_eq!(mask_runs(cx, &fx), 0);
 }
 

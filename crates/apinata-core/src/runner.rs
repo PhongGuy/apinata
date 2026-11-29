@@ -2528,6 +2528,12 @@ impl RequestResult {
         &self.log_values
     }
 
+    /// Where the values this send hid sit in raw `bytes`, such as a binary body, as sorted and
+    /// merged byte ranges; empty when it hid none or its secrets are unknown.
+    pub fn hidden_spans(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+        Redactor::new(&self.log_values).byte_spans(bytes)
+    }
+
     /// [`RequestResult::redact`] for many texts, with the secrets' forms built once.
     pub fn redactor(&self) -> impl Fn(&str) -> String + '_ {
         let redactor = Redactor::new(&self.log_values);
