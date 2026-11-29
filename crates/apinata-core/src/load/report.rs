@@ -1,3 +1,4 @@
+//! The finished report of a load run and its text and JSON renderings.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -64,8 +65,8 @@ pub enum LoadStop {
     },
 }
 
-/// What a load run measured. Holds no URL, header or body; error messages and the refused host
-/// arrive redacted.
+/// What a load run measured. Holds no header, body or secret value; error messages may carry
+/// the request's redacted URL, and the refused host arrives redacted.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LoadReport {
@@ -220,7 +221,8 @@ impl LoadReport {
                 "message": e.message(),
             })).collect::<Vec<_>>(),
         });
-        // Every number is finite thanks to the rate guards, so serializing cannot fail.
+        // Serializing a `Value` cannot fail; the rate guards only keep empty-run rates at 0
+        // rather than null.
         let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
         text.push('\n');
         text

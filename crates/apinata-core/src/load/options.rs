@@ -1,3 +1,4 @@
+//! Load run settings: users, ramp-up, bounds and confirmed hosts, and why they can be refused.
 use std::time::Duration;
 
 use crate::ItemPath;

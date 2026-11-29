@@ -1,3 +1,4 @@
+//! Latency histograms of a load run's replies and the percentiles read from them.
 use std::time::Duration;
 
 use hdrhistogram::Histogram;
