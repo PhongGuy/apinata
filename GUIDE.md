@@ -460,8 +460,9 @@ verify, an unlocked mark before Send says so, and clicking it opens the Settings
 A hop made without a certificate check says so in the address card, on the `--verbose` `tls:` line and as
 `"tls_unverified": true` on the request's row in the JSON report. In the app, each hop
 made over TLS has a row in the response Timeline (`TLS 1.3`, or `TLS 1.3 · certificate
-not verified`), and a send with any unchecked hop shows Unverified with an open lock on
-its status line, in the Previous runs list and in History, also after a restart. The
+not verified`). A send with any unchecked hop shows Unverified with an open lock on its
+status line, and an open lock alone on its row in the Previous runs list and in History
+(its tooltip says Certificate not verified), also after a restart. The
 cookie jar is shared: an unchecked send carries the jar's cookies for its host, Secure
 ones too, and cookies it receives go out on later checked sends, as with `--insecure`.
 Clear the host's cookies after testing against a network you do not trust. The OAuth 2.0 token request a request makes follows that request's own
