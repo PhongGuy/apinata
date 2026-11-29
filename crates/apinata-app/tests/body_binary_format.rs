@@ -72,7 +72,7 @@ fn base64_rows_are_mime_lines_that_join_to_the_full_encoding() {
 
 #[test]
 fn masked_hex_hides_the_digits_and_the_text_of_each_hidden_byte() {
-    // Bytes 14..18 cross a row boundary; offsets and layout stay as they were.
+    // Bytes 14..20 cross a row boundary; offsets and layout stay as they were.
     let bytes = b"0123456789abcdSECRETxyz".to_vec();
     let rows = masked_binary_rows(&bytes, BinaryMode::Hex, std::slice::from_ref(&(14..20)));
     assert_eq!(
