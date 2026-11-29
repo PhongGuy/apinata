@@ -168,3 +168,33 @@ async fn a_secret_hidden_by_a_json_escape_is_scrubbed_after_the_filter() {
     let shown = serde_json::to_string(&result).expect("serialises");
     assert!(!shown.contains("Sec-Val-99"), "{shown}");
 }
+
+#[tokio::test]
+async fn a_secret_hidden_by_an_escaped_slash_or_an_xml_reference_is_scrubbed_after_the_filter() {
+    let cases = [
+        (r#"{"b":"S\u0065c\/Val-99"}"#, "application/json", "$.b"),
+        (
+            "<r><k>&#83;ec&#x2F;Val-99</k></r>",
+            "application/xml",
+            "//k/text()",
+        ),
+        ("<r><k>&#83;ec&#x2F;Val-99</k></r>", "text/xml", "//k"),
+    ];
+    for (body, content_type, expression) in cases {
+        let mock = mock(body, content_type).await;
+        let server = start(&format!("{}/?k={{{{token}}}}", mock.uri())).await;
+        server.set_secret("dev", "token", "Sec/Val-99");
+        let result = server
+            .call(
+                "send_request",
+                json!({"path": "r.yml", "environment": "dev", "body_filter": expression}),
+            )
+            .await;
+        let shown = serde_json::to_string(&result).expect("serialises");
+        assert!(
+            !shown.contains("Sec/Val-99"),
+            "{body} {expression}: {shown}"
+        );
+        assert!(shown.contains("<secret>"), "{body} {expression}: {shown}");
+    }
+}
