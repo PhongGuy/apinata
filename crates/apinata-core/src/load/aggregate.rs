@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::latency::{Latency, Percentiles};
 use super::options::LoadShape;
 use super::report::{LoadCounts, LoadReport, LoadStop, RequestStats};
-use super::tally::{LoadErrorKind, Tallies, classify};
+use super::tally::{LoadErrorKind, Tallies, classify, tally_text};
 use crate::{FileError, ItemPath, Outcome, RequestResult};
 
 /// How one request of a load run ended, with an error already classified and redacted.
@@ -42,7 +42,7 @@ impl Sample {
             Outcome::Errored => match &result.error {
                 Some(error) => SampleClass::Errored {
                     kind: classify(error),
-                    message: result.redact(&error.to_string()),
+                    message: result.redact(&tally_text(error)),
                 },
                 None => SampleClass::Errored {
                     kind: LoadErrorKind::Transport,
@@ -254,7 +254,7 @@ mod tests {
                 item: 1,
                 class: SampleClass::Errored {
                     kind: LoadErrorKind::Transport,
-                    message: transport().to_string()
+                    message: "reset".into()
                 },
                 latency: None,
                 status: None,
@@ -360,7 +360,6 @@ mod tests {
         aggregator.record(Sample::of(0, &result).unwrap());
         let report = aggregator.finish(finish());
         let (text, json) = (report.to_text(), report.to_json());
-        assert!(text.contains("[redacted]"), "{text}");
         assert!(!text.contains(SECRET), "{text}");
         assert!(!json.contains(SECRET), "{json}");
     }
@@ -372,5 +371,43 @@ mod tests {
         let report = aggregator.finish(finish());
         assert_eq!(report.counts.passed, 1);
         assert_eq!(report.by_request[0].counts, LoadCounts::default());
+    }
+
+    #[test]
+    fn connect_errors_on_different_paths_fold_into_one_tally() {
+        let mut aggregator = Aggregator::new(vec![path("a.yml")]);
+        for id in [7, 8] {
+            let error = RunError::Exec(ExecError::Connect {
+                url: format!("http://127.0.0.1:9/users/{id}"),
+                message: "connection refused".into(),
+                cause: crate::ConnectCause::Refused,
+            });
+            let result = failure("a.yml", Outcome::Errored, Some(error));
+            aggregator.record(Sample::of(0, &result).unwrap());
+        }
+        let report = aggregator.finish(finish());
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.errors[0].count, 2);
+        assert_eq!(
+            report.errors[0].message,
+            "could not connect: connection refused"
+        );
+    }
+
+    #[test]
+    fn a_secret_left_after_the_url_is_redacted() {
+        let error = RunError::Exec(ExecError::Transport {
+            url: "http://127.0.0.1/".into(),
+            message: format!("reset by {SECRET}"),
+        });
+        let result = failure("a.yml", Outcome::Errored, Some(error)).hiding(&[SECRET]);
+        let SampleClass::Errored { message, .. } = Sample::of(0, &result).unwrap().class else {
+            panic!("not errored");
+        };
+        assert!(message.starts_with("reset by "), "{message}");
+        assert!(
+            !message.contains(SECRET) && !message.contains("127.0.0.1"),
+            "{message}"
+        );
     }
 }
