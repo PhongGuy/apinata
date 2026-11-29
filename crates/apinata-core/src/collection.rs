@@ -43,6 +43,8 @@ pub(crate) const ROOT_FILE: &str = "opencollection.yml";
 pub(crate) const WORKSPACE_FILE: &str = "workspace.yml";
 pub(crate) const FOLDER_FILE: &str = "folder.yml";
 pub(crate) const ENVIRONMENTS_DIR: &str = "environments";
+/// The most [`Collection::read_file`] reads: the import size limit, as a fetched spec has.
+const READ_FILE_CAP: u64 = 64 << 20;
 
 /// An opened collection directory.
 #[derive(Debug)]
@@ -181,14 +183,23 @@ impl Collection {
     /// The bytes of the regular file `path` names (relative to the root, or absolute), read
     /// under `access`. A pipe, socket or device is never waited on and fails as
     /// [`FileReadError::Io`]; under [`FileAccess::Collection`] a path or link leaving the root
-    /// is [`FileReadError::Outside`].
+    /// is [`FileReadError::Outside`]. A file over 64 MiB, the import size limit, is refused as
+    /// [`FileReadError::Io`] of kind [`std::io::ErrorKind::FileTooLarge`] without being read whole.
     pub fn read_file(&self, path: &Path, access: FileAccess) -> Result<Vec<u8>, FileReadError> {
         let scope = FileScope::new(self.root.clone(), access);
-        match scope.relative(path) {
-            Some(given) => scope.read(given),
-            None if access == FileAccess::Anywhere => scope.read(path),
+        // One byte past the cap tells a file over it apart from one exactly at it.
+        let read = match scope.relative(path) {
+            Some(given) => scope.read_limited(given, READ_FILE_CAP + 1),
+            None if access == FileAccess::Anywhere => scope.read_limited(path, READ_FILE_CAP + 1),
             None => Err(FileReadError::Outside),
+        }?;
+        if read.len() as u64 > READ_FILE_CAP {
+            return Err(FileReadError::Io(std::io::Error::new(
+                ErrorKind::FileTooLarge,
+                format!("it is larger than {READ_FILE_CAP} bytes"),
+            )));
         }
+        Ok(read)
     }
 
     /// `info.name` from `opencollection.yml`, else the directory name.

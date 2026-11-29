@@ -114,6 +114,25 @@ async fn a_missing_recorded_file_is_a_clear_error() {
 }
 
 #[tokio::test]
+async fn a_recorded_file_over_the_import_size_limit_is_refused() {
+    let server = reference_only("spec.json", "tags").await;
+    // Sparse, so the test never writes the bytes it claims.
+    let big = fs::File::create(server.root().join("spec.json")).unwrap();
+    big.set_len((64 << 20) + 1).unwrap();
+    let message = server
+        .err("import_collection", json!({"update": true}))
+        .await;
+    let shown = server.root().join("spec.json");
+    assert_eq!(
+        message,
+        format!(
+            "cannot read the recorded spec {}: it is larger than 67108864 bytes",
+            shown.display()
+        )
+    );
+}
+
+#[tokio::test]
 async fn an_unreachable_recorded_link_is_a_clear_error() {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
