@@ -786,3 +786,22 @@ fn a_decoded_body_reports_its_wire_size_and_the_bytes_compression_saved() {
     let plain = &parsed(&exchange())["log"]["entries"][0]["response"];
     assert!(plain["content"].get("compression").is_none(), "{plain}");
 }
+
+#[test]
+fn escaped_secrets_in_bodies_and_headers_are_redacted() {
+    let bs = "\\";
+    let mut x = exchange();
+    x.request_body = b"<pw>&#115;3cr3t-Token</pw>".to_vec();
+    x.response_body = format!(r#"{{"t":"s3cr3t-{bs}u0054oken"}}"#).into_bytes();
+    x.response_headers
+        .push(("x-echo".into(), "s3cr3t-&#x54;oken".into()));
+    let text = har(&x.redacted(&derived_secrets(&["s3cr3t-Token".to_owned()])));
+    assert!(!text.contains("3cr3t"), "leaked: {text}");
+    let e = &serde_json::from_str::<Value>(&text).expect("valid JSON")["log"]["entries"][0];
+    assert_eq!(e["request"]["postData"]["text"], "<pw>[redacted]</pw>");
+    assert_eq!(e["response"]["content"]["text"], r#"{"t":"[redacted]"}"#);
+    let echo = (e["response"]["headers"].as_array().expect("headers").iter())
+        .find(|h| h["name"] == "x-echo")
+        .expect("x-echo");
+    assert_eq!(echo["value"], "[redacted]");
+}

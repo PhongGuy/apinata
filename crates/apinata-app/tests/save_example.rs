@@ -274,6 +274,21 @@ fn secrets_are_found_in_headers_and_body() {
     assert_eq!(response.body.unwrap().data, "{\"x-token\":\"{{token}}\"}");
 }
 
+#[test]
+fn a_secret_the_body_writes_with_escapes_is_found_and_redacted() {
+    let dir = secret_collection();
+    let store = token_store(&dir);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new().env("dev").secrets(store)).unwrap();
+    let file = c.tree().requests().first().expect("a.yml");
+    let secrets = named_secrets(file, &ctx).expect("resolves");
+    let echoed = Response::new(200).with_text_body("<t>&#115;3cr3t-Token</t>".to_owned());
+    let mut response = example_response(&echoed);
+    assert_eq!(secrets_in(&response, &secrets), vec!["token".to_owned()]);
+    response.scrub(Some(&secrets));
+    assert_eq!(response.body.unwrap().data, "<t>[redacted]</t>");
+}
+
 /// The app over `secret_collection` with `dev` selected and its token stored, `a.yml` open
 /// and showing `response`.
 fn showing(cx: &mut TestAppContext, col: &tempfile::TempDir, response: Response) -> Started {
