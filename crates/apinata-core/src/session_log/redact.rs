@@ -31,6 +31,11 @@ impl Form {
     pub(crate) fn needle(&self) -> &str {
         &self.needle
     }
+
+    /// The form as drawn, when it is matched that way.
+    pub(crate) fn drawn(&self) -> Option<&Drawn> {
+        self.drawn.as_ref()
+    }
 }
 
 impl Redactor {

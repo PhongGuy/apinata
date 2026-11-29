@@ -110,6 +110,35 @@ impl<'a> Shown<'a> {
         t + (at - d)
     }
 
+    /// For each drawn character where a non-empty proper prefix of `needle` starts, the text
+    /// span that draws the longest such prefix there.
+    pub(crate) fn prefixes(&self, needle: &Drawn) -> Vec<(usize, usize)> {
+        let n = needle.text.as_bytes();
+        let mut spans = Vec::new();
+        for (j, _) in self.folded.char_indices() {
+            let common = (n.iter().zip(&self.folded.as_bytes()[j..]))
+                .take_while(|(a, b)| a == b)
+                .count();
+            let mut d = common.min(n.len() - 1);
+            while !needle.text.is_char_boundary(d) {
+                d -= 1;
+            }
+            if d == 0 {
+                continue;
+            }
+            // The prefix's last drawn character starts on a mark-exact offset, so its text
+            // character is found whole there.
+            let last = needle.text[..d]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(k, _)| k);
+            let at = self.text_at(j + last);
+            let len = self.text[at..].chars().next().map_or(1, char::len_utf8);
+            spans.push((self.text_at(j), at + len));
+        }
+        spans
+    }
+
     /// The text spans that draw each occurrence of `needle`, widened over as many characters
     /// drawn as nothing as the needle itself has at each edge; with `overlap`, occurrences may
     /// share characters, else they are found left to right.

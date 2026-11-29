@@ -2,6 +2,7 @@
 
 use super::redact::Redactor;
 use crate::FormKind;
+use crate::shown::{Shown, shown_char};
 
 /// The marker that ends every cut field: `\n[truncated: kept {kept} of {total} bytes]`.
 pub(crate) fn marker(kept: usize, total: u64) -> String {
@@ -86,7 +87,7 @@ pub(crate) fn recap(
 fn cap_window(r: &Redactor, bytes: &[u8], cap: usize, total: u64) -> (String, Option<Cut>) {
     // Redact a window one longest form past the cap, so a value starting before the cut is
     // either whole in the window or straddles its end as a prefix the trim then removes.
-    let mut window = cap.saturating_add(r.longest_form()).min(bytes.len());
+    let mut window = window_end(bytes, cap, r.longest_form());
     // End the window on a character start, so a value's prefix is never followed by U+FFFD.
     while window < bytes.len() && bytes[window] & 0xC0 == 0x80 {
         window += 1;
@@ -97,6 +98,29 @@ fn cap_window(r: &Redactor, bytes: &[u8], cap: usize, total: u64) -> (String, Op
         return (text, None);
     }
     recut(r, text, cap, total)
+}
+
+/// The end of a window holding `drawn` bytes as drawn after `cap`: characters drawn as nothing
+/// do not count, so they cannot push a value that starts before the cut out of the window.
+fn window_end(bytes: &[u8], cap: usize, drawn: usize) -> usize {
+    let mut end = cap.min(bytes.len());
+    let mut owed = drawn;
+    for chunk in bytes[end..].utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if owed == 0 {
+                return end;
+            }
+            owed = owed.saturating_sub(shown_char(c).map_or(0, char::len_utf8));
+            end += c.len_utf8();
+        }
+        if owed == 0 {
+            return end;
+        }
+        // An invalid sequence decodes to one visible U+FFFD.
+        owed = owed.saturating_sub(chunk.invalid().len());
+        end += chunk.invalid().len();
+    }
+    end
 }
 
 /// Already-redacted content cut to `cap`, trimmed, and marked with N = `total`.
@@ -152,6 +176,21 @@ fn trim_partial(r: &Redactor, text: &mut String) {
             best = best.max(d);
         }
         *slot = i + best;
+    }
+    // A text form is also trimmed by its prefix as drawn, so characters drawn as nothing cannot
+    // hide one; the prefix takes along any such characters after it.
+    let shown = Shown::new(text);
+    for drawn in r.needles().iter().filter_map(|f| f.drawn()) {
+        for (start, mut end) in shown.prefixes(drawn) {
+            while let Some(c) = text[end..]
+                .chars()
+                .next()
+                .filter(|&c| shown_char(c).is_none())
+            {
+                end += c.len_utf8();
+            }
+            reach[start] = reach[start].max(end);
+        }
     }
 
     // The earliest start covering each end e, assigned in one sweep over increasing starts;
@@ -439,6 +478,99 @@ mod tests {
                         assert!(
                             !probe.ends_with(&form[..end]),
                             "case {case}: {kept:?} ends in {form:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_prefix_split_by_an_invisible_character_is_trimmed() {
+        let r = Redactor::new(&["s3cr3t-value"]);
+        let (text, _) = cap_bytes_of(&r, "abc s3c\u{200B}r3t-v".as_bytes(), 100, 900);
+        assert_eq!(text, format!("abc {}", marker(4, 900)));
+    }
+
+    #[test]
+    fn invisible_characters_cannot_push_a_secret_past_the_window() {
+        let r = Redactor::new(&["s3cr3t-value"]);
+        let body = format!("abc s3c\u{200B}r3t-v{}alue tail", "\u{200B}".repeat(200));
+        let stored = cap_text(&r, &body, 17);
+        let (kept, _, _) = split_marker(&stored).expect("cut");
+        assert!(
+            !crate::shown_text(kept).to_ascii_uppercase().contains("S3C"),
+            "{stored:?}"
+        );
+        // Widened past the invisible run, the window redacts the whole value.
+        assert!(stored.starts_with("abc [red"), "{stored:?}");
+    }
+
+    // Characters a display draws as nothing, mixed into generated bodies and secrets.
+    const HIDDEN: &[char] = &['\u{200B}', '\u{AD}', '\u{FEFF}', '\u{2060}', '\u{E0041}'];
+
+    /// `s` with a hidden character after each character at random.
+    fn sprinkle(rng: &mut Rng, s: &str) -> String {
+        let mut out = String::new();
+        for c in s.chars() {
+            out.push(c);
+            for _ in 0..rng.below(4).saturating_sub(2) * (1 + rng.below(6)) {
+                out.push(HIDDEN[rng.below(HIDDEN.len())]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn randomised_cuts_leave_no_drawn_prefix_of_a_secret() {
+        let mut rng = Rng(0x1068_D2A7);
+        for case in 0..3000 {
+            let count = 1 + rng.below(3);
+            let secrets: Vec<String> = (0..count)
+                .map(|_| {
+                    let len = 4 + rng.below(6);
+                    word(&mut rng, len)
+                })
+                .collect();
+            let r = Redactor::new(&secrets);
+            let mut text = String::new();
+            for _ in 0..rng.below(12) {
+                let filler = rng.below(8);
+                let filler = word(&mut rng, filler);
+                text.push_str(&sprinkle(&mut rng, &filler));
+                let secret = &secrets[rng.below(secrets.len())];
+                text.push_str(&sprinkle(&mut rng, secret));
+            }
+            let cap = rng.below(text.len() + 4);
+            let total = if rng.below(4) == 0 {
+                1 << 20
+            } else {
+                text.len() as u64
+            };
+            let (stored, cut) = cap_bytes_of(&r, text.as_bytes(), cap, total);
+            let kept = match cut {
+                Some(_) => {
+                    split_marker(&stored)
+                        .expect("a cut field ends in the marker")
+                        .0
+                }
+                None => stored.as_str(),
+            };
+            let probe = folded_without_placeholders(&crate::shown_text(kept));
+            for f in r.forms().iter().filter(|f| f.kind == FormKind::Text) {
+                let drawn = crate::shown_text(&f.text).to_ascii_uppercase();
+                if drawn.chars().count() < 4 {
+                    continue;
+                }
+                assert!(
+                    !probe.contains(&drawn),
+                    "case {case}: {kept:?} draws {drawn:?}"
+                );
+                if cut.is_some() {
+                    for end in (1..drawn.len()).filter(|&e| drawn.is_char_boundary(e)) {
+                        assert!(
+                            !probe.ends_with(&drawn[..end]),
+                            "case {case}: {kept:?} ends in part of {drawn:?}"
                         );
                     }
                 }
