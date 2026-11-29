@@ -475,7 +475,7 @@ fn xml_error(
     format!("Invalid XML: {cause} at line {line} column {column}")
 }
 
-/// Reads an image body's size and, from its header or SVG root, its pixel
+/// Reads a raster image body's size and, from its header, its pixel
 /// dimensions; dimensions are `None` when the bytes do not say.
 pub fn image_info(kind: ImageKind, body: &[u8]) -> ImageInfo {
     use image::ImageDecoder as _;
