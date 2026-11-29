@@ -130,6 +130,7 @@ mod body_banner;
 mod body_beautify;
 mod body_binary;
 mod body_binary_format;
+mod body_binary_secrets;
 mod body_copy;
 mod body_details;
 mod body_edit;
