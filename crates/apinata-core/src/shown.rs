@@ -3,7 +3,8 @@
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// `c` as a display draws it: `None` for a format or default-ignorable character, which draws
-/// nothing or reorders the text around it, a plain space for any other space, else `c`.
+/// nothing or reorders the text around it, or for a control other than tab, line feed and
+/// carriage return; a plain space for any other space, else `c`.
 pub(crate) fn shown_char(c: char) -> Option<char> {
     let ignorable = matches!(
         u32::from(c),
@@ -24,16 +25,19 @@ pub(crate) fn shown_char(c: char) -> Option<char> {
             | 0x1D173..=0x1D17A
             | 0xE0000..=0xE0FFF
     );
+    // A control has no glyph of its own: a fallback font may draw it as a box or as a blank
+    // zero-width glyph, so it counts as nothing. Tab and line breaks still draw as space.
+    let control = c.is_control() && !matches!(c, '\t' | '\n' | '\r');
     match c.general_category() {
-        _ if ignorable => None,
+        _ if ignorable || control => None,
         GeneralCategory::Format => None,
         GeneralCategory::SpaceSeparator => Some(' '),
         _ => Some(c),
     }
 }
 
-/// `text` as a display draws it: without format and default-ignorable characters, and with
-/// every space as a plain space.
+/// `text` as a display draws it: without format, default-ignorable and control characters
+/// other than tab and line breaks, and with every space as a plain space.
 pub fn shown_text(text: &str) -> String {
     text.chars().filter_map(shown_char).collect()
 }
@@ -64,13 +68,19 @@ impl Drawn {
     }
 }
 
+// Whether byte `b` is ASCII that a display draws as itself: anything but a hidden control.
+// A byte test, so plain ASCII text skips the Unicode tables.
+fn draws_as_is(b: u8) -> bool {
+    b.is_ascii() && (!b.is_ascii_control() || matches!(b, b'\t' | b'\n' | b'\r'))
+}
+
 /// A text's drawn form, ASCII upper-cased, with the way back to the text's own byte offsets,
 /// so a secret found in what a display draws masks the bytes that draw it.
 pub(crate) struct Shown<'a> {
     text: &'a str,
     folded: String,
     // Where the drawn form and the text stop moving together: (drawn offset, text offset), each
-    // holding until the next. None for ASCII text, which draws as it is.
+    // holding until the next. None for text that draws as it is: ASCII without hidden controls.
     marks: Vec<(usize, usize)>,
 }
 
@@ -78,7 +88,7 @@ impl<'a> Shown<'a> {
     pub(crate) fn new(text: &'a str) -> Shown<'a> {
         let mut folded = String::with_capacity(text.len());
         let mut marks = Vec::new();
-        if text.is_ascii() {
+        if text.bytes().all(draws_as_is) {
             folded.push_str(&text.to_ascii_uppercase());
             return Shown {
                 text,
@@ -188,5 +198,19 @@ impl<'a> Shown<'a> {
             };
         }
         spans
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ascii_fast_path_keeps_exactly_the_bytes_drawn_as_themselves() {
+        for b in 0..=u8::MAX {
+            let c = char::from(b);
+            let as_is = b.is_ascii() && shown_char(c) == Some(c);
+            assert_eq!(draws_as_is(b), as_is, "byte {b:#04x}");
+        }
     }
 }

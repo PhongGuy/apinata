@@ -319,6 +319,31 @@ mod tests {
         }
     }
 
+    // Controls a fallback font can draw as a blank zero-width glyph: NUL, GS, DEL, C1 and ESC.
+    const CONTROLS: [char; 6] = ['\u{0}', '\u{1b}', '\u{1d}', '\u{7f}', '\u{85}', '\u{9f}'];
+
+    #[test]
+    fn a_value_split_by_a_control_character_is_redacted() {
+        let r = Redactor::new(&["s3cr3t-value"]);
+        for c in CONTROLS {
+            let split = format!("s3cr3t{c}-value");
+            assert_eq!(
+                r.redact(&format!("x {split} y")),
+                "x [redacted] y",
+                "{split:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_or_line_break_still_splits_a_value() {
+        let r = Redactor::new(&["s3cr3t-value"]);
+        for c in ['\t', '\n', '\r'] {
+            let split = format!("x s3cr3t{c}-value y");
+            assert_eq!(r.redact(&split), split);
+        }
+    }
+
     #[test]
     fn invisible_characters_outside_a_value_are_kept() {
         let r = Redactor::new(&["abcd"]);
