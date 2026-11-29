@@ -772,12 +772,10 @@ impl SendModel {
             if let Some((file, ctx)) = self.secrets_of.take() {
                 extend_unique(&mut secrets, secret_values(&file, &ctx));
             }
-            // A draft's snapshot also hides what its scripts marked sensitive and what core
-            // derived as sent, such as a password typed into the url.
+            // A draft's snapshot hides every value a live view masks, such as a password typed
+            // into the url or a value a script tainted.
             let request = self.snapshot.take().map(|mut snap| {
-                let mut hidden = secrets.clone();
-                hidden.extend(result.script_sensitive_values().iter().cloned());
-                hidden.extend(result.derived_credentials().iter().cloned());
+                let hidden = last_response::kept_secrets(&secrets, &result);
                 scrub::scrub_snapshot(&mut snap, &hidden);
                 snap.to_json()
             });

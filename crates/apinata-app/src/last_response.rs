@@ -312,6 +312,8 @@ struct EntryRequest {
     version: u32,
     #[serde(default)]
     request: Option<String>,
+    #[serde(default)]
+    drawn_checked: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -487,14 +489,7 @@ impl ResponseStore {
         let Some(response) = &result.response else {
             return Ok(None);
         };
-        // Every value a live view of this send masks, so the kept copy hides no less.
-        let secrets: Vec<String> = secrets
-            .iter()
-            .chain(result.script_sensitive_values())
-            .chain(result.derived_credentials())
-            .chain(result.hidden_values())
-            .cloned()
-            .collect();
+        let secrets = kept_secrets(secrets, result);
         let forms = Forms::new(&secrets);
         let _guard = self.guard();
         let root = root.to_string_lossy().into_owned();
@@ -534,7 +529,11 @@ impl ResponseStore {
             body_dropped,
             key.as_ref(),
         );
-        entry.request = extra.request.clone();
+        // The caller scrubs the snapshot of its own list; the store's wider one goes over it too.
+        entry.request = match secrets.is_empty() {
+            true => extra.request.clone(),
+            false => (extra.request.as_deref()).map(|json| scrubbed_snapshot(json, &forms)),
+        };
         let has_body_file = entry.has_body_file;
         std::fs::create_dir_all(&self.dir)?;
 
@@ -668,6 +667,10 @@ impl ResponseStore {
         let text = std::fs::read_to_string(self.json_path(&entry.id, seq)).ok()?;
         let entry: EntryRequest = serde_json::from_str(&text).ok()?;
         let request = (entry.version == ENTRY_VERSION).then_some(entry.request)??;
+        let request = match entry.drawn_checked {
+            true => request,
+            false => snapshot_without_hidden(&request)?,
+        };
         Some(remasked_snapshot(&request).unwrap_or(request))
     }
 
@@ -946,7 +949,8 @@ impl ResponseStore {
         let mut changed = false;
         for entry in &mut index.entries {
             for send in &mut entry.sends {
-                let url = apinata_core::redact_url_userinfo(&send.url);
+                let mut url = apinata_core::redact_url_userinfo(&send.url);
+                wipe_hidden(&mut url);
                 if url != send.url {
                     send.url = url;
                     changed = true;
@@ -1318,6 +1322,30 @@ fn preview_clean(text: &str, secrets: &[String]) -> bool {
     masked == plain
 }
 
+/// Replaces `text` whole with the placeholder when it holds a character drawn as nothing,
+/// returning whether it did.
+fn wipe_hidden(text: &mut String) -> bool {
+    let hit = draws_a_hidden_char(text);
+    if hit {
+        *text = REDACTED.to_owned();
+    }
+    hit
+}
+
+/// Snapshot `json` with every string holding a character drawn as nothing replaced whole; None
+/// when it holds one but does not parse, since it can then be neither shown nor fixed.
+fn snapshot_without_hidden(json: &str) -> Option<String> {
+    if !draws_a_hidden_char(json) {
+        return Some(json.to_owned());
+    }
+    let mut snap = apinata_core::DraftSnapshot::from_json(json).ok()?;
+    snap.map_strings(|s| match draws_a_hidden_char(s) {
+        true => REDACTED.to_owned(),
+        false => s.to_owned(),
+    });
+    Some(snap.to_json())
+}
+
 /// Whether `text` holds a character a display draws as nothing, a leading byte order mark aside.
 fn draws_a_hidden_char(text: &str) -> bool {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
@@ -1334,6 +1362,35 @@ fn needs_remask(json: &Path) -> bool {
 fn remasked_snapshot(json: &str) -> Option<String> {
     let mut snap = apinata_core::DraftSnapshot::from_json(json).ok()?;
     snap.drop_url_passwords().then(|| snap.to_json())
+}
+
+/// Every value a live view of `result` masks, beside the caller's `secrets`: the values its
+/// scripts read, the credentials core derived and the values the session log hides. Every store
+/// a send is written to scrubs this set, so no kept copy hides less than the live views.
+pub(crate) fn kept_secrets(secrets: &[String], result: &RequestResult) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    let every = (secrets.iter())
+        .chain(result.script_sensitive_values())
+        .chain(result.derived_credentials())
+        .chain(result.hidden_values());
+    for value in every {
+        if !all.contains(value) {
+            all.push(value.clone());
+        }
+    }
+    all
+}
+
+/// Snapshot `json` with every string scrubbed with `forms`; a snapshot that does not parse is
+/// scrubbed as text.
+fn scrubbed_snapshot(json: &str, forms: &Forms) -> String {
+    match apinata_core::DraftSnapshot::from_json(json) {
+        Ok(mut snap) => {
+            snap.map_strings(|s| forms.scrub(s));
+            snap.to_json()
+        }
+        Err(_) => forms.scrub(json),
+    }
 }
 
 /// A sent url as a kept response records it: no userinfo at all, since a username alone can be
@@ -1460,6 +1517,11 @@ impl Entry {
     /// The masks are idempotent, so a file written since re-masks to itself.
     fn remask(&mut self) -> bool {
         let mut changed = false;
+        if !self.drawn_checked {
+            self.wipe_hidden();
+            self.drawn_checked = true;
+            changed = true;
+        }
         for (ix, (name, value)) in self.headers.iter_mut().enumerate() {
             let kept = apinata_core::mask_response_header(name, value);
             if kept != *value {
@@ -1474,17 +1536,6 @@ impl Entry {
             self.request = Some(request);
             changed = true;
         }
-        // Text kept before secrets were matched as drawn may hold one split by a character drawn
-        // as nothing; with the values gone, any such character costs the whole body.
-        if !self.drawn_checked {
-            if draws_a_hidden_char(&self.text) {
-                self.text = REDACTED.to_owned();
-                self.masked = true;
-                self.has_body_file = false;
-            }
-            self.drawn_checked = true;
-            changed = true;
-        }
         // A send kept before urls lost their username still holds one; the snapshot keeps its own.
         let url = apinata_core::redact_url_userinfo(&self.url);
         if url != self.url {
@@ -1492,6 +1543,43 @@ impl Entry {
             changed = true;
         }
         changed
+    }
+
+    /// Replaces whole every field a restored view shows that holds a character drawn as nothing:
+    /// a file kept before secrets were matched as drawn may hold one split by such a character,
+    /// and with the values gone nothing finer can find it.
+    fn wipe_hidden(&mut self) {
+        if wipe_hidden(&mut self.text) {
+            self.masked = true;
+            self.has_body_file = false;
+        }
+        let read = wipe_hidden(&mut self.status_text) | wipe_hidden(&mut self.url);
+        for (ix, (_, value)) in self.headers.iter_mut().enumerate() {
+            if wipe_hidden(value) {
+                self.masked_headers.push(ix);
+            }
+        }
+        for a in &mut self.assertions {
+            let texts = [&mut a.expression, &mut a.operator].into_iter();
+            let notes = [&mut a.value, &mut a.actual, &mut a.detail, &mut a.reason];
+            for text in texts.chain(notes.into_iter().flatten()) {
+                wipe_hidden(text);
+            }
+        }
+        for t in &mut self.tests {
+            let notes = [&mut t.actual, &mut t.detail, &mut t.reason];
+            for text in std::iter::once(&mut t.name).chain(notes.into_iter().flatten()) {
+                wipe_hidden(text);
+            }
+        }
+        self.request = self
+            .request
+            .take()
+            .and_then(|r| snapshot_without_hidden(&r));
+        // A re-check reads the body, headers, url and status, so a wiped one refuses it.
+        if read && let Some(scrubbed) = &mut self.scrubbed {
+            *scrubbed = true;
+        }
     }
 
     /// The kept result; `body` is the body file's bytes when the entry has one.

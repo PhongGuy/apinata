@@ -373,6 +373,7 @@ mod item_chords_scope;
 mod jwt_editor;
 mod kept_digests;
 mod kept_digests_store;
+mod kept_hidden_values;
 mod keyboard_cancel;
 mod keyboard_prefs;
 mod keyboard_reach;

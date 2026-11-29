@@ -600,3 +600,100 @@ fn the_sweep_keeps_an_old_plain_text_with_its_preview_locked(cx: &mut TestAppCon
     );
     assert!(!stored.preview_clean);
 }
+
+const SPLIT: &str = "s3cr3t-\u{200B}value-123";
+const SPLIT_TAIL: &str = "value-123";
+
+// A store holding one send of `a.yml` kept before drawn matching, with the split secret in every
+// field a restored view shows: status, url, a header, an assertion, a test, the snapshot, the body.
+fn old_split_store(dir: &Path) -> ResponseStore {
+    use apinata_app::last_response::{Limits, SendExtra};
+    use apinata_core::{
+        Assertion, AssertionOutcome, Outcome, RequestResult, Response, ScriptPhase, TestOutcome,
+        Verdict,
+    };
+    let store = ResponseStore::new(dir.join("responses"));
+    let response = Response::new(200)
+        .with_status_text(format!("OK {SPLIT}"))
+        .with_url(format!("http://127.0.0.1:1/{SPLIT}"))
+        .with_header("x-echo", SPLIT)
+        .with_text_body("plain");
+    let assertion = AssertionOutcome::new(
+        Assertion::new("res.body", "eq", Some(SPLIT.into())),
+        Verdict::fail(SPLIT, Some(SPLIT.into())),
+    );
+    let mut result = RequestResult::from_parts(
+        ip("a.yml"),
+        "a",
+        Outcome::Failed,
+        Some(response),
+        vec![assertion],
+    );
+    result.tests = vec![TestOutcome::new(
+        ScriptPhase::Tests,
+        SPLIT,
+        Verdict::fail(SPLIT, Some(SPLIT.into())),
+    )];
+    let snapshot =
+        serde_json::json!({"http": {"method": "GET", "url": format!("http://x/{SPLIT}")}});
+    let extra = SendExtra {
+        request: Some(snapshot.to_string()),
+        origin: None,
+    };
+    store
+        .save_send(
+            dir,
+            &ip("a.yml"),
+            &result,
+            &[],
+            UNIX_EPOCH,
+            Limits::default(),
+            &extra,
+        )
+        .unwrap();
+    // Written as a file from before drawn matching: no mark that its text was checked.
+    let json = store.dir().join("k.0.json");
+    let json = std::fs::read_dir(store.dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".0.json"))
+        .unwrap_or(json);
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let fields = entry.as_object_mut().unwrap();
+    fields.remove("drawn_checked");
+    fields.remove("preview_clean");
+    std::fs::write(&json, serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert!(!store_holds(store.dir(), SPLIT_TAIL).is_empty());
+    store
+}
+
+#[gpui_kit::test]
+fn the_sweep_wipes_every_old_field_holding_a_character_drawn_as_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = old_split_store(dir.path());
+    sweep(&store, cx);
+    let leaks = store_holds(store.dir(), SPLIT_TAIL);
+    assert!(leaks.is_empty(), "{leaks:?}");
+    let stored = store.load_send(dir.path(), &ip("a.yml"), 0).expect("kept");
+    assert_eq!(stored.masked_headers, vec![0]);
+    assert!(stored.result.response_scrubbed);
+}
+
+#[gpui_kit::test]
+fn loading_an_old_send_shows_no_field_holding_a_character_drawn_as_nothing(
+    _cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = old_split_store(dir.path());
+    let stored = store.peek(dir.path(), &ip("a.yml")).expect("kept");
+    let shown = format!(
+        "{:?} {:?} {:?}",
+        stored.result.response, stored.result.assertions, stored.result.tests
+    );
+    assert!(!shown.contains(SPLIT_TAIL), "{shown}");
+    let json = store
+        .request_json(dir.path(), &ip("a.yml"), 0)
+        .unwrap_or_default();
+    assert!(!json.contains(SPLIT_TAIL), "{json}");
+}

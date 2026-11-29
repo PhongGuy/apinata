@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use apinata_core::{ItemPath, RequestResult, RunError};
 use serde::{Deserialize, Serialize};
 
-use crate::last_response::{Limits, RecentFailure, ResponseStore, kept_url};
+use crate::last_response::{Limits, RecentFailure, ResponseStore, kept_secrets, kept_url};
 use crate::persist;
 use crate::stale::{is_within, rebase};
 
@@ -42,7 +42,7 @@ struct FailureMeta {
 impl ResponseStore {
     /// Adds `result` to the failure list of (root, item) when it failed on the network without
     /// a response, keeping the newest `limits.per_request` per request. The URL is scrubbed of
-    /// `secrets`, the values the scripts read and any credential core derived. Returns whether
+    /// `secrets` and every other value a live view of the send masks. Returns whether
     /// anything was kept.
     #[allow(clippy::too_many_arguments)]
     pub fn save_failure(
@@ -60,12 +60,7 @@ impl ResponseStore {
         let (Some((url, reason)), None) = (failure, &result.response) else {
             return Ok(false);
         };
-        let secrets: Vec<String> = secrets
-            .iter()
-            .chain(result.script_sensitive_values())
-            .chain(result.derived_credentials())
-            .cloned()
-            .collect();
+        let secrets = kept_secrets(secrets, result);
         let meta = FailureMeta {
             root: root.to_string_lossy().into_owned(),
             item: item.as_str().to_owned(),
