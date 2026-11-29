@@ -1,0 +1,116 @@
+//! Text as a display draws it, and finding a secret by how it is drawn rather than by its bytes.
+
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+
+/// `c` as a display draws it: `None` for a format or default-ignorable character, which draws
+/// nothing or reorders the text around it, a plain space for any other space, else `c`.
+pub(crate) fn shown_char(c: char) -> Option<char> {
+    let ignorable = matches!(
+        u32::from(c),
+        0xAD | 0x34F
+            | 0x61C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    );
+    match c.general_category() {
+        _ if ignorable => None,
+        GeneralCategory::Format => None,
+        GeneralCategory::SpaceSeparator => Some(' '),
+        _ => Some(c),
+    }
+}
+
+/// `text` as a display draws it: without format and default-ignorable characters, and with
+/// every space as a plain space.
+pub fn shown_text(text: &str) -> String {
+    text.chars().filter_map(shown_char).collect()
+}
+
+/// A text's drawn form, ASCII upper-cased, with the way back to the text's own byte offsets,
+/// so a secret found in what a display draws masks the bytes that draw it.
+pub(crate) struct Shown<'a> {
+    text: &'a str,
+    folded: String,
+    // Where the drawn form and the text stop moving together: (drawn offset, text offset), each
+    // holding until the next. None for ASCII text, which draws as it is.
+    marks: Vec<(usize, usize)>,
+}
+
+impl<'a> Shown<'a> {
+    pub(crate) fn new(text: &'a str) -> Shown<'a> {
+        let mut folded = String::with_capacity(text.len());
+        let mut marks = Vec::new();
+        if text.is_ascii() {
+            folded.push_str(&text.to_ascii_uppercase());
+            return Shown {
+                text,
+                folded,
+                marks,
+            };
+        }
+        let (mut drawn_at, mut text_at) = (0, 0);
+        for (i, c) in text.char_indices() {
+            let Some(d) = shown_char(c) else { continue };
+            let at = folded.len();
+            if text_at + (at - drawn_at) != i {
+                (drawn_at, text_at) = (at, i);
+                marks.push((at, i));
+            }
+            folded.push(d.to_ascii_uppercase());
+        }
+        Shown {
+            text,
+            folded,
+            marks,
+        }
+    }
+
+    // The text offset of drawn offset `at`.
+    fn text_at(&self, at: usize) -> usize {
+        let ix = self.marks.partition_point(|&(d, _)| d <= at);
+        let (d, t) = ix.checked_sub(1).map_or((0, 0), |ix| self.marks[ix]);
+        t + (at - d)
+    }
+
+    /// The text spans that draw each occurrence of `needle`, a drawn and upper-cased form; with
+    /// `overlap`, occurrences may share characters, else they are found left to right.
+    pub(crate) fn find(&self, needle: &str, overlap: bool) -> Vec<(usize, usize)> {
+        let mut spans = Vec::new();
+        if needle.is_empty() {
+            return spans;
+        }
+        let mut from = 0;
+        while let Some(found) = self.folded[from..].find(needle) {
+            let (start, end) = (from + found, from + found + needle.len());
+            // The span ends after the text character that draws the needle's last one.
+            let mut last = self.text_at(end - 1);
+            while !self.text.is_char_boundary(last) {
+                last -= 1;
+            }
+            let last_len = self.text[last..].chars().next().map_or(1, char::len_utf8);
+            spans.push((self.text_at(start), last + last_len));
+            from = if overlap {
+                start
+                    + self.folded[start..]
+                        .chars()
+                        .next()
+                        .map_or(1, char::len_utf8)
+            } else {
+                end
+            };
+        }
+        spans
+    }
+}

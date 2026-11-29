@@ -158,19 +158,29 @@ pub fn host_forms(value: &str) -> Vec<String> {
 }
 
 /// `text` with each ASCII-case-insensitive occurrence of `needle` replaced by `with`, left to
-/// right and without overlap. Non-ASCII text is compared exactly, so offsets never shift.
+/// right and without overlap. The text is matched as a display draws it, so characters drawn as
+/// nothing inside an occurrence go with it and any space matches a plain one; other non-ASCII
+/// text is compared exactly. A needle drawn as nothing at all is matched as written.
 pub fn replace_ascii_ci(text: &str, needle: &str, with: &str) -> String {
     if needle.is_empty() {
         return text.to_owned();
     }
-    // ASCII upper-casing keeps byte offsets, so matches in the folded copy slice the original.
-    let folded = text.to_ascii_uppercase();
+    let drawn = crate::shown_text(needle).to_ascii_uppercase();
+    let spans = if drawn.is_empty() {
+        // ASCII upper-casing keeps byte offsets, so matches in the folded copy slice the original.
+        let folded = text.to_ascii_uppercase();
+        (folded.match_indices(&needle.to_ascii_uppercase()))
+            .map(|(start, found)| (start, start + found.len()))
+            .collect()
+    } else {
+        crate::shown::Shown::new(text).find(&drawn, false)
+    };
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
-    for (start, found) in folded.match_indices(&needle.to_ascii_uppercase()) {
+    for (start, end) in spans {
         out.push_str(&text[done..start]);
         out.push_str(with);
-        done = start + found.len();
+        done = end;
     }
     out.push_str(&text[done..]);
     out

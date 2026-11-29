@@ -22,7 +22,6 @@ use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{
     Attribute, ExpandedName, LocalName, QualName, local_name, namespace_url, ns, parse_document,
 };
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// Most nodes a page is parsed into; past it the preview shows the page's start.
 pub const MAX_NODES: usize = 50_000;
@@ -1241,33 +1240,7 @@ fn plain(text: &str) -> String {
 // Plain text as it shows: without format and default-ignorable characters, which draw
 // nothing or reorder what is around them, and every other space as a plain space.
 fn visible(text: &str) -> String {
-    let shown = |c: &char| {
-        let ignorable = matches!(
-            u32::from(*c),
-            0xAD | 0x34F
-                | 0x61C
-                | 0x115F..=0x1160
-                | 0x17B4..=0x17B5
-                | 0x180B..=0x180F
-                | 0x200B..=0x200F
-                | 0x202A..=0x202E
-                | 0x2060..=0x206F
-                | 0x3164
-                | 0xFE00..=0xFE0F
-                | 0xFEFF
-                | 0xFFA0
-                | 0xFFF0..=0xFFF8
-                | 0x1BCA0..=0x1BCA3
-                | 0x1D173..=0x1D17A
-                | 0xE0000..=0xE0FFF
-        );
-        !ignorable && c.general_category() != GeneralCategory::Format
-    };
-    let space = |c: char| match c.general_category() {
-        GeneralCategory::SpaceSeparator => ' ',
-        _ => c,
-    };
-    text.chars().filter(shown).map(space).collect()
+    apinata_core::shown_text(text)
 }
 
 // `text` with each run of HTML whitespace as one space, as the preview shows it.

@@ -173,6 +173,20 @@ fn replace_ascii_ci_is_left_to_right_and_non_overlapping() {
     assert_eq!(replace_ascii_ci("abc", "", "-"), "abc");
 }
 
+// A match may hold characters a display draws as nothing; they go with it.
+#[test]
+fn replace_ascii_ci_matches_across_invisible_characters() {
+    assert_eq!(
+        replace_ascii_ci("x a\u{200b}B\u{ad}c y", "abc", "-"),
+        "x - y"
+    );
+    assert_eq!(
+        replace_ascii_ci("\u{feff}abc\u{200b}", "abc", "-"),
+        "\u{feff}-\u{200b}"
+    );
+    assert_eq!(replace_ascii_ci("a\u{a0}b", "a b", "-"), "-");
+}
+
 #[test]
 fn html_and_non_ascii_escapes_vary_in_hex_case_independently() {
     let forms = texts(UNI, p());
