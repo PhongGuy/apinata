@@ -1,6 +1,7 @@
 //! Redaction of secret values, in every form they take on the wire, before logging.
 
 use crate::secret_names::{contains_bytes, utf16_bytes};
+use crate::shown::{Drawn, Shown};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
 
 /// The placeholder that replaces a redacted value.
@@ -11,6 +12,9 @@ pub(crate) struct Form {
     pub(crate) text: String,
     /// `text` folded for `Text` forms, else `text` itself.
     needle: String,
+    /// A `Text` form as a display draws it, which it is matched by; `None` when it draws too
+    /// short, and then the form is matched as written.
+    drawn: Option<Drawn>,
     pub(crate) kind: FormKind,
 }
 
@@ -48,6 +52,7 @@ impl Redactor {
                     _ => f.text.clone(),
                 };
                 forms.push(Form {
+                    drawn: Redactor::drawn(&f.text, f.kind),
                     text: f.text,
                     needle,
                     kind: f.kind,
@@ -79,6 +84,7 @@ impl Redactor {
             r.forms.push(Form {
                 text: text.to_owned(),
                 needle: Redactor::fold(text),
+                drawn: Redactor::drawn(text, FormKind::Text),
                 kind: FormKind::Text,
             });
         }
@@ -111,6 +117,11 @@ impl Redactor {
         text.to_ascii_uppercase()
     }
 
+    // A `Text` form as a display draws it, which is what it is matched by when long enough.
+    fn drawn(text: &str, kind: FormKind) -> Option<Drawn> {
+        (kind == FormKind::Text).then(|| Drawn::of(text)).flatten()
+    }
+
     /// The byte length of the longest form, or 0 when there are none.
     pub(crate) fn longest_form(&self) -> usize {
         self.forms.first().map_or(0, |f| f.text.len())
@@ -124,11 +135,17 @@ impl Redactor {
         }
         // Collect every occurrence of every form in the original text, overlapping ones
         // included, and replace each merged run once, so overlapping values leave no tail
-        // and nothing inserted can match again. The fold keeps byte offsets.
+        // and nothing inserted can match again. A text form is found in the text as a display
+        // draws it, so characters drawn as nothing cannot split one on screen.
         let haystack = Redactor::fold(text);
+        let shown = Shown::new(text);
         let bytes = text.as_bytes();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for form in &self.forms {
+            if let Some(drawn) = &form.drawn {
+                spans.extend(shown.find(drawn, true));
+                continue;
+            }
             let hay = if form.kind == FormKind::Text {
                 haystack.as_str()
             } else {
@@ -241,6 +258,114 @@ mod tests {
         .remove(b'~');
     /// The unreserved set with `/` also literal.
     const PATH: &AsciiSet = &UNRESERVED.remove(b'/');
+
+    // Characters a display draws as nothing, one of each kind the matcher skips.
+    const INVISIBLE: [char; 8] = [
+        '\u{200b}',
+        '\u{ad}',
+        '\u{2060}',
+        '\u{feff}',
+        '\u{34f}',
+        '\u{fe0f}',
+        '\u{202e}',
+        '\u{e0041}',
+    ];
+
+    #[test]
+    fn a_value_split_by_an_invisible_character_anywhere_is_redacted() {
+        let r = Redactor::new(&["s3cr3t-value"]);
+        for c in INVISIBLE {
+            for cut in 1.."s3cr3t-value".len() {
+                let split = format!("{}{c}{}", &"s3cr3t-value"[..cut], &"s3cr3t-value"[cut..]);
+                assert_eq!(
+                    r.redact(&format!("x {split} y")),
+                    "x [redacted] y",
+                    "{split:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invisible_characters_outside_a_value_are_kept() {
+        let r = Redactor::new(&["abcd"]);
+        let text = "\u{feff}\u{e9}\u{200b}ab\u{ad}CD\u{200b}\u{e9}";
+        assert_eq!(
+            r.redact(text),
+            "\u{feff}\u{e9}\u{200b}[redacted]\u{200b}\u{e9}"
+        );
+    }
+
+    #[test]
+    fn a_space_drawn_as_a_plain_space_matches_one() {
+        let r = Redactor::new(&["ab cd"]);
+        assert_eq!(r.redact("x ab\u{a0}cd y"), "x [redacted] y");
+        assert_eq!(r.redact("x ab\u{3000}cd y"), "x [redacted] y");
+    }
+
+    #[test]
+    fn a_value_holding_an_invisible_character_matches_without_it() {
+        let r = Redactor::new(&["k\u{2764}\u{fe0f}y9"]);
+        assert_eq!(r.redact("x k\u{2764}y9 y"), "x [redacted] y");
+        assert_eq!(r.redact("x k\u{2764}\u{fe0f}y9 y"), "x [redacted] y");
+    }
+
+    #[test]
+    fn a_value_of_only_invisible_characters_matches_as_written() {
+        let r = Redactor::new(&["\u{200b}\u{200b}\u{200b}\u{200b}"]);
+        assert_eq!(
+            r.redact("a\u{200b}\u{200b}\u{200b}\u{200b}b"),
+            "a[redacted]b"
+        );
+        assert_eq!(r.redact("ab"), "ab");
+    }
+
+    // A value drawing as fewer characters than the floor would mask ordinary text.
+    #[test]
+    fn a_value_drawn_shorter_than_the_floor_matches_as_written() {
+        let r = Redactor::new(&["a\u{fe0f}\u{fe0f}\u{fe0f}"]);
+        assert_eq!(r.redact("a cat A"), "a cat A");
+        assert_eq!(r.redact("x a\u{fe0f}\u{fe0f}\u{fe0f} y"), "x [redacted] y");
+    }
+
+    #[test]
+    fn invisible_characters_at_a_values_edges_are_masked_with_it() {
+        let r = Redactor::new(&["\u{200b}abcd\u{ad}"]);
+        assert_eq!(r.redact("x\u{200b}abcd\u{ad}y"), "x[redacted]y");
+        assert_eq!(
+            r.redact("x\u{200b}\u{200b}abcd\u{ad}\u{ad}y"),
+            "x\u{200b}[redacted]\u{ad}y"
+        );
+        assert_eq!(r.redact("xabcdy"), "x[redacted]y");
+    }
+
+    // Every mix of a secret's pieces, invisible characters and spaces is redacted without a
+    // panic and keeps no drawn secret.
+    #[test]
+    fn no_drawn_value_is_left_in_any_mix() {
+        let pieces = [
+            "a", "b", "c", "d", "ab", "cd", "abcd", "\u{200b}", "\u{ad}", " ", "\u{a0}", "x",
+        ];
+        let values = ["\u{200b}abcd\u{200b}", "abcd", "ab\u{ad}cd", "\u{ad}a bc"];
+        let mut texts = vec![String::new()];
+        for _ in 0..5 {
+            let longer: Vec<String> = (texts.iter())
+                .flat_map(|t| pieces.iter().map(move |p| format!("{t}{p}")))
+                .collect();
+            texts.extend(longer.into_iter().filter(|t| t.chars().count() <= 10));
+            texts.sort();
+            texts.dedup();
+        }
+        for value in values {
+            let r = Redactor::new(&[value]);
+            let drawn = crate::shown_text(value).to_ascii_uppercase();
+            for text in &texts {
+                let out = r.redact(text);
+                let shown = crate::shown_text(&out).to_ascii_uppercase();
+                assert!(!shown.contains(&drawn), "{value:?} in {text:?}: {out:?}");
+            }
+        }
+    }
 
     // A shown form stands in for a page that draws the no-break space as a space.
     fn as_spaces(form: &str) -> Vec<String> {

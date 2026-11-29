@@ -328,6 +328,32 @@ fn the_body_is_masked_until_its_eye_reveals_it(cx: &mut TestAppContext) {
     assert!(!editor_text(cx, &fx).contains(SECRET));
 }
 
+// A secret split by a character the editor draws as nothing still reads whole, so the
+// shown body, pretty or raw, and its copy mask it as drawn.
+#[gpui_kit::test]
+fn a_secret_split_by_an_invisible_character_is_masked(cx: &mut TestAppContext) {
+    use apinata_app::body_view::BodyMode;
+    let drawn = |t: &str| t.replace(['\u{200b}', '\u{ad}'], "");
+    for splitter in ['\u{200b}', '\u{ad}'] {
+        let split = format!("{}{splitter}{}", &SECRET[..6], &SECRET[6..]);
+        let body = format!(r#"{{"echo":"{split}","n":1}}"#).into_bytes();
+        let fx = setup(cx, ResponseTab::Body, body, "application/json");
+        cx.run_until_parked();
+        frame(cx, fx.win);
+        assert!(present(cx, fx.win, "body-reveal"), "{splitter:?}: no eye");
+        let pretty = editor_text(cx, &fx);
+        assert!(!drawn(&pretty).contains(SECRET), "{splitter:?}: {pretty:?}");
+        assert!(!drawn(&body_copy(cx, &fx)).contains(SECRET), "{splitter:?}");
+        let body = fx.view.read_with(cx, |p, _| p.body().clone());
+        cx.update_window(fx.win, |_, w, cx| {
+            body.update(cx, |b, cx| b.set_mode(BodyMode::Raw, w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(editor_text(cx, &fx), r#"{"echo":"[redacted]","n":1}"#);
+    }
+}
+
 #[gpui_kit::test]
 fn the_pretty_and_raw_views_format_the_masked_text(cx: &mut TestAppContext) {
     use apinata_app::body_view::BodyMode;
