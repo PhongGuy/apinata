@@ -153,7 +153,7 @@ fn the_request_line_marks_a_request_that_skips_the_check(cx: &mut TestAppContext
     pick(cx, TlsMode::Off);
     assert_eq!(
         badge_label(cx, s.win).as_deref(),
-        Some("Certificate checks are off for this request")
+        Some("Certificate checks are off for this request. Cookies are shared with checked sends.")
     );
     pick(cx, TlsMode::On);
     assert_eq!(badge_label(cx, s.win), None);

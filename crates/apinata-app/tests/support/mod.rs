@@ -1820,6 +1820,7 @@ pub fn give_result(
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     model.update(cx, |m, cx| {
         m.restore(std::sync::Arc::new(result), restored, cx)

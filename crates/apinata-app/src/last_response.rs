@@ -101,6 +101,8 @@ pub struct Stored {
     pub masked_headers: Vec<usize>,
     /// Keyed digests of the masked header values' true text, when the send was kept with a key.
     pub header_digests: Option<KeptDigests>,
+    /// Whether a hop of the send skipped the certificate check.
+    pub tls_unverified: bool,
 }
 
 /// How much a save may keep.
@@ -138,6 +140,8 @@ pub struct KeptSend {
     pub method: String,
     /// The URL sent to, query included, "" when unknown.
     pub url: String,
+    /// Whether a hop of the send skipped the certificate check.
+    pub tls_unverified: bool,
 }
 
 impl KeptSend {
@@ -233,6 +237,9 @@ struct SendMeta {
     /// index written before it.
     #[serde(default)]
     order: u64,
+    /// Left out unless set, so a checked send's index reads the same to an older build.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tls_unverified: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -283,6 +290,9 @@ struct Entry {
     redirects_followed: usize,
     #[serde(default)]
     redirect_limit_stop: bool,
+    // A hop skipped the certificate check; left out unless set, and false in an older file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tls_unverified: bool,
 }
 
 // Just enough of an entry file to read its snapshot without rebuilding the body.
@@ -551,6 +561,7 @@ impl ResponseStore {
             url,
             origin: extra.origin.clone(),
             order,
+            tls_unverified: entry.tls_unverified,
         });
         let excess = sends.len().saturating_sub(limits.per_request.max(1));
         let mut gone: Vec<(String, u64)> =
@@ -1208,6 +1219,7 @@ fn meta_at(json: &Path, body: &Path, seq: u64) -> io::Result<Option<SendMeta>> {
         url: apinata_core::redact_url_userinfo(&entry.url),
         origin: None,
         order: 0,
+        tls_unverified: entry.tls_unverified,
     }))
 }
 
@@ -1393,6 +1405,7 @@ impl Entry {
             request: None,
             redirects_followed: response.redirects_followed(),
             redirect_limit_stop: response.stopped_at_redirect_limit(),
+            tls_unverified: tls_unverified(response),
         }
     }
 
@@ -1480,6 +1493,7 @@ impl Entry {
                 d
             }),
             masked_headers: self.masked_headers,
+            tls_unverified: self.tls_unverified,
         }
     }
 }
@@ -1497,8 +1511,15 @@ impl SendMeta {
             size: self.size,
             method: self.method.clone(),
             url: self.url.clone(),
+            tls_unverified: self.tls_unverified,
         }
     }
+}
+
+/// Whether any hop of `response` reached its server without checking the certificate, as the
+/// JSON report's `tls_unverified` reads it; plain http never counts.
+pub fn tls_unverified(response: &Response) -> bool {
+    (response.timeline().iter()).any(|hop| hop.tls().is_some_and(|tls| !tls.verified))
 }
 
 /// A verdict's tag with its failed actual, detail and skip reason.

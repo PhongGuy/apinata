@@ -50,6 +50,7 @@ fn send(method: &str, url: &str) -> KeptSend {
         size: 1,
         method: method.into(),
         url: url.into(),
+        tls_unverified: false,
     }
 }
 
@@ -69,9 +70,55 @@ fn a_row_names_method_and_url_then_status_time_size_and_age() {
         HistoryLine {
             target,
             summary,
-            tip
+            tip,
+            unverified: false,
         }
     );
+}
+
+#[test]
+fn an_unverified_send_says_so_on_its_row() {
+    let now = at(1_760_000_120_000);
+    let k = KeptSend {
+        tls_unverified: true,
+        ..send("GET", "https://127.0.0.1:9/a")
+    };
+    let line = history_row(&k, now);
+    assert!(line.unverified);
+    assert!(
+        line.tip.ends_with("\nCertificate not verified"),
+        "{:?}",
+        line.tip
+    );
+}
+
+// Every kept json file in `dir`, as text.
+fn kept_json(dir: &Path) -> Vec<String> {
+    let mut texts: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn a_checked_send_writes_no_certificate_key_and_reads_back_as_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(dir.path().to_path_buf());
+    let root = Path::new("/c");
+    store.save(root, &ip("a.yml"), &kept(200), at(1)).unwrap();
+    // An older build reads these files, so a checked send leaves the key out entirely.
+    let texts = kept_json(dir.path());
+    assert!(texts.len() >= 2, "{texts:?}");
+    assert!(
+        texts.iter().all(|t| !t.contains("tls_unverified")),
+        "{texts:?}"
+    );
+    assert!(!store.history(root, &ip("a.yml"))[0].tls_unverified);
+    assert!(!store.load(root, &ip("a.yml")).unwrap().tls_unverified);
 }
 
 #[test]
@@ -574,4 +621,32 @@ fn picking_the_live_send_keeps_it_live(cx: &mut TestAppContext) {
     );
     frame(cx, win);
     assert!(!present(cx, win, "response-latest"));
+}
+
+#[test]
+fn a_send_kept_as_unverified_reads_back_unverified() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(dir.path().to_path_buf());
+    let root = Path::new("/c");
+    store.save(root, &ip("a.yml"), &kept(200), at(1)).unwrap();
+    // Mark the files as an unchecked send writes them: the key in the index and the entry.
+    for e in std::fs::read_dir(dir.path()).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        match v.get_mut("entries") {
+            Some(entries) => {
+                for s in entries[0]["sends"].as_array_mut().unwrap() {
+                    s["tls_unverified"] = true.into();
+                }
+            }
+            None => v["tls_unverified"] = true.into(),
+        }
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+    assert!(store.history(root, &ip("a.yml"))[0].tls_unverified);
+    assert!(store.load(root, &ip("a.yml")).unwrap().tls_unverified);
 }

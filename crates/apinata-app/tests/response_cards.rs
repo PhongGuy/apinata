@@ -145,6 +145,14 @@ fn the_connection_card_over_http_has_addresses_and_no_tls(cx: &mut TestAppContex
 
 /// Serve `ok` over TLS on 127.0.0.1 with the fixture certificate; returns the base URL.
 fn https_server(cx: &mut TestAppContext) -> String {
+    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+    https_server_replying(cx, reply.to_vec())
+}
+
+/// Serve `reply` to every request over TLS on 127.0.0.1 with the fixture certificate; returns
+/// the base URL.
+fn https_server_replying(cx: &mut TestAppContext, reply: Vec<u8>) -> String {
+    let reply: Arc<[u8]> = reply.into();
     let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
     let config = ServerConfig::builder()
         .with_no_client_auth()
@@ -162,14 +170,14 @@ fn https_server(cx: &mut TestAppContext) -> String {
         loop {
             let (tcp, _) = listener.accept().await.expect("accept");
             let acceptor = acceptor.clone();
+            let reply = reply.clone();
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(tcp).await else {
                     return;
                 };
                 let mut buf = vec![0; 4096];
                 let _ = tls.read(&mut buf).await;
-                let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
-                let _ = tls.write_all(reply).await;
+                let _ = tls.write_all(&reply).await;
                 let _ = tls.shutdown().await;
             });
         }
@@ -234,6 +242,7 @@ fn a_kept_response_has_no_connection_card(cx: &mut TestAppContext) {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     idle.update(cx, |m, cx| m.restore(Arc::new(kept), restored, cx));
     let s = Sent { model: idle, ..s };
@@ -246,4 +255,120 @@ fn a_kept_response_has_no_connection_card(cx: &mut TestAppContext) {
         card(cx, win, "response-size", "response-size-tooltip").as_deref(),
         Some("Body  2 B")
     );
+}
+
+// Sends once over TLS to the fixture server with certificate checks off.
+fn unchecked_https_send(cx: &mut TestAppContext) -> Sent {
+    unchecked_send_to(cx, https_server)
+}
+
+// Sends once with certificate checks off to the base URL `serve` starts.
+fn unchecked_send_to(
+    cx: &mut TestAppContext,
+    serve: impl FnOnce(&mut TestAppContext) -> String,
+) -> Sent {
+    http_ready(cx);
+    let mut settings = test_settings();
+    settings.insecure = true;
+    cx.update(|cx| {
+        apinata_app::executor::install(&settings, &apinata_core::MemoryStore::new(), cx)
+    })
+    .unwrap();
+    let base = serve(cx);
+    let col = collection_for(&base, "");
+    let (state, ws, root) = open_dir(cx, &col);
+    let model = sender(cx, &ws);
+    let r = root.clone();
+    assert!(model.update(cx, |m, cx| m.send(&r, ip("a.yml"), cx)));
+    let result = finished(cx, &model);
+    Sent {
+        server: mock_server(cx, ResponseTemplate::new(200)),
+        col,
+        state,
+        ws,
+        root,
+        model,
+        result,
+    }
+}
+
+#[gpui_kit::test]
+fn an_unchecked_send_names_its_tls_hop_and_marks_the_status_line(cx: &mut TestAppContext) {
+    let s = unchecked_https_send(cx);
+    let (win, view) = pane(cx, &s);
+    let lines = view.read_with(cx, |p, cx| p.hop_tls_lines(cx));
+    assert_eq!(lines, ["TLS 1.3 · certificate not verified"]);
+    assert_eq!(
+        card(
+            cx,
+            win,
+            "response-unverified",
+            "response-unverified-tooltip"
+        )
+        .as_deref(),
+        Some("Sent without a certificate check")
+    );
+}
+
+#[gpui_kit::test]
+fn a_plain_http_send_has_no_tls_row_or_mark(cx: &mut TestAppContext) {
+    let s = send_once(cx, ResponseTemplate::new(200), "");
+    let (win, view) = pane(cx, &s);
+    assert!(view.read_with(cx, |p, cx| p.hop_tls_lines(cx)).is_empty());
+    assert!(!present(cx, win, "response-unverified"));
+}
+
+#[gpui_kit::test]
+fn an_unchecked_send_is_kept_and_restored_with_its_mark(cx: &mut TestAppContext) {
+    let s = unchecked_https_send(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let store = apinata_app::last_response::ResponseStore::new(dir.path().to_path_buf());
+    let at = std::time::UNIX_EPOCH + Duration::from_millis(1);
+    store.save(&s.root, &ip("a.yml"), &s.result, at).unwrap();
+    assert!(store.history(&s.root, &ip("a.yml"))[0].tls_unverified);
+    let stored = store.load(&s.root, &ip("a.yml")).expect("kept");
+    assert!(stored.tls_unverified);
+    // A kept send has no hops, so the status line's mark comes from the kept flag alone.
+    let idle = sender(cx, &s.ws);
+    let restored = Restored {
+        saved_at: stored.saved_at,
+        body_dropped: false,
+        body_masked: false,
+        masked_headers: Vec::new(),
+        header_digests: None,
+        tls_unverified: stored.tls_unverified,
+    };
+    idle.update(cx, |m, cx| m.restore(Arc::new(stored.result), restored, cx));
+    let s = Sent { model: idle, ..s };
+    let (win, _view) = pane(cx, &s);
+    assert!(present(cx, win, "response-unverified"));
+}
+
+// An unchecked TLS hop that redirects to plain http leaves a last hop with no TLS at all, so
+// the send is marked from any hop, never from the last one alone.
+#[gpui_kit::test]
+fn an_unchecked_hop_before_a_plain_one_still_marks_the_send(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let plain = mock_server(cx, ResponseTemplate::new(200).set_body_string("plain"));
+    let reply = format!(
+        "HTTP/1.1 302 Found\r\nlocation: {}/plain\r\ncontent-length: 0\r\n\
+         connection: close\r\n\r\n",
+        plain.uri()
+    );
+    let s = unchecked_send_to(cx, |cx| https_server_replying(cx, reply.into_bytes()));
+    let response = s.result.response.as_ref().expect("answered");
+    let hops = response.timeline();
+    assert_eq!(hops.len(), 2, "{:?}", s.result.error);
+    assert!(hops[0].tls().is_some_and(|t| !t.verified));
+    assert!(hops[1].tls().is_none());
+    assert!(apinata_app::last_response::tls_unverified(response));
+    let (win, view) = pane(cx, &s);
+    let lines = view.read_with(cx, |p, cx| p.hop_tls_lines(cx));
+    assert_eq!(lines, ["TLS 1.3 · certificate not verified"]);
+    assert!(present(cx, win, "response-unverified"));
+    let dir = tempfile::tempdir().unwrap();
+    let store = apinata_app::last_response::ResponseStore::new(dir.path().to_path_buf());
+    let at = std::time::UNIX_EPOCH + Duration::from_millis(1);
+    store.save(&s.root, &ip("a.yml"), &s.result, at).unwrap();
+    assert!(store.history(&s.root, &ip("a.yml"))[0].tls_unverified);
 }

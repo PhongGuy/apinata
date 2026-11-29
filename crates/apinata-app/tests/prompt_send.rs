@@ -99,6 +99,7 @@ fn kept_responses_cleared_while_asking_stay_cleared_on_cancel(cx: &mut TestAppCo
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     model.update(cx, |m, cx| m.restore(kept, restored, cx));
     model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx));

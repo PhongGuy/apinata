@@ -55,6 +55,8 @@ pub struct Restored {
     pub masked_headers: Vec<usize>,
     /// Keyed digests of those values' true text, when the send was kept with a key.
     pub header_digests: Option<KeptDigests>,
+    /// Whether a hop of the send skipped the certificate check; a kept response has no hops.
+    pub tls_unverified: bool,
 }
 
 /// One tab's send: at most one at a time, cancellable while planning or in flight.
@@ -540,6 +542,7 @@ impl SendModel {
             body_masked: stored.body_masked,
             masked_headers: stored.masked_headers,
             header_digests: stored.header_digests,
+            tls_unverified: stored.tls_unverified,
         });
         self.shown_secrets.clear();
         self.track_restored(cx);

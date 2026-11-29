@@ -458,9 +458,14 @@ prior knowledge). The Default entry names the Preferences value it follows, and
 choosing it removes the key from the file. While the request's own setting is Don't
 verify, an unlocked mark before Send says so, and clicking it opens the Settings tab.
 A hop made without a certificate check says so in the address card, on the `--verbose` `tls:` line and as
-`"tls_unverified": true` on the request's row in the JSON report. The cookie jar is
-shared, so cookies flow between checked and unchecked sends as they do with
-`--insecure`. The OAuth 2.0 token request a request makes follows that request's own
+`"tls_unverified": true` on the request's row in the JSON report. In the app, each hop
+made over TLS has a row in the response Timeline (`TLS 1.3`, or `TLS 1.3 · certificate
+not verified`). A send with any unchecked hop shows Unverified with an open lock on its
+status line, and an open lock alone on its row in the Previous runs list and in History
+(its tooltip says Certificate not verified), also after a restart. The
+cookie jar is shared: an unchecked send carries the jar's cookies for its host, Secure
+ones too, and cookies it receives go out on later checked sends, as with `--insecure`.
+Clear the host's cookies after testing against a network you do not trust. The OAuth 2.0 token request a request makes follows that request's own
 setting; a folder's or the collection's Get token follows the default. A cached token
 is shared by every request with the same OAuth 2.0 settings, whichever check fetched it.
 

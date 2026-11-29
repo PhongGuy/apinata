@@ -17,6 +17,7 @@ fn kept(seq: u64) -> KeptSend {
         size: 0,
         method: String::new(),
         url: String::new(),
+        tls_unverified: false,
     }
 }
 fn history(seqs: &[u64]) -> Vec<KeptSend> {
@@ -126,6 +127,7 @@ fn a_stored_send_whose_body_was_dropped_is_dropped() {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     assert_eq!(snapshot_of_stored(&stored).body_state(), BodyState::Dropped);
 }
@@ -178,6 +180,7 @@ fn both_compare_sides_mask_response_headers_as_the_cli_does() {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     assert_masked(&snapshot_of_stored(&stored));
 }

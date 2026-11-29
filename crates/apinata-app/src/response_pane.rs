@@ -1861,6 +1861,20 @@ impl ResponsePane {
             .unwrap_or_default()
     }
 
+    /// [`network_cards::tls_line`] for each hop made over TLS, in timeline order.
+    pub fn hop_tls_lines(&self, cx: &App) -> Vec<String> {
+        done(self.send.read(cx))
+            .and_then(|r| {
+                let response = r.response.as_ref()?;
+                Some(
+                    (response.timeline().iter())
+                        .filter_map(|h| h.tls().map(network_cards::tls_line))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// `PAC: <route or cause>` for each hop that went through PAC, in timeline order.
     pub fn hop_pac_lines(&self, cx: &App) -> Vec<String> {
         done(self.send.read(cx))
@@ -2606,6 +2620,13 @@ impl ResponsePane {
                     .into_any_element(),
             );
         }
+        // A send that skipped the certificate check carries the editor's open lock; a kept
+        // response has no hops, so its mark comes from the flag kept beside it.
+        let unverified = crate::last_response::tls_unverified(r)
+            || (self.send.read(cx).restored()).is_some_and(|k| k.tls_unverified);
+        if unverified {
+            before.push(unverified_mark(cx));
+        }
         // A GraphQL failure answers 200, so its error count reads beside the status as a
         // warning, the whole summary on hover; a click shows the errors themselves in the body.
         before.extend(self.graphql_summary(result, cx).map(|badge| {
@@ -2782,7 +2803,7 @@ impl ResponsePane {
         }
         let viewing = self.shown_seq(cx);
         let sends: Rc<Vec<KeptSend>> = Rc::new(self.history.clone());
-        let muted = cx.theme().muted_foreground;
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
         let pane = cx.entity().downgrade();
         let button = icon_dropdown(
             "response-history",
@@ -2819,6 +2840,10 @@ impl ResponsePane {
                             true => line.summary.clone(),
                             false => format!("{} · {}", line.target, line.summary),
                         };
+                        let label = match line.unverified {
+                            true => format!("{label} · {}", UNVERIFIED_LINE.to_lowercase()),
+                            false => label,
+                        };
                         let tip = line.tip.clone();
                         h_flex()
                             .id(("history-row", ix))
@@ -2832,6 +2857,16 @@ impl ResponsePane {
                             .gap(style::SPACE_2)
                             .when(!line.target.is_empty(), |d| {
                                 d.child(div().min_w_0().truncate().child(line.target.clone()))
+                            })
+                            .when(line.unverified, |d| {
+                                d.child(
+                                    div()
+                                        .id(("history-row-unverified", ix))
+                                        .test_support()
+                                        .flex_none()
+                                        .text_color(warning)
+                                        .child(Icon::new(AssetIcon::LockOpen).small()),
+                                )
                             })
                             .child(
                                 div()
@@ -3512,6 +3547,22 @@ impl ResponsePane {
                                             .text_size(style::TEXT_SMALL)
                                             .text_color(muted)
                                             .child(peer),
+                                    )
+                                })
+                                .when_some(h.tls(), |hop, tls| {
+                                    let text = network_cards::tls_line(tls);
+                                    let colour = match tls.verified {
+                                        true => muted,
+                                        false => cx.theme().warning,
+                                    };
+                                    hop.child(
+                                        div()
+                                            .id("hop-tls")
+                                            .test_support()
+                                            .aria_label(text.clone())
+                                            .text_size(style::TEXT_SMALL)
+                                            .text_color(colour)
+                                            .child(text),
                                     )
                                 })
                                 .when_some(override_line(h), |hop, text| {
@@ -4336,6 +4387,23 @@ fn group_heading(
         )
 }
 
+// The status line's mark for a send made without a certificate check.
+fn unverified_mark(cx: &App) -> AnyElement {
+    const TIP: &str = "Sent without a certificate check";
+    h_flex()
+        .id("response-unverified")
+        .test_support()
+        .flex_none()
+        .gap(style::SPACE_1)
+        .text_size(style::TEXT_SMALL)
+        .text_color(cx.theme().warning)
+        .aria_label(TIP)
+        .child(Icon::new(AssetIcon::LockOpen).small())
+        .child("Unverified")
+        .tooltip(ui::text_tooltip("response-unverified-tooltip", TIP))
+        .into_any_element()
+}
+
 /// One History dropdown row's texts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLine {
@@ -4344,8 +4412,14 @@ pub struct HistoryLine {
     /// "{status} · {time} · {size} · {age}".
     pub summary: String,
     /// The target and the exact local time on two lines; the time alone without a target.
+    /// An unverified send adds [`UNVERIFIED_LINE`] last.
     pub tip: String,
+    /// Whether a hop of the send skipped the certificate check.
+    pub unverified: bool,
 }
+
+/// How a send made without a certificate check is named in History.
+pub const UNVERIFIED_LINE: &str = "Certificate not verified";
 
 /// The dropdown row for `send` as seen at `now`.
 pub fn history_row(send: &KeptSend, now: SystemTime) -> HistoryLine {
@@ -4358,14 +4432,18 @@ pub fn history_row(send: &KeptSend, now: SystemTime) -> HistoryLine {
     );
     let target = send.target();
     let time = last_response::local_labels(send.saved_at, now).1;
-    let tip = match target.is_empty() {
+    let mut tip = match target.is_empty() {
         true => time,
         false => format!("{target}\n{time}"),
     };
+    if send.tls_unverified {
+        tip = format!("{tip}\n{UNVERIFIED_LINE}");
+    }
     HistoryLine {
         target,
         summary,
         tip,
+        unverified: send.tls_unverified,
     }
 }
 

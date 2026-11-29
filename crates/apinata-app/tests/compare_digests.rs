@@ -219,6 +219,7 @@ fn kept_before_masked_places(value: &str) -> Stored {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     }
 }
 
