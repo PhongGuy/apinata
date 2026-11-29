@@ -5,5 +5,7 @@
 )]
 
 mod latency;
+mod tally;
 
 pub use latency::Percentiles;
+pub use tally::{ErrorTally, LoadErrorKind};

@@ -274,7 +274,7 @@ pub use lazy_keychain::{
     KEYCHAIN_TIMEOUT, KeychainUnavailable, LazyKeychain, TimeoutStore, open_keychain,
 };
 pub use list_items::{ItemList, ItemPage, ListItemsError, ListOptions, ListedItem, ListedKind};
-pub use load::Percentiles;
+pub use load::{ErrorTally, LoadErrorKind, Percentiles};
 pub use method::{InvalidMethod, normalize_method};
 pub use multipart::{Part, PartValue, file_content_type};
 pub use network::{
