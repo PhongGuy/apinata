@@ -160,31 +160,11 @@ impl Redactor {
         if self.forms.is_empty() {
             return text.to_owned();
         }
-        // Collect every occurrence of every form in the original text, overlapping ones
-        // included, and replace each merged run once, so overlapping values leave no tail
-        // and nothing inserted can match again. A text form is found in the text as a display
-        // draws it, so characters drawn as nothing cannot split one on screen.
-        let haystack = Redactor::fold(text);
-        let shown = Shown::new(text);
-        let bytes = text.as_bytes();
-        let mut spans: Vec<(usize, usize)> = Vec::new();
-        for form in &self.forms {
-            if let Some(drawn) = &form.drawn {
-                spans.extend(shown.find(drawn, true));
-                continue;
-            }
-            let hay = if form.kind == FormKind::Text {
-                haystack.as_str()
-            } else {
-                text
-            };
-            let mut from = 0;
-            while let Some(found) = hay[from..].find(form.needle.as_str()) {
-                let start = from + found;
-                spans.push(form.widened(bytes, start));
-                from = start + hay[start..].chars().next().map_or(1, char::len_utf8);
-            }
-        }
+        // Collect every occurrence of every form in the original text and in its decoded copy,
+        // overlapping ones included, and replace each merged run once, so overlapping values
+        // leave no tail and nothing inserted can match again.
+        let mut spans = self.text_spans(text);
+        spans.extend(self.escaped_spans(text.as_bytes()));
         spans.sort_unstable();
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
@@ -208,13 +188,35 @@ impl Redactor {
         redact_base64_runs(&out, &values, REDACTED)
     }
 
-    /// Where a value sits in raw `bytes`, sorted with overlapping or touching spans merged: each
-    /// form searched in the bytes as `redact` searches text, each UTF-16 copy, and each base64
-    /// run that decodes to a value. Offsets index `bytes` itself, which need not be UTF-8.
-    pub(crate) fn byte_spans(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
-        if self.forms.is_empty() {
-            return Vec::new();
+    // Every match of every form in `text`. A text form is found as a display draws it, so
+    // characters drawn as nothing cannot split one on screen.
+    fn text_spans(&self, text: &str) -> Vec<(usize, usize)> {
+        let haystack = Redactor::fold(text);
+        let shown = Shown::new(text);
+        let bytes = text.as_bytes();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for form in &self.forms {
+            if let Some(drawn) = &form.drawn {
+                spans.extend(shown.find(drawn, true));
+                continue;
+            }
+            let hay = if form.kind == FormKind::Text {
+                haystack.as_str()
+            } else {
+                text
+            };
+            let mut from = 0;
+            while let Some(found) = hay[from..].find(form.needle.as_str()) {
+                let start = from + found;
+                spans.push(form.widened(bytes, start));
+                from = start + hay[start..].chars().next().map_or(1, char::len_utf8);
+            }
         }
+        spans
+    }
+
+    // Every match in `bytes` byte by byte: each form, each UTF-16 copy and each base64 run.
+    fn raw_spans(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
         // ASCII upper case keeps every offset, so text forms match their folded needles here.
         let folded = bytes.to_ascii_uppercase();
         let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -234,6 +236,40 @@ impl Redactor {
         spans.extend(wide.into_iter().map(|(start, end, _)| (start, end)));
         let runs = base64_run_spans(bytes, &values, "");
         spans.extend(runs.into_iter().map(|run| (run.start, run.end)));
+        spans
+    }
+
+    // The matches that show only once `bytes` have their JSON escapes and character
+    // references decoded, each as the source range of the escapes it spans.
+    fn escaped_spans(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
+        let Some(decoded) = crate::escapes::decode(bytes) else {
+            return Vec::new();
+        };
+        let found = match std::str::from_utf8(&decoded.bytes) {
+            Ok(text) => {
+                let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
+                let runs = base64_run_spans(text.as_bytes(), &values, "");
+                let mut spans = self.text_spans(text);
+                spans.extend(runs.into_iter().map(|run| (run.start, run.end)));
+                spans
+            }
+            Err(_) => self.raw_spans(&decoded.bytes),
+        };
+        (found.into_iter())
+            .filter_map(|(start, end)| decoded.to_source(start..end))
+            .map(|span| (span.start, span.end))
+            .collect()
+    }
+
+    /// Where a value sits in raw `bytes`, sorted with overlapping or touching spans merged: each
+    /// form searched in the bytes as `redact` searches text, each UTF-16 copy, and each base64
+    /// run that decodes to a value. Offsets index `bytes` itself, which need not be UTF-8.
+    pub(crate) fn byte_spans(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+        if self.forms.is_empty() {
+            return Vec::new();
+        }
+        let mut spans = self.raw_spans(bytes);
+        spans.extend(self.escaped_spans(bytes));
         spans.sort_unstable();
         let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
         for (start, end) in spans {
@@ -300,6 +336,15 @@ pub struct SecretMask {
     redactor: Redactor,
 }
 
+// Prints no secret, so a mask can sit in a type that derives `Debug`.
+impl std::fmt::Debug for SecretMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretMask")
+            .field("values", &self.redactor.values.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl SecretMask {
     /// The mask of every non-empty value in `values`.
     pub fn new(values: &[String]) -> SecretMask {
@@ -324,6 +369,19 @@ impl SecretMask {
     /// overlapping ones merged, empty when nothing matched.
     pub fn byte_spans(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
         self.redactor.byte_spans(bytes)
+    }
+
+    /// Where a secret sits in `text` only once its JSON escapes and XML character references
+    /// are decoded, as sorted source ranges each covering whole escapes; a copy written plainly
+    /// is not among them.
+    pub fn escaped_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        if self.redactor.forms.is_empty() {
+            return Vec::new();
+        }
+        let mut spans = self.redactor.escaped_spans(text.as_bytes());
+        spans.sort_unstable();
+        spans.dedup();
+        spans.into_iter().map(|(start, end)| start..end).collect()
     }
 }
 

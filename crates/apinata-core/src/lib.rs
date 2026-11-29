@@ -41,6 +41,7 @@ mod env_ops;
 mod env_overlay;
 mod environment;
 mod error;
+mod escapes;
 mod example;
 mod execute;
 pub mod export;
