@@ -1106,7 +1106,8 @@ impl<'a> Writer<'a> {
         let Ok((_, bytes)) = data_image(src) else {
             return false;
         };
-        if (self.redact)(src) != src {
+        // A URL the body's own masking already cut a secret from held one too.
+        if (self.redact)(src) != src || src.contains(crate::body_view::MASKED) {
             return false;
         }
         if !self.check_bytes {
