@@ -59,6 +59,33 @@ impl Redactor {
         Redactor { values, forms }
     }
 
+    /// [`Redactor::new`], also matching each text form as `shown` says it is shown.
+    /// A shown form is trimmed of ASCII whitespace, and dropped when empty or already held.
+    pub(crate) fn with_shown<S: AsRef<str>>(
+        values: &[S],
+        shown: impl Fn(&str) -> Vec<String>,
+    ) -> Redactor {
+        let mut r = Redactor::new(values);
+        let texts: Vec<String> = (r.forms.iter())
+            .filter(|f| f.kind == FormKind::Text)
+            .map(|f| f.text.clone())
+            .collect();
+        for text in texts.iter().flat_map(|t| shown(t)) {
+            let text = text.trim_ascii();
+            let held = (r.forms.iter()).any(|f| f.kind == FormKind::Text && f.text == text);
+            if text.is_empty() || held {
+                continue;
+            }
+            r.forms.push(Form {
+                text: text.to_owned(),
+                needle: Redactor::fold(text),
+                kind: FormKind::Text,
+            });
+        }
+        r.forms.sort_by_key(|f| std::cmp::Reverse(f.text.len()));
+        r
+    }
+
     /// A redactor with no values, which changes nothing but credential headers.
     pub(crate) fn none() -> Redactor {
         Redactor {
@@ -214,6 +241,46 @@ mod tests {
         .remove(b'~');
     /// The unreserved set with `/` also literal.
     const PATH: &AsciiSet = &UNRESERVED.remove(b'/');
+
+    // A shown form stands in for a page that draws the no-break space as a space.
+    fn as_spaces(form: &str) -> Vec<String> {
+        vec![form.replace('\u{a0}', " ")]
+    }
+
+    #[test]
+    fn a_value_is_also_matched_as_it_is_shown() {
+        let r = Redactor::with_shown(&["ab\u{a0}cd"], as_spaces);
+        assert_eq!(r.redact("x ab cd y"), "x [redacted] y");
+        assert_eq!(r.redact("x ab\u{a0}cd y"), "x [redacted] y");
+    }
+
+    // The JSON form keeps the control as an escape and the no-break space as it is.
+    #[test]
+    fn a_json_form_is_also_matched_as_it_is_shown() {
+        let r = Redactor::with_shown(&["ab\u{1}\u{a0}cd"], as_spaces);
+        assert_eq!(r.redact("x ab\\u0001 cd y"), "x [redacted] y");
+    }
+
+    #[test]
+    fn shown_forms_are_trimmed_and_an_empty_one_is_dropped() {
+        let r = Redactor::with_shown(&["abcd"], |f| {
+            vec![format!("  {}  ", f.replace('b', "")), " ".into()]
+        });
+        assert_eq!(r.redact("x acd y"), "x [redacted] y");
+        assert_eq!(r.redact("x y"), "x y");
+    }
+
+    #[test]
+    fn shown_forms_are_deduplicated_and_kept_longest_first() {
+        let r = Redactor::with_shown(&["abcdef"], |f| vec![f.to_owned(), f.replace("ef", "")]);
+        let texts: Vec<&str> = r.forms().iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(texts.iter().filter(|t| **t == "abcdef").count(), 1);
+        assert!(texts.contains(&"abcd"));
+        assert!(
+            texts.windows(2).all(|w| w[0].len() >= w[1].len()),
+            "{texts:?}"
+        );
+    }
 
     #[test]
     fn an_html_entity_echo_is_redacted() {

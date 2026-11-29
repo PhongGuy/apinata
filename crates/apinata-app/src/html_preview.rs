@@ -75,6 +75,17 @@ pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
     })
 }
 
+/// The forms one text form of a secret shows as in the preview, for
+/// `RequestResult::redactor_shown_as`: in a code block, in collapsed text, and in an image's
+/// alt. Each is what the preview does to page text, so a page that only adds characters the
+/// preview leaves out still shows a form whole.
+pub fn shown_forms(form: &str) -> Vec<String> {
+    let plain = plain(form);
+    let alt: String = plain.chars().filter(|c| !c.is_control()).collect();
+    let shown = visible(&plain);
+    vec![collapse(&shown), shown, visible(&alt)]
+}
+
 /// Most decoded bytes one page's images hold or are decoding together; an image that would
 /// pass it is refused before its pixels are decoded.
 pub const MAX_PAGE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;

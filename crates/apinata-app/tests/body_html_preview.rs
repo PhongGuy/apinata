@@ -503,15 +503,46 @@ const SPACED: &str = "pa ss";
 // Secrets holding characters the preview draws differently or not at all.
 const NO_BREAK: &str = "hunter\u{a0}22";
 const EMOJI: &str = "k\u{2764}\u{fe0f}y";
+const LINE: &str = "lf\nkey9";
+const SECRETS: [&str; 5] = [SECRET, SPACED, NO_BREAK, EMOJI, LINE];
+// How the secrets draw on screen once the preview redraws their characters.
+const DRAWN: [&str; 7] = [
+    SECRET,
+    SPACED,
+    "hunter 22",
+    "k\u{2764}y",
+    "lf key9",
+    "lfkey9",
+    "k\u{2764}\u{fe0f}y",
+];
+
+// Every secret with the forms the preview shows it as, longest first, as the app's redactor
+// holds them.
+fn needles() -> Vec<String> {
+    let mut needles: Vec<String> = SECRETS
+        .iter()
+        .flat_map(|s| {
+            let mut forms = html_preview::shown_forms(s);
+            forms.push((*s).to_owned());
+            forms
+        })
+        .map(|f| f.trim_matches([' ', '\t', '\n', '\r', '\x0c']).to_owned())
+        .filter(|f| !f.is_empty())
+        .collect();
+    needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    needles
+}
 
 // The page as the preview shows it with `SECRET` and `SPACED` masked, its Markdown escapes
 // taken out.
 fn redacted(html: &str) -> String {
+    let needles = needles();
     let redact = |t: &str| {
-        t.replace(SECRET, "[redacted]")
-            .replace(SPACED, "[redacted]")
-            .replace(NO_BREAK, "[redacted]")
-            .replace(EMOJI, "[redacted]")
+        let mut t = t.to_owned();
+        for n in &needles {
+            t = t.replace(n.as_str(), "[redacted]");
+        }
+        t
     };
     let page = html_preview::prepare(html, &redact).expect("the page parses");
     page.markdown.replace('\\', "")
@@ -653,6 +684,47 @@ fn a_secret_holding_characters_the_preview_redraws_is_masked() {
         assert_eq!(md, "a `[redacted]` b\n", "{spelling}");
     }
     let md = redacted(r#"<img alt="hunter&nbsp;22" src="data:image/png;base64,iVBORw0KGgo=">"#);
+    assert_eq!(md, "![[redacted]](data:image/png;base64,iVBORw0KGgo=)\n");
+}
+
+// A page may keep a secret's own redrawn characters and still put an invisible one inside it;
+// every such spelling is masked in every place text shows.
+#[test]
+fn a_secret_with_an_invisible_character_anywhere_is_masked() {
+    let escape = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+            .replace('\n', "&#10;")
+    };
+    for secret in SECRETS {
+        let cuts: Vec<usize> = secret.char_indices().map(|(i, _)| i).skip(1).collect();
+        for splitter in [
+            '\u{200b}', '\u{ad}', '\u{2060}', '\u{feff}', '\u{34f}', '\u{fe0f}',
+        ] {
+            for &cut in &cuts {
+                let spelled = escape(&format!("{}{splitter}{}", &secret[..cut], &secret[cut..]));
+                for page in [
+                    format!("<p>a {spelled} b</p>"),
+                    format!("<h1>a {spelled} b</h1>"),
+                    format!("<table><tr><td>a {spelled} b</td></tr></table>"),
+                    format!("<pre>a {spelled} b</pre>"),
+                    format!("<p>a <code>{spelled}</code> b</p>"),
+                    format!("<img alt=\"{spelled}\" src=\"data:image/png;base64,iVBORw0KGgo=\">"),
+                ] {
+                    let md = redacted(&page).replace(['*', '`'], "");
+                    let shown = DRAWN.iter().find(|n| md.contains(*n));
+                    assert!(shown.is_none(), "{page:?} shows {shown:?}: {md:?}");
+                }
+            }
+        }
+    }
+}
+
+// A shown image's alt drops its line breaks, so a secret holding one shows whole.
+#[test]
+fn a_secret_with_a_line_break_in_a_data_image_alt_is_masked() {
+    let md = redacted(r#"<img alt="lf&#10;key9" src="data:image/png;base64,iVBORw0KGgo=">"#);
     assert_eq!(md, "![[redacted]](data:image/png;base64,iVBORw0KGgo=)\n");
 }
 

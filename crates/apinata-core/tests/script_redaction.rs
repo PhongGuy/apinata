@@ -368,6 +368,31 @@ async fn the_redacted_console_and_text_hide_a_secret_the_raw_console_keeps() {
     assert!(!r.redact(&error).contains(SECRET));
 }
 
+// A display that draws a secret differently still has it masked in the form it draws.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_is_masked_as_a_display_shows_it() {
+    let s = ok().await;
+    let code = "console.log(bru.getEnvVar('tok'))";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &scripted(
+                "R",
+                &format!("{}/r", s.uri()),
+                &script("before-request", code),
+                "",
+            ),
+        ),
+    ]);
+    let (r, _) = send_full(dir.path(), "r.yml", on(), secret_ctx(), ExecOptions::new()).await;
+    let shown = SECRET.replace('-', "");
+    let redact = r.redactor_shown_as(|f| vec![f.replace('-', "")]);
+    assert_eq!(redact(&format!("a {shown} b")), "a [redacted] b");
+    assert_eq!(redact(&format!("a {SECRET} b")), "a [redacted] b");
+    assert_eq!(r.redactor()(&shown), shown);
+}
+
 #[tokio::test]
 async fn a_substituted_os_value_in_a_refused_url_is_redacted_in_the_result() {
     // The host comes from the OS process environment (injected, never the real one), and
