@@ -37,14 +37,8 @@ pub(crate) struct Latency {
 
 impl Latency {
     pub(crate) fn new() -> Latency {
-        // The bounds are constants the constructor accepts; the fallback only
-        // keeps shipped code free of unwrap.
-        let histogram = match Histogram::new_with_bounds(1, LIMIT_MICROS, 2) {
-            Ok(histogram) => histogram,
-            Err(_) => Histogram::new_with_max(LIMIT_MICROS, 2).unwrap_or_else(|_| {
-                Histogram::new(2).unwrap_or_else(|_| unreachable!("two significant digits"))
-            }),
-        };
+        let histogram = Histogram::new_with_bounds(1, LIMIT_MICROS, 2)
+            .unwrap_or_else(|_| unreachable!("constant bounds are valid"));
         Latency {
             histogram,
             count: 0,
@@ -71,7 +65,9 @@ impl Latency {
         if self.count == 0 {
             return Percentiles::default();
         }
-        let quantile = |q: f64| Duration::from_micros(self.histogram.value_at_quantile(q));
+        // A bucket reports its highest equivalent value, which can pass the exact max.
+        let quantile =
+            |q: f64| Duration::from_micros(self.histogram.value_at_quantile(q).min(self.max));
         let mean = u64::try_from(self.sum_micros / u128::from(self.count)).unwrap_or(LIMIT_MICROS);
         Percentiles {
             min: Duration::from_micros(self.min),
@@ -145,5 +141,6 @@ mod tests {
         assert_eq!(p.max, LATENCY_LIMIT);
         assert_eq!(p.mean, LATENCY_LIMIT);
         assert!(within_one_percent(p.p99, LATENCY_LIMIT), "p99 {:?}", p.p99);
+        assert!(p.p99 <= p.max, "p99 {:?} max {:?}", p.p99, p.max);
     }
 }
