@@ -15,7 +15,7 @@ pub(crate) const REDACTED: &str = "<redacted>";
 pub(crate) const MIN_LEN: usize = 4;
 
 /// One text to replace. A `fold` pattern stores its folded text and matches ignoring case.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Pattern {
     text: String,
     fold: bool,
@@ -36,7 +36,7 @@ fn fold(s: &str) -> String {
 }
 
 /// The texts to replace, longest first.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default)]
 pub(crate) struct Redactor {
     patterns: Vec<Pattern>,
     /// Base64 fragments that sit inside a longer encoding, longest first. Each also swallows the
@@ -48,6 +48,15 @@ pub(crate) struct Redactor {
     first_bytes: [u64; 4],
     /// Core's mask of `values`, built on first use and dropped whenever a value is added.
     mask: std::sync::Arc<std::sync::OnceLock<apinata_core::SecretMask>>,
+}
+
+/// Prints how many values are held, never the values or their encodings.
+impl std::fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Redactor")
+            .field("values", &self.values.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Redactor {
@@ -448,6 +457,16 @@ mod tests {
         let mut r = Redactor::default();
         r.add_values(values.iter().copied());
         r
+    }
+
+    #[test]
+    fn debug_prints_no_secret_value_or_encoding() {
+        let secret = "hunter2-very-secret";
+        let r = redactor(&[secret]);
+        let shown = format!("{r:?}");
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(!shown.contains(&STANDARD.encode(secret)), "{shown}");
+        assert!(shown.contains('1'), "{shown}");
     }
 
     /// `host` as core hands it to the policy: lowercased and punycoded.
