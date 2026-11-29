@@ -46,6 +46,8 @@ pub(crate) struct Redactor {
     values: Vec<String>,
     /// A bit per byte value that starts some pattern, so most positions skip the pattern scan.
     first_bytes: [u64; 4],
+    /// Core's mask of `values`, built on first use and dropped whenever a value is added.
+    mask: std::sync::Arc<std::sync::OnceLock<apinata_core::SecretMask>>,
 }
 
 /// Prints how many values are held, never the values or their encodings.
@@ -74,6 +76,7 @@ impl Redactor {
         }
         if !self.values.iter().any(|v| v == value) {
             self.values.push(value.to_owned());
+            self.mask = Default::default();
         }
     }
 
@@ -130,6 +133,7 @@ impl Redactor {
         for value in &other.values {
             if !self.values.contains(value) {
                 self.values.push(value.clone());
+                self.mask = Default::default();
             }
         }
     }
@@ -146,6 +150,7 @@ impl Redactor {
         // and hide that its decoding holds a value.
         let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
         let text = apinata_core::redact_base64_runs(text, &values, SECRET);
+        let text = self.scrub_escaped(&text);
         let scrubbed = if text.to_ascii_lowercase().contains(PUNY) {
             self.scrub_patterns(&self.scrub_labels(&text))
         } else {
@@ -155,6 +160,30 @@ impl Redactor {
         self.fragments.iter().fold(scrubbed, |text, fragment| {
             apinata_core::replace_base64_fragment(&text, fragment, SECRET)
         })
+    }
+
+    /// `text` with each copy of a value that shows only once its JSON escapes and XML character
+    /// references are decoded replaced by `SECRET`, overlapping copies as one marker.
+    fn scrub_escaped(&self, text: &str) -> String {
+        if self.values.is_empty() || !text.contains(['\\', '&']) {
+            return text.to_owned();
+        }
+        let mask = self
+            .mask
+            .get_or_init(|| apinata_core::SecretMask::new(&self.values));
+        let (mut out, mut kept) = (String::with_capacity(text.len()), 0);
+        for span in mask.escaped_spans(text) {
+            if span.end <= kept {
+                continue;
+            }
+            out.push_str(&text[kept..span.start.max(kept)]);
+            if span.start >= kept {
+                out.push_str(SECRET);
+            }
+            kept = span.end;
+        }
+        out.push_str(&text[kept..]);
+        out
     }
 
     /// A redactor over the host forms of each pattern, matched ignoring case.
