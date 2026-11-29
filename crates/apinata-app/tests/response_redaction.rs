@@ -38,6 +38,16 @@ fn setup(cx: &mut TestAppContext, tab: ResponseTab, body: Vec<u8>, ct: &str) -> 
 
 // The same send, answered by `response`.
 fn setup_answering(cx: &mut TestAppContext, tab: ResponseTab, response: ResponseTemplate) -> Fx {
+    setup_secret(cx, tab, response, SECRET)
+}
+
+// The same send with `secret` as the token, answered by `response`.
+fn setup_secret(
+    cx: &mut TestAppContext,
+    tab: ResponseTab,
+    response: ResponseTemplate,
+    secret: &str,
+) -> Fx {
     http_ready(cx);
     let server = mock_server(cx, response);
     let a = format!(
@@ -59,7 +69,7 @@ http:
     ]);
     let c = apinata_core::Collection::open(col.path()).unwrap();
     let secrets = apinata_core::MemoryStore::new();
-    apinata_core::SecretStore::set(&secrets, &c.secret_key("dev", "token"), SECRET).unwrap();
+    apinata_core::SecretStore::set(&secrets, &c.secret_key("dev", "token"), secret).unwrap();
     let s = started_on(
         cx,
         &col,
@@ -559,6 +569,98 @@ fn the_json_filter_runs_on_the_masked_body(cx: &mut TestAppContext) {
     click(cx, &fx, "body-reveal");
     cx.run_until_parked();
     assert!(editor_text(cx, &fx).contains(SECRET));
+}
+
+// A secret holding characters JSON and XML may escape, so the escapes below spell it.
+const ESCAPED: &str = "s3cr/et&val-123";
+
+// A JSON unicode escape's lead, so `{U}0073` is the escaped `s`.
+const U: &str = "\\u";
+
+// The body view's text and copy after `expression` runs on a response of `body` as `ct`.
+fn filtered(cx: &mut TestAppContext, body: &str, ct: &str, expression: &str) -> (String, String) {
+    let response = ResponseTemplate::new(200).set_body_raw(body.to_owned(), ct);
+    let fx = setup_secret(cx, ResponseTab::Body, response, ESCAPED);
+    cx.run_until_parked();
+    let body = body_of(cx, &fx);
+    cx.update_window(fx.win, |_, w, cx| {
+        body.update(cx, |b, cx| b.set_filter(expression, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, fx.win);
+    (editor_text(cx, &fx), body_copy(cx, &fx))
+}
+
+// The filter decodes what the raw text spelled with escapes, so its output is masked again.
+fn assert_masked_after_filter(cx: &mut TestAppContext, body: &str, ct: &str, expression: &str) {
+    let (shown, copied) = filtered(cx, body, ct, expression);
+    for text in [&shown, &copied] {
+        assert!(
+            !text.contains(ESCAPED),
+            "{body} through {expression}: {text}"
+        );
+        assert!(
+            text.contains("[redacted]"),
+            "{body} through {expression}: {text}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_secret_spelled_with_json_unicode_escapes_is_masked_in_the_filter_output(
+    cx: &mut TestAppContext,
+) {
+    let body = format!(r#"{{"k":"{U}0073{U}0033cr/et&val-123"}}"#);
+    assert_masked_after_filter(cx, &body, "application/json", "$.k");
+}
+
+#[gpui_kit::test]
+fn a_secret_spelled_with_an_escaped_slash_is_masked_in_the_filter_output(cx: &mut TestAppContext) {
+    let body = format!(r#"{{"k":["s3cr\/et&v{U}0061l-123"]}}"#);
+    assert_masked_after_filter(cx, &body, "application/json", "$.k[*]");
+}
+
+#[gpui_kit::test]
+fn a_secret_split_across_an_escape_is_masked_in_the_filter_output(cx: &mut TestAppContext) {
+    let body = format!(r#"{{"k":"s3cr/e{U}0074&val-123"}}"#);
+    assert_masked_after_filter(cx, &body, "application/json", "$..k");
+}
+
+#[gpui_kit::test]
+fn a_secret_spelled_with_xml_numeric_references_is_masked_in_the_filter_output(
+    cx: &mut TestAppContext,
+) {
+    let body = "<r><k>&#115;3cr&#x2F;et&amp;val-123</k></r>";
+    assert_masked_after_filter(cx, body, "application/xml", "//k/text()");
+}
+
+#[gpui_kit::test]
+fn a_secret_spelled_with_xml_named_entities_is_masked_in_the_filter_output(
+    cx: &mut TestAppContext,
+) {
+    let body = "<r><k a=\"s3cr/et&amp;val-12&#51;\"/></r>";
+    assert_masked_after_filter(cx, body, "text/xml", "//k/@a");
+}
+
+#[gpui_kit::test]
+fn a_revealed_body_shows_the_decoded_secret_in_the_filter_output(cx: &mut TestAppContext) {
+    // The plain copy gives the body an eye; the escaped one is what the filter decodes.
+    let body = format!(r#"{{"p":"s3cr/et&val-123","k":"{U}0073{U}0033cr/et&val-123"}}"#);
+    let response = ResponseTemplate::new(200).set_body_raw(body, "application/json");
+    let fx = setup_secret(cx, ResponseTab::Body, response, ESCAPED);
+    cx.run_until_parked();
+    let view = body_of(cx, &fx);
+    cx.update_window(fx.win, |_, w, cx| {
+        view.update(cx, |b, cx| b.set_filter("$.k", w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!editor_text(cx, &fx).contains(ESCAPED));
+    click(cx, &fx, "body-reveal");
+    cx.run_until_parked();
+    assert!(editor_text(cx, &fx).contains(ESCAPED));
+    assert!(body_copy(cx, &fx).contains(ESCAPED));
 }
 
 fn type_into(cx: &mut TestAppContext, fx: &Fx, text: &str) {

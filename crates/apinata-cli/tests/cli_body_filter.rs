@@ -25,6 +25,12 @@ async fn server() -> MockServer {
     mount("/esc", r#"{"b":"tok\u002dQQ"}"#, "application/json")
         .mount(&s)
         .await;
+    mount("/slash", r#"{"b":"t\u006fk\/QQ"}"#, "application/json")
+        .mount(&s)
+        .await;
+    mount("/xesc", "<r><k>&#116;ok&#x2F;QQ</k></r>", "application/xml")
+        .mount(&s)
+        .await;
     mount(
         "/secret",
         r#"{"token":"SUPERSECRET","n":1}"#,
@@ -269,4 +275,20 @@ async fn an_unfilterable_body_errors_that_request_and_the_run_goes_on() {
         err.contains("1 errored") || err.contains("errored"),
         "{err}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_hidden_by_an_escaped_slash_or_an_xml_reference_is_redacted_after_the_filter() {
+    let s = server().await;
+    for (route, expression) in [("slash", "$.b"), ("xesc", "//k/text()"), ("xesc", "//k")] {
+        let dir = dir_for(&format!("{}/{route}?k={{{{key}}}}", s.uri()));
+        let env = ["--env", "dev", "--env-var", "key=tok/QQ"];
+        let out = run(
+            dir.path(),
+            &[&env[..], &["--body", "--filter", expression]].concat(),
+        );
+        let text = stdout(&out);
+        assert!(!text.contains("tok/QQ"), "{route} {expression}: {text}");
+        assert!(text.contains("[redacted]"), "{route} {expression}: {text}");
+    }
 }
