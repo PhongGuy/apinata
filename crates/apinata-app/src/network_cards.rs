@@ -53,3 +53,15 @@ pub fn connection_lines(r: &Response) -> Vec<String> {
     }
     lines
 }
+
+/// A TLS hop as the Timeline and the console dock name it: "TLS 1.3", with
+/// " · certificate not verified" when the check was off; "TLS" when the version is unknown.
+pub fn tls_line(tls: &apinata_core::TlsDetails) -> String {
+    let version = tls
+        .version
+        .map_or_else(|| "TLS".to_owned(), |v| v.to_string());
+    match tls.verified {
+        true => version,
+        false => format!("{version} · certificate not verified"),
+    }
+}

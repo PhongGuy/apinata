@@ -10,9 +10,10 @@ use std::time::SystemTime;
 
 use apinata_core::ItemPath;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, App, AppContext as _, FocusHandle, Focusable as _, HighlightStyle,
@@ -23,6 +24,7 @@ use gpui_kit::{
 
 use crate::last_response::{KeptSend, RecentFailure, RecentSend, age_of};
 use crate::palette::{RowsKey, request_entries};
+use crate::response_pane::UNVERIFIED_LINE;
 use crate::style;
 use crate::workspace::Workspace;
 
@@ -81,6 +83,9 @@ pub struct HistoryEntry {
     pub status: u16,
     /// Why the send failed, for a send that got no response.
     pub reason: Option<String>,
+    /// Whether a hop of the send skipped the certificate check; marked apart from `tag`, since
+    /// a runner send can be both.
+    pub unverified: bool,
 }
 
 /// A row the History search keeps, with the byte ranges of its label, target and detail
@@ -427,6 +432,7 @@ pub fn history_rows(
             url: r.send.url.clone(),
             status: r.send.status,
             reason: None,
+            unverified: r.send.tls_unverified,
         };
         Some((r.send.saved_at, entry))
     });
@@ -445,6 +451,7 @@ pub fn history_rows(
             url: f.url.clone(),
             status: 0,
             reason: Some(f.reason.clone()),
+            unverified: false,
         };
         Some((f.at, entry))
     });
@@ -613,6 +620,7 @@ fn history_row(
     columns: Columns,
 ) -> CommandItem {
     let (detail, tag, method) = (entry.detail.clone(), entry.tag, entry.method.clone());
+    let unverified = entry.unverified;
     let class = status_class(entry);
     let split = status_end(entry);
     let mut found = found.clone();
@@ -695,6 +703,23 @@ fn history_row(
                 // A row with no target fills its place, so the detail stays right.
                 .when(target.is_none(), |row| row.child(div().flex_1()))
                 .children(target)
+                // A send made without a certificate check shows the editor's open lock before
+                // its status; the fixed columns stay put since the target gives the room.
+                .when(unverified, |row| {
+                    row.child(
+                        div()
+                            .id(("history-unverified", r))
+                            .test_support()
+                            .flex_none()
+                            .aria_label(UNVERIFIED_LINE)
+                            .text_color(cx.theme().warning)
+                            .child(Icon::new(IconName::LockOpen).small())
+                            .tooltip(crate::ui::text_tooltip(
+                                "history-unverified-tooltip",
+                                UNVERIFIED_LINE,
+                            )),
+                    )
+                })
                 // The status takes the response status line's colour and the age stays muted;
                 // the search only highlights inside the status, so its ranges carry over.
                 .child(

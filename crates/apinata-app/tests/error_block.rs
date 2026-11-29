@@ -560,6 +560,7 @@ fn an_edit_clears_the_failure_held_behind_a_kept_send(cx: &mut TestAppContext) {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     model.update(cx, |m, cx| m.view_kept(0, kept, false, cx));
     ws.update(cx, |w, cx| {

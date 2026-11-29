@@ -305,3 +305,35 @@ fn the_runner_tag_names_the_runner(cx: &mut TestAppContext) {
         Some("Runner")
     );
 }
+
+// A runner send made without a certificate check keeps its Runner tag and gains the mark,
+// which only that row shows.
+#[gpui_kit::test]
+fn an_unverified_send_is_marked_beside_its_tag(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = seeded(cx, &col);
+    let store = cx.update(|cx| cx.global::<ResponseStore>().clone());
+    let mut recent = store.recent(std::slice::from_ref(&s.root), 100);
+    for r in recent.iter_mut().filter(|r| r.item.as_str() == "a.yml") {
+        r.send.tls_unverified = true;
+    }
+    let entries = s.ws.read_with(cx, |w, cx| history_entries(&recent, w, cx));
+    let marks: Vec<_> = (entries.iter())
+        .map(|e| (e.path.as_str().to_owned(), e.tag, e.unverified))
+        .collect();
+    assert!(
+        marks.contains(&("a.yml".into(), Some(RUN_TAG), true)),
+        "{marks:?}"
+    );
+    assert_eq!(marks.iter().filter(|m| m.2).count(), 1, "{marks:?}");
+    with_methods_and(cx, &s, |entries| {
+        for e in entries.iter_mut() {
+            e.unverified = e.path.as_str() == "a.yml";
+        }
+    });
+    assert_eq!(
+        label_of(cx, &s, ("history-unverified", 2)),
+        Some("Certificate not verified".to_owned())
+    );
+    assert_eq!(label_of(cx, &s, ("history-unverified", 3)), None);
+}

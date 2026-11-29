@@ -64,6 +64,7 @@ fn an_opened_request_shows_its_kept_response_until_the_next_send(cx: &mut TestAp
             body_masked: false,
             masked_headers: Vec::new(),
             header_digests: None,
+            tls_unverified: false,
         })
     );
     model.read_with(cx, |m, _| match m.state() {
@@ -97,6 +98,7 @@ fn restore_is_ignored_once_a_send_started(cx: &mut TestAppContext) {
         body_masked: false,
         masked_headers: Vec::new(),
         header_digests: None,
+        tls_unverified: false,
     };
     model.update(cx, |m, cx| m.restore(Arc::new(kept_result()), restored, cx));
     assert!(model.read_with(cx, |m, _| m.is_sending() && m.restored().is_none()));
