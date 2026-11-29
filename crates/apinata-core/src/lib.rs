@@ -80,6 +80,7 @@ mod kind_convert;
 mod lazy_keychain;
 pub mod legacy;
 mod list_items;
+mod load;
 mod loopback;
 mod method;
 mod mime_table;
@@ -274,6 +275,10 @@ pub use lazy_keychain::{
     KEYCHAIN_TIMEOUT, KeychainUnavailable, LazyKeychain, TimeoutStore, open_keychain,
 };
 pub use list_items::{ItemList, ItemPage, ListItemsError, ListOptions, ListedItem, ListedKind};
+pub use load::{
+    ErrorTally, LoadCounts, LoadError, LoadErrorKind, LoadOptions, LoadReport, LoadShape,
+    LoadSnapshot, LoadStop, MAX_USERS, Percentiles, RequestStats,
+};
 pub use method::{InvalidMethod, normalize_method};
 pub use multipart::{Part, PartValue, file_content_type};
 pub use network::{

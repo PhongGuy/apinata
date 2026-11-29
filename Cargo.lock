@@ -405,6 +405,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "futures-util",
+ "hdrhistogram",
  "hmac 0.13.0",
  "http",
  "http-body-util",
@@ -4374,6 +4375,16 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
+]
+
+[[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
 ]
 
 [[package]]
