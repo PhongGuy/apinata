@@ -292,3 +292,18 @@ async fn a_secret_hidden_by_an_escaped_slash_or_an_xml_reference_is_redacted_aft
         assert!(text.contains("[redacted]"), "{route} {expression}: {text}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_written_with_escapes_is_redacted_in_the_unfiltered_body() {
+    let s = server().await;
+    for (route, secret, want) in [
+        ("esc", "tok-QQ", r#"{"b":"[redacted]"}"#),
+        ("slash", "tok/QQ", r#"{"b":"[redacted]"}"#),
+        ("xesc", "tok/QQ", "<r><k>[redacted]</k></r>"),
+    ] {
+        let dir = dir_for(&format!("{}/{route}?k={{{{key}}}}", s.uri()));
+        let var = format!("key={secret}");
+        let out = run(dir.path(), &["--env", "dev", "--env-var", &var, "--body"]);
+        assert_eq!(stdout(&out), want, "{route}: {}", stderr(&out));
+    }
+}

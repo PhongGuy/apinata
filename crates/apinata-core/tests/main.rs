@@ -473,6 +473,7 @@ mod script_timers;
 mod script_trust;
 mod script_web_globals;
 mod search;
+mod secret_escapes;
 mod secret_forms;
 mod secret_forms_legacy;
 mod secret_names;

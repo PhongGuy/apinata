@@ -364,6 +364,31 @@ fn a_secret_split_by_an_invisible_character_is_masked(cx: &mut TestAppContext) {
     }
 }
 
+// A secret the response writes partly escaped reads whole once decoded, so the raw view, which
+// keeps the escapes, masks the escaped copy too. The escape is built from parts.
+#[gpui_kit::test]
+fn a_secret_written_with_escapes_is_masked_in_the_raw_view(cx: &mut TestAppContext) {
+    use apinata_app::body_view::BodyMode;
+    let bs = "\\";
+    let escaped = format!("s3{bs}u0063r3t{bs}/value-1&#50;3");
+    let body = format!(r#"{{"echo":"{escaped}","n":1}}"#).into_bytes();
+    let fx = setup_secret(
+        cx,
+        ResponseTab::Body,
+        ResponseTemplate::new(200).set_body_raw(body, "application/json"),
+        "s3cr3t/value-123",
+    );
+    cx.run_until_parked();
+    let body = fx.view.read_with(cx, |p, _| p.body().clone());
+    cx.update_window(fx.win, |_, w, cx| {
+        body.update(cx, |b, cx| b.set_mode(BodyMode::Raw, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(editor_text(cx, &fx), r#"{"echo":"[redacted]","n":1}"#);
+    assert!(!body_copy(cx, &fx).contains(&escaped));
+}
+
 #[gpui_kit::test]
 fn the_pretty_and_raw_views_format_the_masked_text(cx: &mut TestAppContext) {
     use apinata_app::body_view::BodyMode;

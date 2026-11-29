@@ -359,3 +359,52 @@ async fn disguised_secret_forms_never_reach_a_tool_result() {
         }
     }
 }
+
+// Each copy writes some of a secret's characters escaped: JSON `u` and slash escapes, a
+// surrogate pair, and decimal, hex and named XML references. Escapes are built from parts.
+fn escaped() -> Vec<String> {
+    let bs = "\\";
+    vec![
+        format!("Tok{bs}/e{bs}u004E-&#55;&amp;"),
+        format!("To&#x6B;/en-7{bs}u0026"),
+        format!("en-7&{bs}uD83D{bs}uDE00"),
+        "&#84;ok&#x2f;en-7&amp;".to_owned(),
+    ]
+}
+
+#[tokio::test]
+async fn a_secret_written_with_escapes_never_reaches_the_unfiltered_body() {
+    let mock = MockServer::start().await;
+    let body = format!(r#"{{"copies":["{}"]}}"#, escaped().join(r#"",""#));
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+        .mount(&mock)
+        .await;
+    let env = "name: dev\nvariables:\n  - name: token\n    secret: true\n  - name: emoji\n    secret: true\n";
+    let used = "  headers:\n    - name: X-Key\n      value: \"{{token}}\"\n";
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", env),
+        (
+            "api/e.yml",
+            &request("e", 1, &format!("{}/e?e={{{{emoji}}}}", mock.uri()), used),
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "token", "Tok/en-7&");
+    server.set_secret("dev", "emoji", "en-7&\u{1F600}");
+    let result = server
+        .call(
+            "send_request",
+            json!({"path": "api/e.yml", "environment": "dev"}),
+        )
+        .await;
+    let serialised = serde_json::to_value(&result).expect("serialises");
+    let mut leaves = Vec::new();
+    strings(&serialised, &mut leaves);
+    let text = leaves.join("\n");
+    assert!(text.contains("<secret>"), "{text}");
+    for copy in escaped() {
+        assert!(!text.contains(&copy), "leaks {copy:?}: {text}");
+    }
+}
