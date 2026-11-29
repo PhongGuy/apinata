@@ -98,22 +98,32 @@ impl Forms {
         }
     }
 
-    // `text` with each copy written with JSON escapes or XML references replaced by `mark`
-    // across the whole escapes it spans, found by core's matcher on the decoded text.
+    // `text` with each merged match run that holds a copy written with JSON escapes or XML
+    // references replaced by `mark`, so another secret's plain match beside it leaves no tail.
     fn escapes_masked(&self, text: &str, mark: &str) -> String {
         if self.values.is_empty() || !text.contains(['\\', '&']) {
             return text.to_owned();
         }
+        let escaped = self.mask.escaped_spans(text);
+        if escaped.is_empty() {
+            return text.to_owned();
+        }
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
-        for span in self.mask.escaped_spans(text) {
-            if span.start < kept {
-                kept = kept.max(span.end);
+        for run in self.mask.byte_spans(text.as_bytes()) {
+            if !escaped
+                .iter()
+                .any(|e| e.start < run.end && run.start < e.end)
+            {
                 continue;
             }
-            out.push_str(&text[kept..span.start]);
+            // Widened outward to char boundaries, so a byte match never cuts a char in two.
+            let start = (0..=run.start).rev().find(|&i| text.is_char_boundary(i));
+            let end = (run.end..=text.len()).find(|&i| text.is_char_boundary(i));
+            let (start, end) = (start.unwrap_or(0).max(kept), end.unwrap_or(text.len()));
+            out.push_str(&text[kept..start]);
             out.push_str(mark);
-            kept = span.end;
+            kept = end.max(kept);
         }
         out.push_str(&text[kept..]);
         out

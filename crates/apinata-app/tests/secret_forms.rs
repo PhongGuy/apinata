@@ -288,3 +288,9 @@ fn twenty_secrets_over_a_megabyte_are_all_scrubbed() {
     }
     assert!(out.contains("filler-text-0123456789"));
 }
+
+#[test]
+fn a_plain_secret_overlapping_an_escaped_one_leaves_no_tail() {
+    let s = list(&["token123", "123xyz"]);
+    assert_eq!(scrub_text("<&#116;oken123xyz>", &s), "<[redacted]>");
+}

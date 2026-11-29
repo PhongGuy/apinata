@@ -528,3 +528,9 @@ fn text_with_escapes_but_no_secret_is_unchanged() {
     let text = format!(r#"{{"a":"x{BS}u0062y{BS}n","b":"&amp;&#97;bcd"}}"#);
     assert_eq!(replace_secrets(&text, &s), text);
 }
+
+#[test]
+fn a_plain_secret_overlapping_an_escaped_one_leaves_no_tail() {
+    let s = secrets(&[("a", "token123"), ("b", "123xyz")]);
+    assert_eq!(replace_secrets("<&#116;oken123xyz>", &s), "<[redacted]>");
+}

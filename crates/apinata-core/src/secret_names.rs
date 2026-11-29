@@ -516,9 +516,9 @@ pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
         for span in escaped {
-            out.push_str(&text[kept..span.start]);
+            out.push_str(&text[kept..span.start.max(kept)]);
             out.push_str(&mark);
-            kept = span.end;
+            kept = span.end.max(kept);
         }
         out.push_str(&text[kept..]);
         out
@@ -545,10 +545,11 @@ pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
     out
 }
 
-// Where a secret shows in `text` only once its escapes are decoded, as sorted source ranges
-// with overlapping ones merged; touching ones stay apart, as the session log keeps them.
+// The runs of `text` to redact whole because a secret in them shows only once escapes are
+// decoded: each merged match span (overlapping or touching, as the session log merges them)
+// holding such a copy, so another secret's plain match beside it cannot leave a tail.
 fn escaped_runs(text: &str, secrets: &[NamedSecret]) -> Vec<std::ops::Range<usize>> {
-    if !text.contains(['\\', '&']) {
+    if crate::escapes::decode(text.as_bytes()).is_none() {
         return Vec::new();
     }
     let values: Vec<String> = secrets.iter().map(|s| s.value.clone()).collect();
@@ -560,18 +561,28 @@ fn escaped_runs(text: &str, secrets: &[NamedSecret]) -> Vec<std::ops::Range<usiz
             [once, twice]
         })
         .collect();
-    let spans = crate::SecretMask::new(&values).escaped_spans(text);
-    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-    for span in spans
-        .into_iter()
+    let mask = crate::SecretMask::new(&values);
+    let escaped: Vec<std::ops::Range<usize>> = (mask.escaped_spans(text).into_iter())
         .filter(|s| !own.iter().any(|o| *o == text[s.clone()]))
-    {
-        match merged.last_mut() {
-            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
-            _ => merged.push(span),
-        }
+        .collect();
+    if escaped.is_empty() {
+        return Vec::new();
     }
-    merged
+    (mask.byte_spans(text.as_bytes()).into_iter())
+        .filter(|run| (escaped.iter()).any(|e| e.start < run.end && run.start < e.end))
+        .map(|run| char_aligned(text, run))
+        .collect()
+}
+
+// `span` widened outward to char boundaries, so a byte match never cuts a char in two.
+fn char_aligned(text: &str, mut span: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    while !text.is_char_boundary(span.start) {
+        span.start -= 1;
+    }
+    while !text.is_char_boundary(span.end) {
+        span.end += 1;
+    }
+    span
 }
 
 /// How a needle is matched in `replace_secrets`.
