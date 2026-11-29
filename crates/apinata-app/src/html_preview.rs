@@ -22,6 +22,7 @@ use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{
     Attribute, ExpandedName, LocalName, QualName, local_name, namespace_url, ns, parse_document,
 };
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// Most nodes a page is parsed into; past it the preview shows the page's start.
 pub const MAX_NODES: usize = 50_000;
@@ -72,6 +73,17 @@ pub fn prepare(html: &str, redact: &dyn Fn(&str) -> String) -> Option<Page> {
         cut: arena.full,
         nodes: arena.nodes.len(),
     })
+}
+
+/// The forms one text form of a secret shows as in the preview, for
+/// `RequestResult::redactor_shown_as`: in a code block, in collapsed text, and in an image's
+/// alt. Each is what the preview does to page text, so a page that only adds characters the
+/// preview leaves out still shows a form whole.
+pub fn shown_forms(form: &str) -> Vec<String> {
+    let plain = plain(form);
+    let alt: String = plain.chars().filter(|c| !c.is_control()).collect();
+    let shown = visible(&plain);
+    vec![collapse(&shown), shown, visible(&alt)]
 }
 
 /// Most decoded bytes one page's images hold or are decoding together; an image that would
@@ -472,9 +484,7 @@ impl Arena {
         }
     }
 
-    // Drops comments, which show nothing, and joins the text either side, so a secret is not
-    // split across two text nodes when the writer masks it. Empty inline elements, skipped
-    // subtrees and invisible characters can still split one.
+    // Drops comments, which show nothing, and joins the text either side into one text node.
     fn join_text(&mut self) {
         for parent in 0..self.nodes.len() {
             let children = std::mem::take(&mut self.nodes[parent].children);
@@ -683,6 +693,10 @@ struct Writer<'a> {
     redact: &'a dyn Fn(&str) -> String,
     out: String,
     line: String,
+    // The text `line` shows, unmasked and as masked run by run; the two tell whether markup
+    // split a secret that shows whole on screen.
+    probe: String,
+    shown: String,
     space: bool,
     nest: Vec<Container>,
     lists: Vec<(bool, usize)>,
@@ -706,6 +720,8 @@ impl<'a> Writer<'a> {
             redact,
             out: String::new(),
             line: String::new(),
+            probe: String::new(),
+            shown: String::new(),
             space: false,
             nest: Vec::new(),
             lists: Vec::new(),
@@ -788,7 +804,7 @@ impl<'a> Writer<'a> {
                 Opened::Nothing
             }
             "br" | "hr" if self.cell => {
-                self.space = true;
+                self.gap();
                 Opened::Nothing
             }
             "br" => {
@@ -808,7 +824,7 @@ impl<'a> Writer<'a> {
             }
             "table" => {
                 self.tables += 1;
-                self.space = true;
+                self.gap();
                 Opened::Table
             }
             "tr" if self.tables == 1 => {
@@ -820,11 +836,13 @@ impl<'a> Writer<'a> {
             "td" | "th" if self.tables == 1 && !self.cell => {
                 self.cell = true;
                 self.line.clear();
+                self.probe.clear();
+                self.shown.clear();
                 self.space = false;
                 Opened::Cell
             }
             "td" | "th" | "tr" => {
-                self.space = true;
+                self.gap();
                 Opened::Nothing
             }
             _ if self.table.is_some() && !self.cell => Opened::Nothing,
@@ -889,11 +907,14 @@ impl<'a> Writer<'a> {
                 {
                     let after = std::mem::replace(&mut self.space, self.code_space);
                     self.code_span(code.trim());
-                    self.space |= after;
+                    if after {
+                        self.gap();
+                    }
                 }
             }
             Opened::Pre => {
                 if let Some(text) = self.pre.take() {
+                    let text = (self.redact)(&visible(&(self.redact)(&text)));
                     let text = text.trim_end_matches('\n');
                     let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
                     self.block(&format!("{fence}\n{text}\n{fence}"));
@@ -901,6 +922,7 @@ impl<'a> Writer<'a> {
             }
             Opened::Heading(level) => {
                 self.close_mark();
+                self.settle();
                 let text = std::mem::take(&mut self.line);
                 self.space = false;
                 if !text.is_empty() {
@@ -917,6 +939,7 @@ impl<'a> Writer<'a> {
             }
             Opened::Cell => {
                 self.close_mark();
+                self.settle();
                 self.cell = false;
                 let text = std::mem::take(&mut self.line);
                 self.space = false;
@@ -937,18 +960,27 @@ impl<'a> Writer<'a> {
     }
 
     // Adds page text: raw inside a code block, otherwise collapsed and, outside a code span,
-    // escaped. It is masked in the form it shows in, each whitespace run as one space.
+    // escaped. It is masked in the form it shows in, each whitespace run as one space; a code
+    // block or span is masked whole when it ends.
     fn text(&mut self, text: &str) {
-        let redact = self.redact;
         let text = plain(text);
         if let Some(pre) = &mut self.pre {
-            pre.push_str(&redact(&text));
+            pre.push_str(&text);
             return;
         }
         if self.table.is_some() && !self.cell {
             return;
         }
-        for c in redact(&collapse(&text)).chars() {
+        let text = collapse(&text);
+        let masked = if self.code.is_some() {
+            text
+        } else {
+            let masked = self.mask(&text);
+            self.probe.push_str(&text);
+            self.shown.push_str(&masked);
+            masked
+        };
+        for c in masked.chars() {
             if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') {
                 self.space = true;
                 continue;
@@ -998,10 +1030,13 @@ impl<'a> Writer<'a> {
         if code.is_empty() || self.table.is_some() && !self.cell {
             return;
         }
+        let masked = self.mask(code);
+        self.probe.push_str(code);
+        self.shown.push_str(&masked);
         let code = if self.cell {
-            code.replace('|', "\\|")
+            masked.replace('|', "\\|")
         } else {
-            code.to_owned()
+            masked
         };
         let fence = "`".repeat(longest_run(&code, '`') + 1);
         let pad = if code.starts_with(['`', ' ']) || code.ends_with(['`', ' ']) {
@@ -1030,7 +1065,10 @@ impl<'a> Writer<'a> {
                 self.word_start();
                 self.line.push_str("![");
                 let shown: String = plain(&alt).chars().filter(|c| !c.is_control()).collect();
-                for c in (self.redact)(&shown).chars() {
+                let masked = (self.redact)(&visible(&(self.redact)(&shown)));
+                self.probe.push_str(&shown);
+                self.shown.push_str(&masked);
+                for c in masked.chars() {
                     if c.is_ascii_punctuation() {
                         self.line.push('\\');
                     }
@@ -1047,14 +1085,48 @@ impl<'a> Writer<'a> {
     // Ends the paragraph being written; inside a table cell it only leaves a space.
     fn flush(&mut self) {
         if self.cell {
-            self.space = true;
+            self.gap();
             return;
         }
         self.close_mark();
         self.space = false;
+        self.settle();
         if !self.line.is_empty() {
             let line = std::mem::take(&mut self.line);
             self.block(&line);
+        }
+    }
+
+    // Collapsed text as it shows, masked: first as the page sent it, so a secret holding a
+    // character the preview redraws still matches, then as it shows.
+    fn mask(&self, text: &str) -> String {
+        (self.redact)(&collapse(&visible(&(self.redact)(text))))
+    }
+
+    // A space the layout shows between two pieces of text, kept in the text a secret is
+    // matched in so that it matches as it shows.
+    fn gap(&mut self) {
+        self.space = true;
+        self.probe.push(' ');
+        self.shown.push(' ');
+    }
+
+    // Ends the text one line, heading or cell shows. Masking each run alone must have masked
+    // the text as one piece masks it; where markup split a secret, the line shows the
+    // masked text plain instead, losing its styling but never the mask.
+    fn settle(&mut self) {
+        let probe = std::mem::take(&mut self.probe);
+        let shown = std::mem::take(&mut self.shown);
+        let whole = self.mask(&collapse(&probe));
+        if collapse(&shown) == whole {
+            return;
+        }
+        self.line.clear();
+        for c in whole.trim_matches(' ').chars() {
+            if c.is_ascii_punctuation() {
+                self.line.push('\\');
+            }
+            self.line.push(c);
         }
     }
 
@@ -1164,6 +1236,38 @@ fn plain(text: &str) -> String {
         _ => c,
     };
     text.chars().map(plain).collect()
+}
+
+// Plain text as it shows: without format and default-ignorable characters, which draw
+// nothing or reorder what is around them, and every other space as a plain space.
+fn visible(text: &str) -> String {
+    let shown = |c: &char| {
+        let ignorable = matches!(
+            u32::from(*c),
+            0xAD | 0x34F
+                | 0x61C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x206F
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFF8
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
+        );
+        !ignorable && c.general_category() != GeneralCategory::Format
+    };
+    let space = |c: char| match c.general_category() {
+        GeneralCategory::SpaceSeparator => ' ',
+        _ => c,
+    };
+    text.chars().filter(shown).map(space).collect()
 }
 
 // `text` with each run of HTML whitespace as one space, as the preview shows it.

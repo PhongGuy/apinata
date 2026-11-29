@@ -500,13 +500,49 @@ fn prepare(html: &str) -> html_preview::Page {
 
 const SECRET: &str = "s&k<\u{e9}-9";
 const SPACED: &str = "pa ss";
+// Secrets holding characters the preview draws differently or not at all.
+const NO_BREAK: &str = "hunter\u{a0}22";
+const EMOJI: &str = "k\u{2764}\u{fe0f}y";
+const LINE: &str = "lf\nkey9";
+const SECRETS: [&str; 5] = [SECRET, SPACED, NO_BREAK, EMOJI, LINE];
+// How the secrets draw on screen once the preview redraws their characters.
+const DRAWN: [&str; 7] = [
+    SECRET,
+    SPACED,
+    "hunter 22",
+    "k\u{2764}y",
+    "lf key9",
+    "lfkey9",
+    "k\u{2764}\u{fe0f}y",
+];
+
+// Every secret with the forms the preview shows it as, longest first, as the app's redactor
+// holds them.
+fn needles() -> Vec<String> {
+    let mut needles: Vec<String> = SECRETS
+        .iter()
+        .flat_map(|s| {
+            let mut forms = html_preview::shown_forms(s);
+            forms.push((*s).to_owned());
+            forms
+        })
+        .map(|f| f.trim_matches([' ', '\t', '\n', '\r', '\x0c']).to_owned())
+        .filter(|f| !f.is_empty())
+        .collect();
+    needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    needles
+}
 
 // The page as the preview shows it with `SECRET` and `SPACED` masked, its Markdown escapes
 // taken out.
 fn redacted(html: &str) -> String {
+    let needles = needles();
     let redact = |t: &str| {
-        t.replace(SECRET, "[redacted]")
-            .replace(SPACED, "[redacted]")
+        let mut t = t.to_owned();
+        for n in &needles {
+            t = t.replace(n.as_str(), "[redacted]");
+        }
+        t
     };
     let page = html_preview::prepare(html, &redact).expect("the page parses");
     page.markdown.replace('\\', "")
@@ -563,6 +599,151 @@ fn a_secret_split_by_a_comment_is_masked() {
         let md = redacted(&format!("<p>s&amp;k{split}&lt;&eacute;-9</p>"));
         assert_eq!(md, "[redacted]\n", "{split}");
     }
+}
+
+// Markup the preview shows as nothing, or as the text either side run together, put inside
+// the secret at a split point: an element around its middle, or something before its middle.
+const SPLITS: &[(&str, &str)] = &[
+    ("<b>", "</b>"),
+    ("<i>", "</i>"),
+    ("<a href=\"http://127.0.0.1:9/\">", "</a>"),
+    ("<code>", "</code>"),
+    ("<span>", "</span>"),
+    ("<img src=\"http://127.0.0.1:9/p.png\" alt=\"", "\">"),
+    ("<span></span>", ""),
+    ("<wbr>", ""),
+    ("<script>x</script>", ""),
+    ("<template>x</template>", ""),
+    ("<svg><text>x</text></svg>", ""),
+    ("<img alt=\"\" src=\"http://127.0.0.1:9/p.png\">", ""),
+    ("\u{200b}", ""),
+    ("&shy;", ""),
+    ("&#x2060;", ""),
+    ("&#xFEFF;", ""),
+    ("&#x34F;", ""),
+    ("&#x2065;", ""),
+    ("&#xE0041;", ""),
+];
+
+// The secret as the source spells it with `open` and `close` around its middle.
+fn split_secret(open: &str, close: &str) -> String {
+    format!("s&amp;k{open}&lt;&eacute;{close}-9")
+}
+
+// A secret is masked as it shows on screen, whatever markup splits it in the source.
+#[test]
+fn a_secret_split_by_markup_or_invisible_characters_is_masked() {
+    for (open, close) in SPLITS {
+        let secret = split_secret(open, close);
+        let md = redacted(&format!("<p>a {secret} b</p>"));
+        assert_eq!(md, "a [redacted] b\n", "{open}{close}");
+        for page in [
+            format!("<h2>a {secret} b</h2>"),
+            format!("<table><tr><td>a {secret} b</td></tr></table>"),
+            format!("<pre>a {secret} b</pre>"),
+            format!("<ul><li><i>a</i> {secret} b</li></ul>"),
+        ] {
+            let md = redacted(&page);
+            let shown = md.replace(['*', '`'], "");
+            assert!(!shown.contains(SECRET), "{page}: {md}");
+            // An image in a code block shows nothing, so that split leaves no secret to mask.
+            let masked = md.contains("[redacted]") || !md.contains("<\u{e9}");
+            assert!(masked, "{page}: {md}");
+        }
+    }
+}
+
+// A table cell shows a line break as a space, so a secret with a space split by one shows whole.
+#[test]
+fn a_secret_split_by_a_break_in_a_table_cell_is_masked() {
+    let md = redacted("<table><tr><td>pa<br>ss</td></tr></table>");
+    assert!(!md.contains("pa ss"), "{md}");
+    assert!(md.contains("[redacted]"), "{md}");
+}
+
+#[test]
+fn a_secret_with_a_no_break_space_is_masked() {
+    let md = redacted("<p>a pa&nbsp;ss b</p>");
+    assert_eq!(md, "a [redacted] b\n");
+}
+
+// A secret holding a no-break space or a variation selector is masked in the form the page
+// sent it, before the preview draws those as a space or as nothing.
+#[test]
+fn a_secret_holding_characters_the_preview_redraws_is_masked() {
+    for spelling in [
+        "hunter&nbsp;22",
+        "k&#x2764;&#xFE0F;y",
+        "hunter<b>&nbsp;</b>22",
+    ] {
+        let md = redacted(&format!("<p>a {spelling} b</p>"));
+        assert_eq!(md, "a [redacted] b\n", "{spelling}");
+        let md = redacted(&format!("<pre>a {spelling} b</pre>"));
+        assert_eq!(md, "```\na [redacted] b\n```\n", "{spelling}");
+        let md = redacted(&format!("<p>a <code>{spelling}</code> b</p>"));
+        assert_eq!(md, "a `[redacted]` b\n", "{spelling}");
+    }
+    let md = redacted(r#"<img alt="hunter&nbsp;22" src="data:image/png;base64,iVBORw0KGgo=">"#);
+    assert_eq!(md, "![[redacted]](data:image/png;base64,iVBORw0KGgo=)\n");
+}
+
+// A page may keep a secret's own redrawn characters and still put an invisible one inside it;
+// every such spelling is masked in every place text shows.
+#[test]
+fn a_secret_with_an_invisible_character_anywhere_is_masked() {
+    let escape = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+            .replace('\n', "&#10;")
+    };
+    for secret in SECRETS {
+        let cuts: Vec<usize> = secret.char_indices().map(|(i, _)| i).skip(1).collect();
+        for splitter in [
+            '\u{200b}', '\u{ad}', '\u{2060}', '\u{feff}', '\u{34f}', '\u{fe0f}',
+        ] {
+            for &cut in &cuts {
+                let spelled = escape(&format!("{}{splitter}{}", &secret[..cut], &secret[cut..]));
+                for page in [
+                    format!("<p>a {spelled} b</p>"),
+                    format!("<h1>a {spelled} b</h1>"),
+                    format!("<table><tr><td>a {spelled} b</td></tr></table>"),
+                    format!("<pre>a {spelled} b</pre>"),
+                    format!("<p>a <code>{spelled}</code> b</p>"),
+                    format!("<img alt=\"{spelled}\" src=\"data:image/png;base64,iVBORw0KGgo=\">"),
+                ] {
+                    let md = redacted(&page).replace(['*', '`'], "");
+                    let shown = DRAWN.iter().find(|n| md.contains(*n));
+                    assert!(shown.is_none(), "{page:?} shows {shown:?}: {md:?}");
+                }
+            }
+        }
+    }
+}
+
+// A shown image's alt drops its line breaks, so a secret holding one shows whole.
+#[test]
+fn a_secret_with_a_line_break_in_a_data_image_alt_is_masked() {
+    let md = redacted(r#"<img alt="lf&#10;key9" src="data:image/png;base64,iVBORw0KGgo=">"#);
+    assert_eq!(md, "![[redacted]](data:image/png;base64,iVBORw0KGgo=)\n");
+}
+
+// A bidi override can draw reversed text as the secret, so none reaches the screen.
+#[test]
+fn bidi_overrides_are_left_out_of_the_preview() {
+    let md = redacted("<p>a &#x202E;9-\u{e9}&lt;k&amp;s&#x202C; b</p>");
+    assert!(
+        !md.contains('\u{202e}') && !md.contains('\u{202c}'),
+        "{md:?}"
+    );
+}
+
+// Only the block a split secret shows in loses its styling; the others keep theirs.
+#[test]
+fn a_block_without_a_split_secret_keeps_its_styling() {
+    let secret = split_secret("<b>", "</b>");
+    let md = redacted(&format!("<p><b>x</b> y</p><p>{secret}</p>"));
+    assert_eq!(md, "**x** y\n\n[redacted]\n");
 }
 
 const CHILD: &str = "APINATA_HTML_PREVIEW_CHILD";

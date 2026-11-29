@@ -979,7 +979,7 @@ impl BodyView {
         let raw = result.response.as_ref()?.text();
         let masked = self.mask.text.get()?;
         let page = self.mask.page.get_or_init(|| {
-            let redact = result.redactor();
+            let redact = result.redactor_shown_as(html_preview::shown_forms);
             let page = html_preview::prepare(masked.as_deref().unwrap_or(raw), &redact)?;
             Some((SharedString::from(page.markdown), page.cut))
         });

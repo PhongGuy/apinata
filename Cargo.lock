@@ -340,6 +340,7 @@ dependencies = [
  "tree-sitter-graphql",
  "tree-sitter-powershell",
  "tree-sitter-swift",
+ "unicode-properties",
  "url",
  "winresource",
  "wiremock",
