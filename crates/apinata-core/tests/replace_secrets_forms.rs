@@ -492,3 +492,39 @@ fn a_header_line_after_an_encoded_value_is_kept() {
         );
     }
 }
+
+// Escapes are built from parts so no tool or editor decodes them before the compiler does.
+const BS: &str = "\\";
+
+#[test]
+fn a_secret_written_with_json_or_xml_escapes_becomes_redacted() {
+    let s = secrets(&[("key", "abcd-1234")]);
+    let json = format!(r#"{{"k":"{BS}u0061bcd-1234","n":1}}"#);
+    assert_eq!(replace_secrets(&json, &s), r#"{"k":"[redacted]","n":1}"#);
+    assert_eq!(
+        replace_secrets("<k>&#97;bcd-12&#x33;4</k>", &s),
+        "<k>[redacted]</k>"
+    );
+}
+
+#[test]
+fn a_plain_copy_keeps_its_placeholder_beside_an_escaped_one() {
+    let s = secrets(&[("key", "abcd-1234")]);
+    assert_eq!(
+        replace_secrets("abcd-1234 &#97;bcd-1234", &s),
+        "{{key}} [redacted]"
+    );
+}
+
+#[test]
+fn a_short_secret_inside_a_long_escaped_one_leaves_no_fragment() {
+    let s = secrets(&[("short", "abcd"), ("long", "abcd-1234")]);
+    assert_eq!(replace_secrets("<&#97;bcd-1234>", &s), "<[redacted]>");
+}
+
+#[test]
+fn text_with_escapes_but_no_secret_is_unchanged() {
+    let s = secrets(&[("key", "abcd-1234")]);
+    let text = format!(r#"{{"a":"x{BS}u0062y{BS}n","b":"&amp;&#97;bcd"}}"#);
+    assert_eq!(replace_secrets(&text, &s), text);
+}

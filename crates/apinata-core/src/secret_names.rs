@@ -468,7 +468,9 @@ pub(crate) fn for_each_match(haystack: &[u8], needle: &[u8], mut hit: impl FnMut
 /// encoded form of any secret (see [`encoded_forms`]) replaced by `[redacted]`, all in one
 /// longest-first pass across secrets so a secret nested in another never splits it. A base64
 /// fragment also takes up to two adjacent base64 characters with it, and a base64 run that
-/// decodes to text holding a secret is replaced whole (see [`redact_base64_runs`]).
+/// decodes to text holding a secret is replaced whole (see [`redact_base64_runs`]). A copy that
+/// shows only once JSON escapes and XML character references are decoded becomes `[redacted]`
+/// across the whole escapes it spans.
 pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
     // The secret's own texts carry its placeholder and match exactly; every generator form is
     // redacted, Text folded to ASCII case, so a mixed-case echo of any encoding is caught.
@@ -499,9 +501,28 @@ pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
     needles.dedup_by(|b, a| a.text == b.text && (a.with == REDACTED) == (b.with == REDACTED));
     // A written placeholder is parked as a private-use stand-in char while later needles run,
     // so no folded form can match inside `{{name}}`; the stand-ins are swapped back at the end.
-    let mut spare = ('\u{E000}'..='\u{F8FF}').filter(|c| !text.contains(*c));
+    let mut spare = ('\u{E000}'..='\u{F8FF}')
+        .filter(|c| !text.contains(*c) && !secrets.iter().any(|s| s.value.contains(*c)));
     let mut parked: Vec<(char, &str)> = Vec::new();
-    let mut out = text.to_owned();
+    // A copy written with JSON escapes or XML references is found in the decoded text first and
+    // always becomes `[redacted]`: its span may hold more than one name, and writing a value
+    // back where the source needed escapes could break the document.
+    let escaped = escaped_runs(text, secrets);
+    let mut out = if escaped.is_empty() {
+        text.to_owned()
+    } else {
+        let mark = spare.next().inspect(|c| parked.push((*c, REDACTED)));
+        let mark = mark.map_or_else(|| REDACTED.to_owned(), String::from);
+        let mut out = String::with_capacity(text.len());
+        let mut kept = 0;
+        for span in escaped {
+            out.push_str(&text[kept..span.start]);
+            out.push_str(&mark);
+            kept = span.end;
+        }
+        out.push_str(&text[kept..]);
+        out
+    };
     for n in needles {
         out = match n.how {
             Match::Exact if n.with != REDACTED => {
@@ -522,6 +543,35 @@ pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
         out = out.replace(c, placeholder);
     }
     out
+}
+
+// Where a secret shows in `text` only once its escapes are decoded, as sorted source ranges
+// with overlapping ones merged; touching ones stay apart, as the session log keeps them.
+fn escaped_runs(text: &str, secrets: &[NamedSecret]) -> Vec<std::ops::Range<usize>> {
+    if !text.contains(['\\', '&']) {
+        return Vec::new();
+    }
+    let values: Vec<String> = secrets.iter().map(|s| s.value.clone()).collect();
+    // A copy that is exactly a secret's own JSON-escaped text keeps its placeholder, as before.
+    let own: Vec<String> = (secrets.iter())
+        .flat_map(|s| {
+            let once = json_escaped(&s.value);
+            let twice = json_escaped(&once);
+            [once, twice]
+        })
+        .collect();
+    let spans = crate::SecretMask::new(&values).escaped_spans(text);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for span in spans
+        .into_iter()
+        .filter(|s| !own.iter().any(|o| *o == text[s.clone()]))
+    {
+        match merged.last_mut() {
+            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+    }
+    merged
 }
 
 /// How a needle is matched in `replace_secrets`.

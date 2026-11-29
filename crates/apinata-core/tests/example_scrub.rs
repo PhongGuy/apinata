@@ -270,3 +270,59 @@ fn a_decoded_body_drops_the_wire_coding_and_length() {
     );
     assert_eq!(raw.headers.len(), 3, "{:?}", raw.headers);
 }
+
+// Escapes are built from parts so no tool or editor decodes them before the compiler does.
+const BS: &str = "\\";
+
+fn typed(content_type: &str, body: &str) -> ExampleResponse {
+    ExampleResponse::from_response(
+        &Response::new(200)
+            .with_header("content-type", content_type)
+            .with_header("x-token", "&#115;3cr3t-Token")
+            .with_text_body(body.to_owned()),
+    )
+}
+
+#[test]
+fn escaped_copies_in_headers_and_text_bodies_become_redacted() {
+    let json = format!(r#"{{"token":"s3cr3t-{BS}u0054oken"}}"#);
+    for (kind, body, want) in [
+        (
+            "application/json",
+            json.as_str(),
+            r#""token": "[redacted]""#,
+        ),
+        (
+            "application/xml",
+            "<t>s3cr3t-&#84;oken</t>",
+            "<t>[redacted]</t>",
+        ),
+    ] {
+        let mut example = typed(kind, body);
+        assert!(!example.scrub(Some(&secrets(&[]))).withheld, "{kind}");
+        assert_eq!(example.headers[1].1, "[redacted]", "{kind}");
+        let data = example.body.expect("kept").data;
+        assert!(data.contains(want), "{kind}: {data}");
+        assert!(!data.contains("3cr3t"), "{kind}: {data}");
+    }
+}
+
+#[test]
+fn a_binary_body_holding_an_escaped_secret_is_withheld() {
+    let bytes = [b"\xff\x00".as_slice(), b"&#115;3cr3t-Token", b"\xfe"].concat();
+    let mut example = ExampleResponse::from_response(
+        &Response::new(200)
+            .with_header("content-type", "application/octet-stream")
+            .with_body(bytes, String::new()),
+    );
+    assert!(example.scrub(Some(&secrets(&[]))).withheld);
+    assert!(example.body.is_none());
+}
+
+#[test]
+fn a_body_with_escapes_and_no_secret_is_kept_byte_for_byte() {
+    let body = format!(r#"{{"a":"x{BS}u0062y{BS}n","b":"&amp;&#97;"}}"#);
+    let mut example = typed("text/plain", &body);
+    example.scrub(Some(&secrets(&[])));
+    assert_eq!(example.body.expect("kept").data, body);
+}

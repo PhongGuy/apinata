@@ -208,3 +208,22 @@ fn without_a_secret_to_mask_the_snippet_is_unchanged() {
         assert_eq!(masked, generate(&req, *target), "{}", target.id());
     }
 }
+
+#[test]
+fn a_secret_the_body_writes_with_escapes_is_hidden() {
+    for body in ["pw=\\\\u00733cr3t-Token;", "<pw>&#115;3cr3t-Token</pw>"] {
+        let req = resolved_one(
+            "POST",
+            "http://x.test/p",
+            &format!("  body:\n    type: text\n    data: \"{body}\"\n"),
+            "",
+        );
+        let masked = generate_masked(
+            &req,
+            Target::Curl,
+            &[("s3cr3t-Token", "{{token}}")],
+            "[redacted]",
+        );
+        assert!(!masked.contains("3cr3t"), "{body}: {masked}");
+    }
+}
