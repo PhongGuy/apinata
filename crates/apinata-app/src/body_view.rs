@@ -106,6 +106,9 @@ pub const OPEN_PREVIEW_TIP: &str = "Opens the preview in your browser, inert and
 pub const SVG_SECRET_TIP: &str =
     "This image could show a secret from the request, so it does not open in the browser";
 
+/// The open button's tooltip for an HTML or SVG body whose send's secrets are not known.
+pub const UNSENT_OPEN_TIP: &str = "This response was not sent in this session, so it could hold a secret that cannot be hidden; send the request again to open it in the browser";
+
 /// The line atop a page opened as the preview's simplified copy.
 pub const SIMPLIFIED_NOTE: &str = open_external::SIMPLIFIED_NOTE;
 
@@ -759,11 +762,16 @@ impl BodyView {
         })
     }
 
-    // Why the open button is locked: a cut body would open broken, and an SVG drawn by the
-    // browser could put a secret split across its text back together.
+    // Why the open button is locked: a cut body would open broken, a page whose send's
+    // secrets are unknown could show one, and an SVG drawn by the browser could put a secret
+    // split across its text back together.
     fn open_lock(&self) -> Option<&'static str> {
         if self.truncated() {
             return Some("The body was cut at the size limit, so it cannot be opened");
+        }
+        let unknown = self.result.as_ref().is_some_and(|r| !r.secrets_known());
+        if unknown && self.browser_page().is_some() {
+            return Some(UNSENT_OPEN_TIP);
         }
         let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
         (secrets && matches!(self.browser_page(), Some(BrowserPage::Svg))).then_some(SVG_SECRET_TIP)
@@ -2684,6 +2692,9 @@ impl BodyView {
             Some(BrowserPage::Html) => open_external::open_page(
                 move || {
                     let text = result.response.as_ref().map_or("", |r| r.text());
+                    if !result.secrets_known() {
+                        return Err("the secrets this response may hold are unknown".into());
+                    }
                     if result.hides_nothing() {
                         return Ok(open_external::inert_html(text));
                     }

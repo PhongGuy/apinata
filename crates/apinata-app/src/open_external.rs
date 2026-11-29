@@ -79,14 +79,39 @@ pub fn simplified_html(markdown: &str, cut: bool) -> Option<String> {
         },
     };
     let body = markdown::to_html_with_options(markdown, &options).ok()?;
+    if !inert_urls(&body) {
+        return None;
+    }
     let start = if cut {
         " Only the page's start is shown."
     } else {
         ""
     };
     Some(format!(
-        "<!doctype html><meta charset=\"utf-8\"><style>body{{font-family:sans-serif;max-width:60em;margin:1em auto;padding:0 1em}}img{{max-width:100%}}.note{{opacity:.7}}</style><p class=\"note\">{SIMPLIFIED_NOTE}{start}</p>\n{body}"
+        "<!doctype html><meta charset=\"utf-8\"><style>body{{font-family:sans-serif;max-width:60em;margin:1em auto;padding:0 1em}}img{{max-width:100%}}table{{border-collapse:collapse}}td,th{{border:1px solid #888;padding:.2em .6em}}.note{{opacity:.7}}</style><p class=\"note\">{SIMPLIFIED_NOTE}{start}</p>\n{body}"
     ))
+}
+
+// Whether every link in `html` is a web or mail link or an anchor, and every image source a
+// raster data: image: the dangerous-protocol switch lets any scheme through for both.
+fn inert_urls(html: &str) -> bool {
+    let all = |attr: &str, allowed: &[&str]| {
+        html.split(attr).skip(1).all(|rest| {
+            (allowed.iter()).any(|p| {
+                rest.get(..p.len())
+                    .is_some_and(|h| h.eq_ignore_ascii_case(p))
+            })
+        })
+    };
+    const IMAGES: [&str; 6] = [
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/jpg",
+        "data:image/gif",
+        "data:image/webp",
+        "data:image/bmp",
+    ];
+    all(" href=\"", &["http://", "https://", "mailto:", "#"]) && all(" src=\"", &IMAGES)
 }
 
 /// An SVG body as an inert HTML page showing it as a data: image, where SVG runs no script and
