@@ -55,6 +55,7 @@ fn showing_kept(
         masked_headers: Vec::new(),
         header_digests: None,
         tls_unverified: false,
+        preview_clean: true,
     };
     let model = editor.read_with(cx, |e, _| e.send_model().clone());
     model.update(cx, |m, cx| m.restore(Arc::new(result), restored, cx));

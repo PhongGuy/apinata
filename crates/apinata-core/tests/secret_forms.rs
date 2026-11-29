@@ -359,3 +359,18 @@ fn a_short_value_gets_no_entity_forms() {
         assert!(!f.contains("&amp;") && !f.contains("&#"), "{f}");
     }
 }
+
+#[test]
+fn a_secret_mask_finds_a_secret_as_drawn() {
+    let mask = apinata_core::SecretMask::new(&["s3cr3t-value-123".to_owned()]);
+    assert_eq!(mask.redact("k=s3cr3t-\u{200B}value-123;"), "k=[redacted];");
+    assert_eq!(mask.redact("k=s3cr3t-value-123"), "k=[redacted]");
+    assert_eq!(mask.redact("nothing here"), "nothing here");
+}
+
+#[test]
+fn a_secret_mask_with_shown_forms_also_masks_those() {
+    let values = ["s3cr3t-value-123".to_owned()];
+    let mask = apinata_core::SecretMask::with_shown(&values, |f| vec![f.replace('-', " ")]);
+    assert_eq!(mask.redact("x s3cr3t value 123 y"), "x [redacted] y");
+}

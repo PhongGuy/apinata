@@ -1152,3 +1152,61 @@ fn an_older_saved_send_loads_but_refuses_a_recheck() {
         Some(apinata_core::RecheckRefused::SavedUnmarked)
     );
 }
+
+// A secret as the issue's page shows it; `SPLIT_TAIL` is the part a scrub must take with it.
+const SPLIT_SECRET: &str = "s3cr3t-value-123";
+const SPLIT_TAIL: &str = "value-123";
+
+fn kept_page(content_type: &str, body: &str) -> (tempfile::TempDir, ResponseStore, Stored) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(dir.path().join("responses"));
+    let response = Response::new(200)
+        .with_header("content-type", content_type)
+        .with_header("x-echo", body)
+        .with_text_body(body);
+    let result = RequestResult::from_parts(
+        ip("a.yml"),
+        "a",
+        Outcome::Passed,
+        Some(response),
+        Vec::new(),
+    );
+    store
+        .save_redacted(
+            dir.path(),
+            &ip("a.yml"),
+            &result,
+            &[SPLIT_SECRET.to_owned()],
+            UNIX_EPOCH,
+            Limits::default(),
+        )
+        .unwrap();
+    let stored = store.load(dir.path(), &ip("a.yml")).expect("kept");
+    (dir, store, stored)
+}
+
+#[test]
+fn a_secret_split_by_a_character_drawn_as_nothing_never_reaches_disk() {
+    let (_dir, store, stored) = kept_page("text/plain", "key=s3cr3t-\u{200B}value-123");
+    assert!(store_holds(store.dir(), SPLIT_TAIL).is_empty());
+    assert!(stored.body_masked);
+}
+
+#[test]
+fn a_page_that_splits_or_encodes_a_secret_is_kept_with_its_preview_locked() {
+    for page in [
+        "<p>s3cr3t-<b>value-123</b></p>",
+        "<p>&#115;3cr3t-value-123</p>",
+    ] {
+        let (_dir, _store, stored) = kept_page("text/html", page);
+        assert!(!stored.preview_clean, "{page}");
+    }
+}
+
+#[test]
+fn a_page_that_shows_no_secret_keeps_its_preview() {
+    for page in ["<p>hello</p>", "<p>s3cr3t-value-123</p>"] {
+        let (_dir, _store, stored) = kept_page("text/html", page);
+        assert!(stored.preview_clean, "{page}");
+    }
+}

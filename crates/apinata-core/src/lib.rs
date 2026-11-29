@@ -336,7 +336,8 @@ pub use secret_renames::{
 };
 pub use secrets::{EnvWarning, MemoryStore, SecretError, SecretKey, SecretStore};
 pub use session_log::{
-    ConsoleLine, LogLimits, LogSlice, LoggedBody, LoggedHop, NetworkEntry, SendSource, SessionLog,
+    ConsoleLine, LogLimits, LogSlice, LoggedBody, LoggedHop, NetworkEntry, SecretMask, SendSource,
+    SessionLog,
 };
 pub use shell_word::shell_word;
 pub use shown::shown_text;

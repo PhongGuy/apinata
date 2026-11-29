@@ -826,8 +826,10 @@ impl ResponsePane {
         };
         wire_download(&body, &download, &send, window, cx);
         let scrubbed = body_scrubbed(&send, cx);
+        let locked = preview_locked(&send, cx);
         body.update(cx, |b, cx| {
             b.set_scrubbed(scrubbed);
+            b.set_preview_locked(locked);
             b.show(current.clone(), window, cx)
         });
         // Re-show the body only when the result itself changes, so a re-render of the
@@ -878,8 +880,10 @@ impl ResponsePane {
                 this.tick_expiry(cx);
                 wire_download(&this.body, &this.download, &send, window, cx);
                 let scrubbed = body_scrubbed(&send, cx);
+                let locked = preview_locked(&send, cx);
                 this.body.update(cx, |b, cx| {
                     b.set_scrubbed(scrubbed);
+                    b.set_preview_locked(locked);
                     b.show(next, window, cx)
                 });
             }
@@ -4450,6 +4454,11 @@ pub fn history_row(send: &KeptSend, now: SystemTime) -> HistoryLine {
 /// Whether `send` shows a kept result whose body was saved with its secrets scrubbed.
 fn body_scrubbed(send: &Entity<SendModel>, cx: &App) -> bool {
     send.read(cx).restored().is_some_and(|r| r.body_masked)
+}
+
+// A kept body whose page could still show a secret is shown as its masked text instead.
+fn preview_locked(send: &Entity<SendModel>, cx: &App) -> bool {
+    send.read(cx).restored().is_some_and(|r| !r.preview_clean)
 }
 
 /// Bounds a tab's `column` to the space left in the pane and scrolls it vertically, with the
