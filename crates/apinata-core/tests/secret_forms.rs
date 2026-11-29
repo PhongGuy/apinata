@@ -177,14 +177,38 @@ fn replace_ascii_ci_is_left_to_right_and_non_overlapping() {
 #[test]
 fn replace_ascii_ci_matches_across_invisible_characters() {
     assert_eq!(
-        replace_ascii_ci("x a\u{200b}B\u{ad}c y", "abc", "-"),
+        replace_ascii_ci("x a\u{200b}B\u{ad}cd y", "abcd", "-"),
         "x - y"
     );
     assert_eq!(
-        replace_ascii_ci("\u{feff}abc\u{200b}", "abc", "-"),
+        replace_ascii_ci("\u{feff}abcd\u{200b}", "abcd", "-"),
         "\u{feff}-\u{200b}"
     );
-    assert_eq!(replace_ascii_ci("a\u{a0}b", "a b", "-"), "-");
+    assert_eq!(replace_ascii_ci("a\u{a0}bc", "a bc", "-"), "-");
+}
+
+#[test]
+fn replace_ascii_ci_matches_a_needle_drawn_shorter_than_four_as_written() {
+    assert_eq!(
+        replace_ascii_ci("a cat", "a\u{fe0f}\u{fe0f}\u{fe0f}", "-"),
+        "a cat"
+    );
+    assert_eq!(
+        replace_ascii_ci(
+            "a\u{fe0f}\u{fe0f}\u{fe0f}",
+            "a\u{fe0f}\u{fe0f}\u{fe0f}",
+            "-"
+        ),
+        "-"
+    );
+}
+
+#[test]
+fn replace_ascii_ci_masks_a_needles_own_invisible_edges() {
+    assert_eq!(
+        replace_ascii_ci("x\u{200b}\u{200b}abcd", "\u{200b}abcd", "-"),
+        "x\u{200b}-"
+    );
 }
 
 #[test]

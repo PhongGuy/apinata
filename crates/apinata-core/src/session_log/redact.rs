@@ -1,7 +1,7 @@
 //! Redaction of secret values, in every form they take on the wire, before logging.
 
 use crate::secret_names::{contains_bytes, utf16_bytes};
-use crate::shown::Shown;
+use crate::shown::{Drawn, Shown};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
 
 /// The placeholder that replaces a redacted value.
@@ -12,9 +12,9 @@ pub(crate) struct Form {
     pub(crate) text: String,
     /// `text` folded for `Text` forms, else `text` itself.
     needle: String,
-    /// A `Text` form as a display draws it, folded; empty when it draws as nothing, and then the
-    /// form is matched as written.
-    drawn: String,
+    /// A `Text` form as a display draws it, which it is matched by; `None` when it draws too
+    /// short, and then the form is matched as written.
+    drawn: Option<Drawn>,
     pub(crate) kind: FormKind,
 }
 
@@ -117,12 +117,9 @@ impl Redactor {
         text.to_ascii_uppercase()
     }
 
-    // A `Text` form as a display draws it, folded, which is what it is matched by.
-    fn drawn(text: &str, kind: FormKind) -> String {
-        match kind {
-            FormKind::Text => Redactor::fold(&crate::shown_text(text)),
-            _ => String::new(),
-        }
+    // A `Text` form as a display draws it, which is what it is matched by when long enough.
+    fn drawn(text: &str, kind: FormKind) -> Option<Drawn> {
+        (kind == FormKind::Text).then(|| Drawn::of(text)).flatten()
     }
 
     /// The byte length of the longest form, or 0 when there are none.
@@ -145,8 +142,8 @@ impl Redactor {
         let bytes = text.as_bytes();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for form in &self.forms {
-            if !form.drawn.is_empty() {
-                spans.extend(shown.find(&form.drawn, true));
+            if let Some(drawn) = &form.drawn {
+                spans.extend(shown.find(drawn, true));
                 continue;
             }
             let hay = if form.kind == FormKind::Text {
@@ -321,6 +318,25 @@ mod tests {
             "a[redacted]b"
         );
         assert_eq!(r.redact("ab"), "ab");
+    }
+
+    // A value drawing as fewer characters than the floor would mask ordinary text.
+    #[test]
+    fn a_value_drawn_shorter_than_the_floor_matches_as_written() {
+        let r = Redactor::new(&["a\u{fe0f}\u{fe0f}\u{fe0f}"]);
+        assert_eq!(r.redact("a cat A"), "a cat A");
+        assert_eq!(r.redact("x a\u{fe0f}\u{fe0f}\u{fe0f} y"), "x [redacted] y");
+    }
+
+    #[test]
+    fn invisible_characters_at_a_values_edges_are_masked_with_it() {
+        let r = Redactor::new(&["\u{200b}abcd\u{ad}"]);
+        assert_eq!(r.redact("x\u{200b}abcd\u{ad}y"), "x[redacted]y");
+        assert_eq!(
+            r.redact("x\u{200b}\u{200b}abcd\u{ad}\u{ad}y"),
+            "x\u{200b}[redacted]\u{ad}y"
+        );
+        assert_eq!(r.redact("xabcdy"), "x[redacted]y");
     }
 
     // A shown form stands in for a page that draws the no-break space as a space.

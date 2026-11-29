@@ -38,6 +38,32 @@ pub fn shown_text(text: &str) -> String {
     text.chars().filter_map(shown_char).collect()
 }
 
+/// Fewest characters a secret must draw as to be matched as drawn; a shorter drawn form would
+/// mask ordinary text, so such a secret is matched as written.
+const MIN_DRAWN_CHARS: usize = 4;
+
+/// A secret as a display draws it, upper-cased, with how many characters drawn as nothing sit at
+/// its start and end, which a match takes along when the text has them there too.
+pub(crate) struct Drawn {
+    text: String,
+    lead: usize,
+    trail: usize,
+}
+
+impl Drawn {
+    /// `form` as drawn, or `None` when it draws as fewer characters than the floor.
+    pub(crate) fn of(form: &str) -> Option<Drawn> {
+        let text = shown_text(form).to_ascii_uppercase();
+        if text.chars().count() < MIN_DRAWN_CHARS {
+            return None;
+        }
+        let hidden = |c: &char| shown_char(*c).is_none();
+        let lead = form.chars().take_while(hidden).count();
+        let trail = form.chars().rev().take_while(hidden).count();
+        Some(Drawn { text, lead, trail })
+    }
+}
+
 /// A text's drawn form, ASCII upper-cased, with the way back to the text's own byte offsets,
 /// so a secret found in what a display draws masks the bytes that draw it.
 pub(crate) struct Shown<'a> {
@@ -84,23 +110,35 @@ impl<'a> Shown<'a> {
         t + (at - d)
     }
 
-    /// The text spans that draw each occurrence of `needle`, a drawn and upper-cased form; with
-    /// `overlap`, occurrences may share characters, else they are found left to right.
-    pub(crate) fn find(&self, needle: &str, overlap: bool) -> Vec<(usize, usize)> {
+    /// The text spans that draw each occurrence of `needle`, widened over as many characters
+    /// drawn as nothing as the needle itself has at each edge; with `overlap`, occurrences may
+    /// share characters, else they are found left to right.
+    pub(crate) fn find(&self, needle: &Drawn, overlap: bool) -> Vec<(usize, usize)> {
+        let hidden = |c: Option<char>| c.filter(|&c| shown_char(c).is_none());
         let mut spans = Vec::new();
-        if needle.is_empty() {
-            return spans;
-        }
         let mut from = 0;
-        while let Some(found) = self.folded[from..].find(needle) {
-            let (start, end) = (from + found, from + found + needle.len());
+        while let Some(found) = self.folded[from..].find(&needle.text) {
+            let (start, end) = (from + found, from + found + needle.text.len());
             // The span ends after the text character that draws the needle's last one.
             let mut last = self.text_at(end - 1);
             while !self.text.is_char_boundary(last) {
                 last -= 1;
             }
             let last_len = self.text[last..].chars().next().map_or(1, char::len_utf8);
-            spans.push((self.text_at(start), last + last_len));
+            let (mut lead, mut tail) = (self.text_at(start), last + last_len);
+            for _ in 0..needle.lead {
+                let Some(c) = hidden(self.text[..lead].chars().next_back()) else {
+                    break;
+                };
+                lead -= c.len_utf8();
+            }
+            for _ in 0..needle.trail {
+                let Some(c) = hidden(self.text[tail..].chars().next()) else {
+                    break;
+                };
+                tail += c.len_utf8();
+            }
+            spans.push((lead, tail));
             from = if overlap {
                 start
                     + self.folded[start..]
