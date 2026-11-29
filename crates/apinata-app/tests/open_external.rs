@@ -784,9 +784,12 @@ fn a_restored_page_whose_secrets_are_unknown_is_not_opened(cx: &mut TestAppConte
 fn an_image_source_holding_a_secret_is_not_written(cx: &mut TestAppContext) {
     use base64::Engine as _;
     let packed = base64::engine::general_purpose::STANDARD.encode(SECRET);
+    // Shifted by a byte, the secret's base64 never shows in the URL; only its bytes hold it.
+    let shifted = base64::engine::general_purpose::STANDARD.encode(format!("x{SECRET}"));
     let page = format!(
         "<p>a <img alt=\"one\" src=\"data:image/png,s3cr3t&#45;value-123\"></p>\
-         <p>b <img alt=\"two\" src=\"data:image/png;base64,{packed}\"></p>"
+         <p>b <img alt=\"two\" src=\"data:image/png;base64,{packed}\"></p>\
+         <p>c <img alt=\"three\" src=\"data:image/png;base64,{shifted}\"></p>"
     );
     let (result, _keep) = secret_send(cx, "text/html", page);
     let base = tempfile::tempdir().unwrap();
@@ -798,10 +801,11 @@ fn an_image_source_holding_a_secret_is_not_written(cx: &mut TestAppContext) {
     let written = std::fs::read_to_string(&seen[0]).unwrap();
     assert!(!written.contains(SECRET), "{written}");
     assert!(!written.contains(&packed), "{written}");
+    assert!(!written.contains(&shifted), "{written}");
     // Each image falls back to its alt text.
     let drawn = drawn_text(&written);
     assert!(
-        drawn.contains("a one") && drawn.contains("b two"),
+        drawn.contains("a one") && drawn.contains("b two") && drawn.contains("c three"),
         "{drawn}"
     );
 }

@@ -952,3 +952,53 @@ fn the_find_bar_closes_when_a_body_lands_in_the_preview(cx: &mut TestAppContext)
     assert!(cx.update(|cx| view.read(cx).previewing()));
     assert!(!cx.update(|cx| view.read(cx).find_open()));
 }
+
+// Masks `needle` wherever it occurs ignoring ASCII case, as the app's redactor matches.
+fn masking_ignoring_case(needle: &'static str) -> impl Fn(&str) -> String {
+    move |t: &str| {
+        let lower = t.to_ascii_lowercase();
+        let mut out = String::new();
+        let mut at = 0;
+        while let Some(found) = lower[at..].find(needle) {
+            out.push_str(&t[at..at + found]);
+            out.push_str("[redacted]");
+            at += found + needle.len();
+        }
+        out.push_str(&t[at..]);
+        out
+    }
+}
+
+// The bytes `body` packed as a PNG data: URL.
+fn png_uri(body: &[u8]) -> String {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(body);
+    format!("data:image/png;base64,{data}")
+}
+
+// The in-app preview draws an image as pixels, so a short secret matching a chunk name
+// inside its bytes, as `text` matches `tEXt`, must not hide it.
+#[test]
+fn the_in_app_preview_keeps_an_image_whose_bytes_match_a_secret() {
+    let uri = png_uri(b"\x89PNG\r\n\x1a\n\0\0\0\x05tEXtk\0v");
+    let redact = masking_ignoring_case("text");
+    assert_eq!(redact(&uri), uri, "the URL itself holds no secret");
+    let page = html_preview::prepare(&format!(r#"<img alt="logo" src="{uri}">"#), &redact)
+        .expect("the page parses");
+    assert_eq!(page.markdown, format!("![logo]({uri})\n"));
+}
+
+// The browser copy can be saved and read back, so a secret in an image's decoded bytes drops
+// the image even when its base64 never spells the secret's own base64.
+#[test]
+fn the_browser_copy_drops_an_image_whose_bytes_hold_a_secret() {
+    let uri = png_uri(b"\x89PNG xs3cret-value");
+    let redact = masking_ignoring_case("s3cret-value");
+    assert_eq!(redact(&uri), uri, "the URL itself holds no secret");
+    let html = format!(r#"<p>a <img alt="logo" src="{uri}"></p>"#);
+    let page = html_preview::prepare_for_browser(&html, &redact).expect("the page parses");
+    assert_eq!(page.markdown, "a logo\n");
+    // The in-app preview draws the same image, whose bytes it never shows.
+    let page = html_preview::prepare(&html, &redact).expect("the page parses");
+    assert_eq!(page.markdown, format!("a ![logo]({uri})\n"));
+}
