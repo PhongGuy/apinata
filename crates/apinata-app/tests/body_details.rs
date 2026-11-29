@@ -185,10 +185,8 @@ fn opening_a_binary_body_shows_no_toast(cx: &mut TestAppContext) {
     let root = base.path().to_path_buf();
     cx.update(|cx| open_external::install(opener, root, cx));
     cx.run_until_parked();
-    let (win, _view) = host(
-        cx,
-        result(&[("content-type", "application/pdf")], "%PDF-1.4", false),
-    );
+    let (sent, _keep) = plain_send(cx, "application/pdf", b"%PDF-1.4");
+    let (win, _view) = host(cx, sent);
     let count = |cx: &mut TestAppContext| {
         cx.update_window(win, |_, w, cx| w.notifications(cx).len())
             .unwrap()
