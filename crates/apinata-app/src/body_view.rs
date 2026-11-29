@@ -99,6 +99,19 @@ pub const MASKED: &str = "[redacted]";
 /// The open button's tooltip for an HTML or SVG body.
 pub const OPEN_PAGE_TIP: &str = "Opens an inert copy in your browser: scripts, network loads and forms are blocked, and secrets stay redacted";
 
+/// The open button's tooltip for an HTML body when the request used secrets.
+pub const OPEN_PREVIEW_TIP: &str = "Opens the preview in your browser, inert and with secrets redacted; the page's own styling is left out, since it could put a secret back together";
+
+/// The open button's tooltip for an SVG body when the request used secrets.
+pub const SVG_SECRET_TIP: &str =
+    "This image could show a secret from the request, so it does not open in the browser";
+
+/// The open button's tooltip for an HTML or SVG body whose send's secrets are not known.
+pub const UNSENT_OPEN_TIP: &str = "This response was not sent in this session, so it could hold a secret that cannot be hidden; send the request again to open it in the browser";
+
+/// The line atop a page opened as the preview's simplified copy.
+pub const SIMPLIFIED_NOTE: &str = open_external::SIMPLIFIED_NOTE;
+
 /// Why a kept body's eye cannot reveal anything: secret values are never saved.
 pub const SCRUBBED_TIP: &str = "Secret values are not saved, so they cannot be shown.";
 /// The toast a page handed to the browser shows.
@@ -740,10 +753,34 @@ impl BodyView {
         self.has_body() && (self.is_text() || matches!(self.shown, Shown::Binary(_)))
     }
 
+    /// The open button's tooltip: why it is locked, or what opening a page does.
+    pub fn open_tooltip(&self) -> Option<&'static str> {
+        let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
+        self.open_lock().or(match self.browser_page()? {
+            BrowserPage::Html if secrets => Some(OPEN_PREVIEW_TIP),
+            _ => Some(OPEN_PAGE_TIP),
+        })
+    }
+
+    // Why the open button is locked: a cut body would open broken, a page whose send's
+    // secrets are unknown could show one, and an SVG drawn by the browser could put a secret
+    // split across its text back together.
+    fn open_lock(&self) -> Option<&'static str> {
+        if self.truncated() {
+            return Some("The body was cut at the size limit, so it cannot be opened");
+        }
+        let unknown = self.result.as_ref().is_some_and(|r| !r.secrets_known());
+        if unknown && self.browser_page().is_some() {
+            return Some(UNSENT_OPEN_TIP);
+        }
+        let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
+        (secrets && matches!(self.browser_page(), Some(BrowserPage::Svg))).then_some(SVG_SECRET_TIP)
+    }
+
     /// Whether the open button would act: a binary, HTML or UTF-8 SVG body that was not cut
     /// at the size limit, with an opener installed.
     pub fn can_open(&self, cx: &App) -> bool {
-        self.open_offered(cx) && !self.truncated()
+        self.open_offered(cx) && self.open_lock().is_none()
     }
 
     // The open button shows for these bodies even when cut, disabled, so the bar does not shift.
@@ -2655,7 +2692,22 @@ impl BodyView {
             Some(BrowserPage::Html) => open_external::open_page(
                 move || {
                     let text = result.response.as_ref().map_or("", |r| r.text());
-                    open_external::inert_html(&result.redact(text))
+                    if !result.secrets_known() {
+                        return Err("the secrets this response may hold are unknown".into());
+                    }
+                    if result.hides_nothing() {
+                        return Ok(open_external::inert_html(text));
+                    }
+                    // Markup, references and the page's own styling can put a split secret
+                    // back together in a browser, so a send with secrets opens as the
+                    // preview's masked text instead, or not at all.
+                    let redact = result.redactor_shown_as(html_preview::shown_forms);
+                    html_preview::prepare(&result.redact(text), &redact)
+                        .and_then(|page| open_external::simplified_html(&page.markdown, page.cut))
+                        .map(|body| open_external::inert_html(&body))
+                        .ok_or_else(|| {
+                            "the page could not be simplified to hide its secrets".into()
+                        })
                 },
                 cx,
             ),
@@ -2663,7 +2715,9 @@ impl BodyView {
                 move || {
                     let body = result.response.as_ref().map_or(&[][..], |r| r.body());
                     let svg = String::from_utf8_lossy(body);
-                    open_external::inert_svg_page(result.redact(&svg).as_bytes())
+                    Ok(open_external::inert_svg_page(
+                        result.redact(&svg).as_bytes(),
+                    ))
                 },
                 cx,
             ),
@@ -3997,8 +4051,8 @@ impl Render for BodyView {
             );
         }
         if !self.compact && self.open_offered(cx) {
-            // A cut body would open as a broken file, so it is offered but disabled.
-            let truncated = self.truncated();
+            // A cut body or an SVG that could show a secret is offered but disabled.
+            let locked = self.open_lock().is_some();
             let page = self.browser_page().is_some();
             let name = if page {
                 "Open in browser"
@@ -4006,14 +4060,12 @@ impl Render for BodyView {
                 "Open with system app"
             };
             let mut open = ui::icon_button("body-open", IconName::ExternalLink, name, None, cx)
-                .lock(truncated, cx)
+                .lock(locked, cx)
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.open_external(window, cx)),
                 );
-            if truncated {
-                open = open.tooltip("The body was cut at the size limit, so it cannot be opened");
-            } else if page {
-                open = open.tooltip(OPEN_PAGE_TIP);
+            if let Some(tip) = self.open_tooltip() {
+                open = open.tooltip(tip);
             }
             actions = actions.child(open);
         }
