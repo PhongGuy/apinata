@@ -65,8 +65,8 @@ pub enum LoadStop {
     },
 }
 
-/// What a load run measured. Holds no header, body or secret value; error messages may carry
-/// the request's redacted URL, and the refused host arrives redacted.
+/// What a load run measured. Holds no header, body or secret value; error messages carry no
+/// request URL, and the refused host arrives redacted.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LoadReport {

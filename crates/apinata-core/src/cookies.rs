@@ -968,6 +968,14 @@ impl CookieJar {
         self.revision.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// An in-memory copy of this jar's cookies that records nothing and saves nowhere.
+    pub(crate) fn detached(&self) -> CookieJar {
+        CookieJar {
+            store: RwLock::new(self.read().clone()),
+            ..CookieJar::default()
+        }
+    }
+
     /// An in-memory copy of this jar's cookies that records every change made to it, so a send
     /// can read a frozen view while its changes wait to be replayed here in plan order.
     pub(crate) fn overlay(&self) -> CookieJar {
