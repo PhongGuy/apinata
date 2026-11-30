@@ -1,9 +1,12 @@
 //! Fetching a PAC script: directly over http(s) or from disk, bounded in size and time.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use tokio::io::AsyncReadExt;
 use url::Url;
@@ -11,6 +14,7 @@ use url::Url;
 use super::PacSource;
 use crate::document::open_regular_async;
 use crate::execute::chain;
+use crate::host_guard::{HostPolicy, Lookup, judge};
 use crate::network::read_ca;
 
 /// How a PAC file is fetched: the TLS settings of the send, plus fixed size and time bounds.
@@ -21,6 +25,21 @@ pub(crate) struct FetchOptions {
     pub(crate) keep_default_roots: bool,
     pub(crate) timeout: Duration,
     pub(crate) max_bytes: u64,
+    /// A load user's gate and lookup; set, the fetch resolves names through that lookup.
+    pub(crate) gate: Option<FetchGate>,
+}
+
+/// The host policy a gated fetch judges its hops by, and the lookup its names resolve through.
+#[derive(Clone)]
+pub(crate) struct FetchGate {
+    pub(crate) policy: HostPolicy,
+    pub(crate) lookup: Arc<dyn Lookup>,
+}
+
+impl std::fmt::Debug for FetchGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FetchGate")
+    }
 }
 
 impl FetchOptions {
@@ -32,6 +51,15 @@ impl FetchOptions {
             keep_default_roots,
             timeout: Duration::from_secs(5),
             max_bytes: 1 << 20,
+            gate: None,
+        }
+    }
+
+    /// These options judged by `policy`, resolving names through `lookup`.
+    pub(crate) fn gated(self, policy: HostPolicy, lookup: Arc<dyn Lookup>) -> Self {
+        FetchOptions {
+            gate: Some(FetchGate { policy, lookup }),
+            ..self
         }
     }
 }
@@ -105,11 +133,19 @@ async fn download(url: Url, opts: &FetchOptions) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
-/// A one-off client that never uses a proxy and follows at most 3 redirects, all to http(s).
+/// A one-off client that never uses a proxy and follows at most 3 redirects, all to http(s);
+/// under a gate, only to hosts the gate passes.
 fn client(opts: &FetchOptions) -> Result<Client, String> {
-    let policy = Policy::custom(|attempt| {
+    let gate = opts.gate.as_ref().map(|g| Arc::clone(&g.policy));
+    let policy = Policy::custom(move |attempt| {
+        // Judged by URL, so an IP literal the resolver never sees is caught too.
+        let refused = gate
+            .as_ref()
+            .and_then(|policy| judge(attempt.url(), policy).err());
         if !matches!(attempt.url().scheme(), "http" | "https") {
             attempt.error("redirect to a non-http URL")
+        } else if let Some(host) = refused {
+            attempt.error(format!("redirect to unconfirmed host {host}"))
         } else if attempt.previous().len() > 3 {
             attempt.error("too many redirects")
         } else {
@@ -123,6 +159,9 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
         .timeout(opts.timeout)
         .tls_danger_accept_invalid_certs(opts.insecure)
         .redirect(policy);
+    if let Some(gate) = &opts.gate {
+        builder = builder.dns_resolver(ViaLookup(Arc::clone(&gate.lookup)));
+    }
     if let Some(path) = &opts.ca_file {
         let roots = read_ca(path).map_err(|e| e.to_string())?;
         builder = if opts.keep_default_roots {
@@ -134,9 +173,25 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
     builder.build().map_err(chain)
 }
 
+/// Resolves each name through a load user's lookup, so the fetch sees the addresses its sends do.
+struct ViaLookup(Arc<dyn Lookup>);
+
+impl Resolve for ViaLookup {
+    fn resolve(&self, name: Name) -> Resolving {
+        let (lookup, host) = (Arc::clone(&self.0), name.as_str().to_owned());
+        Box::pin(async move {
+            let ips = lookup.lookup(host).await?;
+            // Port 0 is replaced by the URL's port.
+            let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+            Ok(addrs)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load::testkit::{Recording, names};
     use std::time::Instant;
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -223,6 +278,30 @@ mod tests {
             .await
             .expect_err("four redirects");
         assert!(err.contains("redirect"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_gated_fetch_never_follows_a_redirect_to_a_host_the_gate_refuses() {
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        let away = format!("http://evil.test:{port}/evil.pac");
+        Mock::given(path("/p.pac"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
+            .mount(&server)
+            .await;
+        Mock::given(path("/evil.pac"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("followed"))
+            .expect(0)
+            .mount(&server)
+            .await;
+        // Both names answer 127.0.0.1, so only the gate can keep the fetch off evil.test.
+        let lookup = Arc::new(Recording::default());
+        let policy: HostPolicy = Arc::new(|host: &str| host == "pac.test");
+        let gated = opts().gated(policy, Arc::clone(&lookup) as Arc<dyn Lookup>);
+        let got = fetch(&source(&format!("http://pac.test:{port}/p.pac")), &gated).await;
+        let err = got.expect_err("the redirect leaves the gate");
+        assert!(err.contains("evil.test"), "{err}");
+        assert_eq!(names(&lookup), ["pac.test"]);
     }
 
     #[tokio::test]
