@@ -168,9 +168,18 @@ pub fn open_with(args: &RunArgs, keychain: Arc<dyn SecretStore>) -> anyhow::Resu
     Ok(target)
 }
 
+/// Tell the user how many requests `--tests-only` left out, if any.
+pub(crate) fn note_untested(plan: &RunPlan) {
+    let dropped = plan.untested_dropped();
+    if dropped > 0 {
+        let noun = if dropped == 1 { "request" } else { "requests" };
+        eprintln!("Skipped {dropped} {noun} without tests");
+    }
+}
+
 /// A run whose plan selects no request; the caller still owes a JSON reader an empty report.
 #[derive(Debug)]
-pub struct NothingToRun(String);
+pub struct NothingToRun(pub(crate) String);
 
 impl std::fmt::Display for NothingToRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -181,7 +190,7 @@ impl std::fmt::Display for NothingToRun {
 impl std::error::Error for NothingToRun {}
 
 /// The filter `--tags` and `--exclude-tags` ask for.
-fn tag_filter(args: &RunArgs) -> TagFilter {
+pub(crate) fn tag_filter(args: &RunArgs) -> TagFilter {
     let parse = |list: &Option<String>| {
         list.as_deref()
             .map(TagFilter::parse_list)
@@ -337,11 +346,7 @@ pub async fn run(
     target.plan = target
         .plan
         .parallel(args.parallel as usize, &target.ctx, !args.no_scripts)?;
-    let dropped = target.plan.untested_dropped();
-    if dropped > 0 {
-        let noun = if dropped == 1 { "request" } else { "requests" };
-        eprintln!("Skipped {dropped} {noun} without tests");
-    }
+    note_untested(&target.plan);
     let data = data_file(args)?;
     let example = crate::example_cmd::plan(args, &target, data.as_ref())?;
     let har = crate::har_cmd::plan(args, &target, data.as_ref());

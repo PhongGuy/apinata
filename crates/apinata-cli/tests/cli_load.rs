@@ -356,3 +356,64 @@ fn run_help_documents_load_mode() {
         assert!(help.contains(needle), "{needle} missing from:\n{help}");
     }
 }
+
+#[test]
+fn a_load_run_that_matches_no_tag_says_so_as_a_plain_run_does() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let (plain_code, _, plain_err) = load(dir.path(), &["--tags", "nope"]);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "1", "--tags", "nope"],
+    );
+    assert_eq!(plain_code, 3, "{plain_err}");
+    assert_eq!(code, 3, "{stderr}");
+    assert_eq!(stderr, plain_err);
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tests_only_names_the_requests_it_left_out() {
+    let server = server().await;
+    let url = format!("{}/ok", server.uri());
+    let tested = get("Tested", 1, &url, &check("res.status", "eq", "200"));
+    let untested = get("Untested", 2, &url, "");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("tested.yml", tested.as_str()),
+        ("untested.yml", untested.as_str()),
+    ]);
+    let (code, _, stderr) = load(
+        dir.path(),
+        &["--users", "1", "--iterations", "1", "--tests-only"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("Skipped 1 request without tests"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fail_on_status_judges_each_load_request() {
+    let server = server().await;
+    // The mock answers an unmounted path with 404, and the request asserts nothing of its own.
+    let request = get("Missing", 1, &format!("{}/missing", server.uri()), "");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("missing.yml", request.as_str()),
+    ]);
+    let args = ["--users", "2", "--iterations", "2", "--format", "json"];
+    let (code, stdout, stderr) = load(dir.path(), &args);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json_of(&stdout)["counts"]["failed"], 0);
+    let mut judged = args.to_vec();
+    judged.push("--fail-on-status");
+    let (code, stdout, stderr) = load(dir.path(), &judged);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        json_of(&stdout)["counts"]["failed"]
+            .as_u64()
+            .expect("failed")
+            > 0
+    );
+}

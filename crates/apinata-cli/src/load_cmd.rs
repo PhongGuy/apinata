@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use apinata_core::{CancelHandle, Executor, LoadError, LoadEvent, LoadOptions};
 
-use crate::run::{base_exec, base_options, data_file};
+use crate::run::{NothingToRun, base_exec, base_options, data_file, note_untested, tag_filter};
 use crate::watch::Interrupt;
 use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
 
@@ -41,6 +41,11 @@ pub(crate) async fn run(args: &RunArgs) -> u8 {
 /// a plain send's settings and pre-checks, then hand the run to core.
 async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
     let target = crate::run::open(args)?;
+    // The same empty-plan refusal and notice as a plain run, so a mistyped tag reads the same.
+    if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
+        return Err(NothingToRun(message).into());
+    }
+    note_untested(&target.plan);
     let exec = Arc::new(Executor::new(base_exec(args))?);
     let options = base_options(args, data_file(args)?);
     let users = args
