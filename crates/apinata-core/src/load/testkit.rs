@@ -108,3 +108,24 @@ pub(crate) fn gate(hosts: &[&str]) -> LoadGate {
 pub(crate) fn jar() -> Arc<crate::CookieJar> {
     Arc::new(crate::CookieJar::default())
 }
+
+/// A TCP forwarder on 127.0.0.1 to `to` that counts every connection it accepts; returns its
+/// port. Its tasks live on the test's runtime, so they stop when the test ends.
+pub(crate) async fn forward(
+    to: std::net::SocketAddr,
+    accepts: Arc<std::sync::atomic::AtomicUsize>,
+) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            accepts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(to).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            });
+        }
+    });
+    port
+}

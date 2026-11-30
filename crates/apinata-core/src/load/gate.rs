@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::host_guard::HostPolicy;
 use crate::trust::normalize_host;
+use crate::{ExecError, OAuth2Error, RequestResult, RunError};
 
 /// The confirmed hosts a load user may reach, normalised once; loopback and local names pass
 /// without it, as under any host policy.
@@ -35,14 +36,30 @@ impl LoadGate {
     }
 }
 
+/// The host a gate or policy refused in `result`: its error first (also under OAuth2), then
+/// its script sends; the engine stops the run on it.
+pub(crate) fn gate_refusal(result: &RequestResult) -> Option<String> {
+    let refused = |e: &ExecError| match e {
+        ExecError::HostNotAllowed { host, .. } | ExecError::ProxyNotAllowed { host, .. } => {
+            Some(host.clone())
+        }
+        _ => None,
+    };
+    let in_error = match &result.error {
+        Some(RunError::Exec(e) | RunError::OAuth2(OAuth2Error::Exec(e))) => refused(e),
+        _ => None,
+    };
+    in_error.or_else(|| result.script_refusals().iter().find_map(refused))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ContextOptions;
     use crate::load::testkit::{
-        ROOT, custom_proxy, gate, jar, names, ok_server, recorded, resolved_in, root_with,
+        ROOT, custom_proxy, forward, gate, jar, names, ok_server, recorded, resolved_in, root_with,
     };
-    use crate::{ContextOptions, ExecError};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -150,5 +167,108 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), 200);
         assert_eq!(names(&lookup), ["api.test"]);
+    }
+
+    #[tokio::test]
+    async fn a_gated_user_keeps_one_connection_per_host() {
+        let server = ok_server().await;
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let a = forward(*server.address(), Arc::clone(&accepts)).await;
+        let b = forward(*server.address(), Arc::clone(&accepts)).await;
+        let (parent, _) = recorded(Some(Arc::new(|_: &str| true)));
+        let user = parent.load_user(jar(), gate(&[]));
+        let (_da, to_a) = resolved_in(
+            ROOT,
+            &format!("http://127.0.0.1:{a}/ok"),
+            ContextOptions::new(),
+        );
+        let (_db, to_b) = resolved_in(
+            ROOT,
+            &format!("http://127.0.0.1:{b}/ok"),
+            ContextOptions::new(),
+        );
+        for _ in 0..3 {
+            assert_eq!(user.send(&to_a).await.unwrap().status(), 200);
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        for _ in 0..3 {
+            assert_eq!(user.send(&to_b).await.unwrap().status(), 200);
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_parent_under_a_host_policy_connects_for_every_send() {
+        let server = ok_server().await;
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let a = forward(*server.address(), Arc::clone(&accepts)).await;
+        let (parent, _) = recorded(Some(Arc::new(|_: &str| true)));
+        let (_d, to_a) = resolved_in(
+            ROOT,
+            &format!("http://127.0.0.1:{a}/ok"),
+            ContextOptions::new(),
+        );
+        for _ in 0..3 {
+            assert_eq!(parent.send(&to_a).await.unwrap().status(), 200);
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_refusal_is_found_in_the_error_or_under_oauth2() {
+        let refused = ExecError::HostNotAllowed {
+            hop: 1,
+            host: "auth.test".into(),
+            mapped_from: None,
+        };
+        let blank = || {
+            crate::RequestResult::from_parts(
+                crate::ItemPath::new("a.yml").unwrap(),
+                "a",
+                crate::Outcome::Errored,
+                None,
+                Vec::new(),
+            )
+        };
+        let mut nested = blank();
+        nested.error = Some(crate::RunError::OAuth2(crate::OAuth2Error::Exec(refused)));
+        assert_eq!(gate_refusal(&nested).as_deref(), Some("auth.test"));
+        let mut other = blank();
+        other.error = Some(crate::RunError::Exec(ExecError::Transport {
+            url: "http://127.0.0.1/".into(),
+            message: "reset".into(),
+        }));
+        assert_eq!(gate_refusal(&other), None);
+        assert_eq!(gate_refusal(&blank()), None);
+    }
+
+    #[tokio::test]
+    async fn a_secret_host_is_refused_under_a_gate_before_any_lookup() {
+        let (parent, lookup) = recorded(None);
+        let user = parent.load_user(jar(), gate(&["api.test"]));
+        let opts = ContextOptions::new().sensitive_env_var("h", "api.test");
+        let (_d, r) = resolved_in(ROOT, "http://{{h}}:9/ok", opts);
+        let err = user.send(&r).await.unwrap_err();
+        assert!(
+            matches!(&err, ExecError::SecretInHost { host } if !host.contains("api.test")),
+            "{err:?}"
+        );
+        assert!(names(&lookup).is_empty(), "{:?}", names(&lookup));
+    }
+
+    #[tokio::test]
+    async fn a_secret_proxy_is_refused_under_a_gate_before_any_lookup() {
+        let server = ok_server().await;
+        let root = root_with(&custom_proxy("{{process.env.H}}", "3128"));
+        let opts = ContextOptions::new().process_env([("H", "proxy.test")]);
+        let (_d, r) = resolved_in(&root, &format!("{}/ok", server.uri()), opts);
+        let (parent, lookup) = recorded(None);
+        let err = parent
+            .load_user(jar(), gate(&["proxy.test"]))
+            .send(&r)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ExecError::SecretInProxy), "{err:?}");
+        assert!(names(&lookup).is_empty(), "{:?}", names(&lookup));
     }
 }
