@@ -3,7 +3,7 @@
 use crate::script_support;
 
 use apinata_core::{
-    Outcome, RefusalReason, RequestResult, ScriptCapability, ScriptFs, ScriptPhase,
+    ContextOptions, Outcome, RefusalReason, RequestResult, ScriptCapability, ScriptFs, ScriptPhase,
 };
 use script_support::*;
 
@@ -439,7 +439,7 @@ while (true) {}"#;
             ),
         )
         .expect("request");
-        let hold = std::time::Duration::from_millis(1500);
+        let hold = std::time::Duration::from_millis(3000);
         let start = std::time::Instant::now();
         let hog = tokio::task::spawn_blocking(move || std::thread::sleep(hold));
         let opts = apinata_core::RunOptions::new().scripts(
@@ -466,4 +466,108 @@ while (true) {}"#;
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     });
+}
+
+const SECRET: &str = "S3cret-tok-77";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_holding_a_secret_is_refused_without_quoting_it() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = format!(
+        "{TRY}{}",
+        r#"const fs = require("fs");
+const v = bru.getEnvVar("tok");
+t(() => fs.writeFileSync("out/a.json", JSON.stringify({ token: v })));
+t(() => fs.writeFileSync("out/b.txt", Buffer.from(v).toString("base64")));
+t(() => fs.appendFileSync("out/c.txt", "x" + v));
+fs.writeFileSync("out/ok.txt", "nothing secret");
+console.log(fs.existsSync("out/a.json"), fs.existsSync("out/b.txt"), fs.existsSync("out/c.txt"), fs.existsSync("out/ok.txt"));"#
+    );
+    let ctx = ContextOptions::new().sensitive_env_var("tok", SECRET);
+    let result = send_fs_with(
+        dir.path(),
+        &script("tests", &code),
+        ScriptFs::ReadWrite("out".into()),
+        ctx,
+    )
+    .await;
+    let lines = console(&result);
+    assert_eq!(
+        lines,
+        [
+            "log:true EACCES writing out/a.json is refused: it holds the value of secret variable tok",
+            "log:true EACCES writing out/b.txt is refused: it holds the value of secret variable tok",
+            "log:true EACCES writing out/c.txt is refused: it holds the value of secret variable tok",
+            "log:false false false true",
+        ]
+    );
+    assert!(lines.iter().all(|l| !l.contains(SECRET)));
+    assert_eq!(
+        refusals(&result),
+        [(
+            ScriptCapability::Files,
+            ScriptPhase::Tests,
+            RefusalReason::Secret
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_under_four_characters_is_not_matched() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"require("fs").writeFileSync("out/pin.txt", bru.getEnvVar("pin"));"#;
+    let ctx = ContextOptions::new().sensitive_env_var("pin", "abc");
+    let result = send_fs_with(
+        dir.path(),
+        &script("tests", code),
+        ScriptFs::ReadWrite("out".into()),
+        ctx,
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/pin.txt")).unwrap(),
+        "abc",
+        "{:?}",
+        console(&result)
+    );
+    assert!(result.capability_refusals().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_is_refused_when_the_secret_set_cannot_be_built() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("out/keep", ""),
+        (
+            "r.yml",
+            &scripted(
+                "R",
+                "http://127.0.0.1:9/{{nope}}",
+                &script(
+                    "before-request",
+                    "try { require(\"fs\").writeFileSync(\"out/a.txt\", \"x\"); } catch (e) { console.log(e.code, e.message); }",
+                ),
+                "",
+            ),
+        ),
+    ]);
+    let opts = apinata_core::RunOptions::new().scripts(
+        apinata_core::ScriptOptions::new()
+            .enabled(true)
+            .files(ScriptFs::ReadWrite("out".into())),
+    );
+    let result = send(dir.path(), "r.yml", opts).await;
+    let lines = console(&result);
+    assert!(
+        lines.iter().any(|l| l.starts_with(
+            "log:EACCES writing out/a.txt is refused: cannot check the write for secret values: "
+        )),
+        "{lines:?}"
+    );
+    assert!(!dir.path().join("out/a.txt").exists());
+    assert!(refusals(&result).contains(&(
+        ScriptCapability::Files,
+        ScriptPhase::PreRequest,
+        RefusalReason::Secret
+    )));
 }

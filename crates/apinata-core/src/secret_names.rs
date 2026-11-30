@@ -164,7 +164,7 @@ impl NamedSecret {
         }
     }
 
-    fn named(&self) -> bool {
+    pub(crate) fn named(&self) -> bool {
         self.placeholder != REDACTED
     }
 }

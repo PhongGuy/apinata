@@ -26,6 +26,7 @@ pub(crate) enum Refused {
     Path,
     ReadOnly,
     Limit,
+    Secret,
 }
 
 /// A Node-shaped file error: `code` like `ENOENT`, the full message, and the refusal it records.
@@ -73,6 +74,15 @@ impl FsError {
             code: "EACCES",
             message: format!("writing {rel} is refused: {reason}"),
             refused: Some(Refused::Path),
+        }
+    }
+
+    /// A write refused because its data holds, or may hold, a secret value.
+    pub(crate) fn secret_refusal(rel: &str, reason: &str) -> Self {
+        Self {
+            code: "EACCES",
+            message: format!("writing {rel} is refused: {reason}"),
+            refused: Some(Refused::Secret),
         }
     }
 
@@ -184,6 +194,12 @@ impl FsScope {
             return Err(FsError::limit("open", &w.target.rel));
         }
         w.replace(data)
+    }
+
+    /// Checks a write or append at `given` as either call would, touching nothing, and
+    /// returns the path as messages print it.
+    pub(crate) fn check_write(&self, given: &str) -> Result<String, FsError> {
+        self.write_target(given, "open").map(|w| w.target.rel)
     }
 
     /// The refusal of a write at `given` whose data is already known to exceed the cap: a

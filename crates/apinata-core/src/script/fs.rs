@@ -13,6 +13,8 @@ use super::engine::Installer;
 use super::fs_rules::{check_write_folder, relative_path};
 use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
 use super::host::{HostState, PhaseLive};
+use crate::secret_names::{NamedSecret, bytes_hold_secret, derived_secrets, known_secrets};
+
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
 
 const FS_JS: &str = include_str!("fs.js");
@@ -202,6 +204,7 @@ pub(crate) fn dispatch(
                     Refused::Path => RefusalReason::Path,
                     Refused::ReadOnly => RefusalReason::ReadOnly,
                     Refused::Limit => RefusalReason::Limit,
+                    Refused::Secret => RefusalReason::Secret,
                 });
             }
         })
@@ -230,10 +233,14 @@ pub(crate) fn dispatch(
             s.readdir(path).map(|names| json!({ "v": names }))
         }),
         "write" => answer("open", &|s| {
-            s.write(path, &written(s, path, encoded)?).map(done)
+            let data = written(s, path, encoded)?;
+            refuse_secrets(state, &s.check_write(path)?, &data)?;
+            s.write(path, &data).map(done)
         }),
         "append" => answer("open", &|s| {
-            s.append(path, &written(s, path, encoded)?).map(done)
+            let data = written(s, path, encoded)?;
+            refuse_secrets(state, &s.check_write(path)?, &data)?;
+            s.append(path, &data).map(done)
         }),
         "mkdir" => {
             let recursive = args
@@ -269,9 +276,44 @@ fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsErro
     })
 }
 
+/// Refuses data bound for `rel` that holds any secret the send knows of: the request's own,
+/// its context's, and the sensitive values the scripts read. The set is built per call, since
+/// scripts change the context; when it cannot be built the write is refused unchecked.
+fn refuse_secrets(state: &HostState, rel: &str, data: &[u8]) -> Result<(), FsError> {
+    let mut secrets = known_secrets(&state.request, &state.ctx).map_err(|e| {
+        let reason = format!("cannot check the write for secret values: {e}");
+        FsError::secret_refusal(rel, &reason)
+    })?;
+    let sensitive = (state.sensitive.lock())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    secrets.extend(derived_secrets(&sensitive));
+    match secret_reason(data, &secrets) {
+        Some(reason) => Err(FsError::secret_refusal(rel, &reason)),
+        None => Ok(()),
+    }
+}
+
+/// Why `data` may not be written, naming the first secret it holds when that secret is a
+/// variable; `None` when it holds none. Never quotes the value or where it sits.
+fn secret_reason(data: &[u8], secrets: &[NamedSecret]) -> Option<String> {
+    if !bytes_hold_secret(data, secrets) {
+        return None;
+    }
+    // The whole set matched; one secret at a time finds which to name.
+    let hit = secrets
+        .iter()
+        .find(|s| bytes_hold_secret(data, std::slice::from_ref(s)));
+    Some(match hit {
+        Some(s) if s.named() => format!("it holds the value of secret variable {}", s.label()),
+        _ => "it holds a secret value".to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret_names::derived_secrets;
     use std::path::PathBuf;
     use tempfile::TempDir;
 
@@ -303,5 +345,15 @@ mod tests {
         let (_d, s) = scope(Access::Read);
         let e = written(&s, "out/a.txt", &oversized()).unwrap_err();
         assert_eq!(e.refused, Some(Refused::ReadOnly), "{}", e.message);
+    }
+
+    #[test]
+    fn a_derived_secret_is_named_only_as_a_secret_value() {
+        let secrets = derived_secrets(&["S3cret-derived-9".to_owned()]);
+        assert_eq!(
+            secret_reason(b"x S3cret-derived-9 y", &secrets).as_deref(),
+            Some("it holds a secret value")
+        );
+        assert_eq!(secret_reason(b"nothing here", &secrets), None);
     }
 }
