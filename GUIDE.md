@@ -722,18 +722,25 @@ finish and then count as interrupted.
 Local hosts (`localhost`, a name under `.localhost`, and loopback addresses such
 as `127.0.0.1` and `::1`) need no confirmation. Every other host the requests
 reach must be confirmed with `--load-host`, so a load test cannot be pointed at
-someone else's server by accident. Before anything is sent, the run checks the
-hosts of every request and exits 3 when one is not confirmed, naming the flags
-that would confirm it:
+someone else's server by accident. That includes the host of a `--proxy-pac`
+URL, since every send may fetch the PAC file; a local one or a file on disk
+needs no confirmation. Before anything is sent, the run checks the hosts of
+every request and exits 3 when one is not confirmed, naming the flags that
+would confirm it:
 
 ```text
 error: a load run reaches only local hosts and the hosts confirmed for it; not confirmed: api.example.com
 hint: confirm with --load-host api.example.com
 ```
 
+A host that comes from a secret value is shown as `[redacted]` and left out of
+the flags. Confirm it by passing that value to `--load-host`.
+
 A redirect to a host that is not confirmed is refused when it happens. It stops
 the run, prints the report so far ending in ``Stopped: host `api.example.com` is
 not confirmed for this load run``, and exits 1.
+A PAC file is never fetched through a redirect to a host that is not
+confirmed; that fetch fails and the request goes direct.
 
 One line on stderr says the test has started. Ctrl+C stops it: requests in
 flight get the same 10 seconds, the report so far prints, and the run exits 130.

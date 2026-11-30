@@ -9,6 +9,9 @@ use crate::run::{NothingToRun, base_exec, base_options, data_file, note_untested
 use crate::watch::Interrupt;
 use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
 
+/// The placeholder core puts where a secret value would appear.
+const REDACTED: &str = "[redacted]";
+
 /// Run the collection as `--users` virtual users, print the load report as the plain path prints
 /// its report, and return the exit code: the report's own, or 3 for a refusal or a failed write.
 pub(crate) async fn run(args: &RunArgs) -> u8 {
@@ -27,10 +30,21 @@ pub(crate) async fn run(args: &RunArgs) -> u8 {
         }
         Err(e) => {
             eprintln!("error: {e:#}");
-            // Name the exact flags that would confirm the refused hosts, one flag per refused host.
+            // Name the exact flags that would confirm the refused hosts. A host spelled by a secret
+            // comes back redacted, which is no usable flag, so it only gets a word on how.
             if let Some(LoadError::UnconfirmedHosts { hosts }) = e.downcast_ref::<LoadError>() {
-                let flags: Vec<String> = hosts.iter().map(|h| format!("--load-host {h}")).collect();
-                eprintln!("hint: confirm with {}", flags.join(" "));
+                let (secret, named): (Vec<&String>, Vec<&String>) =
+                    hosts.iter().partition(|h| h.contains(REDACTED));
+                if !named.is_empty() {
+                    let flags: Vec<String> =
+                        named.iter().map(|h| format!("--load-host {h}")).collect();
+                    eprintln!("hint: confirm with {}", flags.join(" "));
+                }
+                if !secret.is_empty() {
+                    eprintln!(
+                        "hint: a host from a secret value must be confirmed by passing that value to --load-host"
+                    );
+                }
             }
             EXIT_USAGE
         }

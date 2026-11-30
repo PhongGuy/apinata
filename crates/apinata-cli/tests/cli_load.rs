@@ -234,6 +234,114 @@ fn an_unconfirmed_remote_host_is_refused_with_the_flags_that_confirm_it() {
     assert!(!stderr.contains("Load test running"), "{stderr}");
 }
 
+#[test]
+fn an_unconfirmed_pac_host_is_refused_with_the_flag_that_confirms_it() {
+    let dir = collection("http://127.0.0.1:9/a", 1);
+    let pac = ["--proxy-pac", "http://pac.remote.test/p.pac"];
+    let (code, _, stderr) = load(
+        dir.path(),
+        &[&["--users", "2", "--iterations", "2"][..], &pac].concat(),
+    );
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("not confirmed: pac.remote.test"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: confirm with --load-host pac.remote.test"),
+        "{stderr}"
+    );
+}
+
+const SECRET_ENV: &str =
+    "name: dev\nvariables:\n  - name: sub\n    secret: true\n  - name: token\n    secret: true\n";
+
+/// A collection whose requests take their host from the secret `sub` and send the secret
+/// `token` as a header: `/ok` on `port`, then a refused connection on port 1.
+fn secret_collection(host: &str, port: u16) -> TempDir {
+    let request = |name: &str, seq: u32, url: String| {
+        format!(
+            "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: GET\n  url: \"{url}\"\n  headers:\n    - name: X-Token\n      value: \"{{{{token}}}}\"\n"
+        )
+    };
+    let ok = request("ok", 1, format!("http://{host}:{port}/ok"));
+    let down = request("down", 2, format!("http://{host}:1/down"));
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", SECRET_ENV),
+        ("ok.yml", &ok),
+        ("down.yml", &down),
+    ])
+}
+
+#[test]
+fn a_host_from_a_secret_is_left_out_of_the_flags_and_its_value_never_shown() {
+    let dir = secret_collection("{{sub}}", 9);
+    let args = [
+        "--users",
+        "2",
+        "--iterations",
+        "2",
+        "--env",
+        "dev",
+        "--env-var",
+        "sub=sub-canary-3e8b.test",
+        "--env-var",
+        "token=tok-canary-91c2",
+    ];
+    let (code, stdout, stderr) = load(dir.path(), &args);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(!stderr.contains("--load-host [redacted]"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "a host from a secret value must be confirmed by passing that value to --load-host"
+        ),
+        "{stderr}"
+    );
+    assert!(!(stdout + &stderr).contains("canary"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secret_values_reach_no_output_and_no_report_of_a_load_run() {
+    let s = server().await;
+    let dir = secret_collection("{{sub}}.localhost", s.address().port());
+    let json_file = dir.path().join("load.json");
+    let secrets = [
+        "--env",
+        "dev",
+        "--env-var",
+        "sub=sub-canary-3e8b",
+        "--env-var",
+        "token=tok-canary-91c2",
+    ];
+    let base = ["--users", "2", "--iterations", "4"];
+    let reporter = ["--reporter-json", json_file.to_str().unwrap()];
+    let text = load(dir.path(), &[&base[..], &secrets, &reporter].concat());
+    let json = load(
+        dir.path(),
+        &[&base[..], &secrets, &["--format", "json"]].concat(),
+    );
+    // The down request errors with its URL in the message, so the redaction is exercised.
+    assert_eq!((text.0, json.0), (1, 1), "{}{}", text.2, json.2);
+    assert!(text.1.contains("down.yml"), "{}", text.1);
+    let file = std::fs::read_to_string(&json_file).expect("the reporter file");
+    let seen = s.received_requests().await.unwrap();
+    assert!(seen.iter().any(|r| {
+        r.headers
+            .get("x-token")
+            .is_some_and(|v| v == "tok-canary-91c2")
+    }));
+    for (what, out) in [
+        ("text stdout", &text.1),
+        ("text stderr", &text.2),
+        ("json stdout", &json.1),
+        ("json stderr", &json.2),
+        ("reporter file", &file),
+    ] {
+        assert!(!out.contains("canary"), "{what}: {out}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_redirect_to_an_unconfirmed_host_stops_the_run_with_exit_1() {
     let s = server().await;
