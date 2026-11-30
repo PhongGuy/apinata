@@ -364,3 +364,152 @@ async fn a_pac_lookup_past_the_deadline_names_no_limit() {
         "{err:?}"
     );
 }
+
+// Linux dials 0.0.0.0 on the local machine, yet the policy judges it as a non-local host, so
+// it stands in for a remote PAC host while every byte stays on this machine.
+const AWAY: &str = "0.0.0.0";
+
+/// A server whose `/proxy.pac` answers `DIRECT`, expecting `hits` fetches.
+async fn pac_server(hits: u64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/proxy.pac"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(find("return \"DIRECT\";")))
+        .expect(hits)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn away_source(server: &MockServer) -> PacSource {
+    let url = format!("http://{AWAY}:{}/proxy.pac", server.address().port());
+    PacSource::parse(&url, None).expect("source")
+}
+
+fn policy_exec(source: PacSource, trusted: &'static str) -> Executor {
+    Executor::new(
+        ExecOptions::new()
+            .network(settings(source))
+            .host_policy(Arc::new(move |host: &str| host == trusted)),
+    )
+    .expect("executor")
+}
+
+fn pac_refused(err: &ExecError, want: &str) -> bool {
+    matches!(err, ExecError::PacNotAllowed { hop: 0, host, .. } if host == want)
+}
+
+#[tokio::test]
+async fn an_untrusted_pac_host_is_refused_before_its_file_is_fetched() {
+    let origin = origin().await;
+    let pac = pac_server(0).await;
+    let r = resolve_in(
+        PLAIN,
+        &format!("{}/ping", origin.uri()),
+        ContextOptions::new(),
+    );
+    let err = policy_exec(away_source(&pac), "none.test")
+        .send(r.request())
+        .await
+        .expect_err("refused");
+    assert!(pac_refused(&err, AWAY), "{err:?}");
+    assert!(
+        origin
+            .received_requests()
+            .await
+            .expect("recording")
+            .is_empty()
+    );
+    pac.verify().await;
+}
+
+#[tokio::test]
+async fn a_pac_download_redirected_to_an_untrusted_host_is_refused() {
+    let origin = origin().await;
+    let pac = pac_server(0).await;
+    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let first = MockServer::start().await;
+    Mock::given(path("/start.pac"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
+        .mount(&first)
+        .await;
+    let source = PacSource::parse(&format!("{}/start.pac", first.uri()), None).expect("source");
+    let r = resolve_in(
+        PLAIN,
+        &format!("{}/ping", origin.uri()),
+        ContextOptions::new(),
+    );
+    let err = policy_exec(source, "none.test")
+        .send(r.request())
+        .await
+        .expect_err("refused");
+    assert!(pac_refused(&err, AWAY), "{err:?}");
+    assert!(
+        origin
+            .received_requests()
+            .await
+            .expect("recording")
+            .is_empty()
+    );
+    pac.verify().await;
+}
+
+#[tokio::test]
+async fn a_trusted_pac_host_routes_the_send() {
+    let origin = origin().await;
+    let pac = pac_server(1).await;
+    let r = resolve_in(
+        PLAIN,
+        &format!("{}/ping", origin.uri()),
+        ContextOptions::new(),
+    );
+    let res = policy_exec(away_source(&pac), AWAY)
+        .send(r.request())
+        .await
+        .expect("sent");
+    assert_eq!(res.text(), "pong");
+    assert_eq!(pac_lines(&res), [Some("DIRECT".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_cached_script_does_not_let_an_untrusted_pac_host_through() {
+    let origin = origin().await;
+    let pac = pac_server(1).await;
+    let source = away_source(&pac);
+    let r = resolve_in(
+        PLAIN,
+        &format!("{}/ping", origin.uri()),
+        ContextOptions::new(),
+    );
+    // A send with no policy fills the process-wide cache first.
+    pac_exec(source.clone())
+        .send(r.request())
+        .await
+        .expect("sent");
+    let err = policy_exec(source, "none.test")
+        .send(r.request())
+        .await
+        .expect_err("refused");
+    assert!(pac_refused(&err, AWAY), "{err:?}");
+}
+
+#[tokio::test]
+async fn without_a_policy_the_pac_download_follows_redirects_anywhere() {
+    let origin = origin().await;
+    let pac = pac_server(1).await;
+    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let first = MockServer::start().await;
+    Mock::given(path("/start.pac"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
+        .mount(&first)
+        .await;
+    let source = PacSource::parse(&format!("{}/start.pac", first.uri()), None).expect("source");
+    let r = resolve_in(
+        PLAIN,
+        &format!("{}/ping", origin.uri()),
+        ContextOptions::new(),
+    );
+    let res = pac_exec(source).send(r.request()).await.expect("sent");
+    assert_eq!(res.text(), "pong");
+    assert_eq!(pac_lines(&res), [Some("DIRECT".to_owned())]);
+    pac.verify().await;
+}

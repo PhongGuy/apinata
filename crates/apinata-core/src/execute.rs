@@ -28,7 +28,7 @@ use crate::edgegrid;
 use crate::file_access::FileReadError;
 use crate::hawk;
 use crate::host_guard::{
-    Guard, HostPolicy, Lookup, SystemLookup, judge_with_overrides, refusal_in,
+    Guard, HostPolicy, Lookup, SystemLookup, judge, judge_with_overrides, refusal_in,
 };
 use crate::http_version::{HttpVersion, HttpVersionPolicy};
 use crate::import::SourceFetch;
@@ -475,6 +475,16 @@ pub enum ExecError {
         /// The overridden name whose mapped address `host` is, when there is one.
         mapped_from: Option<String>,
     },
+    /// The host policy refused the host a hop's PAC file is downloaded from, or a redirect of
+    /// that download, so nothing was sent.
+    #[error("PAC file host `{host}` is not allowed (hop {hop})")]
+    #[non_exhaustive]
+    PacNotAllowed {
+        /// The redirects the request followed before the hop that needed the PAC file.
+        hop: usize,
+        /// The refused host, normalised.
+        host: String,
+    },
     /// A hop's host has a host override but goes through a proxy, which resolves it instead.
     #[error(
         "host `{host}` has a host override but hop {hop} goes through a proxy, which ignores it"
@@ -618,6 +628,14 @@ impl ExecError {
             hop,
             host: host.into(),
             proxy: proxy.into(),
+        }
+    }
+
+    /// Builds a `PacNotAllowed` error for `host` at redirect `hop`.
+    pub fn pac_not_allowed(hop: usize, host: impl Into<String>) -> Self {
+        Self::PacNotAllowed {
+            hop,
+            host: host.into(),
         }
     }
 
@@ -1009,15 +1027,23 @@ impl Executor {
             self.network.ca_file.clone(),
             self.network.keep_default_roots,
         );
-        // A load user's PAC fetch is held to its gate like every send, redirects included.
-        if let Some(gate) = &self.load_gate {
-            fetch_opts = fetch_opts.gated(gate.as_policy(), Arc::clone(&self.lookup));
+        // Under a host policy or load gate the PAC file's host is judged on every hop, cached
+        // script or not, and its download may follow redirects only to hosts that pass too.
+        let refused = |host| ExecError::PacNotAllowed { hop, host };
+        if let Some(policy) = self.hop_policy() {
+            if let Ok(pac_url) = Url::parse(source.as_str())
+                && pac_url.scheme() != "file"
+            {
+                judge(&pac_url, &policy).map_err(refused)?;
+            }
+            fetch_opts = fetch_opts.gated(policy, Arc::clone(&self.lookup));
         }
         // The PAC fetch and evaluation spend the hop's own timeout, like its send does.
         let (proxy, line) = deadline
             .run(resolve_hop(self.pac_cache, source, &fetch_opts, url, pac))
             .await
-            .ok_or_else(|| ExecError::timeout(redact_url(url.as_str())))?;
+            .ok_or_else(|| ExecError::timeout(redact_url(url.as_str())))?
+            .map_err(refused)?;
         let rule = match proxy {
             Some(proxy) => ProxyRule::Custom {
                 proxy,
