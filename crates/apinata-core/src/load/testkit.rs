@@ -140,3 +140,28 @@ pub(crate) fn open_plan(
     let ctx = VarContext::new(&c, opts).unwrap();
     (plan, ctx)
 }
+
+pub(crate) fn plain() -> Executor {
+    Executor::new(ExecOptions::new()).unwrap()
+}
+
+/// `run_load` of the collection at `dir`, with every event it sent.
+pub(crate) async fn load_in(
+    dir: &std::path::Path,
+    ctx: ContextOptions,
+    run: crate::RunOptions,
+    load: crate::LoadOptions,
+    exec: Executor,
+    cancel: crate::CancelHandle,
+) -> (
+    Result<crate::LoadReport, crate::LoadError>,
+    Vec<crate::LoadEvent>,
+) {
+    let (plan, ctx) = open_plan(dir, ctx);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let on_event = Box::new(move |e: crate::LoadEvent| sink.lock().unwrap().push(e));
+    let report = crate::run_load(plan, ctx, Arc::new(exec), run, load, cancel, on_event).await;
+    let events = events.lock().unwrap().clone();
+    (report, events)
+}

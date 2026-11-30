@@ -689,6 +689,11 @@ impl RunOptions {
         self
     }
 
+    /// The data rows a run iterates over, if any.
+    pub(crate) fn data(&self) -> Option<&IterationData> {
+        self.iterations.as_ref()
+    }
+
     /// Run at most `n` iterations. Without data that is `n` passes with no row; with data it
     /// caps the rows and never repeats one. `0` is raised to `1`.
     pub fn iteration_count(mut self, n: usize) -> RunOptions {
@@ -697,7 +702,6 @@ impl RunOptions {
     }
 
     /// These options as a load user sends with them, its scripts refusing a credential reset.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the load engine calls it"))]
     pub(crate) fn under_load(mut self) -> RunOptions {
         self.load = true;
         self
@@ -1206,6 +1210,8 @@ pub async fn run(
         stop: None,
         jumps: 0,
         sent_any: false,
+        sink: None,
+        halt: None,
     };
     if opts.iterations.is_none() && opts.iteration_count.is_none() {
         // The single pass is iteration 0 of 1 for variables, but carries no iteration index.
@@ -1270,8 +1276,11 @@ pub async fn run(
     }
 }
 
+/// Where a load user's walk hands each result instead of keeping or announcing it.
+pub(crate) type ResultSink = Box<dyn FnMut(usize, &RequestResult) + Send>;
+
 /// What carries over from one iteration's walk of the plan to the next.
-struct Walk {
+pub(crate) struct Walk {
     results: Vec<Arc<RequestResult>>,
     /// What ended the run early, once something has.
     stop: Option<RunStop>,
@@ -1279,12 +1288,43 @@ struct Walk {
     jumps: usize,
     /// Whether any request has been sent, so the delay never precedes the first.
     sent_any: bool,
+    /// A load user's result sink; results then are neither kept nor announced.
+    sink: Option<ResultSink>,
+    /// A load run's halt, which stops the walk before its next request or during a delay.
+    halt: Option<CancelHandle>,
 }
 
 impl Walk {
+    /// A load user's walk: results go to `sink` and `halt` stops it like a cancel.
+    pub(crate) fn for_load(sink: ResultSink, halt: CancelHandle) -> Walk {
+        Walk {
+            results: Vec::new(),
+            stop: None,
+            jumps: 0,
+            sent_any: false,
+            sink: Some(sink),
+            halt: Some(halt),
+        }
+    }
+
+    /// Starts a fresh iteration: a load user's previous stop or jumps never carry over.
+    pub(crate) fn reset_iteration(&mut self) {
+        self.stop = None;
+        self.jumps = 0;
+    }
+
+    /// What ended the latest pass early, if anything did.
+    pub(crate) fn stopped(&self) -> Option<RunStop> {
+        self.stop
+    }
+
+    fn halted(&self, cancel: &CancelHandle) -> bool {
+        cancel.is_cancelled() || self.halt.as_ref().is_some_and(CancelHandle::is_cancelled)
+    }
+
     /// One walk of the plan under `ctx`, marking each result with `iteration`.
     #[allow(clippy::too_many_arguments)]
-    async fn pass(
+    pub(crate) async fn pass(
         &mut self,
         plan: &RunPlan,
         names: &[String],
@@ -1304,14 +1344,15 @@ impl Walk {
         while let Some((path, request, _)) = plan.requests.get(index) {
             let mut next = index + 1;
             // The pause watches the handle, so a cancel during it ends the run at once.
-            if self.stop.is_none()
-                && !cancel.is_cancelled()
-                && self.sent_any
-                && !opts.delay.is_zero()
+            if self.stop.is_none() && !self.halted(cancel) && self.sent_any && !opts.delay.is_zero()
             {
-                cancel.run(tokio::time::sleep(opts.delay)).await;
+                let pause = cancel.run(tokio::time::sleep(opts.delay));
+                match &self.halt {
+                    Some(halt) => drop(halt.run(pause).await),
+                    None => drop(pause.await),
+                }
             }
-            if self.stop.is_none() && cancel.is_cancelled() {
+            if self.stop.is_none() && self.halted(cancel) {
                 self.stop = Some(RunStop::Cancelled);
             }
             // A bail, a cancel or a script that ended the run turns every later request into a
@@ -1362,6 +1403,11 @@ impl Walk {
                 result
             };
             result.iteration = iteration;
+            if let Some(sink) = &mut self.sink {
+                sink(index, &result);
+                index = next;
+                continue;
+            }
             let result = Arc::new(result);
             on_event(RunEvent::RequestFinished {
                 index,

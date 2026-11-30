@@ -1,11 +1,8 @@
-//! Statistics and report types for load runs.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the load engine that calls these lands next")
-)]
+//! Load runs: virtual users over a plan, their statistics and report.
 
 mod aggregate;
 mod checks;
+mod engine;
 mod gate;
 mod hosts;
 mod latency;
@@ -16,6 +13,7 @@ mod tally;
 mod testkit;
 
 pub use aggregate::LoadSnapshot;
+pub use engine::{LoadEvent, LoadSummary, run_load};
 pub(crate) use gate::LoadGate;
 pub use hosts::load_hosts;
 pub use latency::Percentiles;

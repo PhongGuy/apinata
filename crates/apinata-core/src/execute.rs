@@ -819,14 +819,12 @@ impl Executor {
     }
 
     /// The shell's host policy, if any.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the load engine calls it"))]
     pub(crate) fn host_policy(&self) -> Option<&HostPolicy> {
         self.host_policy.as_ref()
     }
 
     /// A load user's executor: this one's settings over `jar`, its hops judged by `gate` alone,
     /// keeping no session log.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the load engine calls it"))]
     pub(crate) fn load_user(&self, jar: Arc<CookieJar>, gate: LoadGate) -> Executor {
         Executor {
             host_policy: None,

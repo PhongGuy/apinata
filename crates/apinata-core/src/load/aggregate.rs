@@ -140,6 +140,7 @@ impl Aggregator {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tick loop calls it"))]
     pub(crate) fn snapshot(&self, elapsed: Duration, active_users: usize) -> LoadSnapshot {
         LoadSnapshot {
             elapsed,
