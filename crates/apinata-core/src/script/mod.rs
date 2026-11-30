@@ -1,6 +1,7 @@
 //! Running collection, folder and request scripts in an embedded QuickJS sandbox.
 
 mod bru;
+mod capability;
 mod chai;
 pub(crate) mod compile;
 mod cookies;
@@ -11,6 +12,9 @@ mod crypto_pss;
 pub(crate) mod edit;
 mod engine;
 pub(crate) mod expr;
+mod fs;
+mod fs_rules;
+mod fs_scope;
 pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
@@ -34,9 +38,11 @@ use std::time::{Duration, Instant};
 use crate::CancelHandle;
 use crate::assertion::Verdict;
 use crate::script_trust::script_hash;
+pub use capability::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs};
 pub(crate) use engine::Segment;
 pub use engine::own_script_line;
 use engine::{Failure, RawVerdict};
+pub use fs_rules::{WriteFolderError, check_write_folder};
 use host::HostState;
 pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
@@ -217,6 +223,8 @@ pub struct ScriptOptions {
     memory_limit: u64,
     /// The hashes of the texts allowed to run; `None` runs every text.
     approved: Option<BTreeSet<String>>,
+    packages: bool,
+    fs: ScriptFs,
 }
 
 impl Default for ScriptOptions {
@@ -226,6 +234,8 @@ impl Default for ScriptOptions {
             timeout: Duration::from_secs(30),
             memory_limit: 512 * 1024 * 1024,
             approved: None,
+            packages: false,
+            fs: ScriptFs::Off,
         }
     }
 }
@@ -265,6 +275,28 @@ impl ScriptOptions {
         self.approved
             .as_ref()
             .is_none_or(|hashes| hashes.contains(&script_hash(text)))
+    }
+
+    /// Whether scripts may load the collection's packages.
+    pub fn packages(mut self, allowed: bool) -> ScriptOptions {
+        self.packages = allowed;
+        self
+    }
+
+    /// What scripts may do with the collection's files.
+    pub fn files(mut self, fs: ScriptFs) -> ScriptOptions {
+        self.fs = fs;
+        self
+    }
+
+    /// Whether scripts may load packages, as [`ScriptOptions::packages`] set it.
+    pub fn allows_packages(&self) -> bool {
+        self.packages
+    }
+
+    /// The file access scripts have, as [`ScriptOptions::files`] set it.
+    pub fn script_fs(&self) -> &ScriptFs {
+        &self.fs
     }
 
     /// Whether an approved set is configured.
@@ -360,8 +392,11 @@ impl Record {
             Instant::now().checked_add(limits.timeout),
             state.nesting.deadline(),
         );
-        let installers = host::installers(state, phase, limits.outer);
+        let live = host::PhaseLive::new();
+        let ends = live.end_on_drop();
+        let installers = host::installers(state, phase, limits.outer, opts, &live);
         let run = engine::run_phase(segments, installers, limits, cancel.clone()).await;
+        drop(ends);
         self.sensitive = (state.sensitive.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone();

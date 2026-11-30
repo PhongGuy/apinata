@@ -39,7 +39,7 @@ pub(crate) fn installer(state: Arc<HostState>, deadline: Option<Instant>) -> Ins
 /// The object the script's promise resolves to: the response's shape when one arrived,
 /// `{error}` for a send that failed without one, otherwise `{message}` naming why none did.
 /// What the nested run's scripts read stays sensitive for the caller, and its host-policy
-/// refusals are recorded on the caller.
+/// and capability refusals are recorded on the caller.
 async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Value {
     if state.parallel() {
         return json!({ "message": state.refuse_in("bru.runRequest", "parallel") });
@@ -52,6 +52,9 @@ async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Val
             }
             for e in result.script_refusals() {
                 record_refusal(state, e);
+            }
+            for refusal in result.capability_refusals() {
+                state.refuse_capability(*refusal);
             }
             shape(&result, path)
         }

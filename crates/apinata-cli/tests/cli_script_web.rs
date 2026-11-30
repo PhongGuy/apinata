@@ -85,7 +85,9 @@ async fn fs_is_still_refused() {
     let (code, report) = run_json(dir.path(), &[]);
     assert_ne!(code, 0);
     assert!(
-        report.to_string().contains("Cannot find module fs"),
+        report
+            .to_string()
+            .contains("fs is not enabled for this collection"),
         "{report}"
     );
 }

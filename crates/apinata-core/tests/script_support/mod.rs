@@ -3,7 +3,7 @@
 
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, ItemPath, RequestResult,
-    RunError, RunOptions, RunReport, ScriptOptions, VarContext, Verdict, run, send_one,
+    RunError, RunOptions, RunReport, ScriptFs, ScriptOptions, VarContext, Verdict, run, send_one,
 };
 use std::fs;
 use std::path::Path;
@@ -129,4 +129,33 @@ pub fn script_error(result: &RequestResult) -> String {
         Some(RunError::Script { message, .. }) => message.clone(),
         other => panic!("expected a script error, got {other:?}"),
     }
+}
+
+/// Sends `r.yml` from `col` with `scripts` (`script` items) against a local server, scripts on
+/// with `fs` granted, under `ctx`.
+pub async fn send_fs_with(
+    col: &Path,
+    scripts: &str,
+    fs: ScriptFs,
+    ctx: ContextOptions,
+) -> RequestResult {
+    let s = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/r"))
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    std::fs::write(col.join("opencollection.yml"), ROOT).expect("root");
+    std::fs::write(
+        col.join("r.yml"),
+        scripted("R", &format!("{}/r", s.uri()), scripts, ""),
+    )
+    .expect("request");
+    let opts = RunOptions::new().scripts(ScriptOptions::new().enabled(true).files(fs));
+    send_full(col, "r.yml", opts, ctx, ExecOptions::new())
+        .await
+        .0
+}
+
+pub async fn send_fs(col: &Path, scripts: &str, fs: ScriptFs) -> RequestResult {
+    send_fs_with(col, scripts, fs, ContextOptions::new()).await
 }

@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       windows_tests:
-        description: Also run the core git stop tests on Windows (bills at twice Linux)
+        description: Also run the core git stop and script file tests on Windows (bills at twice Linux)
         type: boolean
         default: false
 
@@ -137,7 +137,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -Dwarnings
 
-  # The Windows git stop can only be proven on a real Windows machine.
+  # The git stop and script file access rest on Windows path and handle rules, which only a
+  # real Windows machine can prove.
   windows-tests:
     if: inputs.windows_tests
     runs-on: windows-latest
@@ -152,3 +153,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: "cargo test -p apinata-core --locked --lib git::run::"
       - run: "cargo test -p apinata-core --locked --test integration git_commit::windows_stop::"
+      - run: "cargo test -p apinata-core --locked --lib script::fs_scope::"
+      - run: "cargo test -p apinata-core --locked --test integration script_fs::"
+      - run: "cargo test -p apinata-core --locked --test integration script_fs_rules::"
+      - run: "cargo test -p apinata-core --locked --test integration script_trust::"
