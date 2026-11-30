@@ -75,6 +75,8 @@ aws-credential-types.workspace = true
 zip.workspace = true
 # Opens collection files beneath the root in one step, so a swapped symlink cannot escape it.
 cap-std.workspace = true
+# Adds the nofollow opens that keep script file access from following links.
+cap-fs-ext.workspace = true
 keyring-core = { workspace = true, optional = true }
 minisign-verify = { workspace = true, optional = true }
 semver = { workspace = true, optional = true }

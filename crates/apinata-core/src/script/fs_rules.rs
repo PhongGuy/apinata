@@ -33,23 +33,16 @@ pub(crate) fn relative_path(root: &Path, given: &str) -> Result<PathBuf, PathRef
     let path = Path::new(given);
     let relative = if path.is_absolute() {
         // An absolute path counts only once it has been resolved lexically and still sits
-        // beneath the root, taken either as given or in its canonical form.
-        let mut flat = PathBuf::new();
-        for component in path.components() {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    flat.pop();
-                }
-                other => flat.push(other),
-            }
-        }
-        let canonical = std::fs::canonicalize(root).ok();
-        flat.strip_prefix(root)
-            .ok()
-            .or_else(|| canonical.as_deref().and_then(|c| flat.strip_prefix(c).ok()))
-            .ok_or(PathRefusal::Outside)?
-            .to_path_buf()
+        // beneath the root, taken as given or, failing that, in its canonical form.
+        let plain = fold_beneath(path, root)?;
+        let relative = match plain {
+            Some(relative) => Some(relative),
+            None => match std::fs::canonicalize(root) {
+                Ok(canonical) => fold_beneath(path, &canonical)?,
+                Err(_) => None,
+            },
+        };
+        relative.ok_or(PathRefusal::Outside)?
     } else if path.has_root() {
         // A rooted path without a drive names a different place on every Windows drive.
         return Err(PathRefusal::Outside);
@@ -76,6 +69,29 @@ pub(crate) fn relative_path(root: &Path, given: &str) -> Result<PathBuf, PathRef
         }
     }
     Ok(out)
+}
+
+/// Folds `.` and `..` out of the absolute `path` and returns what remains beneath `root`, or
+/// `None` when it ends up elsewhere. A name met beneath the root is checked even when a later
+/// `..` removes it again.
+fn fold_beneath(path: &Path, root: &Path) -> Result<Option<PathBuf>, PathRefusal> {
+    let mut flat = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                flat.pop();
+            }
+            Component::Normal(name) => {
+                if flat.starts_with(root) {
+                    check_name(&name.to_string_lossy())?;
+                }
+                flat.push(name);
+            }
+            other => flat.push(other),
+        }
+    }
+    Ok(flat.strip_prefix(root).ok().map(Path::to_path_buf))
 }
 
 /// Refuses a dot name, and any name Windows could resolve to a different file: separators
@@ -195,6 +211,7 @@ mod tests {
         assert_eq!(rel("/etc/passwd"), Err(PathRefusal::Outside));
         assert_eq!(rel("/c/root/../root2/a"), Err(PathRefusal::Outside));
         assert_eq!(rel("a/b\\c"), Err(PathRefusal::Alias));
+        assert_eq!(rel("/c/root/.git/../a"), Err(PathRefusal::Hidden));
     }
 
     #[test]

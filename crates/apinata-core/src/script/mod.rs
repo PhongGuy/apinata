@@ -12,6 +12,7 @@ pub(crate) mod edit;
 mod engine;
 pub(crate) mod expr;
 mod fs_rules;
+mod fs_scope;
 pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
