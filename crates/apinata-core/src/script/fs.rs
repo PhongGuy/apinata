@@ -174,7 +174,7 @@ pub(crate) fn dispatch(
         } else {
             format!("fs.{member}Sync")
         };
-        return json!({ "e": state.refuse_parallel(&name) }).to_string();
+        return json!({ "e": state.refuse_in(&name, "parallel") }).to_string();
     }
     let Some(path) = arg(&args, 0).and_then(Value::as_str) else {
         if op == "exists" {
