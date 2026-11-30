@@ -23,6 +23,7 @@ mod import;
 mod init_cmd;
 mod item_cmd;
 mod item_request;
+mod load_cmd;
 mod ls_cmd;
 mod mcp;
 mod mock_cmd;
@@ -1548,7 +1549,8 @@ pub struct RunArgs {
     /// Fetch new OAuth 2.0 tokens instead of using cached ones.
     #[arg(long)]
     pub refetch_tokens: bool,
-    /// Pause this many milliseconds between requests.
+    /// Pause this many milliseconds between requests. With --users, each user's think time
+    /// between requests.
     #[arg(long, value_name = "MS", default_value_t = 0)]
     pub delay: u64,
     /// Send up to N requests of each iteration at once (1 to 64). Each sees the cookies as its
@@ -1597,9 +1599,35 @@ pub struct RunArgs {
     /// Run the collection once per object of this JSON array file.
     #[arg(long, value_name = "PATH")]
     pub json_file_path: Option<PathBuf>,
-    /// Run the collection this many times; with a data file, at most this many rows.
+    /// Run the collection this many times; with a data file, at most this many rows. With
+    /// --users, the total across all users.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub iterations: Option<u32>,
+    /// Load test: run N virtual users (1 to 256), each looping over the requests until
+    /// --duration or --iterations is reached, and print throughput, error rate and latency
+    /// percentiles.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u64).range(1..=apinata_core::MAX_USERS as u64),
+        conflicts_with_all = [
+            "parallel", "bail", "retries", "retry_delay", "retry_unsafe", "show_response",
+            "body", "filter", "output", "reporter_junit", "reporter_html",
+            "report_omit_headers", "report_omit_header", "report_omit_body", "keep_secrets",
+            "har", "save_example", "watch", "cookie_jar", "verbose",
+        ]
+    )]
+    pub users: Option<u64>,
+    /// Load test wall time, ramp-up included: 30s, 5m, 1h or bare seconds.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub duration: Option<std::time::Duration>,
+    /// Load test: start the users evenly over this time instead of all at once.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub ramp_up: Option<std::time::Duration>,
+    /// Load test: confirm one non-local host the run may reach; repeat for each host. Local
+    /// hosts need no confirmation.
+    #[arg(long, value_name = "HOST", requires = "users")]
+    pub load_host: Vec<String>,
     /// Print each network exchange to stderr, with its connection details.
     #[arg(long)]
     pub verbose: bool,
