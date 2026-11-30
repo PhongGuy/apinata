@@ -350,13 +350,17 @@ fn fs_grant(value: &serde_json::Value) -> ScriptFs {
     }
 }
 
-/// Whether `folder` survives the `/`-joined form unchanged: no root or drive, every name
-/// UTF-8, and no backslash a Windows reader would split on.
+/// Whether `folder` survives the `/`-joined form unchanged: no root or drive, no `.` or `..`,
+/// every name UTF-8, and no backslash a Windows reader would split on.
 fn storable_folder(folder: &Path) -> Result<(), WriteFolderError> {
     for component in folder.components() {
         match component {
-            Component::Prefix(_) | Component::RootDir => return Err(WriteFolderError::Outside),
-            _ => {}
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
+                return Err(WriteFolderError::Outside);
+            }
+            // A `.` survives only at the front, where it would store a name that is no folder.
+            Component::CurDir => return Err(WriteFolderError::Outside),
+            Component::Normal(_) => {}
         }
         let name = component
             .as_os_str()

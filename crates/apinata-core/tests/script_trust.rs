@@ -368,7 +368,15 @@ fn a_write_folder_that_is_not_a_plain_relative_name_is_never_stored() {
     let coll = TempDir::new().unwrap();
     let mut trust = ScriptTrust::empty(state.path().join("script-trust.json"));
     trust.set_script_fs(coll.path(), ScriptFs::Read).unwrap();
-    let mut refused: Vec<std::path::PathBuf> = vec!["/x".into(), "C:\\x".into()];
+    let mut refused: Vec<std::path::PathBuf> = vec![
+        "/x".into(),
+        "C:\\x".into(),
+        "..".into(),
+        "../x".into(),
+        "out/../x".into(),
+        ".".into(),
+        "./out".into(),
+    ];
     // Off Windows a backslash is part of a name, which the `/`-joined file would misread.
     #[cfg(unix)]
     {

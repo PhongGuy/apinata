@@ -55,7 +55,7 @@ const FOLDER_REASON: &str = "it is a folder";
 const RENAME_DIR_REASON: &str = "directories cannot be renamed";
 
 impl FsError {
-    fn natural(code: &'static str, syscall: &str, rel: &str) -> Self {
+    pub(crate) fn natural(code: &'static str, syscall: &str, rel: &str) -> Self {
         Self {
             code,
             message: format!("{code}: {}, {syscall} '{rel}'", text(code)),

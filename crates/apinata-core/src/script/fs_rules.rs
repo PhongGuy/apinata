@@ -1,8 +1,5 @@
 //! Lexical path rules for script file access and the check a write folder must pass.
 
-// The fs installer wires these rules up; until then parts of the module are unused.
-#![allow(dead_code)]
-
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
