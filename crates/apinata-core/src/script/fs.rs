@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::engine::Installer;
 use super::fs_rules::{check_write_folder, relative_path};
 use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
-use super::host::HostState;
+use super::host::{HostState, PhaseLive};
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
 
 const FS_JS: &str = include_str!("fs.js");
@@ -21,11 +21,17 @@ const FS_JS: &str = include_str!("fs.js");
 /// every name is missing.
 pub(crate) struct Grant {
     scope: Option<FsScope>,
+    live: PhaseLive,
 }
 
 /// Installs the `fs` layer of `require` for one phase under the grant `fs`. With no grant,
 /// every `fs` name records a refusal and throws; other names pass to the earlier layers.
-pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, fs: ScriptFs) -> Installer {
+pub(crate) fn installer(
+    state: Arc<HostState>,
+    phase: ScriptPhase,
+    fs: ScriptFs,
+    live: PhaseLive,
+) -> Installer {
     Box::new(move |ctx| {
         let off = fs == ScriptFs::Off;
         let refusing = Arc::clone(&state);
@@ -39,11 +45,12 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, fs: ScriptFs)
             ));
             "fs is not enabled for this collection".to_owned()
         };
-        let grant = Arc::new(if off {
-            Grant { scope: None }
+        let scope = if off {
+            None
         } else {
-            grant(state.ctx.root(), &fs)
-        });
+            open_scope(state.ctx.root(), &fs)
+        };
+        let grant = Arc::new(Grant { scope, live });
         let (sync_state, sync_grant) = (Arc::clone(&state), Arc::clone(&grant));
         let host = move |op: String, args: String| {
             dispatch(&sync_state, &sync_grant, phase, &op, &args, false)
@@ -70,10 +77,10 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, fs: ScriptFs)
     })
 }
 
-/// Opens the scope `fs` grants on `root`. The write folder is checked again here, since the
-/// trust file it came from may have been edited by hand; one that fails leaves reads only,
-/// so its first write is refused as read-only.
-fn grant(root: &Path, fs: &ScriptFs) -> Grant {
+/// Opens the scope `fs` grants on `root`, `None` when the root fails to open. The write
+/// folder is checked again here, since the trust file it came from may have been edited by
+/// hand; one that fails leaves reads only, so its first write is refused as read-only.
+fn open_scope(root: &Path, fs: &ScriptFs) -> Option<FsScope> {
     let access = match fs {
         ScriptFs::ReadWrite(folder) => check_write_folder(root, folder)
             .ok()
@@ -81,8 +88,14 @@ fn grant(root: &Path, fs: &ScriptFs) -> Grant {
             .map_or(Access::Read, Access::Write),
         _ => Access::Read,
     };
-    Grant {
-        scope: FsScope::open(root, access).ok(),
+    FsScope::open(root, access).ok()
+}
+
+fn phase_ended() -> FsError {
+    FsError {
+        code: "ECANCELED",
+        message: "ECANCELED: the script phase has ended".to_owned(),
+        refused: None,
     }
 }
 
@@ -175,6 +188,10 @@ pub(crate) fn dispatch(
     let encoded = args.get(1).and_then(Value::as_str).unwrap_or_default();
     let done = |()| json!({ "v": null });
     let answer = |syscall: &str, call: &dyn Fn(&FsScope) -> Result<Value, FsError>| {
+        // A promise call still queued when its phase ended gives up without touching disk.
+        if !grant.live.is_live() {
+            return Err(phase_ended());
+        }
         let result = match &grant.scope {
             Some(scope) => call(scope),
             None => Err(FsError::natural("ENOENT", syscall, path)),

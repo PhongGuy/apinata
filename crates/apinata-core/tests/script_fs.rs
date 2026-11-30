@@ -411,3 +411,59 @@ try { await fsp.rm("out/keep"); } catch (e) { console.log(e.message); }"#;
     );
     assert!(dir.path().join("out/keep").exists());
 }
+
+// The only blocking thread is held past the phase's time limit, so the script's write is
+// still queued when the phase ends; it must not land once the thread frees up.
+#[test]
+fn a_promise_write_queued_when_the_phase_ends_never_lands() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let dir = write_tree(&[("out/keep", "")]);
+        let code = r#"const fsp = require("fs/promises");
+fsp.writeFile("out/late.txt", "x");
+await new Promise((r) => setTimeout(r, 20));
+while (true) {}"#;
+        std::fs::write(dir.path().join("opencollection.yml"), ROOT).expect("root");
+        std::fs::write(
+            dir.path().join("r.yml"),
+            scripted(
+                "R",
+                "http://127.0.0.1:9/r",
+                &script("before-request", code),
+                "",
+            ),
+        )
+        .expect("request");
+        let hold = std::time::Duration::from_millis(1500);
+        let start = std::time::Instant::now();
+        let hog = tokio::task::spawn_blocking(move || std::thread::sleep(hold));
+        let opts = apinata_core::RunOptions::new().scripts(
+            apinata_core::ScriptOptions::new()
+                .enabled(true)
+                .timeout(std::time::Duration::from_millis(200))
+                .files(ScriptFs::ReadWrite("out".into())),
+        );
+        let (result, _) = send_full(
+            dir.path(),
+            "r.yml",
+            opts,
+            apinata_core::ContextOptions::new(),
+            apinata_core::ExecOptions::new(),
+        )
+        .await;
+        assert_eq!(result.outcome, Outcome::Errored);
+        assert!(start.elapsed() < hold, "the phase ended after the hold");
+        hog.await.expect("hog");
+        // Give a late write time to land before judging.
+        let late = dir.path().join("out/late.txt");
+        for _ in 0..20 {
+            assert!(!late.exists(), "a write landed after its phase ended");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    });
+}

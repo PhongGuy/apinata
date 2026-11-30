@@ -392,8 +392,11 @@ impl Record {
             Instant::now().checked_add(limits.timeout),
             state.nesting.deadline(),
         );
-        let installers = host::installers(state, phase, limits.outer, opts);
+        let live = host::PhaseLive::new();
+        let ends = live.end_on_drop();
+        let installers = host::installers(state, phase, limits.outer, opts, &live);
         let run = engine::run_phase(segments, installers, limits, cancel.clone()).await;
+        drop(ends);
         self.sensitive = (state.sensitive.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone();

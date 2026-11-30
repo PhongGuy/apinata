@@ -1,5 +1,6 @@
 //! What a send shares with its script phases, and the installers that expose it to scripts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -139,14 +140,43 @@ impl HostState {
     }
 }
 
+/// Whether a phase is still running. Host work that can outlive its phase, as a queued
+/// promise `fs` call can, checks it and gives up once the phase has ended.
+#[derive(Clone)]
+pub(crate) struct PhaseLive(Arc<AtomicBool>);
+
+impl PhaseLive {
+    pub(crate) fn new() -> PhaseLive {
+        PhaseLive(Arc::new(AtomicBool::new(true)))
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// A guard that ends the phase when dropped, however the phase stops.
+    pub(crate) fn end_on_drop(&self) -> PhaseEnds {
+        PhaseEnds(self.clone())
+    }
+}
+
+pub(crate) struct PhaseEnds(PhaseLive);
+
+impl Drop for PhaseEnds {
+    fn drop(&mut self) {
+        self.0.0.store(false, Ordering::Release);
+    }
+}
+
 /// The installers for one phase, in the order they run; later tasks append theirs here.
 /// `deadline` bounds every run the phase nests through `bru.runRequest`; `opts` carries the
-/// collection's grants.
+/// collection's grants, and `live` tells host work queued by the phase whether it still runs.
 pub(crate) fn installers(
     state: &Arc<HostState>,
     phase: ScriptPhase,
     deadline: Option<Instant>,
     opts: &ScriptOptions,
+    live: &PhaseLive,
 ) -> Vec<Installer> {
     let with_res = phase != ScriptPhase::PreRequest;
     vec![
@@ -164,7 +194,12 @@ pub(crate) fn installers(
         super::crypto::installer(),
         super::jwt::installer(),
         super::web::installer(),
-        super::fs::installer(Arc::clone(state), phase, opts.script_fs().clone()),
+        super::fs::installer(
+            Arc::clone(state),
+            phase,
+            opts.script_fs().clone(),
+            live.clone(),
+        ),
         super::modules::installer(Arc::clone(state)),
     ]
 }
