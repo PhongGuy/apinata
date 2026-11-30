@@ -1,12 +1,21 @@
 use super::*;
 use crate::ContextOptions;
+use crate::ScriptOptions;
 use crate::load::LoadErrorKind;
 use crate::load::testkit::{ROOT, load_in, names, ok_server, plain, recorded, req, write_tree};
+use std::collections::BTreeSet;
 use wiremock::matchers::path;
+use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The longest any engine test may take before it fails instead of hanging the queue.
 const BOUND: Duration = Duration::from_secs(10);
+
+async fn bounded<F: std::future::Future>(run: F) -> F::Output {
+    tokio::time::timeout(BOUND, run)
+        .await
+        .expect("the load run hung")
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_iteration_bound_is_the_total_across_users() {
@@ -101,4 +110,288 @@ async fn a_redirect_to_an_unconfirmed_host_stops_the_run_with_a_partial_report()
     );
     assert!(names(&lookup).is_empty(), "{:?}", names(&lookup));
     assert_eq!(report.exit_code(), 1);
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+async fn delayed(delay: Duration) -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_delay(delay))
+        .mount(&s)
+        .await;
+    s
+}
+
+fn single(s: &MockServer) -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/a", s.uri()), "")),
+    ])
+}
+
+fn ticks(events: &[LoadEvent]) -> Vec<LoadSnapshot> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            LoadEvent::Tick(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const PICK: &str = "runtime:\n  scripts:\n    - type: before-request\n      code: \"if (!bru.getVar('me')) bru.setVar('me', bru.interpolate('u{{iteration}}'));\"\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_user_sees_only_its_own_cookie_and_variable() {
+    let s = MockServer::start().await;
+    Mock::given(path_regex("^/login/"))
+        .respond_with(|r: &wiremock::Request| {
+            let me = r
+                .url
+                .path()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", format!("sid={me}; Path=/").as_str())
+                .set_delay(Duration::from_millis(10))
+        })
+        .mount(&s)
+        .await;
+    Mock::given(path_regex("^/check/"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(10)))
+        .mount(&s)
+        .await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "login.yml",
+            &req("login", 1, &format!("{u}/login/{{{{me}}}}"), PICK),
+        ),
+        (
+            "check.yml",
+            &req("check", 2, &format!("{u}/check/{{{{me}}}}"), ""),
+        ),
+    ]);
+    // A duration, not a count, so every user is sure to draw: all seven start at once.
+    let run = RunOptions::new().scripts(ScriptOptions::new().enabled(true));
+    let load = LoadOptions::new(7).duration(Duration::from_millis(400));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        run,
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let counts = report.unwrap().counts;
+    assert!(
+        counts.passed >= 14 && counts.failed + counts.errored + counts.interrupted == 0,
+        "{counts:?}"
+    );
+    let mut users = BTreeSet::new();
+    for r in s
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().starts_with("/check/"))
+    {
+        let me = r
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let cookie = r.headers.get("cookie").and_then(|v| v.to_str().ok());
+        assert_eq!(cookie, Some(format!("sid={me}").as_str()), "{}", r.url);
+        users.insert(me);
+    }
+    assert_eq!(users.len(), 7, "{users:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_duration_ends_the_run_with_nothing_cut() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).duration(ms(300)),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert!(
+        report.elapsed >= ms(300) && report.elapsed < ms(1500),
+        "{:?}",
+        report.elapsed
+    );
+    assert!(
+        report.counts.sent > 0 && report.counts.interrupted == 0,
+        "{:?}",
+        report.counts
+    );
+    assert_eq!(report.stop, LoadStop::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_still_in_flight_after_the_grace_are_interrupted() {
+    let s = delayed(Duration::from_secs(5)).await;
+    let dir = single(&s);
+    let load = LoadOptions::new(2).duration(ms(200)).grace(ms(100));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!((report.counts.sent, report.counts.interrupted), (2, 2));
+    assert!(
+        report.elapsed < Duration::from_secs(2),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.stop, LoadStop::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_returns_a_partial_report() {
+    let s = delayed(Duration::from_secs(5)).await;
+    let dir = single(&s);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(200)).await;
+        later.cancel();
+    });
+    let load = LoadOptions::new(2).duration(Duration::from_secs(60));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        cancel,
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.stop, LoadStop::Cancelled);
+    assert_eq!(report.counts.interrupted, 2);
+    assert!(
+        report.elapsed < Duration::from_secs(3),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.exit_code(), 130);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ticks_arrive_at_the_tick_interval_between_start_and_finish() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let load = LoadOptions::new(1).duration(ms(500)).tick(ms(50));
+    let (_, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let seen = ticks(&events);
+    assert!((5..=12).contains(&seen.len()), "{}", seen.len());
+    assert!(
+        seen.windows(2)
+            .all(|w| w[0].elapsed <= w[1].elapsed && w[0].counts.sent <= w[1].counts.sent)
+    );
+    assert!(
+        matches!(events.first(), Some(LoadEvent::Started { .. }))
+            && matches!(events.last(), Some(LoadEvent::Finished(_)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn users_ramp_up_and_the_peak_is_reported() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let load = LoadOptions::new(4)
+        .ramp_up(ms(800))
+        .duration(ms(1500))
+        .tick(ms(50));
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let seen = ticks(&events);
+    assert!(seen[0].active_users <= 2, "{:?}", seen[0]);
+    assert_eq!(seen.iter().map(|t| t.active_users).max(), Some(4));
+    assert_eq!(report.unwrap().peak_users, 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deadline_during_a_long_delay_ends_the_user_at_once() {
+    let s = ok_server().await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{u}/a"), "")),
+        ("b.yml", &req("b", 2, &format!("{u}/b"), "")),
+    ]);
+    let run = RunOptions::new().delay(Duration::from_secs(10));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        run,
+        LoadOptions::new(1).duration(ms(300)),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert!(
+        report.elapsed < Duration::from_secs(2),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!((report.counts.sent, report.counts.interrupted), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_run_stops_every_user() {
+    let s = delayed(ms(20)).await;
+    let dir = single(&s);
+    let load = LoadOptions::new(2).duration(Duration::from_secs(60));
+    let run = load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    );
+    assert!(tokio::time::timeout(ms(300), run).await.is_err());
+    tokio::time::sleep(ms(200)).await;
+    let before = s.received_requests().await.unwrap().len();
+    tokio::time::sleep(ms(300)).await;
+    assert_eq!(s.received_requests().await.unwrap().len(), before);
 }

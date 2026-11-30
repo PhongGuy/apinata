@@ -23,6 +23,9 @@ use crate::{
 /// How many samples may wait for the aggregator before users pause sending.
 const SAMPLE_BUFFER: usize = 1024;
 
+/// Stands in for a deadline that never comes; a year keeps `Instant` addition from overflowing.
+const FAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
 /// What a load run reports while it runs.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -119,13 +122,30 @@ pub async fn run_load(
     // The channel closes once every user has dropped its sender, which ends the loop.
     drop(tx);
     let mut aggregator = Aggregator::new(items);
-    let mut cancelled = false;
+    let deadline = start + load.duration.unwrap_or(FAR);
+    let mut ticks = tokio::time::interval_at(start + load.tick, load.tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let deadline_sleep = tokio::time::sleep_until(deadline);
+    let grace_sleep = tokio::time::sleep_until(start + FAR);
+    tokio::pin!(deadline_sleep, grace_sleep);
+    let (mut cancelled, mut grace_armed) = (false, false);
     loop {
         tokio::select! {
             sample = rx.recv() => match sample {
                 Some(sample) => aggregator.record(sample),
                 None => break,
             },
+            _ = ticks.tick() => {
+                let active = shared.active.load(SeqCst);
+                on_event(LoadEvent::Tick(aggregator.snapshot(start.elapsed(), active)));
+            }
+            _ = &mut deadline_sleep, if load.duration.is_some() && !shared.halt.is_cancelled() => shared.halt.cancel(),
+            // Whatever halted the run, requests in flight get the grace before they are cut.
+            _ = shared.halt.run(std::future::pending::<()>()), if !grace_armed => {
+                grace_armed = true;
+                grace_sleep.as_mut().reset(Instant::now() + load.grace);
+            }
+            _ = &mut grace_sleep, if grace_armed && !inner.is_cancelled() => inner.cancel(),
             _ = cancel.run(std::future::pending::<()>()), if !cancelled => {
                 cancelled = true;
                 shared.halt.cancel();

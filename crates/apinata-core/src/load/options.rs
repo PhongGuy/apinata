@@ -8,6 +8,9 @@ pub const MAX_USERS: usize = 256;
 
 pub(crate) const DEFAULT_GRACE: Duration = Duration::from_secs(10);
 
+/// How often a running load reports its figures so far.
+pub(crate) const DEFAULT_TICK: Duration = Duration::from_secs(1);
+
 /// How many virtual users a load run starts, how they ramp up and when it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -18,6 +21,7 @@ pub struct LoadOptions {
     pub(crate) iterations: Option<u64>,
     pub(crate) confirmed: Vec<String>,
     pub(crate) grace: Duration,
+    pub(crate) tick: Duration,
 }
 
 impl LoadOptions {
@@ -30,6 +34,7 @@ impl LoadOptions {
             iterations: None,
             confirmed: Vec::new(),
             grace: DEFAULT_GRACE,
+            tick: DEFAULT_TICK,
         }
     }
 
@@ -54,6 +59,20 @@ impl LoadOptions {
     /// Appends hosts, in the order given, to those already confirmed.
     pub fn confirm_hosts(mut self, hosts: impl IntoIterator<Item = String>) -> LoadOptions {
         self.confirmed.extend(hosts);
+        self
+    }
+
+    /// How long requests in flight may finish once the run has halted.
+    #[cfg(test)]
+    pub(crate) fn grace(mut self, d: Duration) -> LoadOptions {
+        self.grace = d;
+        self
+    }
+
+    /// How often the run reports its figures so far.
+    #[cfg(test)]
+    pub(crate) fn tick(mut self, d: Duration) -> LoadOptions {
+        self.tick = d;
         self
     }
 
