@@ -63,11 +63,16 @@ fn leaks(text: &str) -> Vec<&'static str> {
 /// padded base64 form in an `x-echo` header.
 fn echo_server(cx: &mut TestAppContext) -> wiremock::MockServer {
     let body: Vec<&str> = std::iter::once(CANARY).chain(FORMS).chain(PAIRS).collect();
+    serving(cx, &body.join("\n"))
+}
+
+/// A 127.0.0.1 server answering every request with `body` and an `x-echo` header.
+fn serving(cx: &mut TestAppContext, body: &str) -> wiremock::MockServer {
     mock_server(
         cx,
         ResponseTemplate::new(200)
             .insert_header("x-echo", FORMS[10])
-            .set_body_raw(body.join("\n"), "text/plain"),
+            .set_body_raw(body.to_owned(), "text/plain"),
     )
 }
 
@@ -76,6 +81,15 @@ fn echo_server(cx: &mut TestAppContext) -> wiremock::MockServer {
 fn sent(cx: &mut TestAppContext) -> (tempfile::TempDir, Started, wiremock::MockServer) {
     http_ready(cx);
     let server = echo_server(cx);
+    sent_to(cx, server, FORMS[0])
+}
+
+/// [`sent`] against `server`, whose live response must show `echo`.
+fn sent_to(
+    cx: &mut TestAppContext,
+    server: wiremock::MockServer,
+    echo: &str,
+) -> (tempfile::TempDir, Started, wiremock::MockServer) {
     let a = format!(
         "{}  body:\n    type: text\n    data: \"{{{{token}}}}\"\n",
         request("a", &format!("{}/ok", server.uri()))
@@ -106,7 +120,7 @@ fn sent(cx: &mut TestAppContext) -> (tempfile::TempDir, Started, wiremock::MockS
     let result = finished(cx, &model);
     let live = result.response.as_ref().expect("a response");
     assert!(
-        live.text().contains(FORMS[0]),
+        live.text().contains(echo),
         "the live response shows the echo"
     );
     frame(cx, s.win);
@@ -169,6 +183,36 @@ fn history_keeps_no_encoded_form_of_a_secret(cx: &mut TestAppContext) {
             .collect();
         assert!(on_disk.is_empty(), "{on_disk:?} in {}", path.display());
     }
+}
+
+/// `TOKEN` with one letter written as a JSON escape, and as an XML character reference.
+const ESCAPED: [&str; 2] = [r"S\u006b Live/9é😀Q", "&#83;k Live/9é😀Q"];
+
+#[gpui_kit::test]
+fn history_keeps_no_escaped_copy_of_a_secret(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = serving(cx, &format!("{CANARY}\n{}\n{}", ESCAPED[0], ESCAPED[1]));
+    let (_col, s, _server) = sent_to(cx, server, ESCAPED[1]);
+    let store = ResponseStore::new(s.files.path().join("responses"));
+    wait_real(cx, |_| store.load(&s.root, &ip("a.yml")).is_some());
+    let kept = store.load(&s.root, &ip("a.yml")).unwrap();
+    let text = kept
+        .result
+        .response
+        .as_ref()
+        .expect("a kept response")
+        .text();
+    assert_eq!(text, format!("{CANARY}\n[redacted]\n[redacted]"));
+}
+
+#[test]
+fn text_is_scrubbed_of_a_secret_written_with_escapes() {
+    let s = list(&[TOKEN]);
+    for escaped in ESCAPED {
+        assert_eq!(scrub_text(&format!("<{escaped}>"), &s), "<[redacted]>");
+    }
+    let plain = format!(r"<a\u0062&amp;{CANARY}>");
+    assert_eq!(scrub_text(&plain, &s), plain);
 }
 
 fn list(values: &[&str]) -> Vec<String> {
@@ -243,4 +287,10 @@ fn twenty_secrets_over_a_megabyte_are_all_scrubbed() {
         }
     }
     assert!(out.contains("filler-text-0123456789"));
+}
+
+#[test]
+fn a_plain_secret_overlapping_an_escaped_one_leaves_no_tail() {
+    let s = list(&["token123", "123xyz"]);
+    assert_eq!(scrub_text("<&#116;oken123xyz>", &s), "<[redacted]>");
 }

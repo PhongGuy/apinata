@@ -38,6 +38,8 @@ pub struct Forms {
     needles: Vec<(String, FormKind)>,
     /// The secrets themselves, for the base64 run scan that finds short values.
     values: Vec<String>,
+    /// Core's matcher, for a copy that shows only once its escapes are decoded.
+    mask: apinata_core::SecretMask,
 }
 
 impl Forms {
@@ -62,7 +64,12 @@ impl Forms {
         }
         // Longest first over every form, so a short secret's form cannot split a longer one.
         needles.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
-        Forms { needles, values }
+        let mask = apinata_core::SecretMask::new(&values);
+        Forms {
+            needles,
+            values,
+            mask,
+        }
     }
 
     /// `text` with every form replaced by `[redacted]`, then each base64 run decoding to
@@ -72,20 +79,54 @@ impl Forms {
         // short secret such as `acted` cannot match inside it; none free means no parking.
         let parked = self.stand_in(text);
         let mark = parked.map_or(REDACTED.to_owned(), String::from);
-        let out = self
-            .needles
-            .iter()
-            .fold(text.to_owned(), |t, (form, kind)| match kind {
-                FormKind::Text => apinata_core::replace_ascii_ci(&t, form, &mark),
-                FormKind::Base64Fragment => apinata_core::replace_base64_fragment(&t, form, &mark),
-                _ => t.replace(form.as_str(), &mark),
-            });
+        let out =
+            self.needles.iter().fold(
+                self.escapes_masked(text, &mark),
+                |t, (form, kind)| match kind {
+                    FormKind::Text => apinata_core::replace_ascii_ci(&t, form, &mark),
+                    FormKind::Base64Fragment => {
+                        apinata_core::replace_base64_fragment(&t, form, &mark)
+                    }
+                    _ => t.replace(form.as_str(), &mark),
+                },
+            );
         let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
         let out = apinata_core::redact_base64_runs(&out, &values, REDACTED);
         match parked {
             Some(c) => out.replace(c, REDACTED),
             None => out,
         }
+    }
+
+    // `text` with each merged match run that holds a copy written with JSON escapes or XML
+    // references replaced by `mark`, so another secret's plain match beside it leaves no tail.
+    fn escapes_masked(&self, text: &str, mark: &str) -> String {
+        if self.values.is_empty() || !text.contains(['\\', '&']) {
+            return text.to_owned();
+        }
+        let escaped = self.mask.escaped_spans(text);
+        if escaped.is_empty() {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut kept = 0;
+        for run in self.mask.byte_spans(text.as_bytes()) {
+            if !escaped
+                .iter()
+                .any(|e| e.start < run.end && run.start < e.end)
+            {
+                continue;
+            }
+            // Widened outward to char boundaries, so a byte match never cuts a char in two.
+            let start = (0..=run.start).rev().find(|&i| text.is_char_boundary(i));
+            let end = (run.end..=text.len()).find(|&i| text.is_char_boundary(i));
+            let (start, end) = (start.unwrap_or(0).max(kept), end.unwrap_or(text.len()));
+            out.push_str(&text[kept..start]);
+            out.push_str(mark);
+            kept = end.max(kept);
+        }
+        out.push_str(&text[kept..]);
+        out
     }
 
     /// A private-use char found in neither `text` nor any form, to stand for a placeholder.

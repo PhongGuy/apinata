@@ -361,7 +361,8 @@ async fn disguised_secret_forms_never_reach_a_tool_result() {
 }
 
 // Each copy writes some of a secret's characters escaped: JSON `u` and slash escapes, a
-// surrogate pair, and decimal, hex and named XML references. Escapes are built from parts.
+// surrogate pair, decimal, hex and named references, references encoded twice and references
+// without their `;`. Escapes are built from parts.
 fn escaped() -> Vec<String> {
     let bs = "\\";
     vec![
@@ -369,6 +370,8 @@ fn escaped() -> Vec<String> {
         format!("To&#x6B;/en-7{bs}u0026"),
         format!("en-7&{bs}uD83D{bs}uDE00"),
         "&#84;ok&#x2f;en-7&amp;".to_owned(),
+        "&amp;#84;ok&sol;en-7&amp".to_owned(),
+        "To&#107&sol;en-7&AMP;".to_owned(),
     ]
 }
 
