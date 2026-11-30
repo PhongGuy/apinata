@@ -23,6 +23,7 @@ mod import;
 mod init_cmd;
 mod item_cmd;
 mod item_request;
+mod load_cmd;
 mod ls_cmd;
 mod mcp;
 mod mock_cmd;
@@ -100,7 +101,8 @@ enum Command {
         1  an assertion or test failed\n  \
         2  a request errored\n  \
         3  usage error, collection or file that failed to load, a report file could not be written, or no request matched\n  \
-        130  watch stopped with Ctrl+C before any run finished")]
+        130  watch stopped with Ctrl+C before any run finished\n  \
+        In a load test (--users): 0 clean, 1 a failed or errored request, a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, no request matched, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
     Run(Box<RunArgs>),
     /// Send one request from a URL and flags, or a curl command, without a collection.
     ///
@@ -1548,7 +1550,8 @@ pub struct RunArgs {
     /// Fetch new OAuth 2.0 tokens instead of using cached ones.
     #[arg(long)]
     pub refetch_tokens: bool,
-    /// Pause this many milliseconds between requests.
+    /// Pause this many milliseconds between requests. With --users, each user's think time
+    /// between requests.
     #[arg(long, value_name = "MS", default_value_t = 0)]
     pub delay: u64,
     /// Send up to N requests of each iteration at once (1 to 64). Each sees the cookies as its
@@ -1597,9 +1600,35 @@ pub struct RunArgs {
     /// Run the collection once per object of this JSON array file.
     #[arg(long, value_name = "PATH")]
     pub json_file_path: Option<PathBuf>,
-    /// Run the collection this many times; with a data file, at most this many rows.
+    /// Run the collection this many times; with a data file, at most this many rows. With
+    /// --users, the total across all users.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub iterations: Option<u32>,
+    /// Load test: run N virtual users (1 to 256), each looping over the requests until
+    /// --duration or --iterations is reached, and print throughput, error rate and latency
+    /// percentiles.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u64).range(1..=apinata_core::MAX_USERS as u64),
+        conflicts_with_all = [
+            "parallel", "bail", "retries", "retry_delay", "retry_unsafe", "show_response",
+            "body", "filter", "output", "reporter_junit", "reporter_html",
+            "report_omit_headers", "report_omit_header", "report_omit_body", "keep_secrets",
+            "har", "save_example", "watch", "cookie_jar", "verbose",
+        ]
+    )]
+    pub users: Option<u64>,
+    /// Load test wall time, ramp-up included: 30s, 5m, 1h or bare seconds.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub duration: Option<std::time::Duration>,
+    /// Load test: start the users evenly over this time instead of all at once.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub ramp_up: Option<std::time::Duration>,
+    /// Load test: confirm one non-local host the run may reach; repeat for each host. Local
+    /// hosts need no confirmation.
+    #[arg(long, value_name = "HOST", requires = "users")]
+    pub load_host: Vec<String>,
     /// Print each network exchange to stderr, with its connection details.
     #[arg(long)]
     pub verbose: bool,
@@ -1783,10 +1812,13 @@ fn main() -> ExitCode {
     if let Some(code) = validate(&args) {
         return ExitCode::from(code);
     }
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    // Load users share the work across threads; every other run stays on one.
+    let mut builder = if args.users.is_some() {
+        tokio::runtime::Builder::new_multi_thread()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    };
+    let runtime = match builder.enable_all().build() {
         Ok(runtime) => runtime,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1795,6 +1827,9 @@ fn main() -> ExitCode {
     };
     if args.watch {
         return ExitCode::from(runtime.block_on(watch::run(&args)));
+    }
+    if args.users.is_some() {
+        return ExitCode::from(runtime.block_on(load_cmd::run(&args)));
     }
     ExitCode::from(runtime.block_on(run_once(&args)))
 }
@@ -1927,7 +1962,7 @@ fn is_stdout(path: &std::path::Path) -> bool {
 }
 
 /// How many reporters ask for stdout.
-fn stdout_claims(args: &RunArgs) -> usize {
+pub(crate) fn stdout_claims(args: &RunArgs) -> usize {
     [
         &args.reporter_json,
         &args.reporter_junit,
@@ -1941,7 +1976,7 @@ fn stdout_claims(args: &RunArgs) -> usize {
 
 /// Write one report to its file, or to stdout for `-` through the shared stdout rules (a
 /// closed pipe exits 0, any other failure exits 3); false after printing a file error.
-fn write_report(path: &std::path::Path, body: &str) -> bool {
+pub(crate) fn write_report(path: &std::path::Path, body: &str) -> bool {
     if is_stdout(path) {
         out::write_bytes(body.as_bytes());
         return true;

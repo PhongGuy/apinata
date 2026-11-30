@@ -864,3 +864,82 @@ async fn the_token_fetch_holds_no_connection_once_users_run() {
     assert_eq!(seen.last(), Some(&0), "{seen:?}");
     s.verify().await;
 }
+
+/// A parent executor sending through the PAC file at `pac`, whose looked-up names go to a
+/// fresh recorder.
+fn under_pac(pac: &str) -> (Executor, Arc<crate::load::testkit::Recording>) {
+    let lookup = Arc::new(crate::load::testkit::Recording::default());
+    let source = crate::PacSource::parse(pac, None).unwrap();
+    let network = crate::NetworkSettings::new().proxy(crate::GlobalProxy::Pac { source });
+    let opts = crate::ExecOptions::new().network(network);
+    let exec = Executor::with_lookup(opts, Arc::clone(&lookup) as _).unwrap();
+    (exec, lookup)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_pac_host_never_leads_the_fetch_to_an_unconfirmed_one() {
+    let s = MockServer::start().await;
+    let port = s.address().port();
+    let away = format!("http://evil.remote.test:{port}/evil.pac");
+    Mock::given(path("/p.pac"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
+        .mount(&s)
+        .await;
+    Mock::given(path("/evil.pac"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("followed"))
+        .expect(0)
+        .mount(&s)
+        .await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/ok", s.uri()), "")),
+    ]);
+    let (parent, lookup) = under_pac(&format!("http://pac.remote.test:{port}/p.pac"));
+    let load = LoadOptions::new(1)
+        .iterations(1)
+        .confirm_hosts(["pac.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    // The failed PAC fetch sends the request direct, as it would outside a load run.
+    assert_eq!(report.unwrap().counts.sent, 1);
+    assert_eq!(names(&lookup), ["pac.remote.test"]);
+    s.verify().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_pac_host_is_refused_before_anything_is_fetched() {
+    let s = ok_server().await;
+    let port = s.address().port();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/ok", s.uri()), "")),
+    ]);
+    let (parent, lookup) = under_pac(&format!("http://pac.remote.test:{port}/p.pac"));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(2),
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.unwrap_err(),
+        LoadError::UnconfirmedHosts {
+            hosts: vec!["pac.remote.test".into()]
+        }
+    );
+    assert!(names(&lookup).is_empty() && s.received_requests().await.unwrap().is_empty());
+}

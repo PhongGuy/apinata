@@ -1,0 +1,527 @@
+//! Load mode of `apinata run` against a mock server: flags, reports, host consent, exit codes.
+
+use crate::common;
+
+use common::{ROOT, apinata, check, get, write_tree};
+use serde_json::Value;
+use std::path::Path;
+use tempfile::TempDir;
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    Mock::given(path("/go"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "http://remote.test/x"))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A collection of `n` GETs to `url`, each asserting status 200.
+fn collection(url: &str, n: u32) -> TempDir {
+    let files: Vec<(String, String)> = (1..=n)
+        .map(|i| {
+            let text = get(&format!("R{i}"), i, url, &check("res.status", "eq", "200"));
+            (format!("r{i}.yml"), text)
+        })
+        .collect();
+    let mut tree: Vec<(&str, &str)> = vec![("opencollection.yml", ROOT)];
+    tree.extend(files.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    write_tree(&tree)
+}
+
+/// `apinata run <dir> --no-scripts <extra>`: the exit code, stdout and stderr.
+fn load(dir: &Path, extra: &[&str]) -> (i32, String, String) {
+    let out = apinata()
+        .arg("run")
+        .arg(dir)
+        .arg("--no-scripts")
+        .args(extra)
+        .output()
+        .expect("runs");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (
+        out.status.code().expect("exit code"),
+        text(&out.stdout),
+        text(&out.stderr),
+    )
+}
+
+fn json_of(stdout: &str) -> Value {
+    serde_json::from_str(stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"))
+}
+
+#[test]
+fn every_refused_flag_conflicts_with_users() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let refused: &[&[&str]] = &[
+        &["--parallel", "2"],
+        &["--bail"],
+        &["--retries", "1"],
+        &["--retry-delay", "5"],
+        &["--retry-unsafe"],
+        &["-i"],
+        &["--body"],
+        &["--filter", "x"],
+        &["-o", "out.txt"],
+        &["--reporter-junit", "j.xml"],
+        &["--reporter-html", "h.html"],
+        &["--report-omit-headers"],
+        &["--report-omit-header", "x"],
+        &["--report-omit-body"],
+        &["--har", "h.har"],
+        &["--save-example", "e"],
+        &["--watch"],
+        &["--cookie-jar", "jar.json"],
+        &["--verbose"],
+    ];
+    for flags in refused {
+        let mut args = vec!["--users", "2", "--iterations", "1"];
+        args.extend_from_slice(flags);
+        let (code, stdout, stderr) = load(dir.path(), &args);
+        assert_eq!(code, 3, "{flags:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot be used with"),
+            "{flags:?}: {stderr}"
+        );
+        assert!(stdout.is_empty(), "{flags:?}: {stdout}");
+    }
+    // --keep-secrets needs --save-example, which conflicts, so it is refused either way.
+    let (code, _, _) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "1", "--keep-secrets"],
+    );
+    assert_eq!(code, 3);
+}
+
+#[test]
+fn load_flags_need_users_and_users_has_a_range() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    for args in [
+        &["--duration", "5s"][..],
+        &["--ramp-up", "1s"],
+        &["--load-host", "example.com"],
+        &["--users", "0", "--iterations", "1"],
+        &["--users", "257", "--iterations", "1"],
+        &["--users", "2", "--duration", "5x"],
+    ] {
+        let (code, stdout, stderr) = load(dir.path(), args);
+        assert_eq!(code, 3, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iterations_are_a_total_across_users() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 3);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "7", "--iterations", "21", "--format", "json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let report = json_of(&stdout);
+    assert_eq!(report["iterations"], 21);
+    assert_eq!(report["counts"]["sent"], 63);
+    assert_eq!(report["counts"]["passed"], 63);
+    assert_eq!(report["users"], 7);
+    assert_eq!(report["stop"]["reason"], "completed");
+    assert!(
+        stderr.contains("Load test running: 7 users; Ctrl+C stops it and prints the report"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_done_when_command_runs_for_its_duration_and_prints_the_text_report() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 2);
+    let started = std::time::Instant::now();
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "20", "--duration", "2s", "--delay", "50"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+    assert!(
+        stdout.starts_with("Load test: 20 users, for 2s, closed model\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Failed: 0 (0.0%)  Errored: 0 (0.0%)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Latency ms: p50 "), "{stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_check_exits_1_and_the_reporter_file_holds_the_json() {
+    let s = server().await;
+    let dir = collection(&format!("{}/missing", s.uri()), 1);
+    let file = dir.path().join("load.json");
+    let file_arg = file.to_str().expect("utf-8 path");
+    let (code, _, stderr) = load(
+        dir.path(),
+        &[
+            "--users",
+            "2",
+            "--iterations",
+            "4",
+            "--reporter-json",
+            file_arg,
+        ],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let report = json_of(&std::fs::read_to_string(&file).expect("reporter file"));
+    assert_eq!(report["counts"]["failed"], 4);
+    assert_eq!(report["statuses"]["404"], 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reporter_json_on_stdout_moves_the_text_report_to_stderr() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "2", "--reporter-json", "-"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json_of(&stdout)["counts"]["sent"], 2);
+    assert!(
+        stderr.contains("Load test: 2 users, up to 2 iterations, closed model"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("-").exists());
+}
+
+#[test]
+fn a_load_run_without_a_bound_is_a_usage_error() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let (code, stdout, stderr) = load(dir.path(), &["--users", "2"]);
+    assert_eq!(code, 3);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("a load run needs a duration or an iteration count above zero"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--duration", "2s", "--ramp-up", "2s"],
+    );
+    assert_eq!(code, 3);
+    assert!(
+        stderr.contains("the ramp-up must be shorter than the duration"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unconfirmed_remote_host_is_refused_with_the_flags_that_confirm_it() {
+    let dir = collection("http://remote.test/a", 1);
+    let (code, stdout, stderr) = load(dir.path(), &["--users", "2", "--iterations", "2"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("not confirmed: remote.test"), "{stderr}");
+    assert!(
+        stderr.contains("hint: confirm with --load-host remote.test"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Load test running"), "{stderr}");
+}
+
+#[test]
+fn an_unconfirmed_pac_host_is_refused_with_the_flag_that_confirms_it() {
+    let dir = collection("http://127.0.0.1:9/a", 1);
+    let pac = ["--proxy-pac", "http://pac.remote.test/p.pac"];
+    let (code, _, stderr) = load(
+        dir.path(),
+        &[&["--users", "2", "--iterations", "2"][..], &pac].concat(),
+    );
+    assert_eq!(code, 3, "{stderr}");
+    assert!(
+        stderr.contains("not confirmed: pac.remote.test"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: confirm with --load-host pac.remote.test"),
+        "{stderr}"
+    );
+}
+
+const SECRET_ENV: &str =
+    "name: dev\nvariables:\n  - name: sub\n    secret: true\n  - name: token\n    secret: true\n";
+
+/// A collection whose requests take their host from the secret `sub` and send the secret
+/// `token` as a header: `/ok` on `port`, then a refused connection on port 1.
+fn secret_collection(host: &str, port: u16) -> TempDir {
+    let request = |name: &str, seq: u32, url: String| {
+        format!(
+            "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: GET\n  url: \"{url}\"\n  headers:\n    - name: X-Token\n      value: \"{{{{token}}}}\"\n"
+        )
+    };
+    let ok = request("ok", 1, format!("http://{host}:{port}/ok"));
+    let down = request("down", 2, format!("http://{host}:1/down"));
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", SECRET_ENV),
+        ("ok.yml", &ok),
+        ("down.yml", &down),
+    ])
+}
+
+#[test]
+fn a_host_from_a_secret_is_left_out_of_the_flags_and_its_value_never_shown() {
+    let dir = secret_collection("{{sub}}", 9);
+    let args = [
+        "--users",
+        "2",
+        "--iterations",
+        "2",
+        "--env",
+        "dev",
+        "--env-var",
+        "sub=sub-canary-3e8b.test",
+        "--env-var",
+        "token=tok-canary-91c2",
+    ];
+    let (code, stdout, stderr) = load(dir.path(), &args);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(!stderr.contains("--load-host [redacted]"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "a host from a secret value must be confirmed by passing that value to --load-host"
+        ),
+        "{stderr}"
+    );
+    assert!(!(stdout + &stderr).contains("canary"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secret_values_reach_no_output_and_no_report_of_a_load_run() {
+    let s = server().await;
+    let dir = secret_collection("{{sub}}.localhost", s.address().port());
+    let json_file = dir.path().join("load.json");
+    let secrets = [
+        "--env",
+        "dev",
+        "--env-var",
+        "sub=sub-canary-3e8b",
+        "--env-var",
+        "token=tok-canary-91c2",
+    ];
+    let base = ["--users", "2", "--iterations", "4"];
+    let reporter = ["--reporter-json", json_file.to_str().unwrap()];
+    let text = load(dir.path(), &[&base[..], &secrets, &reporter].concat());
+    let json = load(
+        dir.path(),
+        &[&base[..], &secrets, &["--format", "json"]].concat(),
+    );
+    // The down request errors with its URL in the message, so the redaction is exercised.
+    assert_eq!((text.0, json.0), (1, 1), "{}{}", text.2, json.2);
+    assert!(text.1.contains("down.yml"), "{}", text.1);
+    let file = std::fs::read_to_string(&json_file).expect("the reporter file");
+    let seen = s.received_requests().await.unwrap();
+    assert!(seen.iter().any(|r| {
+        r.headers
+            .get("x-token")
+            .is_some_and(|v| v == "tok-canary-91c2")
+    }));
+    for (what, out) in [
+        ("text stdout", &text.1),
+        ("text stderr", &text.2),
+        ("json stdout", &json.1),
+        ("json stderr", &json.2),
+        ("reporter file", &file),
+    ] {
+        assert!(!out.contains("canary"), "{what}: {out}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_to_an_unconfirmed_host_stops_the_run_with_exit_1() {
+    let s = server().await;
+    let dir = collection(&format!("{}/go", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "10", "--format", "json"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let report = json_of(&stdout);
+    assert_eq!(report["stop"]["reason"], "host_refused");
+    assert_eq!(report["stop"]["host"], "remote.test");
+}
+
+/// The report with every timing-dependent number replaced, so the snapshot is stable.
+fn scrubbed(mut report: Value) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(map) => {
+                for (key, value) in map.iter_mut() {
+                    if matches!(
+                        key.as_str(),
+                        "latency_ms" | "elapsed_ms" | "requests_per_second" | "peak_users"
+                    ) {
+                        *value = Value::String("[scrubbed]".into());
+                    } else {
+                        walk(value);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut report);
+    report
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_json_report_keeps_its_shape() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 2);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "4", "--format", "json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    insta::assert_json_snapshot!("load_report", scrubbed(json_of(&stdout)));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_c_prints_the_partial_report_and_exits_130() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let mut child = common::apinata_tokio()
+        .arg("run")
+        .arg(dir.path())
+        .args([
+            "--no-scripts",
+            "--users",
+            "2",
+            "--duration",
+            "30s",
+            "--delay",
+            "20",
+            "--format",
+            "json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawns");
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr")).lines();
+    let started = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while let Some(line) = stderr.next_line().await.expect("reads") {
+            if line.starts_with("Load test running") {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("start line within 20s");
+    assert!(started, "the run never started");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let pid = child.id().expect("pid").to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    let mut stdout = String::new();
+    let mut out = child.stdout.take().expect("stdout");
+    let status = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        out.read_to_string(&mut stdout).await.expect("reads stdout");
+        child.wait().await.expect("waits")
+    })
+    .await
+    .expect("exits within 20s of SIGINT");
+    assert_eq!(status.code(), Some(130), "{stdout}");
+    let report = json_of(&stdout);
+    assert_eq!(report["stop"]["reason"], "cancelled");
+    assert!(report["counts"]["sent"].as_u64().expect("sent") > 0);
+}
+
+#[test]
+fn run_help_documents_load_mode() {
+    let out = apinata().args(["run", "--help"]).output().expect("runs");
+    let help = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "--users <N>",
+        "--duration <T>",
+        "--ramp-up <T>",
+        "--load-host <HOST>",
+        "In a load test (--users):",
+    ] {
+        assert!(help.contains(needle), "{needle} missing from:\n{help}");
+    }
+}
+
+#[test]
+fn a_load_run_that_matches_no_tag_says_so_as_a_plain_run_does() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let (plain_code, _, plain_err) = load(dir.path(), &["--tags", "nope"]);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "1", "--tags", "nope"],
+    );
+    assert_eq!(plain_code, 3, "{plain_err}");
+    assert_eq!(code, 3, "{stderr}");
+    assert_eq!(stderr, plain_err);
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tests_only_names_the_requests_it_left_out() {
+    let server = server().await;
+    let url = format!("{}/ok", server.uri());
+    let tested = get("Tested", 1, &url, &check("res.status", "eq", "200"));
+    let untested = get("Untested", 2, &url, "");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("tested.yml", tested.as_str()),
+        ("untested.yml", untested.as_str()),
+    ]);
+    let (code, _, stderr) = load(
+        dir.path(),
+        &["--users", "1", "--iterations", "1", "--tests-only"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("Skipped 1 request without tests"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fail_on_status_judges_each_load_request() {
+    let server = server().await;
+    // The mock answers an unmounted path with 404, and the request asserts nothing of its own.
+    let request = get("Missing", 1, &format!("{}/missing", server.uri()), "");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("missing.yml", request.as_str()),
+    ]);
+    let args = ["--users", "2", "--iterations", "2", "--format", "json"];
+    let (code, stdout, stderr) = load(dir.path(), &args);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json_of(&stdout)["counts"]["failed"], 0);
+    let mut judged = args.to_vec();
+    judged.push("--fail-on-status");
+    let (code, stdout, stderr) = load(dir.path(), &judged);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        json_of(&stdout)["counts"]["failed"]
+            .as_u64()
+            .expect("failed")
+            > 0
+    );
+}

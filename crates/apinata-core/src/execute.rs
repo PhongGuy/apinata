@@ -822,6 +822,11 @@ impl Executor {
         }
     }
 
+    /// The network settings every send uses.
+    pub(crate) fn network(&self) -> &NetworkSettings {
+        &self.network
+    }
+
     /// The shell's host policy, if any.
     pub(crate) fn host_policy(&self) -> Option<&HostPolicy> {
         self.host_policy.as_ref()
@@ -999,11 +1004,15 @@ impl Executor {
         }
         // A refused target never reaches the script, its fetch or its DNS helpers.
         self.check_hop(url, hop, overrides)?;
-        let fetch_opts = FetchOptions::new(
+        let mut fetch_opts = FetchOptions::new(
             self.default_insecure(),
             self.network.ca_file.clone(),
             self.network.keep_default_roots,
         );
+        // A load user's PAC fetch is held to its gate like every send, redirects included.
+        if let Some(gate) = &self.load_gate {
+            fetch_opts = fetch_opts.gated(gate.as_policy(), Arc::clone(&self.lookup));
+        }
         // The PAC fetch and evaluation spend the hop's own timeout, like its send does.
         let (proxy, line) = deadline
             .run(resolve_hop(self.pac_cache, source, &fetch_opts, url, pac))
