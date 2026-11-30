@@ -160,6 +160,13 @@ apinata run ./my-api/users/get.yml --body | jq .id
 apinata run ./my-api --reporter-junit results.xml --reporter-html results.html
 ```
 
+Load test a collection with 20 virtual users for a minute, then read throughput, error rate
+and latency percentiles:
+
+```sh
+apinata run ./api --users 20 --duration 1m
+```
+
 Start an empty collection, look around one and check it without sending anything:
 
 ```sh

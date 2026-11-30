@@ -341,3 +341,18 @@ async fn ctrl_c_prints_the_partial_report_and_exits_130() {
     assert_eq!(report["stop"]["reason"], "cancelled");
     assert!(report["counts"]["sent"].as_u64().expect("sent") > 0);
 }
+
+#[test]
+fn run_help_documents_load_mode() {
+    let out = apinata().args(["run", "--help"]).output().expect("runs");
+    let help = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "--users <N>",
+        "--duration <T>",
+        "--ramp-up <T>",
+        "--load-host <HOST>",
+        "In a load test (--users):",
+    ] {
+        assert!(help.contains(needle), "{needle} missing from:\n{help}");
+    }
+}

@@ -22,6 +22,7 @@ and a quick start, see the [README](README.md).
   - [Exit codes](#exit-codes)
   - [Shell completions](#shell-completions)
   - [Running requests](#running-requests)
+  - [Load testing](#load-testing)
   - [Variables and environments](#variables-and-environments)
   - [Reports](#reports)
   - [Running in CI](#running-in-ci)
@@ -540,6 +541,11 @@ Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage
 value) exits 3 for every command, not clap's usual 2. `--help` and `--version`
 exit 0.
 
+In a load test (`run --users`) the codes differ from the `run` row: an errored
+request exits 1 rather than 2, an unconfirmed host exits 3 before anything is
+sent, and Ctrl+C prints the partial report and exits 130. See
+[Load testing](#load-testing).
+
 ### Shell completions
 
 Print a shell completion script with `apinata completions <shell>` (bash, zsh,
@@ -682,6 +688,77 @@ apinata run ./my-api --env staging --tags smoke --exclude-tags slow --retries 2 
 apinata run ./my-api/users --csv-file-path users.csv --delay 200 --har run.har
 apinata run ./my-api --cookie-jar .cookies.json --http-version auto --cacert ca.pem
 ```
+
+### Load testing
+
+`--users N` turns `run` into a load test. It starts N virtual users (1 to 256), and each one
+runs the requests in order, again and again, until the run ends. The model is closed: a user
+sends its next request only after the previous one has finished, so the load is set by the
+number of users, not by a target rate. The end of the run prints throughput, error rate and
+latency percentiles instead of one line per request.
+
+```sh
+apinata run ./api --users 20 --duration 1m
+apinata run ./api --users 50 --duration 5m --ramp-up 10s --env staging --load-host api.example.com
+apinata run ./api --users 5 --iterations 100 --delay 250 --format json
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--users <N>` | Run N virtual users at once, 1 to 256. |
+| `--duration <T>` | End the run after this long, ramp-up included: `30s`, `5m`, `1h` or bare seconds. |
+| `--ramp-up <T>` | Start the users evenly over this time instead of all at once. It must be shorter than `--duration`. |
+| `--iterations <N>` | End the run after N passes over the requests in total, across all users, not N per user. |
+| `--delay <MS>` | Each user's think time: how long it waits after one request before it sends the next. |
+| `--load-host <HOST>` | Confirm one non-local host the run may reach. Repeat it for each host. |
+
+A load test needs `--duration`, `--iterations` or both; with both, whichever is reached first
+ends it. `--duration`, `--ramp-up` and `--load-host` work only with `--users`. When the run
+ends, requests still in flight get 10 seconds to finish and then count as interrupted.
+
+Local hosts (`localhost`, a name under `.localhost`, and loopback addresses such as
+`127.0.0.1` and `::1`) need no confirmation. Every other host the requests reach must be
+confirmed with `--load-host`, so a load test cannot be pointed at someone else's server by
+accident. Before anything is sent, the run checks the
+hosts of every request and exits 3 when one is not confirmed, naming the flags that would
+confirm it:
+
+```text
+error: a load run reaches only local hosts and the hosts confirmed for it; not confirmed: api.example.com
+hint: confirm with --load-host api.example.com
+```
+
+A redirect to a host that is not confirmed is refused when it happens. It stops the run,
+prints the report so far with `Stopped: host ... is not confirmed for this load run`, and
+exits 1.
+
+One line on stderr says the test has started. Ctrl+C stops it: requests in flight get the same
+10 seconds, the report so far prints, and the run exits 130. A second Ctrl+C is ignored while
+it winds down. A request whose scripts call `resetOauth2Credential`, or a GraphQL
+subscription, cannot run under load and is refused before the run starts, with exit 3.
+
+These `run` flags cannot be combined with `--users`: `--parallel`, `--bail`, `--retries`,
+`--retry-delay`, `--retry-unsafe`, `-i` (`--show-response`), `--body`, `--filter`,
+`-o` (`--output`), `--reporter-junit`, `--reporter-html`, `--report-omit-headers`,
+`--report-omit-header`, `--report-omit-body`, `--keep-secrets`, `--har`, `--save-example`,
+`--watch`, `--cookie-jar` and `--verbose`. Every other flag (environments, variables, data
+files, tags, network and limits) applies to each user as it does to a plain run.
+
+The report gives the settings, the requests sent and the iterations finished, the rate per
+second, the passed, failed, errored and interrupted counts with their share, latency in
+milliseconds (p50, p95, p99 and max), a count per status code, each kind of error with how
+often it happened and the first request it hit, the same figures per request, and why the run
+stopped. It is always redacted: secret values never appear in it, not even in an error message
+or a host name. The text report goes to stdout. `--format json` writes it as JSON instead, and
+`--reporter-json <PATH>` also writes the JSON to a file; with `--reporter-json -` the JSON goes
+to stdout and the text report moves to stderr.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Every request passed. |
+| `1` | A request failed or errored, a request file failed to load, or a redirect reached a host that is not confirmed. |
+| `3` | A usage error, an unconfirmed host or a request that cannot run under load, refused before anything is sent, or a report file that could not be written. |
+| `130` | Stopped with Ctrl+C; the partial report still prints. |
 
 ### Variables and environments
 
