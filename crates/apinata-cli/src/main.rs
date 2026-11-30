@@ -1811,10 +1811,13 @@ fn main() -> ExitCode {
     if let Some(code) = validate(&args) {
         return ExitCode::from(code);
     }
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    // Load users share the work across threads; every other run stays on one.
+    let mut builder = if args.users.is_some() {
+        tokio::runtime::Builder::new_multi_thread()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    };
+    let runtime = match builder.enable_all().build() {
         Ok(runtime) => runtime,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1823,6 +1826,9 @@ fn main() -> ExitCode {
     };
     if args.watch {
         return ExitCode::from(runtime.block_on(watch::run(&args)));
+    }
+    if args.users.is_some() {
+        return ExitCode::from(runtime.block_on(load_cmd::run(&args)));
     }
     ExitCode::from(runtime.block_on(run_once(&args)))
 }
@@ -1955,7 +1961,7 @@ fn is_stdout(path: &std::path::Path) -> bool {
 }
 
 /// How many reporters ask for stdout.
-fn stdout_claims(args: &RunArgs) -> usize {
+pub(crate) fn stdout_claims(args: &RunArgs) -> usize {
     [
         &args.reporter_json,
         &args.reporter_junit,
@@ -1969,7 +1975,7 @@ fn stdout_claims(args: &RunArgs) -> usize {
 
 /// Write one report to its file, or to stdout for `-` through the shared stdout rules (a
 /// closed pipe exits 0, any other failure exits 3); false after printing a file error.
-fn write_report(path: &std::path::Path, body: &str) -> bool {
+pub(crate) fn write_report(path: &std::path::Path, body: &str) -> bool {
     if is_stdout(path) {
         out::write_bytes(body.as_bytes());
         return true;

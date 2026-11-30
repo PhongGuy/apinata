@@ -1,6 +1,74 @@
-//! Load mode of `apinata run`: the duration parser.
+//! Load mode of `apinata run`: the duration parser and the load run itself.
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use apinata_core::{CancelHandle, Executor, LoadEvent, LoadOptions};
+
+use crate::run::{base_exec, base_options, data_file};
+use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
+
+/// Run the collection as `--users` virtual users, print the load report as the plain path prints
+/// its report, and return the exit code: the report's own, or 3 for a refusal or a failed write.
+pub(crate) async fn run(args: &RunArgs) -> u8 {
+    match load(args).await {
+        Ok(report) => {
+            let json = report.to_json();
+            match args.format {
+                Format::Text if stdout_claims(args) > 0 => eprint!("{}", report.to_text()),
+                Format::Text => out!("{}", report.to_text()),
+                Format::Json => out!("{json}"),
+            }
+            match &args.reporter_json {
+                Some(path) if !write_report(path, &json) => EXIT_USAGE,
+                _ => report.exit_code(),
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            EXIT_USAGE
+        }
+    }
+}
+
+/// Build the executor and options from the same builders a plain run uses, so every user gets
+/// a plain send's settings and pre-checks, then hand the run to core.
+async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
+    let target = crate::run::open(args)?;
+    let exec = Arc::new(Executor::new(base_exec(args))?);
+    let options = base_options(args, data_file(args)?);
+    let users = args.users.unwrap_or(1) as usize;
+    let mut load = LoadOptions::new(users).confirm_hosts(args.load_host.clone());
+    if let Some(d) = args.duration {
+        load = load.duration(d);
+    }
+    if let Some(d) = args.ramp_up {
+        load = load.ramp_up(d);
+    }
+    // The count is a total across users, so it never reaches the per-run iteration count.
+    if let Some(n) = args.iterations {
+        load = load.iterations(u64::from(n));
+    }
+    let on_event: Box<dyn FnMut(LoadEvent) + Send> = Box::new(|event| {
+        if let LoadEvent::Started { users } = event {
+            eprintln!(
+                "Load test running: {}; Ctrl+C stops it and prints the report",
+                plural(users, "user")
+            );
+        }
+    });
+    let report = apinata_core::run_load(
+        target.plan,
+        target.ctx,
+        exec,
+        options,
+        load,
+        CancelHandle::new(),
+        on_event,
+    )
+    .await?;
+    Ok(report)
+}
 
 /// Parse a load-test time: a whole number followed by `s`, `m` or `h`, or bare seconds.
 pub(crate) fn parse_duration(s: &str) -> Result<Duration, String> {

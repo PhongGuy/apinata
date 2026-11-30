@@ -9,7 +9,6 @@ use tempfile::TempDir;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[expect(dead_code, reason = "the load-run tests that follow use it")]
 async fn server() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(path("/ok"))
@@ -53,7 +52,6 @@ fn load(dir: &Path, extra: &[&str]) -> (i32, String, String) {
     )
 }
 
-#[expect(dead_code, reason = "the load-run tests that follow use it")]
 fn json_of(stdout: &str) -> Value {
     serde_json::from_str(stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"))
 }
@@ -116,4 +114,108 @@ fn load_flags_need_users_and_users_has_a_range() {
         assert_eq!(code, 3, "{args:?}: {stderr}");
         assert!(stdout.is_empty(), "{args:?}: {stdout}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iterations_are_a_total_across_users() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 3);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "7", "--iterations", "21", "--format", "json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let report = json_of(&stdout);
+    assert_eq!(report["iterations"], 21);
+    assert_eq!(report["counts"]["sent"], 63);
+    assert_eq!(report["counts"]["passed"], 63);
+    assert_eq!(report["users"], 7);
+    assert_eq!(report["stop"]["reason"], "completed");
+    assert!(
+        stderr.contains("Load test running: 7 users; Ctrl+C stops it and prints the report"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_done_when_command_runs_for_its_duration_and_prints_the_text_report() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 2);
+    let started = std::time::Instant::now();
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "20", "--duration", "2s", "--delay", "50"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+    assert!(
+        stdout.starts_with("Load test: 20 users, for 2s, closed model\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Failed: 0 (0.0%)  Errored: 0 (0.0%)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Latency ms: p50 "), "{stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_check_exits_1_and_the_reporter_file_holds_the_json() {
+    let s = server().await;
+    let dir = collection(&format!("{}/missing", s.uri()), 1);
+    let file = dir.path().join("load.json");
+    let file_arg = file.to_str().expect("utf-8 path");
+    let (code, _, stderr) = load(
+        dir.path(),
+        &[
+            "--users",
+            "2",
+            "--iterations",
+            "4",
+            "--reporter-json",
+            file_arg,
+        ],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let report = json_of(&std::fs::read_to_string(&file).expect("reporter file"));
+    assert_eq!(report["counts"]["failed"], 4);
+    assert_eq!(report["statuses"]["404"], 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reporter_json_on_stdout_moves_the_text_report_to_stderr() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "2", "--reporter-json", "-"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json_of(&stdout)["counts"]["sent"], 2);
+    assert!(
+        stderr.contains("Load test: 2 users, up to 2 iterations, closed model"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("-").exists());
+}
+
+#[test]
+fn a_load_run_without_a_bound_is_a_usage_error() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let (code, stdout, stderr) = load(dir.path(), &["--users", "2"]);
+    assert_eq!(code, 3);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("a load run needs a duration or an iteration count above zero"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--duration", "2s", "--ramp-up", "2s"],
+    );
+    assert_eq!(code, 3);
+    assert!(
+        stderr.contains("the ramp-up must be shorter than the duration"),
+        "{stderr}"
+    );
 }
