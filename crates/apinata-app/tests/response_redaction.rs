@@ -389,6 +389,32 @@ fn a_secret_written_with_escapes_is_masked_in_the_raw_view(cx: &mut TestAppConte
     assert!(!body_copy(cx, &fx).contains(&escaped));
 }
 
+// A copy encoded twice, with a punctuation name and a reference missing its `;` still reads
+// as the secret, so the raw view masks it whole.
+#[gpui_kit::test]
+fn a_secret_encoded_twice_or_without_a_semicolon_is_masked_in_the_raw_view(
+    cx: &mut TestAppContext,
+) {
+    use apinata_app::body_view::BodyMode;
+    let escaped = "&amp;#115;3cr3t&sol;value-12&#51";
+    let body = format!("<p>{escaped}</p>").into_bytes();
+    let fx = setup_secret(
+        cx,
+        ResponseTab::Body,
+        ResponseTemplate::new(200).set_body_raw(body, "text/plain"),
+        "s3cr3t/value-123",
+    );
+    cx.run_until_parked();
+    let body = fx.view.read_with(cx, |p, _| p.body().clone());
+    cx.update_window(fx.win, |_, w, cx| {
+        body.update(cx, |b, cx| b.set_mode(BodyMode::Raw, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(editor_text(cx, &fx), "<p>[redacted]</p>");
+    assert!(!body_copy(cx, &fx).contains(escaped));
+}
+
 #[gpui_kit::test]
 fn the_pretty_and_raw_views_format_the_masked_text(cx: &mut TestAppContext) {
     use apinata_app::body_view::BodyMode;

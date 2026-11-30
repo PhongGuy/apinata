@@ -31,6 +31,14 @@ async fn server() -> MockServer {
     mount("/xesc", "<r><k>&#116;ok&#x2F;QQ</k></r>", "application/xml")
         .mount(&s)
         .await;
+    // Encoded twice, by a punctuation name, and by a reference without its `;`.
+    mount(
+        "/xesc2",
+        "<r><k>&amp;#116;ok&sol;Q&#81</k></r>",
+        "application/xml",
+    )
+    .mount(&s)
+    .await;
     mount(
         "/secret",
         r#"{"token":"SUPERSECRET","n":1}"#,
@@ -300,6 +308,7 @@ async fn a_secret_written_with_escapes_is_redacted_in_the_unfiltered_body() {
         ("esc", "tok-QQ", r#"{"b":"[redacted]"}"#),
         ("slash", "tok/QQ", r#"{"b":"[redacted]"}"#),
         ("xesc", "tok/QQ", "<r><k>[redacted]</k></r>"),
+        ("xesc2", "tok/QQ", "<r><k>[redacted]</k></r>"),
     ] {
         let dir = dir_for(&format!("{}/{route}?k={{{{key}}}}", s.uri()));
         let var = format!("key={secret}");

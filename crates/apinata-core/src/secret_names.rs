@@ -469,8 +469,8 @@ pub(crate) fn for_each_match(haystack: &[u8], needle: &[u8], mut hit: impl FnMut
 /// longest-first pass across secrets so a secret nested in another never splits it. A base64
 /// fragment also takes up to two adjacent base64 characters with it, and a base64 run that
 /// decodes to text holding a secret is replaced whole (see [`redact_base64_runs`]). A copy that
-/// shows only once JSON escapes and XML character references are decoded becomes `[redacted]`
-/// across the whole escapes it spans.
+/// shows only once JSON escapes and character references are decoded, once or twice, becomes
+/// `[redacted]` across the whole escapes it spans.
 pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
     // The secret's own texts carry its placeholder and match exactly; every generator form is
     // redacted, Text folded to ASCII case, so a mixed-case echo of any encoding is caught.
