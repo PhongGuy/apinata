@@ -50,6 +50,7 @@ pub(crate) struct FsStat {
 
 const SYMLINK_REASON: &str = "symbolic links are not followed";
 const REGULAR_REASON: &str = "only regular files can be read";
+const REGULAR_WRITE_REASON: &str = "only regular files can be written";
 const FOLDER_REASON: &str = "it is a folder";
 const RENAME_DIR_REASON: &str = "directories cannot be renamed";
 
@@ -83,6 +84,18 @@ impl FsError {
         e.message.push_str(" (the limit is 10 MiB)");
         e.refused = Some(Refused::Limit);
         e
+    }
+
+    /// Node's two-path form for a natural `rename` error; refusals keep their own wording.
+    fn renaming(mut self, from: &str, to: &str) -> Self {
+        if self.refused.is_none() {
+            self.message = format!(
+                "{}: {}, rename '{from}' -> '{to}'",
+                self.code,
+                text(self.code)
+            );
+        }
+        self
     }
 
     fn io(err: &io::Error, syscall: &str, rel: &str) -> Self {
@@ -164,7 +177,7 @@ impl FsScope {
         if meta.is_dir() {
             return Err(FsError::natural("EISDIR", syscall, &t.rel));
         }
-        read_capped(&t.parent, name, syscall, &t.rel)
+        read_capped(&t.parent, name, syscall, &t.rel, REGULAR_REASON)
     }
 
     /// Replaces the file at `given` with `data`, through a temp file renamed over the name.
@@ -182,7 +195,13 @@ impl FsScope {
         let syscall = "open";
         let w = self.write_target(given, syscall)?;
         let mut bytes = match &w.old {
-            Some(_) => read_capped(&w.target.parent, &w.name, syscall, &w.target.rel)?,
+            Some(_) => read_capped(
+                &w.target.parent,
+                &w.name,
+                syscall,
+                &w.target.rel,
+                REGULAR_WRITE_REASON,
+            )?,
             None => Vec::new(),
         };
         if (bytes.len() + data.len()) as u64 > MAX_FS_BYTES {
@@ -205,25 +224,34 @@ impl FsScope {
                 .create_dir(&w.name)
                 .map_err(|e| FsError::io(&e, syscall, &shown));
         }
-        // Walk one name at a time: an existing name must be a real folder, a missing one is made.
+        // Walk one name at a time: an existing name must be a real folder, a missing one is
+        // made. A file as the last name is EEXIST, as Node reports it.
         let mut dir = self
             .root
             .try_clone()
             .map_err(|e| FsError::io(&e, syscall, &shown))?;
-        for name in relative.components().map(|c| PathBuf::from(c.as_os_str())) {
-            let opened = match dir.open_dir_nofollow(&name) {
-                Err(e) if e.kind() == ErrorKind::NotFound => match dir.create_dir(&name) {
-                    Ok(()) => dir.open_dir_nofollow(&name),
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => dir.open_dir_nofollow(&name),
-                    Err(e) => Err(e),
+        let names: Vec<PathBuf> = relative
+            .components()
+            .map(|c| PathBuf::from(c.as_os_str()))
+            .collect();
+        for (i, name) in names.iter().enumerate() {
+            let opened = match dir.open_dir_nofollow(name) {
+                Err(e) if e.kind() == ErrorKind::NotFound => match dir.create_dir(name) {
+                    Ok(()) => dir.open_dir_nofollow(name),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => dir.open_dir_nofollow(name),
+                    Err(e) => return Err(FsError::io(&e, syscall, &shown)),
                 },
                 other => other,
             };
-            dir = opened.map_err(|e| match classify(&dir, &name, &e, true, syscall, &shown) {
+            let last = i + 1 == names.len();
+            dir = opened.map_err(|e| match classify(&dir, name, &e, true, syscall, &shown) {
                 FsError {
                     refused: Some(Refused::Path),
                     ..
                 } => FsError::write_refusal(&shown, SYMLINK_REASON),
+                FsError {
+                    code: "ENOTDIR", ..
+                } if last => FsError::natural("EEXIST", syscall, &shown),
                 other => other,
             })?;
         }
@@ -252,20 +280,21 @@ impl FsScope {
         let syscall = "rename";
         let (_, from_shown) = self.write_path(from, syscall, false)?;
         let (_, to_shown) = self.write_path(to, syscall, false)?;
-        let source = self.write_walk(from, syscall, &from_shown)?;
+        let both = |e: FsError| e.renaming(&from_shown, &to_shown);
+        let source = self.write_walk(from, syscall, &from_shown).map_err(both)?;
         match &source.old {
-            None => return Err(FsError::natural("ENOENT", syscall, &from_shown)),
+            None => return Err(both(FsError::natural("ENOENT", syscall, &from_shown))),
             Some(m) if m.is_dir() => {
                 return Err(FsError::write_refusal(&from_shown, RENAME_DIR_REASON));
             }
             Some(_) => {}
         }
-        let dest = self.write_target(to, syscall)?;
+        let dest = self.write_target(to, syscall).map_err(both)?;
         source
             .target
             .parent
             .rename(&source.name, &dest.target.parent, &dest.name)
-            .map_err(|e| FsError::io(&e, syscall, &to_shown))
+            .map_err(|e| both(FsError::io(&e, syscall, &to_shown)))
     }
 
     /// Checks a write-kind call in order: read-only access, the path rules and the write
@@ -498,9 +527,16 @@ impl WriteTarget {
     }
 }
 
-/// Reads the regular file `name` in `dir` up to the cap, refusing anything else by the opened
-/// handle's own metadata, so a pipe or device swapped in after a check cannot block the script.
-fn read_capped(dir: &Dir, name: &Path, syscall: &str, rel: &str) -> Result<Vec<u8>, FsError> {
+/// Reads the regular file `name` in `dir` up to the cap, refusing anything else with the
+/// `not_regular` reason by the opened handle's own metadata, so a pipe or device swapped in
+/// after a check cannot block the script.
+fn read_capped(
+    dir: &Dir,
+    name: &Path,
+    syscall: &str,
+    rel: &str,
+    not_regular: &str,
+) -> Result<Vec<u8>, FsError> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     // Opening a pipe for reading waits for a writer unless the open is non-blocking.
@@ -511,7 +547,7 @@ fn read_capped(dir: &Dir, name: &Path, syscall: &str, rel: &str) -> Result<Vec<u
         .map_err(|e| classify(dir, name, &e, false, syscall, rel))?;
     let opened = file.metadata().map_err(|e| FsError::io(&e, syscall, rel))?;
     if !opened.is_file() {
-        return Err(FsError::path_refusal(syscall, rel, REGULAR_REASON));
+        return Err(FsError::path_refusal(syscall, rel, not_regular));
     }
     // Reading one byte past the cap tells a file over it apart from one exactly at it.
     let mut bytes = Vec::new();
@@ -891,7 +927,7 @@ mod tests {
         assert_eq!((e.code, e.refused), ("EACCES", Some(Refused::Path)));
         assert_eq!(
             e.message,
-            "EACCES: permission denied, open 'out/pipe' (only regular files can be read)"
+            "EACCES: permission denied, open 'out/pipe' (only regular files can be written)"
         );
     }
 
@@ -1001,5 +1037,80 @@ mod tests {
         }
         assert!(fs::symlink_metadata(d.path().join("out/a.json")).is_ok());
         assert!(!d.path().join(".git/x").exists());
+    }
+
+    /// Whether permission bits bind this process, probed by writing into a read-only folder,
+    /// since root ignores them.
+    #[cfg(unix)]
+    fn modes_bind() -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new().unwrap();
+        fs::set_permissions(d.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let wrote = fs::write(d.path().join("probe"), "x").is_ok();
+        fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        !wrote
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recursive_mkdir_reports_the_os_error_it_hit() {
+        use std::os::unix::fs::PermissionsExt;
+        if !modes_bind() {
+            eprintln!("skipped: permission bits do not bind root");
+            return;
+        }
+        let d = tree();
+        let s = writer(&d);
+        fs::create_dir(d.path().join("out/ro")).unwrap();
+        fs::set_permissions(d.path().join("out/ro"), fs::Permissions::from_mode(0o555)).unwrap();
+        let e = s.mkdir("out/ro/x/y", true).unwrap_err();
+        fs::set_permissions(d.path().join("out/ro"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((e.code, e.refused), ("EACCES", None), "{}", e.message);
+    }
+
+    #[test]
+    fn rename_errors_name_both_paths() {
+        let d = tree();
+        let s = writer(&d);
+        s.write("out/a.txt", b"one").unwrap();
+        assert_eq!(
+            s.rename("out/none", "out/b").unwrap_err().message,
+            "ENOENT: no such file or directory, rename 'out/none' -> 'out/b'"
+        );
+        assert_eq!(
+            s.rename("out/a.txt", "out/q/b.txt").unwrap_err().message,
+            "ENOENT: no such file or directory, rename 'out/a.txt' -> 'out/q/b.txt'"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_refused_by_the_os_names_both_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        if !modes_bind() {
+            eprintln!("skipped: permission bits do not bind root");
+            return;
+        }
+        let d = tree();
+        let s = writer(&d);
+        s.write("out/a.txt", b"one").unwrap();
+        fs::create_dir(d.path().join("out/ro")).unwrap();
+        fs::set_permissions(d.path().join("out/ro"), fs::Permissions::from_mode(0o555)).unwrap();
+        let e = s.rename("out/a.txt", "out/ro/b.txt").unwrap_err();
+        fs::set_permissions(d.path().join("out/ro"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            e.message,
+            "EACCES: permission denied, rename 'out/a.txt' -> 'out/ro/b.txt'"
+        );
+    }
+
+    #[test]
+    fn a_recursive_mkdir_over_a_file_is_eexist_like_node() {
+        let d = tree();
+        let s = writer(&d);
+        s.write("out/f", b"x").unwrap();
+        let e = s.mkdir("out/f", true).unwrap_err();
+        assert_eq!(e.message, "EEXIST: file already exists, mkdir 'out/f'");
+        assert_eq!(s.mkdir("out/f/g", true).unwrap_err().code, "ENOTDIR");
     }
 }

@@ -1,8 +1,10 @@
 //! The per-user script trust file: whether each collection may run scripts, the exact script
-//! texts the user approved for agent-driven sends, and whether its requests may read files
-//! outside it, keyed by canonical collection root.
+//! texts the user approved for agent-driven sends, whether its requests may read files outside
+//! it, and whether its scripts may load packages and reach its files, keyed by canonical
+//! collection root.
 
 use crate::file_access::FileAccess;
+use crate::script::ScriptFs;
 use crate::trust::{TrustError, key, symlink_target, write_atomic};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,6 +58,8 @@ struct Entry {
     decision: Option<ScriptDecision>,
     approved: BTreeSet<String>,
     files: FileAccess,
+    packages: bool,
+    fs: ScriptFs,
 }
 
 // Values are read loosely so a hand-edited entry degrades to "absent" rather than failing
@@ -75,6 +79,10 @@ struct EntryFile {
     approved: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packages: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fs: Option<serde_json::Value>,
 }
 
 impl ScriptTrust {
@@ -132,12 +140,16 @@ impl ScriptTrust {
                     Some("anywhere") => FileAccess::Anywhere,
                     _ => FileAccess::Collection,
                 };
+                let packages = entry.packages.as_ref().and_then(|v| v.as_str()) == Some("allowed");
+                let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
                 (
                     root,
                     Entry {
                         decision,
                         approved,
                         files,
+                        packages,
+                        fs,
                     },
                 )
             })
@@ -213,6 +225,33 @@ impl ScriptTrust {
         self.collections.entry(key(collection)).or_default().files = access;
     }
 
+    /// Whether `collection`'s scripts may load packages; not until set.
+    pub fn packages(&self, collection: &Path) -> bool {
+        self.collections
+            .get(&key(collection))
+            .is_some_and(|e| e.packages)
+    }
+
+    /// Record whether `collection`'s scripts may load packages.
+    pub fn set_packages(&mut self, collection: &Path, allowed: bool) {
+        self.collections
+            .entry(key(collection))
+            .or_default()
+            .packages = allowed;
+    }
+
+    /// What `collection`'s scripts may do with its files; nothing until set.
+    pub fn script_fs(&self, collection: &Path) -> ScriptFs {
+        self.collections
+            .get(&key(collection))
+            .map_or(ScriptFs::Off, |e| e.fs.clone())
+    }
+
+    /// Record what `collection`'s scripts may do with its files.
+    pub fn set_script_fs(&mut self, collection: &Path, fs: ScriptFs) {
+        self.collections.entry(key(collection)).or_default().fs = fs;
+    }
+
     /// Record `collection`'s decision; `None` makes it undecided. Approvals are kept.
     pub fn set_decision(&mut self, collection: &Path, decision: Option<ScriptDecision>) {
         self.collections
@@ -252,19 +291,25 @@ impl ScriptTrust {
     }
 
     /// Write the file atomically as pretty JSON, creating the directory and dropping
-    /// collections with no decision, no approvals and files kept inside.
+    /// collections with no decision, no approvals, files kept inside and no grants.
     pub fn save(&self) -> Result<(), TrustError> {
         let collections = self
             .collections
             .iter()
             .filter(|(_, e)| {
-                e.decision.is_some() || !e.approved.is_empty() || e.files != FileAccess::Collection
+                e.decision.is_some()
+                    || !e.approved.is_empty()
+                    || e.files != FileAccess::Collection
+                    || e.packages
+                    || e.fs != ScriptFs::Off
             })
             .map(|(root, e)| {
                 let entry = EntryFile {
                     scripts: e.decision.map(|d| d.name().into()),
                     approved: e.approved.iter().map(|h| h.as_str().into()).collect(),
                     files: (e.files == FileAccess::Anywhere).then(|| "anywhere".into()),
+                    packages: e.packages.then(|| "allowed".into()),
+                    fs: fs_value(&e.fs),
                 };
                 (root.clone(), entry)
             })
@@ -279,5 +324,34 @@ impl ScriptTrust {
         })?;
         bytes.push(b'\n');
         write_atomic(&self.path, &bytes)
+    }
+}
+
+/// Reads an `fs` grant; only `"read"` or an object holding exactly a string `write` folder lifts
+/// the default.
+fn fs_grant(value: &serde_json::Value) -> ScriptFs {
+    match value {
+        serde_json::Value::String(s) if s == "read" => ScriptFs::Read,
+        serde_json::Value::Object(map) if map.len() == 1 => match map.get("write") {
+            Some(serde_json::Value::String(folder)) => ScriptFs::ReadWrite(folder.into()),
+            _ => ScriptFs::Off,
+        },
+        _ => ScriptFs::Off,
+    }
+}
+
+/// The on-disk `fs` grant, with the folder `/`-separated so the file reads the same on every
+/// platform; `None` when off.
+fn fs_value(fs: &ScriptFs) -> Option<serde_json::Value> {
+    match fs {
+        ScriptFs::Off => None,
+        ScriptFs::Read => Some("read".into()),
+        ScriptFs::ReadWrite(folder) => {
+            let names: Vec<_> = folder
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect();
+            Some(serde_json::json!({ "write": names.join("/") }))
+        }
     }
 }

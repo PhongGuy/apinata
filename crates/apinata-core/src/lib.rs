@@ -321,7 +321,7 @@ pub use runner::{
 pub use runtime_vars::{RuntimeVar, RuntimeVars};
 pub use schema_test::schema_test_script;
 pub use script::{
-    ConsoleEntry, ConsoleLevel, ExecutionMode, ScriptOptions, ScriptPhase, ScriptText,
+    ConsoleEntry, ConsoleLevel, ExecutionMode, ScriptFs, ScriptOptions, ScriptPhase, ScriptText,
     ScriptTextKind, TestOutcome, WriteFolderError, check_write_folder, own_script_line,
     plan_script_texts, plan_script_texts_across, script_texts,
 };
