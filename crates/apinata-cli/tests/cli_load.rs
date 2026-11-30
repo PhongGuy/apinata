@@ -283,3 +283,61 @@ async fn the_json_report_keeps_its_shape() {
     assert_eq!(code, 0, "{stderr}");
     insta::assert_json_snapshot!("load_report", scrubbed(json_of(&stdout)));
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_c_prints_the_partial_report_and_exits_130() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let mut child = common::apinata_tokio()
+        .arg("run")
+        .arg(dir.path())
+        .args([
+            "--no-scripts",
+            "--users",
+            "2",
+            "--duration",
+            "30s",
+            "--delay",
+            "20",
+            "--format",
+            "json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawns");
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr")).lines();
+    let started = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while let Some(line) = stderr.next_line().await.expect("reads") {
+            if line.starts_with("Load test running") {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("start line within 20s");
+    assert!(started, "the run never started");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let pid = child.id().expect("pid").to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    let mut stdout = String::new();
+    let mut out = child.stdout.take().expect("stdout");
+    let status = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        out.read_to_string(&mut stdout).await.expect("reads stdout");
+        child.wait().await.expect("waits")
+    })
+    .await
+    .expect("exits within 20s of SIGINT");
+    assert_eq!(status.code(), Some(130), "{stdout}");
+    let report = json_of(&stdout);
+    assert_eq!(report["stop"]["reason"], "cancelled");
+    assert!(report["counts"]["sent"].as_u64().expect("sent") > 0);
+}

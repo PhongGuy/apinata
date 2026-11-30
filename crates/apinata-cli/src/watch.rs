@@ -16,20 +16,20 @@ const QUIET: Duration = Duration::from_millis(300);
 const EXIT_INTERRUPTED: u8 = 130;
 
 /// SIGINT, registered before the first run so an early signal is not lost.
-struct Interrupt {
+pub(crate) struct Interrupt {
     #[cfg(unix)]
     signal: Option<tokio::signal::unix::Signal>,
 }
 
 impl Interrupt {
-    fn new() -> Interrupt {
+    pub(crate) fn new() -> Interrupt {
         Interrupt {
             #[cfg(unix)]
             signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok(),
         }
     }
 
-    async fn recv(&mut self) {
+    pub(crate) async fn recv(&mut self) {
         #[cfg(unix)]
         if let Some(signal) = self.signal.as_mut() {
             signal.recv().await;

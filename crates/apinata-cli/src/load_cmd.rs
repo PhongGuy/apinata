@@ -6,6 +6,7 @@ use std::time::Duration;
 use apinata_core::{CancelHandle, Executor, LoadError, LoadEvent, LoadOptions};
 
 use crate::run::{base_exec, base_options, data_file};
+use crate::watch::Interrupt;
 use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
 
 /// Run the collection as `--users` virtual users, print the load report as the plain path prints
@@ -26,7 +27,7 @@ pub(crate) async fn run(args: &RunArgs) -> u8 {
         }
         Err(e) => {
             eprintln!("error: {e:#}");
-            // Name the exact flags that would confirm the refused hosts, in core's order.
+            // Name the exact flags that would confirm the refused hosts, one flag per refused host.
             if let Some(LoadError::UnconfirmedHosts { hosts }) = e.downcast_ref::<LoadError>() {
                 let flags: Vec<String> = hosts.iter().map(|h| format!("--load-host {h}")).collect();
                 eprintln!("hint: confirm with {}", flags.join(" "));
@@ -64,17 +65,27 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
             );
         }
     });
+    // Catch SIGINT before the run starts, since the start line prints from inside it; the
+    // first Ctrl+C cancels the run so core still returns the partial report.
+    let cancel = CancelHandle::new();
+    let mut interrupt = Interrupt::new();
+    let on_interrupt = cancel.clone();
+    let watcher = tokio::spawn(async move {
+        interrupt.recv().await;
+        on_interrupt.cancel();
+    });
     let report = apinata_core::run_load(
         target.plan,
         target.ctx,
         exec,
         options,
         load,
-        CancelHandle::new(),
+        cancel,
         on_event,
     )
-    .await?;
-    Ok(report)
+    .await;
+    watcher.abort();
+    Ok(report?)
 }
 
 /// Parse a load-test time: a whole number followed by `s`, `m` or `h`, or bare seconds.
