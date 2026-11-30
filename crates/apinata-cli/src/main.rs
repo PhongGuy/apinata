@@ -102,7 +102,7 @@ enum Command {
         2  a request errored\n  \
         3  usage error, collection or file that failed to load, a report file could not be written, or no request matched\n  \
         130  watch stopped with Ctrl+C before any run finished\n  \
-        In a load test (--users): 0 clean, 1 a failed or errored request, a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
+        In a load test (--users): 0 clean, 1 a failed or errored request, a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, no request matched, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
     Run(Box<RunArgs>),
     /// Send one request from a URL and flags, or a curl command, without a collection.
     ///
