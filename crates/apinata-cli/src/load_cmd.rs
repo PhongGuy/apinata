@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use apinata_core::{CancelHandle, Executor, LoadEvent, LoadOptions};
+use apinata_core::{CancelHandle, Executor, LoadError, LoadEvent, LoadOptions};
 
 use crate::run::{base_exec, base_options, data_file};
 use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
@@ -26,6 +26,11 @@ pub(crate) async fn run(args: &RunArgs) -> u8 {
         }
         Err(e) => {
             eprintln!("error: {e:#}");
+            // Name the exact flags that would confirm the refused hosts, in core's order.
+            if let Some(LoadError::UnconfirmedHosts { hosts }) = e.downcast_ref::<LoadError>() {
+                let flags: Vec<String> = hosts.iter().map(|h| format!("--load-host {h}")).collect();
+                eprintln!("hint: confirm with {}", flags.join(" "));
+            }
             EXIT_USAGE
         }
     }
@@ -37,7 +42,9 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
     let target = crate::run::open(args)?;
     let exec = Arc::new(Executor::new(base_exec(args))?);
     let options = base_options(args, data_file(args)?);
-    let users = args.users.unwrap_or(1) as usize;
+    let users = args
+        .users
+        .expect("main dispatches here only when --users is given") as usize;
     let mut load = LoadOptions::new(users).confirm_hosts(args.load_host.clone());
     if let Some(d) = args.duration {
         load = load.duration(d);

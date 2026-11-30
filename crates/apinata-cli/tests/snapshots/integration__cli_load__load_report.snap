@@ -1,0 +1,56 @@
+---
+source: crates/apinata-cli/tests/cli_load.rs
+expression: scrubbed(json_of(&stdout))
+---
+{
+  "model": "closed",
+  "users": 2,
+  "ramp_up_ms": 0,
+  "duration_ms": null,
+  "iteration_limit": 4,
+  "elapsed_ms": "[scrubbed]",
+  "peak_users": "[scrubbed]",
+  "iterations": 4,
+  "requests_per_second": "[scrubbed]",
+  "error_rate": 0.0,
+  "counts": {
+    "sent": 8,
+    "passed": 8,
+    "failed": 0,
+    "errored": 0,
+    "interrupted": 0
+  },
+  "latency_ms": "[scrubbed]",
+  "by_request": [
+    {
+      "item": "r1.yml",
+      "counts": {
+        "sent": 4,
+        "passed": 4,
+        "failed": 0,
+        "errored": 0,
+        "interrupted": 0
+      },
+      "latency_ms": "[scrubbed]"
+    },
+    {
+      "item": "r2.yml",
+      "counts": {
+        "sent": 4,
+        "passed": 4,
+        "failed": 0,
+        "errored": 0,
+        "interrupted": 0
+      },
+      "latency_ms": "[scrubbed]"
+    }
+  ],
+  "statuses": {
+    "200": 8
+  },
+  "errors": [],
+  "stop": {
+    "reason": "completed"
+  },
+  "load_errors": []
+}

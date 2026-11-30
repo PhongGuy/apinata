@@ -219,3 +219,67 @@ fn a_load_run_without_a_bound_is_a_usage_error() {
         "{stderr}"
     );
 }
+
+#[test]
+fn an_unconfirmed_remote_host_is_refused_with_the_flags_that_confirm_it() {
+    let dir = collection("http://remote.test/a", 1);
+    let (code, stdout, stderr) = load(dir.path(), &["--users", "2", "--iterations", "2"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("not confirmed: remote.test"), "{stderr}");
+    assert!(
+        stderr.contains("hint: confirm with --load-host remote.test"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Load test running"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_to_an_unconfirmed_host_stops_the_run_with_exit_1() {
+    let s = server().await;
+    let dir = collection(&format!("{}/go", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "10", "--format", "json"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let report = json_of(&stdout);
+    assert_eq!(report["stop"]["reason"], "host_refused");
+    assert_eq!(report["stop"]["host"], "remote.test");
+}
+
+/// The report with every timing-dependent number replaced, so the snapshot is stable.
+fn scrubbed(mut report: Value) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(map) => {
+                for (key, value) in map.iter_mut() {
+                    if matches!(
+                        key.as_str(),
+                        "latency_ms" | "elapsed_ms" | "requests_per_second" | "peak_users"
+                    ) {
+                        *value = Value::String("[scrubbed]".into());
+                    } else {
+                        walk(value);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut report);
+    report
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_json_report_keeps_its_shape() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 2);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "4", "--format", "json"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    insta::assert_json_snapshot!("load_report", scrubbed(json_of(&stdout)));
+}
