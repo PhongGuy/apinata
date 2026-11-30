@@ -276,8 +276,9 @@ pub use lazy_keychain::{
 };
 pub use list_items::{ItemList, ItemPage, ListItemsError, ListOptions, ListedItem, ListedKind};
 pub use load::{
-    ErrorTally, LoadCounts, LoadError, LoadErrorKind, LoadOptions, LoadReport, LoadShape,
-    LoadSnapshot, LoadStop, MAX_USERS, Percentiles, RequestStats,
+    ErrorTally, LoadCounts, LoadError, LoadErrorKind, LoadEvent, LoadOptions, LoadReport,
+    LoadShape, LoadSnapshot, LoadStop, LoadSummary, MAX_USERS, Percentiles, RequestStats,
+    load_hosts, run_load,
 };
 pub use method::{InvalidMethod, normalize_method};
 pub use multipart::{Part, PartValue, file_content_type};

@@ -58,6 +58,7 @@ impl Latency {
         self.max = self.max.max(micros);
     }
 
+    #[cfg(test)]
     pub(crate) fn count(&self) -> u64 {
         self.count
     }

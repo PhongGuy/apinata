@@ -91,10 +91,15 @@ impl HostState {
         self.nesting.parallel()
     }
 
-    /// Refuses `what` because the run is parallel: the refusal is kept so the send errors even
-    /// when the script catches it, and the message is returned for the script to throw.
-    pub(crate) fn refuse_parallel(&self, what: &str) -> String {
-        let message = format!("{what} is not allowed in a parallel run");
+    /// Whether this send belongs to a load run.
+    pub(crate) fn load(&self) -> bool {
+        self.nesting.load()
+    }
+
+    /// Refuses `what` because of the kind of `run` this is: the refusal is kept so the send
+    /// errors even when the script catches it, and the message is returned for the script to throw.
+    pub(crate) fn refuse_in(&self, what: &str, run: &str) -> String {
+        let message = format!("{what} is not allowed in a {run} run");
         let mut first = self
             .parallel_refused
             .lock()

@@ -32,6 +32,7 @@ use crate::host_guard::{
 };
 use crate::http_version::{HttpVersion, HttpVersionPolicy};
 use crate::import::SourceFetch;
+use crate::load::LoadGate;
 use crate::multipart;
 use crate::network::{
     ClientKey, Clients, FetchOptions, GlobalProxy, NetworkCheck, NetworkSettings, OverrideResolve,
@@ -642,6 +643,10 @@ pub struct Executor {
     jar: Arc<CookieJar>,
     max_body_bytes: Option<u64>,
     host_policy: Option<HostPolicy>,
+    // A load user's fixed host snapshot, judged in place of a host policy.
+    load_gate: Option<LoadGate>,
+    // Built under a shell's host policy; a load user keeps it, so its pre-checks match that shell.
+    shell_guarded: bool,
     pac_cache: &'static PacCache,
     // The flags guard no other memory, so `Relaxed` loads and stores suffice.
     store_cookies: AtomicBool,
@@ -768,7 +773,9 @@ impl Executor {
             lookup,
             jar: opts.cookie_jar.unwrap_or_default(),
             max_body_bytes: opts.max_body_bytes,
+            shell_guarded: opts.host_policy.is_some(),
             host_policy: opts.host_policy,
+            load_gate: None,
             pac_cache: &PAC_CACHE,
             store_cookies: AtomicBool::new(!opts.no_store_cookies),
             send_cookies: AtomicBool::new(!opts.no_send_cookies),
@@ -794,6 +801,8 @@ impl Executor {
             jar,
             max_body_bytes: self.max_body_bytes,
             host_policy: self.host_policy.clone(),
+            load_gate: self.load_gate.clone(),
+            shell_guarded: self.shell_guarded,
             pac_cache: self.pac_cache,
             store_cookies: AtomicBool::new(self.store_cookies_enabled()),
             send_cookies: AtomicBool::new(self.send_cookies_enabled()),
@@ -813,8 +822,31 @@ impl Executor {
         }
     }
 
-    /// A client that routes every connection by `key`'s rule. Under a host policy the guarding
-    /// resolver is installed and pooling is off, so every connection is judged anew.
+    /// The shell's host policy, if any.
+    pub(crate) fn host_policy(&self) -> Option<&HostPolicy> {
+        self.host_policy.as_ref()
+    }
+
+    /// A load user's executor: this one's settings over `jar`, its hops judged by `gate` alone,
+    /// keeping no session log.
+    pub(crate) fn load_user(&self, jar: Arc<CookieJar>, gate: LoadGate) -> Executor {
+        Executor {
+            host_policy: None,
+            load_gate: Some(gate),
+            session_log: None,
+            ..self.with_cookie_jar(jar)
+        }
+    }
+
+    /// The policy each hop is judged by: the host policy, else a load user's gate.
+    fn hop_policy(&self) -> Option<HostPolicy> {
+        self.host_policy
+            .clone()
+            .or_else(|| self.load_gate.as_ref().map(LoadGate::as_policy))
+    }
+
+    /// A client that routes every connection by `key`'s rule. Under a host policy or a load gate
+    /// the guarding resolver judges each lookup; only a host policy also turns pooling off.
     fn build_client(&self, key: &ClientKey) -> Result<Client, ExecError> {
         let mut builder = self.base_builder(key)?;
         // The policy sets the TLS ALPN offer too; Auto leaves reqwest's `h2, http/1.1` default.
@@ -850,7 +882,8 @@ impl Executor {
             .no_deflate()
             .no_brotli()
             .no_zstd();
-        let mut resolver: Arc<dyn Resolve> = match &self.host_policy {
+        let policy = self.hop_policy();
+        let mut resolver: Arc<dyn Resolve> = match &policy {
             Some(policy) => Arc::new(Guard {
                 policy: Arc::clone(policy),
                 lookup: Arc::clone(&self.lookup),
@@ -861,7 +894,7 @@ impl Executor {
         if !key.overrides.is_empty() {
             resolver = Arc::new(OverrideResolve {
                 overrides: Arc::clone(&key.overrides),
-                policy: self.host_policy.clone(),
+                policy,
                 inner: resolver,
             });
         }
@@ -891,15 +924,16 @@ impl Executor {
         Ok(builder)
     }
 
-    /// Refuses the hop to `url` when a host policy is set and rejects its host; no-op otherwise.
+    /// Refuses the hop to `url` when the host policy or the load gate rejects its host; no-op
+    /// when neither is set.
     fn check_hop(
         &self,
         url: &Url,
         hop: usize,
         overrides: &[ResolvedHostOverride],
     ) -> Result<(), ExecError> {
-        match &self.host_policy {
-            Some(policy) => judge_with_overrides(url, policy, overrides).map_err(|r| {
+        match self.hop_policy() {
+            Some(policy) => judge_with_overrides(url, &policy, overrides).map_err(|r| {
                 ExecError::HostNotAllowed {
                     hop,
                     host: r.host,
@@ -1007,7 +1041,13 @@ impl Executor {
         self.force_insecure || req.verify_tls().map_or(self.insecure, |verify| !verify)
     }
 
-    /// Under a host policy, refuses a hop when only the request's own file turned the
+    /// Whether the shell guards sends: it gave a host policy, which a load user's gate stands in
+    /// for, so a load run applies exactly the pre-checks a plain send from that shell would.
+    fn guarded(&self) -> bool {
+        self.shell_guarded
+    }
+
+    /// Under a shell's host policy, refuses a hop when only the request's own file turned the
     /// certificate check off, which an agent may have written, unless the hop connects straight
     /// to loopback: every overridden address must be loopback and no proxy may carry it.
     fn check_insecure_hop(
@@ -1018,7 +1058,7 @@ impl Executor {
         overrides: &[ResolvedHostOverride],
         proxied: bool,
     ) -> Result<(), ExecError> {
-        if self.host_policy.is_none() || self.force_insecure || req.verify_tls() != Some(false) {
+        if !self.guarded() || self.force_insecure || req.verify_tls() != Some(false) {
             return Ok(());
         }
         let local_only: HostPolicy = Arc::new(|_: &str| false);
@@ -1246,15 +1286,14 @@ impl Executor {
         let store_cookies = self.store_cookies_enabled();
         let send_cookies = self.send_cookies_enabled();
         // A secret in the host is refused before the policy is asked, so it never reaches a lookup.
-        if self.host_policy.is_some()
-            && let Some(host) = req.secret_in_host()
-        {
+        let guarded = self.guarded();
+        if guarded && let Some(host) = req.secret_in_host() {
             return Err(ExecError::SecretInHost {
                 host: host.to_owned(),
             });
         }
         // Likewise a secret in the collection's proxy address, before the policy sees that host.
-        if self.host_policy.is_some()
+        if guarded
             && matches!(req.network().proxy(), RequestProxy::Custom { .. })
             && req.network().secret_in_proxy()
         {

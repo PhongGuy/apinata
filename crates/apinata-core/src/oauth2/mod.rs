@@ -98,6 +98,16 @@ impl AuthorizeOptions {
         self
     }
 
+    /// These options as a load user holds them: tokens come from the shared cache or a plain
+    /// fetch, never a browser sign-in or a forced refetch.
+    pub(crate) fn for_load(&self) -> AuthorizeOptions {
+        AuthorizeOptions {
+            refetched: None,
+            cache_only: self.cache_only,
+            authorizer: None,
+        }
+    }
+
     /// Whether the cache must be ignored for `key`.
     fn must_refetch(&self, key: &CacheKey) -> bool {
         self.refetched
@@ -289,7 +299,7 @@ impl From<ExecError> for OAuth2Error {
 
 #[cfg(test)]
 mod tests {
-    use super::oauth2_missing_fields;
+    use super::{AuthorizeOptions, oauth2_missing_fields};
     use crate::{OAuth2Flow, OAuth2Spec, TokenPlacement};
 
     // Errors show on their own in the token panel and the CLI, so each reads as a sentence.
@@ -364,5 +374,14 @@ mod tests {
         assert!(oauth2_missing_fields(&o).is_empty());
         o.token_placement = TokenPlacement::Query { key: String::new() };
         assert_eq!(oauth2_missing_fields(&o), ["tokenConfig.placement.query"]);
+    }
+
+    #[test]
+    fn a_load_user_never_signs_in_or_refetches() {
+        let how = AuthorizeOptions::new()
+            .refetch(true)
+            .cache_only(true)
+            .for_load();
+        assert!(how.refetched.is_none() && how.cache_only && how.authorizer.is_none());
     }
 }

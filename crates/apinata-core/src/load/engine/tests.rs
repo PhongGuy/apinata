@@ -1,0 +1,866 @@
+use super::*;
+use crate::ContextOptions;
+use crate::ScriptOptions;
+use crate::load::LoadErrorKind;
+use crate::load::testkit::{
+    ROOT, load_in, names, oauth2_cc, ok_server, plain, recorded, req, write_tree,
+};
+use std::collections::BTreeSet;
+use wiremock::matchers::path;
+use wiremock::matchers::path_regex;
+use wiremock::matchers::{header, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// The longest any engine test may take before it fails instead of hanging the queue.
+const BOUND: Duration = Duration::from_secs(10);
+
+async fn bounded<F: std::future::Future>(run: F) -> F::Output {
+    tokio::time::timeout(BOUND, run)
+        .await
+        .expect("the load run hung")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_iteration_bound_is_the_total_across_users() {
+    let s = ok_server().await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{u}/a"), "")),
+        ("b.yml", &req("b", 2, &format!("{u}/b"), "")),
+        ("c.yml", &req("c", 3, &format!("{u}/c"), "")),
+    ]);
+    let load = LoadOptions::new(7).iterations(21);
+    let run = load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    );
+    let (report, events) = tokio::time::timeout(BOUND, run).await.unwrap();
+    let report = report.unwrap();
+    assert_eq!(
+        (report.counts.sent, report.counts.passed, report.iterations),
+        (63, 63, 21)
+    );
+    assert_eq!(report.stop, LoadStop::Completed);
+    let per: Vec<u64> = report.by_request.iter().map(|r| r.counts.sent).collect();
+    assert_eq!(per, [21, 21, 21]);
+    assert_eq!(s.received_requests().await.unwrap().len(), 63);
+    assert!(
+        matches!(events.first(), Some(LoadEvent::Started { users: 7 })),
+        "{events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(LoadEvent::Finished(sum)) if sum.counts.sent == 63),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_to_an_unconfirmed_host_stops_the_run_with_a_partial_report() {
+    let s = MockServer::start().await;
+    let port = s.address().port();
+    Mock::given(path("/away"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("http://remote.test:{port}/ok")),
+        )
+        .mount(&s)
+        .await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{u}/ok"), "")),
+        ("b.yml", &req("b", 2, &format!("{u}/away"), "")),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let load = LoadOptions::new(2).iterations(1000);
+    let run = load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    );
+    let (report, _) = tokio::time::timeout(BOUND, run).await.unwrap();
+    let report = report.unwrap();
+    assert_eq!(
+        report.stop,
+        LoadStop::HostRefused {
+            host: "remote.test".into()
+        }
+    );
+    assert!(
+        report.counts.sent >= 2 && report.counts.sent < 2000,
+        "{:?}",
+        report.counts
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.kind == Some(LoadErrorKind::Refused)),
+        "{:?}",
+        report.errors
+    );
+    assert!(names(&lookup).is_empty(), "{:?}", names(&lookup));
+    assert_eq!(report.exit_code(), 1);
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+async fn delayed(delay: Duration) -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_delay(delay))
+        .mount(&s)
+        .await;
+    s
+}
+
+fn single(s: &MockServer) -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/a", s.uri()), "")),
+    ])
+}
+
+fn ticks(events: &[LoadEvent]) -> Vec<LoadSnapshot> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            LoadEvent::Tick(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const PICK: &str = "runtime:\n  scripts:\n    - type: before-request\n      code: \"if (!bru.getVar('me')) bru.setVar('me', bru.interpolate('u{{iteration}}'));\"\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_user_sees_only_its_own_cookie_and_variable() {
+    let s = MockServer::start().await;
+    Mock::given(path_regex("^/login/"))
+        .respond_with(|r: &wiremock::Request| {
+            let me = r
+                .url
+                .path()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", format!("sid={me}; Path=/").as_str())
+                .set_delay(Duration::from_millis(10))
+        })
+        .mount(&s)
+        .await;
+    Mock::given(path_regex("^/check/"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(10)))
+        .mount(&s)
+        .await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "login.yml",
+            &req("login", 1, &format!("{u}/login/{{{{me}}}}"), PICK),
+        ),
+        (
+            "check.yml",
+            &req("check", 2, &format!("{u}/check/{{{{me}}}}"), ""),
+        ),
+    ]);
+    // A duration, not a count, so every user is sure to draw: all seven start at once.
+    let run = RunOptions::new().scripts(ScriptOptions::new().enabled(true));
+    let load = LoadOptions::new(7).duration(Duration::from_secs(2));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        run,
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let counts = report.unwrap().counts;
+    assert!(
+        counts.passed >= 14 && counts.failed + counts.errored + counts.interrupted == 0,
+        "{counts:?}"
+    );
+    let mut users = BTreeSet::new();
+    for r in s
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().starts_with("/check/"))
+    {
+        let me = r
+            .url
+            .path()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let cookie = r.headers.get("cookie").and_then(|v| v.to_str().ok());
+        assert_eq!(cookie, Some(format!("sid={me}").as_str()), "{}", r.url);
+        users.insert(me);
+    }
+    assert_eq!(users.len(), 7, "{users:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_duration_ends_the_run_with_nothing_cut() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).duration(ms(300)),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert!(
+        report.elapsed >= ms(300) && report.elapsed < ms(1500),
+        "{:?}",
+        report.elapsed
+    );
+    assert!(
+        report.counts.sent > 0 && report.counts.interrupted == 0,
+        "{:?}",
+        report.counts
+    );
+    assert_eq!(report.stop, LoadStop::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_still_in_flight_after_the_grace_are_interrupted() {
+    let s = delayed(Duration::from_secs(30)).await;
+    let dir = single(&s);
+    let load = LoadOptions::new(2)
+        .duration(Duration::from_secs(1))
+        .grace(ms(100));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!((report.counts.sent, report.counts.interrupted), (2, 2));
+    assert!(
+        report.elapsed < Duration::from_secs(4),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.stop, LoadStop::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_returns_a_partial_report() {
+    let s = delayed(Duration::from_secs(30)).await;
+    let dir = single(&s);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        later.cancel();
+    });
+    let load = LoadOptions::new(2).duration(Duration::from_secs(60));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        cancel,
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.stop, LoadStop::Cancelled);
+    assert_eq!(report.counts.interrupted, 2);
+    assert!(
+        report.elapsed < Duration::from_secs(4),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.exit_code(), 130);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ticks_arrive_at_the_tick_interval_between_start_and_finish() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let tick = ms(50);
+    let load = LoadOptions::new(1).duration(ms(500)).tick(tick);
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let seen = ticks(&events);
+    let most = report.unwrap().elapsed.as_millis() / tick.as_millis() + 2;
+    assert!(
+        (2..=most).contains(&(seen.len() as u128)),
+        "{} of {most}",
+        seen.len()
+    );
+    assert!(
+        seen.windows(2)
+            .all(|w| w[0].elapsed <= w[1].elapsed && w[0].counts.sent <= w[1].counts.sent)
+    );
+    assert!(
+        matches!(events.first(), Some(LoadEvent::Started { .. }))
+            && matches!(events.last(), Some(LoadEvent::Finished(_)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn users_ramp_up_and_the_peak_is_reported() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let load = LoadOptions::new(4)
+        .ramp_up(ms(800))
+        .duration(ms(1500))
+        .tick(ms(50));
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let seen = ticks(&events);
+    assert!(seen[0].active_users <= 2, "{:?}", seen[0]);
+    assert_eq!(seen.iter().map(|t| t.active_users).max(), Some(4));
+    assert_eq!(report.unwrap().peak_users, 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deadline_during_a_long_delay_ends_the_user_at_once() {
+    let s = ok_server().await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{u}/a"), "")),
+        ("b.yml", &req("b", 2, &format!("{u}/b"), "")),
+    ]);
+    let run = RunOptions::new().delay(Duration::from_secs(10));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        run,
+        LoadOptions::new(1).duration(Duration::from_secs(1)),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert!(
+        report.elapsed < Duration::from_secs(4),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!((report.counts.sent, report.counts.interrupted), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_run_stops_every_user() {
+    let s = delayed(ms(20)).await;
+    let dir = single(&s);
+    let load = LoadOptions::new(2).duration(Duration::from_secs(60));
+    let run = load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    );
+    assert!(tokio::time::timeout(ms(300), run).await.is_err());
+    tokio::time::sleep(ms(200)).await;
+    let before = s.received_requests().await.unwrap().len();
+    assert!(before > 0);
+    tokio::time::sleep(ms(300)).await;
+    assert_eq!(s.received_requests().await.unwrap().len(), before);
+}
+
+const TOKEN: &str = "tok-4f1c-SECRET";
+
+async fn provider(s: &MockServer, fetches: u64) {
+    let body =
+        serde_json::json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .expect(fetches)
+        .mount(s)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_token_is_fetched_through_the_gate_for_every_user() {
+    let s = MockServer::start().await;
+    provider(&s, 1).await;
+    Mock::given(method("GET"))
+        .and(path("/r"))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(8)
+        .mount(&s)
+        .await;
+    let token = format!("http://auth.remote.test:{}/token", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &format!("{}/r", s.uri()), &oauth2_cc(&token)),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let load = LoadOptions::new(4)
+        .iterations(8)
+        .confirm_hosts(["auth.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(report.unwrap().counts.passed, 8);
+    assert_eq!(names(&lookup), ["auth.remote.test"]);
+    s.verify().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_token_host_is_refused_before_anything_is_sent() {
+    let s = MockServer::start().await;
+    let token = format!("http://auth.remote.test:{}/token", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &format!("{}/r", s.uri()), &oauth2_cc(&token)),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(2),
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.unwrap_err(),
+        LoadError::UnconfirmedHosts {
+            hosts: vec!["auth.remote.test".into()]
+        }
+    );
+    assert!(names(&lookup).is_empty() && s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_seen_only_after_the_pre_fetch_is_still_refused_before_the_ramp() {
+    let s = MockServer::start().await;
+    provider(&s, 1).await;
+    let port = s.address().port();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req(
+                "a",
+                1,
+                &format!("http://api.remote.test:{port}/r"),
+                &oauth2_cc(&format!("{}/token", s.uri())),
+            ),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(2),
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.unwrap_err(),
+        LoadError::UnconfirmedHosts {
+            hosts: vec!["api.remote.test".into()]
+        }
+    );
+    assert!(names(&lookup).is_empty(), "{:?}", names(&lookup));
+    let resource = s
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == "/r")
+        .count();
+    assert_eq!(resource, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_that_needs_a_sign_in_fails_fast_as_auth() {
+    let s = ok_server().await;
+    let code = "  auth:\n    type: oauth2\n    flow: authorization_code\n    authorizationUrl: \"http://127.0.0.1:9/authorize\"\n    accessTokenUrl: \"http://127.0.0.1:9/token\"\n    callbackUrl: \"http://localhost:9/cb\"\n    credentials:\n      clientId: app\n      clientSecret: s\n    tokenConfig:\n      id: code\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/r", s.uri()), code)),
+    ]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 4);
+    assert!(
+        report
+            .errors
+            .iter()
+            .all(|e| e.kind == Some(LoadErrorKind::Auth)),
+        "{:?}",
+        report.errors
+    );
+    assert!(
+        report.errors[0].message.contains("browser sign-in"),
+        "{:?}",
+        report.errors
+    );
+    assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_in_a_failing_url_reaches_neither_report() {
+    let secret = "s3cr3t-path-77";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, "http://127.0.0.1:1/{{tok}}", "")),
+    ]);
+    let ctx = ContextOptions::new().sensitive_env_var("tok", secret);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ctx,
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 4);
+    assert!(!report.to_text().contains(secret) && !report.to_json().contains(secret));
+}
+
+/// A load run of one request to a host spelled by the secret `h` = 127.0.0.1, under `exec`.
+async fn secret_host_run(exec: Executor) -> (LoadReport, MockServer) {
+    let s = ok_server().await;
+    let url = format!("http://{{{{h}}}}:{}/ok", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &url, "")),
+    ]);
+    let ctx = ContextOptions::new().sensitive_env_var("h", "127.0.0.1");
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ctx,
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        exec,
+        CancelHandle::new(),
+    ))
+    .await;
+    (report.unwrap(), s)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_from_a_secret_is_refused_under_a_policy_and_reaches_neither_report() {
+    let (parent, _) = recorded(Some(Arc::new(|_: &str| true)));
+    let (report, s) = secret_host_run(parent).await;
+    assert_eq!(report.counts.errored, 4);
+    assert_eq!(report.errors[0].kind, Some(LoadErrorKind::Refused));
+    assert!(
+        report.errors[0]
+            .message
+            .contains("a secret cannot be used in a host"),
+        "{:?}",
+        report.errors
+    );
+    assert!(!report.to_text().contains("127.0.0.1") && !report.to_json().contains("127.0.0.1"));
+    assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_from_a_secret_is_sent_without_a_policy_as_in_a_plain_send() {
+    let (report, s) = secret_host_run(plain()).await;
+    assert_eq!(report.counts.passed, 4, "{:?}", report.errors);
+    assert!(!report.to_text().contains("127.0.0.1") && !report.to_json().contains("127.0.0.1"));
+    assert_eq!(s.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_turns_off_tls_checks_is_refused_for_a_confirmed_remote_host() {
+    let s = ok_server().await;
+    let url = format!("https://api.remote.test:{}/r", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &url, "settings:\n  verifySsl: false\n"),
+        ),
+    ]);
+    let (parent, _) = recorded(Some(Arc::new(|h: &str| h == "api.remote.test")));
+    let load = LoadOptions::new(1)
+        .iterations(1)
+        .confirm_hosts(["api.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 1, "{:?}", report.errors);
+    assert!(
+        report.errors[0]
+            .message
+            .contains("turns off certificate checks"),
+        "{:?}",
+        report.errors
+    );
+    assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_turns_off_tls_checks_is_honoured_without_a_policy() {
+    let s = ok_server().await;
+    let url = format!("https://api.remote.test:{}/r", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &url, "settings:\n  verifySsl: false\n"),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let load = LoadOptions::new(1)
+        .iterations(1)
+        .confirm_hosts(["api.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    // The mock speaks plain HTTP, so the TLS attempt itself fails: proof the hop went out.
+    assert_eq!(report.counts.errored, 1, "{:?}", report.errors);
+    assert_eq!(
+        report.errors[0].kind,
+        Some(LoadErrorKind::Transport),
+        "{:?}",
+        report.errors
+    );
+    assert_eq!(names(&lookup), ["api.remote.test"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_host_the_shell_refuses_is_refused_before_the_run() {
+    let s = ok_server().await;
+    let url = format!("http://api.remote.test:{}/r", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &url, "")),
+    ]);
+    let (parent, lookup) = recorded(Some(Arc::new(|_: &str| false)));
+    let load = LoadOptions::new(2)
+        .iterations(2)
+        .confirm_hosts(["api.remote.test".to_owned()]);
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.map(|r| r.stop),
+        Err(LoadError::UnconfirmedHosts {
+            hosts: vec!["api.remote.test".into()]
+        })
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert!(names(&lookup).is_empty() && s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_the_token_fetch_starts_no_user() {
+    let s = MockServer::start().await;
+    let body =
+        serde_json::json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(body)
+                .set_delay(Duration::from_secs(5)),
+        )
+        .mount(&s)
+        .await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req(
+                "a",
+                1,
+                &format!("{}/r", s.uri()),
+                &oauth2_cc(&format!("{}/token", s.uri())),
+            ),
+        ),
+    ]);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(300)).await;
+        later.cancel();
+    });
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        cancel,
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.stop, LoadStop::Cancelled);
+    assert_eq!((report.counts.sent, report.iterations), (0, 0));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, LoadEvent::Started { .. })),
+        "{events:?}"
+    );
+    let resource = s
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == "/r")
+        .count();
+    assert_eq!(resource, 0);
+}
+
+/// A forwarder on 127.0.0.1 to `to` that keeps `live` at the number of open connections.
+async fn live_forward(to: std::net::SocketAddr, live: Arc<AtomicUsize>) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            live.fetch_add(1, SeqCst);
+            let live = Arc::clone(&live);
+            tokio::spawn(async move {
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(to).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+                live.fetch_sub(1, SeqCst);
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_token_fetch_holds_no_connection_once_users_run() {
+    let s = MockServer::start().await;
+    provider(&s, 1).await;
+    Mock::given(path("/r"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let live = Arc::new(AtomicUsize::new(0));
+    let port = live_forward(*s.address(), Arc::clone(&live)).await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req(
+                "a",
+                1,
+                &format!("{}/r", s.uri()),
+                &oauth2_cc(&format!("http://127.0.0.1:{port}/token")),
+            ),
+        ),
+    ]);
+    let (plan, ctx) = crate::load::testkit::open_plan(dir.path(), ContextOptions::new());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (sink, gauge) = (Arc::clone(&seen), Arc::clone(&live));
+    let on_event = Box::new(move |e: LoadEvent| {
+        if matches!(e, LoadEvent::Tick(_)) {
+            sink.lock().unwrap().push(gauge.load(SeqCst));
+        }
+    });
+    let load = LoadOptions::new(1).duration(ms(800)).tick(ms(200));
+    let report = bounded(run_load(
+        plan,
+        ctx,
+        Arc::new(plain()),
+        RunOptions::new(),
+        load,
+        CancelHandle::new(),
+        on_event,
+    ))
+    .await
+    .unwrap();
+    assert!(report.counts.passed > 0, "{:?}", report.errors);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert_eq!(seen.last(), Some(&0), "{seen:?}");
+    s.verify().await;
+}
