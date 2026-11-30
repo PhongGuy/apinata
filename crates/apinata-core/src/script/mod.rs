@@ -11,6 +11,7 @@ mod crypto_pss;
 pub(crate) mod edit;
 mod engine;
 pub(crate) mod expr;
+mod fs_rules;
 pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
@@ -37,6 +38,7 @@ use crate::script_trust::script_hash;
 pub(crate) use engine::Segment;
 pub use engine::own_script_line;
 use engine::{Failure, RawVerdict};
+pub use fs_rules::{WriteFolderError, check_write_folder};
 use host::HostState;
 pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
