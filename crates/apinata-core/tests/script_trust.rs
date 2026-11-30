@@ -267,8 +267,10 @@ fn capability_grants_round_trip_in_their_exact_shapes() {
     assert!(!trust.packages(a.path()));
     assert_eq!(trust.script_fs(a.path()), ScriptFs::Off);
     trust.set_packages(a.path(), true);
-    trust.set_script_fs(b.path(), ScriptFs::Read);
-    trust.set_script_fs(c.path(), ScriptFs::ReadWrite("out/data".into()));
+    trust.set_script_fs(b.path(), ScriptFs::Read).unwrap();
+    trust
+        .set_script_fs(c.path(), ScriptFs::ReadWrite("out/data".into()))
+        .unwrap();
     trust.save().unwrap();
 
     let json: serde_json::Value =
@@ -349,15 +351,45 @@ fn an_entry_holding_only_grants_is_kept_until_they_are_cleared() {
     let coll = TempDir::new().unwrap();
     let file = state.path().join("script-trust.json");
     let mut trust = ScriptTrust::empty(&file);
-    trust.set_script_fs(coll.path(), ScriptFs::Read);
+    trust.set_script_fs(coll.path(), ScriptFs::Read).unwrap();
     trust.save().unwrap();
     let mut back = ScriptTrust::load(&file).unwrap();
     assert_eq!(back.script_fs(coll.path()), ScriptFs::Read);
-    back.set_script_fs(coll.path(), ScriptFs::Off);
+    back.set_script_fs(coll.path(), ScriptFs::Off).unwrap();
     back.save().unwrap();
     let json: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(json["collections"], serde_json::json!({}));
+}
+
+#[test]
+fn a_write_folder_that_is_not_a_plain_relative_name_is_never_stored() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("script-trust.json"));
+    trust.set_script_fs(coll.path(), ScriptFs::Read).unwrap();
+    let mut refused: Vec<std::path::PathBuf> = vec!["/x".into(), "C:\\x".into()];
+    // Off Windows a backslash is part of a name, which the `/`-joined file would misread.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        refused.push("a\\b".into());
+        refused.push(std::ffi::OsStr::from_bytes(b"out/\xff").into());
+    }
+    for folder in refused {
+        let given = ScriptFs::ReadWrite(folder.clone());
+        assert!(
+            trust.set_script_fs(coll.path(), given).is_err(),
+            "{}",
+            folder.display()
+        );
+        assert_eq!(
+            trust.script_fs(coll.path()),
+            ScriptFs::Read,
+            "{}",
+            folder.display()
+        );
+    }
 }
 
 #[test]

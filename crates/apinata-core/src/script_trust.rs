@@ -4,13 +4,13 @@
 //! collection root.
 
 use crate::file_access::FileAccess;
-use crate::script::ScriptFs;
+use crate::script::{ScriptFs, WriteFolderError};
 use crate::trust::{TrustError, key, symlink_target, write_atomic};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Lowercase hex SHA-256 of the text's UTF-8 bytes.
 pub fn script_hash(text: &str) -> String {
@@ -247,9 +247,19 @@ impl ScriptTrust {
             .map_or(ScriptFs::Off, |e| e.fs.clone())
     }
 
-    /// Record what `collection`'s scripts may do with its files.
-    pub fn set_script_fs(&mut self, collection: &Path, fs: ScriptFs) {
+    /// Record what `collection`'s scripts may do with its files. A write folder is stored only
+    /// as a relative, UTF-8 path of plain names, so the file reads the same on every platform;
+    /// any other folder errors and leaves the stored grant as it was.
+    pub fn set_script_fs(
+        &mut self,
+        collection: &Path,
+        fs: ScriptFs,
+    ) -> Result<(), WriteFolderError> {
+        if let ScriptFs::ReadWrite(folder) = &fs {
+            storable_folder(folder)?;
+        }
         self.collections.entry(key(collection)).or_default().fs = fs;
+        Ok(())
     }
 
     /// Record `collection`'s decision; `None` makes it undecided. Approvals are kept.
@@ -338,6 +348,25 @@ fn fs_grant(value: &serde_json::Value) -> ScriptFs {
         },
         _ => ScriptFs::Off,
     }
+}
+
+/// Whether `folder` survives the `/`-joined form unchanged: no root or drive, every name
+/// UTF-8, and no backslash a Windows reader would split on.
+fn storable_folder(folder: &Path) -> Result<(), WriteFolderError> {
+    for component in folder.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => return Err(WriteFolderError::Outside),
+            _ => {}
+        }
+        let name = component
+            .as_os_str()
+            .to_str()
+            .ok_or(WriteFolderError::NotUnicode)?;
+        if name.contains('\\') {
+            return Err(WriteFolderError::Alias);
+        }
+    }
+    Ok(())
 }
 
 /// The on-disk `fs` grant, with the folder `/`-separated so the file reads the same on every

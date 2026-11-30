@@ -135,6 +135,9 @@ pub enum WriteFolderError {
     /// The path passes through a symbolic link.
     #[error("the write folder's path cannot pass through a symbolic link")]
     Symlink,
+    /// A name on the path is not valid Unicode.
+    #[error("the write folder's name is not valid Unicode")]
+    NotUnicode,
     /// The folder does not exist.
     #[error("the write folder does not exist")]
     Missing,

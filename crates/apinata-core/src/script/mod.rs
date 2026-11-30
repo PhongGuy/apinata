@@ -12,6 +12,7 @@ mod crypto_pss;
 pub(crate) mod edit;
 mod engine;
 pub(crate) mod expr;
+mod fs;
 mod fs_rules;
 mod fs_scope;
 pub(crate) mod host;
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant};
 use crate::CancelHandle;
 use crate::assertion::Verdict;
 use crate::script_trust::script_hash;
-pub use capability::ScriptFs;
+pub use capability::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs};
 pub(crate) use engine::Segment;
 pub use engine::own_script_line;
 use engine::{Failure, RawVerdict};
@@ -391,7 +392,7 @@ impl Record {
             Instant::now().checked_add(limits.timeout),
             state.nesting.deadline(),
         );
-        let installers = host::installers(state, phase, limits.outer);
+        let installers = host::installers(state, phase, limits.outer, opts);
         let run = engine::run_phase(segments, installers, limits, cancel.clone()).await;
         self.sensitive = (state.sensitive.lock())
             .unwrap_or_else(PoisonError::into_inner)
