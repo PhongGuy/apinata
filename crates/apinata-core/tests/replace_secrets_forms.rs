@@ -534,3 +534,15 @@ fn a_plain_secret_overlapping_an_escaped_one_leaves_no_tail() {
     let s = secrets(&[("a", "token123"), ("b", "123xyz")]);
     assert_eq!(replace_secrets("<&#116;oken123xyz>", &s), "<[redacted]>");
 }
+
+#[test]
+fn a_secret_encoded_twice_or_without_a_semicolon_becomes_redacted() {
+    let s = secrets(&[("key", "ab/cd-1234")]);
+    for text in [
+        "<k>&amp;#97;b/cd-1234</k>",
+        "<k>ab&sol;cd-1234</k>",
+        "<k>&#97b/cd-1234</k>",
+    ] {
+        assert_eq!(replace_secrets(text, &s), "<k>[redacted]</k>", "{text}");
+    }
+}

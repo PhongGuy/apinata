@@ -240,25 +240,30 @@ impl Redactor {
     }
 
     // The matches that show only once `bytes` have their JSON escapes and character
-    // references decoded, each as the source range of the escapes it spans.
+    // references decoded, once or twice, each as the source range of the escapes it spans.
     fn escaped_spans(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
-        let Some(decoded) = crate::escapes::decode(bytes) else {
+        let Some(layers) = crate::escapes::decode_layers(bytes) else {
             return Vec::new();
         };
-        let found = match std::str::from_utf8(&decoded.bytes) {
-            Ok(text) => {
-                let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
-                let runs = base64_run_spans(text.as_bytes(), &values, "");
-                let mut spans = self.text_spans(text);
-                spans.extend(runs.into_iter().map(|run| (run.start, run.end)));
-                spans
-            }
-            Err(_) => self.raw_spans(&decoded.bytes),
-        };
-        (found.into_iter())
-            .filter_map(|(start, end)| decoded.to_source(start..end))
-            .map(|span| (span.start, span.end))
-            .collect()
+        let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
+        let mut out = Vec::new();
+        for (level, decoded) in layers.texts() {
+            let found = match std::str::from_utf8(decoded) {
+                Ok(text) => {
+                    let runs = base64_run_spans(text.as_bytes(), &values, "");
+                    let mut spans = self.text_spans(text);
+                    spans.extend(runs.into_iter().map(|run| (run.start, run.end)));
+                    spans
+                }
+                Err(_) => self.raw_spans(decoded),
+            };
+            out.extend(
+                (found.into_iter())
+                    .filter_map(|(start, end)| layers.to_source(level, start..end))
+                    .map(|span| (span.start, span.end)),
+            );
+        }
+        out
     }
 
     /// Where a value sits in raw `bytes`, sorted with overlapping or touching spans merged: each
@@ -371,9 +376,9 @@ impl SecretMask {
         self.redactor.byte_spans(bytes)
     }
 
-    /// Where a secret sits in `text` only once its JSON escapes and XML character references
-    /// are decoded, as sorted source ranges each covering whole escapes; a copy written plainly
-    /// is not among them.
+    /// Where a secret sits in `text` only once its JSON escapes and character references
+    /// are decoded, once or twice, as sorted source ranges each covering whole escapes; a copy
+    /// written plainly is not among them.
     pub fn escaped_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
         if self.redactor.forms.is_empty() {
             return Vec::new();

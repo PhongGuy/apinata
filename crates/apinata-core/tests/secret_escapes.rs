@@ -111,11 +111,11 @@ fn a_body_without_escapes_is_byte_identical() {
 }
 
 #[test]
-fn an_escaped_backslash_does_not_start_an_escape() {
-    // `\\u0062` is a backslash then the letters `u0062`, never the letter `b`.
+fn a_json_escape_escaped_again_is_read_through_both_levels() {
+    // `\\u0062` is `\u0062` once decoded and `b` twice, as JSON echoed inside JSON reads.
     let m = mask("abcd-1234");
     let body = format!("\"a{BS}{BS}u0062cd-1234\"");
-    assert_eq!(m.redact(&body), body);
+    assert_eq!(m.redact(&body), "\"[redacted]\"");
 }
 
 #[test]
@@ -151,4 +151,78 @@ fn escaped_spans_find_only_the_escaped_copies() {
     let body = format!("abcd-1234 {escaped}");
     assert_eq!(m.escaped_spans(&body), vec![10..10 + escaped.len()]);
     assert!(m.escaped_spans("abcd-1234").is_empty());
+}
+
+#[test]
+fn a_secret_encoded_twice_is_redacted() {
+    let m = mask("abcd-1234");
+    for body in [
+        "<k>&amp;#97;bcd-1234</k>".to_owned(),
+        "<k>&amp;#x61;bcd-1234</k>".to_owned(),
+        format!(r#"{{"k":"{BS}{BS}u0061bcd-1234"}}"#),
+        format!(r#"{{"k":"{BS}u0026#97;bcd-1234"}}"#),
+    ] {
+        let out = m.redact(&body);
+        assert!(!out.contains("bcd-1234"), "{body} -> {out}");
+        assert!(out.contains("[redacted]"), "{body} -> {out}");
+    }
+}
+
+#[test]
+fn a_secret_holding_an_ampersand_encoded_twice_is_redacted() {
+    let m = mask("ab&cd-1234");
+    assert_eq!(m.redact("<k>ab&amp;amp;cd-1234</k>"), "<k>[redacted]</k>");
+}
+
+#[test]
+fn a_secret_encoded_three_times_is_left_as_written() {
+    let m = mask("abcd-1234");
+    let body = "<k>&amp;amp;#97;bcd-1234</k>";
+    assert_eq!(m.redact(body), body);
+}
+
+#[test]
+fn a_secret_with_punctuation_named_references_is_redacted() {
+    let m = mask("a/b:c=d+e.f(g)h,i!j?k#l$m%n*o_p");
+    let body = "<k>a&sol;b&colon;c&equals;d&plus;e&period;f&lpar;g&rpar;h&comma;i&excl;j\
+                &quest;k&num;l&dollar;m&percnt;n&ast;o&lowbar;p</k>";
+    assert_eq!(m.redact(body), "<k>[redacted]</k>");
+    let m = mask("a[b]c{d}e|f@g^h`i\\j;k");
+    let body = "a&lsqb;b&rsqb;c&lcub;d&rcub;e&verbar;f&commat;g&Hat;h&grave;i&bsol;j&semi;k";
+    assert_eq!(m.redact(body), "[redacted]");
+}
+
+#[test]
+fn a_reference_without_its_semicolon_is_decoded_as_a_browser_does() {
+    let m = mask("abcd-1234");
+    for body in [
+        "<p>&#97bcd-1234</p>",
+        "<p>&#x61;bc&#100-1234</p>",
+        "<p>&#0000097bcd-1234</p>",
+    ] {
+        assert_eq!(m.redact(body), "<p>[redacted]</p>", "{body}");
+    }
+    let m = mask("ab&cd<1234");
+    assert_eq!(m.redact("<p>ab&ampcd&lt1234</p>"), "<p>[redacted]</p>");
+}
+
+#[test]
+fn a_hex_reference_without_its_semicolon_reads_every_hex_digit() {
+    let m = mask("abcd-1234");
+    let body = "<p>&#x61bcd-1234</p>";
+    assert_eq!(m.redact(body), body);
+}
+
+#[test]
+fn a_short_secret_leaves_an_ordinary_page_alone() {
+    let m = mask("ab12");
+    let page = r#"<!doctype html><html><head><title>Docs &amp; notes</title></head><body>
+<p>Copyright &copy;2024 &nbsp;Example&trade; &mdash; all rights&#8230;</p>
+<a href="/search?q=ab&lt=2&amp;page=1">next &raquo;</a>
+<p>x &lt; y &amp;&amp; y &gt; z; &quot;quoted&quot; it&#39;s &#x27;fine&#x27;</p>
+<code>if (a &lt;= b) { c = d &amp; 0x12; }</code>
+<p>The secret: a&#98;12</p>
+</body></html>"#;
+    let out = m.redact(page);
+    assert_eq!(out, page.replace("a&#98;12", "[redacted]"));
 }
