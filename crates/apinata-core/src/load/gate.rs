@@ -246,8 +246,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_secret_host_is_refused_under_a_gate_before_any_lookup() {
-        let (parent, lookup) = recorded(None);
+    async fn a_secret_host_is_refused_under_a_shell_policy_and_gate_before_any_lookup() {
+        let (parent, lookup) = recorded(Some(Arc::new(|_: &str| true)));
         let user = parent.load_user(jar(), gate(&["api.test"]));
         let opts = ContextOptions::new().sensitive_env_var("h", "api.test");
         let (_d, r) = resolved_in(ROOT, "http://{{h}}:9/ok", opts);
@@ -260,12 +260,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_secret_proxy_is_refused_under_a_gate_before_any_lookup() {
+    async fn a_secret_proxy_is_refused_under_a_shell_policy_and_gate_before_any_lookup() {
         let server = ok_server().await;
         let root = root_with(&custom_proxy("{{process.env.H}}", "3128"));
         let opts = ContextOptions::new().process_env([("H", "proxy.test")]);
         let (_d, r) = resolved_in(&root, &format!("{}/ok", server.uri()), opts);
-        let (parent, lookup) = recorded(None);
+        let (parent, lookup) = recorded(Some(Arc::new(|_: &str| true)));
         let err = parent
             .load_user(jar(), gate(&["proxy.test"]))
             .send(&r)

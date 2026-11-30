@@ -645,6 +645,8 @@ pub struct Executor {
     host_policy: Option<HostPolicy>,
     // A load user's fixed host snapshot, judged in place of a host policy.
     load_gate: Option<LoadGate>,
+    // Built under a shell's host policy; a load user keeps it, so its pre-checks match that shell.
+    shell_guarded: bool,
     pac_cache: &'static PacCache,
     // The flags guard no other memory, so `Relaxed` loads and stores suffice.
     store_cookies: AtomicBool,
@@ -771,6 +773,7 @@ impl Executor {
             lookup,
             jar: opts.cookie_jar.unwrap_or_default(),
             max_body_bytes: opts.max_body_bytes,
+            shell_guarded: opts.host_policy.is_some(),
             host_policy: opts.host_policy,
             load_gate: None,
             pac_cache: &PAC_CACHE,
@@ -799,6 +802,7 @@ impl Executor {
             max_body_bytes: self.max_body_bytes,
             host_policy: self.host_policy.clone(),
             load_gate: self.load_gate.clone(),
+            shell_guarded: self.shell_guarded,
             pac_cache: self.pac_cache,
             store_cookies: AtomicBool::new(self.store_cookies_enabled()),
             send_cookies: AtomicBool::new(self.send_cookies_enabled()),
@@ -1037,12 +1041,13 @@ impl Executor {
         self.force_insecure || req.verify_tls().map_or(self.insecure, |verify| !verify)
     }
 
-    /// Whether hops are judged at all: a shell's host policy, or a load user's gate in its place.
+    /// Whether the shell guards sends: it gave a host policy, which a load user's gate stands in
+    /// for, so a load run applies exactly the pre-checks a plain send from that shell would.
     fn guarded(&self) -> bool {
-        self.host_policy.is_some() || self.load_gate.is_some()
+        self.shell_guarded
     }
 
-    /// Under a host policy or load gate, refuses a hop when only the request's own file turned the
+    /// Under a shell's host policy, refuses a hop when only the request's own file turned the
     /// certificate check off, which an agent may have written, unless the hop connects straight
     /// to loopback: every overridden address must be loopback and no proxy may carry it.
     fn check_insecure_hop(

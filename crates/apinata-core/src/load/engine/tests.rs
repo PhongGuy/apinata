@@ -589,8 +589,8 @@ async fn a_secret_in_a_failing_url_reaches_neither_report() {
     assert!(!report.to_text().contains(secret) && !report.to_json().contains(secret));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_host_from_a_secret_is_refused_and_reaches_neither_report() {
+/// A load run of one request to a host spelled by the secret `h` = 127.0.0.1, under `exec`.
+async fn secret_host_run(exec: Executor) -> (LoadReport, MockServer) {
     let s = ok_server().await;
     let url = format!("http://{{{{h}}}}:{}/ok", s.address().port());
     let dir = write_tree(&[
@@ -603,11 +603,17 @@ async fn a_host_from_a_secret_is_refused_and_reaches_neither_report() {
         ctx,
         RunOptions::new(),
         LoadOptions::new(2).iterations(4),
-        plain(),
+        exec,
         CancelHandle::new(),
     ))
     .await;
-    let report = report.unwrap();
+    (report.unwrap(), s)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_from_a_secret_is_refused_under_a_policy_and_reaches_neither_report() {
+    let (parent, _) = recorded(Some(Arc::new(|_: &str| true)));
+    let (report, s) = secret_host_run(parent).await;
     assert_eq!(report.counts.errored, 4);
     assert_eq!(report.errors[0].kind, Some(LoadErrorKind::Refused));
     assert!(
@@ -619,6 +625,14 @@ async fn a_host_from_a_secret_is_refused_and_reaches_neither_report() {
     );
     assert!(!report.to_text().contains("127.0.0.1") && !report.to_json().contains("127.0.0.1"));
     assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_from_a_secret_is_sent_without_a_policy_as_in_a_plain_send() {
+    let (report, s) = secret_host_run(plain()).await;
+    assert_eq!(report.counts.passed, 4, "{:?}", report.errors);
+    assert!(!report.to_text().contains("127.0.0.1") && !report.to_json().contains("127.0.0.1"));
+    assert_eq!(s.received_requests().await.unwrap().len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -655,6 +669,42 @@ async fn a_file_that_turns_off_tls_checks_is_refused_for_a_confirmed_remote_host
         report.errors
     );
     assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_turns_off_tls_checks_is_honoured_without_a_policy() {
+    let s = ok_server().await;
+    let url = format!("https://api.remote.test:{}/r", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &url, "settings:\n  verifySsl: false\n"),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let load = LoadOptions::new(1)
+        .iterations(1)
+        .confirm_hosts(["api.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    // The mock speaks plain HTTP, so the TLS attempt itself fails: proof the hop went out.
+    assert_eq!(report.counts.errored, 1, "{:?}", report.errors);
+    assert_eq!(
+        report.errors[0].kind,
+        Some(LoadErrorKind::Transport),
+        "{:?}",
+        report.errors
+    );
+    assert_eq!(names(&lookup), ["api.remote.test"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
