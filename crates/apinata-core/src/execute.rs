@@ -841,8 +841,8 @@ impl Executor {
             .or_else(|| self.load_gate.as_ref().map(LoadGate::as_policy))
     }
 
-    /// A client that routes every connection by `key`'s rule. Under a host policy the guarding
-    /// resolver is installed and pooling is off, so every connection is judged anew.
+    /// A client that routes every connection by `key`'s rule. Under a host policy or a load gate
+    /// the guarding resolver judges each lookup; only a host policy also turns pooling off.
     fn build_client(&self, key: &ClientKey) -> Result<Client, ExecError> {
         let mut builder = self.base_builder(key)?;
         // The policy sets the TLS ALPN offer too; Auto leaves reqwest's `h2, http/1.1` default.
@@ -920,7 +920,8 @@ impl Executor {
         Ok(builder)
     }
 
-    /// Refuses the hop to `url` when a host policy is set and rejects its host; no-op otherwise.
+    /// Refuses the hop to `url` when the host policy or the load gate rejects its host; no-op
+    /// when neither is set.
     fn check_hop(
         &self,
         url: &Url,

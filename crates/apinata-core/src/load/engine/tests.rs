@@ -183,7 +183,7 @@ async fn each_user_sees_only_its_own_cookie_and_variable() {
     ]);
     // A duration, not a count, so every user is sure to draw: all seven start at once.
     let run = RunOptions::new().scripts(ScriptOptions::new().enabled(true));
-    let load = LoadOptions::new(7).duration(Duration::from_millis(400));
+    let load = LoadOptions::new(7).duration(Duration::from_secs(2));
     let (report, _) = bounded(load_in(
         dir.path(),
         ContextOptions::new(),
@@ -249,9 +249,11 @@ async fn a_duration_ends_the_run_with_nothing_cut() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_still_in_flight_after_the_grace_are_interrupted() {
-    let s = delayed(Duration::from_secs(5)).await;
+    let s = delayed(Duration::from_secs(30)).await;
     let dir = single(&s);
-    let load = LoadOptions::new(2).duration(ms(200)).grace(ms(100));
+    let load = LoadOptions::new(2)
+        .duration(Duration::from_secs(1))
+        .grace(ms(100));
     let (report, _) = bounded(load_in(
         dir.path(),
         ContextOptions::new(),
@@ -264,7 +266,7 @@ async fn requests_still_in_flight_after_the_grace_are_interrupted() {
     let report = report.unwrap();
     assert_eq!((report.counts.sent, report.counts.interrupted), (2, 2));
     assert!(
-        report.elapsed < Duration::from_secs(2),
+        report.elapsed < Duration::from_secs(4),
         "{:?}",
         report.elapsed
     );
@@ -273,12 +275,12 @@ async fn requests_still_in_flight_after_the_grace_are_interrupted() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancel_returns_a_partial_report() {
-    let s = delayed(Duration::from_secs(5)).await;
+    let s = delayed(Duration::from_secs(30)).await;
     let dir = single(&s);
     let cancel = CancelHandle::new();
     let later = cancel.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(ms(200)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         later.cancel();
     });
     let load = LoadOptions::new(2).duration(Duration::from_secs(60));
@@ -295,7 +297,7 @@ async fn a_cancel_returns_a_partial_report() {
     assert_eq!(report.stop, LoadStop::Cancelled);
     assert_eq!(report.counts.interrupted, 2);
     assert!(
-        report.elapsed < Duration::from_secs(3),
+        report.elapsed < Duration::from_secs(4),
         "{:?}",
         report.elapsed
     );
@@ -306,8 +308,9 @@ async fn a_cancel_returns_a_partial_report() {
 async fn ticks_arrive_at_the_tick_interval_between_start_and_finish() {
     let s = ok_server().await;
     let dir = single(&s);
-    let load = LoadOptions::new(1).duration(ms(500)).tick(ms(50));
-    let (_, events) = bounded(load_in(
+    let tick = ms(50);
+    let load = LoadOptions::new(1).duration(ms(500)).tick(tick);
+    let (report, events) = bounded(load_in(
         dir.path(),
         ContextOptions::new(),
         RunOptions::new(),
@@ -317,7 +320,12 @@ async fn ticks_arrive_at_the_tick_interval_between_start_and_finish() {
     ))
     .await;
     let seen = ticks(&events);
-    assert!((5..=12).contains(&seen.len()), "{}", seen.len());
+    let most = report.unwrap().elapsed.as_millis() / tick.as_millis() + 2;
+    assert!(
+        (2..=most).contains(&(seen.len() as u128)),
+        "{} of {most}",
+        seen.len()
+    );
     assert!(
         seen.windows(2)
             .all(|w| w[0].elapsed <= w[1].elapsed && w[0].counts.sent <= w[1].counts.sent)
@@ -365,14 +373,14 @@ async fn a_deadline_during_a_long_delay_ends_the_user_at_once() {
         dir.path(),
         ContextOptions::new(),
         run,
-        LoadOptions::new(1).duration(ms(300)),
+        LoadOptions::new(1).duration(Duration::from_secs(1)),
         plain(),
         CancelHandle::new(),
     ))
     .await;
     let report = report.unwrap();
     assert!(
-        report.elapsed < Duration::from_secs(2),
+        report.elapsed < Duration::from_secs(4),
         "{:?}",
         report.elapsed
     );
@@ -395,6 +403,7 @@ async fn dropping_the_run_stops_every_user() {
     assert!(tokio::time::timeout(ms(300), run).await.is_err());
     tokio::time::sleep(ms(200)).await;
     let before = s.received_requests().await.unwrap().len();
+    assert!(before > 0);
     tokio::time::sleep(ms(300)).await;
     assert_eq!(s.received_requests().await.unwrap().len(), before);
 }

@@ -59,11 +59,14 @@ pub(crate) fn resolved_checks(
         .filter_map(|h| normalize_host(h))
         .collect();
     let redactor = Redactor::new(&ctx.secret_values());
-    let hosts: Vec<String> = load_hosts(plan, ctx)
+    let mut hosts: Vec<String> = load_hosts(plan, ctx)
         .into_iter()
         .filter(|h| !confirmed.contains(h))
         .map(|h| redactor.redact(&h))
         .collect();
+    // Two secret hosts redact to the same placeholder, which is shown once.
+    hosts.sort();
+    hosts.dedup();
     if hosts.is_empty() {
         Ok(())
     } else {
@@ -252,6 +255,26 @@ mod tests {
         };
         assert_eq!(hosts.len(), 1);
         assert!(!hosts[0].contains("secret-host"), "{hosts:?}");
+    }
+
+    #[test]
+    fn two_secret_hosts_show_one_placeholder() {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &req("a", 1, "http://{{h}}/x", "")),
+            ("b.yml", &req("b", 2, "http://{{g}}/x", "")),
+        ]);
+        let ctx = ContextOptions::new()
+            .sensitive_env_var("h", "one-secret.test")
+            .sensitive_env_var("g", "two-secret.test");
+        let (plan, ctx) = open_plan(dir.path(), ctx);
+        let Err(LoadError::UnconfirmedHosts { hosts }) =
+            precheck(&plan, &ctx, &RunOptions::new(), &bounded())
+        else {
+            panic!("not refused");
+        };
+        assert_eq!(hosts.len(), 1, "{hosts:?}");
+        assert!(!hosts[0].contains("secret"), "{hosts:?}");
     }
 
     #[tokio::test]

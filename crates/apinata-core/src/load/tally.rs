@@ -103,7 +103,7 @@ pub(crate) fn tally_text(error: &RunError) -> String {
     }
 }
 
-/// An exec error's Display text; the six variants that lead with their URL drop it.
+/// An exec error's Display text; the variants that lead with their URL drop it.
 fn exec_text(error: &ExecError) -> String {
     let text = error.to_string();
     // Exhaustive on purpose: a new variant must decide whether it carries a URL.

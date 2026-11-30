@@ -187,12 +187,15 @@ mod tests {
             &format!("http://127.0.0.1:{b}/ok"),
             ContextOptions::new(),
         );
+        // The pause lets each pooled connection be checked back in before the next send.
         for _ in 0..3 {
             assert_eq!(user.send(&to_a).await.unwrap().status(), 200);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
         for _ in 0..3 {
             assert_eq!(user.send(&to_b).await.unwrap().status(), 200);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
     }
