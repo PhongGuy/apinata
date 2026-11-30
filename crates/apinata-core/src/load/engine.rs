@@ -181,6 +181,9 @@ pub async fn run_load(
             }
         }
     }
+    // A cancel also ends every user, so the channel can close before the select ever picks
+    // the cancel branch; the handle itself says whether the run was cancelled.
+    cancelled |= cancel.is_cancelled();
     while let Some(joined) = users.join_next().await {
         if let Err(e) = joined
             && e.is_panic()

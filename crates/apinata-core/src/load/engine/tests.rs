@@ -304,6 +304,33 @@ async fn a_cancel_returns_a_partial_report() {
     assert_eq!(report.exit_code(), 130);
 }
 
+// A cancel also ends every user's delay, so the channel can close in the same wake as the
+// cancel; whichever branch the select happens to pick, the run must still report Cancelled.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_that_ends_every_user_at_once_is_still_reported_as_cancelled() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    for round in 1..=50 {
+        let cancel = CancelHandle::new();
+        let later = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(ms(30)).await;
+            later.cancel();
+        });
+        let load = LoadOptions::new(2).duration(Duration::from_secs(30));
+        let (report, _) = bounded(load_in(
+            dir.path(),
+            ContextOptions::new(),
+            RunOptions::new().delay(ms(20)),
+            load,
+            plain(),
+            cancel,
+        ))
+        .await;
+        assert_eq!(report.unwrap().stop, LoadStop::Cancelled, "round {round}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ticks_arrive_at_the_tick_interval_between_start_and_finish() {
     let s = ok_server().await;
