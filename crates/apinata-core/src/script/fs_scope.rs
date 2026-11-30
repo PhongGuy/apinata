@@ -3,8 +3,9 @@
 // The fs installer wires this scope up; until then parts of the module are unused.
 #![allow(dead_code)]
 
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -48,6 +49,8 @@ pub(crate) struct FsStat {
 }
 
 const SYMLINK_REASON: &str = "symbolic links are not followed";
+const REGULAR_REASON: &str = "only regular files can be read";
+const FOLDER_REASON: &str = "it is a folder";
 
 impl FsError {
     fn natural(code: &'static str, syscall: &str, rel: &str) -> Self {
@@ -62,6 +65,22 @@ impl FsError {
         let mut e = Self::natural("EACCES", syscall, rel);
         e.message.push_str(&format!(" ({reason})"));
         e.refused = Some(Refused::Path);
+        e
+    }
+
+    /// A write refused by where it lands or what is on the way there.
+    fn write_refusal(rel: &str, reason: &str) -> Self {
+        Self {
+            code: "EACCES",
+            message: format!("writing {rel} is refused: {reason}"),
+            refused: Some(Refused::Path),
+        }
+    }
+
+    fn limit(syscall: &str, rel: &str) -> Self {
+        let mut e = Self::natural("EFBIG", syscall, rel);
+        e.message.push_str(" (the limit is 10 MiB)");
+        e.refused = Some(Refused::Limit);
         e
     }
 
@@ -144,24 +163,70 @@ impl FsScope {
         if meta.is_dir() {
             return Err(FsError::natural("EISDIR", syscall, &t.rel));
         }
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        let file = t
-            .parent
-            .open_with(name, &options)
-            .map_err(|e| classify(&t.parent, name, &e, false, syscall, &t.rel))?;
-        // Reading one byte past the cap tells a file over it apart from one exactly at it.
-        let mut bytes = Vec::new();
-        file.take(MAX_FS_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| FsError::io(&e, syscall, &t.rel))?;
-        if bytes.len() as u64 > MAX_FS_BYTES {
-            let mut e = FsError::natural("EFBIG", syscall, &t.rel);
-            e.message.push_str(" (the limit is 10 MiB)");
-            e.refused = Some(Refused::Limit);
-            return Err(e);
+        read_capped(&t.parent, name, syscall, &t.rel)
+    }
+
+    /// Replaces the file at `given` with `data`, through a temp file renamed over the name.
+    pub(crate) fn write(&self, given: &str, data: &[u8]) -> Result<(), FsError> {
+        let w = self.write_target(given, "open")?;
+        if data.len() as u64 > MAX_FS_BYTES {
+            return Err(FsError::limit("open", &w.target.rel));
         }
-        Ok(bytes)
+        w.replace(data)
+    }
+
+    /// Adds `data` to the end of the file at `given`, creating it when missing; the joined
+    /// bytes replace the file atomically, like `write`.
+    pub(crate) fn append(&self, given: &str, data: &[u8]) -> Result<(), FsError> {
+        let syscall = "open";
+        let w = self.write_target(given, syscall)?;
+        let mut bytes = match &w.old {
+            Some(_) => read_capped(&w.target.parent, &w.name, syscall, &w.target.rel)?,
+            None => Vec::new(),
+        };
+        if (bytes.len() + data.len()) as u64 > MAX_FS_BYTES {
+            return Err(FsError::limit(syscall, &w.target.rel));
+        }
+        bytes.extend_from_slice(data);
+        w.replace(&bytes)
+    }
+
+    /// Checks a write-kind call in order: read-only access, the path rules and the write
+    /// folder, then the nofollow walk and the last name, which must not be a link or folder.
+    fn write_target(&self, given: &str, syscall: &str) -> Result<WriteTarget, FsError> {
+        let relative = relative_path(&self.root_path, given);
+        let shown = relative
+            .as_deref()
+            .map_or_else(|_| given.to_owned(), display);
+        let Access::Write(folder) = &self.access else {
+            let mut e = FsError::natural("EROFS", syscall, &shown);
+            e.refused = Some(Refused::ReadOnly);
+            return Err(e);
+        };
+        let relative = relative.map_err(|r| FsError::write_refusal(&shown, r.reason()))?;
+        if !relative.starts_with(folder) || relative == *folder {
+            let reason = format!("it is outside the write folder {}", display(folder));
+            return Err(FsError::write_refusal(&shown, &reason));
+        }
+        // Past the lexical rules, the only path refusal the walk can raise is a link.
+        let as_write = |e: FsError| match e.refused {
+            Some(Refused::Path) => FsError::write_refusal(&shown, SYMLINK_REASON),
+            _ => e,
+        };
+        let target = self.target(given, syscall).map_err(as_write)?;
+        let Some(name) = target.name.clone() else {
+            return Err(FsError::write_refusal(&shown, FOLDER_REASON));
+        };
+        let old = match target.parent.symlink_metadata(&name) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(FsError::write_refusal(&shown, SYMLINK_REASON));
+            }
+            Ok(m) if m.is_dir() => return Err(FsError::write_refusal(&shown, FOLDER_REASON)),
+            Ok(m) => Some(m),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(FsError::io(&e, syscall, &shown)),
+        };
+        Ok(WriteTarget { target, name, old })
     }
 
     /// Whether something exists at `given`; a missing name anywhere on the path is `false`,
@@ -265,6 +330,98 @@ impl FsScope {
         }
         Ok(Target { parent, name, rel })
     }
+}
+
+/// A write target that passed every check: the open parent, the last name, and the old
+/// file's metadata when one is there.
+struct WriteTarget {
+    target: Target,
+    name: PathBuf,
+    old: Option<Metadata>,
+}
+
+/// Makes every temp name unique within the process; the process id covers the rest.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl WriteTarget {
+    /// Writes `data` to a fresh dot-named temp file beside the target and renames it over the
+    /// name, so readers see the old bytes or the new ones and a hardlink keeps its own copy.
+    fn replace(&self, data: &[u8]) -> Result<(), FsError> {
+        let syscall = "open";
+        let rel = &self.target.rel;
+        let parent = &self.target.parent;
+        let temp = PathBuf::from(format!(
+            ".apinata-{}-{}.tmp",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        cap_std::fs::OpenOptionsExt::mode(&mut options, 0o644);
+        let file = parent
+            .open_with(&temp, &options)
+            .map_err(|e| FsError::io(&e, syscall, rel))?;
+        let filled = self.fill(file, data);
+        let renamed = filled.and_then(|()| parent.rename(&temp, parent, &self.name));
+        renamed.map_err(|e| {
+            let _ = parent.remove_file(&temp);
+            FsError::io(&e, syscall, rel)
+        })
+    }
+
+    /// Writes the bytes, carries the old permissions over, and flushes before the rename.
+    fn fill(&self, mut file: cap_std::fs::File, data: &[u8]) -> io::Result<()> {
+        file.write_all(data)?;
+        self.carry_mode(&file)?;
+        file.sync_all()
+    }
+
+    /// An overwrite keeps the old file's read and write bits but never its execute bits.
+    #[cfg(unix)]
+    fn carry_mode(&self, file: &cap_std::fs::File) -> io::Result<()> {
+        use cap_std::fs::{Permissions, PermissionsExt};
+        match &self.old {
+            Some(old) => {
+                file.set_permissions(Permissions::from_mode(old.permissions().mode() & 0o666))
+            }
+            None => Ok(()),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn carry_mode(&self, _file: &cap_std::fs::File) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads the regular file `name` in `dir` up to the cap, refusing anything else by the opened
+/// handle's own metadata, so a pipe or device swapped in after a check cannot block the script.
+fn read_capped(dir: &Dir, name: &Path, syscall: &str, rel: &str) -> Result<Vec<u8>, FsError> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    // Opening a pipe for reading waits for a writer unless the open is non-blocking.
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = dir
+        .open_with(name, &options)
+        .map_err(|e| classify(dir, name, &e, false, syscall, rel))?;
+    let opened = file.metadata().map_err(|e| FsError::io(&e, syscall, rel))?;
+    if !opened.is_file() {
+        return Err(FsError::path_refusal(syscall, rel, REGULAR_REASON));
+    }
+    // Reading one byte past the cap tells a file over it apart from one exactly at it.
+    let mut bytes = Vec::new();
+    file.take(MAX_FS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| FsError::io(&e, syscall, rel))?;
+    if bytes.len() as u64 > MAX_FS_BYTES {
+        return Err(FsError::limit(syscall, rel));
+    }
+    Ok(bytes)
 }
 
 /// Explains a failed open of `name` inside `dir` by what the name itself is: a link is
@@ -424,5 +581,196 @@ mod tests {
         assert_eq!(s.stat("data/flink.json").unwrap_err().code, "EACCES");
         assert_eq!(s.readdir("dlink").unwrap_err().code, "EACCES");
         assert_eq!(s.exists("dlink/a.json").unwrap_err().code, "EACCES");
+    }
+
+    use std::path::PathBuf;
+
+    fn writer(d: &TempDir) -> FsScope {
+        fs::create_dir_all(d.path().join("out")).unwrap();
+        FsScope::open(d.path(), Access::Write(PathBuf::from("out"))).unwrap()
+    }
+
+    #[test]
+    fn writes_and_appends_replace_files_atomically() {
+        let d = tree();
+        let s = writer(&d);
+        s.write("out/a.txt", b"one").unwrap();
+        s.append("out/a.txt", b"+two").unwrap();
+        s.append("out/new.txt", b"x").unwrap();
+        s.write("out/a.txt", b"one+two").unwrap();
+        assert_eq!(fs::read(d.path().join("out/a.txt")).unwrap(), b"one+two");
+        assert_eq!(fs::read(d.path().join("out/new.txt")).unwrap(), b"x");
+        let names: Vec<_> = fs::read_dir(d.path().join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "no temp files left: {names:?}");
+        assert_eq!(s.write("out", b"x").unwrap_err().code, "EACCES");
+    }
+
+    #[test]
+    fn writes_under_read_access_fail_read_only() {
+        let d = tree();
+        let s = reader(&d);
+        let e = s.write("data/n.txt", b"x").unwrap_err();
+        assert_eq!((e.code, e.refused), ("EROFS", Some(Refused::ReadOnly)));
+        assert_eq!(e.message, "EROFS: read-only file system, open 'data/n.txt'");
+        assert_eq!(s.append("data/a.json", b"x").unwrap_err().code, "EROFS");
+        assert!(!d.path().join("data/n.txt").exists());
+        assert_eq!(
+            fs::read(d.path().join("data/a.json")).unwrap(),
+            b"{\"a\":1}"
+        );
+    }
+
+    #[test]
+    fn writes_outside_the_write_folder_are_refused_by_path() {
+        let d = tree();
+        let s = writer(&d);
+        fs::write(d.path().join("r.yml"), "y").unwrap();
+        let cases = [
+            s.write("data/a.json", b"x"),
+            s.write("out/../r.yml", b"x"),
+            s.write("out/../../package.json", b"x"),
+            s.write("out/.git/x", b"x"),
+            s.append("r.yml", b"x"),
+        ];
+        for e in cases {
+            let e = e.unwrap_err();
+            assert_eq!(
+                (e.code, e.refused),
+                ("EACCES", Some(Refused::Path)),
+                "{}",
+                e.message
+            );
+            assert!(e.message.starts_with("writing "), "{}", e.message);
+        }
+        let e = s.write("out/../r.yml", b"x").unwrap_err();
+        assert_eq!(
+            e.message,
+            "writing r.yml is refused: it is outside the write folder out"
+        );
+        assert_eq!(fs::read(d.path().join("r.yml")).unwrap(), b"y");
+        assert_eq!(
+            fs::read(d.path().join("data/a.json")).unwrap(),
+            b"{\"a\":1}"
+        );
+    }
+
+    #[test]
+    fn an_oversize_write_leaves_the_original_and_no_temp_file() {
+        let d = tree();
+        let s = writer(&d);
+        s.write("out/a.txt", b"keep").unwrap();
+        let big = vec![b'x'; (MAX_FS_BYTES + 1) as usize];
+        let e = s.write("out/a.txt", &big).unwrap_err();
+        assert_eq!((e.code, e.refused), ("EFBIG", Some(Refused::Limit)));
+        let e = s
+            .append("out/a.txt", &big[..MAX_FS_BYTES as usize - 1])
+            .unwrap_err();
+        assert_eq!(e.code, "EFBIG");
+        assert_eq!(fs::read(d.path().join("out/a.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(d.path().join("out")).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hardlinked_target_is_replaced_not_written_through() {
+        let d = tree();
+        let s = writer(&d);
+        fs::hard_link(d.path().join("data/a.json"), d.path().join("out/a.json")).unwrap();
+        s.write("out/a.json", b"new").unwrap();
+        assert_eq!(fs::read(d.path().join("out/a.json")).unwrap(), b"new");
+        assert_eq!(
+            fs::read(d.path().join("data/a.json")).unwrap(),
+            b"{\"a\":1}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_files_take_no_execute_bits_and_overwrites_lose_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tree();
+        let s = writer(&d);
+        let mode = |p: &str| fs::metadata(d.path().join(p)).unwrap().permissions().mode() & 0o777;
+        s.write("out/new.txt", b"x").unwrap();
+        assert_eq!(mode("out/new.txt") & 0o111, 0);
+        assert_eq!(mode("out/new.txt") & 0o600, 0o600);
+        fs::write(d.path().join("out/run.sh"), "#!/bin/sh").unwrap();
+        fs::set_permissions(
+            d.path().join("out/run.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        s.write("out/run.sh", b"echo").unwrap();
+        assert_eq!(mode("out/run.sh"), 0o644);
+        fs::set_permissions(
+            d.path().join("out/run.sh"),
+            fs::Permissions::from_mode(0o750),
+        )
+        .unwrap();
+        s.append("out/run.sh", b"!").unwrap();
+        assert_eq!(mode("out/run.sh"), 0o640);
+    }
+
+    #[test]
+    fn a_symlinked_target_or_parent_is_refused_for_writes() {
+        let d = tree();
+        let s = writer(&d);
+        if make_link(&d.path().join(".git"), &d.path().join("out/logs"), true).is_err()
+            || make_link(
+                &d.path().join("data/a.json"),
+                &d.path().join("out/a.json"),
+                false,
+            )
+            .is_err()
+        {
+            eprintln!("skipped: this platform cannot create symlinks here");
+            return;
+        }
+        for e in [
+            s.write("out/logs/hook", b"x"),
+            s.write("out/a.json", b"x"),
+            s.append("out/a.json", b"x"),
+        ] {
+            let e = e.unwrap_err();
+            assert_eq!(
+                (e.code, e.refused),
+                ("EACCES", Some(Refused::Path)),
+                "{}",
+                e.message
+            );
+        }
+        assert!(!d.path().join(".git/hook").exists());
+        assert_eq!(
+            fs::read(d.path().join("data/a.json")).unwrap(),
+            b"{\"a\":1}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let d = tree();
+        let fifo = d.path().join("data/pipe");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: mkfifo is not available here");
+            return;
+        }
+        let started = std::time::Instant::now();
+        let e = reader(&d).read("data/pipe").unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(
+            (e.code, e.refused),
+            ("EACCES", Some(Refused::Path)),
+            "{}",
+            e.message
+        );
+        assert_eq!(
+            e.message,
+            "EACCES: permission denied, open 'data/pipe' (only regular files can be read)"
+        );
     }
 }
