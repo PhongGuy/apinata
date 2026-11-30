@@ -13,9 +13,8 @@ use super::engine::Installer;
 use super::fs_rules::{check_write_folder, relative_path};
 use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
 use super::host::{HostState, PhaseLive};
-use crate::secret_names::{NamedSecret, bytes_hold_secret, derived_secrets, known_secrets};
-
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
+use crate::secret_names::{NamedSecret, bytes_hold_secret, derived_secrets, known_secrets};
 
 const FS_JS: &str = include_str!("fs.js");
 
@@ -313,7 +312,6 @@ fn secret_reason(data: &[u8], secrets: &[NamedSecret]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secret_names::derived_secrets;
     use std::path::PathBuf;
     use tempfile::TempDir;
 

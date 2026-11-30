@@ -249,13 +249,17 @@ impl ScriptTrust {
 
     /// Record what `collection`'s scripts may do with its files. A write folder is stored only
     /// as a relative, UTF-8 path of plain names, so the file reads the same on every platform;
-    /// any other folder errors and leaves the stored grant as it was.
+    /// an absolute folder inside the collection is stored relative to it, and any other folder
+    /// errors and leaves the stored grant as it was.
     pub fn set_script_fs(
         &mut self,
         collection: &Path,
-        fs: ScriptFs,
+        mut fs: ScriptFs,
     ) -> Result<(), WriteFolderError> {
-        if let ScriptFs::ReadWrite(folder) = &fs {
+        if let ScriptFs::ReadWrite(folder) = &mut fs {
+            if folder.is_absolute() {
+                *folder = inside_collection(collection, folder)?;
+            }
             storable_folder(folder)?;
         }
         self.collections.entry(key(collection)).or_default().fs = fs;
@@ -348,6 +352,17 @@ fn fs_grant(value: &serde_json::Value) -> ScriptFs {
         },
         _ => ScriptFs::Off,
     }
+}
+
+/// `folder` relative to `collection`, as given or canonical, since the write check accepts an
+/// absolute folder inside the root and a picker hands one back.
+fn inside_collection(collection: &Path, folder: &Path) -> Result<PathBuf, WriteFolderError> {
+    let canonical = fs::canonicalize(collection).ok();
+    std::iter::once(collection)
+        .chain(canonical.as_deref())
+        .find_map(|root| folder.strip_prefix(root).ok())
+        .map(Path::to_path_buf)
+        .ok_or(WriteFolderError::Outside)
 }
 
 /// Whether `folder` survives the `/`-joined form unchanged: no root or drive, no `.` or `..`,

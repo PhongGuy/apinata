@@ -141,6 +141,9 @@ pub enum WriteFolderError {
     /// The path names something other than a folder.
     #[error("the write folder is not a folder")]
     NotDirectory,
+    /// A folder on the path could not be looked at, for example for lack of permission.
+    #[error("the write folder could not be checked: {0}")]
+    Unreadable(ErrorKind),
 }
 
 /// Whether `folder` (relative to `root`, or absolute inside it) may be a write folder.
@@ -148,6 +151,14 @@ pub enum WriteFolderError {
 /// The path is checked lexically first, then every folder from the root down is looked at
 /// without following links. Errors with the first rule the folder breaks.
 pub fn check_write_folder(root: &Path, folder: &Path) -> Result<(), WriteFolderError> {
+    // The trust file stores only plain names, so a `.` or `..` is refused here too rather
+    // than normalised into a folder it would never store.
+    if folder
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return Err(WriteFolderError::Outside);
+    }
     let relative =
         relative_path(root, &folder.to_string_lossy()).map_err(|refusal| match refusal {
             PathRefusal::Climbs | PathRefusal::Outside => WriteFolderError::Outside,
@@ -170,7 +181,7 @@ pub fn check_write_folder(root: &Path, folder: &Path) -> Result<(), WriteFolderE
         current.push(component);
         let meta = std::fs::symlink_metadata(&current).map_err(|e| match e.kind() {
             ErrorKind::NotFound => WriteFolderError::Missing,
-            _ => WriteFolderError::NotDirectory,
+            kind => WriteFolderError::Unreadable(kind),
         })?;
         if meta.file_type().is_symlink() {
             return Err(WriteFolderError::Symlink);

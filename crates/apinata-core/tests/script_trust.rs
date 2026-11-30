@@ -368,22 +368,10 @@ fn a_write_folder_that_is_not_a_plain_relative_name_is_never_stored() {
     let coll = TempDir::new().unwrap();
     let mut trust = ScriptTrust::empty(state.path().join("script-trust.json"));
     trust.set_script_fs(coll.path(), ScriptFs::Read).unwrap();
-    let mut refused: Vec<std::path::PathBuf> = vec![
-        "/x".into(),
-        "C:\\x".into(),
-        "..".into(),
-        "../x".into(),
-        "out/../x".into(),
-        ".".into(),
-        "./out".into(),
-    ];
-    // Off Windows a backslash is part of a name, which the `/`-joined file would misread.
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        refused.push("a\\b".into());
-        refused.push(std::ffi::OsStr::from_bytes(b"out/\xff").into());
-    }
+    let refused = ["/x", "C:\\x", "..", "../x", "out/../x", ".", "./out"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .chain(unix_only_unstorable_folders());
     for folder in refused {
         let given = ScriptFs::ReadWrite(folder.clone());
         assert!(
@@ -398,6 +386,47 @@ fn a_write_folder_that_is_not_a_plain_relative_name_is_never_stored() {
             folder.display()
         );
     }
+}
+
+/// Folders only Unix can name: off Windows a backslash is part of a name, which the `/`-joined
+/// file would misread, and a name need not be UTF-8.
+#[cfg(unix)]
+fn unix_only_unstorable_folders() -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    vec![
+        "a\\b".into(),
+        std::ffi::OsStr::from_bytes(b"out/\xff").into(),
+    ]
+}
+
+#[cfg(not(unix))]
+fn unix_only_unstorable_folders() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
+#[test]
+fn an_absolute_write_folder_inside_the_collection_is_stored_relative() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    fs::create_dir_all(coll.path().join("data/out")).unwrap();
+    let file = state.path().join("script-trust.json");
+    let mut trust = ScriptTrust::empty(file.clone());
+    let given = ScriptFs::ReadWrite(coll.path().join("data").join("out"));
+    trust.set_script_fs(coll.path(), given).unwrap();
+    assert_eq!(
+        trust.script_fs(coll.path()),
+        ScriptFs::ReadWrite(std::path::Path::new("data").join("out"))
+    );
+    trust.save().unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let entry = json["collections"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(entry["fs"], serde_json::json!({ "write": "data/out" }));
 }
 
 #[test]
