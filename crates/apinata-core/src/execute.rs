@@ -1037,7 +1037,12 @@ impl Executor {
         self.force_insecure || req.verify_tls().map_or(self.insecure, |verify| !verify)
     }
 
-    /// Under a host policy, refuses a hop when only the request's own file turned the
+    /// Whether hops are judged at all: a shell's host policy, or a load user's gate in its place.
+    fn guarded(&self) -> bool {
+        self.host_policy.is_some() || self.load_gate.is_some()
+    }
+
+    /// Under a host policy or load gate, refuses a hop when only the request's own file turned the
     /// certificate check off, which an agent may have written, unless the hop connects straight
     /// to loopback: every overridden address must be loopback and no proxy may carry it.
     fn check_insecure_hop(
@@ -1048,7 +1053,7 @@ impl Executor {
         overrides: &[ResolvedHostOverride],
         proxied: bool,
     ) -> Result<(), ExecError> {
-        if self.host_policy.is_none() || self.force_insecure || req.verify_tls() != Some(false) {
+        if !self.guarded() || self.force_insecure || req.verify_tls() != Some(false) {
             return Ok(());
         }
         let local_only: HostPolicy = Arc::new(|_: &str| false);
@@ -1276,7 +1281,7 @@ impl Executor {
         let store_cookies = self.store_cookies_enabled();
         let send_cookies = self.send_cookies_enabled();
         // A secret in the host is refused before the policy is asked, so it never reaches a lookup.
-        let guarded = self.host_policy.is_some() || self.load_gate.is_some();
+        let guarded = self.guarded();
         if guarded && let Some(host) = req.secret_in_host() {
             return Err(ExecError::SecretInHost {
                 host: host.to_owned(),

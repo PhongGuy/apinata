@@ -84,23 +84,42 @@ pub async fn run_load(
     cancel: CancelHandle,
     mut on_event: Box<dyn FnMut(LoadEvent) + Send>,
 ) -> Result<LoadReport, LoadError> {
-    precheck(&plan, &ctx, &run, &load)?;
     let gate = LoadGate::new(&load.confirmed, exec.host_policy());
+    precheck(&plan, &ctx, &run, &load, &gate)?;
     // Dropping this future drops the guard, which cancels every user's sends.
     let (inner, _guard) = cancel.child_until_dropped();
-    // Tokens are fetched once, through the gate, before any user starts.
+    // Tokens are fetched once, through the gate, before any user starts; the fetcher then goes,
+    // so its pooled connections are not held for the whole run.
     let fetcher = exec.load_user(Arc::new(exec.cookies().detached()), gate.clone());
     for request in plan.requests() {
         let _ = fetcher
             .prepare_auth(request, &ctx, run.authorize_options(), &inner)
             .await;
     }
-    // A request that needed a token resolves only now, so its subscription and hosts are
-    // judged again.
-    resolved_checks(&plan, &ctx, &load)?;
-    let start_jar = exec.cookies().detached();
+    drop(fetcher);
     let items: Vec<ItemPath> = plan.items().cloned().collect();
     let load_errors = plan.load_errors().to_vec();
+    // A cancel during the fetch ends the run here, with no user started.
+    if cancel.is_cancelled() {
+        let report = Aggregator::new(items).finish(Finish {
+            shape: load.shape(),
+            elapsed: Duration::ZERO,
+            peak_users: 0,
+            iterations: 0,
+            stop: LoadStop::Cancelled,
+            load_errors,
+        });
+        on_event(LoadEvent::Finished(LoadSummary {
+            elapsed: report.elapsed,
+            counts: report.counts,
+            stop: report.stop.clone(),
+        }));
+        return Ok(report);
+    }
+    // A request that needed a token resolves only now, so its subscription and hosts are
+    // judged again.
+    resolved_checks(&plan, &ctx, &gate)?;
+    let start_jar = exec.cookies().detached();
     let shared = Arc::new(Shared {
         names: plan.requests().map(|r| r.name().to_owned()).collect(),
         data: run.data().cloned(),

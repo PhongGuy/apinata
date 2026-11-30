@@ -4,19 +4,20 @@ use crate::resolve::resolve;
 use crate::script::segments::segments;
 use crate::session_log::Redactor;
 use crate::subscription::is_subscription;
-use crate::trust::normalize_host;
 use crate::{RunOptions, RunPlan, ScriptPhase, TagFilter, VarContext};
 
+use super::gate::LoadGate;
 use super::{LoadError, LoadOptions, load_hosts};
 
 /// Refuses a load run that cannot run safely, before anything is sent: bad options, run
 /// options the user loop owns, an empty plan, a credential reset in a script that will run,
-/// then the checks [`resolved_checks`] repeats once tokens are fetched.
+/// then the checks [`resolved_checks`] repeats once tokens are fetched against `gate`.
 pub(crate) fn precheck(
     plan: &RunPlan,
     ctx: &VarContext,
     run: &RunOptions,
     load: &LoadOptions,
+    gate: &LoadGate,
 ) -> Result<(), LoadError> {
     load.validate()?;
     let conflict = run
@@ -35,15 +36,16 @@ pub(crate) fn precheck(
     if run.scripts_on() {
         reset_blocker(plan, ctx)?;
     }
-    resolved_checks(plan, ctx, load)
+    resolved_checks(plan, ctx, gate)
 }
 
 /// Refuses a subscription, which has no latency to measure, then any host neither local nor
-/// confirmed; the refused hosts are redacted, since a secret may spell one.
+/// in `gate`, so a confirmed host the shell refuses is caught here too; the refused hosts are
+/// redacted, since a secret may spell one.
 pub(crate) fn resolved_checks(
     plan: &RunPlan,
     ctx: &VarContext,
-    load: &LoadOptions,
+    gate: &LoadGate,
 ) -> Result<(), LoadError> {
     for (path, request) in plan.items().zip(plan.requests()) {
         if resolve(request, ctx).is_ok_and(|r| is_subscription(&r)) {
@@ -53,15 +55,10 @@ pub(crate) fn resolved_checks(
             });
         }
     }
-    let confirmed: Vec<String> = load
-        .confirmed
-        .iter()
-        .filter_map(|h| normalize_host(h))
-        .collect();
     let redactor = Redactor::new(&ctx.secret_values());
     let mut hosts: Vec<String> = load_hosts(plan, ctx)
         .into_iter()
-        .filter(|h| !confirmed.contains(h))
+        .filter(|h| !gate.allows(h))
         .map(|h| redactor.redact(&h))
         .collect();
     // Two secret hosts redact to the same placeholder, which is shown once.
@@ -112,6 +109,16 @@ mod tests {
 
     const RESET: &str = "runtime:\n  scripts:\n    - type: after-response\n      code: bru.resetOauth2Credential('main')\n";
 
+    /// The precheck under a gate of `load`'s confirmed hosts and no shell policy.
+    fn check(
+        plan: &RunPlan,
+        ctx: &VarContext,
+        run: &RunOptions,
+        load: &LoadOptions,
+    ) -> Result<(), LoadError> {
+        precheck(plan, ctx, run, load, &LoadGate::new(&load.confirmed, None))
+    }
+
     fn bounded() -> LoadOptions {
         LoadOptions::new(2).iterations(4)
     }
@@ -129,7 +136,7 @@ mod tests {
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
         let run = RunOptions::new().bail(true);
         assert_eq!(
-            precheck(&plan, &ctx, &run, &LoadOptions::new(0).iterations(1)),
+            check(&plan, &ctx, &run, &LoadOptions::new(0).iterations(1)),
             Err(LoadError::Users { n: 0 })
         );
     }
@@ -145,19 +152,16 @@ mod tests {
         ];
         for (run, option) in cases {
             assert_eq!(
-                precheck(&plan, &ctx, &run, &bounded()),
+                check(&plan, &ctx, &run, &bounded()),
                 Err(LoadError::Conflict { option })
             );
         }
         let parallel = plan.clone().parallel(2, &ctx, false).unwrap();
         assert_eq!(
-            precheck(&parallel, &ctx, &RunOptions::new(), &bounded()),
+            check(&parallel, &ctx, &RunOptions::new(), &bounded()),
             Err(LoadError::Conflict { option: "parallel" })
         );
-        assert_eq!(
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded()),
-            Ok(())
-        );
+        assert_eq!(check(&plan, &ctx, &RunOptions::new(), &bounded()), Ok(()));
     }
 
     #[test]
@@ -166,7 +170,7 @@ mod tests {
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
         let message = "no requests to run in the selected path".to_owned();
         assert_eq!(
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded()),
+            check(&plan, &ctx, &RunOptions::new(), &bounded()),
             Err(LoadError::Empty { message })
         );
     }
@@ -181,7 +185,7 @@ mod tests {
         assert!(!plan.load_errors().is_empty());
         let message = "nothing to run: every selected file failed to load".to_owned();
         assert_eq!(
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded()),
+            check(&plan, &ctx, &RunOptions::new(), &bounded()),
             Err(LoadError::Empty { message })
         );
     }
@@ -198,7 +202,7 @@ mod tests {
         ]);
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
         let on = RunOptions::new().scripts(ScriptOptions::new().enabled(true));
-        let err = precheck(&plan, &ctx, &on, &bounded()).unwrap_err();
+        let err = check(&plan, &ctx, &on, &bounded()).unwrap_err();
         let request = ItemPath::new("users/create.yml").unwrap();
         assert_eq!(
             err,
@@ -207,10 +211,7 @@ mod tests {
                 call: "resetOauth2Credential".into()
             }
         );
-        assert_eq!(
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded()),
-            Ok(())
-        );
+        assert_eq!(check(&plan, &ctx, &RunOptions::new(), &bounded()), Ok(()));
     }
 
     #[test]
@@ -218,7 +219,7 @@ mod tests {
         let s = "info:\n  name: s\n  type: graphql\n  seq: 1\ngraphql:\n  method: POST\n  url: \"http://127.0.0.1:9/graphql\"\n  body:\n    query: \"subscription { tick }\"\n";
         let dir = write_tree(&[("opencollection.yml", ROOT), ("s.yml", s)]);
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
-        let err = precheck(&plan, &ctx, &RunOptions::new(), &bounded()).unwrap_err();
+        let err = check(&plan, &ctx, &RunOptions::new(), &bounded()).unwrap_err();
         assert_eq!(
             err.to_string(),
             "s.yml cannot run under load: a subscription has no latency"
@@ -231,14 +232,11 @@ mod tests {
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
         let hosts = vec!["api.example.com".to_owned()];
         assert_eq!(
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded()),
+            check(&plan, &ctx, &RunOptions::new(), &bounded()),
             Err(LoadError::UnconfirmedHosts { hosts })
         );
         let confirmed = bounded().confirm_hosts(["API.Example.com.".to_owned()]);
-        assert_eq!(
-            precheck(&plan, &ctx, &RunOptions::new(), &confirmed),
-            Ok(())
-        );
+        assert_eq!(check(&plan, &ctx, &RunOptions::new(), &confirmed), Ok(()));
     }
 
     #[test]
@@ -249,7 +247,7 @@ mod tests {
             ContextOptions::new().sensitive_env_var("h", "secret-host.test"),
         );
         let Err(LoadError::UnconfirmedHosts { hosts }) =
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded())
+            check(&plan, &ctx, &RunOptions::new(), &bounded())
         else {
             panic!("not refused");
         };
@@ -269,7 +267,7 @@ mod tests {
             .sensitive_env_var("g", "two-secret.test");
         let (plan, ctx) = open_plan(dir.path(), ctx);
         let Err(LoadError::UnconfirmedHosts { hosts }) =
-            precheck(&plan, &ctx, &RunOptions::new(), &bounded())
+            check(&plan, &ctx, &RunOptions::new(), &bounded())
         else {
             panic!("not refused");
         };

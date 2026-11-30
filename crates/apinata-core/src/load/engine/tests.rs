@@ -620,3 +620,197 @@ async fn a_host_from_a_secret_is_refused_and_reaches_neither_report() {
     assert!(!report.to_text().contains("127.0.0.1") && !report.to_json().contains("127.0.0.1"));
     assert!(s.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_turns_off_tls_checks_is_refused_for_a_confirmed_remote_host() {
+    let s = ok_server().await;
+    let url = format!("https://api.remote.test:{}/r", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &url, "settings:\n  verifySsl: false\n"),
+        ),
+    ]);
+    let (parent, _) = recorded(Some(Arc::new(|h: &str| h == "api.remote.test")));
+    let load = LoadOptions::new(1)
+        .iterations(1)
+        .confirm_hosts(["api.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 1, "{:?}", report.errors);
+    assert!(
+        report.errors[0]
+            .message
+            .contains("turns off certificate checks"),
+        "{:?}",
+        report.errors
+    );
+    assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_host_the_shell_refuses_is_refused_before_the_run() {
+    let s = ok_server().await;
+    let url = format!("http://api.remote.test:{}/r", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &url, "")),
+    ]);
+    let (parent, lookup) = recorded(Some(Arc::new(|_: &str| false)));
+    let load = LoadOptions::new(2)
+        .iterations(2)
+        .confirm_hosts(["api.remote.test".to_owned()]);
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.map(|r| r.stop),
+        Err(LoadError::UnconfirmedHosts {
+            hosts: vec!["api.remote.test".into()]
+        })
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert!(names(&lookup).is_empty() && s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_the_token_fetch_starts_no_user() {
+    let s = MockServer::start().await;
+    let body =
+        serde_json::json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(body)
+                .set_delay(Duration::from_secs(5)),
+        )
+        .mount(&s)
+        .await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req(
+                "a",
+                1,
+                &format!("{}/r", s.uri()),
+                &oauth2_cc(&format!("{}/token", s.uri())),
+            ),
+        ),
+    ]);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(300)).await;
+        later.cancel();
+    });
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        cancel,
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.stop, LoadStop::Cancelled);
+    assert_eq!((report.counts.sent, report.iterations), (0, 0));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, LoadEvent::Started { .. })),
+        "{events:?}"
+    );
+    let resource = s
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == "/r")
+        .count();
+    assert_eq!(resource, 0);
+}
+
+/// A forwarder on 127.0.0.1 to `to` that keeps `live` at the number of open connections.
+async fn live_forward(to: std::net::SocketAddr, live: Arc<AtomicUsize>) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            live.fetch_add(1, SeqCst);
+            let live = Arc::clone(&live);
+            tokio::spawn(async move {
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(to).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+                live.fetch_sub(1, SeqCst);
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_token_fetch_holds_no_connection_once_users_run() {
+    let s = MockServer::start().await;
+    provider(&s, 1).await;
+    Mock::given(path("/r"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let live = Arc::new(AtomicUsize::new(0));
+    let port = live_forward(*s.address(), Arc::clone(&live)).await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req(
+                "a",
+                1,
+                &format!("{}/r", s.uri()),
+                &oauth2_cc(&format!("http://127.0.0.1:{port}/token")),
+            ),
+        ),
+    ]);
+    let (plan, ctx) = crate::load::testkit::open_plan(dir.path(), ContextOptions::new());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (sink, gauge) = (Arc::clone(&seen), Arc::clone(&live));
+    let on_event = Box::new(move |e: LoadEvent| {
+        if matches!(e, LoadEvent::Tick(_)) {
+            sink.lock().unwrap().push(gauge.load(SeqCst));
+        }
+    });
+    let load = LoadOptions::new(1).duration(ms(800)).tick(ms(200));
+    let report = bounded(run_load(
+        plan,
+        ctx,
+        Arc::new(plain()),
+        RunOptions::new(),
+        load,
+        CancelHandle::new(),
+        on_event,
+    ))
+    .await
+    .unwrap();
+    assert!(report.counts.passed > 0, "{:?}", report.errors);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert_eq!(seen.last(), Some(&0), "{seen:?}");
+    s.verify().await;
+}
