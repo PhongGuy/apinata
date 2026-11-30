@@ -343,14 +343,71 @@ async fn a_write_folder_failing_its_rules_runs_read_only() {
 async fn a_path_that_is_not_a_string_reads_as_nodes_type_error() {
     let dir = write_tree(&[]);
     let code = format!(
-        "{TRY}const fs = require(\"fs\");\nt(() => fs.readFileSync(5));\nt(() => fs.renameSync(\"a\"));"
+        "{TRY}const fs = require(\"fs\");\nt(() => fs.readFileSync(5));\nt(() => fs.renameSync(\"a\"));\nt(() => fs.readFileSync());\nt(() => fs.readFileSync(null));"
     );
     let result = send_fs(dir.path(), &script("tests", &code), ScriptFs::Read).await;
     assert_eq!(
         console(&result),
         [
             "log:true ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string or an instance of Buffer or URL. Received type number (5)",
-            "log:true ERR_INVALID_ARG_TYPE The \"newPath\" argument must be of type string or an instance of Buffer or URL. Received null",
+            "log:true ERR_INVALID_ARG_TYPE The \"newPath\" argument must be of type string or an instance of Buffer or URL. Received undefined",
+            "log:true ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string or an instance of Buffer or URL. Received undefined",
+            "log:true ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string or an instance of Buffer or URL. Received null",
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn promise_calls_mirror_the_sync_ones() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"const fsp = require("fs/promises");
+console.log(fsp === require("node:fs/promises"), fsp === require("fs").promises);
+await fsp.mkdir("out/p", { recursive: true });
+await fsp.writeFile("out/p/a.txt", "one");
+await fsp.appendFile("out/p/a.txt", "+two");
+console.log(await fsp.readFile("out/p/a.txt", "utf8"));
+const s = await fsp.stat("out/p/a.txt");
+console.log(s.isFile(), s.size);
+console.log(JSON.stringify(await fsp.readdir("out/p")));
+await fsp.rename("out/p/a.txt", "out/b.txt");
+await fsp.unlink("out/b.txt");
+try { await fsp.readFile("out/none"); } catch (e) { console.log(e.code); }
+try { await fsp.writeFile("data.txt", "x"); } catch (e) { console.log(e.code); }"#;
+    let result = send_fs(
+        dir.path(),
+        &script("tests", code),
+        ScriptFs::ReadWrite("out".into()),
+    )
+    .await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:true true",
+            "log:one+two",
+            "log:true 7",
+            "log:[\"a.txt\"]",
+            "log:ENOENT",
+            "log:EACCES"
+        ]
+    );
+    assert!(!dir.path().join("out/b.txt").exists());
+    assert!(!dir.path().join("data.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_promise_members_reject() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"const fsp = require("fs/promises");
+try { await fsp.rm("out/keep"); } catch (e) { console.log(e.message); }"#;
+    let result = send_fs(
+        dir.path(),
+        &script("tests", code),
+        ScriptFs::ReadWrite("out".into()),
+    )
+    .await;
+    assert_eq!(
+        console(&result),
+        ["log:fs.promises.rm is not supported in scripts"]
+    );
+    assert!(dir.path().join("out/keep").exists());
 }

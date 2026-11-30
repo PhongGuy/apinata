@@ -186,6 +186,15 @@ impl FsScope {
         w.replace(data)
     }
 
+    /// The refusal of a write at `given` whose data is already known to exceed the cap: a
+    /// path, read-only or location refusal when one applies, else the cap's own.
+    pub(crate) fn refuse_oversize(&self, given: &str) -> FsError {
+        match self.write_target(given, "open") {
+            Ok(w) => FsError::limit("open", &w.target.rel),
+            Err(e) => e,
+        }
+    }
+
     /// Adds `data` to the end of the file at `given`, creating it when missing; the joined
     /// bytes replace the file atomically, like `write`.
     pub(crate) fn append(&self, given: &str, data: &[u8]) -> Result<(), FsError> {

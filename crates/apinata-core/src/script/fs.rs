@@ -6,11 +6,12 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rquickjs::Function;
+use rquickjs::prelude::Async;
 use serde_json::{Value, json};
 
 use super::engine::Installer;
 use super::fs_rules::{check_write_folder, relative_path};
-use super::fs_scope::{Access, FsError, FsScope, Refused};
+use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
 use super::host::HostState;
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
 
@@ -43,12 +44,28 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, fs: ScriptFs)
         } else {
             grant(state.ctx.root(), &fs)
         });
+        let (sync_state, sync_grant) = (Arc::clone(&state), Arc::clone(&grant));
+        let host = move |op: String, args: String| {
+            dispatch(&sync_state, &sync_grant, phase, &op, &args, false)
+        };
+        // The promise twins run the same dispatch off the script's thread.
         let state = Arc::clone(&state);
-        let host = move |op: String, args: String| dispatch(&state, &grant, phase, &op, &args);
+        let host_async = move |op: String, args: String| {
+            let (state, grant) = (Arc::clone(&state), Arc::clone(&grant));
+            async move {
+                let answer = tokio::task::spawn_blocking(move || {
+                    dispatch(&state, &grant, phase, &op, &args, true)
+                })
+                .await
+                .unwrap_or_else(|e| json!({ "e": format!("fs: {e}") }).to_string());
+                Ok::<_, rquickjs::Error>(answer)
+            }
+        };
         let globals = ctx.globals();
         globals.set("__fsOff", off)?;
         globals.set("__fsRefuse", Function::new(ctx.clone(), refuse)?)?;
         globals.set("__fs", Function::new(ctx.clone(), host)?)?;
+        globals.set("__fsAsync", Function::new(ctx.clone(), Async(host_async))?)?;
         ctx.eval::<(), _>(FS_JS)
     })
 }
@@ -69,6 +86,27 @@ fn grant(root: &Path, fs: &ScriptFs) -> Grant {
     }
 }
 
+/// The member name a write `op` is called by, or `None` for a read.
+fn write_member(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "write" => "writeFile",
+        "append" => "appendFile",
+        "mkdir" => "mkdir",
+        "unlink" => "unlink",
+        "rename" => "rename",
+        _ => return None,
+    })
+}
+
+/// Argument `i` as the script passed it: `None` when it was left out or `undefined`, which
+/// `fs.js` sends as the `UNDEFINED` marker since JSON has no `undefined`.
+fn arg(args: &[Value], i: usize) -> Option<&Value> {
+    args.get(i)
+        .filter(|v| v.as_object().is_none_or(|o| !o.contains_key(UNDEFINED)))
+}
+
+const UNDEFINED: &str = "$undefined";
+
 /// Node's answer to an argument that is not a path string, naming what was passed instead.
 fn not_a_path(name: &str, given: Option<&Value>) -> String {
     let received = match given {
@@ -87,13 +125,15 @@ fn not_a_path(name: &str, given: Option<&Value>) -> String {
 
 /// Answers one `fs` call: `op` names it and `args` is its JSON argument array. The answer is
 /// `{"v": value}`, `{"b": base64}` for file bytes, or `{"e": message, "code": code}`; a
-/// refused call is recorded on `state` before it answers. Written bytes arrive as base64.
+/// refused call is recorded on `state` before it answers. Written bytes arrive as base64, and
+/// `promise` names the caller's member as `fs.promises` does in a parallel-run refusal.
 pub(crate) fn dispatch(
     state: &HostState,
     grant: &Grant,
     phase: ScriptPhase,
     op: &str,
     args: &str,
+    promise: bool,
 ) -> String {
     let refuse = |reason| {
         state.refuse_capability(CapabilityRefusal::new(
@@ -111,26 +151,28 @@ pub(crate) fn dispatch(
     } else {
         ("path", "")
     };
-    let Some(path) = args.first().and_then(Value::as_str) else {
+    // A write in a parallel run is refused before anything else, so it never reaches disk.
+    if let Some(member) = write_member(op)
+        && state.parallel()
+    {
+        let name = if promise {
+            format!("fs.promises.{member}")
+        } else {
+            format!("fs.{member}Sync")
+        };
+        return json!({ "e": state.refuse_parallel(&name) }).to_string();
+    }
+    let Some(path) = arg(&args, 0).and_then(Value::as_str) else {
         if op == "exists" {
             return json!({ "v": false }).to_string();
         }
-        return bad_arg(first, args.first());
+        return bad_arg(first, arg(&args, 0));
     };
-    let to = args.get(1).and_then(Value::as_str);
+    let to = arg(&args, 1).and_then(Value::as_str);
     if op == "rename" && to.is_none() {
-        return bad_arg(second, args.get(1));
+        return bad_arg(second, arg(&args, 1));
     }
-    let data = match op {
-        "write" | "append" => {
-            let given = args.get(1).and_then(Value::as_str).unwrap_or_default();
-            match STANDARD.decode(given) {
-                Ok(bytes) => bytes,
-                Err(_) => return json!({ "e": "fs: written data is not base64" }).to_string(),
-            }
-        }
-        _ => Vec::new(),
-    };
+    let encoded = args.get(1).and_then(Value::as_str).unwrap_or_default();
     let done = |()| json!({ "v": null });
     let answer = |syscall: &str, call: &dyn Fn(&FsScope) -> Result<Value, FsError>| {
         let result = match &grant.scope {
@@ -170,8 +212,12 @@ pub(crate) fn dispatch(
         "readdir" => answer("scandir", &|s| {
             s.readdir(path).map(|names| json!({ "v": names }))
         }),
-        "write" => answer("open", &|s| s.write(path, &data).map(done)),
-        "append" => answer("open", &|s| s.append(path, &data).map(done)),
+        "write" => answer("open", &|s| {
+            s.write(path, &written(s, path, encoded)?).map(done)
+        }),
+        "append" => answer("open", &|s| {
+            s.append(path, &written(s, path, encoded)?).map(done)
+        }),
         "mkdir" => {
             let recursive = args
                 .get(1)
@@ -191,4 +237,54 @@ pub(crate) fn dispatch(
         Err(e) => json!({ "e": e.message, "code": e.code }),
     }
     .to_string()
+}
+
+/// The bytes a write at `path` carries, decoded from `encoded`. Data whose encoding alone
+/// exceeds the cap is refused undecoded, so an oversized write never costs its size in memory.
+fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsError> {
+    if encoded.len() as u64 > MAX_FS_BYTES.div_ceil(3) * 4 {
+        return Err(scope.refuse_oversize(path));
+    }
+    STANDARD.decode(encoded).map_err(|_| FsError {
+        code: "ERR_INVALID_ARG_VALUE",
+        message: "fs: written data is not base64".to_owned(),
+        refused: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use tempfile::TempDir;
+
+    // Longer than any encoding of the cap and not base64, so only a check made before
+    // decoding can answer with the cap.
+    fn oversized() -> String {
+        "!".repeat((MAX_FS_BYTES.div_ceil(3) * 4 + 4) as usize)
+    }
+
+    fn scope(access: Access) -> (TempDir, FsScope) {
+        let d = TempDir::new().unwrap();
+        std::fs::create_dir_all(d.path().join("out")).unwrap();
+        let s = FsScope::open(d.path(), access).unwrap();
+        (d, s)
+    }
+
+    #[test]
+    fn oversized_data_is_refused_before_it_is_decoded() {
+        let (_d, s) = scope(Access::Write(PathBuf::from("out")));
+        let e = written(&s, "out/a.txt", &oversized()).unwrap_err();
+        assert_eq!((e.code, e.refused), ("EFBIG", Some(Refused::Limit)));
+    }
+
+    #[test]
+    fn oversized_data_meets_the_path_and_read_only_refusals_first() {
+        let (_d, s) = scope(Access::Write(PathBuf::from("out")));
+        let e = written(&s, "../a.txt", &oversized()).unwrap_err();
+        assert_eq!(e.refused, Some(Refused::Path), "{}", e.message);
+        let (_d, s) = scope(Access::Read);
+        let e = written(&s, "out/a.txt", &oversized()).unwrap_err();
+        assert_eq!(e.refused, Some(Refused::ReadOnly), "{}", e.message);
+    }
 }
