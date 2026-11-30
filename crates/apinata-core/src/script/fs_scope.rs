@@ -51,6 +51,7 @@ pub(crate) struct FsStat {
 const SYMLINK_REASON: &str = "symbolic links are not followed";
 const REGULAR_REASON: &str = "only regular files can be read";
 const FOLDER_REASON: &str = "it is a folder";
+const RENAME_DIR_REASON: &str = "directories cannot be renamed";
 
 impl FsError {
     fn natural(code: &'static str, syscall: &str, rel: &str) -> Self {
@@ -191,9 +192,102 @@ impl FsScope {
         w.replace(&bytes)
     }
 
+    /// Creates the folder at `given`; `recursive` creates missing parents and accepts a folder
+    /// already there, including the write folder itself.
+    pub(crate) fn mkdir(&self, given: &str, recursive: bool) -> Result<(), FsError> {
+        let syscall = "mkdir";
+        let (relative, shown) = self.write_path(given, syscall, recursive)?;
+        if !recursive {
+            let w = self.write_walk(given, syscall, &shown)?;
+            return w
+                .target
+                .parent
+                .create_dir(&w.name)
+                .map_err(|e| FsError::io(&e, syscall, &shown));
+        }
+        // Walk one name at a time: an existing name must be a real folder, a missing one is made.
+        let mut dir = self
+            .root
+            .try_clone()
+            .map_err(|e| FsError::io(&e, syscall, &shown))?;
+        for name in relative.components().map(|c| PathBuf::from(c.as_os_str())) {
+            let opened = match dir.open_dir_nofollow(&name) {
+                Err(e) if e.kind() == ErrorKind::NotFound => match dir.create_dir(&name) {
+                    Ok(()) => dir.open_dir_nofollow(&name),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => dir.open_dir_nofollow(&name),
+                    Err(e) => Err(e),
+                },
+                other => other,
+            };
+            dir = opened.map_err(|e| match classify(&dir, &name, &e, true, syscall, &shown) {
+                FsError {
+                    refused: Some(Refused::Path),
+                    ..
+                } => FsError::write_refusal(&shown, SYMLINK_REASON),
+                other => other,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Removes the file at `given`; a folder is `EISDIR` and a link is refused.
+    pub(crate) fn unlink(&self, given: &str) -> Result<(), FsError> {
+        let syscall = "unlink";
+        let (_, shown) = self.write_path(given, syscall, false)?;
+        let w = self.write_walk(given, syscall, &shown)?;
+        // Decided here rather than by the OS, which answers a folder with EPERM on macOS.
+        match &w.old {
+            None => Err(FsError::natural("ENOENT", syscall, &shown)),
+            Some(m) if m.is_dir() => Err(FsError::natural("EISDIR", syscall, &shown)),
+            Some(_) => w
+                .target
+                .parent
+                .remove_file(&w.name)
+                .map_err(|e| FsError::io(&e, syscall, &shown)),
+        }
+    }
+
+    /// Moves the file at `from` to `to`, both inside the write folder; folders are refused.
+    pub(crate) fn rename(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let syscall = "rename";
+        let (_, from_shown) = self.write_path(from, syscall, false)?;
+        let (_, to_shown) = self.write_path(to, syscall, false)?;
+        let source = self.write_walk(from, syscall, &from_shown)?;
+        match &source.old {
+            None => return Err(FsError::natural("ENOENT", syscall, &from_shown)),
+            Some(m) if m.is_dir() => {
+                return Err(FsError::write_refusal(&from_shown, RENAME_DIR_REASON));
+            }
+            Some(_) => {}
+        }
+        let dest = self.write_target(to, syscall)?;
+        source
+            .target
+            .parent
+            .rename(&source.name, &dest.target.parent, &dest.name)
+            .map_err(|e| FsError::io(&e, syscall, &to_shown))
+    }
+
     /// Checks a write-kind call in order: read-only access, the path rules and the write
     /// folder, then the nofollow walk and the last name, which must not be a link or folder.
     fn write_target(&self, given: &str, syscall: &str) -> Result<WriteTarget, FsError> {
+        let (_, shown) = self.write_path(given, syscall, false)?;
+        let w = self.write_walk(given, syscall, &shown)?;
+        if w.old.as_ref().is_some_and(Metadata::is_dir) {
+            return Err(FsError::write_refusal(&shown, FOLDER_REASON));
+        }
+        Ok(w)
+    }
+
+    /// The lexical half of a write check: read-only access, the path rules, then the write
+    /// folder, which the path must sit strictly beneath unless `folder_itself` allows it.
+    /// Returns the relative path and the path as messages print it.
+    fn write_path(
+        &self,
+        given: &str,
+        syscall: &str,
+        folder_itself: bool,
+    ) -> Result<(PathBuf, String), FsError> {
         let relative = relative_path(&self.root_path, given);
         let shown = relative
             .as_deref()
@@ -204,27 +298,33 @@ impl FsScope {
             return Err(e);
         };
         let relative = relative.map_err(|r| FsError::write_refusal(&shown, r.reason()))?;
-        if !relative.starts_with(folder) || relative == *folder {
+        let at_folder = relative == *folder;
+        if !relative.starts_with(folder) || (at_folder && !folder_itself) {
             let reason = format!("it is outside the write folder {}", display(folder));
             return Err(FsError::write_refusal(&shown, &reason));
         }
+        Ok((relative, shown))
+    }
+
+    /// The on-disk half: the nofollow walk to the parent, then the last name, refused when it
+    /// is a link; `old` holds its metadata when something is there.
+    fn write_walk(&self, given: &str, syscall: &str, shown: &str) -> Result<WriteTarget, FsError> {
         // Past the lexical rules, the only path refusal the walk can raise is a link.
         let as_write = |e: FsError| match e.refused {
-            Some(Refused::Path) => FsError::write_refusal(&shown, SYMLINK_REASON),
+            Some(Refused::Path) => FsError::write_refusal(shown, SYMLINK_REASON),
             _ => e,
         };
         let target = self.target(given, syscall).map_err(as_write)?;
         let Some(name) = target.name.clone() else {
-            return Err(FsError::write_refusal(&shown, FOLDER_REASON));
+            return Err(FsError::write_refusal(shown, FOLDER_REASON));
         };
         let old = match target.parent.symlink_metadata(&name) {
             Ok(m) if m.file_type().is_symlink() => {
-                return Err(FsError::write_refusal(&shown, SYMLINK_REASON));
+                return Err(FsError::write_refusal(shown, SYMLINK_REASON));
             }
-            Ok(m) if m.is_dir() => return Err(FsError::write_refusal(&shown, FOLDER_REASON)),
             Ok(m) => Some(m),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(FsError::io(&e, syscall, &shown)),
+            Err(e) => return Err(FsError::io(&e, syscall, shown)),
         };
         Ok(WriteTarget { target, name, old })
     }
@@ -405,7 +505,7 @@ fn read_capped(dir: &Dir, name: &Path, syscall: &str, rel: &str) -> Result<Vec<u
     options.read(true).follow(FollowSymlinks::No);
     // Opening a pipe for reading waits for a writer unless the open is non-blocking.
     #[cfg(unix)]
-    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
     let file = dir
         .open_with(name, &options)
         .map_err(|e| classify(dir, name, &e, false, syscall, rel))?;
@@ -772,5 +872,134 @@ mod tests {
             e.message,
             "EACCES: permission denied, open 'data/pipe' (only regular files can be read)"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_append_to_a_fifo_is_refused_without_blocking() {
+        let d = tree();
+        let s = writer(&d);
+        let fifo = d.path().join("out/pipe");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: mkfifo is not available here");
+            return;
+        }
+        let started = std::time::Instant::now();
+        let e = s.append("out/pipe", b"x").unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!((e.code, e.refused), ("EACCES", Some(Refused::Path)));
+        assert_eq!(
+            e.message,
+            "EACCES: permission denied, open 'out/pipe' (only regular files can be read)"
+        );
+    }
+
+    #[test]
+    fn folders_deletes_and_renames_work_inside_the_folder() {
+        let d = tree();
+        let s = writer(&d);
+        s.write("out/a.txt", b"one").unwrap();
+        s.mkdir("out/x/y", true).unwrap();
+        s.mkdir("out", true).unwrap();
+        assert_eq!(s.mkdir("out/x", false).unwrap_err().code, "EEXIST");
+        assert_eq!(s.mkdir("out/q/r", false).unwrap_err().code, "ENOENT");
+        s.rename("out/a.txt", "out/x/y/b.txt").unwrap();
+        assert!(!d.path().join("out/a.txt").exists());
+        assert_eq!(fs::read(d.path().join("out/x/y/b.txt")).unwrap(), b"one");
+        s.unlink("out/x/y/b.txt").unwrap();
+        assert!(!d.path().join("out/x/y/b.txt").exists());
+        assert_eq!(s.unlink("out/x").unwrap_err().code, "EISDIR");
+        assert_eq!(s.unlink("out/none").unwrap_err().code, "ENOENT");
+    }
+
+    #[test]
+    fn folder_calls_under_read_access_fail_read_only() {
+        let d = tree();
+        let s = reader(&d);
+        for e in [
+            s.mkdir("data/m", false),
+            s.unlink("data/a.json"),
+            s.rename("data/a.json", "data/b.json"),
+        ] {
+            let e = e.unwrap_err();
+            assert_eq!((e.code, e.refused), ("EROFS", Some(Refused::ReadOnly)));
+        }
+        assert!(d.path().join("data/a.json").exists());
+        assert!(!d.path().join("data/m").exists());
+    }
+
+    #[test]
+    fn folder_calls_outside_the_write_folder_are_refused_by_path() {
+        let d = tree();
+        let s = writer(&d);
+        fs::write(d.path().join("r.yml"), "y").unwrap();
+        s.write("out/k.txt", b"k").unwrap();
+        let cases = [
+            s.rename("r.yml", "out/r.yml"),
+            s.rename("out/../r.yml", "out/r.yml"),
+            s.rename("out/k.txt", "data/k.txt"),
+            s.mkdir("data/m", true),
+            s.mkdir("", true),
+            s.unlink("data/a.json"),
+        ];
+        for e in cases {
+            let e = e.unwrap_err();
+            assert_eq!(
+                (e.code, e.refused),
+                ("EACCES", Some(Refused::Path)),
+                "{}",
+                e.message
+            );
+            assert!(e.message.starts_with("writing "), "{}", e.message);
+        }
+        let e = s.rename("r.yml", "out/r.yml").unwrap_err();
+        assert_eq!(
+            e.message,
+            "writing r.yml is refused: it is outside the write folder out"
+        );
+        assert_eq!(fs::read(d.path().join("r.yml")).unwrap(), b"y");
+        assert!(d.path().join("out/k.txt").exists());
+        assert!(d.path().join("data/a.json").exists());
+    }
+
+    #[test]
+    fn directory_renames_are_refused() {
+        let d = tree();
+        let s = writer(&d);
+        s.mkdir("out/d", false).unwrap();
+        let e = s.rename("out/d", "out/e").unwrap_err();
+        assert_eq!((e.code, e.refused), ("EACCES", Some(Refused::Path)));
+        assert_eq!(
+            e.message,
+            "writing out/d is refused: directories cannot be renamed"
+        );
+        assert!(d.path().join("out/d").is_dir());
+    }
+
+    #[test]
+    fn a_symlink_is_never_removed_renamed_or_walked_through() {
+        let d = tree();
+        let s = writer(&d);
+        if make_link(&d.path().join(".git"), &d.path().join("out/logs"), true).is_err()
+            || make_link(
+                &d.path().join("data/a.json"),
+                &d.path().join("out/a.json"),
+                false,
+            )
+            .is_err()
+        {
+            eprintln!("skipped: this platform cannot create symlinks here");
+            return;
+        }
+        for e in [
+            s.unlink("out/a.json"),
+            s.rename("out/a.json", "out/b.json"),
+            s.mkdir("out/logs/x", true),
+        ] {
+            assert_eq!(e.unwrap_err().code, "EACCES");
+        }
+        assert!(fs::symlink_metadata(d.path().join("out/a.json")).is_ok());
+        assert!(!d.path().join(".git/x").exists());
     }
 }
