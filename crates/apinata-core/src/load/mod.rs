@@ -5,7 +5,9 @@
 )]
 
 mod aggregate;
+mod checks;
 mod gate;
+mod hosts;
 mod latency;
 mod options;
 mod report;
@@ -15,6 +17,7 @@ mod testkit;
 
 pub use aggregate::LoadSnapshot;
 pub(crate) use gate::LoadGate;
+pub use hosts::load_hosts;
 pub use latency::Percentiles;
 pub use options::{LoadError, LoadOptions, LoadShape, MAX_USERS};
 pub use report::{LoadCounts, LoadReport, LoadStop, RequestStats};

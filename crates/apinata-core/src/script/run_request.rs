@@ -42,7 +42,7 @@ pub(crate) fn installer(state: Arc<HostState>, deadline: Option<Instant>) -> Ins
 /// refusals are recorded on the caller.
 async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Value {
     if state.parallel() {
-        return json!({ "message": state.refuse_parallel("bru.runRequest") });
+        return json!({ "message": state.refuse_in("bru.runRequest", "parallel") });
     }
     match run_nested(state, path, deadline).await {
         Ok(result) => {

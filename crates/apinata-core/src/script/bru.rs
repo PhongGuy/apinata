@@ -91,7 +91,7 @@ fn dispatch(state: &HostState, op: &str, args: &str) -> String {
             Err(e) => json!({ "e": e.to_string() }),
         },
         "stopExecution" | "setNextRequest" if state.parallel() => {
-            json!({ "e": state.refuse_parallel(&format!("bru.{op}")) })
+            json!({ "e": state.refuse_in(&format!("bru.{op}"), "parallel") })
         }
         "skipRequest" | "stopExecution" | "setNextRequest" => {
             let mut control = state.control.lock().unwrap_or_else(PoisonError::into_inner);
@@ -182,7 +182,7 @@ fn scoped(state: &HostState, op: &str, scope: Scope, name: &str, value: Option<&
         "set" | "delete" | "deleteAll"
             if state.parallel() && !matches!(scope, Scope::Folder | Scope::Request) =>
         {
-            json!({ "e": state.refuse_parallel(&format!("writing {} variables", scope.as_str())) })
+            json!({ "e": state.refuse_in(&format!("writing {} variables", scope.as_str()), "parallel") })
         }
         "set" | "delete" | "deleteAll" => {
             write(state, op, scope, name, value);

@@ -129,3 +129,14 @@ pub(crate) async fn forward(
     });
     port
 }
+
+/// The collection at `dir` planned from its root, with its context.
+pub(crate) fn open_plan(
+    dir: &std::path::Path,
+    opts: ContextOptions,
+) -> (crate::RunPlan, VarContext) {
+    let c = Collection::open(dir).unwrap();
+    let plan = c.plan(c.root()).unwrap();
+    let ctx = VarContext::new(&c, opts).unwrap();
+    (plan, ctx)
+}

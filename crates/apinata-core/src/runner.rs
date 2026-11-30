@@ -469,6 +469,8 @@ pub struct RunOptions {
     fail_on_status: Option<StatusRule>,
     /// Set by a parallel run on its sends, so their scripts refuse shared-state calls.
     parallel: bool,
+    /// Set by a load run on its users' sends, so their scripts refuse a credential reset.
+    load: bool,
     /// The log hold a parallel run opened for one send, published when its result is released.
     hold: Option<SendHold>,
 }
@@ -555,6 +557,7 @@ impl fmt::Debug for RunOptions {
             .field("on_retry", &self.on_retry.is_some())
             .field("fail_on_status", &self.fail_on_status)
             .field("parallel", &self.parallel)
+            .field("load", &self.load)
             .field("hold", &self.hold.is_some())
             .finish()
     }
@@ -691,6 +694,31 @@ impl RunOptions {
     pub fn iteration_count(mut self, n: usize) -> RunOptions {
         self.iteration_count = Some(n.max(1));
         self
+    }
+
+    /// These options as a load user sends with them, its scripts refusing a credential reset.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the load engine calls it"))]
+    pub(crate) fn under_load(mut self) -> RunOptions {
+        self.load = true;
+        self
+    }
+
+    /// The first set option a load run refuses: the user loop owns stopping and repeating.
+    pub(crate) fn load_conflict(&self) -> Option<&'static str> {
+        if self.bail {
+            Some("bail")
+        } else if self.retry.retries > 0 {
+            Some("retries")
+        } else if self.iteration_count.is_some() {
+            Some("iterations")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the sends run their scripts.
+    pub(crate) fn scripts_on(&self) -> bool {
+        self.scripts.is_enabled()
     }
 }
 
@@ -1726,6 +1754,7 @@ impl Nesting {
             on_retry: None,
             fail_on_status: None,
             parallel: opts.parallel,
+            load: opts.load,
             hold: None,
         };
         Nesting {
@@ -1747,6 +1776,11 @@ impl Nesting {
     /// Whether the send belongs to a parallel run.
     pub(crate) fn parallel(&self) -> bool {
         self.opts.parallel
+    }
+
+    /// Whether the send belongs to a load run.
+    pub(crate) fn load(&self) -> bool {
+        self.opts.load
     }
 
     /// The hold this send's log items are staged in, when a log is attached.

@@ -1,0 +1,98 @@
+//! The non-local hosts a load run would reach, which the caller must confirm first.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use url::Url;
+
+use crate::host_guard::{HostPolicy, judge};
+use crate::oauth2::config::TokenConfig;
+use crate::resolve::effective_oauth2;
+use crate::{RequestProxy, RunPlan, VarContext, resolve};
+
+/// The sorted, distinct non-local hosts `plan` reaches: each resolvable request's URL and
+/// custom proxy, and each OAuth2 token and refresh URL. A Unix socket is listed as
+/// `unix:<path>`. Hosts are normalised and never redacted; a request that cannot resolve yet
+/// lists only its token URLs.
+pub fn load_hosts(plan: &RunPlan, ctx: &VarContext) -> Vec<String> {
+    // Judging against a policy that trusts nothing leaves exactly the non-local host as `Err`.
+    let deny_all: HostPolicy = Arc::new(|_: &str| false);
+    let mut hosts = BTreeSet::new();
+    let mut note = |url: &Url| {
+        if let Err(host) = judge(url, &deny_all)
+            && !host.is_empty()
+        {
+            hosts.insert(host);
+        }
+    };
+    for request in plan.requests() {
+        if let Ok(resolved) = resolve(request, ctx) {
+            if let Ok(url) = Url::parse(resolved.url()) {
+                note(&url);
+            }
+            if let RequestProxy::Custom { proxy, .. } = resolved.network().proxy() {
+                note(&proxy.address());
+            }
+        }
+        let config = effective_oauth2(request, ctx)
+            .and_then(|spec| TokenConfig::new(&spec, request, ctx).ok());
+        if let Some(config) = config {
+            for url in [&config.token_url, &config.refresh_url] {
+                if let Ok(url) = Url::parse(url) {
+                    note(&url);
+                }
+            }
+        }
+    }
+    hosts.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ContextOptions;
+    use crate::load::testkit::{ROOT, custom_proxy, open_plan, req, root_with, write_tree};
+
+    const OAUTH: &str = "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"http://auth.test/token\"\n    refreshTokenUrl: \"http://refresh.test/r\"\n    credentials:\n      clientId: app\n      clientSecret: s\n";
+
+    #[test]
+    fn the_hosts_are_the_plans_non_local_names_sorted_once_each() {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &req("a", 1, "http://API.example.com:8080/x", "")),
+            ("b.yml", &req("b", 2, "https://api.example.com/y", "")),
+            ("c.yml", &req("c", 3, "http://127.0.0.1:9/z", "")),
+            ("d.yml", &req("d", 4, "http://foo.localhost/z", "")),
+            ("e.yml", &req("e", 5, "http://{{missing}}/z", "")),
+            // No token yet, so only its token hosts can be listed.
+            ("f.yml", &req("f", 6, "http://zeta.test/", OAUTH)),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        assert_eq!(
+            load_hosts(&plan, &ctx),
+            ["api.example.com", "auth.test", "refresh.test"]
+        );
+    }
+
+    #[test]
+    fn a_custom_proxy_is_listed_by_its_own_host() {
+        let root = root_with(&custom_proxy("Proxy.Corp.example", "3128"));
+        let dir = write_tree(&[
+            ("opencollection.yml", &root),
+            ("a.yml", &req("a", 1, "http://127.0.0.1:9/", "")),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        assert_eq!(load_hosts(&plan, &ctx), ["proxy.corp.example"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_is_listed_by_its_key() {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &req("a", 1, "http://unix:/tmp/Api.sock:/x", "")),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        assert_eq!(load_hosts(&plan, &ctx), ["unix:/tmp/Api.sock"]);
+    }
+}

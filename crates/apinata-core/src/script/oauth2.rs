@@ -16,15 +16,16 @@ pub(crate) fn installer(state: Arc<HostState>) -> Installer {
     Box::new(move |ctx| {
         // Forget in memory before the future is built, so the script's next line already sees
         // the id gone; the future persists the clear and the phase waits for it.
-        // A parallel run shares the token cache between requests in flight, so the reset is
-        // refused there and the id is left alone.
+        // A parallel or load run shares the token cache between requests in flight, so the
+        // reset is refused there and the id is left alone.
         let host = move |id: String| {
             let ctx = &state.ctx;
             let (root, env) = (ctx.key_root(), ctx.environment().map(str::to_owned));
             let tokens = ctx.oauth2_tokens().clone();
-            let refused = state.parallel();
+            let run = if state.load() { "load" } else { "parallel" };
+            let refused = state.parallel() || state.load();
             if refused {
-                state.refuse_parallel("bru.resetOauth2Credential");
+                state.refuse_in("bru.resetOauth2Credential", run);
             } else {
                 tokens.forget(&root, env.as_deref(), &id);
             }
