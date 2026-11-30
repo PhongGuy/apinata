@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::aggregate::{Aggregator, Finish, LoadSnapshot, Sample};
-use super::checks::precheck;
+use super::checks::{precheck, resolved_checks};
 use super::gate::{LoadGate, gate_refusal};
 use super::options::{LoadError, LoadOptions, start_offsets};
 use super::report::{LoadCounts, LoadReport, LoadStop};
@@ -88,6 +88,16 @@ pub async fn run_load(
     let gate = LoadGate::new(&load.confirmed, exec.host_policy());
     // Dropping this future drops the guard, which cancels every user's sends.
     let (inner, _guard) = cancel.child_until_dropped();
+    // Tokens are fetched once, through the gate, before any user starts.
+    let fetcher = exec.load_user(Arc::new(exec.cookies().detached()), gate.clone());
+    for request in plan.requests() {
+        let _ = fetcher
+            .prepare_auth(request, &ctx, run.authorize_options(), &inner)
+            .await;
+    }
+    // A request that needed a token resolves only now, so its subscription and hosts are
+    // judged again.
+    resolved_checks(&plan, &ctx, &load)?;
     let start_jar = exec.cookies().detached();
     let items: Vec<ItemPath> = plan.items().cloned().collect();
     let load_errors = plan.load_errors().to_vec();

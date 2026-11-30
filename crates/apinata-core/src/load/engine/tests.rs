@@ -2,10 +2,13 @@ use super::*;
 use crate::ContextOptions;
 use crate::ScriptOptions;
 use crate::load::LoadErrorKind;
-use crate::load::testkit::{ROOT, load_in, names, ok_server, plain, recorded, req, write_tree};
+use crate::load::testkit::{
+    ROOT, load_in, names, oauth2_cc, ok_server, plain, recorded, req, write_tree,
+};
 use std::collections::BTreeSet;
 use wiremock::matchers::path;
 use wiremock::matchers::path_regex;
+use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The longest any engine test may take before it fails instead of hanging the queue.
@@ -394,4 +397,217 @@ async fn dropping_the_run_stops_every_user() {
     let before = s.received_requests().await.unwrap().len();
     tokio::time::sleep(ms(300)).await;
     assert_eq!(s.received_requests().await.unwrap().len(), before);
+}
+
+const TOKEN: &str = "tok-4f1c-SECRET";
+
+async fn provider(s: &MockServer, fetches: u64) {
+    let body =
+        serde_json::json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .expect(fetches)
+        .mount(s)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_token_is_fetched_through_the_gate_for_every_user() {
+    let s = MockServer::start().await;
+    provider(&s, 1).await;
+    Mock::given(method("GET"))
+        .and(path("/r"))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(8)
+        .mount(&s)
+        .await;
+    let token = format!("http://auth.remote.test:{}/token", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &format!("{}/r", s.uri()), &oauth2_cc(&token)),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let load = LoadOptions::new(4)
+        .iterations(8)
+        .confirm_hosts(["auth.remote.test".to_owned()]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(report.unwrap().counts.passed, 8);
+    assert_eq!(names(&lookup), ["auth.remote.test"]);
+    s.verify().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_token_host_is_refused_before_anything_is_sent() {
+    let s = MockServer::start().await;
+    let token = format!("http://auth.remote.test:{}/token", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &format!("{}/r", s.uri()), &oauth2_cc(&token)),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(2),
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.unwrap_err(),
+        LoadError::UnconfirmedHosts {
+            hosts: vec!["auth.remote.test".into()]
+        }
+    );
+    assert!(names(&lookup).is_empty() && s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_seen_only_after_the_pre_fetch_is_still_refused_before_the_ramp() {
+    let s = MockServer::start().await;
+    provider(&s, 1).await;
+    let port = s.address().port();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req(
+                "a",
+                1,
+                &format!("http://api.remote.test:{port}/r"),
+                &oauth2_cc(&format!("{}/token", s.uri())),
+            ),
+        ),
+    ]);
+    let (parent, lookup) = recorded(None);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(2),
+        parent,
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.unwrap_err(),
+        LoadError::UnconfirmedHosts {
+            hosts: vec!["api.remote.test".into()]
+        }
+    );
+    assert!(names(&lookup).is_empty(), "{:?}", names(&lookup));
+    let resource = s
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == "/r")
+        .count();
+    assert_eq!(resource, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_that_needs_a_sign_in_fails_fast_as_auth() {
+    let s = ok_server().await;
+    let code = "  auth:\n    type: oauth2\n    flow: authorization_code\n    authorizationUrl: \"http://127.0.0.1:9/authorize\"\n    accessTokenUrl: \"http://127.0.0.1:9/token\"\n    callbackUrl: \"http://localhost:9/cb\"\n    credentials:\n      clientId: app\n      clientSecret: s\n    tokenConfig:\n      id: code\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/r", s.uri()), code)),
+    ]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 4);
+    assert!(
+        report
+            .errors
+            .iter()
+            .all(|e| e.kind == Some(LoadErrorKind::Auth)),
+        "{:?}",
+        report.errors
+    );
+    assert!(
+        report.errors[0].message.contains("browser sign-in"),
+        "{:?}",
+        report.errors
+    );
+    assert!(s.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_in_a_failing_url_reaches_neither_report() {
+    let secret = "s3cr3t-path-77";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, "http://127.0.0.1:1/{{tok}}", "")),
+    ]);
+    let ctx = ContextOptions::new().sensitive_env_var("tok", secret);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ctx,
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 4);
+    assert!(!report.to_text().contains(secret) && !report.to_json().contains(secret));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_from_a_secret_is_refused_and_reaches_neither_report() {
+    let s = ok_server().await;
+    let url = format!("http://{{{{h}}}}:{}/ok", s.address().port());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &url, "")),
+    ]);
+    let ctx = ContextOptions::new().sensitive_env_var("h", "127.0.0.1");
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ctx,
+        RunOptions::new(),
+        LoadOptions::new(2).iterations(4),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.errored, 4);
+    assert_eq!(report.errors[0].kind, Some(LoadErrorKind::Refused));
+    assert!(
+        report.errors[0]
+            .message
+            .contains("a secret cannot be used in a host"),
+        "{:?}",
+        report.errors
+    );
+    assert!(!report.to_text().contains("127.0.0.1") && !report.to_json().contains("127.0.0.1"));
+    assert!(s.received_requests().await.unwrap().is_empty());
 }

@@ -701,10 +701,17 @@ impl RunOptions {
         self
     }
 
-    /// These options as a load user sends with them, its scripts refusing a credential reset.
+    /// These options as a load user sends with them: its scripts refuse a credential reset and
+    /// its tokens never need a sign-in.
     pub(crate) fn under_load(mut self) -> RunOptions {
         self.load = true;
+        self.authorize = self.authorize.for_load();
         self
+    }
+
+    /// How each request's oauth2 token may be obtained.
+    pub(crate) fn authorize_options(&self) -> &AuthorizeOptions {
+        &self.authorize
     }
 
     /// The first set option a load run refuses: the user loop owns stopping and repeating.

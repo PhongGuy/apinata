@@ -165,3 +165,10 @@ pub(crate) async fn load_in(
     let events = events.lock().unwrap().clone();
     (report, events)
 }
+
+/// A client-credentials `auth` block (under `http:`) fetching from `token_url`, token id `main`.
+pub(crate) fn oauth2_cc(token_url: &str) -> String {
+    format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{token_url}\"\n    credentials:\n      clientId: app\n      clientSecret: cs-77aa-SECRET\n      placement: body\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
+    )
+}
