@@ -1,8 +1,5 @@
 //! Nofollow file access beneath a collection root.
 
-// The fs installer wires this scope up; until then parts of the module are unused.
-#![allow(dead_code)]
-
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

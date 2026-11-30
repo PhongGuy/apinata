@@ -31,6 +31,13 @@
     isDirectory: () => s.isDirectory,
   });
 
+  // Written data crosses as base64 whatever its kind; strings are encoded as UTF-8.
+  const bytesOf = (data) => {
+    if (typeof data === "string") return Buffer.from(data, "utf8").toString("base64");
+    if (data instanceof Uint8Array) return Buffer.from(data).toString("base64");
+    throw new TypeError("data must be a string or a Uint8Array");
+  };
+
   const fs = {
     readFileSync(path, options) {
       const bytes = call("read", path);
@@ -40,6 +47,21 @@
     existsSync: (path) => call("exists", path),
     statSync: (path) => stats(call("stat", path)),
     readdirSync: (path) => call("readdir", path),
+    writeFileSync(path, data) {
+      call("write", path, bytesOf(data));
+    },
+    appendFileSync(path, data) {
+      call("append", path, bytesOf(data));
+    },
+    mkdirSync(path, options) {
+      call("mkdir", path, { recursive: !!(options && options.recursive) });
+    },
+    unlinkSync(path) {
+      call("unlink", path);
+    },
+    renameSync(from, to) {
+      call("rename", from, to);
+    },
   };
   const unsupported = [
     "rmSync", "rmdirSync", "openSync", "createReadStream", "createWriteStream", "watch",
@@ -56,10 +78,7 @@
   const previous = globalThis.require;
   globalThis.require = (name) => {
     if (off && names.has(name)) throw new Error(refuse());
-    if (sync.has(name)) {
-      call("load");
-      return fs;
-    }
+    if (sync.has(name)) return fs;
     return previous(name);
   };
 })();

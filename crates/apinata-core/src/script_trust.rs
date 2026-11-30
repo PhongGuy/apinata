@@ -355,11 +355,11 @@ fn fs_grant(value: &serde_json::Value) -> ScriptFs {
 fn storable_folder(folder: &Path) -> Result<(), WriteFolderError> {
     for component in folder.components() {
         match component {
-            Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
-                return Err(WriteFolderError::Outside);
-            }
-            // A `.` survives only at the front, where it would store a name that is no folder.
-            Component::CurDir => return Err(WriteFolderError::Outside),
+            // `components` keeps a `.` only at the front, where it would store no folder name.
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::ParentDir
+            | Component::CurDir => return Err(WriteFolderError::Outside),
             Component::Normal(_) => {}
         }
         let name = component

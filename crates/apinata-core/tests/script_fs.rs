@@ -173,7 +173,11 @@ async fn a_tampered_stored_write_folder_reads_only_and_is_recorded() {
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let code =
         "const fs = require(\"fs\");\nconsole.log(fs.readFileSync(\"data/a.json\", \"utf8\"));";
-    // A hand-edited trust file can name any folder; only the use-time check decides.
+    let writing = format!(
+        "{code}\ntry {{ fs.writeFileSync(\"out/w\", \"x\"); }} catch (e) {{ console.log(e.code); }}"
+    );
+    // A hand-edited trust file can name any folder; only the use-time check decides, and a
+    // folder that fails it leaves reads working and refuses the first write as read-only.
     for folder in ["../outside", ".git", "missing", "data/a.json", ""] {
         let text = serde_json::json!({
             "version": 1,
@@ -184,14 +188,14 @@ async fn a_tampered_stored_write_folder_reads_only_and_is_recorded() {
             .unwrap()
             .script_fs(dir.path());
         assert_eq!(grant, ScriptFs::ReadWrite(folder.into()), "{folder}");
-        let result = send_fs(dir.path(), &script("tests", code), grant).await;
-        assert_eq!(console(&result), ["log:{}"], "{folder}");
+        let result = send_fs(dir.path(), &script("tests", &writing), grant).await;
+        assert_eq!(console(&result), ["log:{}", "log:EROFS"], "{folder}");
         assert_eq!(
             refusals(&result),
             [(
                 ScriptCapability::Files,
                 ScriptPhase::Tests,
-                RefusalReason::Path
+                RefusalReason::ReadOnly
             )],
             "{folder}"
         );
@@ -223,5 +227,130 @@ async fn a_nested_requests_refusals_reach_the_callers_result() {
             ScriptPhase::PreRequest,
             RefusalReason::NotGranted
         )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_under_read_fail_read_only() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = format!(
+        "{TRY}const fs = require(\"fs\");\nt(() => fs.writeFileSync(\"out/x.txt\", \"hi\"));"
+    );
+    let result = send_fs(dir.path(), &script("tests", &code), ScriptFs::Read).await;
+    assert_eq!(
+        console(&result),
+        ["log:true EROFS EROFS: read-only file system, open 'out/x.txt'"]
+    );
+    assert!(!dir.path().join("out/x.txt").exists());
+    assert_eq!(
+        refusals(&result),
+        [(
+            ScriptCapability::Files,
+            ScriptPhase::Tests,
+            RefusalReason::ReadOnly
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_land_in_the_write_folder_only() {
+    let dir = write_tree(&[("out/keep", ""), ("data/a.json", "{}")]);
+    let code = format!(
+        "{TRY}{}",
+        r#"const fs = require("fs");
+fs.mkdirSync("out/a/b", { recursive: true });
+fs.writeFileSync("out/a/b/x.txt", "one");
+fs.appendFileSync("out/a/b/x.txt", "+two");
+fs.writeFileSync("out/bin", new Uint8Array([0, 255]));
+console.log(fs.readFileSync("out/a/b/x.txt", "utf8"), fs.readFileSync("out/bin").toString("hex"));
+fs.renameSync("out/a/b/x.txt", "out/y.txt");
+fs.unlinkSync("out/bin");
+console.log(JSON.stringify(fs.readdirSync("out")));
+t(() => fs.writeFileSync("out/n.txt", 5));
+t(() => fs.writeFileSync("data/x.txt", "x"));
+t(() => fs.renameSync("r.yml", "out/r.yml"));
+t(() => fs.writeFileSync("out/../../package.json", "{}"));"#
+    );
+    let result = send_fs(
+        dir.path(),
+        &script("tests", &code),
+        ScriptFs::ReadWrite("out".into()),
+    )
+    .await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:one+two 00ff",
+            "log:[\"a\",\"keep\",\"y.txt\"]",
+            "log:true undefined data must be a string or a Uint8Array",
+            "log:true EACCES writing data/x.txt is refused: it is outside the write folder out",
+            "log:true EACCES writing r.yml is refused: it is outside the write folder out",
+            "log:true EACCES writing out/../../package.json is refused: the path climbs above the collection",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/y.txt")).unwrap(),
+        "one+two"
+    );
+    assert!(dir.path().join("r.yml").exists());
+    assert!(!dir.path().join("data/x.txt").exists());
+    assert_eq!(
+        refusals(&result),
+        [(
+            ScriptCapability::Files,
+            ScriptPhase::Tests,
+            RefusalReason::Path
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_folder_failing_its_rules_runs_read_only() {
+    for folder in ["", ".git", "node_modules", "missing"] {
+        let dir = write_tree(&[(".git/keep", ""), ("node_modules/keep", "")]);
+        let target = if folder.is_empty() {
+            "x.txt".to_owned()
+        } else {
+            format!("{folder}/x.txt")
+        };
+        let code = format!(
+            "{TRY}const fs = require(\"fs\");\nt(() => fs.writeFileSync(\"{target}\", \"x\"));"
+        );
+        let result = send_fs(
+            dir.path(),
+            &script("tests", &code),
+            ScriptFs::ReadWrite(folder.into()),
+        )
+        .await;
+        let lines = console(&result);
+        assert!(
+            lines[0].starts_with("log:true EROFS "),
+            "{folder}: {lines:?}"
+        );
+        assert_eq!(
+            refusals(&result),
+            [(
+                ScriptCapability::Files,
+                ScriptPhase::Tests,
+                RefusalReason::ReadOnly
+            )],
+            "{folder}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_that_is_not_a_string_reads_as_nodes_type_error() {
+    let dir = write_tree(&[]);
+    let code = format!(
+        "{TRY}const fs = require(\"fs\");\nt(() => fs.readFileSync(5));\nt(() => fs.renameSync(\"a\"));"
+    );
+    let result = send_fs(dir.path(), &script("tests", &code), ScriptFs::Read).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:true ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string or an instance of Buffer or URL. Received type number (5)",
+            "log:true ERR_INVALID_ARG_TYPE The \"newPath\" argument must be of type string or an instance of Buffer or URL. Received null",
+        ]
     );
 }
