@@ -10,7 +10,7 @@ mod options;
 mod report;
 mod tally;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 
 pub use aggregate::LoadSnapshot;
 pub use engine::{LoadEvent, LoadSummary, run_load};

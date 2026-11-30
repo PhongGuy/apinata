@@ -4,7 +4,7 @@ use crate::resolve::resolve;
 use crate::script::segments::segments;
 use crate::session_log::Redactor;
 use crate::subscription::is_subscription;
-use crate::{RunOptions, RunPlan, ScriptPhase, TagFilter, VarContext};
+use crate::{NetworkSettings, RunOptions, RunPlan, ScriptPhase, TagFilter, VarContext};
 
 use super::gate::LoadGate;
 use super::{LoadError, LoadOptions, load_hosts};
@@ -15,6 +15,7 @@ use super::{LoadError, LoadOptions, load_hosts};
 pub(crate) fn precheck(
     plan: &RunPlan,
     ctx: &VarContext,
+    network: &NetworkSettings,
     run: &RunOptions,
     load: &LoadOptions,
     gate: &LoadGate,
@@ -36,15 +37,16 @@ pub(crate) fn precheck(
     if run.scripts_on() {
         reset_blocker(plan, ctx)?;
     }
-    resolved_checks(plan, ctx, gate)
+    resolved_checks(plan, ctx, network, gate)
 }
 
-/// Refuses a subscription, which has no latency to measure, then any host neither local nor
-/// in `gate`, so a confirmed host the shell refuses is caught here too; the refused hosts are
+/// Refuses a subscription, which has no latency to measure, then any host `network` routes
+/// through or the plan reaches that is neither local nor in `gate`, so a confirmed host the shell refuses is caught here too; the refused hosts are
 /// redacted, since a secret may spell one.
 pub(crate) fn resolved_checks(
     plan: &RunPlan,
     ctx: &VarContext,
+    network: &NetworkSettings,
     gate: &LoadGate,
 ) -> Result<(), LoadError> {
     for (path, request) in plan.items().zip(plan.requests()) {
@@ -56,7 +58,7 @@ pub(crate) fn resolved_checks(
         }
     }
     let redactor = Redactor::new(&ctx.secret_values());
-    let mut hosts: Vec<String> = load_hosts(plan, ctx)
+    let mut hosts: Vec<String> = load_hosts(plan, ctx, network)
         .into_iter()
         .filter(|h| !gate.allows(h))
         .map(|h| redactor.redact(&h))
@@ -116,7 +118,14 @@ mod tests {
         run: &RunOptions,
         load: &LoadOptions,
     ) -> Result<(), LoadError> {
-        precheck(plan, ctx, run, load, &LoadGate::new(&load.confirmed, None))
+        precheck(
+            plan,
+            ctx,
+            &NetworkSettings::new(),
+            run,
+            load,
+            &LoadGate::new(&load.confirmed, None),
+        )
     }
 
     fn bounded() -> LoadOptions {

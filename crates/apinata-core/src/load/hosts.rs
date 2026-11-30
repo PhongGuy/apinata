@@ -8,13 +8,13 @@ use url::Url;
 use crate::host_guard::{HostPolicy, judge};
 use crate::oauth2::config::TokenConfig;
 use crate::resolve::effective_oauth2;
-use crate::{RequestProxy, RunPlan, VarContext, resolve};
+use crate::{GlobalProxy, NetworkSettings, RequestProxy, RunPlan, VarContext, resolve};
 
-/// The sorted, distinct non-local hosts `plan` reaches: each resolvable request's URL and
-/// custom proxy, and each OAuth2 token and refresh URL. A Unix socket is listed as
-/// `unix:<path>`. Hosts are normalised and never redacted; a request that cannot resolve yet
-/// lists only its token URLs.
-pub fn load_hosts(plan: &RunPlan, ctx: &VarContext) -> Vec<String> {
+/// The sorted, distinct non-local hosts `plan` reaches under `network`: each resolvable
+/// request's URL and custom proxy, each OAuth2 token and refresh URL, and the PAC file's host
+/// when a PAC file is in use. A Unix socket is listed as `unix:<path>`. Hosts are normalised
+/// and never redacted; a request that cannot resolve yet lists only its token URLs.
+pub fn load_hosts(plan: &RunPlan, ctx: &VarContext, network: &NetworkSettings) -> Vec<String> {
     // Judging against a policy that trusts nothing leaves exactly the non-local host as `Err`.
     let deny_all: HostPolicy = Arc::new(|_: &str| false);
     let mut hosts = BTreeSet::new();
@@ -25,6 +25,14 @@ pub fn load_hosts(plan: &RunPlan, ctx: &VarContext) -> Vec<String> {
             hosts.insert(host);
         }
     };
+    // Every send may fetch the PAC file, so its host is listed whichever requests inherit it; a
+    // file source has no host and is skipped.
+    if let (false, GlobalProxy::Pac { source }) = (network.force_no_proxy, &network.proxy)
+        && let Ok(url) = Url::parse(source.as_str())
+        && url.scheme() != "file"
+    {
+        note(&url);
+    }
     for request in plan.requests() {
         if let Ok(resolved) = resolve(request, ctx) {
             if let Ok(url) = Url::parse(resolved.url()) {
@@ -69,7 +77,7 @@ mod tests {
         ]);
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
         assert_eq!(
-            load_hosts(&plan, &ctx),
+            load_hosts(&plan, &ctx, &NetworkSettings::new()),
             ["api.example.com", "auth.test", "refresh.test"]
         );
     }
@@ -82,7 +90,32 @@ mod tests {
             ("a.yml", &req("a", 1, "http://127.0.0.1:9/", "")),
         ]);
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
-        assert_eq!(load_hosts(&plan, &ctx), ["proxy.corp.example"]);
+        assert_eq!(
+            load_hosts(&plan, &ctx, &NetworkSettings::new()),
+            ["proxy.corp.example"]
+        );
+    }
+
+    #[test]
+    fn a_pac_file_is_listed_by_its_host_unless_local_or_on_disk() {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &req("a", 1, "http://127.0.0.1:9/", "")),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        let pac = |text: &str| {
+            let source = crate::PacSource::parse(text, None).unwrap();
+            NetworkSettings::new().proxy(GlobalProxy::Pac { source })
+        };
+        let hosts = |network: &NetworkSettings| load_hosts(&plan, &ctx, network);
+        assert_eq!(
+            hosts(&pac("http://u:pw@PAC.example:8080/p.pac")),
+            ["pac.example"]
+        );
+        assert!(hosts(&pac("http://127.0.0.1:8/p.pac")).is_empty());
+        assert!(hosts(&pac("file:///etc/p.pac")).is_empty());
+        let forced = pac("http://pac.example/p.pac").force_no_proxy(true);
+        assert!(hosts(&forced).is_empty());
     }
 
     #[cfg(unix)]
@@ -93,6 +126,9 @@ mod tests {
             ("a.yml", &req("a", 1, "http://unix:/tmp/Api.sock:/x", "")),
         ]);
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
-        assert_eq!(load_hosts(&plan, &ctx), ["unix:/tmp/Api.sock"]);
+        assert_eq!(
+            load_hosts(&plan, &ctx, &NetworkSettings::new()),
+            ["unix:/tmp/Api.sock"]
+        );
     }
 }

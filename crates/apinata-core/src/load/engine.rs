@@ -85,7 +85,7 @@ pub async fn run_load(
     mut on_event: Box<dyn FnMut(LoadEvent) + Send>,
 ) -> Result<LoadReport, LoadError> {
     let gate = LoadGate::new(&load.confirmed, exec.host_policy());
-    precheck(&plan, &ctx, &run, &load, &gate)?;
+    precheck(&plan, &ctx, exec.network(), &run, &load, &gate)?;
     // Dropping this future drops the guard, which cancels every user's sends.
     let (inner, _guard) = cancel.child_until_dropped();
     // Tokens are fetched once, through the gate, before any user starts; the fetcher then goes,
@@ -118,7 +118,7 @@ pub async fn run_load(
     }
     // A request that needed a token resolves only now, so its subscription and hosts are
     // judged again.
-    resolved_checks(&plan, &ctx, &gate)?;
+    resolved_checks(&plan, &ctx, exec.network(), &gate)?;
     let start_jar = exec.cookies().detached();
     let shared = Arc::new(Shared {
         names: plan.requests().map(|r| r.name().to_owned()).collect(),

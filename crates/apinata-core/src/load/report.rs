@@ -114,9 +114,9 @@ impl LoadReport {
             lines.push(format!("Could not load: {error}"));
         }
         lines.push(format!(
-            "Requests: {} sent over {} iterations in {:.1}s, {:.1}/s",
+            "Requests: {} sent over {} in {:.1}s, {:.1}/s",
             c.sent,
-            self.iterations,
+            iterations(self.iterations),
             self.elapsed.as_secs_f64(),
             self.requests_per_second()
         ));
@@ -252,13 +252,13 @@ impl LoadReport {
         }
         match (shape.duration, shape.iterations) {
             (Some(d), Some(n)) => {
-                let _ = write!(out, ", for {} or up to {n} iterations", setting_secs(d));
+                let _ = write!(out, ", for {} or up to {}", setting_secs(d), iterations(n));
             }
             (Some(d), None) => {
                 let _ = write!(out, ", for {}", setting_secs(d));
             }
             (None, Some(n)) => {
-                let _ = write!(out, ", up to {n} iterations");
+                let _ = write!(out, ", up to {}", iterations(n));
             }
             (None, None) => {}
         }
@@ -333,6 +333,15 @@ fn latency_json(p: &Percentiles) -> Value {
     })
 }
 
+/// "1 iteration" or "N iterations".
+fn iterations(n: u64) -> String {
+    if n == 1 {
+        "1 iteration".into()
+    } else {
+        format!("{n} iterations")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +376,29 @@ mod tests {
             errored,
             interrupted,
         }
+    }
+
+    #[test]
+    fn one_iteration_is_singular_in_the_text_report() {
+        let mut report = fixture();
+        report.iterations = 1;
+        report.shape = LoadShape {
+            users: 1,
+            ramp_up: Duration::ZERO,
+            duration: None,
+            iterations: Some(1),
+        };
+        let text = report.to_text();
+        assert!(
+            text.starts_with("Load test: 1 user, up to 1 iteration, closed model\n"),
+            "{text}"
+        );
+        assert!(text.contains("sent over 1 iteration in "), "{text}");
+        report.iterations = 2;
+        report.shape.iterations = Some(2);
+        let text = report.to_text();
+        assert!(text.contains("up to 2 iterations, closed model"), "{text}");
+        assert!(text.contains("sent over 2 iterations in "), "{text}");
     }
 
     fn fixture() -> LoadReport {

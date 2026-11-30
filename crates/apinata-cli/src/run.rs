@@ -168,9 +168,18 @@ pub fn open_with(args: &RunArgs, keychain: Arc<dyn SecretStore>) -> anyhow::Resu
     Ok(target)
 }
 
+/// Tell the user how many requests `--tests-only` left out, if any.
+pub(crate) fn note_untested(plan: &RunPlan) {
+    let dropped = plan.untested_dropped();
+    if dropped > 0 {
+        let noun = if dropped == 1 { "request" } else { "requests" };
+        eprintln!("Skipped {dropped} {noun} without tests");
+    }
+}
+
 /// A run whose plan selects no request; the caller still owes a JSON reader an empty report.
 #[derive(Debug)]
-pub struct NothingToRun(String);
+pub struct NothingToRun(pub(crate) String);
 
 impl std::fmt::Display for NothingToRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -181,7 +190,7 @@ impl std::fmt::Display for NothingToRun {
 impl std::error::Error for NothingToRun {}
 
 /// The filter `--tags` and `--exclude-tags` ask for.
-fn tag_filter(args: &RunArgs) -> TagFilter {
+pub(crate) fn tag_filter(args: &RunArgs) -> TagFilter {
     let parse = |list: &Option<String>| {
         list.as_deref()
             .map(TagFilter::parse_list)
@@ -337,28 +346,12 @@ pub async fn run(
     target.plan = target
         .plan
         .parallel(args.parallel as usize, &target.ctx, !args.no_scripts)?;
-    let dropped = target.plan.untested_dropped();
-    if dropped > 0 {
-        let noun = if dropped == 1 { "request" } else { "requests" };
-        eprintln!("Skipped {dropped} {noun} without tests");
-    }
+    note_untested(&target.plan);
     let data = data_file(args)?;
     let example = crate::example_cmd::plan(args, &target, data.as_ref())?;
     let har = crate::har_cmd::plan(args, &target, data.as_ref());
-    let mut exec = ExecOptions::new()
-        .force_insecure(args.insecure)
-        .store_cookies(!args.disable_cookies)
-        .send_cookies(!args.disable_cookies)
-        .network(network::settings(&args.network))
-        .force_http_version(args.network.http_version)
-        .timeout_cap(args.timeout.map(Duration::from_secs));
-    // Zero lifts the cap; core treats a missing limit on a streamed body as its own default.
-    let body_cap = if args.max_body_bytes == 0 {
-        u64::MAX
-    } else {
-        args.max_body_bytes
-    };
-    exec = exec.max_body_bytes(Some(body_cap));
+    let mut exec = base_exec(args);
+    let body_cap = body_cap(args);
     let cap_text = match body_cap {
         n if n % (1024 * 1024) == 0 => format!("{} MiB", n / (1024 * 1024)),
         n => format!("{n} bytes"),
@@ -381,10 +374,6 @@ pub async fn run(
         }
         None => None,
     };
-    // Each send's network settings are judged as it resolves them; the notice never blocks.
-    if let Some(check) = crate::network_notice::check() {
-        exec = exec.network_check(check);
-    }
     let executor = Arc::new(Executor::new(exec)?);
     // The event callback and the final drain share one resume point, so no entry prints twice.
     let next = Arc::new(AtomicU64::new(0));
@@ -461,22 +450,12 @@ pub async fn run(
             }
         })
     };
-    // Zero lifts a bound; the core default would otherwise apply.
-    let limits = StreamLimits::new()
-        .max_duration((args.stream_max_time > 0).then(|| Duration::from_secs(args.stream_max_time)))
-        .max_events((args.stream_max_events > 0).then_some(args.stream_max_events));
-    let mut options = RunOptions::new()
-        .delay(Duration::from_millis(args.delay))
+    let mut options = base_options(args, data)
         .retries(args.retries)
         .retry_delay(Duration::from_millis(args.retry_delay))
-        .retry_unsafe(args.retry_unsafe)
-        .fail_on_status(args.fail_on_status)
-        .stream(limits);
+        .retry_unsafe(args.retry_unsafe);
     if let Some(resolver) = body_files {
         options = options.body_files(resolver);
-    }
-    if let Some(data) = data {
-        options = options.iterations(data);
     }
     if let Some(n) = args.iterations {
         options = options.iteration_count(n as usize);
@@ -485,15 +464,7 @@ pub async fn run(
         target.plan,
         target.ctx,
         executor,
-        options
-            .bail(args.bail)
-            .scripts(
-                ScriptOptions::new()
-                    .enabled(!args.no_scripts)
-                    .timeout(Duration::from_secs(args.script_timeout)),
-            )
-            .execution_mode(ExecutionMode::Cli)
-            .authorize(AuthorizeOptions::new().refetch(args.refetch_tokens)),
+        options.bail(args.bail),
         CancelHandle::new(),
         on_event,
     )
@@ -650,9 +621,60 @@ fn set_cookie_lines(result: &RequestResult) -> Vec<String> {
         .collect()
 }
 
+/// The executor settings every CLI send shares, plain or under load: TLS, cookies, network,
+/// timeouts, the body cap and the network notice. The session log and cookie jar are left out.
+pub(crate) fn base_exec(args: &RunArgs) -> ExecOptions {
+    let mut exec = ExecOptions::new()
+        .force_insecure(args.insecure)
+        .store_cookies(!args.disable_cookies)
+        .send_cookies(!args.disable_cookies)
+        .network(network::settings(&args.network))
+        .force_http_version(args.network.http_version)
+        .timeout_cap(args.timeout.map(Duration::from_secs))
+        .max_body_bytes(Some(body_cap(args)));
+    // Each send's network settings are judged as it resolves them; the notice never blocks.
+    if let Some(check) = crate::network_notice::check() {
+        exec = exec.network_check(check);
+    }
+    exec
+}
+
+/// The response body cap in bytes; zero lifts it, since core would otherwise apply its default.
+fn body_cap(args: &RunArgs) -> u64 {
+    if args.max_body_bytes == 0 {
+        u64::MAX
+    } else {
+        args.max_body_bytes
+    }
+}
+
+/// The run options every CLI run shares, plain or under load: pacing, status checks, stream
+/// limits, data rows, scripts, CLI mode and token refetch. Retries, bail and counts are left out.
+pub(crate) fn base_options(args: &RunArgs, data: Option<IterationData>) -> RunOptions {
+    // Zero lifts a bound; the core default would otherwise apply.
+    let limits = StreamLimits::new()
+        .max_duration((args.stream_max_time > 0).then(|| Duration::from_secs(args.stream_max_time)))
+        .max_events((args.stream_max_events > 0).then_some(args.stream_max_events));
+    let mut options = RunOptions::new()
+        .delay(Duration::from_millis(args.delay))
+        .fail_on_status(args.fail_on_status)
+        .stream(limits)
+        .scripts(
+            ScriptOptions::new()
+                .enabled(!args.no_scripts)
+                .timeout(Duration::from_secs(args.script_timeout)),
+        )
+        .execution_mode(ExecutionMode::Cli)
+        .authorize(AuthorizeOptions::new().refetch(args.refetch_tokens));
+    if let Some(data) = data {
+        options = options.iterations(data);
+    }
+    options
+}
+
 /// The rows of the `--csv-file-path` or `--json-file-path` file, if either was given. A relative
 /// path resolves from the working directory; an unreadable or malformed file fails the run.
-fn data_file(args: &RunArgs) -> anyhow::Result<Option<IterationData>> {
+pub(crate) fn data_file(args: &RunArgs) -> anyhow::Result<Option<IterationData>> {
     let (path, parse): (_, fn(&str) -> _) = match (&args.csv_file_path, &args.json_file_path) {
         (Some(path), _) => (path, IterationData::from_csv),
         (None, Some(path)) => (path, IterationData::from_json),
