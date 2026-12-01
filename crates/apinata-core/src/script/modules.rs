@@ -90,7 +90,7 @@ fn held(
         return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     }
     refuse();
-    let message = format!("{specifier} changed since you allowed packages and files");
+    let message = format!("{specifier} changed since you allowed packages or files");
     Err(Exception::throw_message(ctx, &message))
 }
 

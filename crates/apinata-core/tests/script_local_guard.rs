@@ -12,7 +12,7 @@ use std::path::Path;
 
 const V1: &str = "module.exports = 'v1';";
 const V2: &str = "module.exports = 'v2';";
-const CHANGED: &str = "log:./lib/sign changed since you allowed packages and files";
+const CHANGED: &str = "log:./lib/sign changed since you allowed packages or files";
 const UNREVIEWED: (ScriptCapability, ScriptPhase, RefusalReason) = (
     ScriptCapability::Files,
     ScriptPhase::Tests,
@@ -117,7 +117,7 @@ async fn a_local_module_missing_when_reviewed_is_refused_once_it_appears() {
     let (second, _) = guarded(dir.path(), &try_require("./lib/override"), &known).await;
     assert_eq!(
         console(&second),
-        ["log:./lib/override changed since you allowed packages and files"]
+        ["log:./lib/override changed since you allowed packages or files"]
     );
     assert_eq!(refused(&second), [UNREVIEWED]);
 }

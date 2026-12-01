@@ -146,8 +146,8 @@ async fn changes_after_the_check_are_still_refused_at_load() {
     assert_eq!(
         console(&result),
         [
-            "log:./lib/sign changed since you allowed packages and files",
-            "log:b changed since you allowed packages and files",
+            "log:./lib/sign changed since you allowed packages or files",
+            "log:b changed since you allowed packages or files",
         ]
     );
 }

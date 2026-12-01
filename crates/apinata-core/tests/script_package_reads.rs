@@ -22,7 +22,7 @@ async fn guarded(col: &Path, known: &ModuleRecord) -> (RequestResult, ModuleReco
 }
 
 fn changed(what: &str) -> String {
-    format!("log:{what} changed since you allowed packages and files")
+    format!("log:{what} changed since you allowed packages or files")
 }
 
 const UNREVIEWED: (ScriptCapability, ScriptPhase, RefusalReason) = (

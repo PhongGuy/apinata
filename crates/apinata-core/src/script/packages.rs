@@ -166,7 +166,7 @@ fn resolve(
         .is_some_and(|(guard, now)| !guard.check_resolution(&from_rel, name, now.as_deref()));
     let changed = || {
         refuse(RefusalReason::Unreviewed);
-        json!({ "e": format!("{name} changed since you allowed packages and files") })
+        json!({ "e": format!("{name} changed since you allowed packages or files") })
     };
     if moved {
         return changed().to_string();
@@ -217,7 +217,7 @@ fn read(
     let changed = || {
         refuse(RefusalReason::Unreviewed);
         let message = format!(
-            "{} changed since you allowed packages and files",
+            "{} changed since you allowed packages or files",
             modules.rel(path)
         );
         json!({ "e": message }).to_string()
@@ -327,7 +327,7 @@ mod tests {
             },
             None,
         );
-        let message = "node_modules/a/index.js changed since you allowed packages and files";
+        let message = "node_modules/a/index.js changed since you allowed packages or files";
         assert_eq!(answer, json!({ "e": message }).to_string());
         assert_eq!(refused.get(), 1);
     }
