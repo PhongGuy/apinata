@@ -1,8 +1,5 @@
 //! `run_load`'s arguments, their caps, and the texts the tool answers with.
 
-// Nothing in the server reads these items yet, in test builds either; the tool comes next.
-#![allow(dead_code)]
-
 use std::time::Duration;
 
 use apinata_core::{LoadOptions, StatusRule, TagFilter};
@@ -121,6 +118,8 @@ pub(crate) fn local_only(hosts: &[String]) -> String {
 }
 
 /// One tick as a progress message (`LoadSnapshot` is non-exhaustive, so the caller passes its parts).
+// Read only by the tool's progress callback; until that forwards ticks, only the unit tests call it.
+#[allow(dead_code)]
 pub(crate) fn tick_message(
     active: usize,
     users: usize,

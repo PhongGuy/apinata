@@ -664,6 +664,17 @@ async fn every_tool_result_matches_its_output_schema() {
     ex.run(&server, "list_global_environments", json!({})).await;
     ex.run(&server, "read_global_environment", json!({"name": "g2"}))
         .await;
+    // A refused connection is an errored tally, so the load call still succeeds.
+    server.write(
+        "load-target.yml",
+        &request("load-target", 99, "GET", "http://127.0.0.1:9/ok"),
+    );
+    ex.run(
+        &server,
+        "run_load",
+        json!({"path": "load-target.yml", "users": 1, "duration_secs": 5, "iterations": 1}),
+    )
+    .await;
 
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();
     let missed: Vec<&String> = listed.difference(&ex.seen).collect();
