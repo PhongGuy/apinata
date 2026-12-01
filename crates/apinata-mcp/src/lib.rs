@@ -20,6 +20,7 @@ mod graphql_query;
 mod import_collection;
 mod imports;
 mod items;
+mod load;
 mod mock;
 mod oauth2;
 mod options;
