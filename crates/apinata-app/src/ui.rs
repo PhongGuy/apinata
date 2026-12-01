@@ -2793,6 +2793,9 @@ pub fn tab_strip(id: impl Into<ElementId>, cx: &App) -> TabBar {
     TabBar::new(id)
         .underline()
         .with_size(kit_size(zoom::current(cx)))
+        // The kit's own trailing space may shrink away in an overflowing strip; a fixed one
+        // keeps the room past the last tab that scrolling to the end relies on.
+        .last_empty_space(div().flex_none().w_3())
 }
 
 impl RenderOnce for Segmented {
