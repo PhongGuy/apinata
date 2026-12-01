@@ -2,29 +2,75 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rquickjs::Function;
 use serde_json::json;
 
-use super::ScriptPhase;
 use super::engine::Installer;
 use super::host::HostState;
 use super::modules::MAX_MODULE_BYTES;
 use super::package_resolve::{ModuleKind, NodeModules, ResolveError, open_regular_nofollow};
+use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptPhase};
 
 const PACKAGES_JS: &str = include_str!("packages.js");
 
+pub(crate) const MAX_PACKAGE_FILES: usize = 2000;
+pub(crate) const MAX_PACKAGE_SOURCE: u64 = 64 * 1024 * 1024;
+
+/// What one phase has loaded from packages so far.
+#[derive(Debug, Default)]
+struct Budget {
+    files: usize,
+    bytes: u64,
+}
+
+impl Budget {
+    /// Admits one more file of `bytes`, or names the cap it would pass; a refused file is not counted.
+    fn charge(&mut self, bytes: u64) -> Result<(), &'static str> {
+        if self.files >= MAX_PACKAGE_FILES {
+            return Err("scripts may load at most 2000 package files per phase");
+        }
+        let total = self.bytes.saturating_add(bytes);
+        if total > MAX_PACKAGE_SOURCE {
+            return Err("scripts may load at most 64 MiB of package source per phase");
+        }
+        self.files += 1;
+        self.bytes = total;
+        Ok(())
+    }
+}
+
 /// Installs the packages layer of `require` for one phase. Without the grant it installs nothing.
-pub(crate) fn installer(state: Arc<HostState>, _phase: ScriptPhase, allowed: bool) -> Installer {
+pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool) -> Installer {
     Box::new(move |ctx| {
         if !allowed {
             return Ok(());
         }
         let modules = NodeModules::open(state.ctx.root()).map(Arc::new);
         let reading = modules.clone();
-        let resolve = move |name: String, from: String| resolve(modules.as_deref(), &name, &from);
-        let read = move |path: String| read(reading.as_deref(), Path::new(&path));
+        // Limits are recorded before the error is answered, so a script that catches it cannot
+        // hide it from the result.
+        let refusing = Arc::clone(&state);
+        let limit = move || {
+            refusing.refuse_capability(CapabilityRefusal::new(
+                ScriptCapability::Packages,
+                phase,
+                RefusalReason::Limit,
+            ))
+        };
+        let limit_on_read = limit.clone();
+        let budget = Arc::new(Mutex::new(Budget::default()));
+        let resolve =
+            move |name: String, from: String| resolve(modules.as_deref(), &name, &from, &limit);
+        let read = move |path: String| {
+            read(
+                reading.as_deref(),
+                Path::new(&path),
+                &budget,
+                &limit_on_read,
+            )
+        };
         let globals = ctx.globals();
         globals.set("__pkgResolve", Function::new(ctx.clone(), resolve)?)?;
         globals.set("__pkgRead", Function::new(ctx.clone(), read)?)?;
@@ -32,9 +78,15 @@ pub(crate) fn installer(state: Arc<HostState>, _phase: ScriptPhase, allowed: boo
     })
 }
 
+/// `path` relative to the canonical collection root, with `/`.
+fn relative(modules: &NodeModules, path: &Path) -> String {
+    let rel = path.strip_prefix(modules.root()).unwrap_or(path);
+    rel.to_string_lossy().replace('\\', "/")
+}
+
 /// Answers `__pkgResolve`: `name` as the script wrote it, required from the resolved folder
-/// `from` (`""` for scripts and collection modules).
-fn resolve(modules: Option<&NodeModules>, name: &str, from: &str) -> String {
+/// `from` (`""` for scripts and collection modules). `limit` records a limit refusal.
+fn resolve(modules: Option<&NodeModules>, name: &str, from: &str, limit: &dyn Fn()) -> String {
     let not_found = |detail: &str| json!({ "e": format!("Cannot find module {name}{detail}"), "code": "MODULE_NOT_FOUND" });
     let Some(modules) = modules else {
         return not_found("").to_string();
@@ -56,26 +108,45 @@ fn resolve(modules: Option<&NodeModules>, name: &str, from: &str) -> String {
         }
         Err(ResolveError::NativeAddon) => json!({ "e": format!("native addon refused: {name}") }),
         Err(ResolveError::TooLarge(rel)) => {
+            limit();
             json!({ "e": format!("{rel} is over the 1 MiB package.json limit") })
         }
     };
     answer.to_string()
 }
 
-/// Answers `__pkgRead` with the source of a path `__pkgResolve` gave. The path is landed again
-/// and opened without following links, so a file swapped since resolution is refused.
-fn read(modules: Option<&NodeModules>, path: &Path) -> String {
-    let refused = || json!({ "e": format!("Cannot find module {}", path.display()) }).to_string();
-    let Some(modules) = modules.filter(|m| m.confirm(path)) else {
-        return refused();
+/// Answers `__pkgRead` with the source of a path `__pkgResolve` gave, charged to the phase's
+/// `budget`. The path is landed again and opened without following links, so a file swapped
+/// since resolution is refused. `limit` records a limit refusal.
+fn read(
+    modules: Option<&NodeModules>,
+    path: &Path,
+    budget: &Mutex<Budget>,
+    limit: &dyn Fn(),
+) -> String {
+    let missing = |shown: String| {
+        json!({ "e": format!("Cannot find module {shown}"), "code": "MODULE_NOT_FOUND" })
+            .to_string()
     };
+    let Some(modules) = modules else {
+        return missing(path.display().to_string());
+    };
+    let refused = || missing(relative(modules, path));
+    if !modules.confirm(path) {
+        return refused();
+    }
     let Ok(file) = open_regular_nofollow(path) else {
         return refused();
     };
+    let over = |message: String| {
+        limit();
+        json!({ "e": message }).to_string()
+    };
     let too_large = || {
-        let rel = path.strip_prefix(modules.root()).unwrap_or(path);
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        json!({ "e": format!("{rel} is over the 10 MiB module limit") }).to_string()
+        over(format!(
+            "{} is over the 10 MiB module limit",
+            relative(modules, path)
+        ))
     };
     if file.metadata().is_ok_and(|m| m.len() > MAX_MODULE_BYTES) {
         return too_large();
@@ -92,5 +163,49 @@ fn read(modules: Option<&NodeModules>, path: &Path) -> String {
     if bytes.len() as u64 > MAX_MODULE_BYTES {
         return too_large();
     }
+    let charged = budget
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .charge(bytes.len() as u64);
+    if let Err(cap) = charged {
+        return over(cap.to_owned());
+    }
     json!({ "v": String::from_utf8_lossy(&bytes) }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_admits_up_to_its_caps() {
+        let mut b = Budget::default();
+        for _ in 0..MAX_PACKAGE_FILES {
+            b.charge(1).unwrap();
+        }
+        assert_eq!(
+            b.charge(1),
+            Err("scripts may load at most 2000 package files per phase")
+        );
+        let mut b = Budget::default();
+        b.charge(MAX_PACKAGE_SOURCE).unwrap();
+        assert_eq!(
+            b.charge(1),
+            Err("scripts may load at most 64 MiB of package source per phase")
+        );
+        b.charge(0).unwrap();
+    }
+
+    #[test]
+    fn a_refused_read_names_the_path_from_the_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("node_modules/gone")).expect("mkdir");
+        let modules = NodeModules::open(dir.path()).expect("node_modules");
+        let path = modules.root().join("node_modules/gone/index.js");
+        let budget = Mutex::new(Budget::default());
+        let answer = read(Some(&modules), &path, &budget, &|| panic!("not a limit"));
+        let message = "Cannot find module node_modules/gone/index.js";
+        let expected = json!({ "e": message, "code": "MODULE_NOT_FOUND" });
+        assert_eq!(answer, expected.to_string());
+    }
 }

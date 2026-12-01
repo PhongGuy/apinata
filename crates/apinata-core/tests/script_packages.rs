@@ -154,6 +154,50 @@ async fn refusals_name_their_cause() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_are_refusals_kept_when_caught() {
+    let dir = write_tree(&[(
+        "node_modules/many/index.js",
+        "for (let i = 0; i < 2000; i++) require('./m' + i);",
+    )]);
+    let many = dir.path().join("node_modules/many");
+    for i in 0..2000 {
+        std::fs::write(many.join(format!("m{i}.js")), "").expect("write");
+    }
+    let big = dir.path().join("node_modules/big");
+    std::fs::create_dir_all(&big).expect("mkdir");
+    std::fs::write(big.join("index.js"), vec![b' '; 10 * 1024 * 1024 + 1]).expect("write");
+    let huge = dir.path().join("node_modules/huge");
+    std::fs::create_dir_all(&huge).expect("mkdir");
+    let manifest = format!(
+        r#"{{"main": "index.js", "pad": "{}"}}"#,
+        "x".repeat(1024 * 1024)
+    );
+    std::fs::write(huge.join("package.json"), manifest).expect("write");
+    std::fs::write(huge.join("index.js"), "").expect("write");
+    let code = r#"for (const n of ["big", "huge", "many"]) {
+  try { require(n); console.log(n, "loaded"); } catch (e) { console.log(e.message); }
+}"#;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        [
+            "log:node_modules/big/index.js is over the 10 MiB module limit",
+            "log:node_modules/huge/package.json is over the 1 MiB package.json limit",
+            "log:scripts may load at most 2000 package files per phase",
+        ]
+    );
+    assert_eq!(
+        refusals(&result),
+        [(
+            ScriptCapability::Packages,
+            ScriptPhase::Tests,
+            RefusalReason::Limit
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_node_modules_a_granted_name_is_missing() {
     let dir = write_tree(&[]);
     let code = r#"try { require("left-pad"); } catch (e) { console.log(e.message); }"#;
