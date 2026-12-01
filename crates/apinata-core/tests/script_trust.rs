@@ -566,7 +566,7 @@ fn malformed_grant_and_record_values_are_dropped() {
 }
 
 #[test]
-fn recording_merges_entry_by_entry() {
+fn recording_adds_new_entries_and_keeps_recorded_ones() {
     let state = TempDir::new().unwrap();
     let coll = TempDir::new().unwrap();
     let mut trust = ScriptTrust::empty(state.path().join("t.json"));
@@ -584,10 +584,11 @@ fn recording_merges_entry_by_entry() {
     more.set_file("/abs/x.js".into(), Some(script_hash("z")));
     trust.record_modules(coll.path(), &more);
     let rec = trust.module_record(coll.path());
-    let y = script_hash("y");
+    // A recorded value wins: a later run's first sight never overwrites it.
+    let x = script_hash("x");
     assert_eq!(
         rec.file("node_modules/lodash/lodash.js"),
-        Some(Some(y.as_str()))
+        Some(Some(x.as_str()))
     );
     assert_eq!(rec.file("node_modules/left-pad/package.json"), Some(None));
     assert_eq!(
@@ -598,5 +599,51 @@ fn recording_merges_entry_by_entry() {
         rec.resolution("", "dayjs"),
         Some(Some("node_modules/dayjs/index.js"))
     );
+    assert_eq!(rec.file("/abs/x.js"), None);
+}
+
+#[test]
+fn recording_keeps_a_recorded_resolution_and_absent_file() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("t.json"));
+    trust.record_modules(coll.path(), &sample_record());
+    let mut later = apinata_core::ModuleRecord::new();
+    later.set_resolution(String::new(), "lodash".into(), None);
+    later.set_file(
+        "node_modules/left-pad/package.json".into(),
+        Some(script_hash("p")),
+    );
+    trust.record_modules(coll.path(), &later);
+    let rec = trust.module_record(coll.path());
+    assert_eq!(
+        rec.resolution("", "lodash"),
+        Some(Some("node_modules/lodash/lodash.js"))
+    );
+    assert_eq!(rec.file("node_modules/left-pad/package.json"), Some(None));
+}
+
+#[test]
+fn accepting_replaces_recorded_values() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("t.json"));
+    trust.record_modules(coll.path(), &sample_record());
+    let mut accepted = apinata_core::ModuleRecord::new();
+    accepted.set_resolution(String::new(), "lodash".into(), None);
+    accepted.set_file(
+        "node_modules/lodash/lodash.js".into(),
+        Some(script_hash("y")),
+    );
+    accepted.set_file("/abs/x.js".into(), Some(script_hash("z")));
+    trust.accept_modules(coll.path(), &accepted);
+    let rec = trust.module_record(coll.path());
+    let y = script_hash("y");
+    assert_eq!(rec.resolution("", "lodash"), Some(None));
+    assert_eq!(
+        rec.file("node_modules/lodash/lodash.js"),
+        Some(Some(y.as_str()))
+    );
+    assert_eq!(rec.file("node_modules/left-pad/package.json"), Some(None));
     assert_eq!(rec.file("/abs/x.js"), None);
 }

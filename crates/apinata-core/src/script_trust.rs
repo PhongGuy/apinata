@@ -86,15 +86,19 @@ impl ModuleRecord {
             .map(|(path, digest)| (path.as_str(), digest.as_deref()))
     }
 
-    /// Copies in the entries the trust file can hold, so memory and disk always agree.
-    fn merge_storable(&mut self, other: &ModuleRecord) {
+    /// Copies in the entries the trust file can hold, so memory and disk always agree;
+    /// `replace` lets a given value win over a recorded one, otherwise the recorded one stays.
+    fn merge_storable(&mut self, other: &ModuleRecord, replace: bool) {
         for (from, spec, path) in other.resolutions() {
-            if storable_resolution(from, spec, path) {
-                self.set_resolution(from.to_owned(), spec.to_owned(), path.map(str::to_owned));
+            let pair = (from.to_owned(), spec.to_owned());
+            if storable_resolution(from, spec, path)
+                && (replace || !self.resolutions.contains_key(&pair))
+            {
+                self.resolutions.insert(pair, path.map(str::to_owned));
             }
         }
         for (path, digest) in other.files() {
-            if storable_file(path, digest) {
+            if storable_file(path, digest) && (replace || !self.files.contains_key(path)) {
                 self.set_file(path.to_owned(), digest.map(str::to_owned));
             }
         }
@@ -149,7 +153,7 @@ fn read_record(
         }
     }
     let mut record = ModuleRecord::new();
-    record.merge_storable(&loose);
+    record.merge_storable(&loose, true);
     record
 }
 
@@ -495,14 +499,26 @@ impl ScriptTrust {
             .unwrap_or_default()
     }
 
-    /// Merge `record` into `collection`'s: each given pair and file overwrites its recorded
-    /// value, and entries the trust file could not hold are dropped.
+    /// Merge what a run saw first into `collection`'s record: each given pair and file is
+    /// added only when unrecorded, so a value another run recorded or a person accepted
+    /// meanwhile stays. Entries the trust file could not hold are dropped.
     pub fn record_modules(&mut self, collection: &Path, record: &ModuleRecord) {
         self.collections
             .entry(key(collection))
             .or_default()
             .modules
-            .merge_storable(record);
+            .merge_storable(record, false);
+    }
+
+    /// Write the module changes a person accepted into `collection`'s record: each given
+    /// pair and file replaces its recorded value, and entries the trust file could not hold
+    /// are dropped.
+    pub fn accept_modules(&mut self, collection: &Path, record: &ModuleRecord) {
+        self.collections
+            .entry(key(collection))
+            .or_default()
+            .modules
+            .merge_storable(record, true);
     }
 
     /// Write the file atomically as pretty JSON, creating the directory and dropping

@@ -629,7 +629,7 @@ fn record(
             store.approve(root, hashes.iter().map(String::as_str));
             if let Some((canon, segments, modules)) = granting {
                 store.grant(canon, segments);
-                store.record_modules(canon, modules);
+                store.accept_modules(canon, modules);
             }
         }
         Answer::Never => store.set_decision(root, Some(ScriptDecision::Blocked)),

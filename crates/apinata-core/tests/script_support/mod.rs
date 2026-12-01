@@ -231,6 +231,14 @@ pub fn merged(col: &Path, known: &ModuleRecord, more: &ModuleRecord) -> ModuleRe
     trust.module_record(col)
 }
 
+/// `known` with `more` accepted over it, as a person's Run on a listed change writes it.
+pub fn accepted(col: &Path, known: &ModuleRecord, more: &ModuleRecord) -> ModuleRecord {
+    let mut trust = ScriptTrust::empty(col.join("never-saved.json"));
+    trust.record_modules(col, known);
+    trust.accept_modules(col, more);
+    trust.module_record(col)
+}
+
 pub fn refused(result: &RequestResult) -> Vec<(ScriptCapability, ScriptPhase, RefusalReason)> {
     result
         .capability_refusals()

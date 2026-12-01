@@ -45,7 +45,7 @@ async fn an_edited_package_file_is_refused_until_recorded_again() {
     assert_eq!(refused(&second), [UNREVIEWED]);
     let mut fresh = ModuleRecord::new();
     fresh.set_file(FILE.into(), Some(script_hash(V2)));
-    let (third, _) = guarded(dir.path(), &merged(dir.path(), &known, &fresh)).await;
+    let (third, _) = guarded(dir.path(), &accepted(dir.path(), &known, &fresh)).await;
     assert_eq!(console(&third), ["log:v2"]);
     assert!(refused(&third).is_empty());
 }

@@ -72,6 +72,6 @@ fn the_review_lists_ungranted_segments_once_and_changed_modules() {
         "lib/sign.js".into(),
         Some(script_hash("module.exports = 's';")),
     );
-    store.record_modules(dir.path(), &fresh);
+    store.accept_modules(dir.path(), &fresh);
     assert!(grant_review(&store, dir.path(), &texts).is_empty());
 }
