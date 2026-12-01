@@ -8,6 +8,7 @@ use apinata_app::script_gate::{
     GRANT_PARAGRAPH, Gate, GrantStep, grant_question, grant_step, trust_question,
 };
 use apinata_core::ScriptDecision;
+use apinata_core::{ModuleRecord, module_changes};
 use apinata_core::{RefusalReason, ScriptCapability, ScriptFs, ScriptTrust, script_hash};
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
@@ -238,7 +239,6 @@ fn a_blocked_collection_gets_options_without_grants(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_expression_only_run_does_not_accept_unseen_module_changes(cx: &mut TestAppContext) {
     use apinata_app::script_gate::{Prepared, prepare};
-    use apinata_core::{ModuleRecord, module_changes};
     use std::cell::RefCell;
     use std::rc::Rc;
     http_ready(cx);
@@ -294,16 +294,94 @@ fn an_expression_only_run_does_not_accept_unseen_module_changes(cx: &mut TestApp
     let root = s.root.clone();
     cx.update(|cx| {
         cx.spawn(async move |cx| {
-            let files_off = match prepare(root, &planned, cx) {
-                Prepared::Ready(gated) => Some(matches!(gated.scripts.script_fs(), ScriptFs::Off)),
-                Prepared::Ask(_) => None,
-            };
-            *out.borrow_mut() = Some(files_off);
+            let asks = matches!(prepare(root, &planned, cx), Prepared::Ask(_));
+            *out.borrow_mut() = Some(asks);
         })
         .detach()
     });
     cx.run_until_parked();
-    if let Some(files_off) = slot.take().expect("prepare finished") {
-        assert!(files_off, "the changed module was never reviewed");
-    }
+    let asks = slot.take().expect("prepare finished");
+    assert!(asks, "the changed module goes to the grant dialog");
+}
+
+#[gpui_kit::test]
+fn accepting_the_grant_dialog_runs_with_grants_and_stops_asking(cx: &mut TestAppContext) {
+    let (_server, _col, s) = setup(cx, true, false, false);
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-run"));
+    assert!(present(cx, s.win, ("script-grant-script", 0usize)));
+    click(cx, &s, "script-grant-run");
+    let result = finished(cx, &model);
+    assert_eq!(refused(&result), []);
+    assert!(trust(&s).granted(&s.root).contains(&script_hash(READS)));
+    let second = start(cx, &s);
+    let again = finished(cx, &second);
+    assert_eq!(refused(&again), []);
+    assert!(!shows(cx, &s, "script-grant-run"));
+}
+
+#[gpui_kit::test]
+fn escape_on_the_grant_dialog_runs_the_scripts_without_grants(cx: &mut TestAppContext) {
+    let (_server, _col, s) = setup(cx, true, false, false);
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-without"));
+    cx.simulate_keystrokes(s.win, "escape");
+    let result = finished(cx, &model);
+    assert_eq!(
+        refused(&result),
+        [(ScriptCapability::Files, RefusalReason::NotGranted)]
+    );
+    let t = trust(&s);
+    assert!(!t.granted(&s.root).contains(&script_hash(READS)));
+    assert_eq!(t.decision(&s.root), Some(ScriptDecision::Allowed));
+}
+
+#[gpui_kit::test]
+fn a_changed_module_is_listed_and_accepting_records_it(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = scripted_collection(&server.uri(), READS);
+    std::fs::create_dir_all(col.path().join("lib")).unwrap();
+    std::fs::write(col.path().join("lib/m.js"), "module.exports = 1;").unwrap();
+    let root = col.path().to_path_buf();
+    let s = started_with(cx, &col, |p| {
+        grant(p, &root, false, ScriptFs::Read);
+        ScriptTrust::update(p.script_trust.clone(), |t| {
+            t.grant(&root, [script_hash(READS)]);
+            let mut rec = ModuleRecord::new();
+            rec.set_file("lib/m.js".into(), Some("0".repeat(64)));
+            t.record_modules(&root, &rec);
+        })
+        .unwrap();
+    });
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-run"));
+    assert!(!present(cx, s.win, ("script-grant-script", 0usize)));
+    let line = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find(("script-grant-module", 0usize))
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(line.as_deref(), Some("lib/m.js changed"));
+    click(cx, &s, "script-grant-run");
+    finished(cx, &model);
+    let canonical = std::fs::canonicalize(&s.root).unwrap();
+    assert!(module_changes(&canonical, &trust(&s).module_record(&s.root)).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_failed_accept_write_still_runs_with_grants(cx: &mut TestAppContext) {
+    let (_server, _col, s) = setup(cx, true, false, false);
+    // A directory where the lock file goes makes every update fail while loads still work.
+    let lock = s.files.path().join("script-trust.json.lock");
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-run"));
+    click(cx, &s, "script-grant-run");
+    let result = finished(cx, &model);
+    assert_eq!(refused(&result), []);
+    assert!(!trust(&s).granted(&s.root).contains(&script_hash(READS)));
 }
