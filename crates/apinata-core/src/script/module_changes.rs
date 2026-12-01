@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::modules::MAX_MODULE_BYTES;
+use super::modules::{MAX_MODULE_BYTES, local_file};
 use super::package_resolve::{MAX_PACKAGE_JSON_BYTES, NodeModules, is_path_name};
 use crate::file_access::{FileAccess, FileScope};
 use crate::script_trust::{ModuleRecord, digest};
@@ -92,7 +92,7 @@ pub fn accepted_record(recorded: &ModuleRecord, changes: &[ModuleChange]) -> Mod
 }
 
 /// Where `specifier` resolves from `from` now. A local `require` has one candidate file, the
-/// recorded one or else the name plus `.js` as the loader adds it, and resolves while that file
+/// recorded one or else the file the loader reads for that key, and resolves while that file
 /// is there; any other pair goes through the package resolver.
 fn resolution(
     root: &Path,
@@ -102,14 +102,9 @@ fn resolution(
     was: Option<&str>,
 ) -> Option<String> {
     if from.is_empty() && is_path_name(specifier) {
-        let candidate = was.map(str::to_owned).unwrap_or_else(|| {
-            let rel = specifier.strip_prefix("./").unwrap_or(specifier);
-            if Path::new(rel).extension().is_none() {
-                format!("{rel}.js")
-            } else {
-                rel.to_owned()
-            }
-        });
+        let candidate = was
+            .map(str::to_owned)
+            .unwrap_or_else(|| local_file(specifier));
         return root.join(&candidate).is_file().then_some(candidate);
     }
     let modules = modules?;

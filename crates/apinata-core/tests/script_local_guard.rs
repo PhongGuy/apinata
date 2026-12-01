@@ -136,7 +136,32 @@ async fn a_local_module_records_the_file_it_actually_read() {
     assert_eq!(known.file("lib/sign/.js"), Some(Some(v1.as_str())));
     assert_eq!(known.file("lib/sign.js"), None);
     assert_eq!(
-        known.resolution("", "./lib/sign"),
+        known.resolution("", "./lib/sign/"),
         Some(Some("lib/sign/.js"))
     );
+    assert_eq!(known.resolution("", "./lib/sign"), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_spellings_that_read_different_files_are_keyed_apart() {
+    let dir = write_tree(&[("lib/sign.js", V1)]);
+    let code = format!(
+        "{}\n{}",
+        try_require("./lib/sign"),
+        try_require("./lib/sign/")
+    );
+    let (first, known) = guarded(dir.path(), &code, &ModuleRecord::new()).await;
+    assert_eq!(
+        console(&first),
+        ["log:v1", "log:Cannot find module ./lib/sign/"]
+    );
+    assert!(refused(&first).is_empty());
+    assert_eq!(
+        known.resolution("", "./lib/sign"),
+        Some(Some("lib/sign.js"))
+    );
+    assert_eq!(known.resolution("", "./lib/sign/"), Some(None));
+    let (second, _) = guarded(dir.path(), &code, &known).await;
+    assert_eq!(console(&second), console(&first));
+    assert!(refused(&second).is_empty());
 }

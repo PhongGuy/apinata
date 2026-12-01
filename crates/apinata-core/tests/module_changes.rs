@@ -171,6 +171,41 @@ async fn a_root_reached_through_a_link_reads_the_same() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_module_that_appears_is_reported_and_loads_once_accepted() {
+    let dir = tree();
+    let code = try_require("./lib/override");
+    let record = record_of(dir.path(), &code).await;
+    assert_eq!(record.resolution("", "./lib/override"), Some(None));
+    std::fs::write(dir.path().join("lib/override.js"), "module.exports = 'o';").unwrap();
+    let changes = module_changes(dir.path(), &record);
+    assert_eq!(
+        changes.iter().map(|c| c.kind.clone()).collect::<Vec<_>>(),
+        [ModuleChangeKind::Resolution {
+            from: "".into(),
+            specifier: "./lib/override".into(),
+            was: None,
+            now: Some("lib/override.js".into()),
+        }]
+    );
+    let guard = ModuleGuard::new(accepted_record(&record, &changes));
+    let result = send_granted(dir.path(), &script("tests", &code), ScriptFs::Off, &guard).await;
+    assert_eq!(console(&result), ["log:o"]);
+    assert!(refused(&result).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missed_trailing_slash_spelling_is_not_matched_to_its_sibling_file() {
+    let dir = tree();
+    let code = try_require("./lib/sign/");
+    let record = record_of(dir.path(), &code).await;
+    assert_eq!(kinds(dir.path(), &record), []);
+    let guard = ModuleGuard::new(record);
+    let result = send_granted(dir.path(), &script("tests", &code), ScriptFs::Off, &guard).await;
+    assert_eq!(console(&result), ["log:Cannot find module ./lib/sign/"]);
+    assert!(refused(&result).is_empty());
+}
+
 /// A package of 300 small files plus one of 540 KiB, near lodash's single-file build.
 fn synthetic() -> tempfile::TempDir {
     let pad = "x".repeat(2048);

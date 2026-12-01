@@ -55,8 +55,8 @@ pub(crate) fn installer(
 }
 
 /// Holds a module load (`None` when nothing was found) to the guard's record: it is keyed under
-/// the root by `./<name>` as written and its file, and a change in either is refused through
-/// `refuse`. Otherwise the module's answer, or the miss, passes through unchanged.
+/// the root by the file the load reads, and a change in its resolution or bytes is refused
+/// through `refuse`. Otherwise the module's answer, or the miss, passes through unchanged.
 fn held(
     ctx: &Ctx<'_>,
     root: &Path,
@@ -66,24 +66,26 @@ fn held(
     refuse: impl Fn(),
 ) -> rquickjs::Result<String> {
     let scope = FileScope::new(root, FileAccess::Collection);
-    let Some(rel) = scope.relative(Path::new(name)).map(slashed) else {
+    let Some(path) = scope.relative(&module_file(name)).map(slashed) else {
         return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     };
-    let specifier = format!("./{rel}");
-    // The file is keyed by the path the load read, which a spelling like `./lib/sign/` sets apart
-    // from the normalised name.
-    let file = module_file(name);
-    let Some(path) = scope.relative(&file).map(slashed) else {
-        return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
+    // The specifier is the file the load read, less the `.js` it added, so spellings that read
+    // different files never share a key. One whose key would not lead back to it is refused.
+    let stem = match Path::new(name).extension() {
+        Some(_) => Some(path.as_str()),
+        None => path.strip_suffix(".js"),
     };
+    let specifier = format!("./{}", stem.unwrap_or(name));
     // A miss is recorded too, so a module added after review is refused on first sight.
-    let same = match &answer {
-        Some(found) => {
-            guard.check_resolution("", &specifier, Some(&path))
-                && guard.check_file(&path, Some(&digest(&found.bytes)))
-        }
-        None => guard.check_resolution("", &specifier, None),
-    };
+    let same = stem.is_some()
+        && local_file(&specifier) == path
+        && match &answer {
+            Some(found) => {
+                guard.check_resolution("", &specifier, Some(&path))
+                    && guard.check_file(&path, Some(&digest(&found.bytes)))
+            }
+            None => guard.check_resolution("", &specifier, None),
+        };
     if same {
         return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     }
@@ -115,6 +117,12 @@ fn module_file(name: &str) -> PathBuf {
         file.as_mut_os_string().push(".js");
     }
     file
+}
+
+/// The root-relative file a local `require` keyed by `specifier` reads, the one candidate a
+/// recorded miss is checked against.
+pub(super) fn local_file(specifier: &str) -> String {
+    slashed(&module_file(specifier))
 }
 
 /// The error a `require` of a local module that finds nothing throws.
