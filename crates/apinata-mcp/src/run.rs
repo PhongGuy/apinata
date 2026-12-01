@@ -472,7 +472,9 @@ pub(crate) fn item(
         stream_end,
         events,
         query_mismatch: file.and_then(dto::query_mismatch_doc),
-        warnings: result.warnings.iter().map(ToString::to_string).collect(),
+        warnings: (result.warnings.iter().map(ToString::to_string))
+            .chain(scripts::capability_notes(result))
+            .collect(),
     }
 }
 

@@ -31,6 +31,7 @@ and a quick start, see the [README](README.md).
   - [GraphQL schema](#graphql-schema)
   - [GraphQL queries](#graphql-queries)
   - [OAuth 2.0 and scripts](#oauth-20-and-scripts)
+  - [Packages and files in scripts](#packages-and-files-in-scripts)
   - [JWT Bearer auth](#jwt-bearer-auth)
   - [Hawk auth](#hawk-auth)
   - [Atlassian ASAP auth](#atlassian-asap-auth)
@@ -619,7 +620,7 @@ Data-driven runs:
 | `--json-file-path <PATH>` | Run once per object of a JSON array file; each key is a `{{variable}}`. Not with `--csv-file-path`. |
 | `--iterations <N>` | Run the collection N times; with a data file, use at most its first N rows. |
 | `--delay <MS>` | Wait this many milliseconds between requests (default 0). |
-| `--parallel <N>` | Send up to N requests of each iteration at once (1 to 64, default 1); iterations still run one after another. Each request sees the cookies as they were when its iteration began, and their cookie changes apply afterwards in run order, so the jar ends as a one-at-a-time run would leave it. Reports keep run order. The run refuses to start when a request sets post-response variables, or a script calls a variable setter or deleter, `setNextRequest`, `stopExecution`, `runRequest` or `resetOauth2Credential`; a call that slips past that check errors its request. That check reads the scripts' own text, so a call made from an assertion expression or a `require`d module is caught only when it runs, after the run has started. Scripts share one thread, so a CPU-heavy script holds up the other requests in flight and counts toward their times and timeouts. A request's reported Set-Cookie rows show what its own view of the jar did with them; the jar itself takes each change again in run order, so a later request's removal of a cookie an earlier one set still applies. With `--bail`, requests already in flight finish, so which ones are skipped can depend on timing. Not with `--delay`. |
+| `--parallel <N>` | Send up to N requests of each iteration at once (1 to 64, default 1); iterations still run one after another. Each request sees the cookies as they were when its iteration began, and their cookie changes apply afterwards in run order, so the jar ends as a one-at-a-time run would leave it. Reports keep run order. The run refuses to start when a request sets post-response variables, or a script calls a variable setter or deleter, `setNextRequest`, `stopExecution`, `runRequest` or `resetOauth2Credential`, and script file writes are refused while it runs; a call that slips past that check errors its request. That check reads the scripts' own text, so a call made from an assertion expression or a `require`d module is caught only when it runs, after the run has started. Scripts share one thread, so a CPU-heavy script holds up the other requests in flight and counts toward their times and timeouts. A request's reported Set-Cookie rows show what its own view of the jar did with them; the jar itself takes each change again in run order, so a later request's removal of a cookie an earlier one set still applies. With `--bail`, requests already in flight finish, so which ones are skipped can depend on timing. Not with `--delay`. |
 
 Retries and status:
 
@@ -650,13 +651,17 @@ Network:
 | `--proxy-pac <URL\|PATH>` | Pick the proxy for requests that use the global proxy setting from this proxy auto-config (PAC) file. Not with `--noproxy`. |
 | `--http-version <VERSION>` | `1.1` sends HTTP/1.1 only, `auto` uses HTTP/2 over HTTPS when the server offers it, and `2-prior-knowledge` uses HTTP/2 without asking, plain `http` too. Given, it overrides every request's own `httpVersion`; left out, each request chooses and HTTP/1.1 is the default. |
 
-Scripts, tokens and limits (see [OAuth 2.0 and scripts](#oauth-20-and-scripts) and
+Scripts, tokens and limits (see [OAuth 2.0 and scripts](#oauth-20-and-scripts),
+[Packages and files in scripts](#packages-and-files-in-scripts) and
 [Timeouts, streams and body size](#timeouts-streams-and-body-size)):
 
 | Flag | Meaning |
 | --- | --- |
 | `--no-scripts` | Do not run scripts; their tests count as skipped. |
 | `--script-timeout <SECS>` | The longest one script phase may take (default 30). |
+| `--allow-packages` | Let scripts load packages from the collection's `node_modules` folder. |
+| `--allow-fs` | Let scripts read files inside the collection folder. |
+| `--allow-fs-write <DIR>` | Also let scripts create, change and delete files inside `DIR`, a folder relative to the collection root; it turns on reading too. |
 | `--refetch-tokens` | Fetch new OAuth 2.0 tokens instead of using cached ones. |
 | `--timeout <SECS>` | Cap every request's timeout for this run. |
 | `--stream-max-time <SECS>` | End an event stream after this long (default 30, 0 for no limit). |
@@ -752,7 +757,8 @@ a subscription has no latency to measure. A GraphQL subscription is refused
 before the run starts, with exit 3. So is a request whose scripts call
 `resetOauth2Credential`, when the scan of its script text before the run finds
 the call; a call the scan misses (from a `require`d module, say) errors that
-request when it runs, and the test exits 1.
+request when it runs, and the test exits 1. Scripts cannot write files under
+load either: a write errors its request, as in a parallel run.
 
 These `run` flags cannot be combined with `--users`: `--parallel`, `--bail`,
 `--retries`, `--retry-delay`, `--retry-unsafe`, `-i` (`--show-response`),
@@ -1081,6 +1087,41 @@ apinata run ./my-api --no-scripts
 ```
 
 Scripts can `require("crypto")` for Node's hashes and HMACs, random bytes, `pbkdf2` and `scrypt`, AES-CBC, AES-CTR and AES-GCM ciphers, RSA (PKCS#1 v1.5 and PSS), ECDSA (P-256, P-384 and P-521) and Ed25519 signatures, and `KeyObject`s made from PEM, DER or JWK keys (RSA, P-256, P-384, P-521 and Ed25519; `export({ format: "jwk" })` too). RSA-PSS keys open from PEM or DER, encrypted or not, and report their hash, MGF1 hash and salt length in `asymmetricKeyDetails`; they sign and verify only within those parameters, as in Node, and have no JWK form. Encrypted PKCS#8 private keys open with `passphrase`, if they use PBES2 with PBKDF2 (SHA-1 or SHA-224 to SHA-512) or scrypt and AES or 3DES (DES-EDE3-CBC); other schemes, including Camellia and legacy `Proc-Type` PEM, are refused by name. `export({ format: "pem", type: "pkcs8", cipher, passphrase })` writes encrypted PKCS#8 with PBES2, PBKDF2-HMAC-SHA256 and AES-128, AES-192 or AES-256 in CBC mode, as Node does; other ciphers are refused by name. Key derivation cannot be stopped by the script timeout once it starts, so it is capped: PBKDF2 takes at most 10,000,000 iterations, and iterations x ceil(key length / digest length) must be at most 16,777,216; scrypt needs N x r x p at most 33,554,432 and `maxmem` at most 256 MiB; derived keys are at most 65,536 bytes. An encrypted key whose file asks for more is refused before any derivation. RSA-PSS signatures made with a plain RSA key and no `saltLength` use a salt as long as the digest; RSA-PSS keys salt as Node does. Other members throw an error that names them, and `require("crypto-js")` covers more algorithms.
+
+### Packages and files in scripts
+
+Scripts cannot load the collection's own packages or touch its files until you
+allow it for that collection. In the desktop app, a collection's Script trust
+settings have Load packages from node_modules and Read files in this
+collection. With file access on, Write folder's Choose folder picks the one
+folder scripts may write in, and Clear takes it away. `apinata run` grants the
+same for one run with `--allow-packages`, `--allow-fs` and
+`--allow-fs-write <DIR>`:
+
+```sh
+apinata run ./my-api --allow-packages --allow-fs-write data
+```
+
+With packages allowed, `require("name")` loads a CommonJS package from the
+collection's `node_modules` folder; a package that ships only ES modules is
+refused. The modules Apinata bundles, such as `crypto`, `lodash`, `path`, `fs`
+and `node-fetch`, always load the bundled copy, even when `node_modules` holds a
+package of the same name.
+
+With file access allowed, `require("fs")` reads any file in the collection
+except names starting with a dot, with paths relative to the collection root.
+Scripts may create, change and delete files only inside the write folder. That
+folder must already exist inside the collection, and it cannot be the collection
+root, a folder whose name starts with a dot, `node_modules` or `environments`. A
+write that would put a secret value in a file is refused. Writes are also
+refused in parallel runs and load runs, where a refused write errors its request
+even if the script catches it; reading still works there.
+
+When a script is refused something it was not allowed, the app shows a notice
+under the response with a Script settings link that opens the collection's
+Script trust settings, and `apinata run` names the flag that would allow it.
+Over the MCP server scripts get neither packages nor file access, whatever the
+collection's settings say.
 
 ### JWT Bearer auth
 
@@ -1896,6 +1937,8 @@ are on a collection's AI access settings tab, and Preferences has an AI agents (
 with the connect command.
 
 The desktop app and the MCP server run a collection's scripts only once you approve them.
+Over MCP, scripts never get packages or file access, even when the collection allows them in
+the app; such a refusal comes back with a note to run the request from the app or the CLI.
 `apinata trust scripts` prints every script text in the collection not yet approved (scripts,
 script variables and assertion expressions), asks once, and on `y` approves exactly those and
 allows scripts for the collection; `--yes` skips the question. `apinata run` does not ask.

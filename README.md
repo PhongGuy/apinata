@@ -53,7 +53,8 @@ source under MIT or Apache-2.0.
 - **Tests, scripts and a CLI runner.** Assertions and JavaScript scripts run
   in the app and from `apinata run`, with JSON, JUnit and HTML reports for CI.
   Scripts run before and after each request and can hold tests, with chai,
-  crypto and JWT helpers. Data-driven runs repeat a collection once per row of
+  crypto and JWT helpers, and a collection can let them load its own
+  `node_modules` packages and read and write its files. Data-driven runs repeat a collection once per row of
   a CSV or JSON file (`--csv-file-path`, `--json-file-path`). The app's runner
   can use the shared cookie jar, an empty one or a copy, and can drop the
   variable values a run sets.

@@ -82,6 +82,7 @@ mod run_retry;
 mod run_timeout;
 mod runtime_set;
 mod save_example;
+mod script_capabilities;
 mod scripts;
 mod scripts_run;
 mod scrub_userinfo;
