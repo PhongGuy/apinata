@@ -385,3 +385,43 @@ fn a_failed_accept_write_still_runs_with_grants(cx: &mut TestAppContext) {
     assert_eq!(refused(&result), []);
     assert!(!trust(&s).granted(&s.root).contains(&script_hash(READS)));
 }
+
+// A question that listed no module changes accepts none, so a value accepted elsewhere while
+// it was open is not rolled back to the record it saw.
+#[gpui_kit::test]
+fn a_question_without_module_changes_keeps_a_record_accepted_meanwhile(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let a = format!(
+        "{}runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"${{1+1}}\"\n",
+        request("a", &format!("{}/ok", server.uri()))
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &a),
+        ("lib/m.js", "module.exports = 2;"),
+    ]);
+    let canon = std::fs::canonicalize(col.path()).unwrap();
+    let file = |hash: char| {
+        let mut rec = ModuleRecord::new();
+        rec.set_file("lib/m.js".into(), Some(hash.to_string().repeat(64)));
+        rec
+    };
+    let seeded = file('0');
+    let s = started_with(cx, &col, move |p| {
+        ScriptTrust::update(p.script_trust.clone(), |t| {
+            t.set_script_fs(&canon, ScriptFs::Read).unwrap();
+            t.record_modules(&canon, &seeded);
+        })
+        .unwrap();
+    });
+    let canon = std::fs::canonicalize(&s.root).unwrap();
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    wait_real(cx, |cx| shows(cx, &s, "script-trust-run"));
+    let path = s.files.path().join("script-trust.json");
+    ScriptTrust::update(&path, |t| t.accept_modules(&canon, &file('1'))).unwrap();
+    click(cx, &s, "script-trust-run");
+    finished(cx, &model);
+    assert_eq!(trust(&s).module_record(&canon), file('1'));
+}

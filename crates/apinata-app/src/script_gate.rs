@@ -610,9 +610,11 @@ impl TrustQuestion {
             Answer::Skip => None,
         };
         if stored.is_some() {
-            let granting = accepted
-                .as_ref()
-                .map(|(part, record)| (part.canon.as_path(), part.segments.as_slice(), record));
+            // The guard still holds the stored record, but only a listed change is written back.
+            let granting = accepted.as_ref().map(|(part, record)| {
+                let modules = part.shown.then_some(record);
+                (part.canon.as_path(), part.segments.as_slice(), modules)
+            });
             let decide = asking == Asking::Trust;
             if let Err(e) = record(&path, &root, answer, decide, &hashes, granting) {
                 stored = None;
@@ -654,7 +656,8 @@ impl TrustQuestion {
 
 // Every write of one answer, under the trust file's lock so entries written elsewhere
 // survive; a store that fails to load is never overwritten. `granting` is the canonical root,
-// the segment hashes and the accepted module record of a Run in a granted collection; without
+// the segment hashes and, when the question listed module changes, the accepted record of a Run
+// in a granted collection; without
 // `decide` a Run writes only those, leaving the decision and approvals as they are.
 fn record(
     path: &Path,
@@ -662,7 +665,7 @@ fn record(
     answer: Answer,
     decide: bool,
     hashes: &[String],
-    granting: Option<(&Path, &[String], &ModuleRecord)>,
+    granting: Option<(&Path, &[String], Option<&ModuleRecord>)>,
 ) -> Result<(), apinata_core::TrustError> {
     ScriptTrust::update(path, |store| match answer {
         Answer::Run | Answer::RunUngranted => {
@@ -672,7 +675,9 @@ fn record(
             }
             if let Some((canon, segments, modules)) = granting {
                 store.grant(canon, segments);
-                store.accept_modules(canon, modules);
+                if let Some(modules) = modules {
+                    store.accept_modules(canon, modules);
+                }
             }
         }
         Answer::Never => store.set_decision(root, Some(ScriptDecision::Blocked)),
