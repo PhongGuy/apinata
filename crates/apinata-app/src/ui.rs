@@ -1381,7 +1381,14 @@ pub fn open_dialog(
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) {
     count_dialog_open(window, cx);
-    gpui_kit::component::WindowExt::open_dialog(window, cx, build);
+    let host = HostFocus::default();
+    let first = host.clone();
+    gpui_kit::component::WindowExt::open_dialog(window, cx, move |dialog, window, cx| {
+        let dialog = build(dialog, window, cx);
+        first.after_build(window, cx);
+        dialog
+    });
+    host.record(window, cx);
 }
 
 /// Opens an alert dialog through the kit, counted as [`open_dialog`] counts a dialog.
@@ -1393,7 +1400,46 @@ pub fn open_alert_dialog(
     build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
 ) {
     count_dialog_open(window, cx);
-    gpui_kit::component::WindowExt::open_alert_dialog(window, cx, build);
+    let host = HostFocus::default();
+    let first = host.clone();
+    gpui_kit::component::WindowExt::open_alert_dialog(window, cx, move |dialog, window, cx| {
+        let dialog = build(dialog, window, cx);
+        first.after_build(window, cx);
+        dialog
+    });
+    host.record(window, cx);
+}
+
+/// The focus host of a dialog being opened. After the first frame the kit moves focus from
+/// the host to the first control; app dialogs keep it on the host, where Enter answers the
+/// default and Tab walks the buttons from the first.
+#[derive(Clone, Default)]
+struct HostFocus(Rc<RefCell<Option<FocusHandle>>>);
+
+impl HostFocus {
+    /// Takes the host the kit's opener has just focused.
+    fn record(&self, window: &Window, cx: &App) {
+        *self.0.borrow_mut() = window.focused(cx);
+    }
+
+    /// Runs after each build; on the first, with the host still focused, takes focus back
+    /// once the kit has moved it. The kit defers its move from this frame, so a defer
+    /// queued from a defer runs after it.
+    fn after_build(&self, window: &mut Window, cx: &mut App) {
+        let Some(host) = self.0.borrow_mut().take() else {
+            return;
+        };
+        if !host.is_focused(window) {
+            return;
+        }
+        window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                if !host.is_focused(window) && host.contains_focused(window, cx) {
+                    host.focus(window, cx);
+                }
+            });
+        });
+    }
 }
 
 /// How many dialogs the app has opened in `window` so far.
