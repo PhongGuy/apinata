@@ -739,8 +739,9 @@ the flags. Confirm it by passing that value to `--load-host`.
 A redirect to a host that is not confirmed is refused when it happens. It stops
 the run, prints the report so far ending in ``Stopped: host `api.example.com` is
 not confirmed for this load run``, and exits 1.
-A PAC file is never fetched through a redirect to a host that is not
-confirmed; that fetch fails and the request goes direct.
+The same goes for a PAC file's download: a `--proxy-pac` URL redirected to a
+host that is not confirmed is refused, the request is never sent, and the run
+stops on that host and exits 1.
 
 One line on stderr says the test has started. Ctrl+C stops it: requests in
 flight get the same 10 seconds, the report so far prints, and the run exits 130.
@@ -1879,7 +1880,9 @@ environments live outside git, so the agent cannot delete one; delete it with
 host other than `localhost` or a loopback address, or to any
 [Unix socket](#unix-sockets), needs approval: the request waits for you to
 approve it in the desktop app, or you can trust the host beforehand. Denied
-hosts are refused outright.
+hosts are refused outright. Under a PAC proxy the same goes for the host the PAC
+file is downloaded from and any host its download redirects to, for sends and
+link imports alike.
 
 ```sh
 apinata trust add api.example.com --collection ./my-api

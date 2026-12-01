@@ -1,12 +1,10 @@
 //! Fetching a PAC script: directly over http(s) or from disk, bounded in size and time.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use tokio::io::AsyncReadExt;
 use url::Url;
@@ -14,7 +12,7 @@ use url::Url;
 use super::PacSource;
 use crate::document::open_regular_async;
 use crate::execute::chain;
-use crate::host_guard::{HostPolicy, Lookup, judge};
+use crate::host_guard::{Guard, HostPolicy, Lookup, Refused, judge, refused_host};
 use crate::network::read_ca;
 
 /// How a PAC file is fetched: the TLS settings of the send, plus fixed size and time bounds.
@@ -25,7 +23,7 @@ pub(crate) struct FetchOptions {
     pub(crate) keep_default_roots: bool,
     pub(crate) timeout: Duration,
     pub(crate) max_bytes: u64,
-    /// A load user's gate and lookup; set, the fetch resolves names through that lookup.
+    /// The host policy or load gate, with the lookup the fetch resolves names through.
     pub(crate) gate: Option<FetchGate>,
 }
 
@@ -64,18 +62,36 @@ impl FetchOptions {
     }
 }
 
+/// Why a PAC script could not be had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FetchFailure {
+    /// The fetch failed; the message reads `<redacted source>: <cause>`.
+    Failed(String),
+    /// The gate refused this normalised host, the source's own or a redirect's.
+    Refused(String),
+}
+
 /// The script text: http(s) fetched directly (never through a proxy, at most 3 redirects, 2xx
-/// only), file:// read from disk; lossy UTF-8. Errors read `<redacted source>: <cause>`.
-pub(crate) async fn fetch(source: &PacSource, opts: &FetchOptions) -> Result<String, String> {
+/// only), file:// read from disk; lossy UTF-8.
+pub(crate) async fn fetch(source: &PacSource, opts: &FetchOptions) -> Result<String, FetchFailure> {
     let bytes = match Url::parse(source.as_str()) {
-        Ok(url) if url.scheme() == "file" => read_file(&url, opts).await,
+        Ok(url) if url.scheme() == "file" => read_file(&url, opts).await.map_err(Cause::Failed),
         Ok(url) => download(url, opts).await,
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(Cause::Failed(e.to_string())),
     };
     // The prefix is the redacted source, so credentials in the URL never reach the message.
     bytes
         .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .map_err(|cause| format!("{source}: {cause}"))
+        .map_err(|cause| match cause {
+            Cause::Failed(cause) => FetchFailure::Failed(format!("{source}: {cause}")),
+            Cause::Refused(host) => FetchFailure::Refused(host),
+        })
+}
+
+/// A failure before the source prefix is added.
+enum Cause {
+    Failed(String),
+    Refused(String),
 }
 
 fn too_large(max_bytes: u64) -> String {
@@ -103,30 +119,38 @@ async fn read_file(url: &Url, opts: &FetchOptions) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-async fn download(url: Url, opts: &FetchOptions) -> Result<Vec<u8>, String> {
+async fn download(url: Url, opts: &FetchOptions) -> Result<Vec<u8>, Cause> {
+    // A refusal by the gate, at a redirect or in the resolver, is told apart from a failure.
     let transport = |e: reqwest::Error| {
-        if e.is_timeout() {
-            format!("timed out after {:?}", opts.timeout)
+        if let Some(host) = refused_host(&e) {
+            Cause::Refused(host)
+        } else if e.is_timeout() {
+            Cause::Failed(format!("timed out after {:?}", opts.timeout))
         } else {
-            chain(e)
+            Cause::Failed(chain(e))
         }
     };
-    let mut response = client(opts)?.get(url).send().await.map_err(transport)?;
+    let mut response = client(opts)
+        .map_err(Cause::Failed)?
+        .get(url)
+        .send()
+        .await
+        .map_err(transport)?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("HTTP {}", status.as_u16()));
+        return Err(Cause::Failed(format!("HTTP {}", status.as_u16())));
     }
     if response
         .content_length()
         .is_some_and(|n| n > opts.max_bytes)
     {
-        return Err(too_large(opts.max_bytes));
+        return Err(Cause::Failed(too_large(opts.max_bytes)));
     }
     // Stop reading as soon as the body passes the cap, whatever the server announced.
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport)? {
         if (body.len() + chunk.len()) as u64 > opts.max_bytes {
-            return Err(too_large(opts.max_bytes));
+            return Err(Cause::Failed(too_large(opts.max_bytes)));
         }
         body.extend_from_slice(&chunk);
     }
@@ -145,7 +169,10 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
         if !matches!(attempt.url().scheme(), "http" | "https") {
             attempt.error("redirect to a non-http URL")
         } else if let Some(host) = refused {
-            attempt.error(format!("redirect to unconfirmed host {host}"))
+            attempt.error(Refused {
+                host,
+                mapped_from: None,
+            })
         } else if attempt.previous().len() > 3 {
             attempt.error("too many redirects")
         } else {
@@ -159,8 +186,12 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
         .timeout(opts.timeout)
         .tls_danger_accept_invalid_certs(opts.insecure)
         .redirect(policy);
+    // The guard judges each name again before it is looked up, the PAC host's own included.
     if let Some(gate) = &opts.gate {
-        builder = builder.dns_resolver(ViaLookup(Arc::clone(&gate.lookup)));
+        builder = builder.dns_resolver(Guard {
+            policy: Arc::clone(&gate.policy),
+            lookup: Arc::clone(&gate.lookup),
+        });
     }
     if let Some(path) = &opts.ca_file {
         let roots = read_ca(path).map_err(|e| e.to_string())?;
@@ -173,21 +204,6 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
     builder.build().map_err(chain)
 }
 
-/// Resolves each name through a load user's lookup, so the fetch sees the addresses its sends do.
-struct ViaLookup(Arc<dyn Lookup>);
-
-impl Resolve for ViaLookup {
-    fn resolve(&self, name: Name) -> Resolving {
-        let (lookup, host) = (Arc::clone(&self.0), name.as_str().to_owned());
-        Box::pin(async move {
-            let ips = lookup.lookup(host).await?;
-            // Port 0 is replaced by the URL's port.
-            let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
-            Ok(addrs)
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +214,15 @@ mod tests {
 
     fn opts() -> FetchOptions {
         FetchOptions::new(false, None, true)
+    }
+
+    /// The fetch's script or its failure message; a refusal is a test failure here.
+    async fn fetched(source: &PacSource, opts: &FetchOptions) -> Result<String, String> {
+        match fetch(source, opts).await {
+            Ok(script) => Ok(script),
+            Err(FetchFailure::Failed(message)) => Err(message),
+            Err(FetchFailure::Refused(host)) => panic!("refused {host}"),
+        }
     }
 
     fn source(text: &str) -> PacSource {
@@ -231,7 +256,7 @@ mod tests {
                 .enable_all()
                 .build()
                 .expect("a runtime");
-            runtime.block_on(fetch(&source(&text), &opts()))
+            runtime.block_on(fetched(&source(&text), &opts()))
         });
         let err = fetched.expect_err("a pipe is no script file");
         assert!(err.contains("not a regular file"), "{err}");
@@ -241,7 +266,7 @@ mod tests {
     async fn a_2xx_body_is_the_script_decoded_lossily() {
         let body = ResponseTemplate::new(200).set_body_bytes(b"f\xffx".to_vec());
         let server = serving("/p.pac", body).await;
-        let got = fetch(&source(&format!("{}/p.pac", server.uri())), &opts()).await;
+        let got = fetched(&source(&format!("{}/p.pac", server.uri())), &opts()).await;
         assert_eq!(got, Ok("f\u{FFFD}x".to_owned()));
     }
 
@@ -250,7 +275,7 @@ mod tests {
         let server = serving("/p.pac", ResponseTemplate::new(404)).await;
         let address = server.address();
         let src = source(&format!("http://user:s3cret@{address}/p.pac"));
-        let err = fetch(&src, &opts()).await.expect_err("404");
+        let err = fetched(&src, &opts()).await.expect_err("404");
         assert_eq!(err, format!("http://***@{address}/p.pac: HTTP 404"));
     }
 
@@ -272,9 +297,9 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
             .mount(&server)
             .await;
-        let three = fetch(&source(&format!("{}/a1", server.uri())), &opts()).await;
+        let three = fetched(&source(&format!("{}/a1", server.uri())), &opts()).await;
         assert_eq!(three, Ok("ok".to_owned()));
-        let err = fetch(&source(&format!("{}/b1", server.uri())), &opts())
+        let err = fetched(&source(&format!("{}/b1", server.uri())), &opts())
             .await
             .expect_err("four redirects");
         assert!(err.contains("redirect"), "{err}");
@@ -299,8 +324,7 @@ mod tests {
         let policy: HostPolicy = Arc::new(|host: &str| host == "pac.test");
         let gated = opts().gated(policy, Arc::clone(&lookup) as Arc<dyn Lookup>);
         let got = fetch(&source(&format!("http://pac.test:{port}/p.pac")), &gated).await;
-        let err = got.expect_err("the redirect leaves the gate");
-        assert!(err.contains("evil.test"), "{err}");
+        assert_eq!(got, Err(FetchFailure::Refused("evil.test".to_owned())));
         assert_eq!(names(&lookup), ["pac.test"]);
     }
 
@@ -309,7 +333,7 @@ mod tests {
         let hop =
             ResponseTemplate::new(302).insert_header("location", "ftp://u:secret@a.test/p.pac");
         let server = serving("/p.pac", hop).await;
-        let err = fetch(&source(&format!("{}/p.pac", server.uri())), &opts())
+        let err = fetched(&source(&format!("{}/p.pac", server.uri())), &opts())
             .await
             .expect_err("ftp redirect");
         assert!(err.contains("redirect to a non-http URL"), "{err}");
@@ -331,7 +355,7 @@ mod tests {
                 .await;
         }
         for route in ["/missing", "/loop"] {
-            let err = fetch(&source(&format!("{}{route}", server.uri())), &opts())
+            let err = fetched(&source(&format!("{}{route}", server.uri())), &opts())
                 .await
                 .expect_err(route);
             assert!(!err.contains("secret"), "{route}: {err}");
@@ -353,9 +377,9 @@ mod tests {
             max_bytes: 16,
             ..opts()
         };
-        let fits = fetch(&source(&format!("{}/fits", server.uri())), &small).await;
+        let fits = fetched(&source(&format!("{}/fits", server.uri())), &small).await;
         assert_eq!(fits, Ok("x".repeat(16)));
-        let err = fetch(&source(&format!("{}/big", server.uri())), &small)
+        let err = fetched(&source(&format!("{}/big", server.uri())), &small)
             .await
             .expect_err("too big");
         assert!(err.contains("larger than 16 bytes"), "{err}");
@@ -379,7 +403,7 @@ mod tests {
             ..opts()
         };
         let start = Instant::now();
-        let err = fetch(&source(&format!("http://{address}/p.pac")), &quick)
+        let err = fetched(&source(&format!("http://{address}/p.pac")), &quick)
             .await
             .expect_err("silent");
         assert!(err.contains("timed out"), "{err}");
@@ -396,15 +420,15 @@ mod tests {
         let file = dir.path().join("p.pac");
         std::fs::write(&file, "x".repeat(17)).expect("write");
         let path = file.to_str().expect("utf-8");
-        assert_eq!(fetch(&source(path), &opts()).await, Ok("x".repeat(17)));
+        assert_eq!(fetched(&source(path), &opts()).await, Ok("x".repeat(17)));
         let small = FetchOptions {
             max_bytes: 16,
             ..opts()
         };
-        let err = fetch(&source(path), &small).await.expect_err("too big");
+        let err = fetched(&source(path), &small).await.expect_err("too big");
         assert!(err.contains("larger than 16 bytes"), "{err}");
         let missing = dir.path().join("absent.pac");
-        let err = fetch(&source(missing.to_str().expect("utf-8")), &opts())
+        let err = fetched(&source(missing.to_str().expect("utf-8")), &opts())
             .await
             .expect_err("missing");
         assert!(err.contains("absent.pac"), "{err}");

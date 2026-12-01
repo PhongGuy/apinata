@@ -25,7 +25,7 @@ use crate::network::ResolvedProxy;
 pub(crate) use cache::{PAC_CACHE, PacCache};
 use eval::EvalError;
 pub(crate) use fetch::FetchOptions;
-use fetch::fetch;
+use fetch::{FetchFailure, fetch};
 
 /// How long a hop waits for its evaluation: both 1 s steps plus a margin.
 pub(crate) const EVAL_WAIT: Duration = Duration::from_millis(2_250);
@@ -94,24 +94,38 @@ impl PacSend {
 }
 
 /// The proxy PAC sends `url` through (`None` is direct) and the line `Hop.pac` records:
-/// the route (`DIRECT`, `scheme://host:port`) or the fallback's cause.
+/// the route (`DIRECT`, `scheme://host:port`) or the fallback's cause. `Err` is the host the
+/// fetch's gate refused, which never falls back to direct.
 pub(crate) async fn resolve_hop(
     cache: &PacCache,
     source: &PacSource,
     fetch_opts: &FetchOptions,
     url: &Url,
     send: &mut PacSend,
-) -> (Option<ResolvedProxy>, String) {
+) -> Result<(Option<ResolvedProxy>, String), String> {
     match answer_for(cache, source, fetch_opts, url, send).await {
         Ok(Some(proxy)) => {
             let note = proxy.to_string();
-            (Some(proxy), note)
+            Ok((Some(proxy), note))
         }
-        Ok(None) => (None, "DIRECT".to_owned()),
-        Err(warning) => {
+        Ok(None) => Ok((None, "DIRECT".to_owned())),
+        Err(Answer::Refused(host)) => Err(host),
+        Err(Answer::Warning(warning)) => {
             send.record(&warning);
-            (None, warning.to_string())
+            Ok((None, warning.to_string()))
         }
+    }
+}
+
+/// Why a hop got no route from the script.
+enum Answer {
+    Warning(PacWarning),
+    Refused(String),
+}
+
+impl From<PacWarning> for Answer {
+    fn from(warning: PacWarning) -> Self {
+        Answer::Warning(warning)
     }
 }
 
@@ -122,20 +136,25 @@ async fn answer_for(
     fetch_opts: &FetchOptions,
     url: &Url,
     send: &mut PacSend,
-) -> Result<Option<ResolvedProxy>, PacWarning> {
+) -> Result<Option<ResolvedProxy>, Answer> {
     if let Some(message) = &send.fetch_failed {
         return Err(PacWarning::Fetch {
             message: message.clone(),
-        });
+        }
+        .into());
     }
-    let script = match cache
-        .get(source.as_str(), || fetch(source, fetch_opts))
-        .await
-    {
+    // A gated fetch can be refused, so it never shares an entry, or an in-flight refusal,
+    // with an ungated one. Policies are rebuilt per send, so their identity is no stable key.
+    let key = match fetch_opts.gate {
+        Some(_) => format!("gated {}", source.as_str()),
+        None => source.as_str().to_owned(),
+    };
+    let script = match cache.get(&key, || fetch(source, fetch_opts)).await {
         Ok(script) => script,
-        Err(message) => {
+        Err(FetchFailure::Refused(host)) => return Err(Answer::Refused(host)),
+        Err(FetchFailure::Failed(message)) => {
             send.fetch_failed = Some(message.clone());
-            return Err(PacWarning::Fetch { message });
+            return Err(PacWarning::Fetch { message }.into());
         }
     };
     let (target, host) = (
@@ -146,20 +165,23 @@ async fn answer_for(
     // in DNS. Only a script that failed to compile is evicted, so the next send fetches afresh.
     let task = tokio::task::spawn_blocking(move || eval::evaluate(&script, &target, &host));
     let answer = match tokio::time::timeout(EVAL_WAIT, task).await {
-        Err(_) | Ok(Ok(Err(EvalError::Timeout))) => return Err(PacWarning::Timeout),
+        Err(_) | Ok(Ok(Err(EvalError::Timeout))) => return Err(PacWarning::Timeout.into()),
         Ok(Err(join)) => {
             return Err(PacWarning::Script {
                 message: format!("the evaluation stopped: {join}"),
-            });
+            }
+            .into());
         }
         Ok(Ok(Err(EvalError::Compile(message)))) => {
-            cache.forget(source.as_str());
-            return Err(PacWarning::Script { message });
+            cache.forget(&key);
+            return Err(PacWarning::Script { message }.into());
         }
-        Ok(Ok(Err(EvalError::Script(message)))) => return Err(PacWarning::Script { message }),
+        Ok(Ok(Err(EvalError::Script(message)))) => {
+            return Err(PacWarning::Script { message }.into());
+        }
         Ok(Ok(Ok(answer))) => answer,
     };
-    directive::first_directive(&answer)
+    directive::first_directive(&answer).map_err(Answer::from)
 }
 
 #[cfg(test)]
@@ -194,6 +216,19 @@ mod tests {
         FetchOptions::new(false, None, true)
     }
 
+    /// The hop's route and line; no gate is set, so nothing is refused.
+    async fn routed(
+        cache: &PacCache,
+        source: &PacSource,
+        opts: &FetchOptions,
+        url: &Url,
+        send: &mut PacSend,
+    ) -> (Option<ResolvedProxy>, String) {
+        resolve_hop(cache, source, opts, url, send)
+            .await
+            .expect("no gate")
+    }
+
     #[tokio::test]
     async fn a_proxy_answer_routes_the_hop_and_records_the_route() {
         let (_dir, _, source) = pac(&find(
@@ -201,7 +236,7 @@ mod tests {
         ));
         let cache = cache();
         let mut send = PacSend::default();
-        let (proxy, note) = resolve_hop(
+        let (proxy, note) = routed(
             &cache,
             &source,
             &opts(),
@@ -215,7 +250,7 @@ mod tests {
         );
         assert_eq!(note, "http://127.0.0.1:3128");
         let (proxy, note) =
-            resolve_hop(&cache, &source, &opts(), &url("http://b.test/"), &mut send).await;
+            routed(&cache, &source, &opts(), &url("http://b.test/"), &mut send).await;
         assert_eq!((proxy, note.as_str()), (None, "DIRECT"));
         assert!(send.into_warnings().is_empty());
     }
@@ -228,14 +263,14 @@ mod tests {
         let cache = cache();
         let mut send = PacSend::default();
         let (proxy, note) =
-            resolve_hop(&cache, &source, &opts(), &url("http://a.test/"), &mut send).await;
+            routed(&cache, &source, &opts(), &url("http://a.test/"), &mut send).await;
         assert!(proxy.is_none());
         assert!(
             note.starts_with("could not be fetched: ") && note.contains("late.pac"),
             "{note}"
         );
         std::fs::write(&file, find("return 'PROXY 127.0.0.1:3128';")).expect("write");
-        let (proxy, _) = resolve_hop(
+        let (proxy, _) = routed(
             &cache,
             &source,
             &opts(),
@@ -250,8 +285,7 @@ mod tests {
             "{warnings:?}"
         );
         let mut next = PacSend::default();
-        let (proxy, _) =
-            resolve_hop(&cache, &source, &opts(), &url("http://a.test/"), &mut next).await;
+        let (proxy, _) = routed(&cache, &source, &opts(), &url("http://a.test/"), &mut next).await;
         assert!(proxy.is_some(), "the next send fetches again");
         assert!(next.into_warnings().is_empty());
     }
@@ -269,7 +303,7 @@ mod tests {
             "http://b.test/1",
             "http://b.test/2",
         ] {
-            let (proxy, _) = resolve_hop(&cache, &source, &opts(), &url(target), &mut send).await;
+            let (proxy, _) = routed(&cache, &source, &opts(), &url(target), &mut send).await;
             assert!(proxy.is_none(), "{target}");
         }
         let warnings = send.into_warnings();
@@ -288,13 +322,11 @@ mod tests {
         let (_dir, file, source) = pac("var nothing = 1;");
         let cache = cache();
         let mut send = PacSend::default();
-        let (_, note) =
-            resolve_hop(&cache, &source, &opts(), &url("http://a.test/"), &mut send).await;
+        let (_, note) = routed(&cache, &source, &opts(), &url("http://a.test/"), &mut send).await;
         assert!(note.starts_with("script failed: "), "{note}");
         std::fs::write(&file, find("return 'PROXY 127.0.0.1:3128';")).expect("write");
         let mut next = PacSend::default();
-        let (proxy, _) =
-            resolve_hop(&cache, &source, &opts(), &url("http://a.test/"), &mut next).await;
+        let (proxy, _) = routed(&cache, &source, &opts(), &url("http://a.test/"), &mut next).await;
         assert!(proxy.is_some(), "a fresh fetch replaced the broken script");
     }
 
@@ -302,7 +334,7 @@ mod tests {
     async fn a_runaway_script_times_out_and_goes_direct() {
         let (_dir, _, source) = pac(&find("while (true) {}"));
         let mut send = PacSend::default();
-        let (proxy, note) = resolve_hop(
+        let (proxy, note) = routed(
             &cache(),
             &source,
             &opts(),
@@ -312,5 +344,40 @@ mod tests {
         .await;
         assert_eq!((proxy, note.as_str()), (None, "ran past its time limit"));
         assert_eq!(send.into_warnings(), [PacWarning::Timeout]);
+    }
+
+    #[tokio::test]
+    async fn an_ungated_send_never_shares_a_gated_fetch_refusal() {
+        use crate::host_guard::{HostPolicy, Lookup, SystemLookup};
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        // The download redirects to 0.0.0.0, which the gate refuses as a non-local host
+        // and an ungated fetch follows to the same local server.
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        Mock::given(path("/start.pac"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("http://0.0.0.0:{port}/real.pac"))
+                    .set_delay(std::time::Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/real.pac"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(find("return 'DIRECT';")))
+            .mount(&server)
+            .await;
+        let source =
+            PacSource::parse(&format!("http://127.0.0.1:{port}/start.pac"), None).expect("source");
+        let policy: HostPolicy = Arc::new(|_: &str| false);
+        let gated = opts().gated(policy, Arc::new(SystemLookup) as Arc<dyn Lookup>);
+        let (cache, target, ungated) = (cache(), url("http://a.test/"), opts());
+        let (mut first, mut second) = (PacSend::default(), PacSend::default());
+        let (refused, plain) = tokio::join!(
+            resolve_hop(&cache, &source, &gated, &target, &mut first),
+            resolve_hop(&cache, &source, &ungated, &target, &mut second),
+        );
+        assert_eq!(refused, Err("0.0.0.0".to_owned()));
+        assert_eq!(plain, Ok((None, "DIRECT".to_owned())));
     }
 }
