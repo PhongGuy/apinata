@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use apinata_core::{
-    ScriptDecision, ScriptOptions, ScriptTextKind, ScriptTrust, is_hidden_char,
+    ScriptDecision, ScriptFs, ScriptOptions, ScriptTextKind, ScriptTrust, is_hidden_char,
     is_variation_selector, plan_script_texts,
 };
 use gpui_kit::component::WindowExt as _;
@@ -275,10 +275,15 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
     }) else {
         return Prepared::Ready(ScriptOptions::new());
     };
-    let off = limited(secs);
-    let on = off.clone().enabled(true);
-    // A store that fails to load still lets the user answer, but only for this send.
+    // A store that fails to load still lets the user answer, but only for this send, and
+    // grants no packages or file access.
     let store = ScriptTrust::load(&path).ok();
+    // Every options value below is cloned from this base, so each scripts-on path carries
+    // the collection's grants.
+    let off = limited(secs)
+        .packages(store.as_ref().is_some_and(|s| s.packages(&root)))
+        .files(store.as_ref().map_or(ScriptFs::Off, |s| s.script_fs(&root)));
+    let on = off.clone().enabled(true);
     let decision = store.as_ref().and_then(|s| s.decision(&root));
     let texts = plan_script_texts(&planned.plan, &planned.context);
     match gate(setting, decision, !texts.is_empty()) {

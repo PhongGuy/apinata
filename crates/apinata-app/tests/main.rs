@@ -547,6 +547,7 @@ mod scratch_shell;
 mod scratch_tidy;
 mod script_approvals;
 mod script_approve;
+mod script_capabilities;
 mod script_complete;
 mod script_errors;
 mod script_section;
