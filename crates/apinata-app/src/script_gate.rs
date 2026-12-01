@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use apinata_core::{
-    ModuleGuard, ScriptDecision, ScriptFs, ScriptOptions, ScriptTextKind, ScriptTrust,
-    grant_review, is_hidden_char, is_variation_selector, plan_script_texts,
+    GrantReview, ModuleGuard, ModuleRecord, ScriptDecision, ScriptFs, ScriptOptions,
+    ScriptTextKind, ScriptTrust, accepted_record, grant_review, is_hidden_char,
+    is_variation_selector, plan_script_texts,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
@@ -16,6 +17,7 @@ use crate::app::AppState;
 use crate::approvals::Approvals;
 use crate::command::Planned;
 use crate::confirm::{Ask, Choice, ask};
+use crate::script_grant_dialog::{self, GrantView};
 use crate::settings::{RunScripts, SCRIPT_TIMEOUT_SECS};
 
 /// What to do with a plan's scripts.
@@ -147,6 +149,42 @@ const NEVER: usize = 1;
 /// and cancel.
 pub fn trust_question() -> Ask {
     trust_question_for(false)
+}
+
+/// The paragraph the trust question's grant part adds under its detail.
+pub const GRANT_PARAGRAPH: &str = "This collection lets its scripts load packages and use its \
+    files. Run with packages and files gives these scripts that access; Run without packages \
+    and files runs them without it.";
+
+/// The trust question's grant part over the script-worded `ask`: the title stays, the detail
+/// gains GRANT_PARAGRAPH after a blank line, and the choices become Run with packages and
+/// files, Run without packages and files, Never and Don't run, with Don't run the default and
+/// cancel.
+pub fn grant_question(mut ask: Ask) -> Ask {
+    let detail = ask.detail.take().unwrap_or_default();
+    ask.detail = Some(format!("{detail}\n\n{GRANT_PARAGRAPH}").into());
+    let never = ask.choices[NEVER].label.clone();
+    let choice = |id, label: &str| Choice {
+        id,
+        label: label.to_owned().into(),
+        danger: false,
+    };
+    ask.choices = vec![
+        choice("script-trust-run", "Run with packages and files"),
+        choice(
+            "script-trust-run-ungranted",
+            "Run without packages and files",
+        ),
+        Choice {
+            id: "script-trust-never",
+            label: never,
+            danger: false,
+        },
+        choice("script-trust-skip", "Don't run"),
+    ];
+    ask.default = 3;
+    ask.cancel = 3;
+    ask
 }
 
 /// The scratch pad's directory, so a send can tell a scratch draft from a collection's request.
@@ -325,6 +363,29 @@ pub struct TrustQuestion {
     scratch: bool,
     // Each text's kind and its shown copy, which word the question.
     about: Vec<(ScriptTextKind, String)>,
+    // Set when the collection has a grant: what Run accepts along with the decision.
+    grant: Option<GrantPart>,
+}
+
+// What answering a granted collection's trust question accepts, and whether the question
+// lists it.
+struct GrantPart {
+    canon: PathBuf,
+    segments: Vec<String>,
+    granted: BTreeSet<String>,
+    record: ModuleRecord,
+    review: GrantReview,
+    plain: ScriptOptions,
+    shown: bool,
+}
+
+// The trust question's answer, by choice id.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Run,
+    RunUngranted,
+    Never,
+    Skip,
 }
 
 /// Decides the script options for `planned` without asking. Without `AppState`, a script
@@ -347,15 +408,19 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
     let store = ScriptTrust::load(&path).ok();
     // Every options value below is cloned from this base, so each scripts-on path carries
     // the collection's grants.
-    let off = limited(secs)
+    let on = limited(secs)
+        .enabled(true)
         .packages(store.as_ref().is_some_and(|s| s.packages(&root)))
         .files(store.as_ref().map_or(ScriptFs::Off, |s| s.script_fs(&root)));
-    let mut on = off.clone().enabled(true);
+    // Scripts that run without the grants, and scripts off, carry no grants at all.
+    let plain = on.clone().packages(false).files(ScriptFs::Off);
+    let off = plain.clone().enabled(false);
     let decision = store.as_ref().and_then(|s| s.decision(&root));
     let texts = plan_script_texts(&planned.plan, &planned.context);
     let hashes: Vec<String> = texts.iter().map(|(_, t)| t.hash.clone()).collect();
     let step = gate(setting, decision, !texts.is_empty());
     let has_grant = on.allows_packages() || !matches!(on.script_fs(), ScriptFs::Off);
+    let mut grant = None;
     if let Some(store) = store.as_ref().filter(|_| has_grant) {
         // Packages and files go only to texts a human accepted, and module loads are held to
         // the stored record; any other text runs without them.
@@ -365,10 +430,10 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
             .filter(|(_, t)| matches!(t.kind, ScriptTextKind::Script { .. }))
             .cloned()
             .collect();
-        let review_empty = segments.is_empty() || grant_review(store, &canon, &segments).is_empty();
+        let review = grant_review(store, &canon, &segments);
+        let review_empty = segments.is_empty() || review.is_empty();
         let approved = store.approved(&root);
         let all_approved = !hashes.is_empty() && hashes.iter().all(|h| approved.contains(h));
-        let plain = on.clone().packages(false).files(ScriptFs::Off);
         let granted = |opts: ScriptOptions| {
             let guard = ModuleGuard::new(store.module_record(&canon));
             Gated {
@@ -383,8 +448,17 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
                 return Prepared::Ready(granted(on.only_approved(approved)));
             }
             GrantStep::Review => return Prepared::Ready(Gated::plain(plain)),
-            // The trust question can only run scripts without grants for now.
-            GrantStep::Ask { .. } => on = plain,
+            GrantStep::Ask { grants } => {
+                grant = Some(GrantPart {
+                    segments: segments.iter().map(|(_, t)| t.hash.clone()).collect(),
+                    granted: store.granted(&canon),
+                    record: store.module_record(&canon),
+                    canon,
+                    review,
+                    plain,
+                    shown: grants,
+                });
+            }
         }
     } else {
         match step {
@@ -416,6 +490,7 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
         on,
         scratch,
         about,
+        grant,
     }))
 }
 
@@ -432,35 +507,62 @@ impl TrustQuestion {
             on,
             scratch,
             about,
+            grant,
         } = self;
-        let Ok(answer) = window.update(cx, |_, window, cx| {
-            let about = about.iter().map(|(kind, text)| (kind, text.as_str()));
-            ask(trust_question_about(scratch, about), window, cx)
+        // The grant part opens the scrolling grant view; otherwise the question is today's.
+        let question = match &grant {
+            Some(part) if part.shown => grant_question(trust_question_for(scratch)),
+            _ => {
+                let about = about.iter().map(|(kind, text)| (kind, text.as_str()));
+                trust_question_about(scratch, about)
+            }
+        };
+        let ids: Vec<&'static str> = question.choices.iter().map(|c| c.id).collect();
+        let Ok(answer) = window.update(cx, |_, window, cx| match &grant {
+            Some(part) if part.shown => {
+                let view = GrantView::from_review(&part.review);
+                script_grant_dialog::open(question, view, window, cx)
+            }
+            _ => ask(question, window, cx),
         }) else {
             return Gated::plain(off);
         };
         let Ok(answer) = answer.recv().await else {
             return Gated::plain(off);
         };
-        let run = answer == RUN;
-        // Only Run and Never store anything; Don't run and Escape skip this send alone. A
-        // failed write still answers this send, but the views must not show it as stored.
-        let mut stored = if run {
-            Some(ScriptDecision::Allowed)
-        } else if answer == NEVER {
-            Some(ScriptDecision::Blocked)
-        } else {
-            None
+        let answer = match ids.get(answer).copied() {
+            Some("script-trust-run") => Answer::Run,
+            Some("script-trust-run-ungranted") => Answer::RunUngranted,
+            Some("script-trust-never") => Answer::Never,
+            _ => Answer::Skip,
         };
-        if stored.is_some()
-            && let Err(e) = record(&path, &root, run, hashes.iter().map(String::as_str))
-        {
-            stored = None;
-            let text = format!("Could not save your script choice: {e}");
-            let _ = window.update(cx, |_, window, cx| {
-                let toast = crate::ui::kind_toast(crate::ui::ToastKind::Error, text);
-                window.push_notification(toast, cx);
+        // Run accepts the segments and every module change along with the decision.
+        let accepted = grant
+            .as_ref()
+            .filter(|_| answer == Answer::Run)
+            .map(|part| {
+                let record = accepted_record(&part.record, &part.review.modules);
+                (part, record)
             });
+        // Only the run answers and Never store anything; Don't run and Escape skip this send
+        // alone. A failed write still answers this send, but the views must not show it.
+        let mut stored = match answer {
+            Answer::Run | Answer::RunUngranted => Some(ScriptDecision::Allowed),
+            Answer::Never => Some(ScriptDecision::Blocked),
+            Answer::Skip => None,
+        };
+        if stored.is_some() {
+            let granting = accepted
+                .as_ref()
+                .map(|(part, record)| (part.canon.as_path(), part.segments.as_slice(), record));
+            if let Err(e) = record(&path, &root, answer, &hashes, granting) {
+                stored = None;
+                let text = format!("Could not save your script choice: {e}");
+                let _ = window.update(cx, |_, window, cx| {
+                    let toast = crate::ui::kind_toast(crate::ui::ToastKind::Error, text);
+                    window.push_notification(toast, cx);
+                });
+            }
         }
         // Views of the trust file follow the approvals model, so the answer shows at once.
         cx.update(|cx| {
@@ -472,25 +574,46 @@ impl TrustQuestion {
                 });
             }
         });
-        Gated::plain(if run { on } else { off })
+        match (answer, accepted) {
+            (Answer::Run, Some((part, record))) => {
+                let mut granted = part.granted.clone();
+                granted.extend(part.segments.iter().cloned());
+                let guard = ModuleGuard::new(record);
+                Gated {
+                    scripts: on.grants_only(granted, guard.clone()),
+                    admitted: Admitted(Some((path, part.canon.clone(), guard))),
+                }
+            }
+            (Answer::Run, None) => Gated::plain(on),
+            (Answer::RunUngranted, _) => {
+                Gated::plain(grant.as_ref().map_or(off, |part| part.plain.clone()))
+            }
+            _ => Gated::plain(off),
+        }
     }
 }
 
-// Updates under the trust file's lock so entries written elsewhere survive; a store that
-// fails to load is never overwritten.
-fn record<'a>(
+// Every write of one answer, under the trust file's lock so entries written elsewhere
+// survive; a store that fails to load is never overwritten. `granting` is the canonical root,
+// the segment hashes and the accepted module record of a Run in a granted collection.
+fn record(
     path: &Path,
     root: &Path,
-    run: bool,
-    hashes: impl Iterator<Item = &'a str>,
+    answer: Answer,
+    hashes: &[String],
+    granting: Option<(&Path, &[String], &ModuleRecord)>,
 ) -> Result<(), apinata_core::TrustError> {
-    ScriptTrust::update(path, |store| {
-        if run {
+    ScriptTrust::update(path, |store| match answer {
+        Answer::Run | Answer::RunUngranted => {
             store.set_decision(root, Some(ScriptDecision::Allowed));
-            store.approve(root, hashes);
-        } else {
-            store.set_decision(root, Some(ScriptDecision::Blocked));
+            store.approve(root, hashes.iter().map(String::as_str));
+            if let Some((canon, segments, modules)) = granting {
+                store.grant(canon, segments);
+                store.record_modules(canon, modules);
+            }
         }
+        Answer::Never => store.set_decision(root, Some(ScriptDecision::Blocked)),
+        Answer::Skip => {}
     })
 }
 

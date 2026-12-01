@@ -4,9 +4,14 @@
 use crate::script_capabilities::{grant, scripted_collection};
 use crate::support;
 
-use apinata_app::script_gate::{Gate, GrantStep, grant_step};
+use apinata_app::script_gate::{
+    GRANT_PARAGRAPH, Gate, GrantStep, grant_question, grant_step, trust_question,
+};
+use apinata_core::ScriptDecision;
 use apinata_core::{RefusalReason, ScriptCapability, ScriptFs, ScriptTrust, script_hash};
+use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 use support::*;
 use wiremock::ResponseTemplate;
 
@@ -106,4 +111,124 @@ fn an_undecided_approved_and_granted_script_runs_without_asking(cx: &mut TestApp
     let result = finished(cx, &model);
     assert_eq!(refused(&result), []);
     assert_eq!(trust(&s).decision(&s.root), None);
+}
+
+pub(crate) fn click(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    cx.update_window(s.win, |_, w, cx| w.click(id, cx)).unwrap();
+    frame(cx, s.win);
+}
+
+#[test]
+fn the_grant_part_keeps_the_title_and_offers_both_runs() {
+    let plain = trust_question();
+    let ask = grant_question(trust_question());
+    assert_eq!(ask.title, plain.title);
+    let detail = ask.detail.as_deref().unwrap();
+    assert_eq!(
+        detail,
+        format!("{}\n\n{GRANT_PARAGRAPH}", plain.detail.as_deref().unwrap())
+    );
+    assert!(GRANT_PARAGRAPH.starts_with("This collection lets its scripts load packages"));
+    let ids: Vec<&str> = ask.choices.iter().map(|c| c.id).collect();
+    assert_eq!(
+        ids,
+        [
+            "script-trust-run",
+            "script-trust-run-ungranted",
+            "script-trust-never",
+            "script-trust-skip"
+        ]
+    );
+    let labels: Vec<&str> = ask.choices.iter().map(|c| c.label.as_ref()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Run with packages and files",
+            "Run without packages and files",
+            "Never for this collection",
+            "Don't run",
+        ]
+    );
+    assert_eq!((ask.default, ask.cancel), (3, 3));
+}
+
+#[gpui_kit::test]
+fn an_approved_but_ungranted_script_asks_with_the_grant_part(cx: &mut TestAppContext) {
+    let (_server, _col, s) = setup(cx, false, true, false);
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-trust-run-ungranted"));
+    assert!(present(cx, s.win, ("script-grant-script", 0usize)));
+    cx.simulate_keystrokes(s.win, "escape");
+    finished(cx, &model);
+    assert_eq!(trust(&s).decision(&s.root), None);
+}
+
+#[gpui_kit::test]
+fn run_without_packages_and_files_runs_the_scripts_without_grants(cx: &mut TestAppContext) {
+    let (_server, _col, s) = setup(cx, false, false, false);
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-trust-run-ungranted"));
+    click(cx, &s, "script-trust-run-ungranted");
+    let result = finished(cx, &model);
+    // The refusal proves the script ran, and ran without file access.
+    assert_eq!(
+        refused(&result),
+        [(ScriptCapability::Files, RefusalReason::NotGranted)]
+    );
+    let t = trust(&s);
+    assert_eq!(t.decision(&s.root), Some(ScriptDecision::Allowed));
+    assert!(t.is_approved(&s.root, &script_hash(READS)));
+    assert!(!t.granted(&s.root).contains(&script_hash(READS)));
+}
+
+#[gpui_kit::test]
+fn run_on_the_trust_question_grants_the_scripts(cx: &mut TestAppContext) {
+    let (_server, _col, s) = setup(cx, false, false, false);
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-trust-run"));
+    click(cx, &s, "script-trust-run");
+    let result = finished(cx, &model);
+    assert_eq!(refused(&result), []);
+    let t = trust(&s);
+    assert_eq!(t.decision(&s.root), Some(ScriptDecision::Allowed));
+    assert!(t.granted(&s.root).contains(&script_hash(READS)));
+}
+
+#[gpui_kit::test]
+fn a_blocked_collection_gets_options_without_grants(cx: &mut TestAppContext) {
+    use apinata_app::script_gate::{Prepared, prepare};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (_server, _col, s) = setup(cx, false, false, false);
+    ScriptTrust::update(s.files.path().join("script-trust.json"), |t| {
+        t.set_decision(&s.root, Some(ScriptDecision::Blocked))
+    })
+    .unwrap();
+    let collection = apinata_core::Collection::open(&s.root).unwrap();
+    let planned = apinata_app::command::Planned {
+        plan: collection.plan(&s.root.join("a.yml")).unwrap(),
+        context: apinata_core::VarContext::new(&collection, apinata_core::ContextOptions::new())
+            .unwrap(),
+    };
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    let root = s.root.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            let opts = match prepare(root, &planned, cx) {
+                Prepared::Ready(gated) => Some(gated.scripts),
+                Prepared::Ask(_) => None,
+            };
+            *out.borrow_mut() = Some(opts);
+        })
+        .detach()
+    });
+    cx.run_until_parked();
+    let opts = slot
+        .take()
+        .unwrap()
+        .expect("a blocked collection asks nothing");
+    assert!(!opts.is_enabled());
+    assert!(!opts.allows_packages());
+    assert!(matches!(opts.script_fs(), ScriptFs::Off));
 }
