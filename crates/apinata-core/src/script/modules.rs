@@ -35,15 +35,16 @@ pub(crate) fn installer(
         let guard = guard.clone();
         let load = move |ctx: Ctx<'_>, name: String| {
             let loaded = load(&ctx, &load_root, &name)?;
-            match &guard {
-                Some(guard) => held(&ctx, &load_root, &name, loaded, guard, || {
+            match (&guard, loaded) {
+                (Some(guard), loaded) => held(&ctx, &load_root, &name, loaded, guard, || {
                     loading.refuse_capability(CapabilityRefusal::new(
                         ScriptCapability::Files,
                         phase,
                         RefusalReason::Unreviewed,
                     ))
                 }),
-                None => Ok(loaded.json),
+                (None, Some(loaded)) => Ok(loaded.json),
+                (None, None) => Err(missing(&ctx, &name)),
             }
         };
         modules.set("load", Function::new(ctx.clone(), load)?)?;
@@ -53,20 +54,20 @@ pub(crate) fn installer(
     })
 }
 
-/// Holds a loaded module to the guard's record: it is keyed under the root by `./<name>` as
-/// written and its file, and a change in either is refused through `refuse`. The answer passes
-/// through unchanged when both match.
+/// Holds a module load (`None` when nothing was found) to the guard's record: it is keyed under
+/// the root by `./<name>` as written and its file, and a change in either is refused through
+/// `refuse`. Otherwise the module's answer, or the miss, passes through unchanged.
 fn held(
     ctx: &Ctx<'_>,
     root: &Path,
     name: &str,
-    answer: Loaded,
+    answer: Option<Loaded>,
     guard: &ModuleGuard,
     refuse: impl Fn(),
 ) -> rquickjs::Result<String> {
     let scope = FileScope::new(root, FileAccess::Collection);
     let Some(rel) = scope.relative(Path::new(name)).map(slashed) else {
-        return Ok(answer.json);
+        return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     };
     let specifier = format!("./{rel}");
     let path = if Path::new(&rel).extension().is_none() {
@@ -74,10 +75,16 @@ fn held(
     } else {
         rel
     };
-    let same = guard.check_resolution("", &specifier, Some(&path))
-        && guard.check_file(&path, Some(&digest(&answer.bytes)));
+    // A miss is recorded too, so a module added after review is refused on first sight.
+    let same = match &answer {
+        Some(found) => {
+            guard.check_resolution("", &specifier, Some(&path))
+                && guard.check_file(&path, Some(&digest(&found.bytes)))
+        }
+        None => guard.check_resolution("", &specifier, None),
+    };
     if same {
-        return Ok(answer.json);
+        return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     }
     refuse();
     let message = format!("{specifier} changed since you allowed packages and files");
@@ -99,14 +106,19 @@ struct Loaded {
     bytes: Vec<u8>,
 }
 
-/// Reads module `name` (relative to `root`, or absolute) as JSON `{source, dir}`. The file is
-/// opened beneath the root in one lookup, so neither `..` nor a link can lead out of it.
-fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<Loaded> {
+/// The error a `require` of a local module that finds nothing throws.
+fn missing(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
+    Exception::throw_message(ctx, &format!("Cannot find module {name}"))
+}
+
+/// Reads module `name` (relative to `root`, or absolute) as JSON `{source, dir}`, or `None` when
+/// nothing is there. The file is opened beneath the root in one lookup, so neither `..` nor a
+/// link can lead out of it.
+fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<Option<Loaded>> {
     let mut file = PathBuf::from(name);
     if Path::new(name).extension().is_none() {
         file.as_mut_os_string().push(".js");
     }
-    let missing = || Exception::throw_message(ctx, &format!("Cannot find module {name}"));
     let unreadable =
         || Exception::throw_message(ctx, &format!("Error loading local module {name}"));
     let scope = FileScope::new(root, FileAccess::Collection);
@@ -119,7 +131,7 @@ fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<Loaded> {
     let found = root.join(&file).exists();
     let bytes = match read {
         Ok(bytes) if bytes.len() as u64 <= MAX_MODULE_BYTES => bytes,
-        _ if !found => return Err(missing()),
+        _ if !found => return Ok(None),
         Err(FileReadError::Outside) => {
             return Err(Exception::throw_message(
                 ctx,
@@ -135,7 +147,7 @@ fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<Loaded> {
         "dir": dir.to_string_lossy(),
     })
     .to_string();
-    Ok(Loaded { json, bytes })
+    Ok(Some(Loaded { json, bytes }))
 }
 
 /// `dir.join(name)` with `.` dropped and `..` popping its parent, without touching the disk.

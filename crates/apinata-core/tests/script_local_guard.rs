@@ -101,3 +101,23 @@ async fn a_granted_fs_write_to_a_loaded_module_is_refused_on_its_next_load() {
     assert_eq!(console(&result), ["log:v1", CHANGED]);
     assert_eq!(refused(&result), [UNREVIEWED]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_module_missing_when_reviewed_is_refused_once_it_appears() {
+    let dir = write_tree(&[("lib/sign.js", V1)]);
+    let (first, known) = guarded(
+        dir.path(),
+        &try_require("./lib/override"),
+        &ModuleRecord::new(),
+    )
+    .await;
+    assert_eq!(console(&first), ["log:Cannot find module ./lib/override"]);
+    assert_eq!(known.resolution("", "./lib/override"), Some(None));
+    std::fs::write(dir.path().join("lib/override.js"), V2).unwrap();
+    let (second, _) = guarded(dir.path(), &try_require("./lib/override"), &known).await;
+    assert_eq!(
+        console(&second),
+        ["log:./lib/override changed since you allowed packages and files"]
+    );
+    assert_eq!(refused(&second), [UNREVIEWED]);
+}
