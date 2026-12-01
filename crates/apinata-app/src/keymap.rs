@@ -61,6 +61,8 @@ actions!(
         OpenEnvironments,
         /// Opens the settings tab of the current collection.
         OpenCollectionSettings,
+        /// Opens the Script trust settings of the current collection.
+        OpenScriptSettings,
         /// Opens the runner of the current collection.
         RunCollection,
         /// Opens the runner of the active request's folder, or of the current collection.

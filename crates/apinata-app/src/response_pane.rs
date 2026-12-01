@@ -15,11 +15,11 @@ use std::time::{Duration, SystemTime};
 
 use apinata_core::sse::{self, SseEvent};
 use apinata_core::{
-    AssertionOutcome, BodyState, Comparison, ConnectCause, ConnectHint, ConsoleEntry, ConsoleLevel,
-    CookieInfo, CookieOutcome, CookieRejection, ExecError, HOP_BODY_LIMIT, ItemPath, OAuth2Error,
-    Outcome, RequestResult, ResolveError, Response, RunError, ScriptPhase, SentRequest,
-    TestOutcome, UndefinedHint, Verdict, header_description, is_credential_header,
-    is_credential_name, mask_response_header,
+    AssertionOutcome, BodyState, CapabilityRefusal, Comparison, ConnectCause, ConnectHint,
+    ConsoleEntry, ConsoleLevel, CookieInfo, CookieOutcome, CookieRejection, ExecError,
+    HOP_BODY_LIMIT, ItemPath, OAuth2Error, Outcome, RefusalReason, RequestResult, ResolveError,
+    Response, RunError, ScriptCapability, ScriptPhase, SentRequest, TestOutcome, UndefinedHint,
+    Verdict, header_description, is_credential_header, is_credential_name, mask_response_header,
 };
 use gpui_kit::base::{ObservedElement, SelectableText};
 use gpui_kit::component::WindowExt as _;
@@ -58,6 +58,7 @@ use crate::diff_doc::DiffRow;
 use crate::download_model::DownloadModel;
 use crate::executor;
 use crate::follow_url::{OPEN_URL, OpenUrl, follow_target};
+use crate::keymap::OpenScriptSettings;
 use crate::kv_grid::{ActionShow, KvColumn, action_slot};
 use crate::last_response::{self, KeptAs, KeptSend, ResponseStore, StoreOp, Stored};
 use crate::live_stream::{self, EventFilter, EventRow, EventTimes, FilterSource};
@@ -287,6 +288,22 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
                 ..v
             }
         }
+    }
+}
+
+/// The notice for a refusal a setting can fix; `None` for the others.
+pub fn capability_notice(r: &CapabilityRefusal) -> Option<&'static str> {
+    match (r.capability(), r.reason()) {
+        (ScriptCapability::Packages, RefusalReason::NotGranted) => {
+            Some("A script tried to load a package, but packages are off for this collection.")
+        }
+        (ScriptCapability::Files, RefusalReason::NotGranted) => {
+            Some("A script tried to use files, but file access is off for this collection.")
+        }
+        (ScriptCapability::Files, RefusalReason::ReadOnly) => {
+            Some("A script tried to write a file, but this collection has no write folder.")
+        }
+        _ => None,
     }
 }
 
@@ -1808,6 +1825,52 @@ impl ResponsePane {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The finished send's capability notices, one per distinct capability and reason, in order.
+    pub fn capability_notices(&self, cx: &App) -> Vec<String> {
+        let Some(r) = done(self.send.read(cx)) else {
+            return Vec::new();
+        };
+        let mut notices: Vec<String> = Vec::new();
+        for text in r.capability_refusals().iter().filter_map(capability_notice) {
+            if !notices.iter().any(|n| n == text) {
+                notices.push(text.to_owned());
+            }
+        }
+        notices
+    }
+
+    // The capability notices with one link to the collection's Script trust settings, which
+    // is where every notice is fixed; `None` when nothing was refused.
+    fn capability_block(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let notices = self.capability_notices(cx);
+        if notices.is_empty() {
+            return None;
+        }
+        let rows = notices.into_iter().enumerate().map(|(ix, text)| {
+            div()
+                .id(("response-capability", ix))
+                .test_support()
+                .aria_label(text.clone())
+                .text_size(style::TEXT_SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        });
+        let link = Button::new("response-capability-settings")
+            .solid_ring(cx)
+            .link()
+            .small()
+            .label("Script settings")
+            .on_click(|_, window, cx| window.dispatch_action(OpenScriptSettings.boxed_clone(), cx));
+        Some(
+            v_flex()
+                .items_start()
+                .gap_1()
+                .children(rows)
+                .child(link)
+                .into_any_element(),
+        )
     }
 
     /// One title per hop: "<method> <url> <status>".
@@ -6148,7 +6211,18 @@ impl Render for ResponsePane {
                 if result.response.is_none()
                     && (!sent_without_response(result) || self.body_tab_shown()) =>
             {
-                self.under_history(self.error_element(e, cx), cx)
+                let error = self.error_element(e, cx);
+                // An uncaught refusal fails the send with no response, so its notice sits here.
+                let error = match self.capability_block(cx) {
+                    Some(block) => v_flex()
+                        .size_full()
+                        .gap_2()
+                        .child(div().flex_1().min_h_0().w_full().child(error))
+                        .child(div().ring_room(RingSides::LEFT).child(block))
+                        .into_any_element(),
+                    None => error,
+                };
+                self.under_history(error, cx)
             }
             (SendState::Done(result), _) => {
                 let result = Arc::clone(result);
@@ -6175,6 +6249,7 @@ impl Render for ResponsePane {
                             .text_color(cx.theme().muted_foreground)
                             .child(w)
                     }))
+                    .children(self.capability_block(cx))
                     .children(self.ask_again_button(&result, cx))
                     .child(self.tab_body(&result, error, window, cx));
                 v_flex()

@@ -1,5 +1,6 @@
-//! The "Script trust" settings of a collection: whether its scripts run and whether its requests
-//! may read files outside it, and what its scripts may reach beyond the sandbox, from the per-user script trust file, which this view edits in place.
+//! The "Script trust" settings of a collection: whether its scripts run, whether its requests
+//! may read files outside it, and which packages and files its scripts may reach. The view edits
+//! the per-user script trust file in place.
 
 use std::path::PathBuf;
 

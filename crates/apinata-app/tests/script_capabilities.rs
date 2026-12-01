@@ -2,10 +2,14 @@
 
 use crate::support;
 
+use apinata_app::config_editor::ConfigSection;
+use apinata_app::keymap::OpenScriptSettings;
 use apinata_app::persist::Paths;
+use apinata_app::response_pane::ResponsePane;
+use apinata_app::tabs::TabKind;
 use apinata_core::{Outcome, RefusalReason, ScriptCapability, ScriptFs, ScriptTrust};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
 use std::path::Path;
 use support::*;
 use wiremock::ResponseTemplate;
@@ -130,4 +134,105 @@ fn a_broken_trust_file_grants_no_packages_or_file_access(cx: &mut TestAppContext
             (ScriptCapability::Packages, RefusalReason::NotGranted),
         ]
     );
+}
+
+fn pane_after_send(
+    cx: &mut TestAppContext,
+    code: &str,
+    fs: ScriptFs,
+) -> (
+    Started,
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<ResponsePane>,
+    tempfile::TempDir,
+) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = scripted_collection(&server.uri(), code);
+    let root = col.path().to_path_buf();
+    let s = started_with(cx, &col, |p| grant(p, &root, false, fs));
+    let model = sender(cx, &s.ws);
+    support::init(cx);
+    let m = model.clone();
+    let (win, pane) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(m, w, cx))
+            })
+        })
+        .unwrap();
+    model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx));
+    finished(cx, &model);
+    frame(cx, win);
+    (s, win, pane, col)
+}
+
+#[gpui_kit::test]
+fn a_refused_read_shows_one_notice_and_the_settings_link(cx: &mut TestAppContext) {
+    let code = "try { require('fs').readFileSync('data.txt') } catch (e) {} try { require('fs').existsSync('data.txt') } catch (e) {}";
+    let (_s, win, pane, _col) = pane_after_send(cx, code, ScriptFs::Off);
+    assert_eq!(
+        pane.read_with(cx, |p, cx| p.capability_notices(cx)),
+        ["A script tried to use files, but file access is off for this collection."]
+    );
+    assert!(present(cx, win, ("response-capability", 0usize)));
+    assert!(!present(cx, win, ("response-capability", 1usize)));
+    assert!(present(cx, win, "response-capability-settings"));
+}
+
+#[gpui_kit::test]
+fn an_uncaught_refusal_shows_the_notice_beside_the_error(cx: &mut TestAppContext) {
+    let code = "require('fs').readFileSync('data.txt')";
+    let (_s, win, pane, _col) = pane_after_send(cx, code, ScriptFs::Off);
+    assert_eq!(
+        pane.read_with(cx, |p, cx| p.capability_notices(cx)),
+        ["A script tried to use files, but file access is off for this collection."]
+    );
+    assert!(present(cx, win, ("response-capability", 0usize)));
+    assert!(present(cx, win, "response-capability-settings"));
+}
+
+#[gpui_kit::test]
+fn a_write_under_a_read_grant_says_there_is_no_write_folder(cx: &mut TestAppContext) {
+    let code = "try { require('fs').writeFileSync('out/a.txt', 'x') } catch (e) {}";
+    let (_s, _win, pane, _col) = pane_after_send(cx, code, ScriptFs::Read);
+    assert_eq!(
+        pane.read_with(cx, |p, cx| p.capability_notices(cx)),
+        ["A script tried to write a file, but this collection has no write folder."]
+    );
+}
+
+#[gpui_kit::test]
+fn a_send_without_refusals_shows_no_notice(cx: &mut TestAppContext) {
+    let (_s, win, pane, _col) = pane_after_send(cx, "bru.setVar('a', 1)", ScriptFs::Off);
+    assert!(
+        pane.read_with(cx, |p, cx| p.capability_notices(cx))
+            .is_empty()
+    );
+    assert!(!present(cx, win, "response-capability-settings"));
+}
+
+#[gpui_kit::test]
+fn open_script_settings_lands_on_the_script_trust_section(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://127.0.0.1:9/ok")),
+    ]);
+    let s = started(cx, &col);
+    cx.dispatch_action(s.win, OpenScriptSettings);
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let (kind, tab) = s.ws.read_with(cx, |w, _| {
+        let t = w.tabs().active().unwrap();
+        (t.kind.clone(), t.id)
+    });
+    assert_eq!(kind, TabKind::Collection);
+    let ed = s
+        .shell
+        .read_with(cx, |v, cx| {
+            v.tab_area().read(cx).config_editor(tab).cloned()
+        })
+        .unwrap();
+    assert_eq!(ed.read_with(cx, |e, _| e.section()), ConfigSection::Scripts);
+    assert!(present(cx, s.win, "script-packages"));
 }
