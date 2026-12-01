@@ -197,6 +197,16 @@ fn match_subpath<'a>(
     })
 }
 
+/// Whether `require` reads `name` as a path rather than a package name: `.`, `..`, names
+/// starting `./` or `../`, and absolute paths, a leading `/` counting as absolute everywhere.
+pub(crate) fn is_path_name(name: &str) -> bool {
+    matches!(name, "." | "..")
+        || name.starts_with("./")
+        || name.starts_with("../")
+        || name.starts_with('/')
+        || Path::new(name).is_absolute()
+}
+
 /// Extensions tried after a name as written, in Node's order.
 const FILE_EXTENSIONS: [&str; 4] = [".js", ".cjs", ".json", ".node"];
 
@@ -209,9 +219,7 @@ impl NodeModules {
         name: &str,
         from: Option<&Path>,
     ) -> Result<Resolved, ResolveError> {
-        let relative =
-            matches!(name, "." | "..") || name.starts_with("./") || name.starts_with("../");
-        if relative || Path::new(name).is_absolute() {
+        if is_path_name(name) {
             let from = from.ok_or(ResolveError::InvalidName)?;
             let target = normalise(&from.join(name));
             if target == self.dir || !target.starts_with(&self.dir) {

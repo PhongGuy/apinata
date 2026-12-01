@@ -10,7 +10,9 @@ use serde_json::json;
 use super::engine::Installer;
 use super::host::HostState;
 use super::modules::MAX_MODULE_BYTES;
-use super::package_resolve::{ModuleKind, NodeModules, ResolveError, open_regular_nofollow};
+use super::package_resolve::{
+    ModuleKind, NodeModules, ResolveError, is_path_name, open_regular_nofollow,
+};
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptPhase};
 
 const PACKAGES_JS: &str = include_str!("packages.js");
@@ -89,8 +91,7 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool
 /// a bare name names the grant, recorded only when the collection has a `node_modules` so a
 /// mistyped name in a collection without packages raises no grant notice.
 fn not_granted(root: &Path, name: &str, refuse: &dyn Fn(RefusalReason)) -> String {
-    let path = name.starts_with('.') || Path::new(name).is_absolute();
-    let detail = if path {
+    let detail = if is_path_name(name) {
         ""
     } else {
         if std::fs::symlink_metadata(root.join("node_modules")).is_ok() {
@@ -236,5 +237,38 @@ mod tests {
         let message = "Cannot find module node_modules/gone/index.js";
         let expected = json!({ "e": message, "code": "MODULE_NOT_FOUND" });
         assert_eq!(answer, expected.to_string());
+    }
+
+    /// Answers `not_granted` for `name` in a collection that has a `node_modules`, with the
+    /// number of grant refusals it recorded.
+    fn without_grant(name: &str) -> (String, usize) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("node_modules")).expect("mkdir");
+        let refused = std::cell::Cell::new(0);
+        let answer = not_granted(dir.path(), name, &|reason| {
+            assert_eq!(reason, RefusalReason::NotGranted);
+            refused.set(refused.get() + 1);
+        });
+        let message: serde_json::Value = serde_json::from_str(&answer).expect("json");
+        (
+            message["e"].as_str().expect("message").to_owned(),
+            refused.get(),
+        )
+    }
+
+    #[test]
+    fn without_the_grant_a_dotted_bare_name_names_the_grant() {
+        let notice = "Cannot find module .foo: packages are not enabled for this collection";
+        assert_eq!(without_grant(".foo"), (notice.to_owned(), 1));
+        assert_eq!(
+            without_grant("./x"),
+            ("Cannot find module ./x".to_owned(), 0)
+        );
+        assert_eq!(without_grant(".."), ("Cannot find module ..".to_owned(), 0));
+    }
+
+    #[test]
+    fn without_the_grant_a_leading_slash_is_a_path_on_every_platform() {
+        assert_eq!(without_grant("/x"), ("Cannot find module /x".to_owned(), 0));
     }
 }

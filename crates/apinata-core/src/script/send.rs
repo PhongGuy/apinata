@@ -1,4 +1,4 @@
-//! `bru.sendRequest` and `axios`: an async host function that sends a script's request through
+//! `bru.sendRequest`, `axios` and `node-fetch`: an async host function that sends a script's request through
 //! the run's executor and guard, wrapped by `send.js`.
 
 use std::sync::{Arc, PoisonError};
@@ -17,7 +17,8 @@ use crate::session_log::SendSource;
 
 const SEND_JS: &str = include_str!("send.js");
 
-/// The config `send.js` normalised from axios's: headers in order, `timeout` in milliseconds.
+/// The config `send.js` normalised from axios's or fetch's: headers in order, `timeout` in
+/// milliseconds, and `raw` asking for the body text in place of axios's parsed `data`.
 #[derive(Deserialize)]
 struct Config {
     method: String,
@@ -25,6 +26,8 @@ struct Config {
     headers: Vec<(String, String)>,
     body: Option<String>,
     timeout: Option<f64>,
+    #[serde(default)]
+    raw: bool,
 }
 
 /// Installs `__send` and `send.js`, which builds `bru.sendRequest` over it.
@@ -40,7 +43,8 @@ pub(crate) fn installer(state: Arc<HostState>) -> Installer {
     })
 }
 
-/// `{"v": {status, statusText, headers, data}}` for any response, or `{"e": message}`.
+/// `{"v": {status, statusText, headers, data}}` for any response (`text` for `data` when the
+/// config is `raw`), or `{"e": message}`.
 async fn answer(state: &HostState, config: &str) -> String {
     match send(state, config).await {
         Ok(response) => json!({ "v": response }),
@@ -63,6 +67,7 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .timeout
         .filter(|ms| ms.is_finite() && *ms > 0.0)
         .map(super::timers::wait);
+    let raw = config.raw;
     let request = ScriptSend {
         method: config.method,
         url: config.url,
@@ -95,12 +100,17 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
             record_refusal(state, &e);
             e.to_string()
         })?;
-    Ok(json!({
+    let mut answer = json!({
         "status": response.status(),
         "statusText": response.status_text(),
         "headers": response.headers_value(),
-        "data": response.body_value(),
-    }))
+    });
+    if raw {
+        answer["text"] = Value::String(response.text().to_owned());
+    } else {
+        answer["data"] = response.body_value();
+    }
+    Ok(answer)
 }
 
 /// Keeps a host policy refusal of `error` on the send's state, once per host and proxy.

@@ -1,5 +1,5 @@
-// Builds `bru.sendRequest`, `axios` and `require("axios")` over the async host send, which it
-// takes off the global object. The shared `send` stays on `__apinata` for later libraries.
+// Builds `bru.sendRequest`, `axios` and `node-fetch` over the async host send, which it takes
+// off the global object. The shared `send` stays on `__apinata` for later libraries.
 (() => {
   const host = globalThis.__send;
   delete globalThis.__send;
@@ -69,9 +69,114 @@
   }
   globalThis.axios = axios;
 
+  // node-fetch's header bag: names lower-cased, each holding its values in order, read back in
+  // name order with repeats joined by ", " except through `raw()`.
+  class Headers {
+    constructor(init) {
+      this._map = new Map();
+      if (init instanceof Headers) init.forEach((value, name) => this.append(name, value));
+      else if (Array.isArray(init)) for (const [name, value] of init) this.append(name, value);
+      else if (init) {
+        for (const [name, value] of Object.entries(init)) {
+          if (value !== undefined && value !== null) this.append(name, value);
+        }
+      }
+    }
+    append(name, value) {
+      const key = String(name).toLowerCase();
+      const list = this._map.get(key) || [];
+      list.push(String(value));
+      this._map.set(key, list);
+    }
+    set(name, value) { this._map.set(String(name).toLowerCase(), [String(value)]); }
+    delete(name) { this._map.delete(String(name).toLowerCase()); }
+    has(name) { return this._map.has(String(name).toLowerCase()); }
+    get(name) {
+      const list = this._map.get(String(name).toLowerCase());
+      return list ? list.join(", ") : null;
+    }
+    raw() {
+      const out = {};
+      for (const [name, list] of this._map) out[name] = list.slice();
+      return out;
+    }
+    *entries() {
+      for (const name of [...this._map.keys()].sort()) yield [name, this.get(name)];
+    }
+    *keys() { for (const [name] of this.entries()) yield name; }
+    *values() { for (const [, value] of this.entries()) yield value; }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(cb, thisArg) {
+      for (const [name, value] of this.entries()) cb.call(thisArg, value, name, this);
+    }
+  }
+
+  const BINARY = "binary bodies are not supported";
+  const fetchError = (message) => {
+    const e = new Error(message);
+    e.name = "FetchError";
+    e.type = "system";
+    return e;
+  };
+
+  // node-fetch over the same host send, asking for the body as text. Every status resolves;
+  // only a host error rejects. A body gets node-fetch's default type unless one was given.
+  const fetch = async (url, init) => {
+    init = init || {};
+    const headers = new Headers(init.headers);
+    const config = {
+      method: String(init.method || "get").toUpperCase(),
+      url: typeof url === "string" ? url : String(url && url.href !== undefined ? url.href : url),
+      raw: true,
+    };
+    const body = init.body;
+    if (body !== undefined && body !== null) {
+      if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) throw new Error(BINARY);
+      // `URLSearchParams` is installed after this file, so it is looked up per call.
+      const form = typeof URLSearchParams === "function" && body instanceof URLSearchParams;
+      if (!headers.has("content-type")) {
+        headers.set(
+          "Content-Type",
+          form ? "application/x-www-form-urlencoded;charset=UTF-8" : "text/plain;charset=UTF-8",
+        );
+      }
+      config.body = String(body);
+    }
+    config.headers = [...headers.entries()];
+    if (init.timeout) config.timeout = Number(init.timeout);
+    const answer = JSON.parse(await host(JSON.stringify(config)));
+    if ("e" in answer) throw fetchError(answer.e);
+    const res = answer.v;
+    const received = new Headers();
+    for (const [name, value] of Object.entries(res.headers)) {
+      for (const one of Array.isArray(value) ? value : [value]) received.append(name, one);
+    }
+    const refuse = async () => {
+      throw new Error(BINARY);
+    };
+    return {
+      status: res.status,
+      ok: res.status >= 200 && res.status < 300,
+      statusText: res.statusText,
+      url: config.url,
+      headers: received,
+      text: async () => res.text,
+      json: async () => JSON.parse(res.text),
+      arrayBuffer: refuse,
+      blob: refuse,
+    };
+  };
+  fetch.default = fetch;
+  fetch.Headers = Headers;
+
   // Each library answers its own module names and hands the rest to the previous `require`.
   const previous = globalThis.require;
-  globalThis.require = (name) => (String(name) === "axios" ? axios : previous(name));
+  globalThis.require = (name) => {
+    name = String(name);
+    if (name === "axios") return axios;
+    if (name === "node-fetch") return fetch;
+    return previous(name);
+  };
 
   __apinata.send = send;
 })();
