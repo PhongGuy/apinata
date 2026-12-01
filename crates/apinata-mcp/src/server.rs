@@ -2310,11 +2310,12 @@ impl ApinataServer {
             on_event,
         ));
         let token = context.meta.get_progress_token();
-        // Progress counts whole seconds and never repeats one, so it only ever rises.
+        // Progress counts whole seconds and never repeats one, so it only ever rises; ticks in
+        // the grace period after the duration stay at the total.
         let mut last_sent = None;
         while let Some(s) = ticks.recv().await {
             let Some(token) = &token else { continue };
-            let secs = s.elapsed.as_secs();
+            let secs = s.elapsed.as_secs().min(args.duration_secs);
             if last_sent == Some(secs) {
                 continue;
             }

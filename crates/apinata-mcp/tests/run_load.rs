@@ -89,6 +89,7 @@ async fn a_host_found_only_after_the_token_fetch_is_refused_as_not_local() {
         "{err}"
     );
     assert!(!err.contains("confirmed"), "{err}");
+    assert!(!err.contains("api.remote.test"), "{err}");
     assert!(server.inbox().pending().expect("inbox").is_empty());
 }
 
@@ -130,6 +131,21 @@ async fn a_local_scripted_run_asks_for_script_approval() {
         .await;
     assert!(err.contains("scripts need approval"), "{err}");
     assert_eq!(server.inbox().pending_scripts().expect("inbox").len(), 1);
+    assert!(s.received_requests().await.expect("recorded").is_empty());
+}
+
+#[tokio::test]
+async fn a_bad_ramp_up_is_refused_before_the_script_gate() {
+    let s = ok_mock().await;
+    let server = start_one(&scripted(&format!("{}/ok", s.uri()))).await;
+    let err = server
+        .err(
+            "run_load",
+            json!({"path": "", "users": 1, "duration_secs": 5, "ramp_up_secs": 5}),
+        )
+        .await;
+    assert_eq!(err, "`ramp_up_secs` must be shorter than `duration_secs`");
+    assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
     assert!(s.received_requests().await.expect("recorded").is_empty());
 }
 
@@ -250,6 +266,7 @@ async fn each_tick_reports_progress() {
     for pair in progress.windows(2) {
         assert!(pair[1].progress > pair[0].progress, "{progress:?}");
     }
+    assert!(progress.iter().all(|p| p.progress <= 3.0), "{progress:?}");
     let last = progress.last().expect("one");
     assert_eq!(last.total, Some(3.0));
     let message = last.message.as_deref().expect("message");

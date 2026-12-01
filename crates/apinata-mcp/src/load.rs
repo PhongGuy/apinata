@@ -72,6 +72,10 @@ impl LoadArgs {
                 "`duration_secs` must be 1 to {MCP_MAX_DURATION_SECS}"
             ));
         }
+        // Core refuses this too, but only after the script gate has filed its approval.
+        if self.ramp_up_secs >= self.duration_secs {
+            return Err("`ramp_up_secs` must be shorter than `duration_secs`".to_owned());
+        }
         let mut options = LoadOptions::new(self.users)
             .duration(Duration::from_secs(self.duration_secs))
             .ramp_up(Duration::from_secs(self.ramp_up_secs));
@@ -186,6 +190,10 @@ mod tests {
             (
                 json!({"path": "", "users": 1, "duration_secs": 301}),
                 "`duration_secs` must be 1 to 300",
+            ),
+            (
+                json!({"path": "", "users": 1, "duration_secs": 5, "ramp_up_secs": 5}),
+                "`ramp_up_secs` must be shorter than `duration_secs`",
             ),
             (
                 json!({"path": "", "users": 1, "duration_secs": 5, "iterations": 0}),
