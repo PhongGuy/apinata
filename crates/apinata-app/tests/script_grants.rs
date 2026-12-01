@@ -232,3 +232,78 @@ fn a_blocked_collection_gets_options_without_grants(cx: &mut TestAppContext) {
     assert!(!opts.allows_packages());
     assert!(matches!(opts.script_fs(), ScriptFs::Off));
 }
+
+// A question that never listed the module changes must not accept them: an expression-only
+// send in a granted collection leaves the record alone, so the next granted send still reviews.
+#[gpui_kit::test]
+fn an_expression_only_run_does_not_accept_unseen_module_changes(cx: &mut TestAppContext) {
+    use apinata_app::script_gate::{Prepared, prepare};
+    use apinata_core::{ModuleRecord, module_changes};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let a = format!(
+        "{}runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"${{1+1}}\"\n",
+        request("a", &format!("{}/ok", server.uri()))
+    );
+    let b = format!(
+        "{}runtime:\n  scripts:\n    - type: before-request\n      code: \"{READS}\"\n",
+        request("b", &format!("{}/ok", server.uri()))
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &a),
+        ("b.yml", &b),
+        ("data.txt", "d"),
+        ("lib/m.js", "module.exports = 2;"),
+    ]);
+    let canon = std::fs::canonicalize(col.path()).unwrap();
+    let mut rec = ModuleRecord::new();
+    rec.set_file("lib/m.js".into(), Some("0".repeat(64)));
+    let seeded = rec.clone();
+    let s = started_with(cx, &col, move |p| {
+        ScriptTrust::update(p.script_trust.clone(), |t| {
+            t.set_script_fs(&canon, ScriptFs::Read).unwrap();
+            t.grant(&canon, [script_hash(READS)]);
+            t.record_modules(&canon, &seeded);
+        })
+        .unwrap();
+    });
+    let canon = std::fs::canonicalize(&s.root).unwrap();
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    wait_real(cx, |cx| shows(cx, &s, "script-trust-run"));
+    assert!(!present(cx, s.win, ("script-grant-module", 0usize)));
+    click(cx, &s, "script-trust-run");
+    finished(cx, &model);
+    let t = trust(&s);
+    assert_eq!(t.decision(&s.root), Some(ScriptDecision::Allowed));
+    assert_eq!(t.module_record(&canon), rec);
+    assert!(!module_changes(&canon, &t.module_record(&canon)).is_empty());
+
+    // The granted script's send must not get file access without the module review.
+    let collection = apinata_core::Collection::open(&s.root).unwrap();
+    let planned = apinata_app::command::Planned {
+        plan: collection.plan(&s.root.join("b.yml")).unwrap(),
+        context: apinata_core::VarContext::new(&collection, apinata_core::ContextOptions::new())
+            .unwrap(),
+    };
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    let root = s.root.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            let files_off = match prepare(root, &planned, cx) {
+                Prepared::Ready(gated) => Some(matches!(gated.scripts.script_fs(), ScriptFs::Off)),
+                Prepared::Ask(_) => None,
+            };
+            *out.borrow_mut() = Some(files_off);
+        })
+        .detach()
+    });
+    cx.run_until_parked();
+    if let Some(files_off) = slot.take().expect("prepare finished") {
+        assert!(files_off, "the changed module was never reviewed");
+    }
+}

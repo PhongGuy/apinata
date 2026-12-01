@@ -536,12 +536,17 @@ impl TrustQuestion {
             Some("script-trust-never") => Answer::Never,
             _ => Answer::Skip,
         };
-        // Run accepts the segments and every module change along with the decision.
+        // Run accepts the segments along with the decision, and the module changes only when
+        // the question listed them; unseen changes stay under review.
         let accepted = grant
             .as_ref()
             .filter(|_| answer == Answer::Run)
             .map(|part| {
-                let record = accepted_record(&part.record, &part.review.modules);
+                let record = if part.shown {
+                    accepted_record(&part.record, &part.review.modules)
+                } else {
+                    part.record.clone()
+                };
                 (part, record)
             });
         // Only the run answers and Never store anything; Don't run and Escape skip this send
