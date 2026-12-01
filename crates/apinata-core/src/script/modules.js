@@ -104,7 +104,7 @@
   const previous = globalThis.require;
   const requireAny = (name) => {
     name = String(name);
-    if (name === "path") return path;
+    if (name === "path" || name === "node:path") return path;
     return isLocal(name) ? loadModule(name) : previous(name);
   };
   globalThis.require = requireAny;
