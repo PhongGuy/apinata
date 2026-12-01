@@ -787,8 +787,8 @@ the text report moves to stderr.
 | `3` | A usage error, an unconfirmed host, a blocked or unsupported request, or no request to run (nothing matched, or nothing loaded), all refused before anything is sent; or a report file that could not be written. |
 | `130` | Stopped with Ctrl+C; the partial report still prints. |
 
-Over MCP, `run_load` takes `users`, `duration_secs` (required), `iterations` and
-`ramp_up_secs`. It reaches local hosts only, reports progress about once a
+Over MCP, `run_load` requires `users` and `duration_secs`, and optionally takes
+`iterations` and `ramp_up_secs`. It reaches local hosts only, reports progress about once a
 second, stops when the client cancels, and runs one load test at a time per
 server.
 
