@@ -218,6 +218,12 @@ pub enum ExecutionMode {
     Cli,
 }
 
+/// The packages and file access one phase's scripts receive.
+pub(crate) struct PhaseGrants {
+    pub(crate) packages: bool,
+    pub(crate) fs: ScriptFs,
+}
+
 /// Whether scripts run, and the bounds each phase runs under.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -337,6 +343,27 @@ impl ScriptOptions {
         &self.fs
     }
 
+    /// The grants a phase of `segments` runs with: the options' own, or with a granted set,
+    /// those only when every segment is in it, since one ungranted segment taints the phase.
+    pub(crate) fn phase_grants(&self, segments: &[engine::Segment]) -> PhaseGrants {
+        let granted = self.granted.as_ref().is_none_or(|hashes| {
+            segments
+                .iter()
+                .all(|s| hashes.contains(&script_hash(&s.code)))
+        });
+        if granted {
+            PhaseGrants {
+                packages: self.packages,
+                fs: self.fs.clone(),
+            }
+        } else {
+            PhaseGrants {
+                packages: false,
+                fs: ScriptFs::Off,
+            }
+        }
+    }
+
     /// Whether an approved set is configured.
     pub(crate) fn restricted(&self) -> bool {
         self.approved.is_some()
@@ -432,7 +459,8 @@ impl Record {
         );
         let live = host::PhaseLive::new();
         let ends = live.end_on_drop();
-        let installers = host::installers(state, phase, limits.outer, opts, &live);
+        let grants = opts.phase_grants(&segments);
+        let installers = host::installers(state, phase, limits.outer, &grants, &live);
         let run = engine::run_phase(segments, installers, limits, cancel.clone()).await;
         drop(ends);
         self.sensitive = (state.sensitive.lock())

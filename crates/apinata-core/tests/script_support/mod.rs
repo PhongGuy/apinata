@@ -2,14 +2,18 @@
 #![allow(dead_code)]
 
 use apinata_core::{
-    CancelHandle, Collection, ContextOptions, ExecOptions, Executor, ItemPath, RequestResult,
-    RunError, RunOptions, RunReport, ScriptFs, ScriptOptions, VarContext, Verdict, run, send_one,
+    CancelHandle, Collection, ContextOptions, ExecOptions, Executor, ItemPath, ModuleGuard,
+    ModuleRecord, RefusalReason, RequestResult, RunError, RunOptions, RunReport, ScriptCapability,
+    ScriptFs, ScriptOptions, ScriptPhase, ScriptTrust, VarContext, Verdict, run, script_texts,
+    send_one,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 pub const ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
 
@@ -158,4 +162,86 @@ pub async fn send_fs_with(
 
 pub async fn send_fs(col: &Path, scripts: &str, fs: ScriptFs) -> RequestResult {
     send_fs_with(col, scripts, fs, ContextOptions::new()).await
+}
+
+/// A local server answering 200 on `/r`.
+pub async fn ok_server() -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(wiremock::matchers::path("/r"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    s
+}
+
+/// Writes the root file and `r.yml`, a GET of `<server>/r` with `scripts`, into `col`.
+pub fn write_request(col: &Path, server: &str, scripts: &str) {
+    fs::write(col.join("opencollection.yml"), ROOT).expect("root");
+    let text = scripted("R", &format!("{server}/r"), scripts, "");
+    fs::write(col.join("r.yml"), text).expect("request");
+}
+
+/// The hash of every text a send of `rel` from `col` would evaluate.
+pub fn text_hashes(col: &Path, rel: &str) -> BTreeSet<String> {
+    let c = Collection::open(col).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let req = apinata_core::RequestFile::load(col.join(rel)).expect("loads");
+    script_texts(&req, &ctx)
+        .into_iter()
+        .map(|t| t.hash)
+        .collect()
+}
+
+/// Scripts on with packages and `fs` as given, granted only to phases whose every segment is
+/// in `granted`, modules read through `guard`.
+pub fn grant_opts(
+    packages: bool,
+    fs: ScriptFs,
+    granted: BTreeSet<String>,
+    guard: &ModuleGuard,
+) -> RunOptions {
+    RunOptions::new().scripts(
+        ScriptOptions::new()
+            .enabled(true)
+            .packages(packages)
+            .files(fs)
+            .grants_only(granted, guard.clone()),
+    )
+}
+
+/// Sends `r.yml` with `scripts` from `col`, packages on, `fs` as given, every text of the
+/// request granted, modules read through `guard`.
+pub async fn send_granted(
+    col: &Path,
+    scripts: &str,
+    fs: ScriptFs,
+    guard: &ModuleGuard,
+) -> RequestResult {
+    let s = ok_server().await;
+    write_request(col, &s.uri(), scripts);
+    let granted = text_hashes(col, "r.yml");
+    send(col, "r.yml", grant_opts(true, fs, granted, guard)).await
+}
+
+/// `known` with `more` merged over it, as a shell persists a run's admitted entries.
+pub fn merged(col: &Path, known: &ModuleRecord, more: &ModuleRecord) -> ModuleRecord {
+    let mut trust = ScriptTrust::empty(col.join("never-saved.json"));
+    trust.record_modules(col, known);
+    trust.record_modules(col, more);
+    trust.module_record(col)
+}
+
+pub fn refused(result: &RequestResult) -> Vec<(ScriptCapability, ScriptPhase, RefusalReason)> {
+    result
+        .capability_refusals()
+        .iter()
+        .map(|r| (r.capability(), r.phase(), r.reason()))
+        .collect()
+}
+
+/// A tests script line that logs `require(name)` as a string, or the error's message.
+pub fn try_require(name: &str) -> String {
+    format!(
+        "try {{ console.log(String(require({name:?}))); }} catch (e) {{ console.log(e.message); }}"
+    )
 }
