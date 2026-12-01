@@ -1,0 +1,329 @@
+//! The grant dialog: the script texts and module changes a run with packages and files would
+//! load, in a scrolling list under a question whose choices the caller supplies.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    App, InteractiveElement, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, TestSupportExt, Window, div,
+};
+
+use apinata_core::{GrantReview, ModuleChange, ModuleChangeKind};
+
+use crate::approval_prompt::untrusted_text;
+use crate::confirm::{Ask, Choice};
+use crate::script_prompt::{kind_label, untrusted_lines};
+use crate::ui::{SolidRing as _, dialog_footer};
+
+/// The most bytes of one script text the dialog shows.
+pub const TEXT_CAP: usize = 64 * 1024;
+/// How many module changes the dialog lists before "and N more".
+pub const MODULES_SHOWN: usize = 20;
+
+/// `text` as dialog lines, escaped as `script_prompt::untrusted_lines`, with how many of its
+/// lines are not shown in full.
+pub fn capped_lines(text: &str) -> (Vec<String>, usize) {
+    let total = text.split('\n').count();
+    // Keep whole lines while they and their newlines fit the cap, measured on the raw bytes.
+    let (mut end, mut kept) = (0usize, 0usize);
+    for line in text.split('\n') {
+        if end + line.len() + 1 > TEXT_CAP {
+            break;
+        }
+        end += line.len() + 1;
+        kept += 1;
+    }
+    if kept > 0 {
+        let shown = untrusted_lines(&text[..(end - 1).min(text.len())]);
+        return (shown, total - kept);
+    }
+    // Not even the first line fits: show its longest prefix that ends on a char boundary.
+    let cut = text
+        .char_indices()
+        .map(|(ix, c)| ix + c.len_utf8())
+        .take_while(|&end| end <= TEXT_CAP)
+        .last()
+        .unwrap_or(0);
+    let first = untrusted_lines(&text[..cut]).into_iter().take(1).collect();
+    (first, total)
+}
+
+/// "1 more line; open the request to read all" or "N more lines; open the request to read all".
+pub fn more_lines(n: usize) -> String {
+    match n {
+        1 => "1 more line; open the request to read all".to_owned(),
+        n => format!("{n} more lines; open the request to read all"),
+    }
+}
+
+/// "<path> changed", "<path> is missing", "<specifier> now loads <path>" or
+/// "<specifier> no longer loads"; each name passes through `untrusted_text`.
+pub fn module_line(change: &ModuleChange) -> String {
+    match &change.kind {
+        ModuleChangeKind::File { path, now: Some(_) } => {
+            format!("{} changed", untrusted_text(path))
+        }
+        ModuleChangeKind::File { path, now: None } => {
+            format!("{} is missing", untrusted_text(path))
+        }
+        ModuleChangeKind::Resolution {
+            specifier,
+            now: Some(now),
+            ..
+        } => format!(
+            "{} now loads {}",
+            untrusted_text(specifier),
+            untrusted_text(now)
+        ),
+        ModuleChangeKind::Resolution { specifier, .. } => {
+            format!("{} no longer loads", untrusted_text(specifier))
+        }
+        _ => "a module changed".to_owned(),
+    }
+}
+
+/// The first MODULES_SHOWN lines, then "and N more" when there are more.
+pub fn module_lines(changes: &[ModuleChange]) -> Vec<String> {
+    let mut lines: Vec<String> = changes
+        .iter()
+        .take(MODULES_SHOWN)
+        .map(module_line)
+        .collect();
+    if changes.len() > MODULES_SHOWN {
+        lines.push(format!("and {} more", changes.len() - MODULES_SHOWN));
+    }
+    lines
+}
+
+/// One script in the dialog: its heading, its shown lines and how many lines are cut.
+pub struct GrantScript {
+    /// Where the text comes from, escaped.
+    pub head: String,
+    /// The text's lines as shown.
+    pub lines: Vec<String>,
+    /// How many lines are not shown in full.
+    pub more: usize,
+}
+
+impl GrantScript {
+    /// `head` escaped with `untrusted_text`, `text` through `capped_lines`.
+    pub fn new(head: &str, text: &str) -> GrantScript {
+        let (lines, more) = capped_lines(text);
+        GrantScript {
+            head: untrusted_text(head),
+            lines,
+            more,
+        }
+    }
+}
+
+/// What the grant dialog lists: scripts first, then module change lines.
+pub struct GrantView {
+    /// The scripts to accept.
+    pub scripts: Vec<GrantScript>,
+    /// The module change lines.
+    pub modules: Vec<String>,
+}
+
+impl GrantView {
+    /// Each review script as "<item> (<kind_label>)" over its masked `shown` text, then
+    /// `module_lines(&review.modules)`.
+    pub fn from_review(review: &GrantReview) -> GrantView {
+        let scripts = review
+            .scripts
+            .iter()
+            .map(|(item, text)| {
+                GrantScript::new(&format!("{item} ({})", kind_label(&text.kind)), &text.shown)
+            })
+            .collect();
+        GrantView {
+            scripts,
+            modules: module_lines(&review.modules),
+        }
+    }
+}
+
+/// Title "Run these scripts with packages and files?", choices
+/// [script-grant-run "Run with packages and files", script-grant-without "Run without them"],
+/// default 1 and cancel 1.
+pub fn grant_ask() -> Ask {
+    Ask {
+        title: "Run these scripts with packages and files?".into(),
+        detail: None,
+        choices: vec![
+            Choice {
+                id: "script-grant-run",
+                label: "Run with packages and files".into(),
+                danger: false,
+            },
+            Choice {
+                id: "script-grant-without",
+                label: "Run without them".into(),
+                danger: false,
+            },
+        ],
+        default: 1,
+        cancel: 1,
+    }
+}
+
+/// Opens `ask`'s title, detail and choices over a scrolling body listing `view`, on the next
+/// effect cycle, as `confirm::ask` does. Enter answers `ask.default`, Escape `ask.cancel`. The
+/// receiver yields the chosen index once.
+pub fn open(
+    ask: Ask,
+    view: GrantView,
+    window: &mut Window,
+    cx: &mut App,
+) -> async_channel::Receiver<usize> {
+    // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
+    let (tx, rx) = async_channel::bounded(1);
+    let scripts: Vec<(SharedString, Vec<SharedString>, Option<SharedString>)> = view
+        .scripts
+        .into_iter()
+        .map(|s| {
+            let more = (s.more > 0).then(|| more_lines(s.more).into());
+            let lines = s.lines.into_iter().map(Into::into).collect();
+            (s.head.into(), lines, more)
+        })
+        .collect();
+    let modules: Vec<SharedString> = view.modules.into_iter().map(Into::into).collect();
+    let scroll = ScrollHandle::new();
+    window.defer(cx, move |window, cx| {
+        let nested = window.has_active_dialog(cx);
+        // The builder runs every frame, so each handler clones what it captures.
+        crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
+            // The list scrolls in what the titled body leaves after the detail line and the
+            // footer's buttons, its top padding and its ring room.
+            let header = if ask.detail.is_some() { 3. } else { 1. };
+            let room = crate::dialog_frame::titled_body_room(window)
+                - window.rem_size() * header
+                - window.rem_size() * 2.5
+                - crate::style::resolve(crate::style::DIALOG_FOOTER_GAP, window)
+                - crate::style::FOCUS_RING_ROOM;
+            let dialog = if nested {
+                crate::dialog_frame::place_nested(dialog, window)
+            } else {
+                crate::dialog_frame::place(dialog, window)
+            };
+            let cancel = {
+                let tx = tx.clone();
+                let ix = ask.cancel;
+                move |_: &_, _: &mut Window, _: &mut App| {
+                    let _ = tx.try_send(ix);
+                    true
+                }
+            };
+            // Enter closes at once like the buttons, so focus returns before the answer moves it.
+            let enter = {
+                let tx = tx.clone();
+                let default = ask.default;
+                move |_: &_, window: &mut Window, cx: &mut App| {
+                    let _ = tx.try_send(default);
+                    window.close_dialog(cx);
+                    false
+                }
+            };
+            let mut buttons: Vec<Button> = ask
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(ix, c)| {
+                    let tx = tx.clone();
+                    Button::new(c.id)
+                        .solid_ring(cx)
+                        .label(c.label.clone())
+                        .when(c.danger, |b| b.danger())
+                        .when(!c.danger && ix == ask.default, |b| b.primary())
+                        .on_click(move |_, window, cx| {
+                            let _ = tx.try_send(ix);
+                            window.close_dialog(cx);
+                        })
+                })
+                .collect();
+            let last = buttons.pop();
+            let mono = cx.theme().mono_font_family.clone();
+            let muted = cx.theme().muted_foreground;
+            let border = cx.theme().border;
+            let list = v_flex()
+                .gap_3()
+                .children(scripts.iter().enumerate().map(|(ix, (head, lines, more))| {
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(("script-grant-script", ix))
+                                .test_support()
+                                .aria_label(head.clone())
+                                .text_size(crate::style::TEXT_SMALL)
+                                .text_color(muted)
+                                .child(head.clone()),
+                        )
+                        .child(
+                            v_flex()
+                                .p_2()
+                                .border_1()
+                                .border_color(border)
+                                .font_family(mono.clone())
+                                .children(lines.iter().map(|line| div().child(line.clone()))),
+                        )
+                        .when_some(more.clone(), |el, more| {
+                            el.child(
+                                div()
+                                    .id(("script-grant-more", ix))
+                                    .test_support()
+                                    .aria_label(more.clone())
+                                    .text_size(crate::style::TEXT_SMALL)
+                                    .text_color(muted)
+                                    .child(more),
+                            )
+                        })
+                }))
+                .when(!modules.is_empty(), |el| {
+                    el.child(v_flex().gap_1().children(modules.iter().enumerate().map(
+                        |(ix, line)| {
+                            div()
+                                .id(("script-grant-module", ix))
+                                .test_support()
+                                .aria_label(line.clone())
+                                .child(line.clone())
+                        },
+                    )))
+                });
+            dialog
+                .title(ask.title.clone())
+                .close_button(false)
+                .on_ok(enter)
+                .on_cancel(cancel)
+                .child(
+                    v_flex()
+                        .id("script-grant-dialog")
+                        .aria_label(ask.title.clone())
+                        .test_support()
+                        .gap_2()
+                        .when_some(ask.detail.clone(), |el, detail| {
+                            el.child(div().text_color(muted).child(detail))
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    div()
+                                        .id("script-grant-list")
+                                        .max_h(room.max(window.rem_size() * 5.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&scroll)
+                                        .child(list),
+                                )
+                                .vertical_scrollbar(&scroll),
+                        )
+                        .when_some(last, |el, last| {
+                            el.child(dialog_footer(None, buttons, last))
+                        }),
+                )
+        });
+    });
+    rx
+}

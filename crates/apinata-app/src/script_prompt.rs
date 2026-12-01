@@ -37,7 +37,7 @@ pub fn untrusted_lines(text: &str) -> Vec<String> {
 }
 
 /// Where a text comes from, in words.
-fn kind_label(kind: &ScriptTextKind) -> String {
+pub(crate) fn kind_label(kind: &ScriptTextKind) -> String {
     match kind {
         ScriptTextKind::Script { phase, level } => {
             format!("{} script, {}", phase.as_str(), untrusted_text(level))

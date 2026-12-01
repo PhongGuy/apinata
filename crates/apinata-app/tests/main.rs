@@ -555,6 +555,7 @@ mod script_approve;
 mod script_capabilities;
 mod script_complete;
 mod script_errors;
+mod script_grant_dialog;
 mod script_section;
 mod script_settings;
 mod script_snippets;
