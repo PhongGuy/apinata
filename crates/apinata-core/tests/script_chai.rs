@@ -51,7 +51,7 @@ try { require("./lib.js") } catch (e) { console.log(e.message) }"#;
         console(&result),
         [
             "log:function true",
-            "log:Cannot find module fs",
+            "log:fs is not enabled for this collection",
             "log:function",
             "log:Cannot find module ./lib.js",
         ]

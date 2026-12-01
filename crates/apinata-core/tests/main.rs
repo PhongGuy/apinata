@@ -448,6 +448,8 @@ mod script_crypto_pss;
 mod script_edit;
 mod script_error_lines;
 mod script_expressions;
+mod script_fs;
+mod script_fs_rules;
 mod script_jwt;
 mod script_jwt_keys;
 mod script_libraries;

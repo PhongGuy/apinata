@@ -20,8 +20,8 @@ use crate::script::expr::Expressions;
 use crate::script::host::HostState;
 use crate::script::segments::segments;
 use crate::script::{
-    ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions, ScriptPhase,
-    TestOutcome,
+    CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
+    ScriptPhase, TestOutcome,
 };
 use crate::secret_names::log_values;
 use crate::session_log::{ConsoleLine, HoldGuard, Logged, Redactor, SendHold, SendSource};
@@ -875,6 +875,8 @@ pub struct RequestResult {
     log_values: Vec<String>,
     /// The host policy's refusals of the scripts' own sends.
     script_refusals: Vec<ExecError>,
+    /// The scripts' capability refusals, once each, in the order met.
+    capability_refusals: Vec<CapabilityRefusal>,
     /// The cookies the scripts wrote, with their phases, when no response arrived to carry them.
     script_cookies: Vec<(ScriptPhase, SetCookie)>,
     /// The zero-based data row it ran under; `None` when the run had no data file.
@@ -929,6 +931,7 @@ impl fmt::Debug for RequestResult {
             .field("script_sensitive", &self.script_sensitive.len())
             .field("log_values", &self.log_values.len())
             .field("script_refusals", &self.script_refusals)
+            .field("capability_refusals", &self.capability_refusals)
             .field("script_cookies", &self.script_cookies)
             .field("iteration", &self.iteration)
             .field("status_failure", &self.status_failure)
@@ -1961,6 +1964,8 @@ async fn send_at(
         ctx.runtime_vars().taint(&lock_sensitive(state));
         let refused = state.refused.lock().unwrap_or_else(PoisonError::into_inner);
         result.script_refusals = refused.clone();
+        let capability = (state.capability_refused.lock()).unwrap_or_else(PoisonError::into_inner);
+        result.capability_refusals = capability.clone();
         // The scripts' cookies join the response they were set around; with no response
         // the result keeps them itself.
         let mut cookies = state.cookies.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2500,6 +2505,7 @@ impl RequestResult {
             script_sensitive: Vec::new(),
             log_values: Vec::new(),
             script_refusals: Vec::new(),
+            capability_refusals: Vec::new(),
             script_cookies: Vec::new(),
             iteration: None,
             status_failure: None,
@@ -2559,6 +2565,7 @@ impl RequestResult {
             script_sensitive: Vec::new(),
             log_values: Vec::new(),
             script_refusals: Vec::new(),
+            capability_refusals: Vec::new(),
             script_cookies: Vec::new(),
             iteration: None,
             status_failure: None,
@@ -2669,6 +2676,12 @@ impl RequestResult {
     /// ask the user to trust those hosts.
     pub fn script_refusals(&self) -> &[ExecError] {
         &self.script_refusals
+    }
+
+    /// What the scripts were refused of the collection's packages and files, once per
+    /// capability, phase and reason, caught or not.
+    pub fn capability_refusals(&self) -> &[CapabilityRefusal] {
+        &self.capability_refusals
     }
 }
 

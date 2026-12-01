@@ -1,6 +1,8 @@
 //! The per-user script trust file: decisions and approved hashes per canonical collection root.
 
-use apinata_core::{FileAccess, ScriptDecision, ScriptTrust, TrustError, script_hash};
+use apinata_core::{
+    FileAccess, ScriptDecision, ScriptFs, ScriptOptions, ScriptTrust, TrustError, script_hash,
+};
 use std::fs;
 use tempfile::TempDir;
 
@@ -250,4 +252,189 @@ fn an_unknown_files_value_reads_as_collection_only() {
     fs::write(&file, text.to_string()).unwrap();
     let trust = ScriptTrust::load(&file).unwrap();
     assert_eq!(trust.file_access(coll.path()), FileAccess::Collection);
+}
+
+#[test]
+fn capability_grants_round_trip_in_their_exact_shapes() {
+    let state = TempDir::new().unwrap();
+    let (a, b, c) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let file = state.path().join("script-trust.json");
+    let mut trust = ScriptTrust::empty(&file);
+    assert!(!trust.packages(a.path()));
+    assert_eq!(trust.script_fs(a.path()), ScriptFs::Off);
+    trust.set_packages(a.path(), true);
+    trust.set_script_fs(b.path(), ScriptFs::Read).unwrap();
+    trust
+        .set_script_fs(c.path(), ScriptFs::ReadWrite("out/data".into()))
+        .unwrap();
+    trust.save().unwrap();
+
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let key = |d: &TempDir| {
+        fs::canonicalize(d.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(
+        json["collections"][&key(&a)],
+        serde_json::json!({"approved": [], "packages": "allowed"})
+    );
+    assert_eq!(json["collections"][&key(&b)]["fs"], "read");
+    assert_eq!(
+        json["collections"][&key(&c)]["fs"],
+        serde_json::json!({"write": "out/data"})
+    );
+
+    let back = ScriptTrust::load(&file).unwrap();
+    assert!(back.packages(a.path()));
+    assert_eq!(back.script_fs(a.path()), ScriptFs::Off);
+    assert_eq!(back.script_fs(b.path()), ScriptFs::Read);
+    assert_eq!(
+        back.script_fs(c.path()),
+        ScriptFs::ReadWrite("out/data".into())
+    );
+}
+
+#[test]
+fn only_the_exact_grant_shapes_lift_the_default() {
+    use serde_json::{Map, Value, json};
+    let state = TempDir::new().unwrap();
+    let cols = TempDir::new().unwrap();
+    let file = state.path().join("script-trust.json");
+    let shapes = [
+        ("packages", json!("yes")),
+        ("packages", json!(true)),
+        ("packages", json!({"allowed": true})),
+        ("fs", json!("write")),
+        ("fs", json!("READ")),
+        ("fs", json!({"write": 3})),
+        ("fs", json!({"write": "out", "extra": 1})),
+        ("fs", json!(["read"])),
+    ];
+    let mut entries = Map::new();
+    let mut dirs = Vec::new();
+    for (i, (field, value)) in shapes.iter().enumerate() {
+        let dir = cols.path().join(i.to_string());
+        fs::create_dir(&dir).unwrap();
+        let mut entry = Map::new();
+        entry.insert((*field).to_owned(), value.clone());
+        entries.insert(
+            fs::canonicalize(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            Value::Object(entry),
+        );
+        dirs.push(dir);
+    }
+    fs::write(
+        &file,
+        json!({"version": 1, "collections": entries}).to_string(),
+    )
+    .unwrap();
+    let trust = ScriptTrust::load(&file).unwrap();
+    for dir in &dirs {
+        assert!(!trust.packages(dir), "{}", dir.display());
+        assert_eq!(trust.script_fs(dir), ScriptFs::Off, "{}", dir.display());
+    }
+}
+
+#[test]
+fn an_entry_holding_only_grants_is_kept_until_they_are_cleared() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("script-trust.json");
+    let mut trust = ScriptTrust::empty(&file);
+    trust.set_script_fs(coll.path(), ScriptFs::Read).unwrap();
+    trust.save().unwrap();
+    let mut back = ScriptTrust::load(&file).unwrap();
+    assert_eq!(back.script_fs(coll.path()), ScriptFs::Read);
+    back.set_script_fs(coll.path(), ScriptFs::Off).unwrap();
+    back.save().unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(json["collections"], serde_json::json!({}));
+}
+
+#[test]
+fn a_write_folder_that_is_not_a_plain_relative_name_is_never_stored() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("script-trust.json"));
+    trust.set_script_fs(coll.path(), ScriptFs::Read).unwrap();
+    let refused = ["/x", "C:\\x", "..", "../x", "out/../x", ".", "./out"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .chain(unix_only_unstorable_folders());
+    for folder in refused {
+        let given = ScriptFs::ReadWrite(folder.clone());
+        assert!(
+            trust.set_script_fs(coll.path(), given).is_err(),
+            "{}",
+            folder.display()
+        );
+        assert_eq!(
+            trust.script_fs(coll.path()),
+            ScriptFs::Read,
+            "{}",
+            folder.display()
+        );
+    }
+}
+
+/// Folders only Unix can name: off Windows a backslash is part of a name, which the `/`-joined
+/// file would misread, and a name need not be UTF-8.
+#[cfg(unix)]
+fn unix_only_unstorable_folders() -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    vec![
+        "a\\b".into(),
+        std::ffi::OsStr::from_bytes(b"out/\xff").into(),
+    ]
+}
+
+#[cfg(not(unix))]
+fn unix_only_unstorable_folders() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
+#[test]
+fn an_absolute_write_folder_inside_the_collection_is_stored_relative() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    fs::create_dir_all(coll.path().join("data/out")).unwrap();
+    let file = state.path().join("script-trust.json");
+    let mut trust = ScriptTrust::empty(file.clone());
+    let given = ScriptFs::ReadWrite(coll.path().join("data").join("out"));
+    trust.set_script_fs(coll.path(), given).unwrap();
+    assert_eq!(
+        trust.script_fs(coll.path()),
+        ScriptFs::ReadWrite(std::path::Path::new("data").join("out"))
+    );
+    trust.save().unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let entry = json["collections"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(entry["fs"], serde_json::json!({ "write": "data/out" }));
+}
+
+#[test]
+fn script_options_carry_the_grants_and_default_them_off() {
+    let o = ScriptOptions::new();
+    assert!(!o.allows_packages());
+    assert_eq!(o.script_fs(), &ScriptFs::Off);
+    let o = o.packages(true).files(ScriptFs::ReadWrite("out".into()));
+    assert!(o.allows_packages());
+    assert_eq!(o.script_fs(), &ScriptFs::ReadWrite("out".into()));
 }

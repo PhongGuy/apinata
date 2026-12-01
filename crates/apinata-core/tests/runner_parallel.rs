@@ -5,7 +5,7 @@ use crate::script_support::{ROOT, script, write_tree};
 
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, Outcome, RunError, RunEvent,
-    RunOptions, RunReport, RunStop, ScriptOptions, VarContext, Warning, run,
+    RunOptions, RunReport, RunStop, ScriptFs, ScriptOptions, VarContext, Warning, run,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -448,4 +448,55 @@ async fn a_later_script_unset_removes_a_cookie_an_earlier_request_set() {
             .warnings
             .contains(&Warning::ParallelCookiesUnseen)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_fs_write_in_a_parallel_run_errors_even_when_caught() {
+    let base = server().await;
+    let cases = [
+        (
+            "try { fs.writeFileSync(\"out/a.txt\", \"x\"); } catch (e) {}",
+            "fs.writeFileSync",
+        ),
+        (
+            "try { await fs.promises.writeFile(\"out/a.txt\", \"x\"); } catch (e) {}",
+            "fs.promises.writeFile",
+        ),
+    ];
+    for (write, name) in cases {
+        let code = format!(
+            "const fs = require(\"fs\");\nconsole.log(fs.readFileSync(\"data.txt\", \"utf8\"));\n{write}"
+        );
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("data.txt", "d"),
+            ("out/keep", ""),
+            (
+                "a.yml",
+                &req(
+                    "a",
+                    1,
+                    &format!("{base}/ok"),
+                    &script("before-request", &code),
+                ),
+            ),
+            ("b.yml", &req("b", 2, &format!("{base}/ok"), "")),
+        ]);
+        let opts = RunOptions::new().scripts(
+            ScriptOptions::new()
+                .enabled(true)
+                .files(ScriptFs::ReadWrite("out".into())),
+        );
+        let (report, _, _) = run_parallel(dir.path(), 2, executor(), opts).await;
+        let a = &report.results[0];
+        assert_eq!(a.outcome, Outcome::Errored, "{name}");
+        match &a.error {
+            Some(RunError::Script { message, .. }) => assert!(
+                message.contains(&format!("{name} is not allowed in a parallel run")),
+                "{message}"
+            ),
+            other => panic!("expected a script error, got {other:?}"),
+        }
+        assert!(!dir.path().join("out/a.txt").exists(), "{name}");
+    }
 }

@@ -987,7 +987,8 @@ fn macos_clippy_runs_only_when_a_dispatch_asks_for_it() {
 
 #[test]
 fn windows_tests_run_only_when_a_dispatch_asks_for_it() {
-    // The Windows git stop can only be proven on a real Windows machine, so it runs on demand.
+    // The git stop and script file access rest on Windows path and handle rules, so a real
+    // Windows machine proves them, on demand.
     let ci = load("ci.yml");
     let input = &ci["on"]["workflow_dispatch"]["inputs"]["windows_tests"];
     assert_eq!(str_of(&input["type"]), "boolean");
@@ -1004,7 +1005,11 @@ fn windows_tests_run_only_when_a_dispatch_asks_for_it() {
         runs,
         [
             "cargo test -p apinata-core --locked --lib git::run::",
-            "cargo test -p apinata-core --locked --test integration git_commit::windows_stop::"
+            "cargo test -p apinata-core --locked --test integration git_commit::windows_stop::",
+            "cargo test -p apinata-core --locked --lib script::fs_scope::",
+            "cargo test -p apinata-core --locked --test integration script_fs::",
+            "cargo test -p apinata-core --locked --test integration script_fs_rules::",
+            "cargo test -p apinata-core --locked --test integration script_trust::"
         ]
     );
 }

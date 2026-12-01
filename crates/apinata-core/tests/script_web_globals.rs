@@ -262,8 +262,8 @@ async fn the_sandbox_stays_closed() {
     assert_eq!(
         lines(code).await,
         [
-            "log:fs Cannot find module fs",
-            "log:node:fs Cannot find module node:fs",
+            "log:fs fs is not enabled for this collection",
+            "log:node:fs fs is not enabled for this collection",
             "log:http Cannot find module http",
             "log:https Cannot find module https",
             "log:child_process Cannot find module child_process",
