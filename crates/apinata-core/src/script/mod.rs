@@ -19,6 +19,7 @@ pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
 mod libs;
+mod module_guard;
 mod modules;
 mod oauth2;
 mod package_resolve;
@@ -46,6 +47,7 @@ pub use engine::own_script_line;
 use engine::{Failure, RawVerdict};
 pub use fs_rules::{WriteFolderError, check_write_folder};
 use host::HostState;
+pub use module_guard::ModuleGuard;
 pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
 };
@@ -217,7 +219,7 @@ pub enum ExecutionMode {
 }
 
 /// Whether scripts run, and the bounds each phase runs under.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ScriptOptions {
     enabled: bool,
@@ -227,7 +229,31 @@ pub struct ScriptOptions {
     approved: Option<BTreeSet<String>>,
     packages: bool,
     fs: ScriptFs,
+    /// The hashes of the segments granted packages and files; `None` grants every phase.
+    granted: Option<BTreeSet<String>>,
+    guard: Option<ModuleGuard>,
 }
+
+// Guards compare by identity, since one guard is shared by every phase of a run.
+impl PartialEq for ScriptOptions {
+    fn eq(&self, other: &ScriptOptions) -> bool {
+        let guards = match (&self.guard, &other.guard) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        guards
+            && self.enabled == other.enabled
+            && self.timeout == other.timeout
+            && self.memory_limit == other.memory_limit
+            && self.approved == other.approved
+            && self.packages == other.packages
+            && self.fs == other.fs
+            && self.granted == other.granted
+    }
+}
+
+impl Eq for ScriptOptions {}
 
 impl Default for ScriptOptions {
     fn default() -> ScriptOptions {
@@ -238,6 +264,8 @@ impl Default for ScriptOptions {
             approved: None,
             packages: false,
             fs: ScriptFs::Off,
+            granted: None,
+            guard: None,
         }
     }
 }
@@ -288,6 +316,14 @@ impl ScriptOptions {
     /// What scripts may do with the collection's files.
     pub fn files(mut self, fs: ScriptFs) -> ScriptOptions {
         self.fs = fs;
+        self
+    }
+
+    /// Give packages and files only to phases whose every segment's [`script_hash`] is in
+    /// `granted`, with module loads held to `guard`.
+    pub fn grants_only(mut self, granted: BTreeSet<String>, guard: ModuleGuard) -> ScriptOptions {
+        self.granted = Some(granted);
+        self.guard = Some(guard);
         self
     }
 

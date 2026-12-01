@@ -41,6 +41,8 @@ pub enum RefusalReason {
     Secret,
     /// The call went over a size limit.
     Limit,
+    /// A script or a module it loads changed since a human allowed grants.
+    Unreviewed,
 }
 
 /// One refusal of a script's capability use, kept even when the script caught the error.
@@ -123,6 +125,8 @@ mod tests {
             hint(Files, ReadOnly),
             Some("pass --allow-fs-write <DIR> to let scripts write inside DIR")
         );
+        assert_eq!(hint(Files, Unreviewed), None);
+        assert_eq!(hint(Packages, Unreviewed), None);
         for reason in [Path, Secret, Limit] {
             assert_eq!(hint(Files, reason), None, "{reason:?}");
             assert_eq!(hint(Packages, reason), None, "{reason:?}");

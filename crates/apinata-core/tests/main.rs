@@ -451,6 +451,7 @@ mod script_error_lines;
 mod script_expressions;
 mod script_fs;
 mod script_fs_rules;
+mod script_grants;
 mod script_jwt;
 mod script_jwt_keys;
 mod script_libraries;
