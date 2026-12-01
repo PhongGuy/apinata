@@ -233,6 +233,7 @@ mod git_url;
 mod git_url_leaks;
 mod global_context;
 mod global_environments;
+mod grant_review;
 mod graphql_body;
 mod graphql_check_query;
 mod graphql_compiled_schema;

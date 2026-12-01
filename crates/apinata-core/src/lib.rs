@@ -322,10 +322,11 @@ pub use runner::{
 pub use runtime_vars::{RuntimeVar, RuntimeVars};
 pub use schema_test::schema_test_script;
 pub use script::{
-    CapabilityRefusal, ConsoleEntry, ConsoleLevel, ExecutionMode, ModuleChange, ModuleChangeKind,
-    ModuleGuard, RefusalReason, ScriptCapability, ScriptFs, ScriptOptions, ScriptPhase, ScriptText,
-    ScriptTextKind, TestOutcome, WriteFolderError, accepted_record, check_write_folder,
-    module_changes, own_script_line, plan_script_texts, plan_script_texts_across, script_texts,
+    CapabilityRefusal, ConsoleEntry, ConsoleLevel, ExecutionMode, GrantReview, ModuleChange,
+    ModuleChangeKind, ModuleGuard, RefusalReason, ScriptCapability, ScriptFs, ScriptOptions,
+    ScriptPhase, ScriptText, ScriptTextKind, TestOutcome, WriteFolderError, accepted_record,
+    check_write_folder, grant_review, module_changes, own_script_line, plan_script_texts,
+    plan_script_texts_across, script_texts,
 };
 pub use script_snippets::{Snippet, SnippetPhase, script_snippets};
 pub use script_trust::{ModuleRecord, ScriptDecision, ScriptTrust, script_hash};
