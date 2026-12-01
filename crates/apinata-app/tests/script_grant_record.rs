@@ -127,7 +127,7 @@ fn a_module_rewritten_mid_run_is_refused_and_noticed(cx: &mut TestAppContext) {
     assert_eq!(
         pane.read_with(cx, |p, cx| p.capability_notices(cx)),
         [
-            "A script or a module it loads changed since you allowed packages and files. Send this \
+            "A script or a module it loads changed since you allowed packages or files. Send this \
           request again to review it; a script run through bru.runRequest is reviewed when you \
           send its own request."
         ]
@@ -135,4 +135,42 @@ fn a_module_rewritten_mid_run_is_refused_and_noticed(cx: &mut TestAppContext) {
     // The grant is already on, so the notice carries no settings link.
     frame(cx, win);
     assert!(!present(cx, win, "response-capability-settings"));
+}
+
+// A package refused beside the unreviewed module still needs Script settings, so the link stays.
+#[gpui_kit::test]
+fn the_settings_link_shows_when_another_notice_joins_the_unreviewed_one(cx: &mut TestAppContext) {
+    let code = format!("{REWRITES} try {{ require('left-pad') }} catch (e) {{}}");
+    let (_server, col, s) = granted_module_collection(cx, &code);
+    let pad = col.path().join("node_modules/left-pad");
+    std::fs::create_dir_all(&pad).unwrap();
+    std::fs::write(pad.join("index.js"), "module.exports = 1;").unwrap();
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    finished(cx, &model);
+    wait_real(cx, |_| recorded(&s));
+    std::fs::write(col.path().join("flag"), "").unwrap();
+    support::init(cx);
+    let m = model.clone();
+    let (win, pane) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(m, w, cx))
+            })
+        })
+        .unwrap();
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    finished(cx, &model);
+    let notices = pane.read_with(cx, |p, cx| p.capability_notices(cx));
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(
+        notices.iter().any(|n| n.contains("packages are off")),
+        "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|n| n.contains("changed since")),
+        "{notices:?}"
+    );
+    frame(cx, win);
+    assert!(present(cx, win, "response-capability-settings"));
 }
