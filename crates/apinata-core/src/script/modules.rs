@@ -76,7 +76,7 @@ fn resolve(name: String, dir: String) -> String {
         .into_owned()
 }
 
-fn normalise(path: &Path) -> PathBuf {
+pub(super) fn normalise(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
