@@ -313,6 +313,36 @@ mod tests {
         assert_eq!(answer, expected.to_string());
     }
 
+    #[test]
+    fn a_manifest_changed_since_review_refuses_the_read_as_unreviewed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("node_modules/a")).expect("mkdir");
+        std::fs::write(dir.path().join("node_modules/a/package.json"), "{}").expect("write");
+        std::fs::write(dir.path().join("node_modules/a/index.js"), "").expect("write");
+        // The package's manifest no longer matches its record, so confirming the file meets it.
+        let mut known = crate::script_trust::ModuleRecord::new();
+        known.set_file("node_modules/a/package.json".into(), Some("stale".into()));
+        let modules = NodeModules::open(dir.path())
+            .expect("node_modules")
+            .guarded(Some(ModuleGuard::new(known)));
+        let path = modules.root().join("node_modules/a/index.js");
+        let budget = Mutex::new(Budget::default());
+        let refused = std::cell::Cell::new(0);
+        let answer = read(
+            Some(&modules),
+            &path,
+            &budget,
+            &|reason| {
+                assert_eq!(reason, RefusalReason::Unreviewed);
+                refused.set(refused.get() + 1);
+            },
+            None,
+        );
+        let message = "node_modules/a/index.js changed since you allowed packages and files";
+        assert_eq!(answer, json!({ "e": message }).to_string());
+        assert_eq!(refused.get(), 1);
+    }
+
     /// Answers `not_granted` for `name` in a collection that has a `node_modules`, with the
     /// number of grant refusals it recorded.
     fn without_grant(name: &str) -> (String, usize) {
