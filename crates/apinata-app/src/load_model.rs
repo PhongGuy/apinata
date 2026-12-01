@@ -9,7 +9,7 @@ use apinata_core::{
     CancelHandle, Executor, ItemPath, LoadEvent, LoadOptions, LoadReport, LoadSnapshot, RunOptions,
     TagFilter,
 };
-use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
+use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
 use crate::command::Planned;
 use crate::confirm::{self, Ask, Choice};
@@ -61,6 +61,12 @@ pub enum LoadState {
     Failed(String),
 }
 
+/// The app's one load run: the id of the model holding it.
+#[derive(Default)]
+pub struct LoadSlot(pub Option<EntityId>);
+
+impl Global for LoadSlot {}
+
 /// The load panel's inputs and the state of its one run.
 pub struct LoadModel {
     workspace: Entity<Workspace>,
@@ -77,6 +83,8 @@ pub struct LoadModel {
     cancel: Option<CancelHandle>,
     // Dropping this drops the run future on the load runtime, which stops every user.
     task: Option<Task<()>>,
+    // Whether the release hook that frees the slot for a dropped model is in place.
+    release_hooked: bool,
 }
 
 impl LoadModel {
@@ -96,7 +104,13 @@ impl LoadModel {
             plan_requests: 0,
             cancel: None,
             task: None,
+            release_hooked: false,
         }
+    }
+
+    /// Whether no model holds the app's one load run.
+    pub fn slot_free(cx: &App) -> bool {
+        cx.try_global::<LoadSlot>().is_none_or(|s| s.0.is_none())
     }
 
     /// The virtual users to start.
@@ -180,6 +194,20 @@ impl LoadModel {
     pub fn start(&mut self, filter: TagFilter, tests_only: bool, cx: &mut Context<Self>) -> bool {
         if self.is_running() {
             return false;
+        }
+        // One load run across the app: a slot held by another model refuses this start.
+        let id = cx.entity_id();
+        if cx
+            .try_global::<LoadSlot>()
+            .and_then(|s| s.0)
+            .is_some_and(|h| h != id)
+        {
+            return false;
+        }
+        cx.set_global(LoadSlot(Some(id)));
+        if !self.release_hooked {
+            self.release_hooked = true;
+            cx.on_release(move |_, cx| free_slot(id, cx)).detach();
         }
         let Some(exec) = executor::shared(cx) else {
             self.set_state(LoadState::Failed("the HTTP client is not ready".into()), cx);
@@ -313,9 +341,20 @@ impl LoadModel {
         cx.notify();
     }
 
+    // Every way back to rest frees the app's load slot for another model.
     fn set_state(&mut self, state: LoadState, cx: &mut Context<Self>) {
         self.state = state;
+        if !self.is_running() {
+            free_slot(cx.entity_id(), cx);
+        }
         cx.notify();
+    }
+}
+
+// Frees the load slot only while `id` still holds it.
+fn free_slot(id: EntityId, cx: &mut App) {
+    if cx.try_global::<LoadSlot>().is_some_and(|s| s.0 == Some(id)) {
+        cx.set_global(LoadSlot(None));
     }
 }
 

@@ -559,6 +559,17 @@ impl TabArea {
             .collect()
     }
 
+    /// The load models of this area's runner tabs with a load test between Start and its end.
+    pub fn running_loads(&self, cx: &App) -> Vec<Entity<crate::load_model::LoadModel>> {
+        (self.editors.values())
+            .filter_map(|(_, v)| match v {
+                TabView::Runner(e) => e.read(cx).load_model().cloned(),
+                _ => None,
+            })
+            .filter(|m| m.read(cx).is_running())
+            .collect()
+    }
+
     /// The runner view of tab `id`; made as soon as the runner tab opens.
     pub fn runner(&self, id: TabId) -> Option<&Entity<RunnerView>> {
         match self.editors.get(&id).map(|(_, v)| v)? {

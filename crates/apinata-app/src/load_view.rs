@@ -28,6 +28,8 @@ const HOSTS_PLACEHOLDER: &str = "Hosts reached only by redirect or script, e.g. 
 // What a switch to a bound kind uses while its field holds no number.
 const DEFAULT_SECONDS: u64 = 30;
 const DEFAULT_ITERATIONS: u64 = 100;
+// Start's hover text while another model holds the app's one load run.
+const LOAD_BUSY: &str = "Another load test is running";
 
 /// The load panel's text inputs, made on first render since they need a window.
 pub(crate) struct LoadInputs {
@@ -231,12 +233,15 @@ pub(crate) fn panel(
             .on_click(move |_, _, cx| load.update(cx, |m, cx| m.cancel(cx)))
     } else {
         let (load, runner) = (load.clone(), runner.clone());
+        // Another model holding the app's one load run locks Start and says why on hover.
+        let busy = !m.is_running() && !LoadModel::slot_free(cx);
         Button::new("load-start")
             .solid_ring(cx)
             .primary()
             .min_w(style::SEND_SLOT_WIDTH)
             .label("Start load test")
-            .lock_filled(m.is_running(), cx)
+            .lock_filled(m.is_running() || busy, cx)
+            .when(busy, |b| b.tooltip(LOAD_BUSY))
             .on_click(move |_, _, cx| {
                 let r = runner.read(cx);
                 let (filter, tests_only) = (r.tag_filter(), r.tests_only());

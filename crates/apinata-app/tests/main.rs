@@ -180,6 +180,7 @@ mod clone_form;
 mod clone_job;
 mod closing;
 mod closing_drafts;
+mod closing_load;
 mod closing_run;
 mod collection_label;
 mod collection_overview;

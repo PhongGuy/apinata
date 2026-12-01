@@ -339,11 +339,12 @@ pub fn move_secret_ask(name: &str) -> Ask {
     )
 }
 
-/// The window-close question while a collection run is in flight: Cancel (default) or stop.
+/// The window-close question while a collection run or load test is in flight: Cancel
+/// (default) or stop.
 pub fn stop_run_ask() -> Ask {
     Ask {
         title: "Stop the run and close?".into(),
-        detail: Some("A collection run is still going.".into()),
+        detail: Some("A collection run or load test is still going.".into()),
         choices: vec![
             Choice {
                 id: "confirm-cancel",

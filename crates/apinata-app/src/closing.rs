@@ -11,6 +11,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncWindowContext, Entity, Global, WeakEntity, Window, WindowId};
 
 use crate::command::{Command, NoticeKind, Target};
+use crate::load_model::LoadModel;
 use crate::runner_model::RunnerModel;
 use crate::shell::Shell;
 use crate::snapshot::{CollectionSnapshot, Content};
@@ -587,10 +588,35 @@ fn proceed(
     }
 }
 
-// The runs still going in this window's runner tabs; a single send does not count. The tab
-// area comes from a registry, since a close may start inside an update of the shell.
-fn runs_in_flight(window: &Window, cx: &App) -> Vec<Entity<RunnerModel>> {
-    tab_area(window, cx).map_or_else(Vec::new, |a| a.read(cx).running_runs(cx))
+/// A collection run or a load test still going in a closing window.
+pub enum InFlight {
+    /// A runner tab's collection run.
+    Run(Entity<RunnerModel>),
+    /// A runner tab's load test.
+    Load(Entity<LoadModel>),
+}
+
+impl InFlight {
+    /// Stops the run or the load test.
+    pub fn cancel(&self, cx: &mut App) {
+        match self {
+            Self::Run(m) => m.update(cx, |m, cx| m.cancel(cx)),
+            Self::Load(m) => m.update(cx, |m, cx| m.cancel(cx)),
+        }
+    }
+}
+
+// The runs and load tests still going in this window's runner tabs; a single send does not
+// count. The tab area comes from a registry, since a close may start inside an update of the
+// shell.
+fn runs_in_flight(window: &Window, cx: &App) -> Vec<InFlight> {
+    let Some(area) = tab_area(window, cx) else {
+        return Vec::new();
+    };
+    let area = area.read(cx);
+    let runs = area.running_runs(cx).into_iter().map(InFlight::Run);
+    runs.chain(area.running_loads(cx).into_iter().map(InFlight::Load))
+        .collect()
 }
 
 fn tab_area(window: &Window, cx: &App) -> Option<Entity<TabArea>> {
@@ -634,7 +660,7 @@ impl Global for TabAreas {}
 // Last step of a window close: stop the runs and close, or keep the window as it is.
 fn ask_to_stop_runs(
     workspace: Entity<Workspace>,
-    runs: Vec<Entity<RunnerModel>>,
+    runs: Vec<InFlight>,
     kept: Kept,
     window: &mut Window,
     cx: &mut App,
@@ -649,7 +675,7 @@ fn ask_to_stop_runs(
                 cx.default_global::<Prompting>().0.remove(&id);
                 if answer == Ok(1) {
                     for run in &runs {
-                        run.update(cx, |m, cx| m.cancel(cx));
+                        run.cancel(cx);
                     }
                     remove_window(&workspace, window, cx);
                 } else {
