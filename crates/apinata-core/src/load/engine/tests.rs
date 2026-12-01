@@ -919,6 +919,7 @@ async fn a_confirmed_pac_host_never_leads_the_fetch_to_an_unconfirmed_one() {
         .await;
     Mock::given(path("/ok"))
         .respond_with(ResponseTemplate::new(200))
+        .expect(0)
         .mount(&s)
         .await;
     let dir = write_tree(&[
@@ -938,8 +939,22 @@ async fn a_confirmed_pac_host_never_leads_the_fetch_to_an_unconfirmed_one() {
         CancelHandle::new(),
     ))
     .await;
-    // The failed PAC fetch sends the request direct, as it would outside a load run.
-    assert_eq!(report.unwrap().counts.sent, 1);
+    // The refused redirect stops the run on its host; the request itself is never sent.
+    let report = report.unwrap();
+    assert_eq!(
+        report.stop,
+        crate::LoadStop::HostRefused {
+            host: "evil.remote.test".into()
+        }
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.kind == Some(LoadErrorKind::Refused)),
+        "{:?}",
+        report.errors
+    );
     assert_eq!(names(&lookup), ["pac.remote.test"]);
     s.verify().await;
 }

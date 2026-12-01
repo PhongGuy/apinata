@@ -54,6 +54,7 @@ fn is_refusal(error: &ExecError) -> bool {
     match error {
         ExecError::HostNotAllowed { .. }
         | ExecError::ProxyNotAllowed { .. }
+        | ExecError::PacNotAllowed { .. }
         | ExecError::SecretInHost { .. }
         | ExecError::SecretInProxy
         | ExecError::InsecureNotAllowed { .. }
@@ -116,6 +117,7 @@ fn exec_text(error: &ExecError) -> String {
         | ExecError::BodyCut { url, .. } => url,
         ExecError::HostNotAllowed { .. }
         | ExecError::ProxyNotAllowed { .. }
+        | ExecError::PacNotAllowed { .. }
         | ExecError::SecretInHost { .. }
         | ExecError::SecretInProxy
         | ExecError::InsecureNotAllowed { .. }

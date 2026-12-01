@@ -234,7 +234,9 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
             true,
         ),
         RunError::Exec(
-            ExecError::HostNotAllowed { host, .. } | ExecError::ProxyNotAllowed { host, .. },
+            ExecError::HostNotAllowed { host, .. }
+            | ExecError::ProxyNotAllowed { host, .. }
+            | ExecError::PacNotAllowed { host, .. },
         ) => view(
             ErrorKind::HostNotAllowed,
             "Host not allowed",
