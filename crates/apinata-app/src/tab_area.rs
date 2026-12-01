@@ -1886,7 +1886,12 @@ impl TabArea {
 
     /// The scripts typed in the draft's own editor, for the save that its answered dialog
     /// sends; the caller approves them once the write is confirmed.
-    pub fn draft_texts(&self, root: &Path, draft: &ItemPath, cx: &App) -> Vec<String> {
+    pub fn draft_texts(
+        &self,
+        root: &Path,
+        draft: &ItemPath,
+        cx: &App,
+    ) -> Vec<crate::script_approve::SavedScript> {
         (self.workspace.read(cx).tabs().entries().iter())
             .find(|e| e.root == root && draft_of(e) == Some(draft))
             .and_then(|e| match &self.editors.get(&e.id)?.1 {
@@ -1898,7 +1903,12 @@ impl TabArea {
 
     /// The scripts typed in the editor of `target`'s tab in the collection at `root`; none
     /// for a draft or a target no editor shows.
-    pub fn typed_for(&self, root: &Path, target: &Target, cx: &App) -> Vec<String> {
+    pub fn typed_for(
+        &self,
+        root: &Path,
+        target: &Target,
+        cx: &App,
+    ) -> Vec<crate::script_approve::SavedScript> {
         (self.workspace.read(cx).tabs().entries().iter())
             .find(|e| e.root == root && own_target(&e.kind).as_ref() == Some(target))
             .and_then(|e| match &self.editors.get(&e.id)?.1 {
@@ -1981,7 +1991,7 @@ impl TabArea {
         // A save vouches for the text typed in its own target's editor, once its write is
         // confirmed; nothing is approved before the ack, and never text read from disk.
         let saving = matches!(command(Target::Collection), Command::Save(_));
-        let typed: Vec<Vec<String>> = (targets.iter())
+        let typed: Vec<Vec<crate::script_approve::SavedScript>> = (targets.iter())
             .map(|t| match saving {
                 true => self.typed_for(&entry.root, t, cx),
                 false => Vec::new(),

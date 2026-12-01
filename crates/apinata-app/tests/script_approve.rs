@@ -974,7 +974,7 @@ fn await_write(cx: &mut TestAppContext, s: &Started, id: u64, text: &str) {
             &s.root,
             Some(id),
             Some(apinata_app::command::Target::Request(ip("a.yml"))),
-            vec![text.to_owned()],
+            vec![apinata_app::script_approve::SavedScript::new(text, "")],
         )
     });
 }
@@ -1020,7 +1020,10 @@ fn a_stale_or_failed_command_approves_nothing(cx: &mut TestAppContext) {
             &s.root,
             failed,
             Some(Target::Request(ip("a.yml"))),
-            vec!["let u = 19".into()],
+            vec![apinata_app::script_approve::SavedScript::new(
+                "let u = 19",
+                "",
+            )],
         )
     });
     // Stale: an edit held back because the file changed under the sender.
@@ -1044,7 +1047,10 @@ fn a_stale_or_failed_command_approves_nothing(cx: &mut TestAppContext) {
             &s.root,
             stale,
             Some(Target::Request(ip("a.yml"))),
-            vec!["let v = 20".into()],
+            vec![apinata_app::script_approve::SavedScript::new(
+                "let v = 20",
+                "",
+            )],
         )
     });
     settle(cx);

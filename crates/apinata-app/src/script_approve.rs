@@ -8,18 +8,36 @@ use gpui_kit::App;
 
 use crate::app::AppState;
 
-/// Approves and grants, for the collection at `root`, the hash of `script_code(t)` for every
-/// non-empty text in `texts`, in the script trust file `AppState`'s approvals name. Off the UI
-/// thread; does nothing without `AppState` or a trust path, and never writes a file that failed
-/// to load. Never changes the collection's decision.
-pub fn approve_saved(root: &Path, texts: Vec<String>, cx: &mut App) {
-    let hashes: Vec<String> = texts
-        .iter()
-        .map(|t| script_code(t))
-        .filter(|code| !code.is_empty())
-        .map(script_hash)
+/// A script text typed and saved in an editor, with the `script_code` its editor held when
+/// its text was last replaced by a load (empty when it never was).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedScript {
+    /// The editor's text as saved.
+    pub text: String,
+    /// The `script_code` of the text the editor's last replacing load brought.
+    pub baseline: String,
+}
+
+impl SavedScript {
+    /// A saved `text` edited from `baseline`.
+    pub fn new(text: impl Into<String>, baseline: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            baseline: baseline.into(),
+        }
+    }
+}
+
+/// Approves, for the collection at `root`, every non-empty text in `scripts`, and grants
+/// those [`record`] finds were edited from an empty or granted baseline, in the script trust
+/// file `AppState`'s approvals name. Off the UI thread; does nothing without `AppState` or a
+/// trust path, and never writes a file that failed to load. Never changes the decision.
+pub fn approve_saved(root: &Path, scripts: Vec<SavedScript>, cx: &mut App) {
+    let scripts: Vec<SavedScript> = scripts
+        .into_iter()
+        .filter(|s| !script_code(&s.text).is_empty())
         .collect();
-    if hashes.is_empty() {
+    if scripts.is_empty() {
         return;
     }
     let Some(path) = cx
@@ -30,12 +48,33 @@ pub fn approve_saved(root: &Path, texts: Vec<String>, cx: &mut App) {
     };
     let root = root.to_path_buf();
     cx.background_executor()
-        .spawn(async move { record(&path, &root, &hashes) })
+        .spawn(async move { record(&path, &root, &scripts) })
         .detach();
 }
 
-// Grants, which also approves, under the trust file's lock so entries written elsewhere
-// survive; a store that fails to load is never overwritten.
-fn record(path: &Path, root: &Path, hashes: &[String]) {
-    let _ = ScriptTrust::update(path, |store| store.grant(root, hashes));
+/// Records `scripts` for `root` in the trust file at `path`, under its lock so entries
+/// written elsewhere survive. A text is granted when its baseline is empty, or the baseline's
+/// or the text's own hash is granted at that moment; otherwise it is only approved, so an
+/// edit to a text someone else wrote never vouches for that text's packages and files.
+/// Empty texts are skipped and a store that fails to load is never overwritten.
+pub fn record(path: &Path, root: &Path, scripts: &[SavedScript]) {
+    let _ = ScriptTrust::update(path, |store| {
+        let granted = store.granted(root);
+        for s in scripts {
+            let code = script_code(&s.text);
+            if code.is_empty() {
+                continue;
+            }
+            let hash = script_hash(code);
+            let baseline = script_code(&s.baseline);
+            let vouched = baseline.is_empty()
+                || granted.contains(&script_hash(baseline))
+                || granted.contains(&hash);
+            if vouched {
+                store.grant(root, [hash]);
+            } else {
+                store.approve(root, [hash]);
+            }
+        }
+    });
 }

@@ -626,7 +626,7 @@ pub fn send_with(
     root: &Path,
     draft: ItemPath,
     save_as: SaveAs,
-    texts: Vec<String>,
+    texts: Vec<crate::script_approve::SavedScript>,
     cx: &mut App,
 ) -> Option<u64> {
     if let Some(target) = save_as.target {

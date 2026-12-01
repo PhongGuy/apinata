@@ -1574,7 +1574,7 @@ impl RequestEditor {
 
     /// The script and test texts the user typed here, never text loaded from the file:
     /// what a save of this editor vouches for.
-    pub fn typed_scripts(&self, cx: &App) -> Vec<String> {
+    pub fn typed_scripts(&self, cx: &App) -> Vec<crate::script_approve::SavedScript> {
         self.script.read(cx).typed_texts(cx)
     }
 

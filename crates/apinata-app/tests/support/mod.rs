@@ -2503,3 +2503,8 @@ pub fn plain_send(
     assert!(result.error.is_none(), "{:?}", result.error);
     (result, (server, col, s, model))
 }
+
+/// The texts of `saved`, in order, for asserting what an editor's save would vouch for.
+pub fn script_texts(saved: Vec<apinata_app::script_approve::SavedScript>) -> Vec<String> {
+    saved.into_iter().map(|s| s.text).collect()
+}

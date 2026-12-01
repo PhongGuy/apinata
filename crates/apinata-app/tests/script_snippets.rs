@@ -124,7 +124,8 @@ fn check_one_step(cx: &mut TestAppContext, before: &str, at: usize, expect_prefi
     r.editor_redo(cx);
     assert_eq!(r.text(cx), after);
     // The redone text is the user's own, so a save still approves it.
-    let typed = r.ed.read_with(cx, |e, cx| e.typed_scripts(cx));
+    let typed =
+        r.ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)));
     assert_eq!(typed, vec![after.clone()]);
     after
 }
@@ -276,7 +277,8 @@ fn the_request_level_undo_also_takes_the_insert_back_in_one_step(cx: &mut TestAp
     .unwrap();
     cx.run_until_parked();
     assert!(r.text(cx).contains(snip("status-200").code));
-    let typed = r.ed.read_with(cx, |e, cx| e.typed_scripts(cx));
+    let typed =
+        r.ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)));
     assert_eq!(typed, vec![r.text(cx)]);
 }
 
