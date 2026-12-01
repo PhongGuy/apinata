@@ -4,8 +4,8 @@ use crate::support;
 
 use apinata_app::script_gate::{grant_question, trust_question_for};
 use apinata_app::script_grant_dialog::{
-    GrantScript, GrantView, HIDDEN_NOTE, TEXT_CAP, capped_lines, grant_ask, grant_ask_for,
-    module_lines, more_lines, more_note, open,
+    CUT_HIDDEN_NOTE, CUT_NOTE, GrantScript, GrantView, HIDDEN_NOTE, TEXT_CAP, capped_lines,
+    grant_ask, grant_ask_for, module_lines, more_lines, more_note, open,
 };
 use apinata_core::{ModuleRecord, module_changes};
 use gpui_kit::test::TestWindowExt as _;
@@ -169,7 +169,8 @@ fn the_dialog_lists_capped_scripts_and_modules_and_escape_runs_without(cx: &mut 
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
-    assert!(present(cx, s.win, "script-grant-run"));
+    assert!(!present(cx, s.win, "script-grant-run"));
+    assert!(present(cx, s.win, "script-grant-reveal"));
     assert_eq!(
         label(cx, s.win, ("script-grant-script", 0usize)).as_deref(),
         Some("a.yml (pre-request script, request)")
@@ -363,4 +364,75 @@ fn an_unmasked_view_shows_no_reveal(cx: &mut TestAppContext) {
     assert!(present(cx, s.win, "script-grant-run"));
     assert!(!present(cx, s.win, "script-grant-reveal"));
     assert!(!present(cx, s.win, "script-grant-hidden"));
+}
+
+#[test]
+fn a_view_needs_a_reveal_when_a_script_is_cut() {
+    let cut_lines = GrantView {
+        scripts: vec![GrantScript::new("a", &long_text())],
+        modules: vec![],
+    };
+    assert!(cut_lines.needs_reveal());
+    let cut_line = GrantView {
+        scripts: vec![GrantScript::new("a", &"y".repeat(TEXT_CAP + 1))],
+        modules: vec![],
+    };
+    assert!(cut_line.needs_reveal());
+}
+
+#[gpui_kit::test]
+fn a_script_cut_at_the_cap_offers_no_run_until_shown_whole(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let view = GrantView {
+        scripts: vec![GrantScript::new("a", &long_text())],
+        modules: vec![],
+    };
+    let rx = cx
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "script-grant-run"));
+    assert_eq!(
+        label(cx, s.win, "script-grant-hidden").as_deref(),
+        Some(CUT_NOTE)
+    );
+    assert_eq!(
+        label(cx, s.win, "script-grant-reveal").as_deref(),
+        Some("Show the full scripts")
+    );
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(
+        label(cx, s.win, ("script-grant-code", 0usize)),
+        Some(long_text())
+    );
+    assert!(!present(cx, s.win, ("script-grant-more", 0usize)));
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-run", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(0));
+}
+
+#[gpui_kit::test]
+fn a_masked_and_a_cut_script_share_one_note(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let mut view = masked_view();
+    view.scripts.push(GrantScript::new("c", &long_text()));
+    let rx = cx
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(
+        label(cx, s.win, "script-grant-hidden").as_deref(),
+        Some(CUT_HIDDEN_NOTE)
+    );
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(1));
 }

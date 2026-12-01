@@ -123,7 +123,7 @@ pub fn module_lines(changes: &[ModuleChange]) -> Vec<String> {
 }
 
 /// One script in the dialog: its heading, its shown lines, how many lines are cut, and the
-/// raw lines a reveal swaps in when the shown text hides secret values.
+/// whole raw text's lines a reveal swaps in when the shown text hides or cuts anything.
 pub struct GrantScript {
     /// Where the text comes from, escaped.
     pub head: String,
@@ -135,7 +135,7 @@ pub struct GrantScript {
     pub more: usize,
     /// Whether `lines` hide parts of the text that match a secret value.
     pub masked: bool,
-    /// The raw text's lines, which are what a grant covers.
+    /// The whole raw text's lines, which are what a grant covers.
     pub raw: Vec<String>,
 }
 
@@ -145,7 +145,7 @@ impl GrantScript {
         let (lines, cut, more) = capped_lines(text);
         GrantScript {
             head: untrusted_text(head),
-            raw: lines.clone(),
+            raw: untrusted_lines(text),
             lines,
             cut,
             more,
@@ -157,7 +157,7 @@ impl GrantScript {
     pub fn masked(head: &str, shown: &str, text: &str) -> GrantScript {
         GrantScript {
             masked: true,
-            raw: capped_lines(text).0,
+            raw: untrusted_lines(text),
             ..GrantScript::new(head, shown)
         }
     }
@@ -193,16 +193,35 @@ impl GrantView {
         }
     }
 
-    /// Whether a script hides part of what a grant would cover, so the person must show it
-    /// before a granting choice is offered.
+    /// Whether a script hides or cuts part of what a grant would cover, so the person must
+    /// show it whole before a granting choice is offered.
     pub fn needs_reveal(&self) -> bool {
-        self.scripts.iter().any(|s| s.masked)
+        self.reveal_note().is_some()
+    }
+
+    /// The note saying what the reveal would show; `None` when every script is shown whole.
+    pub fn reveal_note(&self) -> Option<&'static str> {
+        let masked = self.scripts.iter().any(|s| s.masked);
+        let cut = self.scripts.iter().any(|s| s.cut || s.more > 0);
+        match (masked, cut) {
+            (true, true) => Some(CUT_HIDDEN_NOTE),
+            (true, false) => Some(HIDDEN_NOTE),
+            (false, true) => Some(CUT_NOTE),
+            (false, false) => None,
+        }
     }
 }
 
 /// The note over a list whose scripts hide parts matching a secret value.
-pub const HIDDEN_NOTE: &str = "Part of a script matches a secret value and is hidden. Show it \
-    to review before running with packages and files.";
+pub const HIDDEN_NOTE: &str = "Part of a script matches a secret value and is hidden. Show the \
+    full scripts to review them before running with packages and files.";
+/// The note over a list with a script too long to show whole.
+pub const CUT_NOTE: &str = "A script is too long to show whole. Show the full scripts to \
+    review them before running with packages and files.";
+/// The note over a list with both a cut script and hidden secret parts.
+pub const CUT_HIDDEN_NOTE: &str = "A script is too long to show whole, and part of a script \
+    matches a secret value and is hidden. Show the full scripts to review them before running \
+    with packages and files.";
 
 /// The choices that run with packages and files, offered only once nothing is hidden.
 const GRANTING: [&str; 2] = ["script-grant-run", "script-trust-run"];
@@ -253,7 +272,8 @@ pub fn open(
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
     // Until the person reveals what a mask hides, the granting choices stay off the footer.
-    let revealed = Rc::new(Cell::new(!view.needs_reveal()));
+    let note = view.reveal_note();
+    let revealed = Rc::new(Cell::new(note.is_none()));
     let scripts: Vec<(
         SharedString,
         SharedString,
@@ -341,6 +361,7 @@ pub fn open(
                             .enumerate()
                             .map(|(ix, (head, text, more, raw))| {
                                 let text = if shown { raw.clone() } else { text.clone() };
+                                let more = more.clone().filter(|_| !shown);
                                 v_flex()
                                     .gap_1()
                                     .child(
@@ -366,7 +387,7 @@ pub fn open(
                                                     .map(|line| div().child(line.to_owned())),
                                             ),
                                     )
-                                    .when_some(more.clone(), |el, more| {
+                                    .when_some(more, |el, more| {
                                         el.child(
                                             div()
                                                 .id(("script-grant-more", ix))
@@ -411,11 +432,11 @@ pub fn open(
                         .when_some(ask.detail.clone(), |el, detail| {
                             el.child(div().text_color(muted).child(detail))
                         })
-                        .when(!shown, |el| {
+                        .when_some(note.filter(|_| !shown), |el, note| {
                             let revealed = Rc::clone(&revealed);
                             let reveal = Button::new("script-grant-reveal")
                                 .solid_ring(cx)
-                                .label("Show hidden parts")
+                                .label("Show the full scripts")
                                 .on_click(move |_, window, _| {
                                     revealed.set(true);
                                     window.refresh();
@@ -428,9 +449,9 @@ pub fn open(
                                         div()
                                             .id("script-grant-hidden")
                                             .test_support()
-                                            .aria_label(HIDDEN_NOTE)
+                                            .aria_label(note)
                                             .text_color(muted)
-                                            .child(HIDDEN_NOTE),
+                                            .child(note),
                                     )
                                     .child(reveal),
                             )
