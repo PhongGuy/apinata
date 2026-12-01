@@ -80,7 +80,8 @@ use crate::tree::{
 use crate::writes;
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, REPO_LOCK_WAIT, TimeoutStore, repo_lock,
+    GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, TimeoutStore,
+    repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -2335,7 +2336,12 @@ impl ApinataServer {
         let report = running
             .await
             .map_err(|_| PANICKED.to_owned())?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e {
+                // Hosts seen only once tokens are fetched get the same local-only refusal, since
+                // an MCP load run has no way to confirm them.
+                LoadError::UnconfirmedHosts { hosts, .. } => load::local_only(&hosts),
+                e => e.to_string(),
+            })?;
         let parsed = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
         Ok(Json(LoadResult(parsed)))
     }

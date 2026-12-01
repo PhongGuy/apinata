@@ -64,6 +64,34 @@ async fn a_remote_host_is_refused_before_anything_is_sent_or_filed() {
     assert!(server.inbox().pending().expect("inbox").is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_found_only_after_the_token_fetch_is_refused_as_not_local() {
+    // The token names the request's host, so only the post-fetch check can see it.
+    let s = MockServer::start().await;
+    let body = json!({"access_token": "api.remote.test", "token_type": "Bearer"});
+    Mock::given(wiremock::matchers::path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&s)
+        .await;
+    let file = format!(
+        "info:\n  name: r\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"http://{{{{$oauth2.main.access_token}}}}/r\"\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        s.uri()
+    );
+    let server = start_one(&file).await;
+    let err = server
+        .err(
+            "run_load",
+            json!({"path": "", "users": 1, "duration_secs": 5}),
+        )
+        .await;
+    assert!(
+        err.starts_with("run_load reaches only local hosts; not local: "),
+        "{err}"
+    );
+    assert!(!err.contains("confirmed"), "{err}");
+    assert!(server.inbox().pending().expect("inbox").is_empty());
+}
+
 #[tokio::test]
 async fn a_trusted_remote_host_is_still_refused() {
     let server = start_one(&request("r", 1, "GET", "http://api.example.com/ok")).await;
