@@ -88,6 +88,15 @@ async fn a_host_found_only_after_the_token_fetch_is_refused_as_not_local() {
         err.starts_with("run_load reaches only local hosts; not local: "),
         "{err}"
     );
+    assert!(
+        err.ends_with(
+            ". The run stopped before any load request reached them, though requests to local \
+             hosts such as a token fetch may have been sent. No approval was filed. Run it from \
+             the Apinata app or the apinata CLI with --load-host."
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("Nothing was sent"), "{err}");
     assert!(!err.contains("confirmed"), "{err}");
     assert!(!err.contains("api.remote.test"), "{err}");
     assert!(server.inbox().pending().expect("inbox").is_empty());

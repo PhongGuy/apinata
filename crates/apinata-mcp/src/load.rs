@@ -121,6 +121,18 @@ pub(crate) fn local_only(hosts: &[String]) -> String {
     )
 }
 
+/// The refusal for non-local hosts found only once tokens are fetched, when local requests such
+/// as the token fetch may already have gone out.
+pub(crate) fn local_only_after_fetch(hosts: &[String]) -> String {
+    format!(
+        "run_load reaches only local hosts; not local: {}. The run stopped before any load \
+         request reached them, though requests to local hosts such as a token fetch may have \
+         been sent. No approval was filed. Run it from the Apinata app or the apinata CLI with \
+         --load-host.",
+        hosts.join(", ")
+    )
+}
+
 /// One tick as a progress message (`LoadSnapshot` is non-exhaustive, so the caller passes its parts).
 pub(crate) fn tick_message(
     active: usize,

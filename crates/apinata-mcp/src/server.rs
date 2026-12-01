@@ -2338,9 +2338,9 @@ impl ApinataServer {
             .await
             .map_err(|_| PANICKED.to_owned())?
             .map_err(|e| match e {
-                // Hosts seen only once tokens are fetched get the same local-only refusal, since
-                // an MCP load run has no way to confirm them.
-                LoadError::UnconfirmedHosts { hosts, .. } => load::local_only(&hosts),
+                // Hosts seen only once tokens are fetched are refused as not local too, since an
+                // MCP load run cannot confirm them; local requests may already have gone out.
+                LoadError::UnconfirmedHosts { hosts, .. } => load::local_only_after_fetch(&hosts),
                 e => e.to_string(),
             })?;
         let parsed = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
