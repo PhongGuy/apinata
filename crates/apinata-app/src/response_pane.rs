@@ -291,11 +291,11 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
     }
 }
 
-// A granted run met a script or module that changed since it was accepted; the grant is
-// already on, so this notice is fixed by sending again, not in Script settings.
-const UNREVIEWED_NOTICE: &str = "A script or a module it loads changed since you allowed packages \
-    or files. Send this request again to review it; a script run through bru.runRequest is \
-    reviewed when you send its own request.";
+// A granted run met a script or module never accepted or changed since; the grant is already
+// on, so this notice is fixed by sending again, not in Script settings.
+const UNREVIEWED_NOTICE: &str = "A script or a module it loads isn't reviewed for packages or \
+    files yet, so it ran without them. Send this request again to review it; a script run \
+    through bru.runRequest is reviewed when you send its own request.";
 
 /// The notice for a refusal a setting or a new review can fix; `None` for the others.
 pub fn capability_notice(r: &CapabilityRefusal) -> Option<&'static str> {

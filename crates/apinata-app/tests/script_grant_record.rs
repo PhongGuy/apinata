@@ -127,9 +127,9 @@ fn a_module_rewritten_mid_run_is_refused_and_noticed(cx: &mut TestAppContext) {
     assert_eq!(
         pane.read_with(cx, |p, cx| p.capability_notices(cx)),
         [
-            "A script or a module it loads changed since you allowed packages or files. Send this \
-          request again to review it; a script run through bru.runRequest is reviewed when you \
-          send its own request."
+            "A script or a module it loads isn't reviewed for packages or files yet, so it ran \
+          without them. Send this request again to review it; a script run through \
+          bru.runRequest is reviewed when you send its own request."
         ]
     );
     // The grant is already on, so the notice carries no settings link.
@@ -168,7 +168,7 @@ fn the_settings_link_shows_when_another_notice_joins_the_unreviewed_one(cx: &mut
         "{notices:?}"
     );
     assert!(
-        notices.iter().any(|n| n.contains("changed since")),
+        notices.iter().any(|n| n.contains("isn't reviewed")),
         "{notices:?}"
     );
     frame(cx, win);
