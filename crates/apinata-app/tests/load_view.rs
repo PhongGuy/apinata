@@ -148,3 +148,82 @@ fn a_failed_start_shows_cores_message(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert!(present(cx, s.win, "load-error"));
 }
+
+// The element's accessibility label, which the load panel sets to its shown text.
+fn element_text(cx: &mut TestAppContext, s: &Started, id: &'static str) -> String {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find(id).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+    .unwrap_or_else(|| panic!("no label for {id}"))
+}
+
+#[gpui_kit::test]
+fn the_live_strip_shows_figures_and_cancel_stops(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    m.update(cx, |m, cx| {
+        m.set_users(2, cx);
+        m.set_bound(LoadBound::Duration(Duration::from_secs(60)), cx);
+        m.set_delay_ms(20, cx);
+    });
+    cx.update_window(s.win, |_, w, cx| w.click("load-start", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| {
+            matches!(
+                m.state(),
+                LoadState::Running {
+                    snapshot: Some(_),
+                    ..
+                }
+            )
+        })
+    });
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "load-progress"));
+    assert!(!present(cx, s.win, "load-start"));
+    let live = element_text(cx, &s, "load-live");
+    assert!(live.contains("/2 users"), "{live}");
+    assert!(live.contains("p95"), "{live}");
+    cx.update_window(s.win, |_, w, cx| w.click("load-cancel", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Finished(_)))
+    });
+    frame(cx, s.win);
+    assert!(element_text(cx, &s, "load-headline").contains("stopped: cancelled"));
+}
+
+#[gpui_kit::test]
+fn the_report_is_the_cli_text(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Iterations(3), cx);
+    });
+    cx.update_window(s.win, |_, w, cx| w.click("load-start", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Finished(_)))
+    });
+    frame(cx, s.win);
+    let expected = m.read_with(cx, |m, _| match m.state() {
+        LoadState::Finished(r) => r.to_text(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        element_text(cx, &s, "load-report").trim_end(),
+        expected.trim_end()
+    );
+    assert!(present(cx, s.win, "load-copy"));
+    assert!(present(cx, s.win, "load-export-json"));
+}

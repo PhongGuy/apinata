@@ -79,27 +79,53 @@ pub fn export_results(
     }) else {
         return;
     };
+    let make = move || {
+        let host = gethostname::gethostname();
+        render(&report, format, bail, Utc::now(), &host.to_string_lossy())
+    };
+    let what = ExportWhat {
+        file_name: format.file_name(),
+        prompt: "export the run report",
+        failure: "Could not export the results",
+    };
+    save_export(&root, what, make, window, cx);
+}
+
+/// What an export saves: the suggested file name, the save prompt's purpose and the
+/// failure toast's lead.
+pub(crate) struct ExportWhat {
+    pub(crate) file_name: &'static str,
+    pub(crate) prompt: &'static str,
+    pub(crate) failure: &'static str,
+}
+
+/// Prompts for a file beside the collection at `root`, then writes what `render` makes there
+/// off the UI thread and toasts the outcome.
+pub(crate) fn save_export(
+    root: &Path,
+    what: ExportWhat,
+    render: impl FnOnce() -> String + Send + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let dir = root
         .parent()
         .map(Path::to_path_buf)
         .or_else(dirs::home_dir)
         .unwrap_or_default();
-    let reply = cx.prompt_for_new_path(&dir, Some(format.file_name()));
+    let reply = cx.prompt_for_new_path(&dir, Some(what.file_name));
     window
         .spawn(cx, async move |cx| {
-            let Some(path) = crate::file_dialog::picked(reply, "export the run report", cx).await
-            else {
+            let Some(path) = crate::file_dialog::picked(reply, what.prompt, cx).await else {
                 return;
             };
             let job = cx.background_spawn(async move {
-                let host = gethostname::gethostname();
-                let text = render(&report, format, bail, Utc::now(), &host.to_string_lossy());
-                write_export(&path, text.as_bytes())?;
+                write_export(&path, render().as_bytes())?;
                 Ok::<_, String>(path)
             });
             let note = match job.await {
                 Ok(path) => ui::info_toast(format!("Exported to {}", path.display())),
-                Err(e) => Notification::error(format!("Could not export the results: {e}")),
+                Err(e) => Notification::error(format!("{}: {e}", what.failure)),
             };
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();

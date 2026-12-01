@@ -72,6 +72,8 @@ pub struct LoadModel {
     delay_ms: u64,
     remote_hosts: String,
     state: LoadState,
+    // Requests in the running plan, which an iteration bound's progress counts against.
+    plan_requests: usize,
     cancel: Option<CancelHandle>,
     // Dropping this drops the run future on the load runtime, which stops every user.
     task: Option<Task<()>>,
@@ -91,6 +93,7 @@ impl LoadModel {
             delay_ms: 0,
             remote_hosts: String::new(),
             state: LoadState::Idle,
+            plan_requests: 0,
             cancel: None,
             task: None,
         }
@@ -154,6 +157,11 @@ impl LoadModel {
     /// Where the run stands.
     pub fn state(&self) -> &LoadState {
         &self.state
+    }
+
+    /// The requests one iteration of the current or last run sends.
+    pub fn plan_requests(&self) -> usize {
+        self.plan_requests
     }
 
     /// Whether a run is between Start and its end: planning, confirming, running or stopping.
@@ -242,7 +250,12 @@ impl LoadModel {
                 users,
                 bound,
             };
-            if this.update(cx, |m, cx| m.set_state(running, cx)).is_err() {
+            let requests = planned.plan.requests().count();
+            let begin = |m: &mut LoadModel, cx: &mut Context<LoadModel>| {
+                m.plan_requests = requests;
+                m.set_state(running, cx);
+            };
+            if this.update(cx, begin).is_err() {
                 return;
             }
             // Ticks that find the channel full are dropped: the next one carries newer figures.
