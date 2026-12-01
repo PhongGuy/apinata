@@ -3,6 +3,9 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -119,7 +122,8 @@ pub fn module_lines(changes: &[ModuleChange]) -> Vec<String> {
     lines
 }
 
-/// One script in the dialog: its heading, its shown lines and how many lines are cut.
+/// One script in the dialog: its heading, its shown lines, how many lines are cut, and the
+/// raw lines a reveal swaps in when the shown text hides secret values.
 pub struct GrantScript {
     /// Where the text comes from, escaped.
     pub head: String,
@@ -129,6 +133,10 @@ pub struct GrantScript {
     pub cut: bool,
     /// How many further lines are hidden.
     pub more: usize,
+    /// Whether `lines` hide parts of the text that match a secret value.
+    pub masked: bool,
+    /// The raw text's lines, which are what a grant covers.
+    pub raw: Vec<String>,
 }
 
 impl GrantScript {
@@ -137,9 +145,20 @@ impl GrantScript {
         let (lines, cut, more) = capped_lines(text);
         GrantScript {
             head: untrusted_text(head),
+            raw: lines.clone(),
             lines,
             cut,
             more,
+            masked: false,
+        }
+    }
+
+    /// `new` over `shown`, the text with secret values masked, keeping `text` for the reveal.
+    pub fn masked(head: &str, shown: &str, text: &str) -> GrantScript {
+        GrantScript {
+            masked: true,
+            raw: capped_lines(text).0,
+            ..GrantScript::new(head, shown)
         }
     }
 }
@@ -160,7 +179,12 @@ impl GrantView {
             .scripts
             .iter()
             .map(|(item, text)| {
-                GrantScript::new(&format!("{item} ({})", kind_label(&text.kind)), &text.shown)
+                let head = format!("{item} ({})", kind_label(&text.kind));
+                if text.masked {
+                    GrantScript::masked(&head, &text.shown, &text.text)
+                } else {
+                    GrantScript::new(&head, &text.text)
+                }
             })
             .collect();
         GrantView {
@@ -168,7 +192,20 @@ impl GrantView {
             modules: module_lines(&review.modules),
         }
     }
+
+    /// Whether a script hides part of what a grant would cover, so the person must show it
+    /// before a granting choice is offered.
+    pub fn needs_reveal(&self) -> bool {
+        self.scripts.iter().any(|s| s.masked)
+    }
 }
+
+/// The note over a list whose scripts hide parts matching a secret value.
+pub const HIDDEN_NOTE: &str = "Part of a script matches a secret value and is hidden. Show it \
+    to review before running with packages and files.";
+
+/// The choices that run with packages and files, offered only once nothing is hidden.
+const GRANTING: [&str; 2] = ["script-grant-run", "script-trust-run"];
 
 /// Title "Run these scripts with packages and files?", choices
 /// [script-grant-run "Run with packages and files", script-grant-without "Run without them"],
@@ -215,13 +252,24 @@ pub fn open(
 ) -> async_channel::Receiver<usize> {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
-    let scripts: Vec<(SharedString, Vec<SharedString>, Option<SharedString>)> = view
+    // Until the person reveals what a mask hides, the granting choices stay off the footer.
+    let revealed = Rc::new(Cell::new(!view.needs_reveal()));
+    let scripts: Vec<(
+        SharedString,
+        SharedString,
+        Option<SharedString>,
+        SharedString,
+    )> = view
         .scripts
         .into_iter()
         .map(|s| {
             let more = more_note(s.cut, s.more).map(Into::into);
-            let lines = s.lines.into_iter().map(Into::into).collect();
-            (s.head.into(), lines, more)
+            (
+                s.head.into(),
+                s.lines.join("\n").into(),
+                more,
+                s.raw.join("\n").into(),
+            )
         })
         .collect();
     let modules: Vec<SharedString> = view.modules.into_iter().map(Into::into).collect();
@@ -261,10 +309,12 @@ pub fn open(
                     false
                 }
             };
+            let shown = revealed.get();
             let mut buttons: Vec<Button> = ask
                 .choices
                 .iter()
                 .enumerate()
+                .filter(|(_, c)| shown || !GRANTING.contains(&c.id))
                 .map(|(ix, c)| {
                     let tx = tx.clone();
                     Button::new(c.id)
@@ -285,38 +335,50 @@ pub fn open(
             let list =
                 v_flex()
                     .gap_3()
-                    .children(scripts.iter().enumerate().map(|(ix, (head, lines, more))| {
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id(("script-grant-script", ix))
-                                    .test_support()
-                                    .aria_label(head.clone())
-                                    .text_size(crate::style::TEXT_SMALL)
-                                    .text_color(muted)
-                                    .child(head.clone()),
-                            )
-                            .child(
+                    .children(
+                        scripts
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, (head, text, more, raw))| {
+                                let text = if shown { raw.clone() } else { text.clone() };
                                 v_flex()
-                                    .p_2()
-                                    .border_1()
-                                    .border_color(border)
-                                    .font_family(mono.clone())
-                                    .children(lines.iter().map(|line| div().child(line.clone()))),
-                            )
-                            .when_some(more.clone(), |el, more| {
-                                el.child(
-                                    div()
-                                        .id(("script-grant-more", ix))
-                                        .test_support()
-                                        .aria_label(more.clone())
-                                        .text_size(crate::style::TEXT_SMALL)
-                                        .text_color(muted)
-                                        .child(more),
-                                )
-                            })
-                    }))
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(("script-grant-script", ix))
+                                            .test_support()
+                                            .aria_label(head.clone())
+                                            .text_size(crate::style::TEXT_SMALL)
+                                            .text_color(muted)
+                                            .child(head.clone()),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .id(("script-grant-code", ix))
+                                            .test_support()
+                                            .aria_label(text.clone())
+                                            .p_2()
+                                            .border_1()
+                                            .border_color(border)
+                                            .font_family(mono.clone())
+                                            .children(
+                                                text.split('\n')
+                                                    .map(|line| div().child(line.to_owned())),
+                                            ),
+                                    )
+                                    .when_some(more.clone(), |el, more| {
+                                        el.child(
+                                            div()
+                                                .id(("script-grant-more", ix))
+                                                .test_support()
+                                                .aria_label(more.clone())
+                                                .text_size(crate::style::TEXT_SMALL)
+                                                .text_color(muted)
+                                                .child(more),
+                                        )
+                                    })
+                            }),
+                    )
                     .when(!modules.is_empty(), |el| {
                         let head = div()
                             .id("script-grant-modules")
@@ -348,6 +410,30 @@ pub fn open(
                         .gap_2()
                         .when_some(ask.detail.clone(), |el, detail| {
                             el.child(div().text_color(muted).child(detail))
+                        })
+                        .when(!shown, |el| {
+                            let revealed = Rc::clone(&revealed);
+                            let reveal = Button::new("script-grant-reveal")
+                                .solid_ring(cx)
+                                .label("Show hidden parts")
+                                .on_click(move |_, window, _| {
+                                    revealed.set(true);
+                                    window.refresh();
+                                });
+                            el.child(
+                                v_flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .id("script-grant-hidden")
+                                            .test_support()
+                                            .aria_label(HIDDEN_NOTE)
+                                            .text_color(muted)
+                                            .child(HIDDEN_NOTE),
+                                    )
+                                    .child(reveal),
+                            )
                         })
                         .child(
                             div()

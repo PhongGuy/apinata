@@ -2,9 +2,10 @@
 
 use crate::support;
 
+use apinata_app::script_gate::{grant_question, trust_question_for};
 use apinata_app::script_grant_dialog::{
-    GrantScript, GrantView, TEXT_CAP, capped_lines, grant_ask, grant_ask_for, module_lines,
-    more_lines, more_note, open,
+    GrantScript, GrantView, HIDDEN_NOTE, TEXT_CAP, capped_lines, grant_ask, grant_ask_for,
+    module_lines, more_lines, more_note, open,
 };
 use apinata_core::{ModuleRecord, module_changes};
 use gpui_kit::test::TestWindowExt as _;
@@ -249,4 +250,117 @@ fn the_module_list_has_a_heading(cx: &mut TestAppContext) {
         Some("Changed modules")
     );
     assert!(!present(cx, s.win, ("script-grant-script", 0usize)));
+}
+
+const SHOWN: &str = "let k = '<secret>';\nbru.setVar('a', 1)";
+const RAW: &str = "let k = require('evil').run();\nbru.setVar('a', 1)";
+
+fn masked_view() -> GrantView {
+    GrantView {
+        scripts: vec![
+            GrantScript::new("a", "let a = 1"),
+            GrantScript::masked("b", SHOWN, RAW),
+        ],
+        modules: vec![],
+    }
+}
+
+#[test]
+fn a_view_needs_a_reveal_only_when_a_script_is_masked() {
+    assert!(masked_view().needs_reveal());
+    let plain = GrantView {
+        scripts: vec![GrantScript::new("a", "let a = 1")],
+        modules: vec!["lib/a.js changed".into()],
+    };
+    assert!(!plain.needs_reveal());
+}
+
+#[gpui_kit::test]
+fn a_masked_script_offers_no_run_until_its_hidden_parts_are_shown(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let rx = cx
+        .update_window(s.win, |_, w, cx| open(grant_ask(), masked_view(), w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "script-grant-run"));
+    assert!(present(cx, s.win, "script-grant-without"));
+    assert_eq!(
+        label(cx, s.win, "script-grant-hidden").as_deref(),
+        Some(HIDDEN_NOTE)
+    );
+    assert_eq!(
+        label(cx, s.win, ("script-grant-code", 1usize)).as_deref(),
+        Some(SHOWN)
+    );
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(
+        label(cx, s.win, ("script-grant-code", 1usize)).as_deref(),
+        Some(RAW)
+    );
+    assert_eq!(
+        label(cx, s.win, ("script-grant-code", 0usize)).as_deref(),
+        Some("let a = 1")
+    );
+    assert!(!present(cx, s.win, "script-grant-reveal"));
+    assert!(!present(cx, s.win, "script-grant-hidden"));
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-run", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(0));
+}
+
+#[gpui_kit::test]
+fn enter_before_the_reveal_runs_without_grants(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let rx = cx
+        .update_window(s.win, |_, w, cx| open(grant_ask(), masked_view(), w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(1));
+}
+
+#[gpui_kit::test]
+fn the_trust_question_offers_no_granted_run_until_the_reveal(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let ask = grant_question(trust_question_for(false));
+    let _rx = cx
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "script-trust-run"));
+    assert!(present(cx, s.win, "script-trust-run-ungranted"));
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "script-trust-run"));
+}
+
+#[gpui_kit::test]
+fn an_unmasked_view_shows_no_reveal(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let view = GrantView {
+        scripts: vec![GrantScript::new("a", "let a = 1")],
+        modules: vec![],
+    };
+    let _rx = cx
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "script-grant-run"));
+    assert!(!present(cx, s.win, "script-grant-reveal"));
+    assert!(!present(cx, s.win, "script-grant-hidden"));
 }
