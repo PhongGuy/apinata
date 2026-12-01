@@ -19,7 +19,7 @@ use crate::executor;
 use crate::last_response::{self, KeptDigests, SendExtra, Stored};
 use crate::live_stream::{EventTimes, LiveStream};
 use crate::prompt_vars::prompt_answers;
-use crate::script_gate::{Prepared, prepare};
+use crate::script_gate::{Gated, Prepared, prepare};
 use crate::scrub;
 use crate::settings;
 use crate::tokio_bridge;
@@ -365,8 +365,11 @@ impl SendModel {
                 m.snapshot = snapshot;
                 m.pending_json_note = json_note;
             });
-            let scripts = match prepare(root, &planned, cx) {
-                Prepared::Ready(scripts) => scripts,
+            let Gated {
+                scripts,
+                admitted: _admitted,
+            } = match prepare(root, &planned, cx) {
+                Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
                     question.ask(cx).await

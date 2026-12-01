@@ -17,7 +17,7 @@ use crate::executor;
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep;
 use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
-use crate::script_gate::{Prepared, dialog_window, prepare};
+use crate::script_gate::{Gated, Prepared, dialog_window, prepare};
 use crate::send_model::plan_message;
 use crate::settings;
 use crate::tokio_bridge;
@@ -262,8 +262,11 @@ impl LoadModel {
                     return drop(this.update(cx, |m, cx| m.set_state(end, cx)));
                 }
             };
-            let scripts = match prepare(root, &planned, cx) {
-                Prepared::Ready(scripts) => scripts,
+            let Gated {
+                scripts,
+                admitted: _admitted,
+            } = match prepare(root, &planned, cx) {
+                Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => question.ask(cx).await,
             };
             let load = match bound.clone() {

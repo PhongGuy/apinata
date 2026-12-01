@@ -41,6 +41,14 @@ pub(crate) fn grant(paths: &Paths, root: &Path, packages: bool, fs: ScriptFs) {
     .unwrap();
 }
 
+/// Grants `code`'s hash, as an earlier accepted grant dialog would have.
+pub(crate) fn grant_code(paths: &Paths, root: &Path, code: &str) {
+    ScriptTrust::update(paths.script_trust.clone(), |t| {
+        t.grant(root, [apinata_core::script_hash(code)])
+    })
+    .unwrap();
+}
+
 fn send(
     cx: &mut TestAppContext,
     code: &str,
@@ -54,7 +62,10 @@ fn send(
     let server = mock_server(cx, ResponseTemplate::new(200));
     let col = scripted_collection(&server.uri(), code);
     let root = col.path().to_path_buf();
-    let s = started_with(cx, &col, |p| grant(p, &root, packages, fs));
+    let s = started_with(cx, &col, |p| {
+        grant(p, &root, packages, fs);
+        grant_code(p, &root, code);
+    });
     let model = sender(cx, &s.ws);
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     let result = finished(cx, &model);
@@ -150,7 +161,10 @@ fn pane_after_send(
     let server = mock_server(cx, ResponseTemplate::new(200));
     let col = scripted_collection(&server.uri(), code);
     let root = col.path().to_path_buf();
-    let s = started_with(cx, &col, |p| grant(p, &root, false, fs));
+    let s = started_with(cx, &col, |p| {
+        grant(p, &root, false, fs);
+        grant_code(p, &root, code);
+    });
     let model = sender(cx, &s.ws);
     support::init(cx);
     let m = model.clone();

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use apinata_core::{
-    ScriptDecision, ScriptFs, ScriptOptions, ScriptTextKind, ScriptTrust, is_hidden_char,
-    is_variation_selector, plan_script_texts,
+    ModuleGuard, ScriptDecision, ScriptFs, ScriptOptions, ScriptTextKind, ScriptTrust,
+    grant_review, is_hidden_char, is_variation_selector, plan_script_texts,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
@@ -52,6 +52,73 @@ pub fn approved_only(
 ) -> Option<ScriptOptions> {
     let all = !hashes.is_empty() && hashes.iter().all(|h| approved.contains(h));
     all.then(|| on.only_approved(approved.clone()))
+}
+
+/// What the gate does for a collection that has a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantStep {
+    /// Scripts off.
+    Skip,
+    /// Run with `grants_only(granted, ModuleGuard::new(stored record))`.
+    Run,
+    /// Undecided, every text approved, review empty: `Run`, limited to the approved set.
+    RunApproved,
+    /// Allowed, review not empty: the grant dialog.
+    Review,
+    /// The trust question; `grants` adds the grant part (the review's list and choices).
+    Ask {
+        /// Whether the question also lists what the review needs accepted.
+        grants: bool,
+    },
+}
+
+/// The grant step for `gate` (`gate(setting, decision, needs)`), given whether every text is
+/// approved and whether the grant review is empty.
+pub fn grant_step(gate: Gate, all_approved: bool, review_empty: bool) -> GrantStep {
+    match gate {
+        Gate::Skip => GrantStep::Skip,
+        Gate::Run if review_empty => GrantStep::Run,
+        Gate::Run => GrantStep::Review,
+        Gate::Ask if all_approved && review_empty => GrantStep::RunApproved,
+        Gate::Ask => GrantStep::Ask {
+            grants: !review_empty,
+        },
+    }
+}
+
+/// The options a run uses, with what to save after it.
+pub struct Gated {
+    /// The options the run uses.
+    pub scripts: ScriptOptions,
+    /// What to save once the run ends.
+    pub admitted: Admitted,
+}
+
+impl Gated {
+    fn plain(scripts: ScriptOptions) -> Gated {
+        Gated {
+            scripts,
+            admitted: Admitted::none(),
+        }
+    }
+}
+
+/// The guard of a granted run with the trust file and collection it saves to; empty
+/// otherwise.
+pub struct Admitted(
+    // The trust file, the canonical collection root and the run's guard.
+    #[expect(
+        dead_code,
+        reason = "saved after the run once the shells record admissions"
+    )]
+    Option<(PathBuf, PathBuf, ModuleGuard)>,
+);
+
+impl Admitted {
+    /// Nothing to save.
+    pub fn none() -> Admitted {
+        Admitted(None)
+    }
 }
 
 // The window the trust question opens in; tests and a backgrounded app have no active window.
@@ -242,7 +309,7 @@ fn is_format_char(c: char) -> bool {
 /// What the gate decided before anything is asked.
 pub enum Prepared {
     /// Run with these options, asking nothing.
-    Ready(ScriptOptions),
+    Ready(Gated),
     /// Ask the trust question first.
     Ask(Box<TrustQuestion>),
 }
@@ -273,7 +340,7 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
             .is_some_and(|d| d.0 == crate::workspace::absolute(&root));
         Some((setting, secs, path, dialog_window(cx), scratch))
     }) else {
-        return Prepared::Ready(ScriptOptions::new());
+        return Prepared::Ready(Gated::plain(ScriptOptions::new()));
     };
     // A store that fails to load still lets the user answer, but only for this send, and
     // grants no packages or file access.
@@ -283,24 +350,58 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
     let off = limited(secs)
         .packages(store.as_ref().is_some_and(|s| s.packages(&root)))
         .files(store.as_ref().map_or(ScriptFs::Off, |s| s.script_fs(&root)));
-    let on = off.clone().enabled(true);
+    let mut on = off.clone().enabled(true);
     let decision = store.as_ref().and_then(|s| s.decision(&root));
     let texts = plan_script_texts(&planned.plan, &planned.context);
-    match gate(setting, decision, !texts.is_empty()) {
-        Gate::Run => return Prepared::Ready(on),
-        Gate::Skip => return Prepared::Ready(off),
-        Gate::Ask => {}
-    }
-    // Scripts the user typed here are all approved already: run them without asking, but only
-    // them, and leave the decision undecided.
     let hashes: Vec<String> = texts.iter().map(|(_, t)| t.hash.clone()).collect();
-    if let Some(store) = &store
-        && let Some(opts) = approved_only(&hashes, &store.approved(&root), on.clone())
-    {
-        return Prepared::Ready(opts);
+    let step = gate(setting, decision, !texts.is_empty());
+    let has_grant = on.allows_packages() || !matches!(on.script_fs(), ScriptFs::Off);
+    if let Some(store) = store.as_ref().filter(|_| has_grant) {
+        // Packages and files go only to texts a human accepted, and module loads are held to
+        // the stored record; any other text runs without them.
+        let canon = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let segments: Vec<_> = texts
+            .iter()
+            .filter(|(_, t)| matches!(t.kind, ScriptTextKind::Script { .. }))
+            .cloned()
+            .collect();
+        let review_empty = segments.is_empty() || grant_review(store, &canon, &segments).is_empty();
+        let approved = store.approved(&root);
+        let all_approved = !hashes.is_empty() && hashes.iter().all(|h| approved.contains(h));
+        let plain = on.clone().packages(false).files(ScriptFs::Off);
+        let granted = |opts: ScriptOptions| {
+            let guard = ModuleGuard::new(store.module_record(&canon));
+            Gated {
+                scripts: opts.grants_only(store.granted(&canon), guard.clone()),
+                admitted: Admitted(Some((path.clone(), canon.clone(), guard))),
+            }
+        };
+        match grant_step(step, all_approved, review_empty) {
+            GrantStep::Skip => return Prepared::Ready(Gated::plain(off)),
+            GrantStep::Run => return Prepared::Ready(granted(on)),
+            GrantStep::RunApproved => {
+                return Prepared::Ready(granted(on.only_approved(approved)));
+            }
+            GrantStep::Review => return Prepared::Ready(Gated::plain(plain)),
+            // The trust question can only run scripts without grants for now.
+            GrantStep::Ask { .. } => on = plain,
+        }
+    } else {
+        match step {
+            Gate::Run => return Prepared::Ready(Gated::plain(on)),
+            Gate::Skip => return Prepared::Ready(Gated::plain(off)),
+            Gate::Ask => {}
+        }
+        // Scripts the user typed here are all approved already: run them without asking, but
+        // only them, and leave the decision undecided.
+        if let Some(store) = &store
+            && let Some(opts) = approved_only(&hashes, &store.approved(&root), on.clone())
+        {
+            return Prepared::Ready(Gated::plain(opts));
+        }
     }
     let Some(window) = window else {
-        return Prepared::Ready(off);
+        return Prepared::Ready(Gated::plain(off));
     };
     let about = texts
         .iter()
@@ -321,7 +422,7 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
 impl TrustQuestion {
     /// Asks in the shell window and records the answer; a dialog that goes away unanswered
     /// skips this send and records nothing, as does Don't run.
-    pub async fn ask(self, cx: &mut AsyncApp) -> ScriptOptions {
+    pub async fn ask(self, cx: &mut AsyncApp) -> Gated {
         let TrustQuestion {
             root,
             path,
@@ -336,10 +437,10 @@ impl TrustQuestion {
             let about = about.iter().map(|(kind, text)| (kind, text.as_str()));
             ask(trust_question_about(scratch, about), window, cx)
         }) else {
-            return off;
+            return Gated::plain(off);
         };
         let Ok(answer) = answer.recv().await else {
-            return off;
+            return Gated::plain(off);
         };
         let run = answer == RUN;
         // Only Run and Never store anything; Don't run and Escape skip this send alone. A
@@ -371,7 +472,7 @@ impl TrustQuestion {
                 });
             }
         });
-        if run { on } else { off }
+        Gated::plain(if run { on } else { off })
     }
 }
 
