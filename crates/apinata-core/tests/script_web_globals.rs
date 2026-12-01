@@ -264,11 +264,11 @@ async fn the_sandbox_stays_closed() {
         [
             "log:fs fs is not enabled for this collection",
             "log:node:fs fs is not enabled for this collection",
-            "log:http Cannot find module http",
-            "log:https Cannot find module https",
-            "log:child_process Cannot find module child_process",
-            "log:net Cannot find module net",
-            "log:os Cannot find module os",
+            "log:http Node built-in 'http' is not available in scripts",
+            "log:https Node built-in 'https' is not available in scripts",
+            "log:child_process Node built-in 'child_process' is not available in scripts",
+            "log:net Node built-in 'net' is not available in scripts",
+            "log:os Node built-in 'os' is not available in scripts",
         ]
     );
 }

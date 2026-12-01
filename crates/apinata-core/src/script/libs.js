@@ -10,7 +10,7 @@
   const get = (name) => (cache[name] ??= name === "buffer" ? nodeBuffer(load(name)) : load(name));
   const modules = {
     moment: () => get("moment"), lodash: () => get("lodash"), "crypto-js": () => get("crypto-js"), tv4: () => get("tv4"),
-    buffer: () => get("buffer"), ajv: () => get("ajv").Ajv, "ajv-formats": () => get("ajv").addFormats,
+    buffer: () => get("buffer"), "node:buffer": () => get("buffer"), ajv: () => get("ajv").Ajv, "ajv-formats": () => get("ajv").addFormats,
     cheerio: () => get("cheerio"), xml2js: () => get("xml2js"),
   };
   // Postman's xml2Json: one synchronous parse with its options, answering xml2js's result as is,

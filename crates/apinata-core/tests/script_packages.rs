@@ -10,13 +10,18 @@ use std::path::Path;
 
 /// Sends `r.yml` from `col` with `code` as its tests script, packages granted or not.
 async fn run(col: &Path, code: &str, packages: bool) -> RequestResult {
+    run_scripts(col, &script("tests", code), packages).await
+}
+
+/// Sends `r.yml` from `col` with `scripts` as its script blocks, packages granted or not.
+async fn run_scripts(col: &Path, scripts: &str, packages: bool) -> RequestResult {
     let s = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::path("/r"))
         .respond_with(wiremock::ResponseTemplate::new(200))
         .mount(&s)
         .await;
     std::fs::write(col.join("opencollection.yml"), ROOT).expect("root");
-    let text = scripted("R", &format!("{}/r", s.uri()), &script("tests", code), "");
+    let text = scripted("R", &format!("{}/r", s.uri()), scripts, "");
     std::fs::write(col.join("r.yml"), text).expect("request");
     let opts = RunOptions::new().scripts(ScriptOptions::new().enabled(true).packages(packages));
     send(col, "r.yml", opts).await
@@ -252,10 +257,139 @@ for (const n of ["ws", "evil"]) { try { require(n); console.log(n, "loaded"); } 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_the_grant_names_fail_as_before() {
+async fn without_the_grant_the_refusal_is_named_and_kept_when_caught() {
     let dir = write_tree(&[("node_modules/left-pad/index.js", "module.exports = 1;")]);
+    let code = r#"try { require("left-pad"); } catch (e) { console.log(e.message, e.code); }"#;
+    let result = run(dir.path(), code, false).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        [
+            "log:Cannot find module left-pad: packages are not enabled for this collection MODULE_NOT_FOUND"
+        ]
+    );
+    assert_eq!(
+        refusals(&result),
+        [(
+            ScriptCapability::Packages,
+            ScriptPhase::Tests,
+            RefusalReason::NotGranted
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_node_modules_no_grant_refusal_is_recorded() {
+    let dir = write_tree(&[]);
     let code = r#"try { require("left-pad"); } catch (e) { console.log(e.message); }"#;
     let result = run(dir.path(), code, false).await;
-    assert_eq!(console(&result), ["log:Cannot find module left-pad"]);
+    assert_eq!(
+        console(&result),
+        ["log:Cannot find module left-pad: packages are not enabled for this collection"]
+    );
+    assert!(refusals(&result).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_built_ins_are_refused_whatever_node_modules_holds() {
+    let dir = write_tree(&[(
+        "node_modules/events/index.js",
+        r#"module.exports = "polyfill";"#,
+    )]);
+    let names =
+        r#"["events", "stream", "node:events", "node:sqlite", "child_process", "util/types"]"#;
+    let code = format!(
+        r#"for (const n of {names}) {{ try {{ require(n); console.log(n, "loaded"); }} catch (e) {{ console.log(e.message); }} }}"#
+    );
+    let refused: Vec<String> = [
+        "events",
+        "stream",
+        "node:events",
+        "node:sqlite",
+        "child_process",
+        "util/types",
+    ]
+    .iter()
+    .map(|n| format!("log:Node built-in '{n}' is not available in scripts"))
+    .collect();
+    let off = run(dir.path(), &code, false).await;
+    assert_eq!(console(&off), refused);
+    assert!(refusals(&off).is_empty());
+    let on = run(
+        dir.path(),
+        &format!("{code}\nconsole.log(require(\"events/\"));"),
+        true,
+    )
+    .await;
+    let mut expected = refused.clone();
+    expected.push("log:polyfill".to_owned());
+    assert_eq!(console(&on), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundled_modules_win_over_node_modules() {
+    let names = [
+        "chai",
+        "axios",
+        "moment",
+        "lodash",
+        "crypto-js",
+        "tv4",
+        "buffer",
+        "ajv",
+        "ajv-formats",
+        "cheerio",
+        "xml2js",
+        "uuid",
+        "nanoid",
+        "crypto",
+        "atob",
+        "btoa",
+        "jsonwebtoken",
+        "url",
+        "querystring",
+        "path",
+        "fs",
+    ];
+    let shadow = "globalThis.shadowed = (globalThis.shadowed || []).concat(__filename); module.exports = {};";
+    let owned: Vec<(String, &str)> = names
+        .iter()
+        .map(|n| (format!("node_modules/{n}/index.js"), shadow))
+        .collect();
+    let files: Vec<(&str, &str)> = owned.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let dir = write_tree(&files);
+    let list = serde_json::to_string(&names).expect("json");
+    let code = format!(
+        "for (const n of {list}) {{ try {{ require(n); }} catch (e) {{}} }}\nconsole.log(String(globalThis.shadowed), typeof require(\"chai\").expect);"
+    );
+    let result = run(dir.path(), &code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(console(&result), ["log:undefined function"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_aliases_answer_the_bundled_modules() {
+    let dir = write_tree(&[]);
+    let code = r#"console.log(require("node:path") === require("path"), require("node:buffer").Buffer === Buffer, require("node:crypto") === require("crypto"));"#;
+    let result = run(dir.path(), code, false).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(console(&result), ["log:true true true"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_phase_starts_with_an_empty_package_budget() {
+    let dir = write_tree(&[(
+        "node_modules/many/index.js",
+        "for (let i = 0; i < 1499; i++) require('./m' + i); module.exports = 'many';",
+    )]);
+    let many = dir.path().join("node_modules/many");
+    for i in 0..1499 {
+        std::fs::write(many.join(format!("m{i}.js")), "").expect("write");
+    }
+    let load = "console.log(require('many'));";
+    let scripts = script("before-request", load) + &script("tests", load);
+    let result = run_scripts(dir.path(), &scripts, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(console(&result), ["log:many", "log:many"]);
     assert!(refusals(&result).is_empty());
 }

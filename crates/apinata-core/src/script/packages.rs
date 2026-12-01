@@ -41,34 +41,41 @@ impl Budget {
     }
 }
 
-/// Installs the packages layer of `require` for one phase. Without the grant it installs nothing.
+/// Installs the packages layer of `require` for one phase. Without the grant every name it
+/// receives is refused, naming the grant.
 pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool) -> Installer {
     Box::new(move |ctx| {
-        if !allowed {
-            return Ok(());
-        }
-        let modules = NodeModules::open(state.ctx.root()).map(Arc::new);
+        let root = state.ctx.root().to_path_buf();
+        let modules = allowed
+            .then(|| NodeModules::open(&root))
+            .flatten()
+            .map(Arc::new);
         let reading = modules.clone();
-        // Limits are recorded before the error is answered, so a script that catches it cannot
+        // Refusals are recorded before the error is answered, so a script that catches it cannot
         // hide it from the result.
         let refusing = Arc::clone(&state);
-        let limit = move || {
+        let refuse = move |reason| {
             refusing.refuse_capability(CapabilityRefusal::new(
                 ScriptCapability::Packages,
                 phase,
-                RefusalReason::Limit,
+                reason,
             ))
         };
-        let limit_on_read = limit.clone();
+        let refuse_on_read = refuse.clone();
         let budget = Arc::new(Mutex::new(Budget::default()));
-        let resolve =
-            move |name: String, from: String| resolve(modules.as_deref(), &name, &from, &limit);
+        let resolve = move |name: String, from: String| {
+            if allowed {
+                resolve(modules.as_deref(), &name, &from, &refuse)
+            } else {
+                not_granted(&root, &name, &refuse)
+            }
+        };
         let read = move |path: String| {
             read(
                 reading.as_deref(),
                 Path::new(&path),
                 &budget,
-                &limit_on_read,
+                &refuse_on_read,
             )
         };
         let globals = ctx.globals();
@@ -78,6 +85,23 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool
     })
 }
 
+/// Answers `__pkgResolve` without the grant. A path is no package, so it is plainly not found;
+/// a bare name names the grant, recorded only when the collection has a `node_modules` so a
+/// mistyped name in a collection without packages raises no grant notice.
+fn not_granted(root: &Path, name: &str, refuse: &dyn Fn(RefusalReason)) -> String {
+    let path = name.starts_with('.') || Path::new(name).is_absolute();
+    let detail = if path {
+        ""
+    } else {
+        if std::fs::symlink_metadata(root.join("node_modules")).is_ok() {
+            refuse(RefusalReason::NotGranted);
+        }
+        ": packages are not enabled for this collection"
+    };
+    let message = format!("Cannot find module {name}{detail}");
+    json!({ "e": message, "code": "MODULE_NOT_FOUND" }).to_string()
+}
+
 /// `path` relative to the canonical collection root, with `/`.
 fn relative(modules: &NodeModules, path: &Path) -> String {
     let rel = path.strip_prefix(modules.root()).unwrap_or(path);
@@ -85,8 +109,13 @@ fn relative(modules: &NodeModules, path: &Path) -> String {
 }
 
 /// Answers `__pkgResolve`: `name` as the script wrote it, required from the resolved folder
-/// `from` (`""` for scripts and collection modules). `limit` records a limit refusal.
-fn resolve(modules: Option<&NodeModules>, name: &str, from: &str, limit: &dyn Fn()) -> String {
+/// `from` (`""` for scripts and collection modules). `refuse` records a refusal.
+fn resolve(
+    modules: Option<&NodeModules>,
+    name: &str,
+    from: &str,
+    refuse: &dyn Fn(RefusalReason),
+) -> String {
     let not_found = |detail: &str| json!({ "e": format!("Cannot find module {name}{detail}"), "code": "MODULE_NOT_FOUND" });
     let Some(modules) = modules else {
         return not_found("").to_string();
@@ -108,7 +137,7 @@ fn resolve(modules: Option<&NodeModules>, name: &str, from: &str, limit: &dyn Fn
         }
         Err(ResolveError::NativeAddon) => json!({ "e": format!("native addon refused: {name}") }),
         Err(ResolveError::TooLarge(rel)) => {
-            limit();
+            refuse(RefusalReason::Limit);
             json!({ "e": format!("{rel} is over the 1 MiB package.json limit") })
         }
     };
@@ -117,12 +146,12 @@ fn resolve(modules: Option<&NodeModules>, name: &str, from: &str, limit: &dyn Fn
 
 /// Answers `__pkgRead` with the source of a path `__pkgResolve` gave, charged to the phase's
 /// `budget`. The path is landed again and opened without following links, so a file swapped
-/// since resolution is refused. `limit` records a limit refusal.
+/// since resolution is refused. `refuse` records a refusal.
 fn read(
     modules: Option<&NodeModules>,
     path: &Path,
     budget: &Mutex<Budget>,
-    limit: &dyn Fn(),
+    refuse: &dyn Fn(RefusalReason),
 ) -> String {
     let missing = |shown: String| {
         json!({ "e": format!("Cannot find module {shown}"), "code": "MODULE_NOT_FOUND" })
@@ -139,7 +168,7 @@ fn read(
         return refused();
     };
     let over = |message: String| {
-        limit();
+        refuse(RefusalReason::Limit);
         json!({ "e": message }).to_string()
     };
     let too_large = || {
@@ -203,7 +232,7 @@ mod tests {
         let modules = NodeModules::open(dir.path()).expect("node_modules");
         let path = modules.root().join("node_modules/gone/index.js");
         let budget = Mutex::new(Budget::default());
-        let answer = read(Some(&modules), &path, &budget, &|| panic!("not a limit"));
+        let answer = read(Some(&modules), &path, &budget, &|_| panic!("not a refusal"));
         let message = "Cannot find module node_modules/gone/index.js";
         let expected = json!({ "e": message, "code": "MODULE_NOT_FOUND" });
         assert_eq!(answer, expected.to_string());

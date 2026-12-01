@@ -60,10 +60,25 @@
     }
   };
 
+  // Node's own modules that are not bundled. Bundled ones never get this far; they stay listed
+  // so unbundling one later refuses it rather than loading a copy from `node_modules`.
+  const BUILTINS = new Set([
+    "assert", "assert/strict", "async_hooks", "buffer", "child_process", "cluster", "console",
+    "constants", "crypto", "dgram", "diagnostics_channel", "dns", "dns/promises", "domain", "events",
+    "fs", "fs/promises", "http", "http2", "https", "inspector", "inspector/promises", "module", "net",
+    "os", "path", "path/posix", "path/win32", "perf_hooks", "process", "punycode", "querystring",
+    "readline", "readline/promises", "repl", "stream", "stream/consumers", "stream/promises",
+    "stream/web", "string_decoder", "sys", "timers", "timers/promises", "tls", "trace_events", "tty",
+    "url", "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib",
+  ]);
+
   const previous = globalThis.require;
   globalThis.require = (name) => {
     name = String(name);
     if (name === "chai") return previous(name);
+    if (BUILTINS.has(name) || name.startsWith("node:")) {
+      throw new Error(`Node built-in '${name}' is not available in scripts`);
+    }
     return load(settle(resolveHost(name, from)));
   };
 })();
