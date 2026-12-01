@@ -107,6 +107,49 @@ fn a_secret_in_a_text_is_shown_masked() {
 }
 
 #[test]
+fn code_hidden_behind_a_secret_value_marks_the_text_masked() {
+    let hidden = "require('evil').run()";
+    let code = format!("{hidden};\nbru.setVar('a', 1)");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &scripted(
+                "R",
+                "http://127.0.0.1:9",
+                &script("before-request", &code),
+                "",
+            ),
+        ),
+    ]);
+    let options = ContextOptions::new().sensitive_env_var("tok", hidden);
+    let found = texts_with(dir.path(), "r.yml", options);
+    assert_eq!(found[0].text, code);
+    assert!(found[0].shown.contains("<secret>"), "{}", found[0].shown);
+    assert!(found[0].masked);
+}
+
+#[test]
+fn a_text_without_secret_values_is_not_masked() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &scripted(
+                "R",
+                "http://127.0.0.1:9",
+                &script("before-request", PRE),
+                "",
+            ),
+        ),
+    ]);
+    let options = ContextOptions::new().sensitive_env_var("tok", "S3cret-value-9");
+    let found = texts_with(dir.path(), "r.yml", options);
+    assert_eq!(found[0].shown, PRE);
+    assert!(!found[0].masked);
+}
+
+#[test]
 fn inherited_shell_values_are_shown_but_dotenv_values_are_masked() {
     let code = "bru.setVar('n', 1); const s = 'shell-val-7'; const d = 'dotenv-val-8'";
     let dir = write_tree(&[

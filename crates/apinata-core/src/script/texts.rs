@@ -45,6 +45,8 @@ pub struct ScriptText {
     pub hash: String,
     /// `text` with every sensitive value of the request's scope replaced by `<secret>`.
     pub shown: String,
+    /// Whether `shown` replaced anything, so it hides part of what approval covers.
+    pub masked: bool,
 }
 
 /// Every text a send of `req` with scripts on could evaluate and that needs approval:
@@ -99,11 +101,15 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
         .into_iter()
         .filter_map(|(kind, text)| {
             let hash = script_hash(&text);
-            seen.insert(hash.clone()).then(|| ScriptText {
-                kind,
-                shown: mask(&text, secrets),
-                text,
-                hash,
+            seen.insert(hash.clone()).then(|| {
+                let (shown, masked) = mask(&text, secrets);
+                ScriptText {
+                    kind,
+                    shown,
+                    masked,
+                    text,
+                    hash,
+                }
             })
         })
         .collect()
@@ -183,11 +189,20 @@ fn collect_strings(value: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// `text` with each of `secrets`, taken in order, replaced by `<secret>`.
-pub(crate) fn mask(text: &str, secrets: &[String]) -> String {
-    secrets.iter().fold(text.to_owned(), |shown, secret| {
-        shown.replace(secret, "<secret>")
-    })
+/// `text` with each of `secrets`, taken in order, replaced by `<secret>`, and whether any
+/// replacement happened. Counting matches, not comparing texts, keeps a secret whose value is
+/// itself `<secret>` from passing as unmasked.
+pub(crate) fn mask(text: &str, secrets: &[String]) -> (String, bool) {
+    let mut masked = false;
+    let shown = secrets.iter().fold(text.to_owned(), |shown, secret| {
+        if shown.contains(secret.as_str()) {
+            masked = true;
+            shown.replace(secret, "<secret>")
+        } else {
+            shown
+        }
+    });
+    (shown, masked)
 }
 
 #[cfg(test)]
