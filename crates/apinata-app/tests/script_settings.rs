@@ -154,3 +154,109 @@ fn the_capabilities_note_says_what_the_boxes_grant(cx: &mut TestAppContext) {
          node_modules folder and read any file in it except names starting with a dot."
     );
 }
+
+fn with_files_on(cx: &mut TestAppContext, files: &tempfile::TempDir) -> gpui_kit::AnyWindowHandle {
+    std::fs::create_dir_all(files.path().join("c/out")).unwrap();
+    std::fs::create_dir_all(files.path().join("c/.git")).unwrap();
+    let win = view(cx, files);
+    cx.update_window(win, |_, w, cx| w.click("script-files", cx))
+        .unwrap();
+    frame(cx, win);
+    win
+}
+
+fn pick(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle, folder: std::path::PathBuf) {
+    cx.update_window(win, |_, w, cx| w.click("script-write-folder-pick", cx))
+        .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |o| {
+        assert!(o.directories && !o.files && !o.multiple);
+        Some(vec![folder])
+    });
+    cx.run_until_parked();
+    frame(cx, win);
+}
+
+fn label(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle, id: &'static str) -> String {
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.find(id).label().map(str::to_owned)
+    })
+    .unwrap()
+    .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn the_write_folder_row_shows_only_while_files_are_on(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().unwrap();
+    std::fs::create_dir(files.path().join("c")).unwrap();
+    let win = view(cx, &files);
+    assert!(!present(cx, win, "script-write-folder-pick"));
+    cx.update_window(win, |_, w, cx| w.click("script-files", cx))
+        .unwrap();
+    frame(cx, win);
+    assert!(present(cx, win, "script-write-folder-pick"));
+    assert_eq!(
+        label(cx, win, "script-write-folder-note"),
+        "None: scripts can read files but not write them."
+    );
+}
+
+#[gpui_kit::test]
+fn a_picked_folder_becomes_the_write_folder_and_clear_removes_it(cx: &mut TestAppContext) {
+    use apinata_core::ScriptFs;
+    let files = tempfile::tempdir().unwrap();
+    let win = with_files_on(cx, &files);
+    let root = files.path().join("c");
+    pick(cx, win, root.join("out"));
+    assert_eq!(
+        apinata_core::ScriptTrust::load(files.path().join("script-trust.json"))
+            .unwrap()
+            .script_fs(&root),
+        ScriptFs::ReadWrite("out".into())
+    );
+    assert_eq!(
+        label(cx, win, "script-write-folder-note"),
+        "Scripts may create, change and delete any file in out."
+    );
+    cx.update_window(win, |_, w, cx| w.click("script-write-folder-clear", cx))
+        .unwrap();
+    frame(cx, win);
+    assert_eq!(
+        apinata_core::ScriptTrust::load(files.path().join("script-trust.json"))
+            .unwrap()
+            .script_fs(&root),
+        ScriptFs::Read
+    );
+}
+
+#[gpui_kit::test]
+fn a_folder_that_breaks_the_rules_is_refused_with_its_reason(cx: &mut TestAppContext) {
+    use apinata_core::ScriptFs;
+    let files = tempfile::tempdir().unwrap();
+    let win = with_files_on(cx, &files);
+    let root = files.path().join("c");
+    let elsewhere = tempfile::tempdir().unwrap();
+    for (folder, reason) in [
+        (root.join(".git"), "starts with a dot"),
+        (root.clone(), "cannot be the collection root"),
+        (
+            elsewhere.path().to_path_buf(),
+            "must be inside the collection",
+        ),
+    ] {
+        pick(cx, win, folder);
+        let error = label(cx, win, "config-scripts-error");
+        assert!(
+            error.starts_with("The write folder was not changed: "),
+            "{error}"
+        );
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(
+            apinata_core::ScriptTrust::load(files.path().join("script-trust.json"))
+                .unwrap()
+                .script_fs(&root),
+            ScriptFs::Read
+        );
+    }
+}

@@ -4,7 +4,8 @@ use crate::support;
 
 use apinata_app::persist::Paths;
 use apinata_core::{Outcome, RefusalReason, ScriptCapability, ScriptFs, ScriptTrust};
-use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
 use std::path::Path;
 use support::*;
 use wiremock::ResponseTemplate;
@@ -90,4 +91,43 @@ fn without_a_grant_a_caught_refusal_is_still_recorded(cx: &mut TestAppContext) {
     assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert_eq!(refusals[0].capability(), ScriptCapability::Files);
     assert_eq!(refusals[0].reason(), RefusalReason::NotGranted);
+}
+
+// A trust file that stops loading after the grants were stored must not leak them: the send
+// still runs once the user answers Run, but without packages or file access.
+#[gpui_kit::test]
+fn a_broken_trust_file_grants_no_packages_or_file_access(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let code = "try { require('left-pad') } catch (e) {} try { require('fs').readFileSync('data.txt') } catch (e) {}";
+    let col = scripted_collection(&server.uri(), code);
+    let root = col.path().to_path_buf();
+    let s = started_with(cx, &col, |p| {
+        grant(p, &root, true, ScriptFs::Read);
+        std::fs::write(&p.script_trust, "not json").unwrap();
+    });
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    wait_real(cx, |cx| {
+        cx.run_until_parked();
+        frame(cx, s.win);
+        present(cx, s.win, "script-trust-run")
+    });
+    cx.update_window(s.win, |_, w, cx| w.click("script-trust-run", cx))
+        .unwrap();
+    frame(cx, s.win);
+    let result = finished(cx, &model);
+    let mut refused: Vec<_> = result
+        .capability_refusals()
+        .iter()
+        .map(|r| (r.capability(), r.reason()))
+        .collect();
+    refused.sort_by_key(|(c, _)| format!("{c:?}"));
+    assert_eq!(
+        refused,
+        [
+            (ScriptCapability::Files, RefusalReason::NotGranted),
+            (ScriptCapability::Packages, RefusalReason::NotGranted),
+        ]
+    );
 }

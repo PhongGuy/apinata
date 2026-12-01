@@ -4,14 +4,16 @@
 use std::path::PathBuf;
 
 use apinata_core::{FileAccess, ScriptDecision, ScriptFs, ScriptTrust};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
-use gpui_kit::{Subscription, Window};
+use gpui_kit::{PathPromptOptions, Subscription, Window};
 
 use crate::app::AppState;
 use crate::approval_prompt::untrusted_text;
 use crate::ui;
+use crate::ui::SolidRing as _;
 
 // The segmented options in order, each with the decision it records.
 const CHOICES: [(&str, Option<ScriptDecision>); 3] = [
@@ -148,6 +150,77 @@ impl ScriptSettingsView {
         });
     }
 
+    // The system picker cannot be confined to the collection, so the picked folder is checked
+    // against the write-folder rules afterwards and refused with their reason.
+    fn choose_write_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose write folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = crate::file_dialog::picked(reply, "choose a folder", cx).await else {
+                return;
+            };
+            if let Some(dir) = paths.into_iter().next() {
+                let _ = this.update(cx, |this, cx| this.set_write_folder(dir, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn set_write_folder(&mut self, picked: PathBuf, cx: &mut Context<Self>) {
+        if let Err(e) = apinata_core::check_write_folder(&self.root, &picked) {
+            self.error = Some(format!("The write folder was not changed: {e}"));
+            cx.notify();
+            return;
+        }
+        self.set_script_fs(ScriptFs::ReadWrite(picked), cx);
+    }
+
+    // The row under the files box: the folder's buttons, then what the grant allows.
+    fn write_folder_rows(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let folder = match &self.script_fs {
+            ScriptFs::ReadWrite(folder) => Some(slash_separated(folder)),
+            _ => None,
+        };
+        let this = cx.entity().downgrade();
+        let clear_view = this.clone();
+        let pick = Button::new("script-write-folder-pick")
+            .solid_ring(cx)
+            .label("Choose folder")
+            .small()
+            .on_click(move |_, window, cx| {
+                let _ = this.update(cx, |v, cx| v.choose_write_folder(window, cx));
+            });
+        let buttons = h_flex().gap_2().child(pick).when(folder.is_some(), |el| {
+            el.child(
+                Button::new("script-write-folder-clear")
+                    .solid_ring(cx)
+                    .label("Clear")
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        let _ = clear_view.update(cx, |v, cx| v.set_script_fs(ScriptFs::Read, cx));
+                    }),
+            )
+        });
+        let note = match folder {
+            Some(folder) => {
+                format!("Scripts may create, change and delete any file in {folder}.")
+            }
+            None => "None: scripts can read files but not write them.".to_owned(),
+        };
+        v_flex()
+            .gap_2()
+            .child(ui::form_row(
+                "script-write-folder-row",
+                "Write folder",
+                buttons,
+            ))
+            .child(ui::form_note("script-write-folder-note", note))
+    }
+
     // One grant change under the store's lock; either a store error or a refused grant shows
     // in place of the reload.
     fn write(
@@ -231,9 +304,21 @@ impl Render for ScriptSettingsView {
                         let _ = fs_view.update(cx, |v, cx| v.set_script_fs(fs, cx));
                     }),
             )
+            .when(self.script_fs != ScriptFs::Off, |el| {
+                el.child(self.write_folder_rows(cx))
+            })
             .child(ui::form_note("script-capabilities-note", CAPABILITIES_NOTE))
             .when_some(self.error.clone(), |el, error| {
                 el.child(ui::form_note("config-scripts-error", untrusted_text(&error)).danger())
             })
     }
+}
+
+// The stored folder joined with `/`, so every platform shows the same text.
+fn slash_separated(folder: &std::path::Path) -> String {
+    folder
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
