@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::engine::Installer;
 use super::host::HostState;
+use super::module_guard::ModuleGuard;
 use super::modules::MAX_MODULE_BYTES;
 use super::package_resolve::{
     MAX_PACKAGE_JSON_BYTES, ModuleKind, NodeModules, ResolveError, is_path_name,
@@ -52,19 +53,21 @@ impl Budget {
 }
 
 /// Installs the packages layer of `require` for one phase. Without the grant every name it
-/// receives is refused, naming the grant, or the missing review when `unreviewed`.
+/// receives is refused, naming the grant, or the missing review when `unreviewed`. With a
+/// `guard`, resolutions and manifests are held to what it records.
 pub(crate) fn installer(
     state: Arc<HostState>,
     phase: ScriptPhase,
     allowed: bool,
     unreviewed: bool,
+    guard: Option<ModuleGuard>,
 ) -> Installer {
     Box::new(move |ctx| {
         let root = state.ctx.root().to_path_buf();
         let modules = allowed
             .then(|| NodeModules::open(&root))
             .flatten()
-            .map(Arc::new);
+            .map(|m| Arc::new(m.guarded(guard.clone())));
         let reading = modules.clone();
         // Refusals are recorded before the error is answered, so a script that catches it cannot
         // hide it from the result.
@@ -80,7 +83,7 @@ pub(crate) fn installer(
         let budget = Arc::new(Mutex::new(Budget::default()));
         let resolve = move |name: String, from: String| {
             if allowed {
-                resolve(modules.as_deref(), &name, &from, &refuse)
+                resolve(modules.as_deref(), &name, &from, &refuse, guard.as_ref())
             } else {
                 not_granted(&root, &name, unreviewed, &refuse)
             }
@@ -133,26 +136,40 @@ fn not_granted(
     json!({ "e": message, "code": "MODULE_NOT_FOUND" }).to_string()
 }
 
-/// `path` relative to the canonical collection root, with `/`.
-fn relative(modules: &NodeModules, path: &Path) -> String {
-    let rel = path.strip_prefix(modules.root()).unwrap_or(path);
-    rel.to_string_lossy().replace('\\', "/")
-}
-
 /// Answers `__pkgResolve`: `name` as the script wrote it, required from the resolved folder
-/// `from` (`""` for scripts and collection modules). `refuse` records a refusal.
+/// `from` (`""` for scripts and collection modules). `refuse` records a refusal. With a
+/// `guard`, a found or missing resolution must match its record.
 fn resolve(
     modules: Option<&NodeModules>,
     name: &str,
     from: &str,
     refuse: &dyn Fn(RefusalReason),
+    guard: Option<&ModuleGuard>,
 ) -> String {
     let not_found = |detail: &str| json!({ "e": format!("Cannot find module {name}{detail}"), "code": "MODULE_NOT_FOUND" });
     let Some(modules) = modules else {
         return not_found("").to_string();
     };
     let from = (!from.is_empty()).then(|| Path::new(from));
-    let answer = match modules.resolve(name, from) {
+    let found = modules.resolve(name, from);
+    // Only a found file or a plain miss is held to the record; other errors answer as before.
+    let now = match &found {
+        Ok(found) => Some(Some(modules.rel(&found.path))),
+        Err(ResolveError::NotFound) => Some(None),
+        Err(_) => None,
+    };
+    let from_rel = from.map(|f| modules.rel(f)).unwrap_or_default();
+    let moved = guard
+        .zip(now)
+        .is_some_and(|(guard, now)| !guard.check_resolution(&from_rel, name, now.as_deref()));
+    let changed = || {
+        refuse(RefusalReason::Unreviewed);
+        json!({ "e": format!("{name} changed since you allowed packages and files") })
+    };
+    if moved {
+        return changed().to_string();
+    }
+    let answer = match found {
         Ok(found) => json!({ "v": {
             "path": found.path.to_string_lossy(),
             "dir": found.path.parent().unwrap_or(&found.path).to_string_lossy(),
@@ -167,6 +184,7 @@ fn resolve(
             json!({ "e": format!("{name} is an ES module; scripts load CommonJS packages") })
         }
         Err(ResolveError::NativeAddon) => json!({ "e": format!("native addon refused: {name}") }),
+        Err(ResolveError::Changed(_)) => changed(),
         Err(ResolveError::TooLarge(rel)) => {
             refuse(RefusalReason::Limit);
             json!({ "e": format!("{rel} is over the {} MiB package.json limit", MAX_PACKAGE_JSON_BYTES / MIB) })
@@ -191,7 +209,7 @@ fn read(
     let Some(modules) = modules else {
         return missing(path.display().to_string());
     };
-    let refused = || missing(relative(modules, path));
+    let refused = || missing(modules.rel(path));
     if !modules.confirm(path) {
         return refused();
     }
@@ -205,7 +223,7 @@ fn read(
     let too_large = || {
         over(format!(
             "{} is over the {} MiB module limit",
-            relative(modules, path),
+            modules.rel(path),
             MAX_MODULE_BYTES / MIB
         ))
     };

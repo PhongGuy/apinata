@@ -224,6 +224,8 @@ pub(crate) struct PhaseGrants {
     pub(crate) fs: ScriptFs,
     /// Whether a grant the options carry is withheld because some segment is not granted.
     pub(crate) unreviewed: bool,
+    /// The run's module guard, set only in a granted phase that carries a grant.
+    pub(crate) guard: Option<ModuleGuard>,
 }
 
 /// Whether scripts run, and the bounds each phase runs under.
@@ -359,12 +361,14 @@ impl ScriptOptions {
                 packages: self.packages,
                 fs: self.fs.clone(),
                 unreviewed: false,
+                guard: self.guard.clone().filter(|_| carries_grant),
             }
         } else {
             PhaseGrants {
                 packages: false,
                 fs: ScriptFs::Off,
                 unreviewed: carries_grant,
+                guard: None,
             }
         }
     }

@@ -5,15 +5,19 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use super::module_guard::ModuleGuard;
 use super::modules::normalise;
+use crate::script_trust::digest;
 
 /// Most link hops one walk follows before the path reads as missing, as Linux's `ELOOP` limit.
 const MAX_HOPS: usize = 40;
 
-/// The collection's `node_modules`, both paths canonical; `dir` is beneath `root`.
+/// The collection's `node_modules`, both paths canonical; `dir` is beneath `root`. With a
+/// `guard`, every manifest the lookup reads or misses is held to its record.
 pub(crate) struct NodeModules {
     root: PathBuf,
     dir: PathBuf,
+    guard: Option<ModuleGuard>,
 }
 
 /// Where a path lands once every link on it is followed.
@@ -37,13 +41,39 @@ impl NodeModules {
         let provisional = NodeModules {
             root: root.clone(),
             dir: root.clone(),
+            guard: None,
         };
         let Landing::Inside(dir) = provisional.land(&root.join("node_modules")) else {
             return None;
         };
-        (dir != root && dir.is_dir()).then_some(NodeModules { root, dir })
+        (dir != root && dir.is_dir()).then_some(NodeModules {
+            root,
+            dir,
+            guard: None,
+        })
     }
 
+    /// The same lookup with every manifest read checked against `guard`.
+    pub(crate) fn guarded(self, guard: Option<ModuleGuard>) -> NodeModules {
+        NodeModules { guard, ..self }
+    }
+
+    /// `path` relative to the root, with `/`.
+    pub(crate) fn rel(&self, path: &Path) -> String {
+        let rel = path.strip_prefix(&self.root).unwrap_or(path);
+        rel.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Holds the manifest at lexical `path` to `digest` (`None` when absent); a mismatch is `Changed`.
+    fn check_manifest(&self, path: &Path, digest: Option<&str>) -> Result<(), ResolveError> {
+        let rel = self.rel(path);
+        match &self.guard {
+            Some(guard) if !guard.check_file(&rel, digest) => Err(ResolveError::Changed(rel)),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
@@ -142,6 +172,8 @@ pub(crate) enum ResolveError {
     NativeAddon,
     /// A `package.json` over the cap, by its path relative to the root.
     TooLarge(String),
+    /// A recorded manifest changed; its root-relative path.
+    Changed(String),
 }
 
 /// One probed path: a regular file, nothing usable there, or a link out that ends the probe.
@@ -464,9 +496,14 @@ impl NodeModules {
             {
                 break;
             }
-            if let Probe::Found(real) = self.probe(&folder.join("package.json")) {
-                let manifest = self.read_manifest(&real)?;
-                return Ok(manifest.get("type").and_then(|t| t.as_str()) == Some("module"));
+            let path = folder.join("package.json");
+            match self.probe(&path) {
+                Probe::Found(real) => {
+                    let manifest = self.read_manifest(&real, &path)?;
+                    return Ok(manifest.get("type").and_then(|t| t.as_str()) == Some("module"));
+                }
+                // A missing manifest is held absent, since one added later can change the kind.
+                Probe::Absent | Probe::Stop => self.check_manifest(&path, None)?,
             }
         }
         Ok(false)
@@ -475,15 +512,20 @@ impl NodeModules {
     /// The `package.json` at `path` when one is there, else an empty object.
     fn manifest(&self, path: &Path) -> Result<serde_json::Value, ResolveError> {
         match self.probe(path) {
-            Probe::Found(real) => self.read_manifest(&real),
-            Probe::Absent | Probe::Stop => Ok(serde_json::Value::Object(Default::default())),
+            Probe::Found(real) => self.read_manifest(&real, path),
+            Probe::Absent | Probe::Stop => {
+                self.check_manifest(path, None)?;
+                Ok(serde_json::Value::Object(Default::default()))
+            }
         }
     }
 
-    /// Reads a landed `package.json` under the cap; unreadable or unparseable text reads as `{}`.
-    fn read_manifest(&self, real: &Path) -> Result<serde_json::Value, ResolveError> {
+    /// Reads a landed `package.json` under the cap, checked under its lexical `path` before it is
+    /// parsed; unreadable or unparseable text reads as `{}`, and an unopenable file as absent.
+    fn read_manifest(&self, real: &Path, path: &Path) -> Result<serde_json::Value, ResolveError> {
         let empty = || serde_json::Value::Object(Default::default());
         let Ok(file) = open_regular_nofollow(real) else {
+            self.check_manifest(path, None)?;
             return Ok(empty());
         };
         let too_large = || {
@@ -508,6 +550,7 @@ impl NodeModules {
         if bytes.len() as u64 > MAX_PACKAGE_JSON_BYTES {
             return Err(too_large());
         }
+        self.check_manifest(path, Some(&digest(&bytes)))?;
         Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| empty()))
     }
 }

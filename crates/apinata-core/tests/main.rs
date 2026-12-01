@@ -456,6 +456,7 @@ mod script_jwt;
 mod script_jwt_keys;
 mod script_libraries;
 mod script_markup;
+mod script_module_guard;
 mod script_modules;
 mod script_node_fetch;
 mod script_oauth2_reset;

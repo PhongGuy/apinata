@@ -37,7 +37,6 @@ impl ModuleGuard {
     }
 
     /// True when `known` has no entry for the pair (it is then admitted) or holds `now`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the module loaders"))]
     pub(crate) fn check_resolution(&self, from: &str, specifier: &str, now: Option<&str>) -> bool {
         let mut state = self.lock();
         match state.known.resolution(from, specifier) {
@@ -55,7 +54,6 @@ impl ModuleGuard {
     }
 
     /// True when `known` has no entry for `path` (it is then admitted) or holds `digest`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the module loaders"))]
     pub(crate) fn check_file(&self, path: &str, digest: Option<&str>) -> bool {
         let mut state = self.lock();
         match state.known.file(path) {
