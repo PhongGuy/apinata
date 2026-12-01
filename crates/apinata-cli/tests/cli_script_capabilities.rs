@@ -100,7 +100,10 @@ async fn a_bad_write_folder_is_a_usage_error_and_nothing_is_sent() {
             .unwrap();
         assert_eq!(out.status.code(), Some(3), "{bad}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("--allow-fs-write"), "{bad}: {stderr}");
+        assert!(
+            stderr.contains(&format!("error: --allow-fs-write {bad}: ")),
+            "{bad}: {stderr}"
+        );
     }
     assert!(s.received_requests().await.unwrap_or_default().is_empty());
 }
