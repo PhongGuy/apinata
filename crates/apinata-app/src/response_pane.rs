@@ -301,7 +301,7 @@ pub fn capability_notice(r: &CapabilityRefusal) -> Option<&'static str> {
             Some("A script tried to use files, but file access is off for this collection.")
         }
         (ScriptCapability::Files, RefusalReason::ReadOnly) => {
-            Some("A script tried to write a file, but this collection has no write folder.")
+            Some("A script tried to write a file, but writing files is not allowed in this run.")
         }
         _ => None,
     }

@@ -62,6 +62,13 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
     note_untested(&target.plan);
     let exec = Arc::new(Executor::new(base_exec(args))?);
     let options = base_options(args, data_file(args)?, target.collection.root())?;
+    // Core refuses every script write under load, so a granted folder would only mislead.
+    if args.allow_fs_write.is_some() {
+        eprintln!(
+            "warning: --allow-fs-write has no effect in a load run; scripts cannot write files \
+             under load"
+        );
+    }
     let users = args
         .users
         .expect("main dispatches here only when --users is given") as usize;

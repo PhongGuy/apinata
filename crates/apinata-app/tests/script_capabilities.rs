@@ -193,12 +193,12 @@ fn an_uncaught_refusal_shows_the_notice_beside_the_error(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn a_write_under_a_read_grant_says_there_is_no_write_folder(cx: &mut TestAppContext) {
+fn a_write_under_a_read_grant_says_writing_is_not_allowed(cx: &mut TestAppContext) {
     let code = "try { require('fs').writeFileSync('out/a.txt', 'x') } catch (e) {}";
     let (_s, _win, pane, _col) = pane_after_send(cx, code, ScriptFs::Read);
     assert_eq!(
         pane.read_with(cx, |p, cx| p.capability_notices(cx)),
-        ["A script tried to write a file, but this collection has no write folder."]
+        ["A script tried to write a file, but writing files is not allowed in this run."]
     );
 }
 

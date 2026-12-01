@@ -328,13 +328,27 @@ fn the_guide_lists_the_entries_that_count_as_an_empty_folder() {
     }
 }
 
+/// Whether `text` holds `flag` as a whole flag, so `--allow-fs` is not found inside
+/// `--allow-fs-write`.
+fn names_flag(text: &str, flag: &str) -> bool {
+    text.match_indices(flag).any(|(at, _)| {
+        !text[at + flag.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
 #[test]
 fn the_guide_documents_the_script_grant_flags_and_help_lists_them() {
     let guide = guide();
     let run_help = help(&["run"]);
     for flag in ["--allow-packages", "--allow-fs", "--allow-fs-write"] {
-        assert!(guide.contains(flag), "GUIDE lacks {flag}");
-        assert!(run_help.contains(flag), "`apinata run --help` lacks {flag}");
+        assert!(
+            names_flag(&guide, &format!("`{flag}")),
+            "GUIDE lacks {flag}"
+        );
+        assert!(
+            names_flag(&run_help, flag),
+            "`apinata run --help` lacks {flag}"
+        );
     }
     assert!(guide.contains("### Packages and files in scripts"));
     assert!(
