@@ -402,6 +402,7 @@ mod last_response_sweep;
 mod legacy_convert;
 mod legacy_open;
 mod live_stream;
+mod load_runtime;
 mod locked_eyes;
 mod locked_hint;
 mod log_feed;

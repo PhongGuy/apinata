@@ -5,6 +5,7 @@
 //! Apache-2.0, Copyright Zed Industries.
 
 use std::future::Future;
+use std::sync::OnceLock;
 
 use gpui_kit::{App, AppContext, Global, Task};
 use tokio::runtime::{Handle, Runtime};
@@ -25,6 +26,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalTokio {
         runtime: Some(runtime),
         handle,
+        load: OnceLock::new(),
     });
 }
 
@@ -36,16 +38,33 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    cx.read_global(|tokio: &GlobalTokio, cx| {
-        let join = tokio.handle.spawn(future);
-        let guard = AbortOnDrop(join.abort_handle());
-        // The guard lives inside the GPUI future, so cancelling that task aborts the
-        // tokio one; after a normal join, aborting a finished task is a no-op.
-        cx.background_spawn(async move {
-            let result = join.await;
-            drop(guard);
-            result
-        })
+    cx.read_global(|tokio: &GlobalTokio, cx| spawn_on(&tokio.handle, cx, future))
+}
+
+/// Runs `future` on the load runtime, building it on first use, and returns a GPUI task
+/// resolving to its output. Dropping the task aborts the tokio task. Panics if [`init`] was not called.
+pub fn spawn_load<C, F, R>(cx: &C, future: F) -> Task<Result<R, JoinError>>
+where
+    C: AppContext,
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    cx.read_global(|tokio: &GlobalTokio, cx| spawn_on(tokio.load_runtime().handle(), cx, future))
+}
+
+fn spawn_on<F, R>(handle: &Handle, cx: &App, future: F) -> Task<Result<R, JoinError>>
+where
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    let join = handle.spawn(future);
+    let guard = AbortOnDrop(join.abort_handle());
+    // The guard lives inside the GPUI future, so cancelling that task aborts the
+    // tokio one; after a normal join, aborting a finished task is a no-op.
+    cx.background_spawn(async move {
+        let result = join.await;
+        drop(guard);
+        result
     })
 }
 
@@ -62,6 +81,23 @@ pub fn handle(cx: &App) -> Handle {
 struct GlobalTokio {
     runtime: Option<Runtime>,
     handle: Handle,
+    // Load runs get every core so they never starve the app's own sends; built on first use
+    // to keep app start unchanged.
+    load: OnceLock<Runtime>,
+}
+
+impl GlobalTokio {
+    // A load run cannot start without its runtime, as the app cannot without its own.
+    #[allow(clippy::expect_used)]
+    fn load_runtime(&self) -> &Runtime {
+        self.load.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("apinata-load")
+                .build()
+                .expect("failed to start the load runtime")
+        })
+    }
 }
 
 impl Global for GlobalTokio {}
@@ -71,6 +107,9 @@ impl Drop for GlobalTokio {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
+        }
+        if let Some(load) = self.load.take() {
+            load.shutdown_background();
         }
     }
 }
