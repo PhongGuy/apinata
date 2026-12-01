@@ -222,6 +222,8 @@ pub enum ExecutionMode {
 pub(crate) struct PhaseGrants {
     pub(crate) packages: bool,
     pub(crate) fs: ScriptFs,
+    /// Whether a grant the options carry is withheld because some segment is not granted.
+    pub(crate) unreviewed: bool,
 }
 
 /// Whether scripts run, and the bounds each phase runs under.
@@ -346,6 +348,7 @@ impl ScriptOptions {
     /// The grants a phase of `segments` runs with: the options' own, or with a granted set,
     /// those only when every segment is in it, since one ungranted segment taints the phase.
     pub(crate) fn phase_grants(&self, segments: &[engine::Segment]) -> PhaseGrants {
+        let carries_grant = self.packages || self.fs != ScriptFs::Off;
         let granted = self.granted.as_ref().is_none_or(|hashes| {
             segments
                 .iter()
@@ -355,11 +358,13 @@ impl ScriptOptions {
             PhaseGrants {
                 packages: self.packages,
                 fs: self.fs.clone(),
+                unreviewed: false,
             }
         } else {
             PhaseGrants {
                 packages: false,
                 fs: ScriptFs::Off,
+                unreviewed: carries_grant,
             }
         }
     }

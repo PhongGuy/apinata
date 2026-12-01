@@ -189,7 +189,7 @@ pub(crate) fn installers(
         super::bru::installer(Arc::clone(state)),
         super::req_res::installer(Arc::clone(state), with_res),
         super::chai::installer(),
-        super::packages::installer(Arc::clone(state), phase, grants.packages),
+        super::packages::installer(Arc::clone(state), phase, grants.packages, grants.unreviewed),
         super::send::installer(Arc::clone(state)),
         super::run_request::installer(Arc::clone(state), deadline),
         super::oauth2::installer(Arc::clone(state)),
@@ -200,7 +200,13 @@ pub(crate) fn installers(
         super::crypto::installer(),
         super::jwt::installer(),
         super::web::installer(),
-        super::fs::installer(Arc::clone(state), phase, grants.fs.clone(), live.clone()),
+        super::fs::installer(
+            Arc::clone(state),
+            phase,
+            grants.fs.clone(),
+            grants.unreviewed,
+            live.clone(),
+        ),
         super::modules::installer(Arc::clone(state)),
     ]
 }

@@ -52,8 +52,13 @@ impl Budget {
 }
 
 /// Installs the packages layer of `require` for one phase. Without the grant every name it
-/// receives is refused, naming the grant.
-pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool) -> Installer {
+/// receives is refused, naming the grant, or the missing review when `unreviewed`.
+pub(crate) fn installer(
+    state: Arc<HostState>,
+    phase: ScriptPhase,
+    allowed: bool,
+    unreviewed: bool,
+) -> Installer {
     Box::new(move |ctx| {
         let root = state.ctx.root().to_path_buf();
         let modules = allowed
@@ -77,7 +82,7 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool
             if allowed {
                 resolve(modules.as_deref(), &name, &from, &refuse)
             } else {
-                not_granted(&root, &name, &refuse)
+                not_granted(&root, &name, unreviewed, &refuse)
             }
         };
         let read = move |path: String| {
@@ -97,15 +102,32 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase, allowed: bool
 
 /// Answers `__pkgResolve` without the grant. A path is no package, so it is plainly not found;
 /// a bare name names the grant, recorded only when the collection has a `node_modules` so a
-/// mistyped name in a collection without packages raises no grant notice.
-fn not_granted(root: &Path, name: &str, refuse: &dyn Fn(RefusalReason)) -> String {
+/// mistyped name in a collection without packages raises no grant notice. `unreviewed` names a
+/// grant withheld until the script is reviewed rather than one never given.
+fn not_granted(
+    root: &Path,
+    name: &str,
+    unreviewed: bool,
+    refuse: &dyn Fn(RefusalReason),
+) -> String {
+    let (reason, detail) = if unreviewed {
+        (
+            RefusalReason::Unreviewed,
+            ": this script is not reviewed for packages and files",
+        )
+    } else {
+        (
+            RefusalReason::NotGranted,
+            ": packages are not enabled for this collection",
+        )
+    };
     let detail = if is_path_name(name) {
         ""
     } else {
         if std::fs::symlink_metadata(root.join("node_modules")).is_ok() {
-            refuse(RefusalReason::NotGranted);
+            refuse(reason);
         }
-        ": packages are not enabled for this collection"
+        detail
     };
     let message = format!("Cannot find module {name}{detail}");
     json!({ "e": message, "code": "MODULE_NOT_FOUND" }).to_string()
@@ -254,7 +276,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("node_modules")).expect("mkdir");
         let refused = std::cell::Cell::new(0);
-        let answer = not_granted(dir.path(), name, &|reason| {
+        let answer = not_granted(dir.path(), name, false, &|reason| {
             assert_eq!(reason, RefusalReason::NotGranted);
             refused.set(refused.get() + 1);
         });
