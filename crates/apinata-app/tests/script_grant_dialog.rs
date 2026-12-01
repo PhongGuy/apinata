@@ -3,7 +3,8 @@
 use crate::support;
 
 use apinata_app::script_grant_dialog::{
-    GrantScript, GrantView, capped_lines, grant_ask, module_lines, more_lines, open,
+    GrantScript, GrantView, TEXT_CAP, capped_lines, grant_ask, grant_ask_for, module_lines,
+    more_lines, more_note, open,
 };
 use apinata_core::{ModuleRecord, module_changes};
 use gpui_kit::test::TestWindowExt as _;
@@ -34,24 +35,57 @@ fn long_text() -> String {
 fn a_short_text_is_shown_whole_and_escaped() {
     assert_eq!(
         capped_lines("a\tb\nc"),
-        (vec!["a    b".to_owned(), "c".to_owned()], 0)
+        (vec!["a    b".to_owned(), "c".to_owned()], false, 0)
     );
 }
 
 #[test]
 fn a_long_text_keeps_whole_lines_up_to_64_kib() {
     // 65 lines of 1000 bytes plus newline fit in 65536; the 66th does not.
-    let (lines, more) = capped_lines(&long_text());
-    assert_eq!((lines.len(), more), (65, 35));
+    let (lines, cut, more) = capped_lines(&long_text());
+    assert_eq!((lines.len(), cut, more), (65, false, 35));
     assert!(lines.iter().all(|l| l.len() == 1000));
 }
 
 #[test]
-fn one_line_over_the_cap_is_cut_and_counted() {
-    let (lines, more) = capped_lines(&"y".repeat(70_000));
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].len(), 64 * 1024);
-    assert_eq!(more, 1);
+fn one_line_over_the_cap_is_cut_and_marked() {
+    let (lines, cut, more) = capped_lines(&format!("{}\nz\nw", "y".repeat(70_000)));
+    assert_eq!(lines, [format!("{}\u{2026}", "y".repeat(TEXT_CAP))]);
+    assert!(cut);
+    assert_eq!(more, 2);
+    let script = GrantScript::new("a", &"y".repeat(70_000));
+    assert_eq!((script.cut, script.more), (true, 0));
+}
+
+#[test]
+fn a_first_line_of_exactly_the_cap_is_shown_whole() {
+    let line = "y".repeat(TEXT_CAP);
+    assert_eq!(capped_lines(&line), (vec![line.clone()], false, 0));
+    assert_eq!(
+        capped_lines(&format!("{line}\nz")),
+        (vec![line.clone()], false, 1)
+    );
+}
+
+#[test]
+fn the_more_note_counts_the_rest_of_a_cut_line() {
+    assert_eq!(more_note(false, 0), None);
+    assert_eq!(
+        more_note(false, 35).as_deref(),
+        Some(more_lines(35).as_str())
+    );
+    assert_eq!(
+        more_note(true, 0).as_deref(),
+        Some("The rest of this line is cut; open the request to read all")
+    );
+    assert_eq!(
+        more_note(true, 1).as_deref(),
+        Some("The rest of this line and 1 more line; open the request to read all")
+    );
+    assert_eq!(
+        more_note(true, 2).as_deref(),
+        Some("The rest of this line and 2 more lines; open the request to read all")
+    );
 }
 
 #[test]
@@ -170,4 +204,49 @@ fn a_click_on_run_with_answers_zero(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert_eq!(rx.try_recv().ok(), Some(0));
+}
+
+#[test]
+fn a_review_of_modules_alone_asks_about_the_modules() {
+    let modules_only = GrantView {
+        scripts: vec![],
+        modules: vec!["lib/a.js changed".into()],
+    };
+    let ask = grant_ask_for(&modules_only);
+    assert_eq!(
+        ask.title.as_ref(),
+        "Run scripts with these changed modules?"
+    );
+    let ids: Vec<&str> = ask.choices.iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["script-grant-run", "script-grant-without"]);
+    let with_scripts = GrantView {
+        scripts: vec![GrantScript::new("a", "let a = 1")],
+        modules: vec![],
+    };
+    assert_eq!(grant_ask_for(&with_scripts).title, grant_ask().title);
+}
+
+#[gpui_kit::test]
+fn the_module_list_has_a_heading(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let view = GrantView {
+        scripts: vec![],
+        modules: vec!["lib/a.js changed".into()],
+    };
+    let ask = grant_ask_for(&view);
+    let _rx = cx
+        .update_window(s.win, |_, w, cx| open(ask, view, w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(
+        label(cx, s.win, "script-grant-dialog").as_deref(),
+        Some("Run scripts with these changed modules?")
+    );
+    assert_eq!(
+        label(cx, s.win, "script-grant-modules").as_deref(),
+        Some("Changed modules")
+    );
+    assert!(!present(cx, s.win, ("script-grant-script", 0usize)));
 }

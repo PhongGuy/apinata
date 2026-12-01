@@ -22,32 +22,40 @@ pub const TEXT_CAP: usize = 64 * 1024;
 /// How many module changes the dialog lists before "and N more".
 pub const MODULES_SHOWN: usize = 20;
 
-/// `text` as dialog lines, escaped as `script_prompt::untrusted_lines`, with how many of its
-/// lines are not shown in full.
-pub fn capped_lines(text: &str) -> (Vec<String>, usize) {
+/// `text` as dialog lines, escaped as `script_prompt::untrusted_lines`, whether the first
+/// line is cut (it then ends in a cut mark) and how many further lines are hidden.
+pub fn capped_lines(text: &str) -> (Vec<String>, bool, usize) {
     let total = text.split('\n').count();
-    // Keep whole lines while they and their newlines fit the cap, measured on the raw bytes.
+    // Keep whole lines while they and the newlines between them fit the cap, on raw bytes.
     let (mut end, mut kept) = (0usize, 0usize);
     for line in text.split('\n') {
-        if end + line.len() + 1 > TEXT_CAP {
+        let next = if kept == 0 {
+            line.len()
+        } else {
+            end + 1 + line.len()
+        };
+        if next > TEXT_CAP {
             break;
         }
-        end += line.len() + 1;
+        end = next;
         kept += 1;
     }
     if kept > 0 {
-        let shown = untrusted_lines(&text[..(end - 1).min(text.len())]);
-        return (shown, total - kept);
+        return (untrusted_lines(&text[..end]), false, total - kept);
     }
-    // Not even the first line fits: show its longest prefix that ends on a char boundary.
+    // Not even the first line fits: show its longest prefix that ends on a char boundary,
+    // marked so the cut is visible.
     let cut = text
         .char_indices()
         .map(|(ix, c)| ix + c.len_utf8())
         .take_while(|&end| end <= TEXT_CAP)
         .last()
         .unwrap_or(0);
-    let first = untrusted_lines(&text[..cut]).into_iter().take(1).collect();
-    (first, total)
+    let mut first: Vec<String> = untrusted_lines(&text[..cut]).into_iter().take(1).collect();
+    if let Some(line) = first.first_mut() {
+        line.push('\u{2026}');
+    }
+    (first, true, total - 1)
 }
 
 /// "1 more line; open the request to read all" or "N more lines; open the request to read all".
@@ -55,6 +63,20 @@ pub fn more_lines(n: usize) -> String {
     match n {
         1 => "1 more line; open the request to read all".to_owned(),
         n => format!("{n} more lines; open the request to read all"),
+    }
+}
+
+/// The note under a script with hidden text: `more_lines(more)`, or for a cut first line
+/// "The rest of this line is cut" or "The rest of this line and N more line(s)", each with
+/// how to read all; `None` when nothing is hidden.
+pub fn more_note(cut: bool, more: usize) -> Option<String> {
+    const READ: &str = "open the request to read all";
+    match (cut, more) {
+        (false, 0) => None,
+        (false, n) => Some(more_lines(n)),
+        (true, 0) => Some(format!("The rest of this line is cut; {READ}")),
+        (true, 1) => Some(format!("The rest of this line and 1 more line; {READ}")),
+        (true, n) => Some(format!("The rest of this line and {n} more lines; {READ}")),
     }
 }
 
@@ -103,17 +125,20 @@ pub struct GrantScript {
     pub head: String,
     /// The text's lines as shown.
     pub lines: Vec<String>,
-    /// How many lines are not shown in full.
+    /// Whether the first line is cut.
+    pub cut: bool,
+    /// How many further lines are hidden.
     pub more: usize,
 }
 
 impl GrantScript {
     /// `head` escaped with `untrusted_text`, `text` through `capped_lines`.
     pub fn new(head: &str, text: &str) -> GrantScript {
-        let (lines, more) = capped_lines(text);
+        let (lines, cut, more) = capped_lines(text);
         GrantScript {
             head: untrusted_text(head),
             lines,
+            cut,
             more,
         }
     }
@@ -169,6 +194,16 @@ pub fn grant_ask() -> Ask {
     }
 }
 
+/// `grant_ask`, titled "Run scripts with these changed modules?" when `view` lists module
+/// changes and no scripts.
+pub fn grant_ask_for(view: &GrantView) -> Ask {
+    let mut ask = grant_ask();
+    if view.scripts.is_empty() && !view.modules.is_empty() {
+        ask.title = "Run scripts with these changed modules?".into();
+    }
+    ask
+}
+
 /// Opens `ask`'s title, detail and choices over a scrolling body listing `view`, on the next
 /// effect cycle, as `confirm::ask` does. Enter answers `ask.default`, Escape `ask.cancel`. The
 /// receiver yields the chosen index once.
@@ -184,7 +219,7 @@ pub fn open(
         .scripts
         .into_iter()
         .map(|s| {
-            let more = (s.more > 0).then(|| more_lines(s.more).into());
+            let more = more_note(s.cut, s.more).map(Into::into);
             let lines = s.lines.into_iter().map(Into::into).collect();
             (s.head.into(), lines, more)
         })
@@ -247,51 +282,59 @@ pub fn open(
             let mono = cx.theme().mono_font_family.clone();
             let muted = cx.theme().muted_foreground;
             let border = cx.theme().border;
-            let list = v_flex()
-                .gap_3()
-                .children(scripts.iter().enumerate().map(|(ix, (head, lines, more))| {
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id(("script-grant-script", ix))
-                                .test_support()
-                                .aria_label(head.clone())
-                                .text_size(crate::style::TEXT_SMALL)
-                                .text_color(muted)
-                                .child(head.clone()),
-                        )
-                        .child(
-                            v_flex()
-                                .p_2()
-                                .border_1()
-                                .border_color(border)
-                                .font_family(mono.clone())
-                                .children(lines.iter().map(|line| div().child(line.clone()))),
-                        )
-                        .when_some(more.clone(), |el, more| {
-                            el.child(
+            let list =
+                v_flex()
+                    .gap_3()
+                    .children(scripts.iter().enumerate().map(|(ix, (head, lines, more))| {
+                        v_flex()
+                            .gap_1()
+                            .child(
                                 div()
-                                    .id(("script-grant-more", ix))
+                                    .id(("script-grant-script", ix))
                                     .test_support()
-                                    .aria_label(more.clone())
+                                    .aria_label(head.clone())
                                     .text_size(crate::style::TEXT_SMALL)
                                     .text_color(muted)
-                                    .child(more),
+                                    .child(head.clone()),
                             )
-                        })
-                }))
-                .when(!modules.is_empty(), |el| {
-                    el.child(v_flex().gap_1().children(modules.iter().enumerate().map(
-                        |(ix, line)| {
-                            div()
-                                .id(("script-grant-module", ix))
-                                .test_support()
-                                .aria_label(line.clone())
-                                .child(line.clone())
-                        },
-                    )))
-                });
+                            .child(
+                                v_flex()
+                                    .p_2()
+                                    .border_1()
+                                    .border_color(border)
+                                    .font_family(mono.clone())
+                                    .children(lines.iter().map(|line| div().child(line.clone()))),
+                            )
+                            .when_some(more.clone(), |el, more| {
+                                el.child(
+                                    div()
+                                        .id(("script-grant-more", ix))
+                                        .test_support()
+                                        .aria_label(more.clone())
+                                        .text_size(crate::style::TEXT_SMALL)
+                                        .text_color(muted)
+                                        .child(more),
+                                )
+                            })
+                    }))
+                    .when(!modules.is_empty(), |el| {
+                        let head = div()
+                            .id("script-grant-modules")
+                            .test_support()
+                            .aria_label("Changed modules")
+                            .text_size(crate::style::TEXT_SMALL)
+                            .text_color(muted)
+                            .child("Changed modules");
+                        el.child(v_flex().gap_1().child(head).children(
+                            modules.iter().enumerate().map(|(ix, line)| {
+                                div()
+                                    .id(("script-grant-module", ix))
+                                    .test_support()
+                                    .aria_label(line.clone())
+                                    .child(line.clone())
+                            }),
+                        ))
+                    });
             dialog
                 .title(ask.title.clone())
                 .close_button(false)
