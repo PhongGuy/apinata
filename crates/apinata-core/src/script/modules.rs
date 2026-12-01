@@ -8,7 +8,10 @@ use serde_json::json;
 
 use super::engine::Installer;
 use super::host::HostState;
+use super::module_guard::ModuleGuard;
+use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptPhase};
 use crate::file_access::{FileAccess, FileReadError, FileScope};
+use crate::script_trust::digest;
 
 const MODULES_JS: &str = include_str!("modules.js");
 
@@ -17,13 +20,32 @@ pub(super) const MAX_MODULE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Installs `require("path")`, the lazy `path` global and local `require`, with the collection
 /// root as the working directory. Runs last, so it answers its names before every other layer.
-pub(crate) fn installer(state: Arc<HostState>) -> Installer {
+/// With a `guard`, each module's resolution and bytes are held to what it records.
+pub(crate) fn installer(
+    state: Arc<HostState>,
+    phase: ScriptPhase,
+    guard: Option<ModuleGuard>,
+) -> Installer {
     Box::new(move |ctx| {
         let root = state.ctx.root().to_path_buf();
         let modules = Object::new(ctx.clone())?;
         modules.set("root", root.to_string_lossy().into_owned())?;
         let load_root = root.clone();
-        let load = move |ctx: Ctx<'_>, name: String| load(&ctx, &load_root, &name);
+        let loading = Arc::clone(&state);
+        let guard = guard.clone();
+        let load = move |ctx: Ctx<'_>, name: String| {
+            let loaded = load(&ctx, &load_root, &name)?;
+            match &guard {
+                Some(guard) => held(&ctx, &load_root, &name, loaded, guard, || {
+                    loading.refuse_capability(CapabilityRefusal::new(
+                        ScriptCapability::Files,
+                        phase,
+                        RefusalReason::Unreviewed,
+                    ))
+                }),
+                None => Ok(loaded.json),
+            }
+        };
         modules.set("load", Function::new(ctx.clone(), load)?)?;
         modules.set("resolve", Function::new(ctx.clone(), resolve)?)?;
         ctx.globals().set("__modules", modules)?;
@@ -31,9 +53,55 @@ pub(crate) fn installer(state: Arc<HostState>) -> Installer {
     })
 }
 
+/// Holds a loaded module to the guard's record: it is keyed under the root by `./<name>` as
+/// written and its file, and a change in either is refused through `refuse`. The answer passes
+/// through unchanged when both match.
+fn held(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    name: &str,
+    answer: Loaded,
+    guard: &ModuleGuard,
+    refuse: impl Fn(),
+) -> rquickjs::Result<String> {
+    let scope = FileScope::new(root, FileAccess::Collection);
+    let Some(rel) = scope.relative(Path::new(name)).map(slashed) else {
+        return Ok(answer.json);
+    };
+    let specifier = format!("./{rel}");
+    let path = if Path::new(&rel).extension().is_none() {
+        format!("{rel}.js")
+    } else {
+        rel
+    };
+    let same = guard.check_resolution("", &specifier, Some(&path))
+        && guard.check_file(&path, Some(&digest(&answer.bytes)));
+    if same {
+        return Ok(answer.json);
+    }
+    refuse();
+    let message = format!("{specifier} changed since you allowed packages and files");
+    Err(Exception::throw_message(ctx, &message))
+}
+
+/// `path` normalised and joined with `/`, the form the module record keys by.
+fn slashed(path: &Path) -> String {
+    let parts: Vec<_> = normalise(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
+/// A loaded module: the JSON answer for the script and the bytes it was built from.
+struct Loaded {
+    json: String,
+    bytes: Vec<u8>,
+}
+
 /// Reads module `name` (relative to `root`, or absolute) as JSON `{source, dir}`. The file is
 /// opened beneath the root in one lookup, so neither `..` nor a link can lead out of it.
-fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<String> {
+fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<Loaded> {
     let mut file = PathBuf::from(name);
     if Path::new(name).extension().is_none() {
         file.as_mut_os_string().push(".js");
@@ -62,11 +130,12 @@ fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<String> {
     };
     let dir = root.join(name);
     let dir = normalise(dir.parent().unwrap_or(root));
-    Ok(json!({
+    let json = json!({
         "source": String::from_utf8_lossy(&bytes),
         "dir": dir.to_string_lossy(),
     })
-    .to_string())
+    .to_string();
+    Ok(Loaded { json, bytes })
 }
 
 /// `dir.join(name)` with `.` dropped and `..` popping its parent, without touching the disk.

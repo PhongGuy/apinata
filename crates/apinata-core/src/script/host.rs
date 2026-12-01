@@ -213,7 +213,7 @@ pub(crate) fn installers(
             grants.unreviewed,
             live.clone(),
         ),
-        super::modules::installer(Arc::clone(state)),
+        super::modules::installer(Arc::clone(state), phase, grants.guard.clone()),
     ]
 }
 

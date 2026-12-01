@@ -455,6 +455,7 @@ mod script_grants;
 mod script_jwt;
 mod script_jwt_keys;
 mod script_libraries;
+mod script_local_guard;
 mod script_markup;
 mod script_module_guard;
 mod script_modules;
