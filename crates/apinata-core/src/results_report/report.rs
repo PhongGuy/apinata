@@ -425,6 +425,12 @@ impl From<&crate::RequestResult> for ResultRow {
             }),
             hint: (result.error.as_ref())
                 .and_then(|e| e.connect_hint().map(|h| h.text()).or_else(|| e.cli_hint()))
+                // A refused capability the script caught leaves no error, yet a flag still fixes it.
+                .or_else(|| {
+                    (result.capability_refusals().iter())
+                        .find_map(|r| r.cli_hint())
+                        .map(str::to_owned)
+                })
                 .map(|h| result.redact(&h)),
             error_line: (result.error.as_ref())
                 .filter(|e| e.connect_hint().is_some())

@@ -104,3 +104,36 @@ async fn a_bad_write_folder_is_a_usage_error_and_nothing_is_sent() {
     }
     assert!(s.received_requests().await.unwrap_or_default().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_capability_hints_at_its_flag() {
+    let s = server().await;
+    let cases: [(&str, &[&str], &str); 3] = [
+        ("require('left-pad')", &[], "--allow-packages"),
+        (
+            "try { require('fs').readFileSync('data.txt') } catch (e) {}",
+            &[],
+            "--allow-fs ",
+        ),
+        (
+            "require('fs').writeFileSync('out/a.txt', 'x')",
+            &["--allow-fs"],
+            "--allow-fs-write",
+        ),
+    ];
+    for (code, flags, flag) in cases {
+        let dir = collection(&s.uri(), "before-request", code);
+        let (_, report) = run_json(dir.path(), flags);
+        let hint = &column(&report, "hint")[0];
+        assert!(hint.contains(flag), "{code}: {hint}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_text_report_prints_the_hint() {
+    let s = server().await;
+    let dir = collection(&s.uri(), "before-request", "require('left-pad')");
+    let out = apinata().arg("run").arg(dir.path()).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("hint: pass --allow-packages"), "{stdout}");
+}
