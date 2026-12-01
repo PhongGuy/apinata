@@ -1,20 +1,23 @@
 //! A runner tab's load test: plan the target as the runner does, run it as many virtual users
 //! on the load runtime, show the figures as they arrive, and keep the final report.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, ItemPath, LoadEvent, LoadOptions, LoadReport, LoadSnapshot, RunOptions, TagFilter,
+    CancelHandle, Executor, ItemPath, LoadEvent, LoadOptions, LoadReport, LoadSnapshot, RunOptions,
+    TagFilter,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::command::Planned;
+use crate::confirm::{self, Ask, Choice};
 use crate::executor;
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep;
 use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
-use crate::script_gate::{Prepared, prepare};
+use crate::script_gate::{Prepared, dialog_window, prepare};
 use crate::send_model::plan_message;
 use crate::settings;
 use crate::tokio_bridge;
@@ -187,6 +190,7 @@ impl LoadModel {
         let root = self.root.clone();
         let (users, bound, ramp) = (self.users, self.bound.clone(), self.ramp_up);
         let delay = Duration::from_millis(self.delay_ms);
+        let typed = parse_hosts(&self.remote_hosts);
         self.task = Some(cx.spawn(async move |this, cx| {
             let planned = match answer.recv().await {
                 Ok(Ok(planned)) => planned,
@@ -199,7 +203,7 @@ impl LoadModel {
                 Err(why) => return fail(&this, why, cx),
             };
             let mut planned = Planned { plan, context };
-            // A cancelled prompt starts nothing and leaves the panel as it was.
+            // A cancelled prompt starts nothing and returns the panel to idle.
             let labels = run_prep::prompt_labels_of(&planned);
             if !labels.is_empty() {
                 let memory = this
@@ -213,6 +217,15 @@ impl LoadModel {
                 planned.context = planned.context.with_prompt_values(answers);
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
+            // Consent comes before the script question, so a refused run records no trust.
+            let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, ramp);
+            let hosts = match consent(&this, &planned, &exec, typed, question, cx).await {
+                Ok(hosts) => hosts,
+                Err(why) => {
+                    let end = why.map_or(LoadState::Idle, LoadState::Failed);
+                    return drop(this.update(cx, |m, cx| m.set_state(end, cx)));
+                }
+            };
             let scripts = match prepare(root, &planned, cx) {
                 Prepared::Ready(scripts) => scripts,
                 Prepared::Ask(question) => question.ask(cx).await,
@@ -221,7 +234,8 @@ impl LoadModel {
                 LoadBound::Duration(d) => LoadOptions::new(users).duration(d),
                 LoadBound::Iterations(n) => LoadOptions::new(users).iterations(n),
             }
-            .ramp_up(ramp);
+            .ramp_up(ramp)
+            .confirm_hosts(hosts);
             let opts = RunOptions::new().delay(delay).scripts(scripts);
             let running = LoadState::Running {
                 snapshot: None,
@@ -294,4 +308,109 @@ impl LoadModel {
 
 fn fail(this: &WeakEntity<LoadModel>, why: String, cx: &mut AsyncApp) {
     let _ = this.update(cx, |m, cx| m.set_state(LoadState::Failed(why), cx));
+}
+
+/// Host names from the Remote hosts field: split on commas and whitespace, empties dropped,
+/// duplicates removed, order kept.
+pub fn parse_hosts(text: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|h| !h.is_empty() && seen.insert(*h))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The per-run consent question; Cancel is the default and the escape answer.
+pub fn load_hosts_ask(hosts: &[String], users: usize, bound: &LoadBound, ramp: Duration) -> Ask {
+    let n = hosts.len();
+    let bound = match bound {
+        LoadBound::Duration(d) => format!("for {} s", d.as_secs()),
+        LoadBound::Iterations(i) => format!("for {i} iterations"),
+    };
+    let mut detail = String::new();
+    for host in hosts {
+        detail.push_str(host);
+        detail.push('\n');
+    }
+    detail.push_str(&format!(
+        "{users} users, {bound}, ramp-up {} s",
+        ramp.as_secs()
+    ));
+    Ask {
+        title: format!(
+            "Send load to {n} remote host{}?",
+            if n == 1 { "" } else { "s" }
+        )
+        .into(),
+        detail: Some(detail.into()),
+        choices: vec![
+            Choice {
+                id: "load-confirm-cancel",
+                label: "Cancel".into(),
+                danger: false,
+            },
+            Choice {
+                id: "load-confirm-start",
+                label: "Start load".into(),
+                danger: true,
+            },
+        ],
+        default: 0,
+        cancel: 0,
+    }
+}
+
+// Index of "Start load" in `load_hosts_ask`.
+const START: usize = 1;
+
+/// The remote hosts this run may reach, once the person agrees; `Err` holds why the run
+/// failed, or `None` when it was refused and goes back to idle. Hosts are the plan's plus the
+/// typed ones; with none to reach, nothing is asked.
+async fn consent(
+    this: &WeakEntity<LoadModel>,
+    planned: &Planned,
+    exec: &Executor,
+    typed: Vec<String>,
+    question: impl FnOnce(&[String]) -> Ask,
+    cx: &mut AsyncApp,
+) -> Result<Vec<String>, Option<String>> {
+    let mut hosts: BTreeSet<String> =
+        apinata_core::load_hosts(&planned.plan, &planned.context, exec.network())
+            .into_iter()
+            .collect();
+    hosts.extend(typed);
+    let hosts: Vec<String> = hosts.into_iter().collect();
+    // The question would show the host, so a secret in one refuses the run outright.
+    let secrets = planned.context.secret_values();
+    let leaks = |h: &String| {
+        secrets
+            .iter()
+            .any(|s| !s.is_empty() && h.contains(s.as_str()))
+    };
+    if hosts.iter().any(leaks) {
+        return Err(Some(
+            "a load run cannot reach a host taken from a secret variable".into(),
+        ));
+    }
+    if hosts.is_empty() {
+        return Ok(hosts);
+    }
+    let no_window = || Some("no window to ask for host consent in".to_owned());
+    let Some(window) = cx.update(|cx| dialog_window(cx)) else {
+        return Err(no_window());
+    };
+    if this
+        .update(cx, |m, cx| m.set_state(LoadState::Confirming, cx))
+        .is_err()
+    {
+        return Err(None);
+    }
+    let spec = question(&hosts);
+    let Ok(answer) = window.update(cx, |_, window, cx| confirm::ask(spec, window, cx)) else {
+        return Err(no_window());
+    };
+    match answer.recv().await {
+        Ok(START) => Ok(hosts),
+        _ => Err(None),
+    }
 }
