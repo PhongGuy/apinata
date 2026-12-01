@@ -840,8 +840,8 @@ impl Executor {
         }
     }
 
-    /// The network settings every send uses.
-    pub(crate) fn network(&self) -> &NetworkSettings {
+    /// The network settings every send uses, as a shell passes them to [`load_hosts`](crate::load_hosts).
+    pub fn network(&self) -> &NetworkSettings {
         &self.network
     }
 
