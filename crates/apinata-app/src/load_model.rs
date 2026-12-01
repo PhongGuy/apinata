@@ -262,10 +262,7 @@ impl LoadModel {
                     return drop(this.update(cx, |m, cx| m.set_state(end, cx)));
                 }
             };
-            let Gated {
-                scripts,
-                admitted: _admitted,
-            } = match prepare(root, &planned, cx) {
+            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => question.ask(cx).await,
             };
@@ -310,6 +307,7 @@ impl LoadModel {
                 Ok(Err(e)) => LoadState::Failed(e.to_string()),
                 Err(_) => LoadState::Failed("the load run ended unexpectedly".into()),
             };
+            admitted.save(cx).await;
             let _ = this.update(cx, |m, cx| m.set_state(end, cx));
         }));
         true

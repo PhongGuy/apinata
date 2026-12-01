@@ -171,10 +171,7 @@ impl DownloadModel {
                 planned.context = planned.context.with_prompt_values(answers);
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
-            let Gated {
-                scripts,
-                admitted: _admitted,
-            } = match prepare(root, &planned, cx) {
+            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => question.ask(cx).await,
             };
@@ -215,6 +212,7 @@ impl DownloadModel {
                 }
             });
             drop(run);
+            admitted.save(cx).await;
         }));
         true
     }

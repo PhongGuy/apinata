@@ -969,10 +969,7 @@ impl RunnerModel {
             }) {
                 planned.context = context;
             }
-            let Gated {
-                scripts,
-                admitted: _admitted,
-            } = match prepare(root, &planned, cx) {
+            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
@@ -1079,6 +1076,7 @@ impl RunnerModel {
             });
             drain(this, rx, cx).await;
             drop(run);
+            admitted.save(cx).await;
         }));
         true
     }

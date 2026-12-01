@@ -109,10 +109,6 @@ impl Gated {
 /// otherwise.
 pub struct Admitted(
     // The trust file, the canonical collection root and the run's guard.
-    #[expect(
-        dead_code,
-        reason = "saved after the run once the shells record admissions"
-    )]
     Option<(PathBuf, PathBuf, ModuleGuard)>,
 );
 
@@ -120,6 +116,25 @@ impl Admitted {
     /// Nothing to save.
     pub fn none() -> Admitted {
         Admitted(None)
+    }
+
+    /// Merges `guard.admitted()` into the trust file with one `ScriptTrust::update`, under its
+    /// lock, off the UI thread. Does nothing without a guard or when nothing was admitted;
+    /// a failed write is dropped (the next run admits the entries again).
+    pub async fn save(self, cx: &AsyncApp) {
+        let Some((path, canon, guard)) = self.0 else {
+            return;
+        };
+        let admitted = guard.admitted();
+        if admitted.is_empty() {
+            return;
+        }
+        // Only what this run admitted is merged, so entries recorded meanwhile by another run
+        // or an accepted question stay as they are.
+        let write = cx.background_executor().spawn(async move {
+            ScriptTrust::update(&path, |store| store.record_modules(&canon, &admitted))
+        });
+        let _ = write.await;
     }
 }
 

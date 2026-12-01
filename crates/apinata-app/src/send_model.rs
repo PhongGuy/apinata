@@ -365,10 +365,7 @@ impl SendModel {
                 m.snapshot = snapshot;
                 m.pending_json_note = json_note;
             });
-            let Gated {
-                scripts,
-                admitted: _admitted,
-            } = match prepare(root, &planned, cx) {
+            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
@@ -396,6 +393,7 @@ impl SendModel {
             });
             drain(this, rx, cx).await;
             drop(run);
+            admitted.save(cx).await;
         }));
         true
     }
