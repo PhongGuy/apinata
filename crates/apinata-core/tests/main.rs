@@ -357,6 +357,7 @@ mod load;
 mod merge_markers;
 mod method;
 mod mock_server;
+mod module_changes;
 mod nested_userinfo;
 mod network_ack;
 mod network_fixtures;

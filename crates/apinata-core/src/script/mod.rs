@@ -19,6 +19,7 @@ pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
 mod libs;
+mod module_changes;
 mod module_guard;
 mod modules;
 mod oauth2;
@@ -47,6 +48,7 @@ pub use engine::own_script_line;
 use engine::{Failure, RawVerdict};
 pub use fs_rules::{WriteFolderError, check_write_folder};
 use host::HostState;
+pub use module_changes::{ModuleChange, ModuleChangeKind, accepted_record, module_changes};
 pub use module_guard::ModuleGuard;
 pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,

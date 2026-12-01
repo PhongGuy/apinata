@@ -1,6 +1,5 @@
 //! The packages layer of `require`: CommonJS packages from the collection's own `node_modules`.
 
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,7 +12,7 @@ use super::module_guard::ModuleGuard;
 use super::modules::MAX_MODULE_BYTES;
 use super::package_resolve::{
     MAX_PACKAGE_JSON_BYTES, ModuleKind, NodeModules, ResolveError, is_path_name,
-    open_regular_nofollow,
+    open_regular_nofollow, read_capped,
 };
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptPhase};
 use crate::script_trust::digest;
@@ -242,21 +241,11 @@ fn read(
             MAX_MODULE_BYTES / MIB
         ))
     };
-    if file.metadata().is_ok_and(|m| m.len() > MAX_MODULE_BYTES) {
-        return too_large();
-    }
-    // Reading one byte past the cap tells a file over it apart from one exactly at it.
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_MODULE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return refused();
-    }
-    if bytes.len() as u64 > MAX_MODULE_BYTES {
-        return too_large();
-    }
+    let bytes = match read_capped(file, MAX_MODULE_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return too_large(),
+        Err(_) => return refused(),
+    };
     // The exact bytes about to run are held to the record, so an edit since review is refused.
     if guard.is_some_and(|g| !g.check_file(&modules.rel(path), Some(&digest(&bytes)))) {
         return changed();

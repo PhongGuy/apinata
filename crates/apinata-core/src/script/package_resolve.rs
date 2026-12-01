@@ -466,6 +466,15 @@ impl NodeModules {
         }
     }
 
+    /// The bytes at root-relative `rel`, landed and opened like a package read; `None` when
+    /// missing, not a regular file, or over `cap`.
+    pub(crate) fn read_landed(&self, rel: &str, cap: u64) -> Option<Vec<u8>> {
+        let Probe::Found(real) = self.probe(&self.root.join(rel)) else {
+            return None;
+        };
+        read_capped(open_regular_nofollow(&real).ok()?, cap).ok()?
+    }
+
     /// A probe lands through links; only a regular file inside `node_modules` counts.
     fn probe(&self, path: &Path) -> Probe {
         match self.land(path) {
@@ -535,32 +544,33 @@ impl NodeModules {
             self.check_manifest(path, None)?;
             return Ok(empty());
         };
-        let too_large = || {
-            let rel = real.strip_prefix(&self.root).unwrap_or(real);
-            ResolveError::TooLarge(rel.to_string_lossy().replace('\\', "/"))
+        let bytes = match read_capped(file, MAX_PACKAGE_JSON_BYTES) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                let rel = real.strip_prefix(&self.root).unwrap_or(real);
+                return Err(ResolveError::TooLarge(
+                    rel.to_string_lossy().replace('\\', "/"),
+                ));
+            }
+            Err(_) => {
+                self.check_manifest(path, None)?;
+                return Ok(empty());
+            }
         };
-        if file
-            .metadata()
-            .is_ok_and(|m| m.len() > MAX_PACKAGE_JSON_BYTES)
-        {
-            return Err(too_large());
-        }
-        // Reading one byte past the cap tells a file over it apart from one exactly at it.
-        let mut bytes = Vec::new();
-        if file
-            .take(MAX_PACKAGE_JSON_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            self.check_manifest(path, None)?;
-            return Ok(empty());
-        }
-        if bytes.len() as u64 > MAX_PACKAGE_JSON_BYTES {
-            return Err(too_large());
-        }
         self.check_manifest(path, Some(&digest(&bytes)))?;
         Ok(serde_json::from_slice(&bytes).unwrap_or_else(|_| empty()))
     }
+}
+
+/// Reads an opened file whole, or `None` when it is over `cap` bytes.
+pub(crate) fn read_capped(file: fs::File, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    if file.metadata().is_ok_and(|m| m.len() > cap) {
+        return Ok(None);
+    }
+    // Reading one byte past the cap tells a file over it apart from one exactly at it.
+    let mut bytes = Vec::new();
+    file.take(cap + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
 }
 
 /// Opens a landed package file without following a link on its last component and without
