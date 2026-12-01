@@ -133,3 +133,51 @@ fn a_bad_user_count_fails_with_cores_message(cx: &mut TestAppContext) {
     assert!(why.contains('0'), "{why}");
     assert!(served(cx, &server).is_empty());
 }
+
+#[gpui_kit::test]
+fn the_app_report_matches_a_direct_core_run(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = load(cx, &ws, &root);
+    m.update(cx, |m, cx| {
+        m.set_users(3, cx);
+        m.set_bound(LoadBound::Iterations(30), cx);
+    });
+    start(cx, &m);
+    let LoadState::Finished(app) = finished(cx, &m) else {
+        panic!("not finished")
+    };
+
+    let root = std::fs::canonicalize(col.path()).unwrap();
+    let collection = apinata_core::Collection::open(root.clone()).expect("collection");
+    let plan = collection.plan(&root).expect("plan");
+    let ctx = apinata_core::VarContext::new(&collection, apinata_core::ContextOptions::new())
+        .expect("context");
+    let exec = std::sync::Arc::new(
+        apinata_core::Executor::new(apinata_core::ExecOptions::new()).expect("executor"),
+    );
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    let direct = handle
+        .block_on(apinata_core::run_load(
+            plan,
+            ctx,
+            exec,
+            apinata_core::RunOptions::new(),
+            apinata_core::LoadOptions::new(3).iterations(30),
+            apinata_core::CancelHandle::new(),
+            Box::new(|_| {}),
+        ))
+        .expect("report");
+    assert_eq!(app.counts.sent, direct.counts.sent);
+    assert_eq!(app.counts.passed, direct.counts.passed);
+    assert_eq!(app.by_request.len(), direct.by_request.len());
+    let sections = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with(' ') && l.contains(':'))
+            .map(|l| l.split(':').next().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(sections(&app.to_text()), sections(&direct.to_text()));
+}
