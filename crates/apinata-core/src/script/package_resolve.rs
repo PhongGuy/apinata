@@ -552,6 +552,7 @@ impl NodeModules {
             .read_to_end(&mut bytes)
             .is_err()
         {
+            self.check_manifest(path, None)?;
             return Ok(empty());
         }
         if bytes.len() as u64 > MAX_PACKAGE_JSON_BYTES {
