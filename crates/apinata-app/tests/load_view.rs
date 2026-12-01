@@ -227,3 +227,48 @@ fn the_report_is_the_cli_text(cx: &mut TestAppContext) {
     assert!(present(cx, s.win, "load-copy"));
     assert!(present(cx, s.win, "load-export-json"));
 }
+
+// Start's lock follows the app's one load slot even when another window takes or frees it,
+// with no input to this tab in between.
+#[gpui_kit::test]
+fn the_start_lock_follows_the_slot_held_elsewhere(cx: &mut TestAppContext) {
+    use apinata_app::load_model::LoadSlot;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let tab =
+        s.ws.update(cx, |w, cx| w.open_runner(&s.root, ItemPath::root(), cx))
+            .expect("a runner tab");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("run-mode-load", cx))
+        .unwrap();
+    frame(cx, s.win);
+    let start_disabled = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, _| {
+            w.find("load-start").disabled() == Some(true)
+        })
+        .unwrap()
+    };
+    assert!(!start_disabled(cx));
+    let view = s
+        .shell
+        .read_with(cx, |v, cx| v.tab_area().read(cx).runner(tab).cloned())
+        .expect("a runner view");
+    let notified = Rc::new(Cell::new(0));
+    let seen = notified.clone();
+    let _watch = cx.update(|cx| cx.observe(&view, move |_, _| seen.set(seen.get() + 1)));
+    // A holder in another window is any entity but this tab's load model.
+    let elsewhere = s.ws.entity_id();
+    cx.update(|cx| cx.set_global(LoadSlot(Some(elsewhere))));
+    frame(cx, s.win);
+    assert!(
+        notified.get() > 0,
+        "the runner view never redrew for the slot"
+    );
+    assert!(start_disabled(cx));
+    cx.update(|cx| cx.set_global(LoadSlot(None)));
+    frame(cx, s.win);
+    assert!(!start_disabled(cx));
+}

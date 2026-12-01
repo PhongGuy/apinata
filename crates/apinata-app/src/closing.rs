@@ -589,7 +589,7 @@ fn proceed(
 }
 
 /// A collection run or a load test still going in a closing window.
-pub enum InFlight {
+pub(crate) enum InFlight {
     /// A runner tab's collection run.
     Run(Entity<RunnerModel>),
     /// A runner tab's load test.
@@ -598,7 +598,7 @@ pub enum InFlight {
 
 impl InFlight {
     /// Stops the run or the load test.
-    pub fn cancel(&self, cx: &mut App) {
+    pub(crate) fn cancel(&self, cx: &mut App) {
         match self {
             Self::Run(m) => m.update(cx, |m, cx| m.cancel(cx)),
             Self::Load(m) => m.update(cx, |m, cx| m.cancel(cx)),

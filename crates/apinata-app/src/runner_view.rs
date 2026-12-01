@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use crate::body_text;
-use crate::load_model::LoadModel;
+use crate::load_model::{LoadModel, LoadSlot};
 use crate::load_view::{self, LoadInputs};
 use crate::response_pane::{
     check_counts, describe_error, redacted_assertion_line, shows_no_tests, test_line, tests_total,
@@ -86,7 +86,7 @@ pub struct RunnerView {
     load_mode: bool,
     _observer: Subscription,
     _workspace_observer: Subscription,
-    _load_observer: Option<Subscription>,
+    _load_observers: Vec<Subscription>,
 }
 
 // The delay and tag inputs, made on first render since they need a window.
@@ -117,7 +117,11 @@ impl RunnerView {
         let model = cx.new(|_| RunnerModel::new(workspace, root, target));
         model.update(cx, |m, cx| m.restore_options(cx));
         let mut view = Self::with_model(model, cx);
-        view._load_observer = Some(cx.observe(&load, |_, _, cx| cx.notify()));
+        // Start's lock reads the app's one load slot, which a tab in any window may take or free.
+        view._load_observers = vec![
+            cx.observe(&load, |_, _, cx| cx.notify()),
+            cx.observe_global::<LoadSlot>(|_, cx| cx.notify()),
+        ];
         view.load = Some(load);
         view
     }
@@ -160,7 +164,7 @@ impl RunnerView {
             load_mode: false,
             _observer: observer,
             _workspace_observer: workspace_observer,
-            _load_observer: None,
+            _load_observers: Vec::new(),
         }
     }
 
