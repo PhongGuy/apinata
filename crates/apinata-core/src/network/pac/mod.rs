@@ -143,10 +143,13 @@ async fn answer_for(
         }
         .into());
     }
-    let script = match cache
-        .get(source.as_str(), || fetch(source, fetch_opts))
-        .await
-    {
+    // A gated fetch can be refused, so it never shares an entry, or an in-flight refusal,
+    // with an ungated one. Policies are rebuilt per send, so their identity is no stable key.
+    let key = match fetch_opts.gate {
+        Some(_) => format!("gated {}", source.as_str()),
+        None => source.as_str().to_owned(),
+    };
+    let script = match cache.get(&key, || fetch(source, fetch_opts)).await {
         Ok(script) => script,
         Err(FetchFailure::Refused(host)) => return Err(Answer::Refused(host)),
         Err(FetchFailure::Failed(message)) => {
@@ -170,7 +173,7 @@ async fn answer_for(
             .into());
         }
         Ok(Ok(Err(EvalError::Compile(message)))) => {
-            cache.forget(source.as_str());
+            cache.forget(&key);
             return Err(PacWarning::Script { message }.into());
         }
         Ok(Ok(Err(EvalError::Script(message)))) => {
@@ -341,5 +344,40 @@ mod tests {
         .await;
         assert_eq!((proxy, note.as_str()), (None, "ran past its time limit"));
         assert_eq!(send.into_warnings(), [PacWarning::Timeout]);
+    }
+
+    #[tokio::test]
+    async fn an_ungated_send_never_shares_a_gated_fetch_refusal() {
+        use crate::host_guard::{HostPolicy, Lookup, SystemLookup};
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        // The download redirects to 0.0.0.0, which the gate refuses as a non-local host
+        // and an ungated fetch follows to the same local server.
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        Mock::given(path("/start.pac"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("http://0.0.0.0:{port}/real.pac"))
+                    .set_delay(std::time::Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/real.pac"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(find("return 'DIRECT';")))
+            .mount(&server)
+            .await;
+        let source =
+            PacSource::parse(&format!("http://127.0.0.1:{port}/start.pac"), None).expect("source");
+        let policy: HostPolicy = Arc::new(|_: &str| false);
+        let gated = opts().gated(policy, Arc::new(SystemLookup) as Arc<dyn Lookup>);
+        let (cache, target, ungated) = (cache(), url("http://a.test/"), opts());
+        let (mut first, mut second) = (PacSend::default(), PacSend::default());
+        let (refused, plain) = tokio::join!(
+            resolve_hop(&cache, &source, &gated, &target, &mut first),
+            resolve_hop(&cache, &source, &ungated, &target, &mut second),
+        );
+        assert_eq!(refused, Err("0.0.0.0".to_owned()));
+        assert_eq!(plain, Ok((None, "DIRECT".to_owned())));
     }
 }

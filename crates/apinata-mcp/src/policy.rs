@@ -194,7 +194,26 @@ impl HostTrust {
         label: &str,
         inbox: Option<&ApprovalInbox>,
     ) -> String {
-        self.refuse_reach(host, Some(hop), false, label, inbox, &sent_before(hop))
+        self.refuse_reach(
+            host,
+            Some(hop),
+            Route::Direct,
+            label,
+            inbox,
+            &sent_before(hop),
+        )
+    }
+
+    /// The answer to a fetch whose PAC file host, or a redirect of its download, the host policy
+    /// refused at redirect `hop`, filed like a refused send's PAC host under `label`.
+    pub(crate) fn refuse_pac_fetch(
+        &self,
+        host: &str,
+        hop: usize,
+        label: &str,
+        inbox: Option<&ApprovalInbox>,
+    ) -> String {
+        self.refuse_reach(host, Some(hop), Route::Pac, label, inbox, &sent_before(hop))
     }
 
     /// Whether git may reach `host` for a pull or push, reading the trust file afresh first.
@@ -214,25 +233,25 @@ impl HostTrust {
         inbox: Option<&ApprovalInbox>,
         nothing: &str,
     ) -> String {
-        self.refuse_reach(host, None, proxy, label, inbox, nothing)
+        let route = if proxy {
+            Route::Proxy(host)
+        } else {
+            Route::Direct
+        };
+        self.refuse_reach(host, None, route, label, inbox, nothing)
     }
 
     fn refuse_reach(
         &self,
         host: &str,
         hop: Option<usize>,
-        proxy: bool,
+        route: Route<'_>,
         label: &str,
         inbox: Option<&ApprovalInbox>,
         nothing: &str,
     ) -> String {
         self.refresh();
         let none = Redactor::default();
-        let route = if proxy {
-            Route::Proxy(host)
-        } else {
-            Route::Direct
-        };
         let message = self.untrusted(hop, host, route, label, inbox, &none, nothing);
         // The approval is per host, not per tool, so the user should know what it unlocks.
         if message.contains("retry after the user approves") {

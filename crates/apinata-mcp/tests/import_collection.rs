@@ -831,6 +831,69 @@ async fn a_url_import_goes_through_the_configured_proxy() {
     assert!(!imported(&server).is_empty());
 }
 
+/// A server whose `/proxy.pac` answers `DIRECT`; an import under the policy must never fetch it.
+async fn pac_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/proxy.pac"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("function FindProxyForURL(url, host) { return \"DIRECT\"; }"),
+        )
+        .expect(0)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Imports the local spec with the PAC file at `pac` as the global proxy and expects the PAC
+/// host `0.0.0.0` (non-local to the policy, yet dialled on this machine) to file an approval.
+async fn assert_pac_host_refused(pac: &str) {
+    use apinata_core::{GlobalProxy, NetworkSettings, PacSource};
+    let upstream = serve_spec().await;
+    let source = PacSource::parse(pac, None).expect("source");
+    let server = TestServer::start_with(
+        &[("opencollection.yml", ROOT), ("api/folder.yml", EXISTING)],
+        |options| options.network(NetworkSettings::new().proxy(GlobalProxy::Pac { source })),
+    )
+    .await;
+    let url = format!("{}/petstore.json", upstream.uri());
+    let message = server.err("import_collection", json!({"url": url})).await;
+    assert!(
+        message.contains("PAC file host `0.0.0.0` (hop 0) is not trusted"),
+        "{message}"
+    );
+    let pending = server.inbox().pending().expect("inbox");
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].host, "0.0.0.0");
+    assert_eq!(pending[0].request, "import_collection");
+    assert!(imported(&server).is_empty());
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_untrusted_pac_host_files_an_approval_before_the_import_reaches_it() {
+    let pac = pac_server().await;
+    let port = common::port_of(&pac.uri());
+    assert_pac_host_refused(&format!("http://0.0.0.0:{port}/proxy.pac")).await;
+    pac.verify().await;
+}
+
+#[tokio::test]
+async fn a_pac_download_redirected_to_an_untrusted_host_files_an_approval() {
+    let pac = pac_server().await;
+    let port = common::port_of(&pac.uri());
+    let front = MockServer::start().await;
+    Mock::given(path("/start.pac"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("http://0.0.0.0:{port}/proxy.pac")),
+        )
+        .mount(&front)
+        .await;
+    assert_pac_host_refused(&format!("{}/start.pac", front.uri())).await;
+    pac.verify().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_update_into_a_symlink_writes_nothing() {
