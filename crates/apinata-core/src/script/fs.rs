@@ -140,7 +140,7 @@ fn not_a_path(name: &str, given: Option<&Value>) -> String {
 /// Answers one `fs` call: `op` names it and `args` is its JSON argument array. The answer is
 /// `{"v": value}`, `{"b": base64}` for file bytes, or `{"e": message, "code": code}`; a
 /// refused call is recorded on `state` before it answers. Written bytes arrive as base64, and
-/// `promise` names the caller's member as `fs.promises` does in a parallel-run refusal.
+/// `promise` names the caller's member as `fs.promises` does in a parallel or load run refusal.
 pub(crate) fn dispatch(
     state: &HostState,
     grant: &Grant,
@@ -165,16 +165,17 @@ pub(crate) fn dispatch(
     } else {
         ("path", "")
     };
-    // A write in a parallel run is refused before anything else, so it never reaches disk.
+    // A write in a parallel or load run is refused before anything else, so it never reaches disk.
     if let Some(member) = write_member(op)
-        && state.parallel()
+        && (state.parallel() || state.load())
     {
         let name = if promise {
             format!("fs.promises.{member}")
         } else {
             format!("fs.{member}Sync")
         };
-        return json!({ "e": state.refuse_in(&name, "parallel") }).to_string();
+        let run = if state.load() { "load" } else { "parallel" };
+        return json!({ "e": state.refuse_in(&name, run) }).to_string();
     }
     let Some(path) = arg(&args, 0).and_then(Value::as_str) else {
         if op == "exists" {
