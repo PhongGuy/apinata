@@ -135,6 +135,32 @@ fn a_bad_user_count_fails_with_cores_message(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_host_found_after_the_token_fetch_asks_for_remote_hosts(cx: &mut TestAppContext) {
+    // The token names the request's host, so only the check after the fetch can see it.
+    http_ready(cx);
+    let body = serde_json::json!({"access_token": "api.remote.test", "token_type": "Bearer"});
+    let server = mock_server(cx, ResponseTemplate::new(200).set_body_json(body));
+    let file = format!(
+        "info:\n  name: r\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"http://{{{{$oauth2.main.access_token}}}}/r\"\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        server.uri()
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &file)]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = load(cx, &ws, &root);
+    m.update(cx, |m, cx| m.set_bound(LoadBound::Iterations(1), cx));
+    start(cx, &m);
+    let LoadState::Failed(why) = finished(cx, &m) else {
+        panic!("not failed")
+    };
+    assert!(why.contains("not confirmed"), "{why}");
+    assert!(
+        why.ends_with("Add these hosts to Remote hosts and start again."),
+        "{why}"
+    );
+    assert!(!why.contains("api.remote.test"), "{why}");
+}
+
+#[gpui_kit::test]
 fn the_app_report_matches_a_direct_core_run(cx: &mut TestAppContext) {
     http_ready(cx);
     let server = mock_server(cx, ResponseTemplate::new(200));

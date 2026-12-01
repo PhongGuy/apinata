@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Executor, ItemPath, LoadEvent, LoadOptions, LoadReport, LoadSnapshot, RunOptions,
-    TagFilter,
+    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadOptions, LoadReport, LoadSnapshot,
+    RunOptions, TagFilter,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
@@ -299,6 +299,11 @@ impl LoadModel {
             }
             let end = match run.await {
                 Ok(Ok(report)) => LoadState::Finished(report),
+                // Hosts seen only after a token fetch or redirect missed the consent dialog, so
+                // the person confirms them in the panel and starts over.
+                Ok(Err(e @ LoadError::UnconfirmedHosts { .. })) => LoadState::Failed(format!(
+                    "{e}. Add these hosts to Remote hosts and start again."
+                )),
                 Ok(Err(e)) => LoadState::Failed(e.to_string()),
                 Err(_) => LoadState::Failed("the load run ended unexpectedly".into()),
             };
