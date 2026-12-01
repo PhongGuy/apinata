@@ -135,6 +135,37 @@ try {{ await fetch("{u}/slow", {{ timeout: 100 }}); console.log("no timeout"); }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copied_headers_keep_their_lists_and_json_skips_a_bom() {
+    let s = server().await;
+    // The body decode drops one BOM, so a second one is what reaches `json()`, as it reaches the
+    // host's own body parse.
+    Mock::given(path("/bom"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("\u{feff}\u{feff}{\"id\":7}"))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let code = format!(
+        r#"const fetch = require("node-fetch");
+const a = new fetch.Headers();
+a.append("Set-Cookie", "a=1");
+a.append("set-cookie", "b=2");
+const b = new fetch.Headers(a);
+b.append("set-cookie", "c=3");
+console.log(JSON.stringify(b.raw()["set-cookie"]), JSON.stringify(a.raw()["set-cookie"]));
+const r = await fetch("{u}/bom");
+console.log((await r.json()).id);"#,
+        u = s.uri()
+    );
+    let dir = tree(&format!("{}/r", s.uri()), &code, &[]);
+    let result = send(dir.path(), "r.yml", on()).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        [r#"log:["a=1","b=2","c=3"] ["a=1","b=2"]"#, "log:7"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_bodies_are_refused() {
     let s = server().await;
     Mock::given(path("/bin"))
@@ -167,13 +198,13 @@ async fn the_host_policy_refuses_a_fetch() {
     let s = server().await;
     // Loopback hosts pass any policy, so the script aims at a TEST-NET address, refused before I/O.
     let code = r#"const fetch = require("node-fetch");
-try { await fetch("http://192.0.2.1/x"); } catch (e) { console.log(e.name, e.message); }"#;
+try { await fetch("http://192.0.2.1/x"); } catch (e) { console.log(e.name, e.type, e.message); }"#;
     let dir = tree(&format!("{}/r", s.uri()), code, &[]);
     let exec = ExecOptions::new().host_policy(Arc::new(|_: &str| false));
     let (result, _) = send_full(dir.path(), "r.yml", on(), ContextOptions::new(), exec).await;
     let lines = console(&result);
     assert!(
-        lines[0].starts_with("log:FetchError host `") && lines[0].contains("is not allowed"),
+        lines[0].starts_with("log:FetchError system host `") && lines[0].contains("is not allowed"),
         "{lines:?}"
     );
 }

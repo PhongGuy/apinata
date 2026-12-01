@@ -74,9 +74,12 @@
   class Headers {
     constructor(init) {
       this._map = new Map();
-      if (init instanceof Headers) init.forEach((value, name) => this.append(name, value));
-      else if (Array.isArray(init)) for (const [name, value] of init) this.append(name, value);
-      else if (init) {
+      // A copy takes the source's lists, so repeats stay apart for `raw()`.
+      if (init instanceof Headers) {
+        for (const [name, list] of init._map) this._map.set(name, list.slice());
+      } else if (Array.isArray(init)) {
+        for (const [name, value] of init) this.append(name, value);
+      } else if (init) {
         for (const [name, value] of Object.entries(init)) {
           if (value !== undefined && value !== null) this.append(name, value);
         }
@@ -161,7 +164,8 @@
       url: config.url,
       headers: received,
       text: async () => res.text,
-      json: async () => JSON.parse(res.text),
+      // A leading BOM is dropped before parsing, as the host's own body parse does.
+      json: async () => JSON.parse(res.text.replace(/^\uFEFF/, "")),
       arrayBuffer: refuse,
       blob: refuse,
     };

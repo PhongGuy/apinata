@@ -1,5 +1,5 @@
-//! `bru.sendRequest`, `axios` and `node-fetch`: an async host function that sends a script's request through
-//! the run's executor and guard, wrapped by `send.js`.
+//! `bru.sendRequest`, `axios` and `node-fetch`: an async host function that sends a script's
+//! request through the run's executor and guard, wrapped by `send.js`.
 
 use std::sync::{Arc, PoisonError};
 
