@@ -1051,3 +1051,17 @@ fn a_stale_or_failed_command_approves_nothing(cx: &mut TestAppContext) {
     assert!(!approved(&trust_path(&s), &s.root, "let u = 19"));
     assert!(!approved(&trust_path(&s), &s.root, "let v = 20"));
 }
+
+#[gpui_kit::test]
+fn a_saved_script_is_also_granted(cx: &mut TestAppContext) {
+    let col = plain();
+    let s = started(cx, &col);
+    type_and_save(cx, &s, "let g = 1");
+    let path = trust_path(&s);
+    wait_real(cx, |_| {
+        ScriptTrust::load(path.clone())
+            .map(|t| t.granted(&s.root).contains(&script_hash("let g = 1")))
+            .unwrap_or(false)
+    });
+    assert!(approved(&path, &s.root, "let g = 1"));
+}
