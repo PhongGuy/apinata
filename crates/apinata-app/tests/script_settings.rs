@@ -260,3 +260,35 @@ fn a_folder_that_breaks_the_rules_is_refused_with_its_reason(cx: &mut TestAppCon
         );
     }
 }
+
+// The workspace keeps a root opened through a link as given, while the picker answers with the
+// resolved path, so a folder inside must still be accepted; a link inside stays refused.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_folder_picked_under_a_linked_root_is_stored(cx: &mut TestAppContext) {
+    use apinata_core::ScriptFs;
+    let files = tempfile::tempdir().unwrap();
+    let real = files.path().join("real");
+    std::fs::create_dir_all(real.join("out")).unwrap();
+    std::os::unix::fs::symlink(real.join("out"), real.join("linked")).unwrap();
+    std::os::unix::fs::symlink(&real, files.path().join("c")).unwrap();
+    let win = view(cx, &files);
+    cx.update_window(win, |_, w, cx| w.click("script-files", cx))
+        .unwrap();
+    frame(cx, win);
+    let resolved = real.canonicalize().unwrap();
+    let stored = |files: &tempfile::TempDir| {
+        apinata_core::ScriptTrust::load(files.path().join("script-trust.json"))
+            .unwrap()
+            .script_fs(&files.path().join("c"))
+    };
+
+    pick(cx, win, resolved.join("linked"));
+    let error = label(cx, win, "config-scripts-error");
+    assert!(error.contains("symbolic link"), "{error}");
+    assert_eq!(stored(&files), ScriptFs::Read);
+
+    pick(cx, win, resolved.join("out"));
+    assert!(!present(cx, win, "config-scripts-error"));
+    assert_eq!(stored(&files), ScriptFs::ReadWrite("out".into()));
+}
