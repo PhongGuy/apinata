@@ -458,6 +458,7 @@ mod script_modules;
 mod script_oauth2_reset;
 mod script_oauth2_vars;
 mod script_off;
+mod script_packages;
 mod script_phases;
 mod script_query_cookies;
 mod script_redaction;

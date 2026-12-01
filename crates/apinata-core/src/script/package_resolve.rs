@@ -1,7 +1,5 @@
 //! Package lookup confined to a collection's `node_modules`.
 
-#![allow(dead_code)] // wired up by the packages require layer
-
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
@@ -50,6 +48,7 @@ impl NodeModules {
         &self.root
     }
 
+    #[cfg(test)]
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
@@ -218,7 +217,7 @@ impl NodeModules {
             if target == self.dir || !target.starts_with(&self.dir) {
                 return Err(ResolveError::NotFound);
             }
-            return self.load_path(&target);
+            return self.load_path(&target, None);
         }
         let (package, sub) = split_specifier(name).ok_or(ResolveError::InvalidName)?;
         for folder in self.lookup_folders(from) {
@@ -232,7 +231,9 @@ impl NodeModules {
             if let Some(exports) = manifest.get("exports").filter(|e| !e.is_null()) {
                 return self.resolve_exports(&dir, exports, &sub);
             }
-            match self.load_path(&normalise(&dir.join(&sub))) {
+            // The package folder itself reuses the manifest just read.
+            let known = (sub == ".").then_some(manifest);
+            match self.load_path(&normalise(&dir.join(&sub)), known) {
                 Err(ResolveError::NotFound) => continue,
                 other => return other,
             }
@@ -269,7 +270,8 @@ impl NodeModules {
         let mut saw_import = false;
         match self.export_target(dir, target, capture.as_deref(), &mut saw_import) {
             Target::Done(result) => result,
-            Target::NoMatch | Target::Invalid if saw_import => Err(ResolveError::EsModule),
+            // A matched condition with a bad target is an invalid target, even beside `import`.
+            Target::NoMatch if saw_import => Err(ResolveError::EsModule),
             Target::NoMatch | Target::Invalid => Err(ResolveError::NotFound),
         }
     }
@@ -293,7 +295,8 @@ impl NodeModules {
                 let bad = |seg: &str| {
                     matches!(seg, "" | "." | "..") || seg.eq_ignore_ascii_case("node_modules")
                 };
-                if rest.split('/').any(bad) {
+                // Node splits on both separators, so a `\` cannot climb on Windows.
+                if rest.split(['/', '\\']).any(bad) {
                     return Target::Invalid;
                 }
                 Target::Done(match self.probe(&dir.join(rest)) {
@@ -345,12 +348,16 @@ impl NodeModules {
         folders
     }
 
-    /// `x` as a file, then as a folder.
-    fn load_path(&self, x: &Path) -> Result<Resolved, ResolveError> {
+    /// `x` as a file, then as a folder; `manifest` is the folder's `package.json` when already read.
+    fn load_path(
+        &self,
+        x: &Path,
+        manifest: Option<serde_json::Value>,
+    ) -> Result<Resolved, ResolveError> {
         if let Some(found) = self.load_file(x)? {
             return Ok(found);
         }
-        if let Some(found) = self.load_folder(x)? {
+        if let Some(found) = self.load_folder(x, manifest)? {
             return Ok(found);
         }
         Err(ResolveError::NotFound)
@@ -371,8 +378,15 @@ impl NodeModules {
     }
 
     /// The folder's `main` (as a file, then as a folder index), then its own index.
-    fn load_folder(&self, x: &Path) -> Result<Option<Resolved>, ResolveError> {
-        let manifest = self.manifest(&x.join("package.json"))?;
+    fn load_folder(
+        &self,
+        x: &Path,
+        manifest: Option<serde_json::Value>,
+    ) -> Result<Option<Resolved>, ResolveError> {
+        let manifest = match manifest {
+            Some(manifest) => manifest,
+            None => self.manifest(&x.join("package.json"))?,
+        };
         if let Some(main) = manifest.get("main").and_then(|m| m.as_str()) {
             let target = normalise(&x.join(main));
             if !main.is_empty() && target != self.dir && target.starts_with(&self.dir) {
@@ -396,6 +410,13 @@ impl NodeModules {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `path`, a file `resolve` returned, still lands at itself as a regular script or
+    /// JSON file, so a read never follows a link swapped in since resolution.
+    pub(crate) fn confirm(&self, path: &Path) -> bool {
+        matches!(self.probe(path), Probe::Found(real) if real == path)
+            && self.classify(path.to_path_buf()).is_ok()
     }
 
     /// A probe lands through links; only a regular file inside `node_modules` counts.
@@ -1302,5 +1323,30 @@ mod tests {
             Err(ResolveError::NotFound)
         );
         assert_eq!(nm.resolve("p", None), Err(ResolveError::NotFound));
+    }
+
+    #[test]
+    fn exports_refuse_backslash_segments_and_an_invalid_require_target() {
+        let (_outer, root) = collection();
+        put(
+            &root,
+            "node_modules/w/package.json",
+            r#"{"exports": "./a\\..\\..\\other\\x.js"}"#,
+        );
+        put(&root, "node_modules/other/x.js", "");
+        // Where `\` is not a separator the target is one file name, which must still be refused.
+        #[cfg(unix)]
+        put(&root, "node_modules/w/a\\..\\..\\other\\x.js", "");
+        put(
+            &root,
+            "node_modules/r/package.json",
+            r#"{"exports": {"import": "./x.mjs", "require": "bad"}}"#,
+        );
+        for f in ["x.mjs", "index.js"] {
+            put(&root, &format!("node_modules/r/{f}"), "");
+        }
+        let nm = modules(&root);
+        assert_eq!(nm.resolve("w", None), Err(ResolveError::NotFound));
+        assert_eq!(nm.resolve("r", None), Err(ResolveError::NotFound));
     }
 }

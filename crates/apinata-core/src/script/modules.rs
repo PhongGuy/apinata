@@ -13,7 +13,7 @@ use crate::file_access::{FileAccess, FileReadError, FileScope};
 const MODULES_JS: &str = include_str!("modules.js");
 
 /// The largest module file `require` reads.
-const MAX_MODULE_BYTES: u64 = 10 * 1024 * 1024;
+pub(super) const MAX_MODULE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Installs `require("path")`, the lazy `path` global and local `require`, with the collection
 /// root as the working directory. Runs last, so it answers its names before every other layer.

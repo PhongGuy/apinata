@@ -189,6 +189,7 @@ pub(crate) fn installers(
         super::bru::installer(Arc::clone(state)),
         super::req_res::installer(Arc::clone(state), with_res),
         super::chai::installer(),
+        super::packages::installer(Arc::clone(state), phase, opts.allows_packages()),
         super::send::installer(Arc::clone(state)),
         super::run_request::installer(Arc::clone(state), deadline),
         super::oauth2::installer(Arc::clone(state)),

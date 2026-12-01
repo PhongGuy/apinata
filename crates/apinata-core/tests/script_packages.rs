@@ -1,0 +1,217 @@
+//! Packages from the collection's own `node_modules` in scripts.
+
+use crate::script_support;
+
+use apinata_core::{
+    Outcome, RefusalReason, RequestResult, RunOptions, ScriptCapability, ScriptOptions, ScriptPhase,
+};
+use script_support::*;
+use std::path::Path;
+
+/// Sends `r.yml` from `col` with `code` as its tests script, packages granted or not.
+async fn run(col: &Path, code: &str, packages: bool) -> RequestResult {
+    let s = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/r"))
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    std::fs::write(col.join("opencollection.yml"), ROOT).expect("root");
+    let text = scripted("R", &format!("{}/r", s.uri()), &script("tests", code), "");
+    std::fs::write(col.join("r.yml"), text).expect("request");
+    let opts = RunOptions::new().scripts(ScriptOptions::new().enabled(true).packages(packages));
+    send(col, "r.yml", opts).await
+}
+
+fn refusals(result: &RequestResult) -> Vec<(ScriptCapability, ScriptPhase, RefusalReason)> {
+    result
+        .capability_refusals()
+        .iter()
+        .map(|r| (r.capability(), r.phase(), r.reason()))
+        .collect()
+}
+
+#[cfg(unix)]
+fn link(target: &str, at: &Path) {
+    std::os::unix::fs::symlink(target, at).expect("link");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn packages_load_from_node_modules() {
+    let dir = write_tree(&[
+        (
+            "node_modules/left-pad/package.json",
+            r#"{"main": "lib/pad.js"}"#,
+        ),
+        (
+            "node_modules/left-pad/lib/pad.js",
+            r#"const util = require("./util"); module.exports = (s, n) => util.fill(n - s.length) + s;"#,
+        ),
+        (
+            "node_modules/left-pad/lib/util.js",
+            r#"exports.fill = (n) => " ".repeat(Math.max(0, n));"#,
+        ),
+        (
+            "node_modules/@acme/conf/index.js",
+            r#"module.exports = { data: require("./data.json"), file: __filename.replace(/\\/g, "/").endsWith("/node_modules/@acme/conf/index.js"), dir: __dirname.replace(/\\/g, "/").endsWith("/node_modules/@acme/conf"), self: this === module.exports };"#,
+        ),
+        ("node_modules/@acme/conf/data.json", r#"{"port": 8080}"#),
+    ]);
+    let code = r#"const pad = require("left-pad");
+const conf = require("@acme/conf");
+console.log(JSON.stringify(pad("7", 3)), conf.data.port, conf.file, conf.dir, conf.self);
+console.log(require("left-pad") === pad, require("left-pad/lib/util").fill(2).length);"#;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        [r#"log:"  7" 8080 true true true"#, "log:true 2"]
+    );
+    assert!(result.capability_refusals().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cycle_sees_partial_exports_and_each_file_runs_once() {
+    let dir = write_tree(&[
+        (
+            "node_modules/cyc/index.js",
+            r#"exports.a = 1; exports.fromB = require("./b").sawA; globalThis.loads = (globalThis.loads || 0) + 1;"#,
+        ),
+        (
+            "node_modules/cyc/b.js",
+            r#"exports.sawA = require("./index").a;"#,
+        ),
+        (
+            "node_modules/user/index.js",
+            r#"module.exports = require("cyc");"#,
+        ),
+    ]);
+    let code = r#"const c = require("cyc");
+console.log(c.fromB, require("user") === c, globalThis.loads);"#;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(console(&result), ["log:1 true 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_load_is_not_cached_and_does_not_leak_its_folder() {
+    let dir = write_tree(&[
+        (
+            "node_modules/flaky/index.js",
+            r#"globalThis.n = (globalThis.n || 0) + 1; if (globalThis.n === 1) throw new Error("first"); module.exports = globalThis.n;"#,
+        ),
+        (
+            "node_modules/a/index.js",
+            r#"try { require("missing-dep"); } catch (e) {} module.exports = require("b");"#,
+        ),
+        (
+            "node_modules/a/node_modules/b/index.js",
+            r#"module.exports = "nested";"#,
+        ),
+        ("node_modules/b/index.js", r#"module.exports = "top";"#),
+    ]);
+    let code = r#"try { require("flaky"); } catch (e) { console.log(e.message); }
+console.log(require("flaky"));
+console.log(require("a"), require("b"));"#;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(console(&result), ["log:first", "log:2", "log:nested top"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refusals_name_their_cause() {
+    let dir = write_tree(&[
+        (
+            "node_modules/esm/package.json",
+            r#"{"type": "module", "main": "index.js"}"#,
+        ),
+        ("node_modules/esm/index.js", "export default 1;"),
+        (
+            "node_modules/addon/package.json",
+            r#"{"main": "build/addon.node"}"#,
+        ),
+        ("node_modules/addon/build/addon.node", "x"),
+        (
+            "node_modules/inner/index.js",
+            r#"module.exports = require("./gone");"#,
+        ),
+    ]);
+    let code = r##"for (const n of ["esm", "addon", "nope", "a/../b", "#x", "inner"]) {
+  try { require(n); console.log(n, "loaded"); } catch (e) { console.log(e.message, e.code); }
+}"##;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        [
+            "log:esm is an ES module; scripts load CommonJS packages undefined",
+            "log:native addon refused: addon undefined",
+            "log:Cannot find module nope MODULE_NOT_FOUND",
+            "log:Cannot find module a/../b: invalid package name MODULE_NOT_FOUND",
+            "log:Cannot find module #x: invalid package name MODULE_NOT_FOUND",
+            "log:Cannot find module ./gone MODULE_NOT_FOUND",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_node_modules_a_granted_name_is_missing() {
+    let dir = write_tree(&[]);
+    let code = r#"try { require("left-pad"); } catch (e) { console.log(e.message); }"#;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(console(&result), ["log:Cannot find module left-pad"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pnpm_layout_loads_and_links_out_are_refused() {
+    let outside = tempfile::TempDir::new().expect("tempdir");
+    std::fs::write(
+        outside.path().join("index.js"),
+        "module.exports = 'leaked';",
+    )
+    .expect("write");
+    let dir = write_tree(&[
+        (
+            "node_modules/.pnpm/foo@1.0.0/node_modules/foo/index.js",
+            r#"module.exports = "foo+" + require("bar");"#,
+        ),
+        (
+            "node_modules/.pnpm/bar@2.0.0/node_modules/bar/index.js",
+            r#"module.exports = "bar2";"#,
+        ),
+        (
+            "node_modules/bar/index.js",
+            r#"module.exports = "hoisted-bar";"#,
+        ),
+        ("packages/ws/index.js", r#"module.exports = "ws";"#),
+    ]);
+    let nm = dir.path().join("node_modules");
+    link(".pnpm/foo@1.0.0/node_modules/foo", &nm.join("foo"));
+    link(
+        "../../bar@2.0.0/node_modules/bar",
+        &nm.join(".pnpm/foo@1.0.0/node_modules/bar"),
+    );
+    link("../packages/ws", &nm.join("ws"));
+    link(outside.path().to_str().expect("utf-8"), &nm.join("evil"));
+    let code = r#"console.log(require("foo"), require("bar"));
+for (const n of ["ws", "evil"]) { try { require(n); console.log(n, "loaded"); } catch (e) { console.log(e.message); } }"#;
+    let result = run(dir.path(), code, true).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        [
+            "log:foo+bar2 hoisted-bar",
+            "log:Cannot find module ws: linked workspace packages are not supported",
+            "log:Cannot find module evil",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_grant_names_fail_as_before() {
+    let dir = write_tree(&[("node_modules/left-pad/index.js", "module.exports = 1;")]);
+    let code = r#"try { require("left-pad"); } catch (e) { console.log(e.message); }"#;
+    let result = run(dir.path(), code, false).await;
+    assert_eq!(console(&result), ["log:Cannot find module left-pad"]);
+    assert!(refusals(&result).is_empty());
+}
