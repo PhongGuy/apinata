@@ -453,10 +453,17 @@ impl NodeModules {
     }
 
     /// Whether `path`, a file `resolve` returned, still lands at itself as a regular script or
-    /// JSON file, so a read never follows a link swapped in since resolution.
-    pub(crate) fn confirm(&self, path: &Path) -> bool {
-        matches!(self.probe(path), Probe::Found(real) if real == path)
-            && self.classify(path.to_path_buf()).is_ok()
+    /// JSON file, so a read never follows a link swapped in since resolution. A manifest met on
+    /// the way that differs from its record is `Changed`.
+    pub(crate) fn confirm(&self, path: &Path) -> Result<bool, ResolveError> {
+        if !matches!(self.probe(path), Probe::Found(real) if real == path) {
+            return Ok(false);
+        }
+        match self.classify(path.to_path_buf()) {
+            Ok(_) => Ok(true),
+            Err(changed @ ResolveError::Changed(_)) => Err(changed),
+            Err(_) => Ok(false),
+        }
     }
 
     /// A probe lands through links; only a regular file inside `node_modules` counts.

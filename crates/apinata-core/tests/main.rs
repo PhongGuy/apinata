@@ -462,6 +462,7 @@ mod script_node_fetch;
 mod script_oauth2_reset;
 mod script_oauth2_vars;
 mod script_off;
+mod script_package_reads;
 mod script_packages;
 mod script_phases;
 mod script_query_cookies;

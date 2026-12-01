@@ -16,6 +16,7 @@ use super::package_resolve::{
     open_regular_nofollow,
 };
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptPhase};
+use crate::script_trust::digest;
 
 const PACKAGES_JS: &str = include_str!("packages.js");
 
@@ -69,6 +70,7 @@ pub(crate) fn installer(
             .flatten()
             .map(|m| Arc::new(m.guarded(guard.clone())));
         let reading = modules.clone();
+        let reading_guard = guard.clone();
         // Refusals are recorded before the error is answered, so a script that catches it cannot
         // hide it from the result.
         let refusing = Arc::clone(&state);
@@ -94,6 +96,7 @@ pub(crate) fn installer(
                 Path::new(&path),
                 &budget,
                 &refuse_on_read,
+                reading_guard.as_ref(),
             )
         };
         let globals = ctx.globals();
@@ -195,12 +198,14 @@ fn resolve(
 
 /// Answers `__pkgRead` with the source of a path `__pkgResolve` gave, charged to the phase's
 /// `budget`. The path is landed again and opened without following links, so a file swapped
-/// since resolution is refused. `refuse` records a refusal.
+/// since resolution is refused. `refuse` records a refusal. With a `guard`, the bytes read
+/// must match their record.
 fn read(
     modules: Option<&NodeModules>,
     path: &Path,
     budget: &Mutex<Budget>,
     refuse: &dyn Fn(RefusalReason),
+    guard: Option<&ModuleGuard>,
 ) -> String {
     let missing = |shown: String| {
         json!({ "e": format!("Cannot find module {shown}"), "code": "MODULE_NOT_FOUND" })
@@ -210,8 +215,18 @@ fn read(
         return missing(path.display().to_string());
     };
     let refused = || missing(modules.rel(path));
-    if !modules.confirm(path) {
-        return refused();
+    let changed = || {
+        refuse(RefusalReason::Unreviewed);
+        let message = format!(
+            "{} changed since you allowed packages and files",
+            modules.rel(path)
+        );
+        json!({ "e": message }).to_string()
+    };
+    match modules.confirm(path) {
+        Ok(true) => {}
+        Ok(false) => return refused(),
+        Err(_) => return changed(),
     }
     let Ok(file) = open_regular_nofollow(path) else {
         return refused();
@@ -241,6 +256,10 @@ fn read(
     }
     if bytes.len() as u64 > MAX_MODULE_BYTES {
         return too_large();
+    }
+    // The exact bytes about to run are held to the record, so an edit since review is refused.
+    if guard.is_some_and(|g| !g.check_file(&modules.rel(path), Some(&digest(&bytes)))) {
+        return changed();
     }
     let charged = budget
         .lock()
@@ -282,7 +301,13 @@ mod tests {
         let modules = NodeModules::open(dir.path()).expect("node_modules");
         let path = modules.root().join("node_modules/gone/index.js");
         let budget = Mutex::new(Budget::default());
-        let answer = read(Some(&modules), &path, &budget, &|_| panic!("not a refusal"));
+        let answer = read(
+            Some(&modules),
+            &path,
+            &budget,
+            &|_| panic!("not a refusal"),
+            None,
+        );
         let message = "Cannot find module node_modules/gone/index.js";
         let expected = json!({ "e": message, "code": "MODULE_NOT_FOUND" });
         assert_eq!(answer, expected.to_string());
