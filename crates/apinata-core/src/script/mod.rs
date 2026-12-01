@@ -21,6 +21,7 @@ pub(crate) mod jwt;
 mod libs;
 mod modules;
 mod oauth2;
+mod package_resolve;
 mod pem;
 mod req_res;
 mod run_request;
