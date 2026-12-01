@@ -109,6 +109,7 @@ pub mod legacy_convert;
 pub mod list_keys;
 pub mod live_stream;
 pub mod load_model;
+pub mod load_view;
 pub mod log_feed;
 pub mod mcp_prefs;
 pub mod menu_focus;

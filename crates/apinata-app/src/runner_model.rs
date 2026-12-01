@@ -407,6 +407,14 @@ impl RunnerModel {
         cx.notify();
     }
 
+    /// The tags and exclude tags as the filter the next run narrows by.
+    pub fn tag_filter(&self) -> TagFilter {
+        TagFilter::new(
+            TagFilter::parse_list(&self.tags),
+            TagFilter::parse_list(&self.exclude_tags),
+        )
+    }
+
     /// Whether the next run keeps only requests that check something.
     pub fn tests_only(&self) -> bool {
         self.tests_only
@@ -696,10 +704,7 @@ impl RunnerModel {
     }
 
     fn refilter(&mut self) {
-        let filter = TagFilter::new(
-            TagFilter::parse_list(&self.tags),
-            TagFilter::parse_list(&self.exclude_tags),
-        );
+        let filter = self.tag_filter();
         self.preview = (self.planned.iter())
             .filter(|(_, tags, tested)| filter.matches(tags) && (*tested || !self.tests_only))
             .map(|(row, _, _)| row.clone())
@@ -865,10 +870,7 @@ impl RunnerModel {
             self.finish(RunState::Failed(why.into()), cx);
             return true;
         }
-        let filter = TagFilter::new(
-            TagFilter::parse_list(&self.tags),
-            TagFilter::parse_list(&self.exclude_tags),
-        );
+        let filter = self.tag_filter();
         let Some(shared) = executor::shared(cx) else {
             self.finish(RunState::Failed("the HTTP client is not ready".into()), cx);
             return true;
