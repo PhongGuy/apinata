@@ -121,3 +121,22 @@ async fn a_local_module_missing_when_reviewed_is_refused_once_it_appears() {
     );
     assert_eq!(refused(&second), [UNREVIEWED]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_module_records_the_file_it_actually_read() {
+    let dir = write_tree(&[("lib/sign/.js", V1), ("lib/sign.js", V2)]);
+    let (first, known) = guarded(
+        dir.path(),
+        &try_require("./lib/sign/"),
+        &ModuleRecord::new(),
+    )
+    .await;
+    assert_eq!(console(&first), ["log:v1"]);
+    let v1 = script_hash(V1);
+    assert_eq!(known.file("lib/sign/.js"), Some(Some(v1.as_str())));
+    assert_eq!(known.file("lib/sign.js"), None);
+    assert_eq!(
+        known.resolution("", "./lib/sign"),
+        Some(Some("lib/sign/.js"))
+    );
+}

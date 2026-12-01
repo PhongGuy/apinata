@@ -70,10 +70,11 @@ fn held(
         return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     };
     let specifier = format!("./{rel}");
-    let path = if Path::new(&rel).extension().is_none() {
-        format!("{rel}.js")
-    } else {
-        rel
+    // The file is keyed by the path the load read, which a spelling like `./lib/sign/` sets apart
+    // from the normalised name.
+    let file = module_file(name);
+    let Some(path) = scope.relative(&file).map(slashed) else {
+        return answer.map(|a| a.json).ok_or_else(|| missing(ctx, name));
     };
     // A miss is recorded too, so a module added after review is refused on first sight.
     let same = match &answer {
@@ -106,6 +107,16 @@ struct Loaded {
     bytes: Vec<u8>,
 }
 
+/// The file a local `require` of `name` reads: `name` itself, with `.js` added when it has no
+/// extension.
+fn module_file(name: &str) -> PathBuf {
+    let mut file = PathBuf::from(name);
+    if Path::new(name).extension().is_none() {
+        file.as_mut_os_string().push(".js");
+    }
+    file
+}
+
 /// The error a `require` of a local module that finds nothing throws.
 fn missing(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
     Exception::throw_message(ctx, &format!("Cannot find module {name}"))
@@ -115,10 +126,7 @@ fn missing(ctx: &Ctx<'_>, name: &str) -> rquickjs::Error {
 /// nothing is there. The file is opened beneath the root in one lookup, so neither `..` nor a
 /// link can lead out of it.
 fn load(ctx: &Ctx<'_>, root: &Path, name: &str) -> rquickjs::Result<Option<Loaded>> {
-    let mut file = PathBuf::from(name);
-    if Path::new(name).extension().is_none() {
-        file.as_mut_os_string().push(".js");
-    }
+    let file = module_file(name);
     let unreadable =
         || Exception::throw_message(ctx, &format!("Error loading local module {name}"));
     let scope = FileScope::new(root, FileAccess::Collection);
