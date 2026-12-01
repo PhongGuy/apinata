@@ -54,7 +54,7 @@ impl NodeModules {
     }
 
     /// Walks absolute `path` (lexically beneath the canonical root) one component and one link hop at a time.
-    pub(crate) fn land(&self, path: &Path) -> Landing {
+    fn land(&self, path: &Path) -> Landing {
         let Ok(rest) = path.strip_prefix(&self.root) else {
             return Landing::Escapes;
         };
@@ -552,7 +552,7 @@ fn push_components(todo: &mut Vec<OsString>, path: &Path) -> Result<(), ()> {
 }
 
 /// Splits a bare specifier into package name and subpath (`"."` or `"./rest"`); `None` when invalid.
-pub(crate) fn split_specifier(spec: &str) -> Option<(&str, String)> {
+fn split_specifier(spec: &str) -> Option<(&str, String)> {
     if spec.is_empty() || spec.contains(['\\', ':']) || spec.starts_with(['/', '.', '#']) {
         return None;
     }

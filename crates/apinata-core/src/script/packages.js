@@ -44,8 +44,11 @@
     return module.exports;
   };
 
+  // The host's path rule (`.`, `..`, `./`, `../`, absolute on any platform), widened to every
+  // dotted name: the collection-module layer reads those as local files, which package code
+  // must never reach.
   const isPath = (name) =>
-    name === "." || name === ".." || name.startsWith("./") || name.startsWith("../") || name.startsWith("/");
+    name.startsWith(".") || name.startsWith("/") || name.startsWith("\\") || /^[A-Za-z]:[\\/]/.test(name);
 
   // Paths stay package files; bare names go through the whole chain so bundled names win here too.
   const requireFrom = (dir) => (name) => {

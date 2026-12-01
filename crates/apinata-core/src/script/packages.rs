@@ -11,14 +11,17 @@ use super::engine::Installer;
 use super::host::HostState;
 use super::modules::MAX_MODULE_BYTES;
 use super::package_resolve::{
-    ModuleKind, NodeModules, ResolveError, is_path_name, open_regular_nofollow,
+    MAX_PACKAGE_JSON_BYTES, ModuleKind, NodeModules, ResolveError, is_path_name,
+    open_regular_nofollow,
 };
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptPhase};
 
 const PACKAGES_JS: &str = include_str!("packages.js");
 
 pub(crate) const MAX_PACKAGE_FILES: usize = 2000;
-pub(crate) const MAX_PACKAGE_SOURCE: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_PACKAGE_SOURCE: u64 = 64 * MIB;
+/// One mebibyte, the unit the cap messages name.
+const MIB: u64 = 1024 * 1024;
 
 /// What one phase has loaded from packages so far.
 #[derive(Debug, Default)]
@@ -29,13 +32,18 @@ struct Budget {
 
 impl Budget {
     /// Admits one more file of `bytes`, or names the cap it would pass; a refused file is not counted.
-    fn charge(&mut self, bytes: u64) -> Result<(), &'static str> {
+    fn charge(&mut self, bytes: u64) -> Result<(), String> {
         if self.files >= MAX_PACKAGE_FILES {
-            return Err("scripts may load at most 2000 package files per phase");
+            return Err(format!(
+                "scripts may load at most {MAX_PACKAGE_FILES} package files per phase"
+            ));
         }
         let total = self.bytes.saturating_add(bytes);
         if total > MAX_PACKAGE_SOURCE {
-            return Err("scripts may load at most 64 MiB of package source per phase");
+            return Err(format!(
+                "scripts may load at most {} MiB of package source per phase",
+                MAX_PACKAGE_SOURCE / MIB
+            ));
         }
         self.files += 1;
         self.bytes = total;
@@ -139,7 +147,7 @@ fn resolve(
         Err(ResolveError::NativeAddon) => json!({ "e": format!("native addon refused: {name}") }),
         Err(ResolveError::TooLarge(rel)) => {
             refuse(RefusalReason::Limit);
-            json!({ "e": format!("{rel} is over the 1 MiB package.json limit") })
+            json!({ "e": format!("{rel} is over the {} MiB package.json limit", MAX_PACKAGE_JSON_BYTES / MIB) })
         }
     };
     answer.to_string()
@@ -174,8 +182,9 @@ fn read(
     };
     let too_large = || {
         over(format!(
-            "{} is over the 10 MiB module limit",
-            relative(modules, path)
+            "{} is over the {} MiB module limit",
+            relative(modules, path),
+            MAX_MODULE_BYTES / MIB
         ))
     };
     if file.metadata().is_ok_and(|m| m.len() > MAX_MODULE_BYTES) {
@@ -198,7 +207,7 @@ fn read(
         .unwrap_or_else(PoisonError::into_inner)
         .charge(bytes.len() as u64);
     if let Err(cap) = charged {
-        return over(cap.to_owned());
+        return over(cap);
     }
     json!({ "v": String::from_utf8_lossy(&bytes) }).to_string()
 }
@@ -214,14 +223,14 @@ mod tests {
             b.charge(1).unwrap();
         }
         assert_eq!(
-            b.charge(1),
-            Err("scripts may load at most 2000 package files per phase")
+            b.charge(1).unwrap_err(),
+            "scripts may load at most 2000 package files per phase"
         );
         let mut b = Budget::default();
         b.charge(MAX_PACKAGE_SOURCE).unwrap();
         assert_eq!(
-            b.charge(1),
-            Err("scripts may load at most 64 MiB of package source per phase")
+            b.charge(1).unwrap_err(),
+            "scripts may load at most 64 MiB of package source per phase"
         );
         b.charge(0).unwrap();
     }

@@ -2,7 +2,7 @@
 
 use crate::script_support;
 
-use apinata_core::{ContextOptions, ExecOptions, Outcome, RunOptions, ScriptOptions};
+use apinata_core::{ContextOptions, ExecError, ExecOptions, Outcome, RunOptions, ScriptOptions};
 use script_support::*;
 use std::sync::Arc;
 use wiremock::matchers::{body_string, header, method, path};
@@ -206,6 +206,12 @@ try { await fetch("http://192.0.2.1/x"); } catch (e) { console.log(e.name, e.typ
     assert!(
         lines[0].starts_with("log:FetchError system host `") && lines[0].contains("is not allowed"),
         "{lines:?}"
+    );
+    let refusals = result.script_refusals();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        matches!(&refusals[0], ExecError::HostNotAllowed { host, .. } if host == "192.0.2.1"),
+        "{refusals:?}"
     );
 }
 

@@ -393,3 +393,29 @@ async fn each_phase_starts_with_an_empty_package_budget() {
     assert_eq!(console(&result), ["log:many", "log:many"]);
     assert!(refusals(&result).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn package_code_resolves_path_names_only_inside_node_modules() {
+    let dir = write_tree(&[
+        (".foo.js", r#"module.exports = "leaked";"#),
+        ("secret.js", r#"module.exports = "leaked";"#),
+        (
+            "node_modules/leaky/index.js",
+            r#"const root = __dirname.replace(/\\/g, "/").replace(/\/node_modules\/leaky$/, "");
+module.exports = [[".foo", ".foo"], ["absolute", "/secret.js"], ["root", root + "/secret.js"]].map(([label, n]) => {
+  try { return label + " " + require(n); } catch (e) { return label + " " + e.code; }
+});"#,
+        ),
+    ]);
+    let result = run(
+        dir.path(),
+        r#"console.log(require("leaky").join(", "));"#,
+        true,
+    )
+    .await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
+    assert_eq!(
+        console(&result),
+        ["log:.foo MODULE_NOT_FOUND, absolute MODULE_NOT_FOUND, root MODULE_NOT_FOUND"]
+    );
+}
