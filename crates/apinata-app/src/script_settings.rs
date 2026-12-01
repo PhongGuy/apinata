@@ -1,9 +1,9 @@
 //! The "Script trust" settings of a collection: whether its scripts run and whether its requests
-//! may read files outside it, from the per-user script trust file, which this view edits in place.
+//! may read files outside it, and what its scripts may reach beyond the sandbox, from the per-user script trust file, which this view edits in place.
 
 use std::path::PathBuf;
 
-use apinata_core::{FileAccess, ScriptDecision, ScriptTrust};
+use apinata_core::{FileAccess, ScriptDecision, ScriptFs, ScriptTrust};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
@@ -26,6 +26,9 @@ pub const DECISION_NOTE: &str = "Ask: before a send runs scripts you did not wri
 /// What reading files outside the collection allows, under its checkbox.
 pub const OUTSIDE_FILES_NOTE: &str = "Off: a request can only send or sign with files inside this collection's folder. Turn it on only for a collection you trust, since its requests could then send any file you can read.";
 
+/// What the packages and file access boxes grant, under them.
+pub const CAPABILITIES_NOTE: &str = "Turn these on only for a collection you trust. Its scripts can then run code from its node_modules folder and read any file in it except names starting with a dot.";
+
 /// The option labels in order, for tests that pin the wording.
 pub fn choice_labels() -> [&'static str; 3] {
     CHOICES.map(|(label, _)| label)
@@ -37,6 +40,8 @@ pub struct ScriptSettingsView {
     root: PathBuf,
     decision: Option<ScriptDecision>,
     files: FileAccess,
+    packages: bool,
+    script_fs: ScriptFs,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -55,6 +60,8 @@ impl ScriptSettingsView {
             root,
             decision: None,
             files: FileAccess::Collection,
+            packages: false,
+            script_fs: ScriptFs::Off,
             error: None,
             _subs: subs,
         };
@@ -78,11 +85,15 @@ impl ScriptSettingsView {
             Ok(store) => {
                 self.decision = store.decision(&self.root);
                 self.files = store.file_access(&self.root);
+                self.packages = store.packages(&self.root);
+                self.script_fs = store.script_fs(&self.root);
                 self.error = None;
             }
             Err(e) => {
                 self.decision = None;
                 self.files = FileAccess::Collection;
+                self.packages = false;
+                self.script_fs = ScriptFs::Off;
                 self.error = Some(e.to_string());
             }
         }
@@ -117,11 +128,41 @@ impl ScriptSettingsView {
 impl ScriptSettingsView {
     // Written under the store's lock like a decision; a send reads it fresh from the file.
     fn set_files(&mut self, access: FileAccess, cx: &mut Context<Self>) {
-        let written = ScriptTrust::update(&self.trust_file, |store| {
-            store.set_file_access(&self.root, access);
+        self.write(cx, |store, root| {
+            store.set_file_access(root, access);
+            Ok(())
         });
+    }
+
+    fn set_packages(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        self.write(cx, |store, root| {
+            store.set_packages(root, allowed);
+            Ok(())
+        });
+    }
+
+    // Unticking stores Off, so a write folder never survives behind a hidden row.
+    fn set_script_fs(&mut self, fs: ScriptFs, cx: &mut Context<Self>) {
+        self.write(cx, |store, root| {
+            store.set_script_fs(root, fs).map_err(|e| e.to_string())
+        });
+    }
+
+    // One grant change under the store's lock; either a store error or a refused grant shows
+    // in place of the reload.
+    fn write(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ScriptTrust, &std::path::Path) -> Result<(), String>,
+    ) {
+        let root = self.root.clone();
+        let written = ScriptTrust::update(&self.trust_file, |store| change(store, &root));
         match written {
-            Ok(()) => self.reload(cx),
+            Ok(Ok(())) => self.reload(cx),
+            Ok(Err(e)) => {
+                self.error = Some(e);
+                cx.notify();
+            }
             Err(e) => {
                 self.error = Some(e.to_string());
                 cx.notify();
@@ -139,6 +180,8 @@ impl Render for ScriptSettingsView {
             .unwrap_or(CHOICES.len());
         let this = cx.entity().downgrade();
         let files_view = this.clone();
+        let packages_view = this.clone();
+        let fs_view = this.clone();
         let group = ui::segmented(
             "script-decision",
             CHOICES.map(|(label, _)| label),
@@ -172,6 +215,23 @@ impl Render for ScriptSettingsView {
                     }),
             )
             .child(ui::form_note("outside-files-note", OUTSIDE_FILES_NOTE))
+            .child(
+                ui::checkbox("script-packages", self.packages)
+                    .label("Load packages from node_modules")
+                    .on_click(move |on, _, cx| {
+                        let on = *on;
+                        let _ = packages_view.update(cx, |v, cx| v.set_packages(on, cx));
+                    }),
+            )
+            .child(
+                ui::checkbox("script-files", self.script_fs != ScriptFs::Off)
+                    .label("Read files in this collection")
+                    .on_click(move |on, _, cx| {
+                        let fs = if *on { ScriptFs::Read } else { ScriptFs::Off };
+                        let _ = fs_view.update(cx, |v, cx| v.set_script_fs(fs, cx));
+                    }),
+            )
+            .child(ui::form_note("script-capabilities-note", CAPABILITIES_NOTE))
             .when_some(self.error.clone(), |el, error| {
                 el.child(ui::form_note("config-scripts-error", untrusted_text(&error)).danger())
             })

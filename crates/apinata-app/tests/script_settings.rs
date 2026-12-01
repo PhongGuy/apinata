@@ -80,3 +80,77 @@ fn the_outside_files_box_records_the_choice_in_the_trust_file(cx: &mut TestAppCo
     frame(cx, win);
     assert_eq!(access(), apinata_core::FileAccess::Collection);
 }
+
+fn trust(files: &tempfile::TempDir) -> apinata_core::ScriptTrust {
+    apinata_core::ScriptTrust::load(files.path().join("script-trust.json")).unwrap()
+}
+
+#[gpui_kit::test]
+fn the_packages_box_records_the_grant(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().unwrap();
+    std::fs::create_dir(files.path().join("c")).unwrap();
+    let root = files.path().join("c");
+    let win = view(cx, &files);
+    assert!(!trust(&files).packages(&root));
+    cx.update_window(win, |_, w, cx| w.click("script-packages", cx))
+        .unwrap();
+    frame(cx, win);
+    assert!(trust(&files).packages(&root));
+    cx.update_window(win, |_, w, cx| w.click("script-packages", cx))
+        .unwrap();
+    frame(cx, win);
+    assert!(!trust(&files).packages(&root));
+}
+
+#[gpui_kit::test]
+fn the_files_box_grants_reading(cx: &mut TestAppContext) {
+    use apinata_core::ScriptFs;
+    let files = tempfile::tempdir().unwrap();
+    std::fs::create_dir(files.path().join("c")).unwrap();
+    let root = files.path().join("c");
+    let win = view(cx, &files);
+    assert_eq!(trust(&files).script_fs(&root), ScriptFs::Off);
+    cx.update_window(win, |_, w, cx| w.click("script-files", cx))
+        .unwrap();
+    frame(cx, win);
+    assert_eq!(trust(&files).script_fs(&root), ScriptFs::Read);
+}
+
+#[gpui_kit::test]
+fn unticking_the_files_box_drops_the_write_folder(cx: &mut TestAppContext) {
+    use apinata_core::ScriptFs;
+    let files = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(files.path().join("c/out")).unwrap();
+    let root = files.path().join("c");
+    // Seeded before the view opens, so it loads with the box ticked and a folder set.
+    apinata_core::ScriptTrust::update(files.path().join("script-trust.json"), |t| {
+        t.set_script_fs(&root, ScriptFs::ReadWrite("out".into()))
+    })
+    .unwrap()
+    .unwrap();
+    let win = view(cx, &files);
+    cx.update_window(win, |_, w, cx| w.click("script-files", cx))
+        .unwrap();
+    frame(cx, win);
+    assert_eq!(trust(&files).script_fs(&root), ScriptFs::Off);
+}
+
+#[gpui_kit::test]
+fn the_capabilities_note_says_what_the_boxes_grant(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().unwrap();
+    let win = view(cx, &files);
+    let note = cx
+        .update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            w.find("script-capabilities-note")
+                .label()
+                .map(str::to_owned)
+        })
+        .unwrap()
+        .unwrap_or_default();
+    assert_eq!(
+        note,
+        "Turn these on only for a collection you trust. Its scripts can then run code from its \
+         node_modules folder and read any file in it except names starting with a dot."
+    );
+}
