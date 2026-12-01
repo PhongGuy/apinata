@@ -24,6 +24,8 @@ use gpui_kit::{
 };
 
 use crate::body_text;
+use crate::load_model::{LoadModel, LoadSlot};
+use crate::load_view::{self, LoadInputs};
 use crate::response_pane::{
     check_counts, describe_error, redacted_assertion_line, shows_no_tests, test_line, tests_total,
 };
@@ -78,8 +80,13 @@ pub struct RunnerView {
     focus: FocusHandle,
     // The collection environment and global a run would use, as the tab last showed them.
     environments: (Option<String>, Option<String>),
+    // A scope tab's load test, and whether the tab shows it instead of the run.
+    load: Option<Entity<LoadModel>>,
+    load_inputs: Option<LoadInputs>,
+    load_mode: bool,
     _observer: Subscription,
     _workspace_observer: Subscription,
+    _load_observers: Vec<Subscription>,
 }
 
 // The delay and tag inputs, made on first render since they need a window.
@@ -106,9 +113,17 @@ impl RunnerView {
         target: ItemPath,
         cx: &mut Context<Self>,
     ) -> Self {
+        let load = cx.new(|_| LoadModel::new(workspace.clone(), root.clone(), target.clone()));
         let model = cx.new(|_| RunnerModel::new(workspace, root, target));
         model.update(cx, |m, cx| m.restore_options(cx));
-        Self::with_model(model, cx)
+        let mut view = Self::with_model(model, cx);
+        // Start's lock reads the app's one load slot, which a tab in any window may take or free.
+        view._load_observers = vec![
+            cx.observe(&load, |_, _, cx| cx.notify()),
+            cx.observe_global::<LoadSlot>(|_, cx| cx.notify()),
+        ];
+        view.load = Some(load);
+        view
     }
 
     /// A runner of a selection of items in the collection at `root`.
@@ -144,8 +159,12 @@ impl RunnerView {
             choosing: false,
             focus: cx.focus_handle().tab_stop(true),
             environments,
+            load: None,
+            load_inputs: None,
+            load_mode: false,
             _observer: observer,
             _workspace_observer: workspace_observer,
+            _load_observers: Vec::new(),
         }
     }
 
@@ -157,6 +176,11 @@ impl RunnerView {
     /// The run this tab shows.
     pub fn model(&self) -> &Entity<RunnerModel> {
         &self.model
+    }
+
+    /// The tab's load test; only a folder or collection runner has one.
+    pub fn load_model(&self) -> Option<&Entity<LoadModel>> {
+        self.load.as_ref()
     }
 
     /// The last clicked row, by run position.
@@ -889,7 +913,11 @@ const KEEP_VARIABLES_TOOLTIP: &str = "Off, the run works on a copy of the variab
 const TESTS_ONLY_TOOLTIP: &str = "Leave out requests with no enabled assertion and no test() call in their own scripts. Folder and collection tests do not count.";
 
 // A muted caption naming the input beside it.
-fn option_label(id: &'static str, text: &'static str, cx: &App) -> impl IntoElement + Styled {
+pub(crate) fn option_label(
+    id: &'static str,
+    text: &'static str,
+    cx: &App,
+) -> impl IntoElement + Styled {
     div()
         .id(id)
         .test_support()
@@ -927,7 +955,7 @@ fn hinted_label(
 }
 
 // One group of options; a narrow pane wraps it a whole option at a time.
-fn option_row() -> Div {
+pub(crate) fn option_row() -> Div {
     h_flex()
         .w_full()
         .flex_wrap()
@@ -938,7 +966,7 @@ fn option_row() -> Div {
 
 // An option as a fixed-width label column and a control column at least as wide as a form
 // input, so options in the same column line up from row to row.
-fn option_slot(label: Option<impl IntoElement>, control: impl IntoElement) -> Div {
+pub(crate) fn option_slot(label: Option<impl IntoElement>, control: impl IntoElement) -> Div {
     h_flex()
         .flex_none()
         .gap_2()
@@ -1038,6 +1066,22 @@ impl Focusable for RunnerView {
 
 impl Render for RunnerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self.mode_toggle(cx);
+        if self.load_mode
+            && let Some(load) = self.load.clone()
+        {
+            if self.load_inputs.is_none() {
+                self.load_inputs = Some(LoadInputs::new(&load, window, cx));
+            }
+            let panel = (self.load_inputs.as_ref())
+                .map(|inputs| load_view::panel(&load, &self.model, inputs, cx));
+            return self
+                .frame(window)
+                .child(self.environment_note(cx))
+                .children(mode)
+                .children(panel)
+                .into_any_element();
+        }
         let inputs = self.options(window, cx);
         let (delay, iterations, tags, exclude_tags, retries, retry_delay) = (
             inputs.delay.clone(),
@@ -1435,19 +1479,7 @@ impl Render for RunnerView {
                         m2.update(cx, |m, cx| m.start(cx));
                     }),
             );
-        // Runs use the environments the title bar has chosen, so the tab names them read-only.
-        let environment = {
-            let (env, global) = &self.environments;
-            let text = environment_line(env.as_deref(), global.as_deref());
-            div()
-                .id("run-environment")
-                .test_support()
-                .aria_label(text.clone())
-                .flex_none()
-                .text_size(style::TEXT_SMALL)
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        };
+        let environment = self.environment_note(cx);
         let options_box = v_flex()
             .id("run-options-box")
             .test_support()
@@ -1784,16 +1816,9 @@ impl Render for RunnerView {
             RunState::Failed(message) => Some(("run-failed", message.clone(), None)),
             RunState::Idle | RunState::Planning | RunState::Running => None,
         };
-        v_flex()
-            .id("runner")
-            .test_support()
-            .track_focus(&self.focus)
-            .size_full()
-            .p(style::PANE_INSET)
-            .pl(style::tab_content_inset(window))
-            .pt(style::tab_content_inset(window))
-            .gap_2()
+        self.frame(window)
             .child(environment)
+            .children(mode)
             .child(actions)
             .child(options_box)
             // A line under the options, so the list scrolling up below them stops at an edge.
@@ -1854,6 +1879,56 @@ impl Render for RunnerView {
                     .when_some(tone, |d, tone| d.text_color(tone.colour(cx)))
                     .child(text)
             }))
+            .into_any_element()
+    }
+}
+
+impl RunnerView {
+    // The tab's frame, which holds its Tab stop.
+    fn frame(&self, window: &Window) -> impl ParentElement + IntoElement + use<> {
+        v_flex()
+            .id("runner")
+            .test_support()
+            .track_focus(&self.focus)
+            .size_full()
+            .p(style::PANE_INSET)
+            .pl(style::tab_content_inset(window))
+            .pt(style::tab_content_inset(window))
+            .gap_2()
+    }
+
+    // Runs use the environments the title bar has chosen, so the tab names them read-only.
+    fn environment_note(&self, cx: &App) -> impl IntoElement + use<> {
+        let (env, global) = &self.environments;
+        let text = environment_line(env.as_deref(), global.as_deref());
+        div()
+            .id("run-environment")
+            .test_support()
+            .aria_label(text.clone())
+            .flex_none()
+            .text_size(style::TEXT_SMALL)
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+    }
+
+    // Run or Load test, on a tab that has a load test; a selection tab has none.
+    fn mode_toggle(&self, cx: &mut Context<Self>) -> Option<ui::Segmented> {
+        self.load.as_ref()?;
+        let view = cx.entity().downgrade();
+        Some(
+            ui::segmented(
+                "run-mode",
+                ["Run", "Load test"],
+                usize::from(self.load_mode),
+                move |ix, _, cx| {
+                    let _ = view.update(cx, |v, cx| {
+                        v.load_mode = *ix == 1;
+                        cx.notify();
+                    });
+                },
+            )
+            .ids(["run-mode-run", "run-mode-load"]),
+        )
     }
 }
 

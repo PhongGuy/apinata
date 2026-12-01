@@ -787,6 +787,25 @@ the text report moves to stderr.
 | `3` | A usage error, an unconfirmed host, a blocked or unsupported request, or no request to run (nothing matched, or nothing loaded), all refused before anything is sent; or a report file that could not be written. |
 | `130` | Stopped with Ctrl+C; the partial report still prints. |
 
+In the desktop app, a collection or folder runner tab switches between Run and
+Load test. Load test takes Users, Ends after (a Duration in seconds or a count of
+Iterations), Ramp-up, Delay and Remote hosts, and shares the tab's tag filter and
+Only requests with tests; the runner's Parallel, retries and data file do not
+apply to it. Remote hosts lists the hosts the requests reach only by a redirect or
+a script. When the run would reach any host that is not local, Start load test
+names those hosts in a confirmation every time, and the answer is never
+remembered. While it runs, a live strip shows the active users, requests sent,
+rate per second, error rate and latency (p50, p95 and p99). Cancel stops it and
+keeps the report so far. The finished report is the same text
+`apinata run --users` prints, with Copy and Export JSON. The app runs one load test at a time,
+and closing a window with one still going asks to stop it first.
+
+Over MCP, `run_load` requires `users` (1 to 64) and `duration_secs` (1 to 300),
+and optionally takes `iterations` (1 to 100000), `ramp_up_secs` (shorter than the
+duration) and `delay_ms`. It reaches local hosts only, reports progress about once a
+second, stops when the client cancels, and runs one load test at a time per
+server.
+
 ### Variables and environments
 
 Supply secrets and override variables with `--env-var`, which may repeat. A secret
@@ -1799,6 +1818,7 @@ Sending, examples and exports:
 
 - `send_request`: send one request and return its response.
 - `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host.
+- `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.
 - `save_example`, `rename_example` and `delete_example`: keep the last response as a saved example, or rename or remove one.

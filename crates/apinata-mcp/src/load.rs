@@ -1,0 +1,260 @@
+//! `run_load`'s arguments, their caps, and the texts the tool answers with.
+
+use std::time::Duration;
+
+use apinata_core::{LoadOptions, StatusRule, TagFilter};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The most virtual users one `run_load` call may start.
+pub(crate) const MCP_MAX_USERS: usize = 64;
+
+/// The longest one `run_load` call may run, in seconds.
+pub(crate) const MCP_MAX_DURATION_SECS: u64 = 300;
+
+/// The most iterations one `run_load` call may make across all users.
+pub(crate) const MCP_MAX_LOAD_ITERATIONS: u64 = 100_000;
+
+/// `run_load`'s arguments.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoadArgs {
+    /// A folder or request item path; `""` loads the whole collection.
+    pub path: String,
+    /// The environment to resolve against; the server's default when absent.
+    pub environment: Option<String>,
+    /// Virtual users, each running the requests in turn, 1 to 64.
+    #[schemars(range(min = 1, max = 64))]
+    pub users: usize,
+    /// How long the run lasts in seconds, 1 to 300.
+    #[schemars(range(min = 1, max = 300))]
+    pub duration_secs: u64,
+    /// End sooner, after this many iterations across all users, 1 to 100000.
+    #[schemars(range(min = 1, max = 100000))]
+    pub iterations: Option<u64>,
+    /// Seconds over which the users start evenly; shorter than `duration_secs`. 0 starts all at once.
+    #[serde(default)]
+    pub ramp_up_secs: u64,
+    /// Milliseconds each user pauses between requests.
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// Run without scripts; script tests are reported as skipped.
+    #[serde(default)]
+    pub skip_scripts: bool,
+    /// Count a request whose reply status is in range as failed even with no assertions:
+    /// `error` (400 and above), `4xx` or `5xx`. Off when omitted.
+    #[serde(default)]
+    pub fail_on_status: Option<String>,
+    /// Load only requests with one of these tags (own or inherited from folders).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Skip requests with one of these tags.
+    #[serde(default)]
+    pub exclude_tags: Vec<String>,
+    /// Load only requests that check something: an enabled assertion of their own, or a
+    /// `test(...)` call in one of their own scripts. Folder and collection checks do not count.
+    #[serde(default)]
+    pub tests_only: bool,
+    /// Cap every request's timeout at this many seconds, 1 to 86400. The lower of a request's own
+    /// timeout and this value applies; a request with none gets the cap.
+    #[schemars(range(min = 1, max = 86400))]
+    pub timeout_secs: Option<u64>,
+}
+
+impl LoadArgs {
+    /// Core's load options, or the message naming the field out of range.
+    pub(crate) fn options(&self) -> Result<LoadOptions, String> {
+        if !(1..=MCP_MAX_USERS).contains(&self.users) {
+            return Err(format!("`users` must be 1 to {MCP_MAX_USERS}"));
+        }
+        if !(1..=MCP_MAX_DURATION_SECS).contains(&self.duration_secs) {
+            return Err(format!(
+                "`duration_secs` must be 1 to {MCP_MAX_DURATION_SECS}"
+            ));
+        }
+        // Core refuses this too, but only after the script gate has filed its approval.
+        if self.ramp_up_secs >= self.duration_secs {
+            return Err("`ramp_up_secs` must be shorter than `duration_secs`".to_owned());
+        }
+        let mut options = LoadOptions::new(self.users)
+            .duration(Duration::from_secs(self.duration_secs))
+            .ramp_up(Duration::from_secs(self.ramp_up_secs));
+        if let Some(n) = self.iterations {
+            if !(1..=MCP_MAX_LOAD_ITERATIONS).contains(&n) {
+                return Err(format!(
+                    "`iterations` must be 1 to {MCP_MAX_LOAD_ITERATIONS}"
+                ));
+            }
+            options = options.iterations(n);
+        }
+        Ok(options)
+    }
+
+    /// The include and exclude tags as core's filter, each entry split as a tag list.
+    pub(crate) fn tag_filter(&self) -> TagFilter {
+        let clean = |tags: &[String]| tags.iter().flat_map(|t| TagFilter::parse_list(t)).collect();
+        TagFilter::new(clean(&self.tags), clean(&self.exclude_tags))
+    }
+
+    /// The `fail_on_status` rule, or the message naming the bad value.
+    pub(crate) fn status_rule(&self) -> Result<Option<StatusRule>, String> {
+        let Some(text) = &self.fail_on_status else {
+            return Ok(None);
+        };
+        text.parse()
+            .map(Some)
+            .map_err(|e| format!("`fail_on_status`: {e}"))
+    }
+}
+
+/// The tool's result: the CLI's JSON report object at top level.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(transparent)]
+pub(crate) struct LoadResult(pub serde_json::Map<String, serde_json::Value>);
+
+/// The refusal for a plan reaching non-local hosts.
+pub(crate) fn local_only(hosts: &[String]) -> String {
+    format!(
+        "run_load reaches only local hosts; not local: {}. Nothing was sent and no approval was \
+         filed. Run it from the Apinata app or the apinata CLI with --load-host.",
+        hosts.join(", ")
+    )
+}
+
+/// The refusal for non-local hosts found only once tokens are fetched, when local requests such
+/// as the token fetch may already have gone out.
+pub(crate) fn local_only_after_fetch(hosts: &[String]) -> String {
+    format!(
+        "run_load reaches only local hosts; not local: {}. The run stopped before any load \
+         request reached them, though requests to local hosts such as a token fetch may have \
+         been sent. No approval was filed. Run it from the Apinata app or the apinata CLI with \
+         --load-host.",
+        hosts.join(", ")
+    )
+}
+
+/// One tick as a progress message (`LoadSnapshot` is non-exhaustive, so the caller passes its parts).
+pub(crate) fn tick_message(
+    active: usize,
+    users: usize,
+    sent: u64,
+    errored: u64,
+    elapsed: Duration,
+    p95: Duration,
+) -> String {
+    let secs = elapsed.as_secs_f64();
+    let rps = if secs > 0.0 {
+        (sent as f64 / secs).round() as u64
+    } else {
+        0
+    };
+    let p95_ms = p95.as_millis();
+    format!("{active}/{users} users, {sent} sent, {rps}/s, {errored} errored, p95 {p95_ms} ms")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn args(value: serde_json::Value) -> LoadArgs {
+        serde_json::from_value(value).expect("args")
+    }
+
+    #[test]
+    fn options_carry_users_bounds_and_ramp() {
+        let shape = args(json!({"path": "", "users": 5, "duration_secs": 60, "iterations": 40, "ramp_up_secs": 10}))
+            .options()
+            .expect("options")
+            .shape();
+        assert_eq!(shape.users, 5);
+        assert_eq!(shape.duration, Some(Duration::from_secs(60)));
+        assert_eq!(shape.iterations, Some(40));
+        assert_eq!(shape.ramp_up, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn iterations_are_optional() {
+        let shape = args(json!({"path": "", "users": 1, "duration_secs": 1}))
+            .options()
+            .expect("options")
+            .shape();
+        assert_eq!(shape.iterations, None);
+        assert_eq!(shape.duration, Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn each_cap_names_its_field() {
+        let cases = [
+            (
+                json!({"path": "", "users": 0, "duration_secs": 5}),
+                "`users` must be 1 to 64",
+            ),
+            (
+                json!({"path": "", "users": 65, "duration_secs": 5}),
+                "`users` must be 1 to 64",
+            ),
+            (
+                json!({"path": "", "users": 1, "duration_secs": 0}),
+                "`duration_secs` must be 1 to 300",
+            ),
+            (
+                json!({"path": "", "users": 1, "duration_secs": 301}),
+                "`duration_secs` must be 1 to 300",
+            ),
+            (
+                json!({"path": "", "users": 1, "duration_secs": 5, "ramp_up_secs": 5}),
+                "`ramp_up_secs` must be shorter than `duration_secs`",
+            ),
+            (
+                json!({"path": "", "users": 1, "duration_secs": 5, "iterations": 0}),
+                "`iterations` must be 1 to 100000",
+            ),
+            (
+                json!({"path": "", "users": 1, "duration_secs": 5, "iterations": 100_001}),
+                "`iterations` must be 1 to 100000",
+            ),
+        ];
+        for (value, message) in cases {
+            let err = args(value.clone()).options().expect_err("refused");
+            assert_eq!(err, message, "{value}");
+        }
+    }
+
+    #[test]
+    fn duration_is_required() {
+        let err = serde_json::from_value::<LoadArgs>(json!({"path": "", "users": 1}))
+            .expect_err("missing");
+        assert!(err.to_string().contains("duration_secs"), "{err}");
+    }
+
+    #[test]
+    fn a_tick_reads_as_users_requests_rate_errors_and_p95() {
+        assert_eq!(
+            tick_message(
+                3,
+                4,
+                250,
+                2,
+                Duration::from_millis(2000),
+                Duration::from_micros(41_900)
+            ),
+            "3/4 users, 250 sent, 125/s, 2 errored, p95 41 ms"
+        );
+        assert_eq!(
+            tick_message(0, 4, 0, 0, Duration::ZERO, Duration::ZERO),
+            "0/4 users, 0 sent, 0/s, 0 errored, p95 0 ms"
+        );
+    }
+
+    #[test]
+    fn the_refusal_names_every_host_and_files_nothing() {
+        assert_eq!(
+            local_only(&["a.example".to_owned(), "b.example".to_owned()]),
+            "run_load reaches only local hosts; not local: a.example, b.example. Nothing was sent \
+             and no approval was filed. Run it from the Apinata app or the apinata CLI with \
+             --load-host."
+        );
+    }
+}

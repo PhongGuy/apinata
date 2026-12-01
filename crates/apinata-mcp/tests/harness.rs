@@ -102,6 +102,7 @@ async fn the_server_lists_the_read_and_write_tools_of_the_spec() {
             "restore_item",
             "restore_pruned",
             "run_folder",
+            "run_load",
             "save_example",
             "scrub_example_userinfo",
             "search",
@@ -127,6 +128,7 @@ async fn send_and_run_are_open_world_and_the_listings_read_only() {
     };
     assert_eq!(hints("send_request"), (Some(false), Some(true)));
     assert_eq!(hints("run_folder"), (Some(false), Some(true)));
+    assert_eq!(hints("run_load"), (Some(false), Some(true)));
     assert_eq!(hints("list_trusted_hosts").0, Some(true));
     assert_eq!(hints("list_cookies").0, Some(true));
     assert_eq!(hints("mock_hits").0, Some(true));

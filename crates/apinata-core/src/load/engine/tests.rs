@@ -985,3 +985,27 @@ async fn an_unconfirmed_pac_host_is_refused_before_anything_is_fetched() {
     );
     assert!(names(&lookup).is_empty() && s.received_requests().await.unwrap().is_empty());
 }
+
+// A duration far past what the clock can schedule must run until cancelled, not panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_duration_too_long_to_schedule_runs_until_cancelled() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(300)).await;
+        later.cancel();
+    });
+    let load = LoadOptions::new(1).duration(Duration::from_secs(u64::MAX));
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        cancel,
+    ))
+    .await;
+    assert_eq!(report.unwrap().stop, LoadStop::Cancelled);
+}

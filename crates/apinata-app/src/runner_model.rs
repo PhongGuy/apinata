@@ -1,7 +1,7 @@
 //! Running a folder or a whole collection from a runner tab: plan it on the collection
 //! actor, run it on the tokio bridge with the shared executor, and track each row.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,10 +14,11 @@ use apinata_core::{
 use gpui_kit::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
-use crate::command::{Command, Planned};
+use crate::command::Planned;
 use crate::executor;
 use crate::last_response::{self, SendExtra};
 use crate::prompt_vars::prompt_answers;
+use crate::run_prep::{self, PlanAnswer};
 use crate::script_gate::{Prepared, prepare};
 use crate::send_model::{extend_unique, plan_message, secret_values};
 use crate::session::SavedRunnerOptions;
@@ -192,20 +193,6 @@ fn parallel_plan(
     plan.parallel(n, ctx, scripts)
         .map_err(|e| format!("{e}; set Parallel to 1 to run it in turn"))
 }
-
-// The plan narrowed to the requests the runner's checkboxes leave in, in plan order.
-fn choose_checked(
-    plan: apinata_core::RunPlan,
-    unchecked: &HashSet<ItemPath>,
-) -> Result<apinata_core::RunPlan, apinata_core::SelectError> {
-    let chosen: Vec<ItemPath> = (plan.items())
-        .filter(|item| !unchecked.contains(*item))
-        .cloned()
-        .collect();
-    plan.choose(&chosen)
-}
-
-type PlanAnswer = async_channel::Receiver<Result<Planned, crate::command::PlanError>>;
 
 type RunChoice = (
     Vec<String>,
@@ -420,6 +407,14 @@ impl RunnerModel {
         cx.notify();
     }
 
+    /// The tags and exclude tags as the filter the next run narrows by.
+    pub fn tag_filter(&self) -> TagFilter {
+        TagFilter::new(
+            TagFilter::parse_list(&self.tags),
+            TagFilter::parse_list(&self.exclude_tags),
+        )
+    }
+
     /// Whether the next run keeps only requests that check something.
     pub fn tests_only(&self) -> bool {
         self.tests_only
@@ -622,21 +617,7 @@ impl RunnerModel {
 
     // Asks the actor for the saved plan of the target; `None` means the collection is gone.
     fn send_plan(&self, cx: &mut Context<Self>) -> (Option<u64>, PlanAnswer) {
-        let (reply, answer) = async_channel::bounded(1);
-        let command = match &self.target {
-            RunTarget::Scope(item) => Command::PlanSaved {
-                item: item.clone(),
-                reply,
-            },
-            RunTarget::Items(items) => Command::PlanSavedItems {
-                items: items.clone(),
-                reply,
-            },
-        };
-        let sent = self
-            .workspace
-            .update(cx, |w, cx| w.send(&self.root, command, cx));
-        (sent, answer)
+        run_prep::send_plan(&self.workspace, &self.root, &self.target, cx)
     }
 
     /// The kept plan under the current tags and exclude tags, in run order.
@@ -723,10 +704,7 @@ impl RunnerModel {
     }
 
     fn refilter(&mut self) {
-        let filter = TagFilter::new(
-            TagFilter::parse_list(&self.tags),
-            TagFilter::parse_list(&self.exclude_tags),
-        );
+        let filter = self.tag_filter();
         self.preview = (self.planned.iter())
             .filter(|(_, tags, tested)| filter.matches(tags) && (*tested || !self.tests_only))
             .map(|(row, _, _)| row.clone())
@@ -892,10 +870,7 @@ impl RunnerModel {
             self.finish(RunState::Failed(why.into()), cx);
             return true;
         }
-        let filter = TagFilter::new(
-            TagFilter::parse_list(&self.tags),
-            TagFilter::parse_list(&self.exclude_tags),
-        );
+        let filter = self.tag_filter();
         let Some(shared) = executor::shared(cx) else {
             self.finish(RunState::Failed("the HTTP client is not ready".into()), cx);
             return true;
@@ -954,16 +929,9 @@ impl RunnerModel {
                 }
                 (false, _) => context,
             };
-            let plan = plan.filter_tags(&filter);
-            let plan = if tests_only {
-                plan.retain_tested()
-            } else {
-                plan
-            };
             // Post-response variables rule a parallel run out whatever the answers, so that
             // is refused before anything is asked; scripts are judged once the gate decides.
-            let plan = choose_checked(plan, &unchecked)
-                .map_err(|e| e.to_string())
+            let plan = run_prep::narrow(plan, &filter, tests_only, &unchecked)
                 .and_then(|plan| parallel_plan(plan, parallel, &context, false));
             let plan = match plan {
                 Ok(plan) => plan,
@@ -981,14 +949,7 @@ impl RunnerModel {
             };
             // One question covers every kept request: the union of their prompts in plan
             // order. A cancel here, by button or by `cancel()`, starts nothing.
-            let mut labels: Vec<String> = Vec::new();
-            for request in planned.plan.requests() {
-                for label in apinata_core::prompt_labels(request, &planned.context) {
-                    if !labels.contains(&label) {
-                        labels.push(label);
-                    }
-                }
-            }
+            let labels = run_prep::prompt_labels_of(&planned);
             if !labels.is_empty() {
                 let memory = this
                     .update(cx, |m, cx| m.workspace.read(cx).prompt_memory(&root, cx))

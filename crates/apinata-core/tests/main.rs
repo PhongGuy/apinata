@@ -174,6 +174,7 @@ mod execute_timeline;
 mod execute_tls;
 mod execute_userinfo_auth;
 mod execute_wsse_edgegrid;
+mod executor_network;
 mod export_bodies;
 mod export_environment;
 mod export_har;

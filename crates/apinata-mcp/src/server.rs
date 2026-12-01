@@ -12,9 +12,9 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
     ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, OAuth2Error, Outcome, RunError, RunEvent, RunOptions, RuntimeVars,
-    SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore, SyncDirection, TokenCache,
-    assertion_sensitive_values, introspect, request_secrets, script_texts, send_one,
+    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RunError, RunEvent, RunOptions,
+    RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore, SyncDirection,
+    TokenCache, assertion_sensitive_values, introspect, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -59,6 +59,7 @@ use crate::import_collection::{
 };
 use crate::imports::{self, ImportRequestArgs, ImportedRequestResult};
 use crate::items::{self, ItemList, ListItemsArgs};
+use crate::load::{self, LoadArgs, LoadResult};
 use crate::mock::{self, MockHits, MockHitsArgs, MockStartArgs, MockStarted, MockStopped};
 use crate::oauth2::{self, OAuth2TokenArgs, OAuth2TokenDoc, TokenAction};
 use crate::params::Parameters;
@@ -79,7 +80,8 @@ use crate::tree::{
 use crate::writes;
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, REPO_LOCK_WAIT, TimeoutStore, repo_lock,
+    GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, TimeoutStore,
+    repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -92,6 +94,7 @@ const REPO_BUSY: &str = "a pull or branch switch is running in the app, or anoth
 const NO_FILE_WRITES: &[&str] = &[
     "send_request",
     "run_folder",
+    "run_load",
     "mock_start",
     "mock_stop",
     "clear_cookies",
@@ -179,6 +182,8 @@ pub struct ApinataServer {
     writes: crate::gate::WriteGate,
     /// The file watcher feeding resource notifications; started once, on the first `initialized`.
     watcher: Arc<std::sync::Mutex<Option<crate::watch::WatcherHandle>>>,
+    /// Held for the whole of a `run_load` call, so one server runs one load test at a time.
+    load_slot: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -299,6 +304,7 @@ impl ApinataServer {
             listed: Arc::new(std::sync::Mutex::new(Vec::new())),
             writes: crate::gate::WriteGate::default(),
             watcher: Arc::new(std::sync::Mutex::new(None)),
+            load_slot: Arc::new(Mutex::new(())),
             tool_router: Self::tool_router(),
         })
     }
@@ -2171,6 +2177,174 @@ impl ApinataServer {
             load_errors: report.load_errors.iter().map(ToString::to_string).collect(),
             skipped_without_tests: prepared.plan.untested_dropped(),
         }))
+    }
+
+    #[tool(
+        description = "Load test the requests under the folder `path` (a request file alone; \
+                       empty loads the whole collection): `users` virtual users (1 to 64) each \
+                       send the requests in turn for `duration_secs` (1 to 300), or until \
+                       `iterations` (1 to 100000) across all users, starting evenly over \
+                       `ramp_up_secs`. Returns the CLI's JSON report: counts, latency \
+                       percentiles, errors and why the run stopped. Only local hosts are \
+                       reached: a load run sends far more than one approval could cover, so a \
+                       plan reaching any other host, trusted or not, is refused before anything \
+                       is sent or filed. Keep `duration_secs` under the client's tool timeout. \
+                       Reports progress once a second; a cancel stops the run. One load run at \
+                       a time per server: a second call while one runs is refused. \
+                       `delay_ms` pauses each user between requests, `skip_scripts` runs \
+                       without scripts, `fail_on_status` (`error`, `4xx` or `5xx`) counts a \
+                       reply in range as failed, `tags`, `exclude_tags` and `tests_only` filter \
+                       the requests, and `timeout_secs` (1 to 86400) caps every request's \
+                       timeout.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn run_load(
+        &self,
+        Parameters(args): Parameters<LoadArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<LoadResult>, String> {
+        let Ok(_slot) = self.load_slot.try_lock() else {
+            return Err(
+                "a load run is already in progress on this server; wait for it to finish"
+                    .to_owned(),
+            );
+        };
+        let load_options = args.options()?;
+        let status_rule = args.status_rule()?;
+        let cap = send::timeout_cap(args.timeout_secs)?;
+        let exec = if cap.is_some() {
+            let options = self.exec_options.clone().timeout_cap(cap);
+            Arc::new(Executor::new(options).map_err(|e| e.to_string())?)
+        } else {
+            Arc::clone(&self.exec)
+        };
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
+        let overlay = self.overlay.clone();
+        let skip = args.skip_scripts;
+        let delay = Duration::from_millis(args.delay_ms);
+        let filter = args.tag_filter();
+        let (path, tests_only) = (args.path.clone(), args.tests_only);
+        let environment = args.environment.clone();
+        self.trust.refresh();
+        let (ctx, plan) = self
+            .with_collection(move |c| {
+                let no_vars = Default::default();
+                let env = environment.as_deref();
+                let ctx =
+                    send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
+                let plan = run::plan(c, &path, &filter, tests_only)?;
+                Ok((ctx, plan))
+            })
+            .await?;
+        // Every secret is remembered before a host is quoted, since the host list is never
+        // redacted and only remembered values are scrubbed from the reply.
+        let mut early = Redactor::default();
+        early.add_values(ctx.secret_values());
+        for file in plan.requests() {
+            early.add_values(assertion_sensitive_values(file, &ctx));
+        }
+        self.remember(&early);
+        // Refused before the script gate, so a run that cannot go ahead files no approval.
+        let hosts = apinata_core::load_hosts(&plan, &ctx, exec.network());
+        if !hosts.is_empty() {
+            return Err(load::local_only(&hosts));
+        }
+        let mut hashes: Vec<String> = plan
+            .requests()
+            .flat_map(|file| script_texts(file, &ctx))
+            .filter(|t| scripts::asks_approval(&t.kind))
+            .map(|t| t.hash)
+            .collect();
+        hashes.sort();
+        hashes.dedup();
+        let scripts = scripts::gate(
+            &hashes,
+            skip,
+            self.options.root(),
+            self.options.script_trust_path(),
+            self.inbox.as_ref(),
+            &args.path,
+        )?;
+        // The guard judges each request as sent, so a `Host:` header cannot front a remote
+        // origin through a local address.
+        let run_options = RunOptions::new()
+            .stream(send::stream_limits(None, None))
+            .scripts(scripts)
+            .delay(delay)
+            .fail_on_status(status_rule)
+            .guard({
+                let seen = Arc::clone(&self.seen);
+                Arc::new(move |req| run::host_guard(req, &seen))
+            });
+        let users = args.users;
+        let total = args.duration_secs as f64;
+        // A client cancel fires the run's handle, which stops every user's sends.
+        let cancel = CancelHandle::new();
+        let watcher = {
+            let (ct, cancel) = (context.ct.clone(), cancel.clone());
+            tokio::spawn(async move {
+                ct.cancelled().await;
+                cancel.cancel();
+            })
+        };
+        // The runner ticks from a synchronous callback; a channel carries each snapshot to
+        // this task, which sends it on as a progress notification.
+        let (tx, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+        let on_event = Box::new(move |event: LoadEvent| {
+            if let LoadEvent::Tick(snapshot) = event {
+                let _ = tx.send(snapshot);
+            }
+        });
+        let running = tokio::spawn(apinata_core::run_load(
+            plan,
+            ctx,
+            exec,
+            run_options,
+            load_options,
+            cancel,
+            on_event,
+        ));
+        let token = context.meta.get_progress_token();
+        // Progress counts whole seconds and never repeats one, so it only ever rises; ticks in
+        // the grace period after the duration stay at the total.
+        let mut last_sent = None;
+        while let Some(s) = ticks.recv().await {
+            let Some(token) = &token else { continue };
+            let secs = s.elapsed.as_secs().min(args.duration_secs);
+            if last_sent == Some(secs) {
+                continue;
+            }
+            last_sent = Some(secs);
+            let message = self.seen().scrub(&load::tick_message(
+                s.active_users,
+                users,
+                s.counts.sent,
+                s.counts.errored,
+                s.elapsed,
+                s.latency.p95,
+            ));
+            let progress = ProgressNotificationParam::new(token.clone(), secs as f64)
+                .with_total(total)
+                .with_message(message);
+            let _ = context.peer.notify_progress(progress).await;
+        }
+        watcher.abort();
+        let report = running
+            .await
+            .map_err(|_| PANICKED.to_owned())?
+            .map_err(|e| match e {
+                // Hosts seen only once tokens are fetched are refused as not local too, since an
+                // MCP load run cannot confirm them; local requests may already have gone out.
+                LoadError::UnconfirmedHosts { hosts, .. } => load::local_only_after_fetch(&hosts),
+                e => e.to_string(),
+            })?;
+        let parsed = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
+        Ok(Json(LoadResult(parsed)))
     }
 
     #[tool(
