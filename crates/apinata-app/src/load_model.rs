@@ -1,0 +1,297 @@
+//! A runner tab's load test: plan the target as the runner does, run it as many virtual users
+//! on the load runtime, show the figures as they arrive, and keep the final report.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use apinata_core::{
+    CancelHandle, ItemPath, LoadEvent, LoadOptions, LoadReport, LoadSnapshot, RunOptions, TagFilter,
+};
+use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
+
+use crate::command::Planned;
+use crate::executor;
+use crate::prompt_vars::prompt_answers;
+use crate::run_prep;
+use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
+use crate::script_gate::{Prepared, prepare};
+use crate::send_model::plan_message;
+use crate::settings;
+use crate::tokio_bridge;
+use crate::workspace::Workspace;
+
+/// When a load run ends: after a time, or after a number of iterations across all users.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadBound {
+    /// Wall time, ramp-up included.
+    Duration(Duration),
+    /// Iterations in total across all users.
+    Iterations(u64),
+}
+
+/// Where a load run stands.
+#[derive(Clone, Debug)]
+pub enum LoadState {
+    /// Nothing started yet.
+    Idle,
+    /// Planning, answering prompts or asking about scripts.
+    Planning,
+    /// Asking consent for remote hosts.
+    Confirming,
+    /// The users are sending; `snapshot` is the latest figures.
+    Running {
+        /// The latest figures; `None` before the first tick.
+        snapshot: Option<LoadSnapshot>,
+        /// The users the run starts.
+        users: usize,
+        /// When the run ends.
+        bound: LoadBound,
+    },
+    /// Cancelled; waiting for the partial report.
+    Stopping {
+        /// The figures when Cancel was pressed, then each later tick.
+        snapshot: Option<LoadSnapshot>,
+    },
+    /// The run ended, cancelled or not.
+    Finished(LoadReport),
+    /// The run was refused or could not start.
+    Failed(String),
+}
+
+/// The load panel's inputs and the state of its one run.
+pub struct LoadModel {
+    workspace: Entity<Workspace>,
+    root: PathBuf,
+    target: ItemPath,
+    users: usize,
+    bound: LoadBound,
+    ramp_up: Duration,
+    delay_ms: u64,
+    remote_hosts: String,
+    state: LoadState,
+    cancel: Option<CancelHandle>,
+    // Dropping this drops the run future on the load runtime, which stops every user.
+    task: Option<Task<()>>,
+}
+
+impl LoadModel {
+    /// A model for a load test of `target` in the collection at `root`, with the defaults:
+    /// 10 users for 30 seconds, no ramp-up and no delay.
+    pub fn new(workspace: Entity<Workspace>, root: PathBuf, target: ItemPath) -> Self {
+        Self {
+            workspace,
+            root,
+            target,
+            users: 10,
+            bound: LoadBound::Duration(Duration::from_secs(30)),
+            ramp_up: Duration::ZERO,
+            delay_ms: 0,
+            remote_hosts: String::new(),
+            state: LoadState::Idle,
+            cancel: None,
+            task: None,
+        }
+    }
+
+    /// The virtual users to start.
+    pub fn users(&self) -> usize {
+        self.users
+    }
+
+    /// Sets the user count unchecked; core refuses a count out of range when the run starts.
+    pub fn set_users(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.users = n;
+        cx.notify();
+    }
+
+    /// When the run ends.
+    pub fn bound(&self) -> &LoadBound {
+        &self.bound
+    }
+
+    /// Sets when the run ends.
+    pub fn set_bound(&mut self, b: LoadBound, cx: &mut Context<Self>) {
+        self.bound = b;
+        cx.notify();
+    }
+
+    /// How long the users take to all start.
+    pub fn ramp_up(&self) -> Duration {
+        self.ramp_up
+    }
+
+    /// Sets the ramp-up.
+    pub fn set_ramp_up(&mut self, d: Duration, cx: &mut Context<Self>) {
+        self.ramp_up = d;
+        cx.notify();
+    }
+
+    /// Each user's pause between requests, in milliseconds.
+    pub fn delay_ms(&self) -> u64 {
+        self.delay_ms
+    }
+
+    /// Sets each user's pause between requests.
+    pub fn set_delay_ms(&mut self, ms: u64, cx: &mut Context<Self>) {
+        self.delay_ms = ms;
+        cx.notify();
+    }
+
+    /// The Remote hosts field as typed.
+    pub fn remote_hosts(&self) -> &str {
+        &self.remote_hosts
+    }
+
+    /// Replaces the Remote hosts field.
+    pub fn set_remote_hosts(&mut self, text: String, cx: &mut Context<Self>) {
+        self.remote_hosts = text;
+        cx.notify();
+    }
+
+    /// Where the run stands.
+    pub fn state(&self) -> &LoadState {
+        &self.state
+    }
+
+    /// Whether a run is between Start and its end: planning, confirming, running or stopping.
+    pub fn is_running(&self) -> bool {
+        matches!(
+            self.state,
+            LoadState::Planning
+                | LoadState::Confirming
+                | LoadState::Running { .. }
+                | LoadState::Stopping { .. }
+        )
+    }
+
+    /// Starts a load run of the target narrowed by `filter` and `tests_only`; false while a
+    /// run is already going. Every outcome, refusal included, lands in [`Self::state`].
+    pub fn start(&mut self, filter: TagFilter, tests_only: bool, cx: &mut Context<Self>) -> bool {
+        if self.is_running() {
+            return false;
+        }
+        let Some(exec) = executor::shared(cx) else {
+            self.set_state(LoadState::Failed("the HTTP client is not ready".into()), cx);
+            return true;
+        };
+        let unchecked = self.workspace.read(cx).run_unchecked(&self.root);
+        let target = RunTarget::Scope(self.target.clone());
+        let (sent, answer) = run_prep::send_plan(&self.workspace, &self.root, &target, cx);
+        if sent.is_none() {
+            self.set_state(LoadState::Failed(PLAN_UNANSWERED.into()), cx);
+            return true;
+        }
+        let cancel = CancelHandle::new();
+        self.cancel = Some(cancel.clone());
+        self.set_state(LoadState::Planning, cx);
+        let root = self.root.clone();
+        let (users, bound, ramp) = (self.users, self.bound.clone(), self.ramp_up);
+        let delay = Duration::from_millis(self.delay_ms);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let planned = match answer.recv().await {
+                Ok(Ok(planned)) => planned,
+                Ok(Err(e)) => return fail(&this, plan_message(&e), cx),
+                Err(_) => return fail(&this, PLAN_UNANSWERED.into(), cx),
+            };
+            let Planned { plan, context } = planned;
+            let plan = match run_prep::narrow(plan, &filter, tests_only, &unchecked) {
+                Ok(plan) => plan,
+                Err(why) => return fail(&this, why, cx),
+            };
+            let mut planned = Planned { plan, context };
+            // A cancelled prompt starts nothing and leaves the panel as it was.
+            let labels = run_prep::prompt_labels_of(&planned);
+            if !labels.is_empty() {
+                let memory = this
+                    .update(cx, |m, cx| m.workspace.read(cx).prompt_memory(&root, cx))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let Some(answers) = prompt_answers(labels, memory, cx).await else {
+                    return drop(this.update(cx, |m, cx| m.set_state(LoadState::Idle, cx)));
+                };
+                planned.context = planned.context.with_prompt_values(answers);
+            }
+            planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
+            let scripts = match prepare(root, &planned, cx) {
+                Prepared::Ready(scripts) => scripts,
+                Prepared::Ask(question) => question.ask(cx).await,
+            };
+            let load = match bound.clone() {
+                LoadBound::Duration(d) => LoadOptions::new(users).duration(d),
+                LoadBound::Iterations(n) => LoadOptions::new(users).iterations(n),
+            }
+            .ramp_up(ramp);
+            let opts = RunOptions::new().delay(delay).scripts(scripts);
+            let running = LoadState::Running {
+                snapshot: None,
+                users,
+                bound,
+            };
+            if this.update(cx, |m, cx| m.set_state(running, cx)).is_err() {
+                return;
+            }
+            // Ticks that find the channel full are dropped: the next one carries newer figures.
+            let (tx, rx) = async_channel::bounded::<LoadEvent>(16);
+            let on_event = Box::new(move |event: LoadEvent| drop(tx.try_send(event)));
+            let Planned { plan, context } = planned;
+            let run = apinata_core::run_load(plan, context, exec, opts, load, cancel, on_event);
+            let run = cx.update(|cx| tokio_bridge::spawn_load(cx, run));
+            while let Ok(event) = rx.recv().await {
+                if this.update(cx, |m, cx| m.apply(event, cx)).is_err() {
+                    return;
+                }
+            }
+            let end = match run.await {
+                Ok(Ok(report)) => LoadState::Finished(report),
+                Ok(Err(e)) => LoadState::Failed(e.to_string()),
+                Err(_) => LoadState::Failed("the load run ended unexpectedly".into()),
+            };
+            let _ = this.update(cx, |m, cx| m.set_state(end, cx));
+        }));
+        true
+    }
+
+    /// Cancels the run: before the users start it is dropped and the panel returns to idle;
+    /// while they run they stop and the run ends with its partial report.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        match &self.state {
+            LoadState::Planning | LoadState::Confirming => {
+                self.task = None;
+                self.cancel = None;
+                self.set_state(LoadState::Idle, cx);
+            }
+            LoadState::Running { snapshot, .. } => {
+                let snapshot = snapshot.clone();
+                if let Some(cancel) = &self.cancel {
+                    cancel.cancel();
+                }
+                self.set_state(LoadState::Stopping { snapshot }, cx);
+            }
+            _ => {}
+        }
+    }
+
+    // `Started` fixes the user count and each tick replaces the figures; the report itself
+    // comes from the run's result, so `Finished` is ignored.
+    fn apply(&mut self, event: LoadEvent, cx: &mut Context<Self>) {
+        match (&mut self.state, event) {
+            (LoadState::Running { users, .. }, LoadEvent::Started { users: n }) => *users = n,
+            (
+                LoadState::Running { snapshot, .. } | LoadState::Stopping { snapshot },
+                LoadEvent::Tick(now),
+            ) => *snapshot = Some(now),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn set_state(&mut self, state: LoadState, cx: &mut Context<Self>) {
+        self.state = state;
+        cx.notify();
+    }
+}
+
+fn fail(this: &WeakEntity<LoadModel>, why: String, cx: &mut AsyncApp) {
+    let _ = this.update(cx, |m, cx| m.set_state(LoadState::Failed(why), cx));
+}
