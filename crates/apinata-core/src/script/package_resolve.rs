@@ -152,6 +152,52 @@ enum Probe {
     Stop,
 }
 
+/// What one `exports` target gave: not a valid target, no condition matched, or a result.
+enum Target {
+    Invalid,
+    NoMatch,
+    Done(Result<Resolved, ResolveError>),
+}
+
+/// The `exports` entry for `sub`: an exact key, else the one-`*` pattern with the longest
+/// prefix, whose capture is returned with it.
+fn match_subpath<'a>(
+    map: &'a serde_json::Map<String, serde_json::Value>,
+    sub: &str,
+) -> Option<(&'a serde_json::Value, Option<String>)> {
+    if !sub.contains('*')
+        && let Some(target) = map.get(sub)
+    {
+        return Some((target, None));
+    }
+    let mut best: Option<(&str, &str, &serde_json::Value)> = None;
+    for (key, target) in map {
+        let Some((prefix, trailer)) = key.split_once('*') else {
+            continue;
+        };
+        if trailer.contains('*')
+            || sub.len() < key.len()
+            || !sub.starts_with(prefix)
+            || !sub.ends_with(trailer)
+        {
+            continue;
+        }
+        let better = best.is_none_or(|(p, k, _)| {
+            prefix.len() > p.len() || (prefix.len() == p.len() && key.len() > k.len())
+        });
+        if better {
+            best = Some((prefix, key, target));
+        }
+    }
+    best.map(|(prefix, key, target)| {
+        let trailer = &key[prefix.len() + 1..];
+        (
+            target,
+            Some(sub[prefix.len()..sub.len() - trailer.len()].to_owned()),
+        )
+    })
+}
+
 /// Extensions tried after a name as written, in Node's order.
 const FILE_EXTENSIONS: [&str; 4] = [".js", ".cjs", ".json", ".node"];
 
@@ -182,12 +228,108 @@ impl NodeModules {
                 Landing::Escapes => return Err(ResolveError::NotFound),
                 Landing::Workspace => return Err(ResolveError::WorkspaceLink),
             };
+            let manifest = self.manifest(&dir.join("package.json"))?;
+            if let Some(exports) = manifest.get("exports").filter(|e| !e.is_null()) {
+                return self.resolve_exports(&dir, exports, &sub);
+            }
             match self.load_path(&normalise(&dir.join(&sub))) {
                 Err(ResolveError::NotFound) => continue,
                 other => return other,
             }
         }
         Err(ResolveError::NotFound)
+    }
+
+    /// Answers `sub` (`"."` or `"./rest"`) of the package at `dir` from its `exports` alone.
+    fn resolve_exports(
+        &self,
+        dir: &Path,
+        exports: &serde_json::Value,
+        sub: &str,
+    ) -> Result<Resolved, ResolveError> {
+        use serde_json::Value;
+        // A bare target or array, or an object of conditions, is what `"."` exports.
+        let (target, capture) = match exports {
+            Value::Object(map) => {
+                let dotted = map.keys().filter(|k| k.starts_with('.')).count();
+                if dotted == 0 {
+                    if sub != "." {
+                        return Err(ResolveError::NotFound);
+                    }
+                    (exports, None)
+                } else if dotted == map.len() {
+                    match_subpath(map, sub).ok_or(ResolveError::NotFound)?
+                } else {
+                    return Err(ResolveError::NotFound);
+                }
+            }
+            _ if sub == "." => (exports, None),
+            _ => return Err(ResolveError::NotFound),
+        };
+        let mut saw_import = false;
+        match self.export_target(dir, target, capture.as_deref(), &mut saw_import) {
+            Target::Done(result) => result,
+            Target::NoMatch | Target::Invalid if saw_import => Err(ResolveError::EsModule),
+            Target::NoMatch | Target::Invalid => Err(ResolveError::NotFound),
+        }
+    }
+
+    /// Walks one `exports` target: strings land, arrays take their first valid entry, and
+    /// condition objects try `require`, `node` and `default` in key order.
+    fn export_target(
+        &self,
+        dir: &Path,
+        target: &serde_json::Value,
+        capture: Option<&str>,
+        saw_import: &mut bool,
+    ) -> Target {
+        use serde_json::Value;
+        match target {
+            Value::String(s) => {
+                let s = capture.map_or_else(|| s.clone(), |c| s.replace('*', c));
+                let Some(rest) = s.strip_prefix("./") else {
+                    return Target::Invalid;
+                };
+                let bad = |seg: &str| {
+                    matches!(seg, "" | "." | "..") || seg.eq_ignore_ascii_case("node_modules")
+                };
+                if rest.split('/').any(bad) {
+                    return Target::Invalid;
+                }
+                Target::Done(match self.probe(&dir.join(rest)) {
+                    Probe::Found(real) => self.classify(real),
+                    Probe::Absent | Probe::Stop => Err(ResolveError::NotFound),
+                })
+            }
+            Value::Array(items) => {
+                let mut outcome = Target::Invalid;
+                for item in items {
+                    match self.export_target(dir, item, capture, saw_import) {
+                        Target::Invalid => {}
+                        Target::NoMatch => outcome = Target::NoMatch,
+                        done => return done,
+                    }
+                }
+                outcome
+            }
+            Value::Object(conditions) => {
+                for (key, value) in conditions {
+                    match key.as_str() {
+                        "import" => *saw_import = true,
+                        "require" | "node" | "default" => {
+                            match self.export_target(dir, value, capture, saw_import) {
+                                Target::NoMatch => {}
+                                other => return other,
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Target::NoMatch
+            }
+            Value::Null => Target::NoMatch,
+            _ => Target::Invalid,
+        }
     }
 
     /// Node's walk up from `from`: each ancestor's own `node_modules`, then the collection's.
@@ -312,7 +454,7 @@ impl NodeModules {
     /// Reads a landed `package.json` under the cap; unreadable or unparseable text reads as `{}`.
     fn read_manifest(&self, real: &Path) -> Result<serde_json::Value, ResolveError> {
         let empty = || serde_json::Value::Object(Default::default());
-        let Ok(file) = open_regular(real) else {
+        let Ok(file) = open_regular_nofollow(real) else {
             return Ok(empty());
         };
         let too_large = || {
@@ -342,8 +484,9 @@ impl NodeModules {
 }
 
 /// Opens a landed package file without following a link on its last component and without
-/// waiting on a pipe, then refuses anything the handle shows is not a regular file.
-pub(crate) fn open_regular(path: &Path) -> io::Result<fs::File> {
+/// waiting on a pipe, then refuses anything the handle shows is not a regular file. Unlike
+/// `crate::document::open_regular`, a link is refused rather than followed.
+pub(crate) fn open_regular_nofollow(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -428,13 +571,28 @@ fn windows_alias(segment: &str) -> bool {
         .trim_end_matches(' ');
     let stem = stem.to_ascii_lowercase();
     match stem.as_str() {
-        "con" | "nul" | "aux" | "prn" => true,
+        "con" | "nul" | "aux" | "prn" | "conin$" | "conout$" => true,
         _ => {
             let numbered = stem
                 .strip_prefix("com")
                 .or_else(|| stem.strip_prefix("lpt"));
-            numbered
-                .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+            // Windows also reserves the superscript digits one to three.
+            numbered.is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2"
+                        | "3"
+                        | "4"
+                        | "5"
+                        | "6"
+                        | "7"
+                        | "8"
+                        | "9"
+                        | "\u{b9}"
+                        | "\u{b2}"
+                        | "\u{b3}"
+                )
+            })
         }
     }
 }
@@ -916,6 +1074,13 @@ mod tests {
             "p/lib./x",
             "p/lib /x",
             "@s./p",
+            "CONIN$",
+            "conout$.txt",
+            "p/Conin$.js",
+            "com\u{b9}",
+            "COM\u{b2}.js",
+            "lpt\u{b3}",
+            "p/LPT\u{b9}.txt",
         ] {
             assert_eq!(split_specifier(bad), None, "{bad}");
         }
@@ -927,6 +1092,10 @@ mod tests {
             "p/con-fig",
             "a.b",
             "@s/conf",
+            "conin",
+            "conout",
+            "com\u{b9}0",
+            "lpt\u{b4}",
         ] {
             assert!(split_specifier(ok).is_some(), "{ok}");
         }
@@ -937,7 +1106,7 @@ mod tests {
     fn opened_in_time(path: &Path) -> bool {
         let path = path.to_owned();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(open_regular(&path).is_ok()));
+        std::thread::spawn(move || tx.send(open_regular_nofollow(&path).is_ok()));
         rx.recv_timeout(std::time::Duration::from_secs(5))
             .expect("opening blocked")
     }
@@ -977,5 +1146,161 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("resolve blocked");
         assert_eq!(got, Ok(ModuleKind::Script));
+    }
+
+    #[test]
+    fn exports_pick_the_commonjs_condition_in_key_order() {
+        let (_outer, root) = collection();
+        let pkg = |name: &str, manifest: &str, files: &[&str]| {
+            put(
+                &root,
+                &format!("node_modules/{name}/package.json"),
+                manifest,
+            );
+            for f in files {
+                put(&root, &format!("node_modules/{name}/{f}"), "");
+            }
+        };
+        pkg(
+            "s",
+            r#"{"main": "ignored.js", "exports": "./dist/s.cjs"}"#,
+            &["dist/s.cjs", "ignored.js"],
+        );
+        pkg(
+            "c",
+            r#"{"exports": {"import": "./esm.mjs", "require": "./cjs.cjs"}}"#,
+            &["esm.mjs", "cjs.cjs"],
+        );
+        pkg(
+            "o",
+            r#"{"exports": {"default": "./d.js", "require": "./r.js"}}"#,
+            &["d.js", "r.js"],
+        );
+        pkg(
+            "n",
+            r#"{"exports": {".": {"node": {"import": "./n.mjs"}, "default": "./fallback.cjs"}}}"#,
+            &["n.mjs", "fallback.cjs"],
+        );
+        pkg(
+            "df",
+            r#"{"type": "module", "main": "index.cjs", "exports": {
+                "./package.json": "./package.json",
+                ".": {"require": {"types": "./index.d.cts", "default": "./index.cjs"},
+                      "import": {"types": "./index.d.ts", "default": "./index.js"}},
+                "./constants": {"require": {"types": "./constants.d.cts", "default": "./constants.cjs"},
+                                "import": {"default": "./constants.js"}}}}"#,
+            &["index.cjs", "index.js", "constants.cjs", "constants.js"],
+        );
+        let nm = modules(&root);
+        assert_eq!(found(&nm, "s", None), script("node_modules/s/dist/s.cjs"));
+        assert_eq!(found(&nm, "c", None), script("node_modules/c/cjs.cjs"));
+        assert_eq!(found(&nm, "o", None), script("node_modules/o/d.js"));
+        assert_eq!(found(&nm, "n", None), script("node_modules/n/fallback.cjs"));
+        assert_eq!(found(&nm, "df", None), script("node_modules/df/index.cjs"));
+        assert_eq!(
+            found(&nm, "df/constants", None),
+            script("node_modules/df/constants.cjs")
+        );
+        assert_eq!(
+            found(&nm, "df/package.json", None),
+            json("node_modules/df/package.json")
+        );
+    }
+
+    #[test]
+    fn exports_refuse_what_they_do_not_export() {
+        let (_outer, root) = collection();
+        let pkg = |name: &str, manifest: &str, files: &[&str]| {
+            put(
+                &root,
+                &format!("node_modules/{name}/package.json"),
+                manifest,
+            );
+            for f in files {
+                put(&root, &format!("node_modules/{name}/{f}"), "");
+            }
+        };
+        pkg(
+            "i",
+            r#"{"exports": {"import": "./i.mjs"}}"#,
+            &["i.mjs", "index.js"],
+        );
+        pkg(
+            "f",
+            r#"{"type": "module", "exports": {".": {"types": "./dist/index.d.ts", "default": "./dist/index.js"}}}"#,
+            &["dist/index.js"],
+        );
+        pkg(
+            "h",
+            r#"{"exports": {".": "./i.js"}}"#,
+            &["i.js", "internal.js"],
+        );
+        pkg(
+            "m",
+            r#"{"exports": {".": "./a.js", "require": "./b.js"}}"#,
+            &["a.js", "b.js"],
+        );
+        pkg(
+            "e",
+            r#"{"exports": {".": "./../outside.js", "./nm": "./node_modules/x/i.js", "./dot": "./a/./b.js", "./bare": "b.js"}}"#,
+            &["a/b.js", "node_modules/x/i.js", "b.js"],
+        );
+        pkg("z", r#"{"exports": {".": null}}"#, &["index.js"]);
+        pkg("gone", r#"{"exports": "./missing.js"}"#, &["index.js"]);
+        let nm = modules(&root);
+        assert_eq!(nm.resolve("i", None), Err(ResolveError::EsModule));
+        assert_eq!(nm.resolve("f", None), Err(ResolveError::EsModule));
+        assert_eq!(found(&nm, "h", None), script("node_modules/h/i.js"));
+        assert_eq!(nm.resolve("h/internal", None), Err(ResolveError::NotFound));
+        assert_eq!(nm.resolve("m", None), Err(ResolveError::NotFound));
+        for name in ["e", "e/nm", "e/dot", "e/bare", "z", "gone"] {
+            assert_eq!(
+                nm.resolve(name, None),
+                Err(ResolveError::NotFound),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn exports_patterns_and_arrays() {
+        let (_outer, root) = collection();
+        put(
+            &root,
+            "node_modules/p/package.json",
+            r#"{"exports": {
+                "./features/*": "./src/features/*.js",
+                "./features/private/*": null,
+                "./data/*": {"require": "./data/*.json"},
+                "./alt": ["not-relative", "./alt.cjs"]}}"#,
+        );
+        for f in [
+            "src/features/x.js",
+            "src/features/private/y.js",
+            "alt.cjs",
+            "src/features/node_modules/q.js",
+        ] {
+            put(&root, &format!("node_modules/p/{f}"), "");
+        }
+        put(&root, "node_modules/p/data/d.json", "{}");
+        let nm = modules(&root);
+        assert_eq!(
+            found(&nm, "p/features/x", None),
+            script("node_modules/p/src/features/x.js")
+        );
+        assert_eq!(
+            nm.resolve("p/features/private/y", None),
+            Err(ResolveError::NotFound)
+        );
+        assert_eq!(
+            found(&nm, "p/data/d", None),
+            json("node_modules/p/data/d.json")
+        );
+        assert_eq!(found(&nm, "p/alt", None), script("node_modules/p/alt.cjs"));
+        assert_eq!(
+            nm.resolve("p/features/node_modules/q", None),
+            Err(ResolveError::NotFound)
+        );
+        assert_eq!(nm.resolve("p", None), Err(ResolveError::NotFound));
     }
 }
