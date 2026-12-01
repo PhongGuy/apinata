@@ -1955,7 +1955,7 @@ Windows signing notes are in the [README](README.md#signing-and-checksums) and
 
 ## Building and packaging
 
-Building needs Rust 1.99 or newer and, on Linux, the packages listed in
+Building needs Rust 1.100 or newer and, on Linux, the packages listed in
 [Build from source](CONTRIBUTING.md#build-from-source). Run the checks (format, lint,
 tests), then build:
 

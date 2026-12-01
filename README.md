@@ -291,7 +291,7 @@ The bundled fonts and icons keep their own licences, in `licenses/`.
 ## For developers
 
 Apinata is written in Rust with [GPUI](https://www.gpui.rs/), so there is no
-web view. To build it from source you need Rust 1.99 or newer, and on Linux
+web view. To build it from source you need Rust 1.100 or newer, and on Linux
 the system packages listed in [Requirements](CONTRIBUTING.md#requirements).
 Then:
 
