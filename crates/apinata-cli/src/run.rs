@@ -1,7 +1,7 @@
 //! Finding the collection around a path, planning its requests and running them through core.
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -11,8 +11,8 @@ use apinata_core::{
     AuthorizeOptions, CancelHandle, Collection, ContextOptions, CookieJar, Environment,
     EnvironmentChoice, EnvironmentFile, ExecOptions, ExecutionMode, Executor, FileAccess,
     GlobalEnvironments, HttpVersion, ItemPath, IterationData, NetworkEntry, RequestResult,
-    RunEvent, RunOptions, RunPlan, ScriptOptions, SecretStore, SelectError, SessionLog,
-    StreamBound, StreamEnd, StreamLimits, TagFilter, TokenCache, VarContext,
+    RunEvent, RunOptions, RunPlan, ScriptFs, ScriptOptions, SecretStore, SelectError, SessionLog,
+    StreamBound, StreamEnd, StreamLimits, TagFilter, TokenCache, VarContext, check_write_folder,
 };
 
 use crate::import::{default_keychain, platform_store, secret_store};
@@ -450,7 +450,7 @@ pub async fn run(
             }
         })
     };
-    let mut options = base_options(args, data)
+    let mut options = base_options(args, data, target.collection.root())?
         .retries(args.retries)
         .retry_delay(Duration::from_millis(args.retry_delay))
         .retry_unsafe(args.retry_unsafe);
@@ -649,8 +649,13 @@ fn body_cap(args: &RunArgs) -> u64 {
 }
 
 /// The run options every CLI run shares, plain or under load: pacing, status checks, stream
-/// limits, data rows, scripts, CLI mode and token refetch. Retries, bail and counts are left out.
-pub(crate) fn base_options(args: &RunArgs, data: Option<IterationData>) -> RunOptions {
+/// limits, data rows, scripts and their grants, CLI mode and token refetch. Retries, bail and
+/// counts are left out. Errors when `--allow-fs-write` names a folder scripts may not write in.
+pub(crate) fn base_options(
+    args: &RunArgs,
+    data: Option<IterationData>,
+    root: &Path,
+) -> anyhow::Result<RunOptions> {
     // Zero lifts a bound; the core default would otherwise apply.
     let limits = StreamLimits::new()
         .max_duration((args.stream_max_time > 0).then(|| Duration::from_secs(args.stream_max_time)))
@@ -662,14 +667,37 @@ pub(crate) fn base_options(args: &RunArgs, data: Option<IterationData>) -> RunOp
         .scripts(
             ScriptOptions::new()
                 .enabled(!args.no_scripts)
-                .timeout(Duration::from_secs(args.script_timeout)),
+                .timeout(Duration::from_secs(args.script_timeout))
+                .packages(args.allow_packages)
+                .files(script_fs(args, root)?),
         )
         .execution_mode(ExecutionMode::Cli)
         .authorize(AuthorizeOptions::new().refetch(args.refetch_tokens));
     if let Some(data) = data {
         options = options.iterations(data);
     }
-    options
+    Ok(options)
+}
+
+/// The file access the flags grant scripts; a write folder implies reading. The folder is
+/// taken relative to the collection root, a leading `./` dropped, and checked before any send.
+fn script_fs(args: &RunArgs, root: &Path) -> anyhow::Result<ScriptFs> {
+    let Some(given) = &args.allow_fs_write else {
+        return Ok(if args.allow_fs {
+            ScriptFs::Read
+        } else {
+            ScriptFs::Off
+        });
+    };
+    let shown = given.display();
+    if given.has_root() || given.is_absolute() {
+        bail!("--allow-fs-write {shown}: give the folder relative to the collection root");
+    }
+    let mut parts = given.components().peekable();
+    parts.next_if_eq(&Component::CurDir);
+    let dir: PathBuf = parts.collect();
+    check_write_folder(root, &dir).map_err(|e| anyhow!("--allow-fs-write {shown}: {e}"))?;
+    Ok(ScriptFs::ReadWrite(dir))
 }
 
 /// The rows of the `--csv-file-path` or `--json-file-path` file, if either was given. A relative

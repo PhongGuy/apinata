@@ -61,7 +61,7 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
     }
     note_untested(&target.plan);
     let exec = Arc::new(Executor::new(base_exec(args))?);
-    let options = base_options(args, data_file(args)?);
+    let options = base_options(args, data_file(args)?, target.collection.root())?;
     let users = args
         .users
         .expect("main dispatches here only when --users is given") as usize;

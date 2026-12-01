@@ -1523,6 +1523,15 @@ pub struct RunArgs {
     /// such a file is refused and nothing is sent.
     #[arg(long)]
     pub allow_outside_files: bool,
+    /// Let scripts load packages from the collection's node_modules folder.
+    #[arg(long)]
+    pub allow_packages: bool,
+    /// Let scripts read files inside the collection folder.
+    #[arg(long)]
+    pub allow_fs: bool,
+    /// Also let scripts create, change and delete files inside DIR, relative to the collection root.
+    #[arg(long, value_name = "DIR")]
+    pub allow_fs_write: Option<PathBuf>,
     /// Do not store or send cookies between requests in this run.
     #[arg(long)]
     pub disable_cookies: bool,

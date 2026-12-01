@@ -105,6 +105,7 @@ mod cli_run_retry;
 mod cli_run_timeout;
 mod cli_runner_options;
 mod cli_save_example;
+mod cli_script_capabilities;
 mod cli_script_web;
 mod cli_scripts;
 mod cli_search;
