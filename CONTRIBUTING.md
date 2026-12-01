@@ -23,7 +23,7 @@ over the line. The steps are under
 
 ## Requirements
 
-- Rust 1.99 or newer (the `rust-version` in `Cargo.toml`), with `rustfmt` and
+- Rust 1.100 or newer (the `rust-version` in `Cargo.toml`), with `rustfmt` and
   `clippy`.
 - On Debian or Ubuntu, the system packages CI installs:
 
