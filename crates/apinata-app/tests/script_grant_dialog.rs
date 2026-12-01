@@ -330,6 +330,22 @@ fn enter_before_the_reveal_runs_without_grants(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn enter_before_the_reveal_never_grants_even_when_the_default_would(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let mut ask = grant_ask();
+    ask.default = 0;
+    let rx = cx
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(1));
+}
+
+#[gpui_kit::test]
 fn the_trust_question_offers_no_granted_run_until_the_reveal(cx: &mut TestAppContext) {
     let col = write_tree(&[("opencollection.yml", ROOT)]);
     let s = started(cx, &col);

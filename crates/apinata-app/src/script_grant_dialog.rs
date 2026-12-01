@@ -261,8 +261,9 @@ pub fn grant_ask_for(view: &GrantView) -> Ask {
 }
 
 /// Opens `ask`'s title, detail and choices over a scrolling body listing `view`, on the next
-/// effect cycle, as `confirm::ask` does. Enter answers `ask.default`, Escape `ask.cancel`. The
-/// receiver yields the chosen index once.
+/// effect cycle, as `confirm::ask` does. Enter answers `ask.default` (`ask.cancel` while a
+/// granting default is hidden behind the reveal), Escape `ask.cancel`. The receiver yields
+/// the chosen index once.
 pub fn open(
     ask: Ask,
     view: GrantView,
@@ -320,11 +321,22 @@ pub fn open(
                 }
             };
             // Enter closes at once like the buttons, so focus returns before the answer moves it.
+            // Before the reveal it may only answer a choice the footer shows, so never a grant.
             let enter = {
                 let tx = tx.clone();
-                let default = ask.default;
+                let revealed = Rc::clone(&revealed);
+                let (default, cancel) = (ask.default, ask.cancel);
+                let grants = ask
+                    .choices
+                    .get(default)
+                    .is_some_and(|c| GRANTING.contains(&c.id));
                 move |_: &_, window: &mut Window, cx: &mut App| {
-                    let _ = tx.try_send(default);
+                    let ix = if grants && !revealed.get() {
+                        cancel
+                    } else {
+                        default
+                    };
+                    let _ = tx.try_send(ix);
                     window.close_dialog(cx);
                     false
                 }
