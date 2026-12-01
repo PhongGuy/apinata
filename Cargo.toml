@@ -55,7 +55,7 @@ aws-lc-rs = "1.18"
 tempfile = "3"
 dirs = "7"
 cookie_store = "=0.22.1"
-cookie = { version = "=0.18.2", default-features = false }
+cookie = { version = "=0.18.3", default-features = false }
 publicsuffix = "=2.3.0"
 time = { version = "0.3", default-features = false, features = ["std"] }
 # Reads the peer certificate of an https hop; the version the lock already holds.
