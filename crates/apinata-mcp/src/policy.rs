@@ -38,6 +38,8 @@ enum Route<'a> {
     Proxy(&'a str),
     /// The host is the address a host override maps this name to.
     Mapped(&'a str),
+    /// The host serves, or redirects, the PAC file that picks the hop's proxy.
+    Pac,
 }
 
 /// The trust file as last read, shared by the tools and the executor's host-policy closure.
@@ -141,6 +143,7 @@ impl HostTrust {
                 redactor.scrub_host(name)
             ),
             Route::Direct => format!("host `{shown_host}`{at}"),
+            Route::Pac => format!("PAC file host `{shown_host}`{at}"),
         };
         // The name is context for the person approving; a name the redactor would change
         // might hold a secret, so it is not filed at all.
@@ -191,7 +194,26 @@ impl HostTrust {
         label: &str,
         inbox: Option<&ApprovalInbox>,
     ) -> String {
-        self.refuse_reach(host, Some(hop), false, label, inbox, &sent_before(hop))
+        self.refuse_reach(
+            host,
+            Some(hop),
+            Route::Direct,
+            label,
+            inbox,
+            &sent_before(hop),
+        )
+    }
+
+    /// The answer to a fetch whose PAC file host, or a redirect of its download, the host policy
+    /// refused at redirect `hop`, filed like a refused send's PAC host under `label`.
+    pub(crate) fn refuse_pac_fetch(
+        &self,
+        host: &str,
+        hop: usize,
+        label: &str,
+        inbox: Option<&ApprovalInbox>,
+    ) -> String {
+        self.refuse_reach(host, Some(hop), Route::Pac, label, inbox, &sent_before(hop))
     }
 
     /// Whether git may reach `host` for a pull or push, reading the trust file afresh first.
@@ -211,25 +233,25 @@ impl HostTrust {
         inbox: Option<&ApprovalInbox>,
         nothing: &str,
     ) -> String {
-        self.refuse_reach(host, None, proxy, label, inbox, nothing)
+        let route = if proxy {
+            Route::Proxy(host)
+        } else {
+            Route::Direct
+        };
+        self.refuse_reach(host, None, route, label, inbox, nothing)
     }
 
     fn refuse_reach(
         &self,
         host: &str,
         hop: Option<usize>,
-        proxy: bool,
+        route: Route<'_>,
         label: &str,
         inbox: Option<&ApprovalInbox>,
         nothing: &str,
     ) -> String {
         self.refresh();
         let none = Redactor::default();
-        let route = if proxy {
-            Route::Proxy(host)
-        } else {
-            Route::Direct
-        };
         let message = self.untrusted(hop, host, route, label, inbox, &none, nothing);
         // The approval is per host, not per tool, so the user should know what it unlocks.
         if message.contains("retry after the user approves") {
@@ -285,6 +307,15 @@ impl HostTrust {
                     &sent_before(*hop),
                 )
             }
+            ExecError::PacNotAllowed { hop, host, .. } => self.untrusted(
+                Some(*hop),
+                host,
+                Route::Pac,
+                request,
+                inbox,
+                redactor,
+                &sent_before(*hop),
+            ),
             ExecError::HostOverrideViaProxy { hop, host, .. } => format!(
                 "host `{host}` (hop {hop}) has a host override but goes through a proxy, which \
                  ignores it; {}. Turn the proxy off for this collection or remove \
@@ -364,6 +395,23 @@ mod tests {
             pending[0].proxy.as_deref(),
             Some("http://proxy.corp.example:3128")
         );
+    }
+
+    #[test]
+    fn a_refused_pac_host_files_an_approval_that_names_it() {
+        let (state, root) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let inbox = ApprovalInbox::new(state.path().join("approvals"));
+        let trust = HostTrust::new(root.path(), Some(&state.path().join("trusted-hosts.json")));
+        let err = ExecError::pac_not_allowed(0, "pac.corp.example");
+        let message = trust.refusal(&err, "r.yml", Some(&inbox), &Redactor::default());
+        assert!(
+            message.contains("PAC file host `pac.corp.example` (hop 0) is not trusted"),
+            "{message}"
+        );
+        assert!(message.contains("Approval requested"), "{message}");
+        let pending = inbox.pending().unwrap();
+        assert_eq!(pending[0].host, "pac.corp.example");
+        assert_eq!(pending[0].proxy, None);
     }
 
     #[test]

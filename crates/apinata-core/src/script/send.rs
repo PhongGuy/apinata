@@ -116,7 +116,9 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
 /// Keeps a host policy refusal of `error` on the send's state, once per host and proxy.
 pub(super) fn record_refusal(state: &HostState, error: &ExecError) {
     let key = |e: &ExecError| match e {
-        ExecError::HostNotAllowed { host, .. } => Some((host.clone(), None)),
+        ExecError::HostNotAllowed { host, .. } | ExecError::PacNotAllowed { host, .. } => {
+            Some((host.clone(), None))
+        }
         ExecError::ProxyNotAllowed { host, proxy, .. } => Some((host.clone(), Some(proxy.clone()))),
         _ => None,
     };

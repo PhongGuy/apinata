@@ -40,9 +40,9 @@ impl LoadGate {
 /// its script sends; the engine stops the run on it.
 pub(crate) fn gate_refusal(result: &RequestResult) -> Option<String> {
     let refused = |e: &ExecError| match e {
-        ExecError::HostNotAllowed { host, .. } | ExecError::ProxyNotAllowed { host, .. } => {
-            Some(host.clone())
-        }
+        ExecError::HostNotAllowed { host, .. }
+        | ExecError::ProxyNotAllowed { host, .. }
+        | ExecError::PacNotAllowed { host, .. } => Some(host.clone()),
         _ => None,
     };
     let in_error = match &result.error {

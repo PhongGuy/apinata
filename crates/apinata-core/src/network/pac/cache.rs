@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::OnceCell;
 
+use super::fetch::FetchFailure;
+
 /// The time source, injectable so tests can move it by hand.
 pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
@@ -13,7 +15,7 @@ pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 pub(crate) const TTL: Duration = Duration::from_secs(300);
 
 /// The fetch outcome shared by every caller that asked while it was in flight.
-type Shared = Arc<OnceCell<Result<Arc<str>, String>>>;
+type Shared = Arc<OnceCell<Result<Arc<str>, FetchFailure>>>;
 
 struct Entry {
     started: Instant,
@@ -21,7 +23,7 @@ struct Entry {
 }
 
 /// Fetched scripts by normalised source. An entry lives `TTL` from when its fetch started;
-/// concurrent callers share one fetch; a failed fetch leaves no entry.
+/// concurrent callers share one fetch; a failed or refused fetch leaves no entry.
 pub(crate) struct PacCache {
     clock: Clock,
     entries: Mutex<HashMap<String, Entry>>,
@@ -37,10 +39,10 @@ impl PacCache {
     }
 
     /// The script for `key`, running `fetch` only when no live entry exists.
-    pub(crate) async fn get<F, Fut>(&self, key: &str, fetch: F) -> Result<Arc<str>, String>
+    pub(crate) async fn get<F, Fut>(&self, key: &str, fetch: F) -> Result<Arc<str>, FetchFailure>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<String, String>>,
+        Fut: Future<Output = Result<String, FetchFailure>>,
     {
         // Pick the live entry or start a fresh one under the lock, then await outside it.
         // Waiters share the cell; if its initialiser is dropped, the next waiter fetches.
@@ -121,14 +123,16 @@ mod tests {
     fn counted(
         calls: &Arc<AtomicUsize>,
         answer: Result<&'static str, &'static str>,
-    ) -> impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+    ) -> impl FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<String, FetchFailure>> + Send>>
     {
         let calls = Arc::clone(calls);
         move || {
             Box::pin(async move {
                 calls.fetch_add(1, SeqCst);
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                answer.map(str::to_owned).map_err(str::to_owned)
+                answer
+                    .map(str::to_owned)
+                    .map_err(|e| FetchFailure::Failed(e.to_owned()))
             })
         }
     }
@@ -176,7 +180,7 @@ mod tests {
         let stalled = Arc::clone(&calls);
         let first = cache.get("k", move || async move {
             stalled.fetch_add(1, SeqCst);
-            std::future::pending::<Result<String, String>>().await
+            std::future::pending::<Result<String, FetchFailure>>().await
         });
         // Start the stalled fetch, then drop it as a cancelled send would.
         assert!(
@@ -196,7 +200,7 @@ mod tests {
         let cache = PacCache::new(Arc::new(Instant::now));
         let calls = Arc::new(AtomicUsize::new(0));
         let failed = cache.get("k", counted(&calls, Err("down"))).await;
-        assert_eq!(failed.as_deref(), Err(&"down".to_owned()));
+        assert_eq!(failed, Err(FetchFailure::Failed("down".to_owned())));
         assert_eq!(
             cache.get("k", counted(&calls, Ok("a"))).await.as_deref(),
             Ok("a")

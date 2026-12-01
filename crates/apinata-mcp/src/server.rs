@@ -521,6 +521,10 @@ impl ApinataServer {
                 self.trust
                     .refuse_fetch(&host, hop, FETCH_LABEL, self.inbox.as_ref())
             }
+            FetchError::PacNotAllowed { host, hop } => {
+                self.trust
+                    .refuse_pac_fetch(&host, hop, FETCH_LABEL, self.inbox.as_ref())
+            }
             other => format!("cannot fetch {what}: {other}"),
         })
     }

@@ -434,6 +434,80 @@ async fn the_host_policy_judges_the_proxy_too() {
     );
 }
 
+// Linux dials 0.0.0.0 on the local machine, yet the policy judges it as a non-local host, so
+// it stands in for a remote PAC host while every byte stays on this machine.
+const AWAY: &str = "0.0.0.0";
+
+/// A server whose `/proxy.pac` answers `DIRECT`, expecting `hits` fetches.
+async fn pac_server(hits: u64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/proxy.pac"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("function FindProxyForURL(url, host) { return \"DIRECT\"; }"),
+        )
+        .expect(hits)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn pac_at(url: &str) -> GlobalProxy {
+    GlobalProxy::Pac {
+        source: PacSource::parse(url, None).expect("source"),
+    }
+}
+
+#[tokio::test]
+async fn an_untrusted_pac_host_is_refused_before_its_file_is_fetched() {
+    let origin = origin().await;
+    let pac = pac_server(0).await;
+    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let o = through(pac_at(&away)).host_policy(|_| false);
+    let got = fetch_source(&format!("{}/spec", origin.uri()), &o).await;
+    assert_eq!(
+        got,
+        Err(FetchError::PacNotAllowed {
+            host: AWAY.into(),
+            hop: 0
+        })
+    );
+    assert!(
+        origin
+            .received_requests()
+            .await
+            .expect("recording")
+            .is_empty()
+    );
+    pac.verify().await;
+}
+
+#[tokio::test]
+async fn a_pac_download_redirected_to_an_untrusted_host_is_refused() {
+    let origin = origin().await;
+    let pac = pac_server(0).await;
+    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let first = MockServer::start().await;
+    redirect(&first, "/start.pac", &away).await;
+    let o = through(pac_at(&format!("{}/start.pac", first.uri()))).host_policy(|_| false);
+    let got = fetch_source(&format!("{}/spec", origin.uri()), &o).await;
+    assert_eq!(
+        got,
+        Err(FetchError::PacNotAllowed {
+            host: AWAY.into(),
+            hop: 0
+        })
+    );
+    assert!(
+        origin
+            .received_requests()
+            .await
+            .expect("recording")
+            .is_empty()
+    );
+    pac.verify().await;
+}
+
 #[tokio::test]
 async fn an_unknown_ca_fails_and_a_given_ca_succeeds() {
     let server = tls_server(false).await;

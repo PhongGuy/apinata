@@ -27,7 +27,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{TreeEvent, TreeState, tree};
@@ -2950,6 +2950,20 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::extend_up))
             .on_action(cx.listener(Self::extend_down))
             .on_action(cx.listener(Self::open_row_menu))
+            // The kit's own Shift+F10 action outranks the tree's binding once focus is inside
+            // a row or the menu; there it still means the row menu, so a rename keeps typing
+            // and a second press closes the menu.
+            .capture_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                let in_tree = this
+                    .tree
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx);
+                if this.key_menu.is_some() || in_tree {
+                    cx.stop_propagation();
+                    this.open_row_menu(&OpenRowMenu, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::folder_settings))
             .on_action(cx.listener(Self::save_selected_draft))
             .on_action(cx.listener(Self::close_selected_draft))

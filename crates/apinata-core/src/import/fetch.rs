@@ -138,6 +138,15 @@ pub enum FetchError {
         /// 0 for the given URL, then the number of redirects followed before this request.
         hop: usize,
     },
+    /// The host policy refused the host the PAC file is downloaded from, or a redirect of
+    /// that download, so nothing was fetched.
+    #[error("PAC file host `{host}` is not allowed (hop {hop})")]
+    PacNotAllowed {
+        /// The refused host, normalised.
+        host: String,
+        /// The redirects the fetch followed before the request that needed the PAC file.
+        hop: usize,
+    },
 }
 
 /// Fetches `url` with GET and returns the body. Only http and https URLs without a user name
@@ -195,8 +204,19 @@ async fn follow(
         // Under PAC the script picks this hop's proxy, after the target passed the policy.
         let rule = match rule {
             ProxyRule::Pac(source) => {
-                let fetch_opts =
+                // Under a policy the PAC file's host is judged first, cached script or not, and
+                // its download may follow redirects only to hosts that pass too.
+                let pac_refused = |host| FetchError::PacNotAllowed { host, hop };
+                let mut fetch_opts =
                     FetchOptions::new(opts.insecure, opts.ca_file.clone(), opts.keep_default_roots);
+                if let Some(policy) = &opts.host_policy {
+                    if let Ok(pac_url) = Url::parse(source.as_str())
+                        && pac_url.scheme() != "file"
+                    {
+                        judge(&pac_url, policy).map_err(pac_refused)?;
+                    }
+                    fetch_opts = fetch_opts.gated(Arc::clone(policy), Arc::new(SystemLookup));
+                }
                 let (proxy, _line) = resolve_hop(
                     &PAC_CACHE,
                     source,
@@ -204,7 +224,8 @@ async fn follow(
                     &url,
                     &mut PacSend::default(),
                 )
-                .await;
+                .await
+                .map_err(pac_refused)?;
                 match proxy {
                     Some(proxy) => ProxyRule::Custom {
                         proxy,
