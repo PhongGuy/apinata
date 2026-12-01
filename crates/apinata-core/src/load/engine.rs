@@ -151,7 +151,11 @@ pub async fn run_load(
     // The channel closes once every user has dropped its sender, which ends the loop.
     drop(tx);
     let mut aggregator = Aggregator::new(items);
-    let deadline = start + load.duration.unwrap_or(FAR);
+    // A duration past what the clock can schedule is as good as none, so it waits out FAR.
+    let deadline = load
+        .duration
+        .and_then(|d| start.checked_add(d))
+        .unwrap_or(start + FAR);
     let mut ticks = tokio::time::interval_at(start + load.tick, load.tick);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let deadline_sleep = tokio::time::sleep_until(deadline);
