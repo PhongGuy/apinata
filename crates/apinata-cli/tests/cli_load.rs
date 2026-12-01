@@ -138,6 +138,30 @@ async fn iterations_are_a_total_across_users() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_folder_warns_in_a_load_run_only() {
+    const WARNING: &str = "warning: --allow-fs-write has no effect in a load run";
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    std::fs::create_dir(dir.path().join("out")).unwrap();
+    let (code, _, stderr) = load(
+        dir.path(),
+        &[
+            "--users",
+            "1",
+            "--iterations",
+            "1",
+            "--allow-fs-write",
+            "out",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains(WARNING), "{stderr}");
+    let (code, _, stderr) = load(dir.path(), &["--allow-fs-write", "out"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains(WARNING), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_done_when_command_runs_for_its_duration_and_prints_the_text_report() {
     let s = server().await;
     let dir = collection(&format!("{}/ok", s.uri()), 2);

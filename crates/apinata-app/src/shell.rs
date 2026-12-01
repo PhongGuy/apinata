@@ -59,9 +59,9 @@ use crate::git_status::{GitChanges, branch_text};
 use crate::global_env_editor::open_global_env_editor;
 use crate::history_palette::{OpenHistory, OpenHistoryEntry, OpenHistoryFailure};
 use crate::keymap::{
-    NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments, ResetZoom,
-    RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleOrientation,
-    ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
+    NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
+    OpenScriptSettings, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
+    ToggleConsole, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::mock_server::{MOCK_TIP, MockState};
 use crate::palette::{GoToRequest, OpenCommandPalette, OpenRequest, SwitchTab};
@@ -1476,14 +1476,38 @@ impl Shell {
             .update(cx, |w, cx| w.open_settings(&root, TabKind::Collection, cx));
     }
 
+    // Opens the Script trust settings of the current collection, refusing a scratch one as the
+    // plain settings action does.
+    fn open_script_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.read(cx).current_root() else {
+            return;
+        };
+        if crate::scratch::refuse(&self.workspace, &root, window, cx) {
+            return;
+        }
+        let section = crate::config_editor::ConfigSection::Scripts;
+        self.open_settings_section(&root, section, window, cx);
+    }
+
     /// Opens the settings of the open collection at `root` on its AI access tab.
     pub fn open_ai_access(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let section = crate::config_editor::ConfigSection::Hosts;
+        self.open_settings_section(root, section, window, cx);
+    }
+
+    // Opens the settings of the open collection at `root`, then shows `section` in it.
+    fn open_settings_section(
+        &mut self,
+        root: &Path,
+        section: crate::config_editor::ConfigSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tab =
             (self.workspace).update(cx, |w, cx| w.open_settings(root, TabKind::Collection, cx));
         if let Some(tab) = tab {
-            self.tab_area.update(cx, |t, cx| {
-                t.show_config_section(tab, crate::config_editor::ConfigSection::Hosts, window, cx)
-            });
+            self.tab_area
+                .update(cx, |t, cx| t.show_config_section(tab, section, window, cx));
         }
     }
 
@@ -3218,6 +3242,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenCollectionSettings, window, cx| {
                 this.open_collection_settings(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenScriptSettings, window, cx| {
+                this.open_script_settings(window, cx)
             }))
             .on_action(cx.listener(|this, _: &RunCollection, window, cx| {
                 this.run_current(false, window, cx)

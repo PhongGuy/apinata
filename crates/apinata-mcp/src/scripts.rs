@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use apinata_core::{
-    ApprovalInbox, Filing, RequestResult, ScriptDecision, ScriptOptions, ScriptTextKind,
-    ScriptTrust, Verdict,
+    ApprovalInbox, Filing, RequestResult, ScriptCapability, ScriptDecision, ScriptOptions,
+    ScriptTextKind, ScriptTrust, Verdict,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,10 @@ const NEEDS_APPROVAL: &str = "scripts need approval in the Apinata app; retry af
                               approves. Nothing was sent; set skip_scripts to send without them.";
 const BLOCKED: &str = "scripts are turned off for this collection in the Apinata app; nothing \
                        was sent. Set skip_scripts to send without them.";
+const NO_PACKAGES: &str = "packages are not available to scripts over MCP; run the request from \
+                           the Apinata app or the apinata CLI";
+const NO_FILES: &str = "file access is not available to scripts over MCP; run the request from \
+                        the Apinata app or the apinata CLI";
 
 /// One script test, or one entry standing for a script that failed or could not run.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -65,6 +69,7 @@ pub(crate) fn gate(
     if skip {
         return Ok(ScriptOptions::new());
     }
+    // Packages and file access stay off over MCP whatever the trust file grants.
     // An unreadable or missing trust path never runs a script; it is not refiled either.
     let store = match trust.map(ScriptTrust::load) {
         Some(Ok(store)) => store,
@@ -108,6 +113,22 @@ pub(crate) fn gate(
         Some(Err(e)) => Err(not_filed(&e.to_string())),
         None => Err(not_filed("no data directory")),
     }
+}
+
+/// One fixed sentence per capability the result's scripts were refused, in first-seen order.
+pub(crate) fn capability_notes(result: &RequestResult) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    for refusal in result.capability_refusals() {
+        let note = match refusal.capability() {
+            ScriptCapability::Packages => NO_PACKAGES,
+            ScriptCapability::Files => NO_FILES,
+            _ => continue,
+        };
+        if !notes.iter().any(|n| n == note) {
+            notes.push(note.to_owned());
+        }
+    }
+    notes
 }
 
 /// `r`'s script tests in the tool's shape; a fail carries its detail, a skip its reason.

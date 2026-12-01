@@ -1723,11 +1723,12 @@ impl ApinataServer {
         }
         // A host refused to a script's own send is asked for like a refused send's host.
         let seen = self.seen();
-        let asked: Vec<String> = result
+        let mut asked: Vec<String> = result
             .script_refusals()
             .iter()
             .map(|e| script_refusal(&self.trust.refusal(e, &item, self.inbox.as_ref(), &seen)))
             .collect();
+        asked.extend(scripts::capability_notes(&result));
         if let Some(response) = &result.response {
             // Kept as received with the secrets known now, so a later save_example can scrub it.
             let mut derived = result.derived_credentials().to_vec();

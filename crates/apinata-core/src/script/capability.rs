@@ -79,4 +79,53 @@ impl CapabilityRefusal {
     pub fn reason(&self) -> RefusalReason {
         self.reason
     }
+
+    /// The command-line flag that would have allowed this, as a hint line; `None` when no flag helps.
+    pub fn cli_hint(&self) -> Option<&'static str> {
+        use RefusalReason::*;
+        use ScriptCapability::*;
+        match (self.capability, self.reason) {
+            (Packages, NotGranted) => {
+                Some("pass --allow-packages to let scripts load packages from node_modules")
+            }
+            (Files, NotGranted) => {
+                Some("pass --allow-fs to let scripts read files in the collection")
+            }
+            (Files, ReadOnly) => {
+                Some("pass --allow-fs-write <DIR> to let scripts write inside DIR")
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hint(capability: ScriptCapability, reason: RefusalReason) -> Option<&'static str> {
+        CapabilityRefusal::new(capability, ScriptPhase::PreRequest, reason).cli_hint()
+    }
+
+    #[test]
+    fn each_refusal_a_flag_fixes_names_that_flag() {
+        use RefusalReason::*;
+        use ScriptCapability::*;
+        assert_eq!(
+            hint(Packages, NotGranted),
+            Some("pass --allow-packages to let scripts load packages from node_modules")
+        );
+        assert_eq!(
+            hint(Files, NotGranted),
+            Some("pass --allow-fs to let scripts read files in the collection")
+        );
+        assert_eq!(
+            hint(Files, ReadOnly),
+            Some("pass --allow-fs-write <DIR> to let scripts write inside DIR")
+        );
+        for reason in [Path, Secret, Limit] {
+            assert_eq!(hint(Files, reason), None, "{reason:?}");
+            assert_eq!(hint(Packages, reason), None, "{reason:?}");
+        }
+    }
 }

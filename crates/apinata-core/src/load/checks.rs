@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     use crate::load::testkit::{ROOT, ok_server, open_plan, req, write_tree};
     use crate::{
-        CancelHandle, ContextOptions, ExecOptions, Executor, ItemPath, Outcome, RunError,
+        CancelHandle, ContextOptions, ExecOptions, Executor, ItemPath, Outcome, RunError, ScriptFs,
         ScriptOptions, send_one,
     };
     use std::sync::Arc;
@@ -302,5 +302,67 @@ mod tests {
             "{:?}",
             result.error
         );
+    }
+
+    fn scripted(code: &str) -> String {
+        format!(
+            "runtime:\n  scripts:\n    - type: before-request\n      code: |-\n        {code}\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn an_fs_write_under_load_errors_the_send_even_when_caught() {
+        let server = ok_server().await;
+        let cases = [
+            (
+                "try { require('fs').writeFileSync('out/a.txt', 'x') } catch (e) {}",
+                "fs.writeFileSync",
+            ),
+            (
+                "try { await require('fs').promises.writeFile('out/a.txt', 'x') } catch (e) {}",
+                "fs.promises.writeFile",
+            ),
+        ];
+        for (code, name) in cases {
+            let dir = one(&format!("{}/a", server.uri()), &scripted(code));
+            std::fs::create_dir(dir.path().join("out")).unwrap();
+            let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+            let opts = RunOptions::new()
+                .scripts(
+                    ScriptOptions::new()
+                        .enabled(true)
+                        .files(ScriptFs::ReadWrite("out".into())),
+                )
+                .under_load();
+            let exec = Arc::new(Executor::new(ExecOptions::new()).unwrap());
+            let path = plan.items().next().unwrap().clone();
+            let request = plan.requests().next().unwrap();
+            let result = send_one(path, request, &ctx, &exec, &opts, &CancelHandle::new()).await;
+            assert_eq!(result.outcome, Outcome::Errored, "{name}: {result:?}");
+            assert!(
+                matches!(&result.error, Some(RunError::Script { message, .. })
+                    if message.contains(&format!("{name} is not allowed in a load run"))),
+                "{name}: {:?}",
+                result.error
+            );
+            assert!(!dir.path().join("out/a.txt").exists(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_fs_read_under_load_still_works() {
+        let server = ok_server().await;
+        let code = "if (require('fs').readFileSync('data.txt', 'utf8') !== 'd') throw new Error('bad read')";
+        let dir = one(&format!("{}/a", server.uri()), &scripted(code));
+        std::fs::write(dir.path().join("data.txt"), "d").unwrap();
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        let opts = RunOptions::new()
+            .scripts(ScriptOptions::new().enabled(true).files(ScriptFs::Read))
+            .under_load();
+        let exec = Arc::new(Executor::new(ExecOptions::new()).unwrap());
+        let path = plan.items().next().unwrap().clone();
+        let request = plan.requests().next().unwrap();
+        let result = send_one(path, request, &ctx, &exec, &opts, &CancelHandle::new()).await;
+        assert_eq!(result.outcome, Outcome::Passed, "{result:?}");
     }
 }
