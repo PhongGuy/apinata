@@ -12,9 +12,9 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
     ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, OAuth2Error, Outcome, RunError, RunEvent, RunOptions, RuntimeVars,
-    SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore, SyncDirection, TokenCache,
-    assertion_sensitive_values, introspect, request_secrets, script_texts, send_one,
+    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RunError, RunEvent, RunOptions,
+    RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore, SyncDirection,
+    TokenCache, assertion_sensitive_values, introspect, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -2204,7 +2204,7 @@ impl ApinataServer {
     async fn run_load(
         &self,
         Parameters(args): Parameters<LoadArgs>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<LoadResult>, String> {
         let Ok(_slot) = self.load_slot.try_lock() else {
             return Err(
@@ -2280,17 +2280,62 @@ impl ApinataServer {
                 let seen = Arc::clone(&self.seen);
                 Arc::new(move |req| run::host_guard(req, &seen))
             });
-        let report = apinata_core::run_load(
+        let users = args.users;
+        let total = args.duration_secs as f64;
+        // A client cancel fires the run's handle, which stops every user's sends.
+        let cancel = CancelHandle::new();
+        let watcher = {
+            let (ct, cancel) = (context.ct.clone(), cancel.clone());
+            tokio::spawn(async move {
+                ct.cancelled().await;
+                cancel.cancel();
+            })
+        };
+        // The runner ticks from a synchronous callback; a channel carries each snapshot to
+        // this task, which sends it on as a progress notification.
+        let (tx, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+        let on_event = Box::new(move |event: LoadEvent| {
+            if let LoadEvent::Tick(snapshot) = event {
+                let _ = tx.send(snapshot);
+            }
+        });
+        let running = tokio::spawn(apinata_core::run_load(
             plan,
             ctx,
             exec,
             run_options,
             load_options,
-            CancelHandle::new(),
-            Box::new(|_| {}),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+            cancel,
+            on_event,
+        ));
+        let token = context.meta.get_progress_token();
+        // Progress counts whole seconds and never repeats one, so it only ever rises.
+        let mut last_sent = None;
+        while let Some(s) = ticks.recv().await {
+            let Some(token) = &token else { continue };
+            let secs = s.elapsed.as_secs();
+            if last_sent == Some(secs) {
+                continue;
+            }
+            last_sent = Some(secs);
+            let message = self.seen().scrub(&load::tick_message(
+                s.active_users,
+                users,
+                s.counts.sent,
+                s.counts.errored,
+                s.elapsed,
+                s.latency.p95,
+            ));
+            let progress = ProgressNotificationParam::new(token.clone(), secs as f64)
+                .with_total(total)
+                .with_message(message);
+            let _ = context.peer.notify_progress(progress).await;
+        }
+        watcher.abort();
+        let report = running
+            .await
+            .map_err(|_| PANICKED.to_owned())?
+            .map_err(|e| e.to_string())?;
         let parsed = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
         Ok(Json(LoadResult(parsed)))
     }

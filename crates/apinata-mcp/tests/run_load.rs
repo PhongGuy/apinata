@@ -206,3 +206,45 @@ async fn a_fronted_host_header_is_refused_per_request() {
     assert_eq!(report["errors"][0]["kind"], "refused", "{report}");
     assert!(s.received_requests().await.expect("recorded").is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_tick_reports_progress() {
+    let s = ok_mock().await;
+    let server = start_one(&request("r", 1, "GET", &format!("{}/ok", s.uri()))).await;
+    server
+        .ok(
+            "run_load",
+            json!({"path": "", "users": 2, "duration_secs": 3, "delay_ms": 10}),
+        )
+        .await;
+    let progress = server.progress();
+    assert!(!progress.is_empty(), "no progress");
+    for pair in progress.windows(2) {
+        assert!(pair[1].progress > pair[0].progress, "{progress:?}");
+    }
+    let last = progress.last().expect("one");
+    assert_eq!(last.total, Some(3.0));
+    let message = last.message.as_deref().expect("message");
+    assert!(message.contains("/2 users, "), "{message}");
+    assert!(message.contains(" sent, "), "{message}");
+    assert!(message.contains(" errored, p95 "), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_cancel_stops_the_users() {
+    let s = ok_mock().await;
+    let server = start_one(&request("r", 1, "GET", &format!("{}/ok", s.uri()))).await;
+    let handle = server
+        .start_call(
+            "run_load",
+            json!({"path": "", "users": 2, "duration_secs": 60, "delay_ms": 10}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    handle.cancel(None).await.expect("cancel sent");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = s.received_requests().await.expect("recorded").len();
+    assert!(after > 0);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(s.received_requests().await.expect("recorded").len(), after);
+}

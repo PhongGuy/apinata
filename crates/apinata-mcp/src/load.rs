@@ -118,8 +118,6 @@ pub(crate) fn local_only(hosts: &[String]) -> String {
 }
 
 /// One tick as a progress message (`LoadSnapshot` is non-exhaustive, so the caller passes its parts).
-// Read only by the tool's progress callback; until that forwards ticks, only the unit tests call it.
-#[allow(dead_code)]
 pub(crate) fn tick_message(
     active: usize,
     users: usize,
