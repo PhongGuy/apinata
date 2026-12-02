@@ -99,7 +99,8 @@ pub(super) fn requests(req: &ResolvedRequest) -> String {
             out.push_str("]\n");
             args.push("files=files".to_string());
         }
-        Body::File { path, .. } => {
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
             out.push_str(&format!(
                 "data = open({}, 'rb')\n",
                 literal(&path.to_string_lossy())
@@ -153,7 +154,7 @@ pub(super) fn http_client(req: &ResolvedRequest) -> String {
         .and_then(url_credentials)
         .filter(|_| !has("authorization"));
     let reads_file = match req.body() {
-        Body::File { .. } => true,
+        Body::File { .. } | Body::Bytes(_) => true,
         Body::Multipart(parts) => parts
             .iter()
             .any(|p| matches!(p.value(), PartValue::File(_))),
@@ -234,7 +235,10 @@ pub(super) fn http_client(req: &ResolvedRequest) -> String {
         Body::None => None,
         Body::Text(text) => Some(utf8(text)),
         Body::FormUrlEncoded(pairs) => Some(utf8(&form_payload(pairs))),
-        Body::File { path, .. } => Some(read_bytes(path)),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            Some(read_bytes(path))
+        }
         Body::Multipart(parts) => {
             let mut joined = String::from("b''.join([\n");
             for segment in multipart_segments(parts) {

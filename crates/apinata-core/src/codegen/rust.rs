@@ -148,10 +148,13 @@ pub(super) fn reqwest(req: &ResolvedRequest) -> String {
         Body::None => None,
         Body::Text(text) => Some(("body", literal(text))),
         Body::FormUrlEncoded(pairs) => Some(("body", literal(&form_payload(pairs)))),
-        Body::File { path, .. } => Some((
-            "body",
-            format!("std::fs::File::open({})?", literal(&path.to_string_lossy())),
-        )),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            Some((
+                "body",
+                format!("std::fs::File::open({})?", literal(&path.to_string_lossy())),
+            ))
+        }
         Body::Multipart(_) => Some(("multipart", "form".to_owned())),
     };
     if let Some((name, arg)) = body {

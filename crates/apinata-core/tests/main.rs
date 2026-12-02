@@ -477,6 +477,7 @@ mod script_run_request_paths;
 mod script_run_request_shared;
 mod script_runner;
 mod script_send;
+mod script_send_binary;
 mod script_set_cookie_rows;
 mod script_snippets;
 mod script_timeouts;

@@ -51,7 +51,7 @@ fn prelude(req: &ResolvedRequest, import: Option<&str>, body_name: &str) -> (Str
         out.push_str(&format!("// {note}\n"));
     }
     let reads_file = match req.body() {
-        Body::File { .. } => true,
+        Body::File { .. } | Body::Bytes(_) => true,
         Body::Multipart(parts) => parts
             .iter()
             .any(|p| matches!(p.value(), PartValue::File(_))),
@@ -140,7 +140,8 @@ fn prelude(req: &ResolvedRequest, import: Option<&str>, body_name: &str) -> (Str
             out.push_str(&format!("const {body_name} = form;\n"));
             true
         }
-        Body::File { path, .. } => {
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
             out.push_str(&format!(
                 "const {body_name} = fs.readFileSync({});\n",
                 literal(&path.to_string_lossy())
@@ -205,7 +206,7 @@ pub(super) fn node_http(req: &ResolvedRequest) -> String {
         );
     }
     let reads_file = match req.body() {
-        Body::File { .. } => true,
+        Body::File { .. } | Body::Bytes(_) => true,
         Body::Multipart(parts) => parts
             .iter()
             .any(|p| matches!(p.value(), PartValue::File(_))),
@@ -246,7 +247,10 @@ pub(super) fn node_http(req: &ResolvedRequest) -> String {
         Body::None => None,
         Body::Text(text) => Some(literal(text)),
         Body::FormUrlEncoded(pairs) => Some(literal(&form_payload(pairs))),
-        Body::File { path, .. } => Some(read(path)),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            Some(read(path))
+        }
         Body::Multipart(parts) => {
             let mut joined = String::from("Buffer.concat([\n");
             for segment in multipart_segments(parts) {
