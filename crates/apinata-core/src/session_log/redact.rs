@@ -1,7 +1,8 @@
 //! Redaction of secret values, in every form they take on the wire, before logging.
 
 use crate::secret_names::{
-    MIN_CHARS, base64_run_spans, contains_bytes, for_each_match, utf16_bytes, wide_spans,
+    MIN_CHARS, base64_run_spans, contains_bytes, for_each_match, utf16_bytes, wide_searched,
+    wide_spans,
 };
 use crate::shown::{Drawn, Shown};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
@@ -308,19 +309,22 @@ impl Redactor {
     /// The text length of the longest value printed as a byte list at its widest,
     /// `"999999":255,` per byte of its UTF-8 or UTF-16 copy.
     pub(crate) fn longest_listing(&self) -> usize {
-        let longest = self
-            .values
-            .iter()
-            .map(|v| v.len().max(2 * v.encode_utf16().count()));
+        let longest = (self.listed_values()).map(|v| v.len().max(2 * v.encode_utf16().count()));
         longest.max().unwrap_or(0).saturating_mul(13)
+    }
+
+    // The values a byte listing is trimmed by: those whose UTF-16 copies the byte search looks
+    // for, so a short ASCII value that only matches inside a longer run trims nothing.
+    fn listed_values(&self) -> impl Iterator<Item = &str> {
+        (self.values.iter().map(String::as_str)).filter(|v| wide_searched(v))
     }
 
     /// Where `text` starts to end in a byte listing that spells a prefix of a value, in UTF-8
     /// or UTF-16 and any ASCII case, so a cut can drop it; `None` when it does not.
     pub(crate) fn listed_prefix_start(&self, text: &str) -> Option<usize> {
         let mut targets: Vec<Vec<u8>> = Vec::new();
-        for v in &self.values {
-            for case in [v.clone(), v.to_ascii_lowercase(), v.to_ascii_uppercase()] {
+        for v in self.listed_values() {
+            for case in [v.to_owned(), v.to_ascii_lowercase(), v.to_ascii_uppercase()] {
                 targets.push(utf16_bytes(&case, false));
                 targets.push(utf16_bytes(&case, true));
                 targets.push(case.into_bytes());
@@ -598,12 +602,15 @@ fn hex_prefix_start(bytes: &[u8], targets: &[Vec<u8>]) -> Option<usize> {
             [pairs.concat(), pairs.join(" ")]
         })
         .collect();
-    (start..bytes.len())
-        .filter(|&k| bytes[k].is_ascii_hexdigit())
+    let lower = bytes[start..].to_ascii_lowercase();
+    (0..lower.len())
+        .filter(|&k| lower[k].is_ascii_hexdigit())
         .find(|&k| {
-            let tail = bytes[k..].to_ascii_lowercase();
-            listings.iter().any(|l| l.as_bytes().starts_with(&tail))
+            listings
+                .iter()
+                .any(|l| l.as_bytes().starts_with(&lower[k..]))
         })
+        .map(|k| start + k)
 }
 
 /// Whether `b` belongs to the standard or URL-safe base64 alphabet, padding included.

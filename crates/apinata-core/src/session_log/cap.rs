@@ -152,18 +152,19 @@ fn truncate_to(text: &mut String, cap: usize) {
     text.truncate(end);
 }
 
-/// Drops any trailing proper prefix of any form or byte listing of a value, repeatedly, since
-/// one trim can expose another.
+/// Drops any trailing proper prefix of any form, then of any byte listing of a value. The
+/// listing trim runs once: a zero can begin a UTF-16 value, so repeating it would eat a whole
+/// zero-filled listing one token at a time.
 fn trim_partial(r: &Redactor, text: &mut String) {
     if r.needles().is_empty() {
         return;
     }
-    loop {
+    trim_forms(r, text);
+    if let Some(start) = r.listed_prefix_start(text)
+        && start < text.len()
+    {
+        text.truncate(start);
         trim_forms(r, text);
-        match r.listed_prefix_start(text) {
-            Some(start) if start < text.len() => text.truncate(start),
-            _ => return,
-        }
     }
 }
 
@@ -679,8 +680,42 @@ mod tests {
         assert_eq!(stored, format!("ab [[re{}", marker(7, text.len() as u64)));
     }
 
-    // Generated filler never holds a digit or hex letter, so every listing stays its own run.
-    const PLAIN: &[char] = &['g', 'x', 'Z', ' ', '[', ']', '=', ':', 'é'];
+    /// A zero-filled Buffer as a script prints it, and the same bytes as a hex dump.
+    fn zero_listings(count: usize) -> [String; 2] {
+        let data = vec!["0"; count].join(",");
+        [
+            format!("{{\"type\":\"Buffer\",\"data\":[{data}]}}"),
+            "00".repeat(count),
+        ]
+    }
+
+    // A zero can begin a UTF-16 value, but a cut drops at most the one token it may have split.
+    #[test]
+    fn a_cut_zero_listing_keeps_its_zeros() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        for body in zero_listings(2000) {
+            let stored = cap_text(&r, &body, 1000);
+            let (kept, _, _) = split_marker(&stored).expect("cut");
+            assert!(kept.len() >= 1000 - 2, "{} of {body:.40}", kept.len());
+        }
+    }
+
+    #[test]
+    fn a_zero_listing_cut_at_the_console_cap_is_trimmed_quickly() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let cap = super::super::entry::CONSOLE_CAP;
+        for body in zero_listings(20_000) {
+            let started = std::time::Instant::now();
+            let stored = cap_text(&r, &body, cap);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            let (kept, _, _) = split_marker(&stored).expect("cut");
+            assert!(kept.len() >= cap - 2, "{}", kept.len());
+        }
+    }
+
+    // Filler holds no hex letter, so a listing stays its own run; its zeros and digits make
+    // short runs of their own for a cut to land in.
+    const PLAIN: &[char] = &['g', 'x', 'Z', ' ', '[', ']', '=', ':', 'é', '0', '7'];
 
     #[test]
     fn randomised_cuts_leave_no_byte_listing_of_a_secret() {
@@ -700,8 +735,11 @@ mod tests {
                 for _ in 0..1 + rng.below(6) {
                     text.push(PLAIN[rng.below(PLAIN.len())]);
                 }
+                // A separator keeps a filler digit from fusing with a listing's edge number.
                 let listings = byte_listings(&secrets[rng.below(secrets.len())]);
+                text.push([' ', ','][rng.below(2)]);
                 text.push_str(&listings[rng.below(3)]);
+                text.push([' ', ','][rng.below(2)]);
             }
             let cap = rng.below(text.len() + 4);
             let (stored, cut) = cap_bytes(&r, text.as_bytes(), cap);
