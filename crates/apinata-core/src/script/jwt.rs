@@ -4,6 +4,7 @@
 //! and hands asymmetric signatures to `crypto.rs`, so both modules hold one set of RSA and EC rules.
 //! Error strings name the algorithm or the problem, never the key or token text.
 
+use aws_lc_rs::hmac;
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
     ECDSA_P521_SHA512_FIXED_SIGNING, EcdsaKeyPair, EcdsaSigningAlgorithm,
@@ -12,7 +13,7 @@ use base64::Engine;
 use base64::alphabet::URL_SAFE;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, crypto};
+use jsonwebtoken::Algorithm;
 use rquickjs::Function;
 use serde_json::{Value, json};
 
@@ -121,7 +122,7 @@ fn curve_name(curve: Curve) -> &'static str {
     }
 }
 
-/// The crate algorithm for a supported name.
+/// The crate algorithm for a supported name; refuses the names Apinata does not sign.
 fn algorithm(alg: &str) -> Result<Algorithm, String> {
     let algorithm = match alg {
         "HS256" => Algorithm::HS256,
@@ -135,11 +136,22 @@ fn algorithm(alg: &str) -> Result<Algorithm, String> {
         "PS512" => Algorithm::PS512,
         "ES256" => Algorithm::ES256,
         "ES384" => Algorithm::ES384,
-        // The crate has no ES512; the value only matters for HMAC, ECDSA signs through crypto.rs.
+        // The crate has no ES512; the value is unused, ECDSA signs through crypto.rs.
         "ES512" => Algorithm::ES384,
         _ => return Err(format!("{alg} is not supported by Apinata")),
     };
     Ok(algorithm)
+}
+
+/// The HMAC key for an `HS*` name. Built here rather than through the crate, which refuses
+/// the empty secret Node signs with.
+fn hmac_key(alg: &str, secret: &[u8]) -> hmac::Key {
+    let digest = match alg {
+        "HS384" => hmac::HMAC_SHA384,
+        "HS512" => hmac::HMAC_SHA512,
+        _ => hmac::HMAC_SHA256,
+    };
+    hmac::Key::new(digest, secret)
 }
 
 fn unusable(alg: &str) -> String {
@@ -230,17 +242,15 @@ pub(crate) fn sign(
     payload: &str,
     key: &KeyInput,
 ) -> Result<String, String> {
-    let algorithm = algorithm(alg)?;
+    algorithm(alg)?;
     let input = format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(header),
         URL_SAFE_NO_PAD.encode(payload)
     );
     if alg.starts_with("HS") {
-        let key = EncodingKey::from_secret(key.bytes());
-        let signature =
-            crypto::sign(input.as_bytes(), &key, algorithm).map_err(|_| unusable(alg))?;
-        return Ok(format!("{input}.{signature}"));
+        let signature = hmac::sign(&hmac_key(alg, key.bytes()), input.as_bytes());
+        return Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)));
     }
     check_signing_key(alg, key)?;
     let (digest, dsa, padding) = scheme(alg);
@@ -250,22 +260,21 @@ pub(crate) fn sign(
 
 /// Ok(false) for a wrong signature, Err for a key that cannot be used with `alg`.
 pub(crate) fn verify(token: &str, alg: &str, key: &KeyInput) -> Result<bool, String> {
-    let algorithm = algorithm(alg)?;
-    let hmac = alg.starts_with("HS");
-    if !hmac && matches!(public_key(key)?, Public::Ed(_)) {
+    algorithm(alg)?;
+    let is_hmac = alg.starts_with("HS");
+    if !is_hmac && matches!(public_key(key)?, Public::Ed(_)) {
         return Err(NO_OPERATION.into());
     }
     let Some((input, signature)) = token.rsplit_once('.') else {
         return Ok(false);
     };
     // A signature that is not base64url cannot match; the crate would call it an error.
-    if hmac {
-        if URL_SAFE_NO_PAD.decode(signature).is_err() {
+    if is_hmac {
+        let Ok(raw) = URL_SAFE_NO_PAD.decode(signature) else {
             return Ok(false);
-        }
-        let key = DecodingKey::from_secret(key.bytes());
-        return crypto::verify(signature, input.as_bytes(), &key, algorithm)
-            .map_err(|_| unusable(alg));
+        };
+        let key = hmac_key(alg, key.bytes());
+        return Ok(hmac::verify(&key, input.as_bytes(), &raw).is_ok());
     }
     // Spare trailing bits are ignored as Node ignores them, where HMAC compares the text. Other
     // spellings Node's decoder forgives fail here, which only refuses.

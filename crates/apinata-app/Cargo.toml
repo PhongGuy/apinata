@@ -46,7 +46,7 @@ ropey = { version = "=2.0.0-beta.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png", "gif", "jpeg", "webp", "bmp"] }
 # Unused directly: turns on `debug-embed` for the kit's icon set, so debug builds carry
 # their SVGs instead of reading them from the cargo registry at runtime.
-rust-embed = { version = "=8.13.0", features = ["debug-embed"] }
+rust-embed = { version = "=8.14.0", features = ["debug-embed"] }
 
 # Plain build dependency: build.rs checks the target OS, which a cfg table cannot.
 [build-dependencies]
