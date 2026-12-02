@@ -11647,15 +11647,18 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "apinata-core",
+ "base64 0.23.1",
  "clap",
  "icns",
  "ico",
  "resvg 0.50.0",
+ "rustls-pki-types",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "webpki-root-certs",
  "yaml_serde",
 ]
 
