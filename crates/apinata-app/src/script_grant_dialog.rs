@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, InteractiveElement, ParentElement, ScrollHandle, SharedString,
+    App, Div, InteractiveElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, TestSupportExt, Window, div,
 };
 
@@ -301,24 +301,7 @@ pub fn open(
     let packages = ask.choices.iter().any(|c| PACKAGES.contains(&c.id));
     let note = view.reveal_note_for(packages);
     let revealed = Rc::new(Cell::new(note.is_none()));
-    let scripts: Vec<(
-        SharedString,
-        SharedString,
-        Option<SharedString>,
-        SharedString,
-    )> = view
-        .scripts
-        .into_iter()
-        .map(|s| {
-            let more = more_note(s.cut, s.more).map(Into::into);
-            (
-                s.head.into(),
-                s.lines.join("\n").into(),
-                more,
-                s.raw.join("\n").into(),
-            )
-        })
-        .collect();
+    let scripts = listed(view.scripts);
     let modules: Vec<SharedString> = view.modules.into_iter().map(Into::into).collect();
     let scroll = ScrollHandle::new();
     window.defer(cx, move |window, cx| {
@@ -387,75 +370,28 @@ pub fn open(
                 })
                 .collect();
             let last = buttons.pop();
-            let mono = cx.theme().mono_font_family.clone();
             let muted = cx.theme().muted_foreground;
-            let border = cx.theme().border;
-            let list =
-                v_flex()
-                    .gap_3()
-                    .children(
-                        scripts
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, (head, text, more, raw))| {
-                                let text = if shown { raw.clone() } else { text.clone() };
-                                let more = more.clone().filter(|_| !shown);
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .id(("script-grant-script", ix))
-                                            .test_support()
-                                            .aria_label(head.clone())
-                                            .text_size(crate::style::TEXT_SMALL)
-                                            .text_color(muted)
-                                            .child(head.clone()),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .id(("script-grant-code", ix))
-                                            .test_support()
-                                            .aria_label(text.clone())
-                                            .p_2()
-                                            .border_1()
-                                            .border_color(border)
-                                            .font_family(mono.clone())
-                                            .children(
-                                                text.split('\n')
-                                                    .map(|line| div().child(line.to_owned())),
-                                            ),
-                                    )
-                                    .when_some(more, |el, more| {
-                                        el.child(
-                                            div()
-                                                .id(("script-grant-more", ix))
-                                                .test_support()
-                                                .aria_label(more.clone())
-                                                .text_size(crate::style::TEXT_SMALL)
-                                                .text_color(muted)
-                                                .child(more),
-                                        )
-                                    })
-                            }),
-                    )
-                    .when(!modules.is_empty(), |el| {
-                        let head = div()
-                            .id("script-grant-modules")
-                            .test_support()
-                            .aria_label("Changed modules")
-                            .text_size(crate::style::TEXT_SMALL)
-                            .text_color(muted)
-                            .child("Changed modules");
-                        el.child(v_flex().gap_1().child(head).children(
-                            modules.iter().enumerate().map(|(ix, line)| {
-                                div()
-                                    .id(("script-grant-module", ix))
-                                    .test_support()
-                                    .aria_label(line.clone())
-                                    .child(line.clone())
-                            }),
-                        ))
-                    });
+            let list = script_list(&scripts, shown, cx).when(!modules.is_empty(), |el| {
+                let head = div()
+                    .id("script-grant-modules")
+                    .test_support()
+                    .aria_label("Changed modules")
+                    .text_size(crate::style::TEXT_SMALL)
+                    .text_color(muted)
+                    .child("Changed modules");
+                el.child(
+                    v_flex()
+                        .gap_1()
+                        .child(head)
+                        .children(modules.iter().enumerate().map(|(ix, line)| {
+                            div()
+                                .id(("script-grant-module", ix))
+                                .test_support()
+                                .aria_label(line.clone())
+                                .child(line.clone())
+                        })),
+                )
+            });
             dialog
                 .title(ask.title.clone())
                 .close_button(false)
@@ -471,28 +407,7 @@ pub fn open(
                             el.child(div().text_color(muted).child(detail))
                         })
                         .when_some(note.filter(|_| !shown), |el, note| {
-                            let revealed = Rc::clone(&revealed);
-                            let reveal = Button::new("script-grant-reveal")
-                                .solid_ring(cx)
-                                .label("Show the full scripts")
-                                .on_click(move |_, window, _| {
-                                    revealed.set(true);
-                                    window.refresh();
-                                });
-                            el.child(
-                                v_flex()
-                                    .gap_2()
-                                    .items_start()
-                                    .child(
-                                        div()
-                                            .id("script-grant-hidden")
-                                            .test_support()
-                                            .aria_label(note)
-                                            .text_color(muted)
-                                            .child(note),
-                                    )
-                                    .child(reveal),
-                            )
+                            el.child(reveal_block(note, &revealed, cx))
                         })
                         .child(
                             div()
@@ -514,4 +429,101 @@ pub fn open(
         });
     });
     rx
+}
+
+/// One script as a dialog lists it: its heading, its shown text, the note under a cut text,
+/// and the whole raw text the reveal swaps in.
+pub(crate) struct Listed {
+    head: SharedString,
+    text: SharedString,
+    more: Option<SharedString>,
+    raw: SharedString,
+}
+
+/// `scripts` as the dialogs list them.
+pub(crate) fn listed(scripts: Vec<GrantScript>) -> Vec<Listed> {
+    scripts
+        .into_iter()
+        .map(|s| Listed {
+            more: more_note(s.cut, s.more).map(Into::into),
+            head: s.head.into(),
+            text: s.lines.join("\n").into(),
+            raw: s.raw.join("\n").into(),
+        })
+        .collect()
+}
+
+/// The list of `scripts`, each a heading over its text in a bordered code block: the raw
+/// text once `shown`, else the shown text and its cut note.
+pub(crate) fn script_list(scripts: &[Listed], shown: bool, cx: &App) -> Div {
+    let mono = cx.theme().mono_font_family.clone();
+    let muted = cx.theme().muted_foreground;
+    let border = cx.theme().border;
+    v_flex()
+        .gap_3()
+        .children(scripts.iter().enumerate().map(|(ix, script)| {
+            let text = if shown {
+                script.raw.clone()
+            } else {
+                script.text.clone()
+            };
+            let more = script.more.clone().filter(|_| !shown);
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .id(("script-grant-script", ix))
+                        .test_support()
+                        .aria_label(script.head.clone())
+                        .text_size(crate::style::TEXT_SMALL)
+                        .text_color(muted)
+                        .child(script.head.clone()),
+                )
+                .child(
+                    v_flex()
+                        .id(("script-grant-code", ix))
+                        .test_support()
+                        .aria_label(text.clone())
+                        .p_2()
+                        .border_1()
+                        .border_color(border)
+                        .font_family(mono.clone())
+                        .children(text.split('\n').map(|line| div().child(line.to_owned()))),
+                )
+                .when_some(more, |el, more| {
+                    el.child(
+                        div()
+                            .id(("script-grant-more", ix))
+                            .test_support()
+                            .aria_label(more.clone())
+                            .text_size(crate::style::TEXT_SMALL)
+                            .text_color(muted)
+                            .child(more),
+                    )
+                })
+        }))
+}
+
+/// `note` over the "Show the full scripts" button, which sets `revealed` and redraws.
+pub(crate) fn reveal_block(note: &'static str, revealed: &Rc<Cell<bool>>, cx: &App) -> Div {
+    let revealed = Rc::clone(revealed);
+    let reveal = Button::new("script-grant-reveal")
+        .solid_ring(cx)
+        .label("Show the full scripts")
+        .on_click(move |_, window, _| {
+            revealed.set(true);
+            window.refresh();
+        });
+    v_flex()
+        .gap_2()
+        .items_start()
+        .child(
+            div()
+                .id("script-grant-hidden")
+                .test_support()
+                .aria_label(note)
+                .text_color(cx.theme().muted_foreground)
+                .child(note),
+        )
+        .child(reveal)
 }

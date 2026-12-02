@@ -175,6 +175,10 @@ fn the_dialog_shows_the_text_and_only_approve_approves(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     frame(cx, s.win);
+    // The text holds a secret value, so Approve shows only once the reveal shows it whole.
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    frame(cx, s.win);
     cx.update_window(s.win, |_, w, cx| w.click("script-approval-approve", cx))
         .unwrap();
     frame(cx, s.win);
@@ -278,6 +282,9 @@ fn approve_is_the_rightmost_button_after_the_hint(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    frame(cx, s.win);
     cx.update_window(s.win, |_, w, _| {
         let footer = w.find("dialog-footer").bounds();
         let hint = w.find("script-approval-dismiss-hint").bounds();
@@ -353,4 +360,81 @@ fn a_long_collection_path_keeps_its_folder_name_and_shows_whole_on_hover(cx: &mu
         })
         .unwrap();
     assert_eq!(tip, Some(full));
+}
+
+// Starts the app with an agent's request to run `code` filed for `col`, so the prompt is open.
+fn prompted(cx: &mut TestAppContext, col: &TempDir, code: &str) -> Started {
+    let s = started_with(cx, col, |paths| {
+        let trust = ScriptTrust::empty(&paths.script_trust);
+        ApprovalInbox::new(&paths.approvals)
+            .request_scripts(&trust, col.path(), "a.yml", &[script_hash(code)])
+            .unwrap();
+    });
+    cx.run_until_parked();
+    frame(cx, s.win);
+    s
+}
+
+fn code_label(cx: &mut TestAppContext, s: &Started) -> String {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find(("script-grant-code", 0usize))
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+    .unwrap_or_default()
+}
+
+fn approved(s: &Started, code: &str) -> bool {
+    ScriptTrust::load(s.files.path().join("script-trust.json"))
+        .unwrap()
+        .is_approved(&s.root, &script_hash(code))
+}
+
+#[gpui_kit::test]
+fn a_masked_script_is_approvable_only_after_the_reveal_shows_it_whole(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    let s = prompted(cx, &fx.col, CODE);
+    assert!(present(cx, s.win, "script-approval-text"));
+    assert!(!present(cx, s.win, "script-approval-approve"));
+    assert!(present(cx, s.win, "script-approval-deny"));
+    let shown = code_label(cx, &s);
+    assert!(shown.contains("<secret>"), "{shown}");
+    assert!(!shown.contains("dotenv-secret-123"), "{shown}");
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    frame(cx, s.win);
+    assert_eq!(code_label(cx, &s), CODE);
+    cx.update_window(s.win, |_, w, cx| w.click("script-approval-approve", cx))
+        .unwrap();
+    frame(cx, s.win);
+    assert!(approved(&s, CODE));
+}
+
+#[gpui_kit::test]
+fn enter_before_the_reveal_does_not_approve_a_masked_script(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    let s = prompted(cx, &fx.col, CODE);
+    assert!(present(cx, s.win, "script-grant-reveal"));
+    cx.simulate_keystrokes(s.win, "enter");
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "script-approval-text"));
+    assert!(!approved(&s, CODE));
+}
+
+#[gpui_kit::test]
+fn an_unmasked_script_is_approvable_at_once(cx: &mut TestAppContext) {
+    const PLAIN: &str = "bru.setVar('a', 1)";
+    let a = format!(
+        "{}runtime:\n  scripts:\n    - type: before-request\n      code: \"{PLAIN}\"\n",
+        request("a", "http://127.0.0.1:9/ok")
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a)]);
+    let s = prompted(cx, &col, PLAIN);
+    assert!(!present(cx, s.win, "script-grant-reveal"));
+    assert_eq!(code_label(cx, &s), PLAIN);
+    cx.update_window(s.win, |_, w, cx| w.click("script-approval-approve", cx))
+        .unwrap();
+    frame(cx, s.win);
+    assert!(approved(&s, PLAIN));
 }
