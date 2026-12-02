@@ -1,7 +1,7 @@
 //! The `fs` module for scripts, answering only as far as the collection's grant reaches.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -14,7 +14,10 @@ use super::fs_rules::{check_write_folder, relative_path};
 use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
 use super::host::{HostState, PhaseLive};
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
-use crate::secret_names::{NamedSecret, bytes_hold_secret, derived_secrets, known_secrets};
+use crate::resolve::resolve_prepared;
+use crate::secret_names::{
+    NamedSecret, bytes_hold_secret, derived_secrets, known_secrets, replace_secrets,
+};
 
 const FS_JS: &str = include_str!("fs.js");
 
@@ -245,15 +248,32 @@ pub(crate) fn dispatch(
         "readdir" => answer("scandir", &|s| {
             s.readdir(path).map(|names| json!({ "v": names }))
         }),
+        // Each write-kind call checks its name, then its path, then its data, before disk, so no
+        // path error can print a secret the name holds.
         "write" => answer("open", &|s| {
+            let built = name_checked(state, s, path)?;
             let data = written(s, path, encoded)?;
-            refuse_secrets(state, &s.check_write(path)?, &data)?;
+            let rel = s.check_write(path)?;
+            let secrets = unbuilt(built, &rel)?;
+            if let Some(reason) = secret_reason(&data, &secrets, "it") {
+                return Err(FsError::secret_refusal(&rel, &reason));
+            }
             s.write(path, &data).map(done)
         }),
         "append" => answer("open", &|s| {
+            let built = name_checked(state, s, path)?;
             let data = written(s, path, encoded)?;
-            refuse_secrets(state, &s.check_write(path)?, &data)?;
-            s.append(path, &data).map(done)
+            let rel = s.check_write(path)?;
+            let secrets = unbuilt(built, &rel)?;
+            let window = tail_window(&secrets);
+            let check = |old: &[u8], data: &[u8]| {
+                let tail = &old[old.len() - old.len().min(window)..];
+                match append_reason(&secrets, tail, data) {
+                    Some(reason) => Err(FsError::secret_refusal(&rel, &reason)),
+                    None => Ok(()),
+                }
+            };
+            s.append(path, &data, &check).map(done)
         }),
         "mkdir" => {
             let recursive = args
@@ -261,11 +281,20 @@ pub(crate) fn dispatch(
                 .and_then(|o| o.get("recursive"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            answer("mkdir", &|s| s.mkdir(path, recursive).map(done))
+            answer("mkdir", &|s| {
+                let built = name_checked(state, s, path)?;
+                let shown = s.check_mkdir(path, recursive)?;
+                unbuilt(built, &shown)?;
+                s.mkdir(path, recursive).map(done)
+            })
         }
         "unlink" => answer("unlink", &|s| s.unlink(path).map(done)),
         "rename" => answer("rename", &|s| {
-            s.rename(path, to.unwrap_or_default()).map(done)
+            let to = to.unwrap_or_default();
+            let built = name_checked(state, s, to)?;
+            let shown = s.check_rename(path, to)?;
+            unbuilt(built, &shown)?;
+            s.rename(path, to).map(done)
         }),
         _ => Ok(json!({ "e": format!("fs: unknown call {op}") })),
     };
@@ -289,38 +318,118 @@ fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsErro
     })
 }
 
-/// Refuses data bound for `rel` that holds any secret the send knows of: the request's own,
-/// its context's, and the sensitive values the scripts read. The set is built per call, since
-/// scripts change the context; when it cannot be built the write is refused unchecked.
-fn refuse_secrets(state: &HostState, rel: &str, data: &[u8]) -> Result<(), FsError> {
-    let mut secrets = known_secrets(&state.request, &state.ctx).map_err(|e| {
-        let reason = format!("cannot check the write for secret values: {e}");
-        FsError::secret_refusal(rel, &reason)
-    })?;
-    let sensitive = (state.sensitive.lock())
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Every secret a script write must keep out of names and bytes, as the log redactor knows
+/// them: the request's and its context's secrets, the values scripts read, what the request as
+/// finally sent substituted and derived, the response's derived credentials, and the context's
+/// cached OAuth 2.0 token fields. Built per call, since scripts change the context.
+fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
+    let mut secrets = known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?;
+    let prepared = (state.prepared.lock())
+        .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    secrets.extend(derived_secrets(&sensitive));
-    match secret_reason(data, &secrets) {
-        Some(reason) => Err(FsError::secret_refusal(rel, &reason)),
+    let sent = resolve_prepared(prepared, &state.ctx).map_err(|e| e.to_string())?;
+    let mut values = (state.sensitive.lock())
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    values.extend_from_slice(sent.sensitive_values());
+    values.extend_from_slice(sent.auth_secrets());
+    values.extend_from_slice(sent.derived());
+    if let Some(response) = state.response.get() {
+        values.extend_from_slice(response.derived_credentials());
+    }
+    values.extend(state.ctx.secret_values());
+    values.retain(|v| !secrets.iter().any(|s| s.value() == v));
+    secrets.extend(derived_secrets(&values));
+    Ok(secrets)
+}
+
+/// The secret set for a write-kind call at `given`, once a path whose names hold a secret
+/// is refused. A set that cannot be built is handed on as its error, so the path rules
+/// answer before the refusal [`unbuilt`] makes of it.
+fn name_checked(
+    state: &HostState,
+    scope: &FsScope,
+    given: &str,
+) -> Result<Result<Vec<NamedSecret>, String>, FsError> {
+    let built = fs_secrets(state);
+    if let Ok(secrets) = &built {
+        refuse_secret_name(secrets, &scope.shown(given))?;
+    }
+    Ok(built)
+}
+
+/// The secret set, or the refusal of the call at `shown` when it could not be built, since
+/// an unchecked write could leak.
+fn unbuilt(
+    built: Result<Vec<NamedSecret>, String>,
+    shown: &str,
+) -> Result<Vec<NamedSecret>, FsError> {
+    built.map_err(|e| {
+        let reason = format!("cannot check the write for secret values: {e}");
+        FsError::secret_refusal(shown, &reason)
+    })
+}
+
+/// Refuses a path whose names hold a secret, printing the path with each secret replaced.
+fn refuse_secret_name(secrets: &[NamedSecret], shown: &str) -> Result<(), FsError> {
+    match secret_reason(shown.as_bytes(), secrets, "its path") {
+        Some(reason) => Err(FsError::secret_refusal(
+            &replace_secrets(shown, secrets),
+            &reason,
+        )),
         None => Ok(()),
     }
 }
 
-/// Why `data` may not be written, naming the first secret it holds when that secret is a
-/// variable; `None` when it holds none. Never quotes the value or where it sits.
-fn secret_reason(data: &[u8], secrets: &[NamedSecret]) -> Option<String> {
-    if !bytes_hold_secret(data, secrets) {
+/// Why `bytes` may not be written, `subject` naming what holds them, and naming the first
+/// secret they hold when that secret is a variable; `None` when they hold none. Never quotes
+/// the value or where it sits.
+fn secret_reason(bytes: &[u8], secrets: &[NamedSecret], subject: &str) -> Option<String> {
+    if !bytes_hold_secret(bytes, secrets) {
         return None;
     }
     // The whole set matched; one secret at a time finds which to name.
     let hit = secrets
         .iter()
-        .find(|s| bytes_hold_secret(data, std::slice::from_ref(s)));
-    Some(match hit {
-        Some(s) if s.named() => format!("it holds the value of secret variable {}", s.label()),
-        _ => "it holds a secret value".to_owned(),
-    })
+        .find(|s| bytes_hold_secret(bytes, std::slice::from_ref(s)));
+    Some(reason_for(hit, subject))
+}
+
+/// The refusal reason for `hit`, named when it is a variable.
+fn reason_for(hit: Option<&NamedSecret>, subject: &str) -> String {
+    match hit {
+        Some(s) if s.named() => {
+            format!("{subject} holds the value of secret variable {}", s.label())
+        }
+        _ => format!("{subject} holds a secret value"),
+    }
+}
+
+/// How many bytes of a file's end an append check reads: enough for every encoded form of the
+/// longest secret, split anywhere.
+fn tail_window(secrets: &[NamedSecret]) -> usize {
+    // A twice-escaped reference such as `&amp;#x41;` spends ten bytes on one byte of the value,
+    // the widest form the matcher decodes short of padded or long named references.
+    let longest = secrets.iter().map(|s| s.value().len()).max().unwrap_or(0);
+    10 * longest + 8
+}
+
+/// Why appending `data` after `tail` may not happen: `data` holds a secret, or the join
+/// completes one the tail did not already hold. Each secret is judged on its own, so a tail
+/// holding one secret never lets the append complete another. `None` when neither holds.
+fn append_reason(secrets: &[NamedSecret], tail: &[u8], data: &[u8]) -> Option<String> {
+    if let Some(reason) = secret_reason(data, secrets, "it") {
+        return Some(reason);
+    }
+    let joined = [tail, data].concat();
+    if !bytes_hold_secret(&joined, secrets) {
+        return None;
+    }
+    let completed = secrets.iter().find(|s| {
+        let one = std::slice::from_ref(*s);
+        bytes_hold_secret(&joined, one) && !bytes_hold_secret(tail, one)
+    })?;
+    Some(reason_for(Some(completed), "it"))
 }
 
 #[cfg(test)]
@@ -363,9 +472,64 @@ mod tests {
     fn a_derived_secret_is_named_only_as_a_secret_value() {
         let secrets = derived_secrets(&["S3cret-derived-9".to_owned()]);
         assert_eq!(
-            secret_reason(b"x S3cret-derived-9 y", &secrets).as_deref(),
+            secret_reason(b"x S3cret-derived-9 y", &secrets, "it").as_deref(),
             Some("it holds a secret value")
         );
-        assert_eq!(secret_reason(b"nothing here", &secrets), None);
+        assert_eq!(secret_reason(b"nothing here", &secrets, "it"), None);
+    }
+
+    #[test]
+    fn tail_window_covers_every_form_at_every_split() {
+        use crate::secret_names::{base64_fragment_forms, encoded_forms, exact_forms, utf16_bytes};
+        for value in ["S3cret-tok-77", "p\u{e4}ssw\u{f6}rd-\u{fc}9-long-enough"] {
+            let secrets = derived_secrets(&[value.to_owned()]);
+            let window = tail_window(&secrets);
+            let unicode: String = value
+                .chars()
+                .map(|c| format!("\\u{:04x}", c as u32))
+                .collect();
+            let once: String = value
+                .chars()
+                .map(|c| format!("&#x{:x};", c as u32))
+                .collect();
+            let twice = once.replace('&', "&amp;");
+            let mut forms: Vec<Vec<u8>> = exact_forms(value)
+                .into_iter()
+                .chain(encoded_forms(value))
+                .chain(base64_fragment_forms(value))
+                .chain([unicode, once, twice])
+                .map(String::into_bytes)
+                .collect();
+            forms.push(utf16_bytes(value, false));
+            forms.push(utf16_bytes(value, true));
+            // A filler longer than the window, of bytes no encoding uses, ahead of each form.
+            let filler = vec![b'\n'; window * 2 + 64];
+            let mut tested = 0;
+            for form in &forms {
+                let whole = [filler.as_slice(), form].concat();
+                if !bytes_hold_secret(&whole, &secrets) {
+                    continue;
+                }
+                tested += 1;
+                for k in 1..form.len() {
+                    // A head that already matches, as a base64 fragment can, was refused when
+                    // it was written; only a head that passed on its own needs the tail check.
+                    let file = [filler.as_slice(), &form[..k]].concat();
+                    if bytes_hold_secret(&file, &secrets) {
+                        continue;
+                    }
+                    let tail = &file[file.len().saturating_sub(window)..];
+                    assert!(
+                        append_reason(&secrets, tail, &form[k..]).is_some(),
+                        "{value:?} form {:?} split at {k}",
+                        String::from_utf8_lossy(form)
+                    );
+                }
+            }
+            assert!(
+                tested >= 8,
+                "{value:?}: only {tested} forms are matched whole"
+            );
+        }
     }
 }

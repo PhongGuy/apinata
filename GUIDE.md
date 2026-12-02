@@ -1138,7 +1138,8 @@ may be a symbolic link. `--allow-fs-write <DIR>` takes the folder relative to
 the collection root and refuses an absolute path. The folder is checked again
 whenever scripts run, so one that was deleted or replaced by a link since it was
 chosen leaves scripts able to read only. A write that would put a secret value
-in a file is refused. Writes are also refused in parallel runs and load runs,
+in a file is refused, as is one that would put it in a file or folder name or
+complete it across appends. Writes are also refused in parallel runs and load runs,
 where a refused write errors its request even if the script catches it; reading
 still works there. `apinata run --users` warns when `--allow-fs-write` is given,
 since it has no effect there.
