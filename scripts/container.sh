@@ -206,9 +206,9 @@ smoke_cases() {
   "$TOOL" rm "$SMOKE_NAME" >/dev/null
   mkdir "$tmp/rootfs"
   tar -xf "$tmp/rootfs.tar" -C "$tmp/rootfs" usr/local/bin/apinata etc/passwd
-  if readelf -l "$tmp/rootfs/usr/local/bin/apinata" | grep -q INTERP; then
-    smoke_fail "the binary asks for a dynamic loader" || return 1
-  fi
+  local headers
+  headers=$(readelf -l "$tmp/rootfs/usr/local/bin/apinata")
+  [[ $headers != *INTERP* ]] || smoke_fail "the binary asks for a dynamic loader" || return 1
   grep -q '^nonroot:x:65532:65532:' "$tmp/rootfs/etc/passwd" || smoke_fail "no nonroot user" || return 1
   local listing path
   listing=$(tar -tvf "$tmp/rootfs.tar")
