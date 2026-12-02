@@ -125,7 +125,9 @@ md-5 = "0.11"
 md4 = "0.11"
 hmac = "0.13"
 sha1 = "0.11"
-rsa = { version = "0.9.10", features = ["sha1", "sha2", "getrandom", "hazmat"] }
+rsa = { version = "0.10.0", features = ["sha1", "getrandom", "hazmat", "pkcs1v15"] }
+# The OS RNG in the rand_core generation rsa takes, for blinding its raw private-key operation.
+getrandom = { version = "0.4", features = ["sys_rng"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
 minisign = "=0.10.0"
 self-replace = "=1.5.1"

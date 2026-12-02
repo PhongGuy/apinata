@@ -14,7 +14,7 @@ use pkcs8::der::zeroize::Zeroizing;
 use pkcs8::pkcs5::pbes2::{Kdf, Pbkdf2Prf};
 use rquickjs::convert::List;
 use rquickjs::{Ctx, Exception};
-use rsa::BigUint;
+use rsa::BoxedUint;
 use rsa::pkcs1::UintRef;
 use rsa::pkcs1::der::Encode;
 
@@ -479,7 +479,7 @@ fn jwk_parts(der: &[u8], private: bool) -> Result<(&'static str, Vec<Vec<u8>>), 
         return match spki_key(der)? {
             Public::Rsa(der) => {
                 let (n, e) = rsa_public_parts(&der).ok_or(JWK_KEY_TYPE)?;
-                let member = |value: BigUint| trimmed(&value.to_bytes_be()).to_vec();
+                let member = |value: BoxedUint| trimmed(&value.to_be_bytes()).to_vec();
                 Ok(("", vec![member(n), member(e)]))
             }
             // aws-lc-rs writes the point uncompressed, whatever form the key holds it in.

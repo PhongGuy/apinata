@@ -17,7 +17,7 @@ use jsonwebtoken::Algorithm;
 use rquickjs::Function;
 use serde_json::{Value, json};
 
-use super::crypto::{Curve, Private, Public, private_key, public_key, rsa_public_parts};
+use super::crypto::{Curve, Private, Public, bit_len, private_key, public_key, rsa_public_parts};
 use super::crypto_pss::Scheme;
 use super::engine::Installer;
 
@@ -108,7 +108,7 @@ fn details(key: &KeyInput) -> Result<Value, String> {
     Ok(match public_key(key)? {
         Public::Ec(curve, _) => json!({ "curve": curve_name(curve) }),
         Public::Rsa(der) | Public::RsaPss { der, .. } => {
-            json!({ "bits": rsa_public_parts(&der).map(|(n, _)| n.bits()) })
+            json!({ "bits": rsa_public_parts(&der).map(|(n, _)| bit_len(&n)) })
         }
         Public::Ed(_) => json!({}),
     })

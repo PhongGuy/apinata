@@ -2243,8 +2243,8 @@ fn oauth1_signer(
     };
     use rsa::pkcs1::DecodeRsaPrivateKey;
     use rsa::pkcs8::DecodePrivateKey;
-    let parsed = rsa::RsaPrivateKey::from_pkcs8_pem(pem.trim())
-        .or_else(|_| rsa::RsaPrivateKey::from_pkcs1_pem(pem.trim()));
+    let parsed = rsa::PrivateKey::from_pkcs8_pem(pem.trim())
+        .or_else(|_| rsa::PrivateKey::from_pkcs1_pem(pem.trim()));
     match parsed {
         Ok(key) => signer.key = Some(key),
         Err(_) => {
