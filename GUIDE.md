@@ -1031,9 +1031,10 @@ pbpaste | apinata send --curl - --save ./my-api/create-user.yml
 
 ### Code generation
 
-`apinata gen` prints one request as code for curl, HTTPie, Python requests,
-JavaScript fetch, Node axios, Go, PowerShell, PHP, Ruby, Rust, Java, Kotlin
-(OkHttp), C# or Swift, without sending it. The `raw-http` target prints the
+`apinata gen` prints one request as code for curl, HTTPie, wget, Python
+requests, Python http.client, JavaScript fetch, Node axios, Node http, Go,
+PowerShell, PHP, Ruby, Rust, Java, Kotlin (OkHttp), C# or Swift, without
+sending it. The `raw-http` target prints the
 HTTP/1.1 message itself, as it goes on the wire, which is handy in a bug
 report:
 

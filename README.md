@@ -24,7 +24,14 @@ source under MIT or Apache-2.0.
   line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. WebSocket
   and gRPC request files appear in the sidebar but cannot be opened or sent
   yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
-  sends over a Unix socket.
+  sends over a Unix socket. HTML responses can be previewed, with secret values
+  masked, and the body, script and docs editors offer Vim, Emacs and Sublime
+  key maps.
+
+- **Proxies and certificates.** HTTP and SOCKS proxies, PAC files, client
+  certificates (PEM or PKCS#12) and custom CA certificates, plus a per-request
+  choice of certificate check and HTTP version. Details are in
+  [Proxy and client certificates](GUIDE.md#proxy-and-client-certificates).
 
 - **Many kinds of auth.** Basic, Bearer, JWT Bearer, API key, Digest, AWS
   SigV4, NTLM, OAuth 1.0, OAuth 2.0 (client credentials, password,
@@ -56,12 +63,18 @@ source under MIT or Apache-2.0.
   crypto and JWT helpers, and a collection can let them load its own
   `node_modules` packages and read and write its files. Data-driven runs
   repeat a collection once per row of a CSV or JSON file (`--csv-file-path`,
-  `--json-file-path`). The app's runner can use the shared cookie jar, an
+  `--json-file-path`), and `--parallel` sends the requests of an iteration at
+  once. The app's runner can use the shared cookie jar, an
   empty one or a copy, and can drop the variable values a run sets.
 
   ![A test run with passed and failed assertions](assets/screenshots/tests.png)
 
-- **Import and export.** Bring in collections from Postman (v2.0 and v2.1),
+- **Load testing.** Run a collection with many virtual users from
+  `apinata run --users`, the app's runner or the MCP server's `run_load` tool,
+  and read throughput, error rate and latency percentiles.
+
+- **Import and export.** Bring in collections from Postman (v2.0 and v2.1, or
+  a whole Postman data export at once),
   OpenAPI 3 and Swagger 2.0, Insomnia (v4 and v5), Hoppscotch and HAR 1.2,
   environments from Postman and Hoppscotch, and single requests from curl.
   Export to Postman v2.1, OpenAPI 3.1 (JSON or YAML) or one HTML page, and
@@ -72,9 +85,9 @@ source under MIT or Apache-2.0.
 
 - **Mock server and code generation.** `apinata mock` serves your saved
   examples, as does the app's Mock button in the status bar, and `apinata gen`
-  prints a request as code: curl, HTTPie, raw HTTP, Python
-  requests, JavaScript fetch, Node axios, Go, PowerShell, PHP, Ruby, Rust
-  reqwest, Java, Kotlin, C# or Swift.
+  prints a request as code: curl, HTTPie, wget, raw HTTP, Python requests,
+  Python http.client, JavaScript fetch, Node axios, Node http, Go, PowerShell,
+  PHP, Ruby, Rust reqwest, Java, Kotlin, C# or Swift.
 
 ## Download and install
 
