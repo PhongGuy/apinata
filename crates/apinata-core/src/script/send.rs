@@ -22,8 +22,8 @@ use crate::session_log::SendSource;
 const SEND_JS: &str = include_str!("send.js");
 
 /// The config `send.js` normalised from axios's or fetch's: headers in order, `timeout` in
-/// milliseconds, `raw` asking for the body text in place of axios's parsed `data`, and a binary
-/// body as `body_b64` in place of `body`.
+/// milliseconds, `raw` asking for the body text in place of axios's parsed `data`, `bytes` asking
+/// for the body's bytes alone, and a binary body as `body_b64` in place of `body`.
 #[derive(Deserialize)]
 struct Config {
     method: String,
@@ -34,6 +34,8 @@ struct Config {
     timeout: Option<f64>,
     #[serde(default)]
     raw: bool,
+    #[serde(default)]
+    bytes: bool,
 }
 
 /// Installs `__send` and `send.js`, which builds `bru.sendRequest` over it.
@@ -49,8 +51,9 @@ pub(crate) fn installer(state: Arc<HostState>) -> Installer {
     })
 }
 
-/// `{"v": {status, statusText, headers, data}}` for any response (`text` for `data` when the
-/// config is `raw`), or `{"e": message}`.
+/// `{"v": {status, statusText, headers, data}}` for any response, or `{"e": message}`. A `raw`
+/// config gets `text` for `data` plus `bin` when the text does not rebuild the bytes; a `bytes`
+/// one gets only `bin` (see [`response_bytes`]).
 async fn answer(state: &HostState, config: &str) -> String {
     match send(state, config).await {
         Ok(response) => json!({ "v": response }),
@@ -73,7 +76,7 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .timeout
         .filter(|ms| ms.is_finite() && *ms > 0.0)
         .map(super::timers::wait);
-    let raw = config.raw;
+    let (raw, bytes) = (config.raw, config.bytes);
     let body = match (config.body, config.body_b64) {
         (Some(_), Some(_)) => {
             return Err("invalid request config: both a text and a binary body".to_owned());
@@ -119,8 +122,14 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         "statusText": response.status_text(),
         "headers": response.headers_value(),
     });
-    if raw {
+    let truncated = response.truncated();
+    if bytes {
+        answer["bin"] = response_bytes(response.body(), "", truncated, true).unwrap_or_default();
+    } else if raw {
         answer["text"] = Value::String(response.text().to_owned());
+        if let Some(bin) = response_bytes(response.body(), response.text(), truncated, false) {
+            answer["bin"] = bin;
+        }
     } else {
         answer["data"] = response.body_value();
     }
@@ -147,6 +156,27 @@ fn binary_body(encoded: &str) -> Result<Vec<u8>, String> {
         true => Err(over()),
         false => Ok(bytes),
     }
+}
+
+/// How a response body's bytes cross to the script: `None` when `text`, re-encoded as UTF-8, is
+/// exactly `body` and `always` is off; else `{"b64": ...}`, or `{"e": message}` for a body cut off
+/// by the executor's size limit or over the cap file reads share, which is checked before encoding.
+fn response_bytes(body: &[u8], text: &str, truncated: bool, always: bool) -> Option<Value> {
+    if truncated {
+        let message = format!("the response body was cut off after {} bytes", body.len());
+        return Some(json!({ "e": message }));
+    }
+    if body.len() as u64 > MAX_FS_BYTES {
+        let message = format!(
+            "the response body is over the {} MiB limit",
+            MAX_FS_BYTES / (1024 * 1024)
+        );
+        return Some(json!({ "e": message }));
+    }
+    if !always && text.as_bytes() == body {
+        return None;
+    }
+    Some(json!({ "b64": STANDARD.encode(body) }))
 }
 
 /// Keeps a host policy refusal of `error` on the send's state, once per host and proxy.
@@ -187,6 +217,41 @@ mod tests {
         assert_eq!(
             binary_body(&STANDARD.encode(&bytes)).unwrap_err(),
             "the request body is over the 10 MiB limit"
+        );
+    }
+
+    #[test]
+    fn a_response_at_the_cap_crosses_and_one_byte_more_is_refused() {
+        let mut bytes = vec![7u8; MAX_FS_BYTES as usize];
+        assert_eq!(
+            response_bytes(&bytes, "", false, true),
+            Some(json!({ "b64": STANDARD.encode(&bytes) }))
+        );
+        bytes.push(7);
+        assert_eq!(
+            response_bytes(&bytes, "", false, true),
+            Some(json!({ "e": "the response body is over the 10 MiB limit" }))
+        );
+    }
+
+    #[test]
+    fn text_that_rebuilds_the_bytes_crosses_alone() {
+        assert_eq!(response_bytes(b"hi", "hi", false, false), None);
+        assert_eq!(
+            response_bytes(b"\xe9", "\u{e9}", false, false),
+            Some(json!({ "b64": "6Q==" }))
+        );
+        assert_eq!(
+            response_bytes(b"hi", "hi", false, true),
+            Some(json!({ "b64": "aGk=" }))
+        );
+    }
+
+    #[test]
+    fn a_cut_off_response_refuses_its_bytes() {
+        assert_eq!(
+            response_bytes(b"hi", "hi", true, false),
+            Some(json!({ "e": "the response body was cut off after 2 bytes" }))
         );
     }
 }

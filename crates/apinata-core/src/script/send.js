@@ -4,11 +4,43 @@
   const host = globalThis.__send;
   delete globalThis.__send;
 
+  // node-fetch's Blob, kept off the global object: immutable bytes and a lower-cased type. The
+  // bytes live in a WeakMap so a script cannot reach in and change them.
+  const blobBytes = new WeakMap();
+  class Blob {
+    constructor(bytes, type) {
+      blobBytes.set(this, bytes);
+      this._type = String(type || "").toLowerCase();
+    }
+    get size() { return blobBytes.get(this).byteLength; }
+    get type() { return this._type; }
+    get [Symbol.toStringTag]() { return "Blob"; }
+    async arrayBuffer() { return copyOut(blobBytes.get(this)); }
+    async text() { return new globalThis.TextDecoder().decode(blobBytes.get(this)); }
+    // Negative indexes count from the end and the window is clamped, as Array's slice does.
+    slice(start, end, type) {
+      const bytes = blobBytes.get(this);
+      const at = (i, fallback) => {
+        if (i === undefined) return fallback;
+        i = Math.trunc(Number(i)) || 0;
+        return i < 0 ? Math.max(bytes.length + i, 0) : Math.min(i, bytes.length);
+      };
+      const from = at(start, 0);
+      const to = Math.max(at(end, bytes.length), from);
+      return new Blob(bytes.subarray(from, to), type);
+    }
+    stream() { throw new Error("Blob.stream() is not supported"); }
+  }
+
+  // An ArrayBuffer holding exactly the view's bytes: a Buffer may be a window on a larger store.
+  const copyOut = (view) => view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+
   // A binary body crosses to the host as base64 of the view's own bytes, encoded at call time
   // so later writes to the buffer never reach the send; anything else answers null. A detached
   // buffer throws the engine's TypeError. `Buffer` is looked up per call, as libraries install
   // after this file.
   const bytesOf = (body) => {
+    if (body instanceof Blob) return { b64: globalThis.Buffer.from(blobBytes.get(body)).toString("base64") };
     const shared = typeof SharedArrayBuffer === "function" && body instanceof SharedArrayBuffer;
     const whole = body instanceof ArrayBuffer || shared;
     if (!whole && !ArrayBuffer.isView(body)) return null;
@@ -46,14 +78,32 @@
       }
     }
     if (config.timeout) out.timeout = Number(config.timeout);
+    // Node's axios hands `arraybuffer` back as a Buffer and leaves `text` and `blob` unparsed.
+    const type = config.responseType;
+    if (type === "stream") throw new Error("responseType 'stream' is not supported");
+    if (type === "arraybuffer") out.bytes = true;
+    else if (type === "text" || type === "blob") out.raw = true;
     return out;
+  };
+
+  // A body's bytes, from base64 when the host sent them and from the UTF-8 text when that alone
+  // rebuilds them; a body the host could not hand over rejects with its reason.
+  const bodyBytes = (res) => {
+    if (res.bin && "e" in res.bin) throw new Error(res.bin.e);
+    if (res.bin) return globalThis.Buffer.from(res.bin.b64, "base64");
+    return globalThis.Buffer.from(res.text, "utf8");
   };
 
   // A non-2xx status rejects as axios's `validateStatus` does, carrying the response.
   const send = async (config) => {
-    const answer = JSON.parse(await host(JSON.stringify(normalise(config))));
+    const out = normalise(config);
+    const answer = JSON.parse(await host(JSON.stringify(out)));
     if ("e" in answer) throw new Error(answer.e);
     const res = answer.v;
+    if (out.bytes) res.data = bodyBytes(res);
+    else if (out.raw) res.data = res.text;
+    delete res.bin;
+    delete res.text;
     if (res.status < 200 || res.status >= 300) {
       const e = new Error("Request failed with status code " + res.status);
       e.status = res.status;
@@ -133,7 +183,6 @@
     }
   }
 
-  const BINARY = "binary bodies are not supported";
   const fetchError = (message) => {
     const e = new Error(message);
     e.name = "FetchError";
@@ -155,8 +204,12 @@
     const body = init.body;
     if (body !== undefined && body !== null) {
       const bytes = bytesOf(body);
-      if (bytes) config.body_b64 = bytes.b64;
-      else {
+      if (bytes) {
+        config.body_b64 = bytes.b64;
+        if (body instanceof Blob && body.type && !headers.has("content-type")) {
+          headers.set("Content-Type", body.type);
+        }
+      } else {
         // `URLSearchParams` is installed after this file, so it is looked up per call.
         const form = typeof URLSearchParams === "function" && body instanceof URLSearchParams;
         if (!headers.has("content-type")) {
@@ -177,8 +230,12 @@
     for (const [name, value] of Object.entries(res.headers)) {
       for (const one of Array.isArray(value) ? value : [value]) received.append(name, one);
     }
-    const refuse = async () => {
-      throw new Error(BINARY);
+    // Each body method reads the body once, as node-fetch's do; a second read rejects.
+    let used = false;
+    const consume = (read) => async () => {
+      if (used) throw new TypeError("body used already for: " + config.url);
+      used = true;
+      return read();
     };
     return {
       status: res.status,
@@ -186,11 +243,13 @@
       statusText: res.statusText,
       url: config.url,
       headers: received,
-      text: async () => res.text,
+      get bodyUsed() { return used; },
+      text: consume(() => res.text),
       // A leading BOM is dropped before parsing, as the host's own body parse does.
-      json: async () => JSON.parse(res.text.replace(/^\uFEFF/, "")),
-      arrayBuffer: refuse,
-      blob: refuse,
+      json: consume(() => JSON.parse(res.text.replace(/^\uFEFF/, ""))),
+      buffer: consume(() => bodyBytes(res)),
+      arrayBuffer: consume(() => copyOut(bodyBytes(res))),
+      blob: consume(() => new Blob(bodyBytes(res), received.get("content-type"))),
     };
   };
   fetch.default = fetch;
