@@ -404,8 +404,20 @@ struct GrantPart {
     granted: BTreeSet<String>,
     record: ModuleRecord,
     review: GrantReview,
-    plain: ScriptOptions,
     shown: bool,
+}
+
+impl GrantPart {
+    // Runs the listed scripts without packages or files while earlier grants stand: only texts
+    // granted before keep them, module loads stay held to the stored record, and new modules
+    // under those texts are still recorded.
+    fn without(&self, on: ScriptOptions, path: &Path) -> Gated {
+        let guard = ModuleGuard::new(self.record.clone());
+        Gated {
+            scripts: on.grants_only(self.granted.clone(), guard.clone()),
+            admitted: Admitted(Some((path.to_path_buf(), self.canon.clone(), guard))),
+        }
+    }
 }
 
 // The trust question's answer, by choice id.
@@ -441,9 +453,12 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
         .enabled(true)
         .packages(store.as_ref().is_some_and(|s| s.packages(&root)))
         .files(store.as_ref().map_or(ScriptFs::Off, |s| s.script_fs(&root)));
-    // Scripts that run without the grants, and scripts off, carry no grants at all.
-    let plain = on.clone().packages(false).files(ScriptFs::Off);
-    let off = plain.clone().enabled(false);
+    // Scripts off carry no grants at all.
+    let off = on
+        .clone()
+        .packages(false)
+        .files(ScriptFs::Off)
+        .enabled(false);
     let decision = store.as_ref().and_then(|s| s.decision(&root));
     let texts = plan_script_texts(&planned.plan, &planned.context);
     let hashes: Vec<String> = texts.iter().map(|(_, t)| t.hash.clone()).collect();
@@ -487,7 +502,6 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
             record: store.module_record(&canon),
             canon,
             review,
-            plain: plain.clone(),
             shown: !review_empty,
         });
     } else {
@@ -504,14 +518,13 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
             return Prepared::Ready(Gated::plain(opts));
         }
     }
-    // With nowhere to ask, the grant dialog's scripts run without grants and the trust
+    // With nowhere to ask, the grant dialog's scripts run without new grants and the trust
     // question's not at all.
     let Some(window) = window else {
-        let fallback = match asking {
-            Asking::Grant => plain,
-            Asking::Trust => off,
-        };
-        return Prepared::Ready(Gated::plain(fallback));
+        return Prepared::Ready(match (asking, &grant) {
+            (Asking::Grant, Some(part)) => part.without(on, &path),
+            _ => Gated::plain(off),
+        });
     };
     let about = texts
         .iter()
@@ -564,21 +577,21 @@ impl TrustQuestion {
                 trust_question_about(scratch, about)
             }
         };
-        // An unanswered grant dialog runs the scripts without grants; an unanswered trust
+        // An unanswered grant dialog runs the scripts without new grants; an unanswered trust
         // question skips them.
         let unanswered = match (asking, &grant) {
-            (Asking::Grant, Some(part)) => part.plain.clone(),
-            _ => off.clone(),
+            (Asking::Grant, Some(part)) => part.without(on.clone(), &path),
+            _ => Gated::plain(off.clone()),
         };
         let ids: Vec<&'static str> = question.choices.iter().map(|c| c.id).collect();
         let Ok(answer) = window.update(cx, |_, window, cx| match view {
             Some(view) => script_grant_dialog::open(question, view, window, cx),
             None => ask(question, window, cx),
         }) else {
-            return Gated::plain(unanswered);
+            return unanswered;
         };
         let Ok(answer) = answer.recv().await else {
-            return Gated::plain(unanswered);
+            return unanswered;
         };
         let answer = match ids.get(answer).copied() {
             Some("script-trust-run" | "script-grant-run") => Answer::Run,
@@ -587,7 +600,7 @@ impl TrustQuestion {
             _ => Answer::Skip,
         };
         if asking == Asking::Grant && answer != Answer::Run {
-            return Gated::plain(unanswered);
+            return unanswered;
         }
         // Run accepts the segments along with the decision, and the module changes only when
         // the question listed them; unseen changes stay under review.
@@ -646,9 +659,10 @@ impl TrustQuestion {
                 }
             }
             (Answer::Run, None) => Gated::plain(on),
-            (Answer::RunUngranted, _) => {
-                Gated::plain(grant.as_ref().map_or(off, |part| part.plain.clone()))
-            }
+            (Answer::RunUngranted, _) => match &grant {
+                Some(part) => part.without(on, &path),
+                None => Gated::plain(off),
+            },
             _ => Gated::plain(off),
         }
     }

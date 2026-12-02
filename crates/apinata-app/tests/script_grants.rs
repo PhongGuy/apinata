@@ -171,10 +171,11 @@ fn run_without_packages_and_files_runs_the_scripts_without_grants(cx: &mut TestA
     wait_real(cx, |cx| shows(cx, &s, "script-trust-run-ungranted"));
     click(cx, &s, "script-trust-run-ungranted");
     let result = finished(cx, &model);
-    // The refusal proves the script ran, and ran without file access.
+    // The refusal proves the script ran, and ran without file access: the setting is on, but
+    // the script was never accepted for it.
     assert_eq!(
         refused(&result),
-        [(ScriptCapability::Files, RefusalReason::NotGranted)]
+        [(ScriptCapability::Files, RefusalReason::Unreviewed)]
     );
     let t = trust(&s);
     assert_eq!(t.decision(&s.root), Some(ScriptDecision::Allowed));
@@ -329,11 +330,79 @@ fn escape_on_the_grant_dialog_runs_the_scripts_without_grants(cx: &mut TestAppCo
     let result = finished(cx, &model);
     assert_eq!(
         refused(&result),
-        [(ScriptCapability::Files, RefusalReason::NotGranted)]
+        [(ScriptCapability::Files, RefusalReason::Unreviewed)]
     );
     let t = trust(&s);
     assert!(!t.granted(&s.root).contains(&script_hash(READS)));
     assert_eq!(t.decision(&s.root), Some(ScriptDecision::Allowed));
+}
+
+const POST_READS: &str = "try { require('fs').existsSync('data.txt') } catch (e) {}";
+
+// Running listed scripts without grants must not take the grants of scripts accepted earlier.
+#[gpui_kit::test]
+fn run_without_keeps_an_already_granted_phase_granted(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let a = format!(
+        "{}runtime:\n  scripts:\n    - type: before-request\n      code: \"{READS}\"\n    - type: after-response\n      code: \"{POST_READS}\"\n",
+        request("a", &format!("{}/ok", server.uri()))
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &a),
+        ("data.txt", "d"),
+    ]);
+    let root = col.path().to_path_buf();
+    let s = started_with(cx, &col, |p| {
+        grant(p, &root, false, ScriptFs::Read);
+        ScriptTrust::update(p.script_trust.clone(), |t| {
+            t.grant(&root, [script_hash(READS)])
+        })
+        .unwrap();
+    });
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-without"));
+    click(cx, &s, "script-grant-without");
+    let result = finished(cx, &model);
+    // Only the post-response script is refused; the granted pre-request read went through.
+    assert_eq!(
+        refused(&result),
+        [(ScriptCapability::Files, RefusalReason::Unreviewed)]
+    );
+    let granted = trust(&s).granted(&s.root);
+    assert!(granted.contains(&script_hash(READS)));
+    assert!(!granted.contains(&script_hash(POST_READS)));
+}
+
+// The setting is on, so a run without grants explains the review, not Script settings.
+#[gpui_kit::test]
+fn a_run_without_send_shows_the_unreviewed_notice_without_the_settings_link(
+    cx: &mut TestAppContext,
+) {
+    use apinata_app::response_pane::ResponsePane;
+    use gpui_kit::WindowOptions;
+    let (_server, _col, s) = setup(cx, true, false, false);
+    let model = sender(cx, &s.ws);
+    support::init(cx);
+    let m = model.clone();
+    let (win, pane) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(m, w, cx))
+            })
+        })
+        .unwrap();
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-without"));
+    click(cx, &s, "script-grant-without");
+    finished(cx, &model);
+    let notices = pane.read_with(cx, |p, cx| p.capability_notices(cx));
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("isn't reviewed"), "{notices:?}");
+    frame(cx, win);
+    assert!(present(cx, win, ("response-capability", 0usize)));
+    assert!(!present(cx, win, "response-capability-settings"));
 }
 
 #[gpui_kit::test]
