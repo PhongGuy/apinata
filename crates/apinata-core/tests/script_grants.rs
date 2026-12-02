@@ -100,9 +100,8 @@ async fn without_any_grant_the_old_refusals_stand() {
     );
 }
 
-const NO_PKG: &str =
-    "log:Cannot find module left-pad: this script is not reviewed for packages and files";
-const NO_FS: &str = "log:fs is off until this script is reviewed for packages and files";
+const NO_PKG: &str = "log:Cannot find module left-pad: this script is not reviewed for packages";
+const NO_FS: &str = "log:fs is off until this script is reviewed for files";
 
 /// The hashes of `rel`'s script segments that `keep` accepts.
 fn segment_hashes(
@@ -146,6 +145,44 @@ async fn an_ungranted_segment_withholds_both_and_records_unreviewed() {
             ),
         ]
     );
+}
+
+// An unreviewed phase names the review only for the grant the collection allows; the other
+// capability keeps its plain not-enabled refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreviewed_phase_names_only_the_grant_the_collection_allows() {
+    for (packages, fs, lines, reasons) in [
+        (
+            false,
+            ScriptFs::Read,
+            [
+                "log:Cannot find module left-pad: packages are not enabled for this collection",
+                NO_FS,
+            ],
+            [RefusalReason::NotGranted, RefusalReason::Unreviewed],
+        ),
+        (
+            true,
+            ScriptFs::Off,
+            [NO_PKG, "log:fs is not enabled for this collection"],
+            [RefusalReason::Unreviewed, RefusalReason::NotGranted],
+        ),
+    ] {
+        let dir = tree();
+        let s = ok_server().await;
+        write_request(dir.path(), &s.uri(), &script("tests", PROBE));
+        let opts = grant_opts(packages, fs, BTreeSet::new(), &fresh());
+        let result = send(dir.path(), "r.yml", opts).await;
+        assert_eq!(console(&result), lines, "packages: {packages}");
+        assert_eq!(
+            refused(&result),
+            [
+                (ScriptCapability::Packages, ScriptPhase::Tests, reasons[0]),
+                (ScriptCapability::Files, ScriptPhase::Tests, reasons[1]),
+            ],
+            "packages: {packages}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -211,7 +248,7 @@ async fn a_nested_run_request_is_judged_by_its_own_segments() {
     for (grant_child, expected) in [
         (
             false,
-            "log:Cannot find module left-pad: this script is not reviewed for packages and files",
+            "log:Cannot find module left-pad: this script is not reviewed for packages",
         ),
         (true, "log:loaded"),
     ] {

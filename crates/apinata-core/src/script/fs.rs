@@ -40,7 +40,7 @@ pub(crate) fn installer(
         let (reason, message) = if unreviewed {
             (
                 RefusalReason::Unreviewed,
-                "fs is off until this script is reviewed for packages and files",
+                "fs is off until this script is reviewed for files",
             )
         } else {
             (
