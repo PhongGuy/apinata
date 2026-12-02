@@ -368,7 +368,7 @@ fn ci_runs_the_make_gate_on_linux_for_master_and_pull_requests() {
     assert!(on.get("workflow_dispatch").is_some());
     assert_eq!(ci["concurrency"]["cancel-in-progress"], Value::Bool(true));
     for (job, body) in ci["jobs"].as_mapping().unwrap() {
-        if ["macos-clippy", "windows-tests"].contains(&str_of(job)) {
+        if ["macos-clippy", "windows"].contains(&str_of(job)) {
             continue;
         }
         assert_eq!(
@@ -965,15 +965,13 @@ fn dependabot_bumps_the_pinned_actions_monthly_in_one_pull_request() {
 }
 
 #[test]
-fn macos_clippy_runs_only_when_a_dispatch_asks_for_it() {
-    // macOS minutes bill at ten times Linux, so the job is opt-in and off by default.
+fn macos_clippy_runs_on_every_push_and_pull_request() {
+    // A required check must report on every pull request, so the job carries no condition.
     let ci = load("ci.yml");
-    let input = &ci["on"]["workflow_dispatch"]["inputs"]["macos_clippy"];
-    assert_eq!(str_of(&input["type"]), "boolean");
-    assert_eq!(input["default"], Value::Bool(false));
+    assert!(ci["on"]["workflow_dispatch"].get("inputs").is_none());
     let job = &ci["jobs"]["macos-clippy"];
     assert_eq!(str_of(&job["runs-on"]), "macos-latest");
-    assert_eq!(str_of(&job["if"]), "inputs.macos_clippy");
+    assert!(job.get("if").is_none(), "macos-clippy runs unconditionally");
     let runs: Vec<String> = steps(&ci, "macos-clippy")
         .iter()
         .map(|s| str_of(&s["run"]).trim().to_owned())
@@ -986,17 +984,14 @@ fn macos_clippy_runs_only_when_a_dispatch_asks_for_it() {
 }
 
 #[test]
-fn windows_tests_run_only_when_a_dispatch_asks_for_it() {
+fn windows_runs_on_every_push_and_pull_request() {
     // The git stop and script file access rest on Windows path and handle rules, so a real
-    // Windows machine proves them, on demand.
+    // Windows machine proves them on every change, as a required check.
     let ci = load("ci.yml");
-    let input = &ci["on"]["workflow_dispatch"]["inputs"]["windows_tests"];
-    assert_eq!(str_of(&input["type"]), "boolean");
-    assert_eq!(input["default"], Value::Bool(false));
-    let job = &ci["jobs"]["windows-tests"];
+    let job = &ci["jobs"]["windows"];
     assert_eq!(str_of(&job["runs-on"]), "windows-latest");
-    assert_eq!(str_of(&job["if"]), "inputs.windows_tests");
-    let runs: Vec<String> = steps(&ci, "windows-tests")
+    assert!(job.get("if").is_none(), "windows runs unconditionally");
+    let runs: Vec<String> = steps(&ci, "windows")
         .iter()
         .map(|s| str_of(&s["run"]).trim().to_owned())
         .filter(|r| !r.is_empty())
@@ -1012,4 +1007,27 @@ fn windows_tests_run_only_when_a_dispatch_asks_for_it() {
             "cargo test -p apinata-core --locked --test integration script_trust::"
         ]
     );
+}
+
+#[test]
+fn advisories_run_on_dependency_changes_daily_and_on_demand() {
+    // Not a required check: its path filter skips most pull requests.
+    let wf = load("advisories.yml");
+    let on = &wf["on"];
+    let paths = [
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "deny.toml",
+        ".github/workflows/advisories.yml",
+    ];
+    assert_eq!(strs(&on["push"]["paths"]), paths);
+    assert_eq!(strs(&on["pull_request"]["paths"]), paths);
+    assert!(on["schedule"].as_sequence().is_some_and(|s| !s.is_empty()));
+    assert!(on.get("workflow_dispatch").is_some());
+    let deny = steps(&wf, "advisories")
+        .into_iter()
+        .find(|s| str_of(&s["uses"]).starts_with("EmbarkStudios/cargo-deny-action@"))
+        .expect("a cargo-deny step");
+    assert_eq!(str_of(&deny["with"]["command"]), "check advisories");
+    assert_eq!(str_of(&deny["with"]["arguments"]), "--locked");
 }
