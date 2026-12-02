@@ -70,7 +70,7 @@ bytes = "=1.12.2"
 async-compression = { version = "=0.4.54", default-features = false, features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "futures", "parallel"] }
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "futures", "parallel"] }
 wiremock = "0.6.5"
 flate2 = "1"
 tar = { version = "0.4.46", default-features = false }
