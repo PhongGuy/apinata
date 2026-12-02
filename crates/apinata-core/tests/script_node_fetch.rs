@@ -59,7 +59,8 @@ async fn fetch_sends_through_the_host_and_reads_the_response() {
     let code = format!(
         r#"const fetch = require("node-fetch");
 const r = await fetch("{u}/items", {{ method: "post", headers: {{ "X-K": "v", "Content-Type": "application/json" }}, body: JSON.stringify({{ a: 1 }}) }});
-console.log(r.status, r.ok, r.statusText, r.headers.get("X-Reply"), r.headers.has("x-reply"), (await r.text()).length, (await r.json()).id);
+const t = await r.text();
+console.log(r.status, r.ok, r.statusText, r.headers.get("X-Reply"), r.headers.has("x-reply"), t.length, JSON.parse(t).id);
 const m = await fetch("{u}/missing");
 console.log(m.status, m.ok, await m.text());
 const f = await fetch(new URL("{u}/form"), {{ method: "POST", body: new URLSearchParams({{ a: "1", b: "x y" }}) }});
@@ -166,24 +167,19 @@ console.log((await r.json()).id);"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binary_responses_are_refused() {
+async fn an_empty_response_reads_as_empty_bytes() {
     let s = server().await;
     let code = format!(
         r#"const fetch = require("node-fetch");
-const r = await fetch("{u}/r");
-for (const m of ["arrayBuffer", "blob"]) {{ try {{ await r[m](); }} catch (e) {{ console.log(m, e.message); }} }}"#,
+const ab = await (await fetch("{u}/r")).arrayBuffer();
+const b = await (await fetch("{u}/r")).blob();
+console.log(ab.byteLength, b.size, b.type, (await (await fetch("{u}/r")).buffer()).length);"#,
         u = s.uri()
     );
     let dir = tree(&format!("{}/r", s.uri()), &code, &[]);
     let result = send(dir.path(), "r.yml", on()).await;
     assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
-    assert_eq!(
-        console(&result),
-        [
-            "log:arrayBuffer binary bodies are not supported",
-            "log:blob binary bodies are not supported",
-        ]
-    );
+    assert_eq!(console(&result), ["log:0 0  0"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

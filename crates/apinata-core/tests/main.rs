@@ -469,6 +469,7 @@ mod script_package_reads;
 mod script_packages;
 mod script_phases;
 mod script_query_cookies;
+mod script_read_binary;
 mod script_redaction;
 mod script_req_graphql;
 mod script_req_res;
