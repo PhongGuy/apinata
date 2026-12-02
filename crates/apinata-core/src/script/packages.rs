@@ -118,7 +118,7 @@ fn not_granted(
     let (reason, detail) = if unreviewed {
         (
             RefusalReason::Unreviewed,
-            ": this script is not reviewed for packages and files",
+            ": this script is not reviewed for packages",
         )
     } else {
         (

@@ -226,8 +226,10 @@ pub enum ExecutionMode {
 pub(crate) struct PhaseGrants {
     pub(crate) packages: bool,
     pub(crate) fs: ScriptFs,
-    /// Whether a grant the options carry is withheld because some segment is not granted.
-    pub(crate) unreviewed: bool,
+    /// Whether the options' packages grant is withheld because some segment is not granted.
+    pub(crate) unreviewed_packages: bool,
+    /// Whether the options' file access is withheld because some segment is not granted.
+    pub(crate) unreviewed_fs: bool,
     /// The run's module guard, set only in a granted phase that carries a grant.
     pub(crate) guard: Option<ModuleGuard>,
 }
@@ -364,14 +366,16 @@ impl ScriptOptions {
             PhaseGrants {
                 packages: self.packages,
                 fs: self.fs.clone(),
-                unreviewed: false,
+                unreviewed_packages: false,
+                unreviewed_fs: false,
                 guard: self.guard.clone().filter(|_| carries_grant),
             }
         } else {
             PhaseGrants {
                 packages: false,
                 fs: ScriptFs::Off,
-                unreviewed: carries_grant,
+                unreviewed_packages: self.packages,
+                unreviewed_fs: self.fs != ScriptFs::Off,
                 guard: None,
             }
         }
