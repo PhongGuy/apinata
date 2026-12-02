@@ -881,3 +881,55 @@ async fn post_response_write_of_oauth2_token_from_earlier_request_is_refused() {
     after_response_refused(&report.results[1]);
     assert!(!dir.path().join("out/body.txt").exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_completing_one_secret_after_another_is_refused() {
+    // The file already ends with one secret; completing a second across the boundary still
+    // puts a new secret in it.
+    const OTHER: &str = "Oth3r-key-42";
+    let first = format!("{}\n{OTHER} {}", "x".repeat(4096), &SECRET[..9]);
+    let dir = write_tree(&[("out/o.txt", &first)]);
+    let code = format!("{NAMED}t(() => fs.appendFileSync(\"out/o.txt\", v.slice(9)));");
+    let ctx = ContextOptions::new()
+        .sensitive_env_var("tok", SECRET)
+        .sensitive_env_var("other", OTHER);
+    let result = send_fs_with(
+        dir.path(),
+        &script("tests", &code),
+        ScriptFs::ReadWrite("out".into()),
+        ctx,
+    )
+    .await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:EACCES false writing out/o.txt is refused: it holds the value of secret variable tok"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/o.txt")).unwrap(),
+        first
+    );
+    secret_refused(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_in_a_missing_parent_is_refused_before_the_path_error() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"t(() => fs.writeFileSync("out/none-" + v + "/x.txt", "x"));
+t(() => fs.appendFileSync("out/none-" + v + "/x.txt", "x"));
+t(() => fs.renameSync("out/keep", "out/none-" + v + "/x.txt"));
+t(() => fs.writeFileSync("data/" + v, "x"));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:EACCES false writing out/none-{{tok}}/x.txt is refused: its path holds the value of secret variable tok",
+            "log:EACCES false writing out/none-{{tok}}/x.txt is refused: its path holds the value of secret variable tok",
+            "log:EACCES false writing out/none-{{tok}}/x.txt is refused: its path holds the value of secret variable tok",
+            "log:EACCES false writing data/{{tok}} is refused: its path holds the value of secret variable tok",
+        ]
+    );
+    assert_eq!(out_names(dir.path()), ["keep"]);
+    secret_refused(&result);
+}

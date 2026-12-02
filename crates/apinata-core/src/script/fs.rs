@@ -248,32 +248,30 @@ pub(crate) fn dispatch(
         "readdir" => answer("scandir", &|s| {
             s.readdir(path).map(|names| json!({ "v": names }))
         }),
-        // Each write-kind call checks its path, then its name, then its data, before disk.
+        // Each write-kind call checks its name, then its path, then its data, before disk, so no
+        // path error can print a secret the name holds.
         "write" => answer("open", &|s| {
+            let built = name_checked(state, s, path)?;
             let data = written(s, path, encoded)?;
             let rel = s.check_write(path)?;
-            let secrets = secrets_for(state, &rel)?;
-            refuse_secret_name(&secrets, &rel)?;
+            let secrets = unbuilt(built, &rel)?;
             if let Some(reason) = secret_reason(&data, &secrets, "it") {
                 return Err(FsError::secret_refusal(&rel, &reason));
             }
             s.write(path, &data).map(done)
         }),
         "append" => answer("open", &|s| {
+            let built = name_checked(state, s, path)?;
             let data = written(s, path, encoded)?;
             let rel = s.check_write(path)?;
-            let secrets = secrets_for(state, &rel)?;
-            refuse_secret_name(&secrets, &rel)?;
+            let secrets = unbuilt(built, &rel)?;
             let window = tail_window(&secrets);
             let check = |old: &[u8], data: &[u8]| {
                 let tail = &old[old.len() - old.len().min(window)..];
-                if !append_holds_secret(&secrets, tail, data) {
-                    return Ok(());
+                match append_reason(&secrets, tail, data) {
+                    Some(reason) => Err(FsError::secret_refusal(&rel, &reason)),
+                    None => Ok(()),
                 }
-                let joined = [tail, data].concat();
-                let reason = secret_reason(&joined, &secrets, "it")
-                    .unwrap_or_else(|| "it holds a secret value".to_owned());
-                Err(FsError::secret_refusal(&rel, &reason))
             };
             s.append(path, &data, &check).map(done)
         }),
@@ -284,16 +282,18 @@ pub(crate) fn dispatch(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             answer("mkdir", &|s| {
+                let built = name_checked(state, s, path)?;
                 let shown = s.check_mkdir(path, recursive)?;
-                refuse_secret_name(&secrets_for(state, &shown)?, &shown)?;
+                unbuilt(built, &shown)?;
                 s.mkdir(path, recursive).map(done)
             })
         }
         "unlink" => answer("unlink", &|s| s.unlink(path).map(done)),
         "rename" => answer("rename", &|s| {
             let to = to.unwrap_or_default();
+            let built = name_checked(state, s, to)?;
             let shown = s.check_rename(path, to)?;
-            refuse_secret_name(&secrets_for(state, &shown)?, &shown)?;
+            unbuilt(built, &shown)?;
             s.rename(path, to).map(done)
         }),
         _ => Ok(json!({ "e": format!("fs: unknown call {op}") })),
@@ -343,10 +343,28 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
     Ok(secrets)
 }
 
-/// [`fs_secrets`], or the refusal of the call at `shown` when the set cannot be built, since
+/// The secret set for a write-kind call at `given`, once a path whose names hold a secret
+/// is refused. A set that cannot be built is handed on as its error, so the path rules
+/// answer before the refusal [`unbuilt`] makes of it.
+fn name_checked(
+    state: &HostState,
+    scope: &FsScope,
+    given: &str,
+) -> Result<Result<Vec<NamedSecret>, String>, FsError> {
+    let built = fs_secrets(state);
+    if let Ok(secrets) = &built {
+        refuse_secret_name(secrets, &scope.shown(given))?;
+    }
+    Ok(built)
+}
+
+/// The secret set, or the refusal of the call at `shown` when it could not be built, since
 /// an unchecked write could leak.
-fn secrets_for(state: &HostState, shown: &str) -> Result<Vec<NamedSecret>, FsError> {
-    fs_secrets(state).map_err(|e| {
+fn unbuilt(
+    built: Result<Vec<NamedSecret>, String>,
+    shown: &str,
+) -> Result<Vec<NamedSecret>, FsError> {
+    built.map_err(|e| {
         let reason = format!("cannot check the write for secret values: {e}");
         FsError::secret_refusal(shown, &reason)
     })
@@ -374,12 +392,17 @@ fn secret_reason(bytes: &[u8], secrets: &[NamedSecret], subject: &str) -> Option
     let hit = secrets
         .iter()
         .find(|s| bytes_hold_secret(bytes, std::slice::from_ref(s)));
-    Some(match hit {
+    Some(reason_for(hit, subject))
+}
+
+/// The refusal reason for `hit`, named when it is a variable.
+fn reason_for(hit: Option<&NamedSecret>, subject: &str) -> String {
+    match hit {
         Some(s) if s.named() => {
             format!("{subject} holds the value of secret variable {}", s.label())
         }
         _ => format!("{subject} holds a secret value"),
-    })
+    }
 }
 
 /// How many bytes of a file's end an append check reads: enough for every encoded form of the
@@ -391,11 +414,22 @@ fn tail_window(secrets: &[NamedSecret]) -> usize {
     10 * longest + 8
 }
 
-/// Whether appending `data` after `tail` puts a secret in the file: `data` holds one, or the
-/// join completes one the tail did not already hold.
-fn append_holds_secret(secrets: &[NamedSecret], tail: &[u8], data: &[u8]) -> bool {
-    bytes_hold_secret(data, secrets)
-        || (bytes_hold_secret(&[tail, data].concat(), secrets) && !bytes_hold_secret(tail, secrets))
+/// Why appending `data` after `tail` may not happen: `data` holds a secret, or the join
+/// completes one the tail did not already hold. Each secret is judged on its own, so a tail
+/// holding one secret never lets the append complete another. `None` when neither holds.
+fn append_reason(secrets: &[NamedSecret], tail: &[u8], data: &[u8]) -> Option<String> {
+    if let Some(reason) = secret_reason(data, secrets, "it") {
+        return Some(reason);
+    }
+    let joined = [tail, data].concat();
+    if !bytes_hold_secret(&joined, secrets) {
+        return None;
+    }
+    let completed = secrets.iter().find(|s| {
+        let one = std::slice::from_ref(*s);
+        bytes_hold_secret(&joined, one) && !bytes_hold_secret(tail, one)
+    })?;
+    Some(reason_for(Some(completed), "it"))
 }
 
 #[cfg(test)]
@@ -486,7 +520,7 @@ mod tests {
                     }
                     let tail = &file[file.len().saturating_sub(window)..];
                     assert!(
-                        append_holds_secret(&secrets, tail, &form[k..]),
+                        append_reason(&secrets, tail, &form[k..]).is_some(),
                         "{value:?} form {:?} split at {k}",
                         String::from_utf8_lossy(form)
                     );

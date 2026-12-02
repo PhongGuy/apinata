@@ -244,6 +244,12 @@ impl FsScope {
         w.replace(&bytes)
     }
 
+    /// `given` as messages print it, normalised when the path rules can read it, touching
+    /// nothing and checking nothing.
+    pub(crate) fn shown(&self, given: &str) -> String {
+        relative_path(&self.root_path, given).map_or_else(|_| given.to_owned(), |r| display(&r))
+    }
+
     /// Checks a `mkdir` at `given` against the path rules alone, touching nothing, and returns
     /// the path as messages print it.
     pub(crate) fn check_mkdir(&self, given: &str, recursive: bool) -> Result<String, FsError> {
