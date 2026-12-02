@@ -489,7 +489,6 @@ pub(super) fn rsa_public_parts(der: &[u8]) -> Option<(BoxedUint, BoxedUint)> {
     (n_tag == 0x02 && e_tag == 0x02 && after.is_empty()).then(|| (rsa_uint(n), rsa_uint(e)))
 }
 
-/// Refuses an RSA modulus outside the supported sizes, naming its size.
 /// A big-endian integer at the narrowest precision that holds its value; leading zeros are dropped.
 fn rsa_uint(bytes: &[u8]) -> BoxedUint {
     let zeros = bytes.iter().take_while(|&&b| b == 0).count();
@@ -512,6 +511,7 @@ pub(super) fn bit_len(x: &BoxedUint) -> usize {
     x.bit_width_vartime() as usize
 }
 
+/// Refuses an RSA modulus outside the supported sizes, naming its size.
 pub(super) fn rsa_size(bits: usize) -> Result<(), String> {
     if RSA_BITS.contains(&bits) {
         return Ok(());
@@ -1052,7 +1052,7 @@ fn rsa_verify(
         let hashed = digest::digest(hash, data);
         return Ok(key.verify(scheme, hashed.as_ref(), sig).is_ok());
     };
-    // The crate's PSS scheme reduces a signature past the modulus instead of refusing it.
+    // A signature at or past the modulus never verifies; refusing it here keeps that local.
     if rsa_uint(sig) >= *key.n().as_ref() {
         return Ok(false);
     }
