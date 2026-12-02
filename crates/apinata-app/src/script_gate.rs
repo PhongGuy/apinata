@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use apinata_core::{
-    GrantReview, ModuleGuard, ModuleRecord, ScriptDecision, ScriptFs, ScriptOptions,
+    GrantReview, ModuleGuard, ModuleRecord, ScriptDecision, ScriptFs, ScriptOptions, ScriptText,
     ScriptTextKind, ScriptTrust, accepted_record, grant_review, is_hidden_char,
     is_variation_selector, plan_script_texts,
 };
@@ -17,7 +17,8 @@ use crate::app::AppState;
 use crate::approvals::Approvals;
 use crate::command::Planned;
 use crate::confirm::{Ask, Choice, ask};
-use crate::script_grant_dialog::{self, GrantView};
+use crate::script_grant_dialog::{self, GrantScript, GrantView};
+use crate::script_prompt::kind_label;
 use crate::settings::{RunScripts, SCRIPT_TIMEOUT_SECS};
 
 /// What to do with a plan's scripts.
@@ -281,7 +282,6 @@ pub fn trust_question_about<'a>(
         (false, true, _) => "These variables run JavaScript",
         _ => "These assertions and variables run JavaScript",
     };
-    const LISTED: usize = 3;
     let mut list: Vec<String> = shown.iter().take(LISTED).map(|t| clipped(t)).collect();
     if shown.len() > LISTED {
         list.push(format!("{} more", shown.len() - LISTED));
@@ -321,6 +321,48 @@ pub fn trust_question_about<'a>(
     );
     ask
 }
+
+/// The list a plain trust question over `texts` opens with when its detail would not show every
+/// expression whole: each text masked as shown, its raw copy behind the reveal. `None` when the
+/// question names no expressions, or names each one whole and unmasked.
+pub fn trust_view(texts: &[ScriptText]) -> Option<GrantView> {
+    let listed = |t: &ScriptText| {
+        matches!(
+            t.kind,
+            ScriptTextKind::AssertionLeft
+                | ScriptTextKind::AssertionRight
+                | ScriptTextKind::Variable { .. }
+        )
+    };
+    if texts.is_empty() || !texts.iter().all(listed) {
+        return None;
+    }
+    // Whole means the detail quotes the text unchanged, so a collapsed line, a dropped
+    // character or a cut counts as hidden just as a mask does.
+    let whole =
+        |t: &ScriptText| !t.masked && clipped(&t.text) == format!("\u{201c}{}\u{201d}", t.text);
+    if texts.len() <= LISTED && texts.iter().all(whole) {
+        return None;
+    }
+    let scripts = texts
+        .iter()
+        .map(|t| {
+            let head = kind_label(&t.kind);
+            if t.masked {
+                GrantScript::masked(&head, &t.shown, &t.text)
+            } else {
+                GrantScript::new(&head, &t.text)
+            }
+        })
+        .collect();
+    Some(GrantView {
+        scripts,
+        modules: Vec::new(),
+    })
+}
+
+// How many expressions the trust question's detail quotes before "N more".
+const LISTED: usize = 3;
 
 // An author's expression as the dialog shows it, in quotes on one line: whitespace runs
 // become one space and invisible or direction characters are dropped, so it cannot pose as
@@ -381,8 +423,8 @@ pub struct TrustQuestion {
     off: ScriptOptions,
     on: ScriptOptions,
     scratch: bool,
-    // Each text's kind and its shown copy, which word the question.
-    about: Vec<(ScriptTextKind, String)>,
+    // The texts, whose kinds and shown copies word the question.
+    about: Vec<ScriptText>,
     // Set when the collection has a grant: what Run accepts along with the decision.
     grant: Option<GrantPart>,
     asking: Asking,
@@ -526,10 +568,7 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
             _ => Gated::plain(off),
         });
     };
-    let about = texts
-        .iter()
-        .map(|(_, t)| (t.kind.clone(), t.shown.clone()))
-        .collect();
+    let about = texts.iter().map(|(_, t)| t.clone()).collect();
     Prepared::Ask(Box::new(TrustQuestion {
         root,
         path,
@@ -560,21 +599,22 @@ impl TrustQuestion {
             grant,
             asking,
         } = self;
-        // The grant part opens the scrolling grant view; otherwise the question is today's.
-        let view = grant
-            .as_ref()
-            .filter(|part| part.shown)
-            .map(|part| GrantView::from_review(&part.review));
-        let question = match (&view, asking) {
-            (Some(view), Asking::Grant) => {
-                let mut ask = script_grant_dialog::grant_ask_for(view);
+        // The grant part opens the scrolling grant view, as does a plain question whose detail
+        // hides part of what Run approves, so Run waits for the reveal.
+        let (question, view) = match (grant.as_ref().filter(|part| part.shown), asking) {
+            (Some(part), Asking::Grant) => {
+                let view = GrantView::from_review(&part.review);
+                let mut ask = script_grant_dialog::grant_ask_for(&view);
                 ask.detail = Some(GRANT_REVIEW_DETAIL.into());
-                ask
+                (ask, Some(view))
             }
-            (Some(_), Asking::Trust) => grant_question(trust_question_for(scratch)),
+            (Some(part), Asking::Trust) => (
+                grant_question(trust_question_for(scratch)),
+                Some(GrantView::from_review(&part.review)),
+            ),
             (None, _) => {
-                let about = about.iter().map(|(kind, text)| (kind, text.as_str()));
-                trust_question_about(scratch, about)
+                let shown = about.iter().map(|t| (&t.kind, t.shown.as_str()));
+                (trust_question_about(scratch, shown), trust_view(&about))
             }
         };
         // An unanswered grant dialog runs the scripts without new grants; an unanswered trust

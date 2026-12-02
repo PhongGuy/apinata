@@ -1,5 +1,6 @@
 //! The grant dialog: the script texts and module changes a run with packages and files would
-//! load, in a scrolling list under a question whose choices the caller supplies.
+//! load, or the texts a plain trust question approves, in a scrolling list under a question
+//! whose choices the caller supplies.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -201,12 +202,23 @@ impl GrantView {
 
     /// The note saying what the reveal would show; `None` when every script is shown whole.
     pub fn reveal_note(&self) -> Option<&'static str> {
+        self.reveal_note_for(true)
+    }
+
+    /// `reveal_note`, worded for a run with packages and files when `packages`, else for a
+    /// plain run.
+    pub fn reveal_note_for(&self, packages: bool) -> Option<&'static str> {
         let masked = self.scripts.iter().any(|s| s.masked);
         let cut = self.scripts.iter().any(|s| s.cut || s.more > 0);
+        let notes = if packages {
+            [CUT_HIDDEN_NOTE, HIDDEN_NOTE, CUT_NOTE]
+        } else {
+            [PLAIN_CUT_HIDDEN_NOTE, PLAIN_HIDDEN_NOTE, PLAIN_CUT_NOTE]
+        };
         match (masked, cut) {
-            (true, true) => Some(CUT_HIDDEN_NOTE),
-            (true, false) => Some(HIDDEN_NOTE),
-            (false, true) => Some(CUT_NOTE),
+            (true, true) => Some(notes[0]),
+            (true, false) => Some(notes[1]),
+            (false, true) => Some(notes[2]),
             (false, false) => None,
         }
     }
@@ -223,8 +235,21 @@ pub const CUT_HIDDEN_NOTE: &str = "A script is too long to show whole, and part 
     matches a secret value and is hidden. Show the full scripts to review them before running \
     with packages and files.";
 
-/// The choices that run with packages and files, offered only once nothing is hidden.
+/// `HIDDEN_NOTE` for a question whose Run approves the scripts without packages and files.
+pub const PLAIN_HIDDEN_NOTE: &str = "Part of a script matches a secret value and is hidden. \
+    Show the full scripts to review them before running them.";
+/// `CUT_NOTE` for a question whose Run approves the scripts without packages and files.
+pub const PLAIN_CUT_NOTE: &str = "A script is too long to show whole. Show the full scripts to \
+    review them before running them.";
+/// `CUT_HIDDEN_NOTE` for a question whose Run approves the scripts without packages and files.
+pub const PLAIN_CUT_HIDDEN_NOTE: &str = "A script is too long to show whole, and part of a \
+    script matches a secret value and is hidden. Show the full scripts to review them before \
+    running them.";
+
+/// The choices that run or approve the listed scripts, offered only once nothing is hidden.
 const GRANTING: [&str; 2] = ["script-grant-run", "script-trust-run"];
+/// The choices only a question about packages and files offers.
+const PACKAGES: [&str; 2] = ["script-grant-run", "script-trust-run-ungranted"];
 
 /// Title "Run these scripts with packages and files?", choices
 /// [script-grant-run "Run with packages and files", script-grant-without "Run without them"],
@@ -273,7 +298,8 @@ pub fn open(
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
     // Until the person reveals what a mask hides, the granting choices stay off the footer.
-    let note = view.reveal_note();
+    let packages = ask.choices.iter().any(|c| PACKAGES.contains(&c.id));
+    let note = view.reveal_note_for(packages);
     let revealed = Rc::new(Cell::new(note.is_none()));
     let scripts: Vec<(
         SharedString,
