@@ -56,7 +56,10 @@ fn post_fields(req: &ResolvedRequest) -> Option<String> {
         Body::None => None,
         Body::Text(text) => Some(literal(text)),
         Body::FormUrlEncoded(pairs) => Some(literal(&form_payload(pairs))),
-        Body::File { path, .. } => Some(read_file(path)),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            Some(read_file(path))
+        }
         Body::Multipart(parts) if hand_built(parts) => {
             let items: Vec<String> = multipart_segments(parts)
                 .into_iter()

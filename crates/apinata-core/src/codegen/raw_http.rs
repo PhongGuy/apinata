@@ -24,7 +24,10 @@ fn body_text(req: &ResolvedRequest) -> (Option<String>, Option<String>) {
         Body::None => (None, None),
         Body::Text(text) => (Some(text.clone()), None),
         Body::FormUrlEncoded(pairs) => (Some(form_payload(pairs)), None),
-        Body::File { path, .. } => (None, Some(format!("< {}", path.to_string_lossy()))),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            (None, Some(format!("< {}", path.to_string_lossy())))
+        }
         Body::Multipart(parts) => {
             let mut text = String::new();
             let mut reads_file = false;

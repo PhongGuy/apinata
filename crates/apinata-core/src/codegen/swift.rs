@@ -93,7 +93,10 @@ pub(super) fn url_session(req: &ResolvedRequest) -> String {
             "request.httpBody = Data({}.utf8)\n",
             literal(&form_payload(pairs))
         )),
-        Body::File { path, .. } => out.push_str(&format!("request.httpBody = {}\n", read(path))),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            out.push_str(&format!("request.httpBody = {}\n", read(path)))
+        }
         Body::Multipart(parts) => {
             out.push_str(&format!(
                 "request.setValue(\"multipart/form-data; boundary={BOUNDARY}\", forHTTPHeaderField: \"Content-Type\")\n"

@@ -4,8 +4,25 @@
   const host = globalThis.__send;
   delete globalThis.__send;
 
-  // axios's config shape: a string is the URL, and object data goes as JSON unless the caller
-  // chose a content type; string data goes as is.
+  // A binary body crosses to the host as base64 of the view's own bytes, encoded at call time
+  // so later writes to the buffer never reach the send; anything else answers null. A detached
+  // buffer throws the engine's TypeError. `Buffer` is looked up per call, as libraries install
+  // after this file.
+  const bytesOf = (body) => {
+    const shared = typeof SharedArrayBuffer === "function" && body instanceof SharedArrayBuffer;
+    const whole = body instanceof ArrayBuffer || shared;
+    if (!whole && !ArrayBuffer.isView(body)) return null;
+    const buffer = whole ? body : body.buffer;
+    if (buffer.detached) throw new TypeError("the body's buffer is detached");
+    const view = whole
+      ? new Uint8Array(body)
+      : new Uint8Array(buffer, body.byteOffset, body.byteLength);
+    return { b64: globalThis.Buffer.from(view).toString("base64") };
+  };
+
+  // axios's config shape: a string is the URL, binary data goes as its bytes with no added
+  // type, and object data goes as JSON unless the caller chose a content type; string data goes
+  // as is.
   const normalise = (config) => {
     if (typeof config === "string") config = { url: config };
     config = config || {};
@@ -19,7 +36,9 @@
       headers,
     };
     const data = config.data;
-    if (typeof data === "string") out.body = data;
+    const bytes = bytesOf(data);
+    if (bytes) out.body_b64 = bytes.b64;
+    else if (typeof data === "string") out.body = data;
     else if (data !== undefined && data !== null) {
       out.body = JSON.stringify(data);
       if (!headers.some(([name]) => name.toLowerCase() === "content-type")) {
@@ -123,7 +142,8 @@
   };
 
   // node-fetch over the same host send, asking for the body as text. Every status resolves;
-  // only a host error rejects. A body gets node-fetch's default type unless one was given.
+  // only a host error rejects. A text body gets node-fetch's default type unless one was given;
+  // a binary one gets none.
   const fetch = async (url, init) => {
     init = init || {};
     const headers = new Headers(init.headers);
@@ -134,16 +154,19 @@
     };
     const body = init.body;
     if (body !== undefined && body !== null) {
-      if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) throw new Error(BINARY);
-      // `URLSearchParams` is installed after this file, so it is looked up per call.
-      const form = typeof URLSearchParams === "function" && body instanceof URLSearchParams;
-      if (!headers.has("content-type")) {
-        headers.set(
-          "Content-Type",
-          form ? "application/x-www-form-urlencoded;charset=UTF-8" : "text/plain;charset=UTF-8",
-        );
+      const bytes = bytesOf(body);
+      if (bytes) config.body_b64 = bytes.b64;
+      else {
+        // `URLSearchParams` is installed after this file, so it is looked up per call.
+        const form = typeof URLSearchParams === "function" && body instanceof URLSearchParams;
+        if (!headers.has("content-type")) {
+          headers.set(
+            "Content-Type",
+            form ? "application/x-www-form-urlencoded;charset=UTF-8" : "text/plain;charset=UTF-8",
+          );
+        }
+        config.body = String(body);
       }
-      config.body = String(body);
     }
     config.headers = [...headers.entries()];
     if (init.timeout) config.timeout = Number(init.timeout);

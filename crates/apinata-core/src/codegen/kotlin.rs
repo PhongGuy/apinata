@@ -82,7 +82,8 @@ pub(super) fn ok_http(req: &ResolvedRequest) -> String {
                 literal(&form_payload(pairs))
             ))
         }
-        Body::File { path, .. } => {
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
             imports.push("java.io.File");
             imports.push("okhttp3.RequestBody.Companion.asRequestBody");
             Some(file_body(path, None))

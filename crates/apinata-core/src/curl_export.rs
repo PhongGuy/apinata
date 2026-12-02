@@ -62,7 +62,8 @@ pub fn to_curl(req: &ResolvedRequest) -> String {
                     .map(|p| format!("--form {}", quote(&form_arg(p)))),
             );
         }
-        Body::File { path, .. } => {
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
             args.push(format!(
                 "--data-binary {}",
                 quote(&format!("@{}", lossy(path)))

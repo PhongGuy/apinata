@@ -251,6 +251,19 @@ pub enum Body {
         /// The entry's interpolated content type, possibly empty.
         content_type: String,
     },
+    /// Bytes a script sent as a binary body, sent unchanged with no added content type.
+    Bytes(Vec<u8>),
+}
+
+impl Body {
+    /// The file code generation reads the body from: a file body's own path, or `body.bin` for
+    /// bytes a script sent, which have no file, so the snippet's reader supplies one.
+    pub(crate) fn source_file(&self) -> &Path {
+        match self {
+            Body::File { path, .. } => path,
+            _ => Path::new("body.bin"),
+        }
+    }
 }
 
 impl ResolvedRequest {
@@ -272,6 +285,7 @@ impl ResolvedRequest {
                 path: path.clone(),
                 content_type: map(content_type),
             },
+            Body::Bytes(bytes) => Body::Bytes(bytes.clone()),
         };
         let send_auth = match &self.send_auth {
             Some(SendAuth::Digest { username, password }) => Some(SendAuth::Digest {
@@ -1096,12 +1110,18 @@ fn secret_in_parsed_host(url: &Url, values: &[String]) -> bool {
     })
 }
 
+/// A script send's body: text as given, or the bytes of a binary view.
+pub(crate) enum ScriptBody {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
 /// A request a script sends, as its config gave it; never interpolated.
 pub(crate) struct ScriptSend {
     pub(crate) method: String,
     pub(crate) url: String,
     pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Option<String>,
+    pub(crate) body: Option<ScriptBody>,
     pub(crate) timeout: Option<Duration>,
 }
 
@@ -1147,7 +1167,11 @@ pub(crate) fn script_request(
         url,
         headers,
         header_problem,
-        body: send.body.map_or(Body::None, Body::Text),
+        body: match send.body {
+            None => Body::None,
+            Some(ScriptBody::Text(text)) => Body::Text(text),
+            Some(ScriptBody::Bytes(bytes)) => Body::Bytes(bytes),
+        },
         settings: Settings {
             timeout: send.timeout,
             follow_redirects: true,
@@ -2691,6 +2715,10 @@ impl fmt::Debug for Body {
             }
             Body::Multipart(parts) => f.debug_tuple("Multipart").field(parts).finish(),
             Body::File { .. } => f.write_str("File"),
+            Body::Bytes(bytes) => f
+                .debug_struct("Bytes")
+                .field("bytes", &bytes.len())
+                .finish(),
         }
     }
 }
@@ -2869,6 +2897,33 @@ mod tests {
         let exec = crate::Executor::new(crate::ExecOptions::new().network_check(check)).unwrap();
         let err = exec.send(&resolved).await.unwrap_err();
         assert!(matches!(err, crate::ExecError::NetworkDeclined), "{err:?}");
+    }
+
+    // A script's bytes have no file, so every snippet reads them from a `body.bin` stand-in,
+    // exactly as it would a file body at that path.
+    #[test]
+    fn code_for_a_bytes_body_reads_a_stand_in_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let req = "info:\n  name: r\n  type: http\nhttp:\n  method: POST\n  url: \"http://127.0.0.1:9/\"\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).unwrap();
+        std::fs::write(dir.path().join("r.yml"), req).unwrap();
+        let c = Collection::open(dir.path()).unwrap();
+        let ctx = VarContext::new(&c, ContextOptions::new()).unwrap();
+        let mut bytes = resolve(&c.tree().requests()[0], &ctx).unwrap();
+        let mut file = bytes.clone();
+        bytes.body = Body::Bytes(vec![0, 255]);
+        file.body = Body::File {
+            path: PathBuf::from("body.bin"),
+            content_type: String::new(),
+        };
+        for target in crate::codegen::Target::ALL {
+            let code = crate::codegen::generate(&bytes, *target);
+            assert_eq!(code, crate::codegen::generate(&file, *target), "{target:?}");
+            assert!(code.contains("body.bin"), "{target:?}: {code}");
+        }
+        assert_eq!(crate::to_curl(&bytes), crate::to_curl(&file));
+        assert_eq!(format!("{:?}", bytes.body), "Bytes { bytes: 2 }");
     }
 
     // The OAuth 2 token fetch takes the timeout of the request it is for, default included.
