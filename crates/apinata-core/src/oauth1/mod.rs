@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use rsa::{Pkcs1v15Sign, RsaPrivateKey};
+use rsa::{Pkcs1v15Sign, PrivateKey};
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
 use std::fmt;
@@ -100,7 +100,7 @@ fn body_hash(body: &[u8], method: SignatureMethod) -> String {
 /// The base64 signature, or for PLAINTEXT the key itself; an RSA method without `key` is an error.
 fn signature(
     method: SignatureMethod,
-    key: Option<&RsaPrivateKey>,
+    key: Option<&PrivateKey>,
     signing_key: &str,
     base: &str,
 ) -> Result<String, String> {
@@ -125,30 +125,16 @@ fn hmac<M: Mac + KeyInit>(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(mac.finalize().into_bytes().to_vec())
 }
 
-pub(crate) const SHA1_PREFIX: [u8; 15] = [
-    0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14,
-];
-
-fn rsa_sign(key: &RsaPrivateKey, method: SignatureMethod, base: &[u8]) -> rsa::Result<Vec<u8>> {
-    // rsa re-exports sha2 0.10 but not sha1, so SHA-1's DigestInfo prefix is spelled out.
+fn rsa_sign(key: &PrivateKey, method: SignatureMethod, base: &[u8]) -> rsa::Result<Vec<u8>> {
     let (padding, digest) = match method {
-        SignatureMethod::RsaSha1 => (
-            Pkcs1v15Sign {
-                hash_len: Some(20),
-                prefix: SHA1_PREFIX.into(),
-            },
-            Sha1::digest(base).to_vec(),
-        ),
-        SignatureMethod::RsaSha256 => (
-            Pkcs1v15Sign::new::<rsa::sha2::Sha256>(),
-            Sha256::digest(base).to_vec(),
-        ),
-        _ => (
-            Pkcs1v15Sign::new::<rsa::sha2::Sha512>(),
-            Sha512::digest(base).to_vec(),
-        ),
+        SignatureMethod::RsaSha1 => (Pkcs1v15Sign::new::<Sha1>(), Sha1::digest(base).to_vec()),
+        SignatureMethod::RsaSha256 => {
+            (Pkcs1v15Sign::new::<Sha256>(), Sha256::digest(base).to_vec())
+        }
+        _ => (Pkcs1v15Sign::new::<Sha512>(), Sha512::digest(base).to_vec()),
     };
-    key.sign_with_rng(&mut rsa::rand_core::OsRng, padding, &digest)
+    // Signing blinds the private-key operation with the OS RNG.
+    key.sign(padding, &digest)
 }
 
 /// Where the protocol parameters travel: the `Authorization` header, the query or a form body.
@@ -169,7 +155,7 @@ pub(crate) struct Signer {
     pub(crate) callback: String,
     pub(crate) verifier: String,
     pub(crate) method: SignatureMethod,
-    pub(crate) key: Option<RsaPrivateKey>,
+    pub(crate) key: Option<PrivateKey>,
     /// Blank means the `now` given to `sign`.
     pub(crate) timestamp: String,
     /// Blank means the nonce given to `sign`.

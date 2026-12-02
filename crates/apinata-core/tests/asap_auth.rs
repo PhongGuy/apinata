@@ -6,7 +6,7 @@ use apinata_core::{AsapSpec, AuthSpec, RequestFile, ResolveError, ResolvedReques
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use common::{at, executor, resolved_one, setup};
-use rsa::RsaPublicKey;
+use rsa::PublicKey;
 use rsa::pkcs1v15::{Signature, VerifyingKey};
 use rsa::pkcs8::DecodePublicKey as _;
 use rsa::sha2::{Sha256, Sha384};
@@ -96,7 +96,7 @@ fn token(r: &ResolvedRequest) -> String {
 /// fixture's public key through the `rsa` crate.
 fn verified(token: &str, bits: u16) -> (Value, Value) {
     let (signed, signature) = token.rsplit_once('.').expect("three parts");
-    let key = RsaPublicKey::from_public_key_pem(RSA_PUB).unwrap();
+    let key = PublicKey::from_public_key_pem(RSA_PUB).unwrap();
     let signature = Signature::try_from(URL_SAFE_NO_PAD.decode(signature).unwrap().as_slice())
         .expect("a signature");
     let ok = match bits {

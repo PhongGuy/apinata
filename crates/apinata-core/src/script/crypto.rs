@@ -28,9 +28,8 @@ use rsa::pkcs1::der::asn1::BitStringRef;
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPublicKey};
 use rsa::pkcs8::spki::SubjectPublicKeyInfoRef;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
-use rsa::rand_core::OsRng;
 use rsa::traits::PublicKeyParts;
-use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, Pkcs1v15Sign, PrivateKey, Pss, PublicKey};
 
 use super::crypto_der::{self, SpkiParts, spki_parts};
 use super::crypto_keys::{
@@ -40,7 +39,6 @@ use super::crypto_keys::{
 use super::crypto_pss::{self, OID_RSA_PSS, PssParams, Scheme};
 use super::engine::Installer;
 use super::jwt::{KeyInput, ec_private_curve};
-use crate::oauth1::SHA1_PREFIX;
 
 const CRYPTO_JS: &str = include_str!("crypto.js");
 
@@ -355,7 +353,7 @@ pub(super) enum Private {
     Ed(Ed25519KeyPair),
     /// An RSA-PSS key with its PKCS#8 and the parameters it is held to, if any.
     RsaPss {
-        key: Box<RsaPrivateKey>,
+        key: Box<PrivateKey>,
         der: Vec<u8>,
         params: Option<PssParams>,
     },
@@ -366,7 +364,7 @@ pub(super) enum Private {
 /// Integers over the top of the range stop at the read, before either crate works on them.
 pub(super) enum RsaPrivate {
     Native(RsaKeyPair),
-    Fallback(Box<RsaPrivateKey>),
+    Fallback(Box<PrivateKey>),
 }
 
 /// A verifying key as bytes aws-lc-rs reads: SPKI, PKCS#1, an EC point or a raw Ed25519 key.
@@ -406,7 +404,7 @@ pub(super) fn private_from(label: &str, der: Vec<u8>) -> Result<Private, String>
             rsa_pkcs1_fits(&der)?;
             let key = match RsaKeyPair::from_der(&der) {
                 Ok(pair) => RsaPrivate::Native(pair),
-                Err(_) => RsaPrivateKey::from_pkcs1_der(&der)
+                Err(_) => PrivateKey::from_pkcs1_der(&der)
                     .map(|k| RsaPrivate::Fallback(Box::new(k)))
                     .map_err(|_| BAD_PRIVATE)?,
             };
@@ -428,7 +426,7 @@ pub(super) fn private_from(label: &str, der: Vec<u8>) -> Result<Private, String>
             rsa_pkcs8_fits(&der)?;
             if let Some(found) = crypto_pss::pss_key(&der, true) {
                 let (params, pkcs1) = found.map_err(|_| BAD_PRIVATE)?;
-                let key = RsaPrivateKey::from_pkcs1_der(pkcs1).map_err(|_| BAD_PRIVATE)?;
+                let key = PrivateKey::from_pkcs1_der(pkcs1).map_err(|_| BAD_PRIVATE)?;
                 return Ok(Private::RsaPss {
                     key: Box::new(key),
                     der,
@@ -437,7 +435,7 @@ pub(super) fn private_from(label: &str, der: Vec<u8>) -> Result<Private, String>
             }
             let rsa = match RsaKeyPair::from_pkcs8(&der) {
                 Ok(pair) => Some(RsaPrivate::Native(pair)),
-                Err(_) => RsaPrivateKey::from_pkcs8_der(&der)
+                Err(_) => PrivateKey::from_pkcs8_der(&der)
                     .ok()
                     .map(|k| RsaPrivate::Fallback(Box::new(k))),
             };
@@ -475,7 +473,7 @@ fn rsa_public_pkcs1(key: &RsaPrivate) -> Result<Vec<u8>, &'static str> {
 }
 
 /// The modulus and exponent of a PKCS#1 or SubjectPublicKeyInfo RSA public key.
-pub(super) fn rsa_public_parts(der: &[u8]) -> Option<(BigUint, BigUint)> {
+pub(super) fn rsa_public_parts(der: &[u8]) -> Option<(BoxedUint, BoxedUint)> {
     let (_, mut body, _) = element(der)?;
     if body.first() == Some(&0x30) {
         // SubjectPublicKeyInfo: past the algorithm, a bit string wraps the PKCS#1 key.
@@ -488,11 +486,32 @@ pub(super) fn rsa_public_parts(der: &[u8]) -> Option<(BigUint, BigUint)> {
     }
     let (n_tag, n, rest) = element(body)?;
     let (e_tag, e, after) = element(rest)?;
-    (n_tag == 0x02 && e_tag == 0x02 && after.is_empty())
-        .then(|| (BigUint::from_bytes_be(n), BigUint::from_bytes_be(e)))
+    (n_tag == 0x02 && e_tag == 0x02 && after.is_empty()).then(|| (rsa_uint(n), rsa_uint(e)))
 }
 
 /// Refuses an RSA modulus outside the supported sizes, naming its size.
+/// A big-endian integer at the narrowest precision that holds its value; leading zeros are dropped.
+fn rsa_uint(bytes: &[u8]) -> BoxedUint {
+    let zeros = bytes.iter().take_while(|&&b| b == 0).count();
+    match &bytes[zeros..] {
+        [] => BoxedUint::zero(),
+        value => BoxedUint::from_be_slice_vartime(value),
+    }
+}
+
+/// The minimal big-endian bytes of `x`, a single zero byte for zero.
+pub(super) fn be_bytes(x: &BoxedUint) -> Vec<u8> {
+    match x.to_be_bytes_trimmed_vartime() {
+        bytes if bytes.is_empty() => vec![0],
+        bytes => bytes.into(),
+    }
+}
+
+/// The bit length of an RSA integer, as the key-size checks count it.
+pub(super) fn bit_len(x: &BoxedUint) -> usize {
+    x.bit_width_vartime() as usize
+}
+
 pub(super) fn rsa_size(bits: usize) -> Result<(), String> {
     if RSA_BITS.contains(&bits) {
         return Ok(());
@@ -769,9 +788,9 @@ fn rsa_digest(digest: &str) -> Result<&'static dyn signature::RsaEncoding, Strin
 /// RSA PKCS#1 v1.5 over SHA-1, which aws-lc-rs only verifies, signed with the `rsa` crate.
 fn rsa_sha1_sign(der: &[u8], pkcs1: bool, data: &[u8]) -> Result<Vec<u8>, String> {
     let key = if pkcs1 {
-        RsaPrivateKey::from_pkcs1_der(der).map_err(|_| BAD_PRIVATE)?
+        PrivateKey::from_pkcs1_der(der).map_err(|_| BAD_PRIVATE)?
     } else {
-        RsaPrivateKey::from_pkcs8_der(der).map_err(|_| BAD_PRIVATE)?
+        PrivateKey::from_pkcs8_der(der).map_err(|_| BAD_PRIVATE)?
     };
     crate_sign(&key, "sha1", data, Padding::Pkcs1)
 }
@@ -782,10 +801,7 @@ fn pkcs1_scheme(digest: &str) -> Result<(&'static digest::Algorithm, Pkcs1v15Sig
     match digest {
         "sha1" => Ok((
             &digest::SHA1_FOR_LEGACY_USE_ONLY,
-            Pkcs1v15Sign {
-                hash_len: Some(20),
-                prefix: SHA1_PREFIX.into(),
-            },
+            Pkcs1v15Sign::new::<sha1::Sha1>(),
         )),
         "" | "sha256" => Ok((&digest::SHA256, Pkcs1v15Sign::new::<Sha256>())),
         "sha384" => Ok((&digest::SHA384, Pkcs1v15Sign::new::<Sha384>())),
@@ -797,17 +813,17 @@ fn pkcs1_scheme(digest: &str) -> Result<(&'static digest::Algorithm, Pkcs1v15Sig
 /// Signs with the `rsa` crate, blinded by the OS RNG, for the keys and digests aws-lc-rs does not
 /// sign. A default PSS salt is the digest length, shortened to the largest salt the key fits.
 fn crate_sign(
-    key: &RsaPrivateKey,
+    key: &PrivateKey,
     digest: &str,
     data: &[u8],
     padding: Padding,
 ) -> Result<Vec<u8>, String> {
-    let bits = key.n().bits();
+    let bits = bit_len(key.n());
     rsa_size(bits)?;
     let signed = match padding {
         Padding::Pkcs1 => {
             let (hash, scheme) = pkcs1_scheme(digest)?;
-            key.sign_with_rng(&mut OsRng, scheme, digest::digest(hash, data).as_ref())
+            key.sign(scheme, digest::digest(hash, data).as_ref())
         }
         Padding::Pss(salt) => {
             let (hash, scheme) = pss_digest(digest)?;
@@ -824,25 +840,48 @@ fn crate_sign(
                     "Unsupported key: RSA-PSS with {name} and saltLength {salt} does not fit a {bits}-bit RSA key (data too large for key size)"
                 ));
             }
-            key.sign_with_rng(
-                &mut OsRng,
-                scheme(salt),
-                digest::digest(hash, data).as_ref(),
-            )
+            scheme.sign(key, salt, digest::digest(hash, data).as_ref())
         }
     };
     signed.map_err(|_| BAD_PRIVATE.into())
 }
 
-/// Builds the `rsa` crate's PSS scheme for one digest at a given salt length.
-type PssScheme = fn(usize) -> Pss;
+/// The digest of an `rsa` crate PSS scheme, which takes its salt length when it signs or verifies.
+#[derive(Clone, Copy)]
+enum PssScheme {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl PssScheme {
+    /// Signs a digest, blinded by the OS RNG.
+    fn sign(self, key: &PrivateKey, salt: usize, hashed: &[u8]) -> rsa::Result<Vec<u8>> {
+        use rsa::sha2::{Sha256, Sha384, Sha512};
+        match self {
+            Self::Sha256 => key.sign(Pss::<Sha256>::new_with_salt(salt), hashed),
+            Self::Sha384 => key.sign(Pss::<Sha384>::new_with_salt(salt), hashed),
+            Self::Sha512 => key.sign(Pss::<Sha512>::new_with_salt(salt), hashed),
+        }
+    }
+
+    fn verifies(self, key: &PublicKey, salt: usize, hashed: &[u8], sig: &[u8]) -> bool {
+        use rsa::sha2::{Sha256, Sha384, Sha512};
+        match self {
+            Self::Sha256 => key.verify(Pss::<Sha256>::new_with_salt(salt), hashed, sig),
+            Self::Sha384 => key.verify(Pss::<Sha384>::new_with_salt(salt), hashed, sig),
+            Self::Sha512 => key.verify(Pss::<Sha512>::new_with_salt(salt), hashed, sig),
+        }
+        .is_ok()
+    }
+}
 
 /// The PSS digest and the matching `rsa` crate scheme.
 fn pss_digest(digest: &str) -> Result<(&'static digest::Algorithm, PssScheme), String> {
     match digest {
-        "" | "sha256" => Ok((&digest::SHA256, Pss::new_with_salt::<rsa::sha2::Sha256>)),
-        "sha384" => Ok((&digest::SHA384, Pss::new_with_salt::<rsa::sha2::Sha384>)),
-        "sha512" => Ok((&digest::SHA512, Pss::new_with_salt::<rsa::sha2::Sha512>)),
+        "" | "sha256" => Ok((&digest::SHA256, PssScheme::Sha256)),
+        "sha384" => Ok((&digest::SHA384, PssScheme::Sha384)),
+        "sha512" => Ok((&digest::SHA512, PssScheme::Sha512)),
         "sha1" => Err(unsupported("sha1 with RSA-PSS padding")),
         other => Err(unsupported(&format!("{other} with an RSA key"))),
     }
@@ -932,14 +971,17 @@ pub(super) fn sign(
 
 /// The salt length of an RSA-PSS signature, read from its encoded message (RFC 8017 section
 /// 9.1.2); None for anything malformed, which then fails verification.
-fn pss_salt_len(key: &RsaPublicKey, sig: &[u8], hash: &'static digest::Algorithm) -> Option<usize> {
-    let s = BigUint::from_bytes_be(sig);
-    if sig.len() != key.size() || &s >= key.n() {
+fn pss_salt_len(key: &PublicKey, sig: &[u8], hash: &'static digest::Algorithm) -> Option<usize> {
+    if sig.len() != key.size() {
         return None;
     }
-    let em_bits = key.n().bits() - 1;
+    let s = BoxedUint::from_be_slice(sig, key.n_bits_precision()).ok()?;
+    if s >= *key.n().as_ref() {
+        return None;
+    }
+    let em_bits = bit_len(key.n()) - 1;
     let em_len = em_bits.div_ceil(8);
-    let m = rsa::hazmat::rsa_encrypt(key, &s).ok()?.to_bytes_be();
+    let m = be_bytes(&rsa::hazmat::rsa_encrypt(key, &s).ok()?);
     let h_len = hash.output_len();
     if m.len() > em_len || em_len < h_len + 2 {
         return None;
@@ -970,10 +1012,10 @@ fn rsa_verify(
 ) -> Result<bool, String> {
     let (n, e) = rsa_public_parts(der).ok_or(BAD_PUBLIC)?;
     // Node opens a key with a zero member, and nothing verifies under one.
-    if n.bits() == 0 || e.bits() == 0 {
+    if bit_len(&n) == 0 || bit_len(&e) == 0 {
         return Ok(false);
     }
-    let bits = n.bits();
+    let bits = bit_len(&n);
     rsa_size(bits)?;
     let salt = match padding {
         Padding::Pkcs1 if bits >= 2048 => {
@@ -1004,14 +1046,14 @@ fn rsa_verify(
             Some(salt)
         }
     };
-    let key = RsaPublicKey::new_with_max_size(n, e, *RSA_BITS.end()).map_err(|_| BAD_PUBLIC)?;
+    let key = PublicKey::new_with_size_limits(n, e, RSA_BITS).map_err(|_| BAD_PUBLIC)?;
     let Some(salt) = salt else {
         let (hash, scheme) = pkcs1_scheme(digest)?;
         let hashed = digest::digest(hash, data);
         return Ok(key.verify(scheme, hashed.as_ref(), sig).is_ok());
     };
     // The crate's PSS scheme reduces a signature past the modulus instead of refusing it.
-    if &BigUint::from_bytes_be(sig) >= key.n() {
+    if rsa_uint(sig) >= *key.n().as_ref() {
         return Ok(false);
     }
     let (hash, scheme) = pss_digest(digest)?;
@@ -1024,7 +1066,7 @@ fn rsa_verify(
         return Ok(false);
     };
     let hashed = digest::digest(hash, data);
-    Ok(key.verify(scheme(salt_len), hashed.as_ref(), sig).is_ok())
+    Ok(scheme.verifies(&key, salt_len, hashed.as_ref(), sig))
 }
 
 /// Whether `sig` signs `data`; Err only for an unusable key or an unsupported scheme.
@@ -1293,27 +1335,17 @@ fn key_details_host<'js>(
         "rsa" | "rsa-pss" => {
             let (n, e) = if private {
                 let parts = super::crypto_keys::rsa_private_parts(&der).ok_or_else(bad)?;
-                (
-                    BigUint::from_bytes_be(&parts[0]),
-                    BigUint::from_bytes_be(&parts[1]),
-                )
+                (rsa_uint(&parts[0]), rsa_uint(&parts[1]))
             } else {
                 rsa_public_parts(&der).ok_or_else(bad)?
             };
-            let bits = u32::try_from(n.bits()).map_err(|_| bad())?;
+            let bits = n.bit_width_vartime();
             let (hash, mgf1, salt) = match crypto_pss::pss_key(&der, private) {
                 Some(Ok((Some(p), _))) => (p.hash.to_string(), p.mgf1.to_string(), p.salt as i64),
                 Some(Err(())) => return Err(bad()),
                 _ => none(),
             };
-            Ok(List((
-                bits,
-                e.to_bytes_be(),
-                String::new(),
-                hash,
-                mgf1,
-                salt,
-            )))
+            Ok(List((bits, be_bytes(&e), String::new(), hash, mgf1, salt)))
         }
         "ec" => {
             let name = match curve_oid(&der, private).ok_or_else(bad)? {

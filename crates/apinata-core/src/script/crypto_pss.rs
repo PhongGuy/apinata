@@ -7,12 +7,12 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use rsa::pkcs1::EncodeRsaPublicKey;
-use rsa::rand_core::OsRng;
 use rsa::traits::PublicKeyParts;
-use rsa::{BigUint, RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, PrivateKey, PublicKey};
 
 use super::crypto::{
-    BAD_PRIVATE, BAD_PUBLIC, RSA_BITS, element, rsa_public_parts, rsa_size, unsupported,
+    BAD_PRIVATE, BAD_PUBLIC, RSA_BITS, be_bytes, bit_len, element, rsa_public_parts, rsa_size,
+    unsupported,
 };
 use super::crypto_der::{algorithm as identifier, tlv, uint};
 
@@ -223,7 +223,7 @@ pub(super) fn canonical_pkcs8(pkcs8: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The SubjectPublicKeyInfo of an RSA-PSS private key, under the PKCS#8 algorithm identifier.
-pub(super) fn public_spki(pkcs8: &[u8], key: &RsaPrivateKey) -> Result<Vec<u8>, &'static str> {
+pub(super) fn public_spki(pkcs8: &[u8], key: &PrivateKey) -> Result<Vec<u8>, &'static str> {
     let algorithm = parts(pkcs8, true).ok_or(BAD_PUBLIC)?.algorithm;
     let public = key.to_public_key().to_pkcs1_der().map_err(|_| BAD_PUBLIC)?;
     let bits = [&[0u8][..], public.as_bytes()].concat();
@@ -319,13 +319,13 @@ fn spare_bits(em_len: usize, em_bits: usize) -> u8 {
 
 /// Signs `data` with an RSA-PSS key, held to its parameters as Node holds it.
 pub(super) fn sign(
-    key: &RsaPrivateKey,
+    key: &PrivateKey,
     params: Option<PssParams>,
     digest: &str,
     scheme: Scheme,
     data: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let bits = key.n().bits();
+    let bits = bit_len(key.n());
     rsa_size(bits)?;
     let (hash, mask_hash) = hashes(params, digest)?;
     salt_fits(params, bits, hash.output_len())?;
@@ -361,10 +361,11 @@ pub(super) fn sign(
     em[0] &= !spare_bits(em_len, em_bits);
     em.extend_from_slice(h.as_ref());
     em.push(0xbc);
-    let signed =
-        rsa::hazmat::rsa_decrypt_and_check(key, Some(&mut OsRng), &BigUint::from_bytes_be(&em))
-            .map_err(|_| BAD_PRIVATE)?
-            .to_bytes_be();
+    let em = BoxedUint::from_be_slice(&em, key.n_bits_precision()).map_err(|_| BAD_PRIVATE)?;
+    // The raw private-key operation, blinded by the OS RNG and checked against a CRT fault.
+    let signed = rsa::hazmat::rsa_decrypt_and_check(key, Some(&mut getrandom::SysRng), &em)
+        .map_err(|_| BAD_PRIVATE)?;
+    let signed = be_bytes(&signed);
     let mut out = vec![0u8; key.size() - signed.len()];
     out.extend_from_slice(&signed);
     Ok(out)
@@ -380,10 +381,10 @@ pub(super) fn verify(
     sig: &[u8],
 ) -> Result<bool, String> {
     let (n, e) = rsa_public_parts(der).ok_or(BAD_PUBLIC)?;
-    if n.bits() == 0 || e.bits() == 0 {
+    if bit_len(&n) == 0 || bit_len(&e) == 0 {
         return Ok(false);
     }
-    let bits = n.bits();
+    let bits = bit_len(&n);
     rsa_size(bits)?;
     let (hash, mask_hash) = hashes(params, digest)?;
     salt_fits(params, bits, hash.output_len())?;
@@ -394,14 +395,15 @@ pub(super) fn verify(
     let em_len = em_bits.div_ceil(8);
     let max = em_len.checked_sub(h_len + 2);
     let wanted = settle(params, scheme, h_len, max, false)?;
-    let key = RsaPublicKey::new_with_max_size(n, e, *RSA_BITS.end()).map_err(|_| BAD_PUBLIC)?;
-    let s = BigUint::from_bytes_be(sig);
-    if sig.len() != key.size() || &s >= key.n() || max.is_none() {
+    let key = PublicKey::new_with_size_limits(n, e, RSA_BITS).map_err(|_| BAD_PUBLIC)?;
+    if sig.len() != key.size() || max.is_none() {
         return Ok(false);
     }
-    let m = rsa::hazmat::rsa_encrypt(&key, &s)
-        .map_err(|_| BAD_PUBLIC)?
-        .to_bytes_be();
+    let s = BoxedUint::from_be_slice(sig, key.n_bits_precision()).map_err(|_| BAD_PUBLIC)?;
+    if s >= *key.n().as_ref() {
+        return Ok(false);
+    }
+    let m = be_bytes(&rsa::hazmat::rsa_encrypt(&key, &s).map_err(|_| BAD_PUBLIC)?);
     if m.len() > em_len {
         return Ok(false);
     }

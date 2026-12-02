@@ -40,8 +40,8 @@ fn url(s: &str) -> Url {
     Url::parse(s).unwrap()
 }
 
-fn key() -> RsaPrivateKey {
-    RsaPrivateKey::from_pkcs8_pem(PKCS8).unwrap()
+fn key() -> PrivateKey {
+    PrivateKey::from_pkcs8_pem(PKCS8).unwrap()
 }
 
 #[test]
