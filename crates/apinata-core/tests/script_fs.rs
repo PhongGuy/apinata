@@ -571,3 +571,313 @@ async fn a_write_is_refused_when_the_secret_set_cannot_be_built() {
         RefusalReason::Secret
     )));
 }
+
+/// Runs `code` in the tests phase with `out` as the write folder and `tok` as a secret.
+async fn send_secret(dir: &std::path::Path, code: &str) -> RequestResult {
+    let ctx = ContextOptions::new().sensitive_env_var("tok", SECRET);
+    let code = format!("{NAMED}{code}");
+    send_fs_with(
+        dir,
+        &script("tests", &code),
+        ScriptFs::ReadWrite("out".into()),
+        ctx,
+    )
+    .await
+}
+
+// Logs whether each call threw, its code, whether the message quotes the secret, and the message.
+const NAMED: &str = "const fs = require(\"fs\");\nconst v = bru.getEnvVar(\"tok\");\nconst t = (f) => { try { f(); console.log(\"ok\"); } catch (e) { console.log(e.code, e.message.includes(v), e.message); } };\n";
+
+fn secret_refused(result: &RequestResult) {
+    assert_eq!(
+        refusals(result),
+        [(
+            ScriptCapability::Files,
+            ScriptPhase::Tests,
+            RefusalReason::Secret
+        )],
+        "{:?}",
+        console(result)
+    );
+}
+
+fn out_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secret_in_file_name_is_refused() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"t(() => fs.writeFileSync("out/" + v + ".txt", "x"));
+t(() => fs.appendFileSync("out/a-" + v, "x"));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:EACCES false writing out/{{tok}}.txt is refused: its path holds the value of secret variable tok",
+            "log:EACCES false writing out/a-{{tok}} is refused: its path holds the value of secret variable tok",
+        ]
+    );
+    assert_eq!(out_names(dir.path()), ["keep"]);
+    secret_refused(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secret_in_mkdir_path_is_refused() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"t(() => fs.mkdirSync("out/" + v));
+t(() => fs.mkdirSync("out/a/" + v + "/b", { recursive: true }));
+t(() => fs.mkdirSync("out/c/d-" + v, { recursive: true }));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:EACCES false writing out/{{tok}} is refused: its path holds the value of secret variable tok",
+            "log:EACCES false writing out/a/{{tok}}/b is refused: its path holds the value of secret variable tok",
+            "log:EACCES false writing out/c/d-{{tok}} is refused: its path holds the value of secret variable tok",
+        ]
+    );
+    // No parent folder of a refused path was made either.
+    assert_eq!(out_names(dir.path()), ["keep"]);
+    secret_refused(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_to_secret_name_is_refused() {
+    let dir = write_tree(&[("out/a.txt", "x")]);
+    let code = r#"t(() => fs.renameSync("out/a.txt", "out/" + v));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:EACCES false writing out/{{tok}} is refused: its path holds the value of secret variable tok"
+        ]
+    );
+    assert_eq!(out_names(dir.path()), ["a.txt"]);
+    secret_refused(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_split_across_two_file_names_is_allowed() {
+    // A known limit: each name alone holds no secret, so both writes land.
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"t(() => fs.writeFileSync("out/" + v.slice(0, 6), "x"));
+t(() => fs.writeFileSync("out/" + v.slice(6), "x"));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(console(&result), ["log:ok", "log:ok"]);
+    assert_eq!(out_names(dir.path()), [&SECRET[6..], &SECRET[..6], "keep"]);
+    assert!(result.capability_refusals().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_split_secret_is_refused() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"t(() => fs.appendFileSync("out/s.txt", "a " + v.slice(0, 6)));
+t(() => fs.appendFileSync("out/s.txt", v.slice(6) + " b"));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:ok",
+            "log:EACCES false writing out/s.txt is refused: it holds the value of secret variable tok",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/s.txt")).unwrap(),
+        format!("a {}", &SECRET[..6])
+    );
+    secret_refused(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_completing_secret_in_outside_written_file_is_refused() {
+    let first = format!("{}\n{}", "x".repeat(4096), &SECRET[..9]);
+    let dir = write_tree(&[("out/o.txt", &first)]);
+    let code = r#"t(() => fs.appendFileSync("out/o.txt", v.slice(9)));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:EACCES false writing out/o.txt is refused: it holds the value of secret variable tok"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/o.txt")).unwrap(),
+        first
+    );
+    secret_refused(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_to_file_already_holding_secret_allows_clean_bytes() {
+    let held = format!("had {SECRET} inside");
+    let dir = write_tree(&[("out/h.txt", &held)]);
+    let code = r#"t(() => fs.appendFileSync("out/h.txt", "\nclean"));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(console(&result), ["log:ok"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/h.txt")).unwrap(),
+        format!("{held}\nclean")
+    );
+    assert!(result.capability_refusals().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn append_split_base64_form_is_refused() {
+    let dir = write_tree(&[("out/keep", "")]);
+    let code = r#"const b = Buffer.from(v).toString("base64");
+t(() => fs.appendFileSync("out/b.txt", b.slice(0, 9)));
+t(() => fs.appendFileSync("out/b.txt", b.slice(9)));
+console.log(fs.readFileSync("out/b.txt", "utf8") === b.slice(0, 9));"#;
+    let result = send_secret(dir.path(), code).await;
+    assert_eq!(
+        console(&result),
+        [
+            "log:ok",
+            "log:EACCES false writing out/b.txt is refused: it holds the value of secret variable tok",
+            "log:true",
+        ]
+    );
+    secret_refused(&result);
+}
+
+/// A local server answering any path with the value of the request's `header`.
+async fn echo_server(header: &'static str) -> wiremock::MockServer {
+    let s = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/r"))
+        .respond_with(move |req: &wiremock::Request| {
+            let value = req
+                .headers
+                .get(header)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            wiremock::ResponseTemplate::new(200).set_body_string(value)
+        })
+        .mount(&s)
+        .await;
+    s
+}
+
+const WRITE_BODY: &str = "try { require(\"fs\").writeFileSync(\"out/body.txt\", String(res.getBody())); console.log(\"ok\"); } catch (e) { console.log(e.code); }";
+
+fn files_on() -> apinata_core::RunOptions {
+    apinata_core::RunOptions::new().scripts(
+        apinata_core::ScriptOptions::new()
+            .enabled(true)
+            .files(ScriptFs::ReadWrite("out".into())),
+    )
+}
+
+fn after_response_refused(result: &RequestResult) {
+    assert_eq!(console(result), ["log:EACCES"], "{:?}", result.error);
+    assert!(refusals(result).contains(&(
+        ScriptCapability::Files,
+        ScriptPhase::PostResponse,
+        RefusalReason::Secret
+    )));
+}
+
+const OAUTH_TOKEN: &str = "tok-1102-SECRET-bearer";
+
+/// A token endpoint on `/token` handing out [`OAUTH_TOKEN`].
+async fn mount_token(s: &wiremock::MockServer) {
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/token"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": OAUTH_TOKEN, "token_type": "Bearer", "expires_in": 3600
+            })),
+        )
+        .mount(s)
+        .await;
+}
+
+/// A client-credentials request to `<server>/r` whose token comes from `<server>/token`.
+fn oauth_request(name: &str, seq: u32, server: &str, scripts: &str) -> String {
+    format!(
+        "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: GET\n  url: \"{server}/r\"\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{server}/token\"\n    credentials:\n      clientId: app\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\nruntime:\n  scripts:\n{scripts}"
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_response_write_of_echoed_bearer_is_refused() {
+    let s = echo_server("authorization").await;
+    mount_token(&s).await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("out/keep", ""),
+        (
+            "r.yml",
+            &oauth_request("R", 1, &s.uri(), &script("after-response", WRITE_BODY)),
+        ),
+    ]);
+    let result = send(dir.path(), "r.yml", files_on()).await;
+    after_response_refused(&result);
+    assert!(!dir.path().join("out/body.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_response_write_of_substituted_os_env_value_is_refused() {
+    let s = echo_server("x-key").await;
+    let scripts = format!(
+        "{}{}",
+        script(
+            "before-request",
+            "req.setHeader(\"x-key\", \"{{process.env.APINATA_FS_KEY}}\");"
+        ),
+        script("after-response", WRITE_BODY)
+    );
+    let dir = write_tree(&[("out/keep", "")]);
+    write_request(dir.path(), &s.uri(), &scripts);
+    let ctx = ContextOptions::new().process_env([("APINATA_FS_KEY", "env-S3cret-991")]);
+    let (result, _) = send_full(
+        dir.path(),
+        "r.yml",
+        files_on(),
+        ctx,
+        apinata_core::ExecOptions::new(),
+    )
+    .await;
+    after_response_refused(&result);
+    assert!(!dir.path().join("out/body.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_response_write_of_oauth2_token_from_earlier_request_is_refused() {
+    // The first request fetches the token; the second sends no auth, and its server answers
+    // with the token, so only the run's token cache knows it as a secret.
+    let s = wiremock::MockServer::start().await;
+    mount_token(&s).await;
+    wiremock::Mock::given(wiremock::matchers::path("/leak"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(OAUTH_TOKEN))
+        .mount(&s)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path("/r"))
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let leak = scripted(
+        "B",
+        &format!("{}/leak", s.uri()),
+        &script("after-response", WRITE_BODY),
+        "",
+    )
+    .replace("seq: 1", "seq: 2");
+    let first = oauth_request("A", 1, &s.uri(), &script("tests", "1;"));
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("out/keep", ""),
+        ("a.yml", &first),
+        ("b.yml", &leak),
+    ]);
+    let report = run_dir(dir.path(), files_on()).await;
+    assert_eq!(report.results.len(), 2);
+    after_response_refused(&report.results[1]);
+    assert!(!dir.path().join("out/body.txt").exists());
+}

@@ -37,6 +37,10 @@ pub(crate) struct FsError {
     pub(crate) refused: Option<Refused>,
 }
 
+/// A check an append runs on the file's current bytes and the data before writing, whose
+/// error refuses it.
+pub(crate) type AppendCheck<'a> = dyn Fn(&[u8], &[u8]) -> Result<(), FsError> + 'a;
+
 /// What `stat` reports about a file or folder.
 #[derive(Debug)]
 pub(crate) struct FsStat {
@@ -212,8 +216,14 @@ impl FsScope {
     }
 
     /// Adds `data` to the end of the file at `given`, creating it when missing; the joined
-    /// bytes replace the file atomically, like `write`.
-    pub(crate) fn append(&self, given: &str, data: &[u8]) -> Result<(), FsError> {
+    /// bytes replace the file atomically, like `write`. `check` sees the file's current bytes
+    /// and `data` before anything is written, and its error refuses the append.
+    pub(crate) fn append(
+        &self,
+        given: &str,
+        data: &[u8],
+        check: &AppendCheck<'_>,
+    ) -> Result<(), FsError> {
         let syscall = "open";
         let w = self.write_target(given, syscall)?;
         let mut bytes = match &w.old {
@@ -229,8 +239,23 @@ impl FsScope {
         if (bytes.len() + data.len()) as u64 > MAX_FS_BYTES {
             return Err(FsError::limit(syscall, &w.target.rel));
         }
+        check(&bytes, data)?;
         bytes.extend_from_slice(data);
         w.replace(&bytes)
+    }
+
+    /// Checks a `mkdir` at `given` against the path rules alone, touching nothing, and returns
+    /// the path as messages print it.
+    pub(crate) fn check_mkdir(&self, given: &str, recursive: bool) -> Result<String, FsError> {
+        self.write_path(given, "mkdir", recursive)
+            .map(|(_, shown)| shown)
+    }
+
+    /// Checks both paths of a `rename` against the path rules alone, touching nothing, and
+    /// returns the destination as messages print it.
+    pub(crate) fn check_rename(&self, from: &str, to: &str) -> Result<String, FsError> {
+        self.write_path(from, "rename", false)?;
+        self.write_path(to, "rename", false).map(|(_, shown)| shown)
     }
 
     /// Creates the folder at `given`; `recursive` creates missing parents and accepts a folder
@@ -743,6 +768,11 @@ mod tests {
 
     use std::path::PathBuf;
 
+    // An append check that lets every append through.
+    fn ok(_: &[u8], _: &[u8]) -> Result<(), FsError> {
+        Ok(())
+    }
+
     fn writer(d: &TempDir) -> FsScope {
         fs::create_dir_all(d.path().join("out")).unwrap();
         FsScope::open(d.path(), Access::Write(PathBuf::from("out"))).unwrap()
@@ -753,8 +783,8 @@ mod tests {
         let d = tree();
         let s = writer(&d);
         s.write("out/a.txt", b"one").unwrap();
-        s.append("out/a.txt", b"+two").unwrap();
-        s.append("out/new.txt", b"x").unwrap();
+        s.append("out/a.txt", b"+two", &ok).unwrap();
+        s.append("out/new.txt", b"x", &ok).unwrap();
         s.write("out/a.txt", b"one+two").unwrap();
         assert_eq!(fs::read(d.path().join("out/a.txt")).unwrap(), b"one+two");
         assert_eq!(fs::read(d.path().join("out/new.txt")).unwrap(), b"x");
@@ -773,7 +803,10 @@ mod tests {
         let e = s.write("data/n.txt", b"x").unwrap_err();
         assert_eq!((e.code, e.refused), ("EROFS", Some(Refused::ReadOnly)));
         assert_eq!(e.message, "EROFS: read-only file system, open 'data/n.txt'");
-        assert_eq!(s.append("data/a.json", b"x").unwrap_err().code, "EROFS");
+        assert_eq!(
+            s.append("data/a.json", b"x", &ok).unwrap_err().code,
+            "EROFS"
+        );
         assert!(!d.path().join("data/n.txt").exists());
         assert_eq!(
             fs::read(d.path().join("data/a.json")).unwrap(),
@@ -791,7 +824,7 @@ mod tests {
             s.write("out/../r.yml", b"x"),
             s.write("out/../../package.json", b"x"),
             s.write("out/.git/x", b"x"),
-            s.append("r.yml", b"x"),
+            s.append("r.yml", b"x", &ok),
         ];
         for e in cases {
             let e = e.unwrap_err();
@@ -824,7 +857,7 @@ mod tests {
         let e = s.write("out/a.txt", &big).unwrap_err();
         assert_eq!((e.code, e.refused), ("EFBIG", Some(Refused::Limit)));
         let e = s
-            .append("out/a.txt", &big[..MAX_FS_BYTES as usize - 1])
+            .append("out/a.txt", &big[..MAX_FS_BYTES as usize - 1], &ok)
             .unwrap_err();
         assert_eq!(e.code, "EFBIG");
         assert_eq!(fs::read(d.path().join("out/a.txt")).unwrap(), b"keep");
@@ -868,7 +901,7 @@ mod tests {
             fs::Permissions::from_mode(0o750),
         )
         .unwrap();
-        s.append("out/run.sh", b"!").unwrap();
+        s.append("out/run.sh", b"!", &ok).unwrap();
         assert_eq!(mode("out/run.sh"), 0o640);
     }
 
@@ -890,7 +923,7 @@ mod tests {
         for e in [
             s.write("out/logs/hook", b"x"),
             s.write("out/a.json", b"x"),
-            s.append("out/a.json", b"x"),
+            s.append("out/a.json", b"x", &ok),
         ] {
             let e = e.unwrap_err();
             assert_eq!(
@@ -944,7 +977,7 @@ mod tests {
             return;
         }
         let started = std::time::Instant::now();
-        let e = s.append("out/pipe", b"x").unwrap_err();
+        let e = s.append("out/pipe", b"x", &ok).unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert_eq!((e.code, e.refused), ("EACCES", Some(Refused::Path)));
         assert_eq!(
