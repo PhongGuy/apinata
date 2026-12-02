@@ -16,14 +16,16 @@ use super::fs_scope::MAX_FS_BYTES;
 use super::host::HostState;
 use crate::execute::{ExecError, SendTag};
 use crate::resolve::{ScriptBody, ScriptSend, script_request};
+use crate::response::Response;
 use crate::secret_names::log_values;
 use crate::session_log::SendSource;
 
 const SEND_JS: &str = include_str!("send.js");
 
 /// The config `send.js` normalised from axios's or fetch's: headers in order, `timeout` in
-/// milliseconds, `raw` asking for the body text in place of axios's parsed `data`, `bytes` asking
-/// for the body's bytes alone, and a binary body as `body_b64` in place of `body`.
+/// milliseconds, `raw` asking for the body text in place of axios's parsed `data`, `bin` asking
+/// for the bytes beside that text, `bytes` asking for the body's bytes alone, and a binary body as
+/// `body_b64` in place of `body`.
 #[derive(Deserialize)]
 struct Config {
     method: String,
@@ -36,6 +38,8 @@ struct Config {
     raw: bool,
     #[serde(default)]
     bytes: bool,
+    #[serde(default)]
+    bin: bool,
 }
 
 /// Installs `__send` and `send.js`, which builds `bru.sendRequest` over it.
@@ -52,8 +56,8 @@ pub(crate) fn installer(state: Arc<HostState>) -> Installer {
 }
 
 /// `{"v": {status, statusText, headers, data}}` for any response, or `{"e": message}`. A `raw`
-/// config gets `text` for `data` plus `bin` when the text does not rebuild the bytes; a `bytes`
-/// one gets only `bin` (see [`response_bytes`]).
+/// config gets `text` for `data`, plus `bin` when it sets `bin` and the text does not rebuild the
+/// bytes; a `bytes` one gets only `bin` (see [`response_bytes`]).
 async fn answer(state: &HostState, config: &str) -> String {
     match send(state, config).await {
         Ok(response) => json!({ "v": response }),
@@ -76,7 +80,7 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .timeout
         .filter(|ms| ms.is_finite() && *ms > 0.0)
         .map(super::timers::wait);
-    let (raw, bytes) = (config.raw, config.bytes);
+    let (raw, bytes, bin) = (config.raw, config.bytes, config.bin);
     let body = match (config.body, config.body_b64) {
         (Some(_), Some(_)) => {
             return Err("invalid request config: both a text and a binary body".to_owned());
@@ -117,6 +121,11 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
             record_refusal(state, &e);
             e.to_string()
         })?;
+    Ok(response_value(&response, raw, bytes, bin))
+}
+
+/// The response as the script sees it, its body shaped by the config's `raw`, `bytes` and `bin`.
+fn response_value(response: &Response, raw: bool, bytes: bool, bin: bool) -> Value {
     let mut answer = json!({
         "status": response.status(),
         "statusText": response.status_text(),
@@ -127,13 +136,17 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         answer["bin"] = response_bytes(response.body(), "", truncated, true).unwrap_or_default();
     } else if raw {
         answer["text"] = Value::String(response.text().to_owned());
-        if let Some(bin) = response_bytes(response.body(), response.text(), truncated, false) {
+        // The bytes are encoded only for a caller that may read them, as fetch's body methods do.
+        if let Some(bin) = bin
+            .then(|| response_bytes(response.body(), response.text(), truncated, false))
+            .flatten()
+        {
             answer["bin"] = bin;
         }
     } else {
         answer["data"] = response.body_value();
     }
-    Ok(answer)
+    answer
 }
 
 /// The bytes of a binary body, decoded from `encoded`, within the cap file writes share. A body
@@ -245,6 +258,16 @@ mod tests {
             response_bytes(b"hi", "hi", false, true),
             Some(json!({ "b64": "aGk=" }))
         );
+    }
+
+    #[test]
+    fn raw_text_carries_no_byte_copy_unless_bin_asks() {
+        let response = Response::new(200).with_body(b"\xe9".to_vec(), "\u{e9}");
+        let text_only = response_value(&response, true, false, false);
+        assert_eq!(text_only["text"], "\u{e9}");
+        assert_eq!(text_only.get("bin"), None);
+        let with_bytes = response_value(&response, true, false, true);
+        assert_eq!(with_bytes["bin"], json!({ "b64": "6Q==" }));
     }
 
     #[test]

@@ -190,9 +190,9 @@
     return e;
   };
 
-  // node-fetch over the same host send, asking for the body as text. Every status resolves;
-  // only a host error rejects. A text body gets node-fetch's default type unless one was given;
-  // a binary one gets none.
+  // node-fetch over the same host send, asking for the body as text and, since any body method
+  // may be called later, its bytes too. Every status resolves; only a host error rejects. A text
+  // body gets node-fetch's default type unless one was given; a binary one gets none.
   const fetch = async (url, init) => {
     init = init || {};
     const headers = new Headers(init.headers);
@@ -200,6 +200,7 @@
       method: String(init.method || "get").toUpperCase(),
       url: typeof url === "string" ? url : String(url && url.href !== undefined ? url.href : url),
       raw: true,
+      bin: true,
     };
     const body = init.body;
     if (body !== undefined && body !== null) {
