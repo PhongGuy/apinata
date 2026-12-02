@@ -160,8 +160,11 @@ request:
 - **zizmor**: audits the workflows for injection, credential and pinning
   mistakes.
 
-Two more jobs run only when started by hand from the Actions tab: clippy on
-macOS, and the core git stop tests on Windows.
+- **macos-clippy**: clippy on macOS, for the macOS-only code;
+- **windows**: the core git stop and script file tests on Windows.
+
+A separate `advisories` workflow runs `cargo deny check advisories` when a
+manifest or lockfile changes, daily and on demand. It is not a required check.
 
 ## Conventions
 
