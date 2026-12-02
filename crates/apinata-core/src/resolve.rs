@@ -269,7 +269,8 @@ impl Body {
 impl ResolvedRequest {
     /// A copy with `map` applied to every text code generation writes: method, URL, header
     /// names and values, body text, form fields, multipart parts (file paths included), and the
-    /// digest credentials. A file body's path, never interpolated, and other send auth are kept.
+    /// digest credentials. A file body's path, never interpolated, a bytes body, and other send
+    /// auth are kept.
     pub(crate) fn map_text(&self, map: impl Fn(&str) -> String) -> ResolvedRequest {
         let pairs = |list: &[(String, String)]| -> Vec<(String, String)> {
             list.iter().map(|(n, v)| (map(n), map(v))).collect()

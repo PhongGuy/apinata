@@ -242,3 +242,41 @@ async fn untrusted_host_binary_body_refused_like_text() {
     assert_eq!(lines[0], lines[1]);
     assert_eq!(result.script_refusals().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_array_buffer_sends_its_bytes() {
+    let s = server().await;
+    let code = format!(
+        r#"const shared = new SharedArrayBuffer(3);
+new Uint8Array(shared).set([5, 0, 250]);
+const fetch = require("node-fetch");
+await fetch("{}/bin", {{ method: "POST", body: shared }});"#,
+        s.uri()
+    );
+    run(&s, &code).await;
+    assert_eq!(received(&s).await, [(vec![5, 0, 250], None)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zero_length_view_sends_an_empty_body() {
+    let s = server().await;
+    let code = format!(
+        r#"const fetch = require("node-fetch");
+await fetch("{}/bin", {{ method: "POST", body: new Uint8Array(new ArrayBuffer(8), 4, 0) }});"#,
+        s.uri()
+    );
+    run(&s, &code).await;
+    assert_eq!(received(&s).await, [(vec![], None)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffer_subarray_sends_only_its_window() {
+    let s = server().await;
+    let code = format!(
+        r#"const b = Buffer.from([10, 11, 12, 13, 14, 15]);
+await axios.post("{}/bin", b.subarray(2, 5));"#,
+        s.uri()
+    );
+    run(&s, &code).await;
+    assert_eq!(received(&s).await, [(vec![12, 13, 14], None)]);
+}
