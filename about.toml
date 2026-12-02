@@ -7,6 +7,8 @@ accepted = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # xxhash-rust, which notify uses under the UI kit.
+    "BSL-1.0",
     "bzip2-1.0.6",
     "CC0-1.0",
     "ISC",
@@ -32,3 +34,7 @@ targets = [
 # This crate declares no licence field; its LICENSE file is the MIT text.
 [tree-sitter-graphql]
 clarify = { license = "MIT", files = [{ path = "LICENSE", checksum = "5ea7d9ec06cb21ca0a800b69cd954e346bafba94620eb115c4b1fead3f3b30f8" }] }
+
+# This crate names its licence only by file; its LICENSE file is the MIT text.
+[jsonpath-rust]
+clarify = { license = "MIT", files = [{ path = "LICENSE", checksum = "3476fd3314b213821c673ed2d9991dc4e044f9e7fbcbbd754f0635b8b644474a" }] }
