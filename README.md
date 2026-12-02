@@ -107,6 +107,9 @@ also carries the command-line runner on its own for every platform, and a
 `SHA256SUMS` file. The `.deb` installs both `apinata` and `apinata-app`. Every
 file in a release is listed in [Release files](GUIDE.md#release-files).
 
+The command-line runner also comes as a container image for Linux x86_64 and
+arm64, `ghcr.io/phongguy/apinata`; see [Container image](GUIDE.md#container-image).
+
 ### Signing and checksums
 
 The macOS app is ad-hoc signed and not notarised, the Windows files are not

@@ -49,3 +49,8 @@ fn fonts_script() {
 fn public_suffix_list_script() {
     run_suite("update-public-suffix-list-test.sh");
 }
+
+#[test]
+fn container_script() {
+    run_suite("container-test.sh");
+}

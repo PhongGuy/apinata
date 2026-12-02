@@ -46,6 +46,7 @@ and a quick start, see the [README](README.md).
 - [MCP server](#mcp-server)
 - [Updates](#updates)
 - [Release files](#release-files)
+  - [Container image](#container-image)
 - [Building and packaging](#building-and-packaging)
 
 ## Working with collections
@@ -2034,6 +2035,42 @@ To check that this project's release workflow built a file, run
 `gh attestation verify <file> --repo PhongGuy/apinata`. The macOS and
 Windows signing notes are in the [README](README.md#signing-and-checksums) and
 [RELEASING.md](RELEASING.md).
+
+### Container image
+
+Each release also publishes the command-line runner as a container image for
+Linux x86_64 and arm64, `ghcr.io/phongguy/apinata`. It is tagged with the
+version (`0.4.0`), the minor line (`0.4`) and `latest`; a prerelease gets only
+its own version tag. Mount a collection at `/work`, the image's working
+directory:
+
+```sh
+docker run --rm -v "$PWD:/work" ghcr.io/phongguy/apinata run .
+```
+
+The image holds the static `apinata` binary, a CA bundle of the Mozilla root
+set and the licence texts under `/usr/share/licenses/apinata`, and nothing
+else. It has no shell and no `git`, so the `apinata git` commands do not work
+in it. Check that this project's release workflow built an image with
+`gh attestation verify oci://ghcr.io/phongguy/apinata:<v> --repo PhongGuy/apinata`.
+
+- **Secrets:** a container has no keychain. Pass a secret through the
+  environment and name it in `--env-var` without a value, so it never appears
+  in the command line or your shell history (`docker inspect` still shows a
+  container's environment, which `--rm` removes with the container):
+  `docker run --rm -e API_KEY -v "$PWD:/work" ghcr.io/phongguy/apinata run . --env prod --env-var API_KEY`.
+  A secret with no value fails the run with an undefined-variable error.
+- **Local services:** the container's `localhost` is not your machine's. To
+  reach a server on your machine, add `--network host` (Linux). The requests
+  can then reach everything your machine can, so use it only with collections
+  you trust.
+- **File ownership:** the image runs as user 65532, and `/tmp` and its home
+  directory are writable by any user. For reports owned by you in the mounted
+  folder, run as yourself with `--user "$(id -u):$(id -g)"` under Docker, or
+  `--userns=keep-id` under rootless Podman.
+- **Private CAs:** mount your own PEM bundle over
+  `/etc/ssl/certs/ca-certificates.crt` with
+  `-v ./ca.pem:/etc/ssl/certs/ca-certificates.crt:ro`.
 
 ## Building and packaging
 

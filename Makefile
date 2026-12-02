@@ -5,7 +5,7 @@ CARGO ?= cargo
 .DEFAULT_GOAL := install
 export PREFIX DESTDIR DEMO_DRY_RUN
 
-.PHONY: check core-check fmt fmt-check lint test pilot-check package package-release clean icons-check windows-check workflows-lint licenses licenses-check readme-images-check install uninstall demo
+.PHONY: check core-check fmt fmt-check lint test pilot-check package package-release clean icons-check windows-check workflows-lint licenses licenses-check readme-images-check container-check install uninstall demo
 
 check: fmt-check lint test core-check readme-images-check
 
@@ -75,3 +75,14 @@ licenses-check:
 # Every local image the README names must exist once assets/screenshots/ does.
 readme-images-check:
 	bash scripts/readme-images-check.sh
+
+# Builds the static CLI and the container image for this host's arch, then smoke-tests it.
+# Outside `make check`: it needs podman (or CONTAINER_TOOL), musl-gcc and cargo-about.
+CONTAINER_ARCH := $(shell uname -m)
+CONTAINER_OCI := $(if $(filter aarch64,$(CONTAINER_ARCH)),arm64,amd64)
+CONTAINER_TARGET := $(or $(CARGO_TARGET_DIR),target)
+container-check:
+	CC_$(CONTAINER_ARCH)_unknown_linux_musl=musl-gcc $(CARGO) build --release --locked -p apinata-cli --target $(CONTAINER_ARCH)-unknown-linux-musl
+	bash scripts/container.sh context $(CONTAINER_TARGET)/container-context $(CONTAINER_ARCH)=$(CONTAINER_TARGET)/$(CONTAINER_ARCH)-unknown-linux-musl/release/apinata
+	bash scripts/container.sh build localhost/apinata:check $(CONTAINER_TARGET)/container-context
+	bash scripts/container.sh smoke localhost/apinata:check-$(CONTAINER_OCI)

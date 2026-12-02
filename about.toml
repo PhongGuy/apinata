@@ -11,6 +11,8 @@ accepted = [
     "BSL-1.0",
     "bzip2-1.0.6",
     "CC0-1.0",
+    # webpki-root-certs, the container image's CA bundle.
+    "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
     "MPL-2.0",

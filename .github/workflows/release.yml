@@ -105,6 +105,87 @@ jobs:
           path: target/dist/${{ runner.os == 'Linux' && 'linux' || runner.os == 'macOS' && 'macos' || 'windows' }}/
           if-no-files-found: error
 
+  # The CLI as one static musl binary per Linux arch, for the container image only: it is
+  # not a release download, so it stays out of dist and SHA256SUMS.
+  cli-static:
+    needs: guard
+    name: cli-static (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      # musl-gcc compiles the C in aws-lc-sys and rquickjs-sys for the musl target.
+      - name: Install musl tools
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      # musl-tools ships only musl-gcc; cc-rs would look for <arch>-linux-musl-gcc.
+      - name: Build the static CLI
+        env:
+          ARCH: ${{ matrix.arch }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          rustup target add "$ARCH-unknown-linux-musl"
+          cargo build --release --locked -p apinata-cli --target "$ARCH-unknown-linux-musl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-static-${{ matrix.arch }}
+          path: target/${{ matrix.arch }}-unknown-linux-musl/release/apinata
+          if-no-files-found: error
+          retention-days: 1
+
+  # Builds the two-arch image from the static CLIs and smoke-tests the x86_64 one, on dry
+  # runs too. It pushes nothing; the context it built from goes to image-publish.
+  image:
+    needs: [guard, cli-static]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      # Pinned to the version scripts/licenses.sh requires; the context ships the notices.
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about --version 0.9.3 --features cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-static-*
+          path: cli-static
+      - name: Write the build context
+        run: scripts/container.sh context image-context x86_64=cli-static/cli-static-x86_64/apinata aarch64=cli-static/cli-static-aarch64/apinata
+      - name: Build the image
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: scripts/container.sh build "localhost/apinata:$VERSION" image-context
+      - name: Smoke-test the image
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: scripts/container.sh smoke "localhost/apinata:$VERSION-amd64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-context
+          path: image-context/
+          if-no-files-found: error
+          retention-days: 1
+
   # Fetches the inputs of the updater's notes: generate-notes needs contents write, so
   # this job holds that and no secrets, and builds nothing. Only configured tag runs need it.
   changes:
@@ -278,3 +359,43 @@ jobs:
           # SHA256SUMS and the manifest never list them.
           scripts/release.sh stable dist stable
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" stable/*
+
+  # Rebuilds the smoked context, pushes it to the GitHub container registry and attests it
+  # there. It compiles nothing, and refuses a version the registry already holds.
+  image-publish:
+    needs: [guard, sign, image]
+    if: github.ref_type == 'tag' && !inputs.dry_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read # check out the build script
+      packages: write # push the image and its attestation
+      id-token: write # the attestation's signing certificate
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-context
+          path: image-context
+      - name: Build the image
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: scripts/container.sh build "localhost/apinata:$VERSION" image-context
+      - name: Push the image
+        id: publish
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: scripts/container.sh publish "localhost/apinata:$VERSION" "ghcr.io/$GITHUB_REPOSITORY" "$VERSION" >>"$GITHUB_OUTPUT"
+      # Storage records are for organization-owned repositories only.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/phongguy/apinata
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

@@ -8,6 +8,7 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
+pub mod ca_bundle;
 pub mod dev_desktop;
 pub mod icons;
 pub mod notes_json;

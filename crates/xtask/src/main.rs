@@ -12,6 +12,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Write the webpki root certificates as one PEM file, the container image's CA bundle.
+    CaBundle {
+        /// The PEM file to write.
+        out: PathBuf,
+    },
     /// Type-check the headless crates for x86_64-pc-windows-gnu, skipping without mingw.
     CheckWindows {
         /// Fail instead of skipping when the cross compiler or target is missing.
@@ -108,6 +113,7 @@ enum Cmd {
 
 fn main() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
+        Cmd::CaBundle { out } => xtask::ca_bundle::run(&out),
         Cmd::CheckWindows { require } => xtask::windows_check::run(require),
         Cmd::Desktop {
             data_home,
