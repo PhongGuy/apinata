@@ -879,6 +879,9 @@ fn a_masked_expression_offers_run_only_after_the_reveal_shows_it_whole(cx: &mut 
     );
     let shown = code(cx, &s).unwrap_or_default();
     assert!(!shown.contains(HIDDEN), "{shown}");
+    // The list shows the text, so the detail above it refers to it rather than quoting it.
+    let detail = label(cx, s.win, "script-grant-detail").unwrap_or_default();
+    assert!(detail.starts_with("The expression below runs"), "{detail}");
     click(cx, &s, "script-grant-reveal");
     let full = code(cx, &s).unwrap_or_default();
     assert!(full.contains(HIDDEN), "{full}");

@@ -263,6 +263,16 @@ pub fn trust_question_about<'a>(
     scratch: bool,
     texts: impl IntoIterator<Item = (&'a ScriptTextKind, &'a str)>,
 ) -> Ask {
+    trust_question_quoting(scratch, texts, true)
+}
+
+/// [`trust_question_about`], whose detail quotes the expressions when `quote`, else refers to
+/// the list below it, for a question whose list shows them.
+pub fn trust_question_quoting<'a>(
+    scratch: bool,
+    texts: impl IntoIterator<Item = (&'a ScriptTextKind, &'a str)>,
+    quote: bool,
+) -> Ask {
     let mut ask = trust_question_for(scratch);
     let (mut assertions, mut variables, mut shown) = (false, false, Vec::new());
     for (kind, text) in texts {
@@ -286,10 +296,15 @@ pub fn trust_question_about<'a>(
     if shown.len() > LISTED {
         list.push(format!("{} more", shown.len() - LISTED));
     }
-    let (verb, it) = if shown.len() == 1 {
-        ("runs", "it")
+    let (verb, it, below) = if shown.len() == 1 {
+        ("runs", "it", "The expression below")
     } else {
-        ("run", "them")
+        ("run", "them", "The expressions below")
+    };
+    let subject = if quote {
+        list.join(", ")
+    } else {
+        below.to_owned()
     };
     let (vars, scripts, run, never) = if scratch {
         (
@@ -313,9 +328,8 @@ pub fn trust_question_about<'a>(
     ask.title = title.into();
     ask.detail = Some(
         format!(
-            "{} {verb} on your computer and can read {vars}, including secrets. Running {it} \
-             also lets {scripts} run from now on.",
-            list.join(", ")
+            "{subject} {verb} on your computer and can read {vars}, including secrets. Running {it} \
+             also lets {scripts} run from now on."
         )
         .into(),
     );
@@ -613,8 +627,11 @@ impl TrustQuestion {
                 Some(GrantView::from_review(&part.review)),
             ),
             (None, _) => {
+                // A listed view shows the texts, so the detail does not quote them again.
+                let view = trust_view(&about);
                 let shown = about.iter().map(|t| (&t.kind, t.shown.as_str()));
-                (trust_question_about(scratch, shown), trust_view(&about))
+                let ask = trust_question_quoting(scratch, shown, view.is_none());
+                (ask, view)
             }
         };
         // An unanswered grant dialog runs the scripts without new grants; an unanswered trust

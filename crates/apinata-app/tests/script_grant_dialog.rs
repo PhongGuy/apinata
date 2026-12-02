@@ -77,24 +77,27 @@ fn the_more_note_counts_the_rest_of_a_cut_line() {
     );
     assert_eq!(
         more_note(true, 0).as_deref(),
-        Some("The rest of this line is cut; open the request to read all")
+        Some("The rest of this line is cut; show the full scripts to read all")
     );
     assert_eq!(
         more_note(true, 1).as_deref(),
-        Some("The rest of this line and 1 more line; open the request to read all")
+        Some("The rest of this line and 1 more line; show the full scripts to read all")
     );
     assert_eq!(
         more_note(true, 2).as_deref(),
-        Some("The rest of this line and 2 more lines; open the request to read all")
+        Some("The rest of this line and 2 more lines; show the full scripts to read all")
     );
 }
 
 #[test]
 fn the_more_note_says_how_to_read_the_rest() {
-    assert_eq!(more_lines(1), "1 more line; open the request to read all");
+    assert_eq!(
+        more_lines(1),
+        "1 more line; show the full scripts to read all"
+    );
     assert_eq!(
         more_lines(35),
-        "35 more lines; open the request to read all"
+        "35 more lines; show the full scripts to read all"
     );
 }
 
@@ -177,7 +180,7 @@ fn the_dialog_lists_capped_scripts_and_modules_and_escape_runs_without(cx: &mut 
     );
     assert_eq!(
         label(cx, s.win, ("script-grant-more", 0usize)).as_deref(),
-        Some("35 more lines; open the request to read all")
+        Some("35 more lines; show the full scripts to read all")
     );
     assert_eq!(
         label(cx, s.win, ("script-grant-module", 0usize)).as_deref(),
@@ -356,12 +359,46 @@ fn the_trust_question_offers_no_granted_run_until_the_reveal(cx: &mut TestAppCon
     cx.run_until_parked();
     frame(cx, s.win);
     assert!(!present(cx, s.win, "script-trust-run"));
-    assert!(present(cx, s.win, "script-trust-run-ungranted"));
+    assert!(present(cx, s.win, "script-trust-never"));
     cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
     assert!(present(cx, s.win, "script-trust-run"));
+}
+
+// Running without packages and files still allows the collection and approves the masked
+// texts, so it waits for the reveal as Run does; Enter before it answers Don't run.
+#[gpui_kit::test]
+fn the_trust_question_offers_no_run_without_grants_until_the_reveal(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let ask = grant_question(trust_question_for(false));
+    let skip = ask.choices.iter().position(|c| c.id == "script-trust-skip");
+    let rx = cx
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "script-trust-run-ungranted"));
+    cx.update_window(s.win, |_, w, cx| w.click("script-grant-reveal", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "script-trust-run-ungranted"));
+
+    let ask = grant_question(trust_question_for(false));
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    let rx2 = cx
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert_eq!(rx2.try_recv().ok(), skip);
+    drop(rx);
 }
 
 #[gpui_kit::test]

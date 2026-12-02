@@ -62,11 +62,12 @@ pub fn capped_lines(text: &str) -> (Vec<String>, bool, usize) {
     (first, true, total - 1)
 }
 
-/// "1 more line; open the request to read all" or "N more lines; open the request to read all".
+/// "1 more line; show the full scripts to read all" or "N more lines; show the full scripts
+/// to read all". A cut always brings the reveal, so the note points at it.
 pub fn more_lines(n: usize) -> String {
     match n {
-        1 => "1 more line; open the request to read all".to_owned(),
-        n => format!("{n} more lines; open the request to read all"),
+        1 => "1 more line; show the full scripts to read all".to_owned(),
+        n => format!("{n} more lines; show the full scripts to read all"),
     }
 }
 
@@ -74,7 +75,7 @@ pub fn more_lines(n: usize) -> String {
 /// "The rest of this line is cut" or "The rest of this line and N more line(s)", each with
 /// how to read all; `None` when nothing is hidden.
 pub fn more_note(cut: bool, more: usize) -> Option<String> {
-    const READ: &str = "open the request to read all";
+    const READ: &str = "show the full scripts to read all";
     match (cut, more) {
         (false, 0) => None,
         (false, n) => Some(more_lines(n)),
@@ -246,8 +247,13 @@ pub const PLAIN_CUT_HIDDEN_NOTE: &str = "A script is too long to show whole, and
     script matches a secret value and is hidden. Show the full scripts to review them before \
     running them.";
 
-/// The choices that run or approve the listed scripts, offered only once nothing is hidden.
-const GRANTING: [&str; 2] = ["script-grant-run", "script-trust-run"];
+/// The choices that run with grants or approve the listed scripts, offered only once nothing
+/// is hidden. Running without grants from the trust question still approves them.
+const GRANTING: [&str; 3] = [
+    "script-grant-run",
+    "script-trust-run",
+    "script-trust-run-ungranted",
+];
 /// The choices only a question about packages and files offers.
 const PACKAGES: [&str; 2] = ["script-grant-run", "script-trust-run-ungranted"];
 
@@ -404,7 +410,14 @@ pub fn open(
                         .test_support()
                         .gap_2()
                         .when_some(ask.detail.clone(), |el, detail| {
-                            el.child(div().text_color(muted).child(detail))
+                            el.child(
+                                div()
+                                    .id("script-grant-detail")
+                                    .test_support()
+                                    .aria_label(detail.clone())
+                                    .text_color(muted)
+                                    .child(detail),
+                            )
                         })
                         .when_some(note.filter(|_| !shown), |el, note| {
                             el.child(reveal_block(note, &revealed, cx))

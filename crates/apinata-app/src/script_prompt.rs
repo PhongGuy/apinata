@@ -108,8 +108,8 @@ pub fn open(
             - crate::style::resolve(crate::style::DIALOG_FOOTER_GAP, window)
             - crate::style::FOCUS_RING_ROOM;
         let dialog = crate::dialog_frame::place(dialog, window);
-        // The text list is the dialog's only tab stop, so Enter and Escape reach the dialog
-        // and no key can press a button.
+        // The text list takes focus so Enter and Escape reach the dialog; the answer buttons
+        // are no tab stops and ignore keys, and the reveal button only reveals.
         let focus = window.use_keyed_state("script-approval-focus", cx, |_, cx| {
             cx.focus_handle().tab_stop(true)
         });
