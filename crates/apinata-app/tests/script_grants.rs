@@ -494,3 +494,71 @@ fn a_question_without_module_changes_keeps_a_record_accepted_meanwhile(cx: &mut 
     finished(cx, &model);
     assert_eq!(trust(&s).module_record(&canon), file('1'));
 }
+
+const LOADS_M: &str = "try { require('./lib/m.js') } catch (e) {}";
+
+// Running without grants accepts none of the module changes the dialog listed: the granted
+// phase's load of the changed module is still refused and its record keeps the old digest.
+#[gpui_kit::test]
+fn run_without_keeps_a_listed_module_change_refused(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = scripted_collection(&server.uri(), LOADS_M);
+    std::fs::create_dir_all(col.path().join("lib")).unwrap();
+    std::fs::write(col.path().join("lib/m.js"), "module.exports = 1;").unwrap();
+    let root = col.path().to_path_buf();
+    let mut rec = ModuleRecord::new();
+    rec.set_resolution(String::new(), "./lib/m.js".into(), Some("lib/m.js".into()));
+    rec.set_file("lib/m.js".into(), Some("0".repeat(64)));
+    let seeded = rec.clone();
+    let s = started_with(cx, &col, move |p| {
+        grant(p, &root, false, ScriptFs::Read);
+        ScriptTrust::update(p.script_trust.clone(), |t| {
+            t.grant(&root, [script_hash(LOADS_M)]);
+            t.record_modules(&root, &seeded);
+        })
+        .unwrap();
+    });
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-without"));
+    assert!(present(cx, s.win, ("script-grant-module", 0usize)));
+    click(cx, &s, "script-grant-without");
+    let result = finished(cx, &model);
+    assert_eq!(
+        refused(&result),
+        [(ScriptCapability::Files, RefusalReason::Unreviewed)]
+    );
+    let t = trust(&s);
+    let zeros = "0".repeat(64);
+    assert_eq!(
+        t.module_record(&s.root).file("lib/m.js"),
+        Some(Some(zeros.as_str()))
+    );
+    assert_eq!(t.granted(&s.root).len(), 1);
+}
+
+// Local modules still load in an ungranted phase, but such a load is never recorded as
+// reviewed, so a later grant cannot inherit it.
+#[gpui_kit::test]
+fn run_without_never_records_a_module_only_an_unreviewed_script_loaded(cx: &mut TestAppContext) {
+    const LOADS_X: &str = "require('./lib/x.js');";
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = scripted_collection(&server.uri(), LOADS_X);
+    std::fs::create_dir_all(col.path().join("lib")).unwrap();
+    std::fs::write(col.path().join("lib/x.js"), READS).unwrap();
+    let root = col.path().to_path_buf();
+    let s = started_with(cx, &col, |p| grant(p, &root, false, ScriptFs::Read));
+    let model = start(cx, &s);
+    wait_real(cx, |cx| shows(cx, &s, "script-grant-without"));
+    click(cx, &s, "script-grant-without");
+    let result = finished(cx, &model);
+    // The module's own refused read proves it loaded and ran, without grants.
+    assert_eq!(
+        refused(&result),
+        [(ScriptCapability::Files, RefusalReason::Unreviewed)]
+    );
+    let t = trust(&s);
+    assert_eq!(t.module_record(&s.root).file("lib/x.js"), None);
+    assert!(t.granted(&s.root).is_empty());
+}
