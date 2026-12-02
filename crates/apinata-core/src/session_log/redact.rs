@@ -1,10 +1,11 @@
 //! Redaction of secret values, in every form they take on the wire, before logging.
 
 use crate::secret_names::{
-    base64_run_spans, contains_bytes, for_each_match, utf16_bytes, wide_spans,
+    MIN_CHARS, base64_run_spans, contains_bytes, for_each_match, utf16_bytes, wide_spans,
 };
 use crate::shown::{Drawn, Shown};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
+use std::ops::Range;
 
 /// The placeholder that replaces a redacted value.
 pub(crate) const REDACTED: &str = "[redacted]";
@@ -165,6 +166,7 @@ impl Redactor {
         // leave no tail and nothing inserted can match again.
         let mut spans = self.text_spans(text);
         spans.extend(self.escaped_spans(text.as_bytes()));
+        spans.extend(self.listed_spans(text));
         spans.sort_unstable();
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
@@ -286,6 +288,56 @@ impl Redactor {
         merged
     }
 
+    // Every value a byte listing in `text` spells, as the text range of the bytes it covers,
+    // so the listing keeps its shape around the placeholder.
+    fn listed_spans(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut spans = Vec::new();
+        for run in byte_runs(text) {
+            for hit in self.byte_spans(&run.bytes) {
+                if let (Some(first), Some(last)) = (
+                    run.tokens.get(hit.start),
+                    run.tokens.get(hit.end.wrapping_sub(1)),
+                ) {
+                    spans.push((first.start, last.end));
+                }
+            }
+        }
+        spans
+    }
+
+    /// The text length of the longest value printed as a byte list at its widest,
+    /// `"999999":255,` per byte of its UTF-8 or UTF-16 copy.
+    pub(crate) fn longest_listing(&self) -> usize {
+        let longest = self
+            .values
+            .iter()
+            .map(|v| v.len().max(2 * v.encode_utf16().count()));
+        longest.max().unwrap_or(0).saturating_mul(13)
+    }
+
+    /// Where `text` starts to end in a byte listing that spells a prefix of a value, in UTF-8
+    /// or UTF-16 and any ASCII case, so a cut can drop it; `None` when it does not.
+    pub(crate) fn listed_prefix_start(&self, text: &str) -> Option<usize> {
+        let mut targets: Vec<Vec<u8>> = Vec::new();
+        for v in &self.values {
+            for case in [v.clone(), v.to_ascii_lowercase(), v.to_ascii_uppercase()] {
+                targets.push(utf16_bytes(&case, false));
+                targets.push(utf16_bytes(&case, true));
+                targets.push(case.into_bytes());
+            }
+        }
+        targets.sort_unstable();
+        targets.dedup();
+        let bytes = text.as_bytes();
+        [
+            decimal_prefix_start(bytes, &targets),
+            hex_prefix_start(bytes, &targets),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     /// A header value, replaced whole for a credential header, masked as a shown response
     /// header is (a url loses its userinfo) and then redacted.
     pub(crate) fn redact_header(&self, name: &str, value: &str) -> String {
@@ -327,6 +379,231 @@ impl Redactor {
     pub(crate) fn redact_url(&self, url: &str) -> String {
         self.redact(&crate::redact_url_userinfo(url))
     }
+}
+
+/// Bytes a text spells out as a list, with the text range each byte was read from.
+pub(crate) struct ByteRun {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) tokens: Vec<Range<usize>>,
+}
+
+/// Every byte listing in `text` at least the minimum secret length long: decimal lists, as a
+/// script prints a Buffer or typed array, spaced hex, and plain hex read at both alignments.
+pub(crate) fn byte_runs(text: &str) -> Vec<ByteRun> {
+    let bytes = text.as_bytes();
+    let mut runs = decimal_runs(bytes, 0, MIN_CHARS);
+    runs.extend(spaced_hex_runs(bytes, MIN_CHARS));
+    runs.extend(plain_hex_runs(bytes, MIN_CHARS));
+    runs
+}
+
+// Numbers 0 to 255 joined by commas, each optionally keyed `"<index>":`, from `from` on.
+fn decimal_runs(bytes: &[u8], from: usize, min: usize) -> Vec<ByteRun> {
+    let mut runs = Vec::new();
+    let mut i = from;
+    while i < bytes.len() {
+        let Some((first, b)) = list_element(bytes, i) else {
+            i += 1;
+            continue;
+        };
+        let mut at = first.end;
+        let mut run = ByteRun {
+            bytes: vec![b],
+            tokens: vec![first],
+        };
+        while let Some((token, b)) = after_comma(bytes, at).and_then(|j| list_element(bytes, j)) {
+            at = token.end;
+            run.bytes.push(b);
+            run.tokens.push(token);
+        }
+        i = at;
+        if run.bytes.len() >= min {
+            runs.push(run);
+        }
+    }
+    runs
+}
+
+fn after_comma(bytes: &[u8], at: usize) -> Option<usize> {
+    let j = skip_space(bytes, at);
+    (bytes.get(j) == Some(&b',')).then(|| skip_space(bytes, j + 1))
+}
+
+fn skip_space(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+// One list number at `i`, after its `"<index>":` key when it has one.
+fn list_element(bytes: &[u8], i: usize) -> Option<(Range<usize>, u8)> {
+    if bytes.get(i) != Some(&b'"') {
+        return decimal_token(bytes, i);
+    }
+    let digits = (bytes[i + 1..].iter().take(11))
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    let close = i + 1 + digits;
+    if digits == 0 || digits > 10 || bytes.get(close..close + 2) != Some(b"\":") {
+        return None;
+    }
+    decimal_token(bytes, skip_space(bytes, close + 2))
+}
+
+// A whole number 0 to 255 at `i`, not part of a longer number, a decimal or a negative one.
+// A letter beside it does not count, so a word glued to a listing cannot hide its first byte.
+fn decimal_token(bytes: &[u8], i: usize) -> Option<(Range<usize>, u8)> {
+    let is_number = |b: &u8| b.is_ascii_digit() || *b == b'.';
+    if i > 0 && (is_number(&bytes[i - 1]) || bytes[i - 1] == b'-') {
+        return None;
+    }
+    let len = (bytes.get(i..)?.iter().take(4))
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if len == 0
+        || len > 3
+        || (len > 1 && bytes[i] == b'0')
+        || bytes.get(i + len).is_some_and(is_number)
+    {
+        return None;
+    }
+    let value = (bytes[i..i + len].iter()).fold(0u16, |n, d| n * 10 + u16::from(d - b'0'));
+    Some((i..i + len, u8::try_from(value).ok()?))
+}
+
+// Two-digit hex bytes joined by single spaces, as an inspected Buffer prints them.
+fn spaced_hex_runs(bytes: &[u8], min: usize) -> Vec<ByteRun> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(b) = hex_pair(bytes, i) else {
+            i += 1;
+            continue;
+        };
+        let mut run = ByteRun {
+            bytes: vec![b],
+            tokens: std::iter::once(i..i + 2).collect(),
+        };
+        let mut at = i + 2;
+        while bytes.get(at) == Some(&b' ')
+            && let Some(b) = hex_pair(bytes, at + 1)
+        {
+            run.bytes.push(b);
+            run.tokens.push(at + 1..at + 3);
+            at += 3;
+        }
+        i = at;
+        if run.bytes.len() >= min {
+            runs.push(run);
+        }
+    }
+    runs
+}
+
+// Two hex digits at `i` with no hex digit on either side; other letters may touch them.
+fn hex_pair(bytes: &[u8], i: usize) -> Option<u8> {
+    let pair = bytes.get(i..i + 2)?;
+    let alone = (i == 0 || !bytes[i - 1].is_ascii_hexdigit())
+        && !bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+    alone.then(|| hex_byte(pair)).flatten()
+}
+
+fn hex_byte(pair: &[u8]) -> Option<u8> {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    u8::try_from(digit(pair[0])? << 4 | digit(pair[1])?).ok()
+}
+
+// Each stretch of hex digits read as bytes from its first and from its second digit, since
+// a value's hex may sit at either alignment inside a longer stretch.
+fn plain_hex_runs(bytes: &[u8], min: usize) -> Vec<ByteRun> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_hexdigit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_hexdigit) {
+            i += 1;
+        }
+        for lead in 0..2 {
+            let count = (i - start).saturating_sub(lead) / 2;
+            if count < min {
+                continue;
+            }
+            let tokens: Vec<Range<usize>> = (0..count)
+                .map(|k| start + lead + 2 * k..start + lead + 2 * k + 2)
+                .collect();
+            let decoded = tokens.iter().filter_map(|t| hex_byte(&bytes[t.clone()]));
+            runs.push(ByteRun {
+                bytes: decoded.collect(),
+                tokens,
+            });
+        }
+    }
+    runs
+}
+
+// The start of a decimal listing ending `bytes` that spells a prefix of a target. A last
+// number the text ends on may be cut short, so it stands for any byte its digits begin.
+fn decimal_prefix_start(bytes: &[u8], targets: &[Vec<u8>]) -> Option<usize> {
+    let longest = targets.iter().map(Vec::len).max()?;
+    let from = bytes.len().saturating_sub(13 * (longest + 1));
+    let run = decimal_runs(bytes, from, 1).pop()?;
+    let n = run.bytes.len();
+    let last = run.tokens[n - 1].clone();
+    let rest = &bytes[last.end..];
+    let open = rest.is_empty();
+    let separators = |b: &u8| b.is_ascii_whitespace() || b.is_ascii_digit() || b",\":".contains(b);
+    if !rest.iter().all(separators) {
+        return None;
+    }
+    let begins = |held: &[u8], t: &[u8]| {
+        held.len() <= t.len() && held.eq_ignore_ascii_case(&t[..held.len()])
+    };
+    let found = (0..n).find(|&k| {
+        targets.iter().any(|t| {
+            let done = &run.bytes[k..n - 1];
+            let cut = open
+                && done.len() < t.len()
+                && begins(done, t)
+                && [
+                    t[done.len()].to_ascii_lowercase(),
+                    t[done.len()].to_ascii_uppercase(),
+                ]
+                .iter()
+                .any(|c| c.to_string().as_bytes().starts_with(&bytes[last.clone()]));
+            cut || begins(&run.bytes[k..], t)
+        })
+    });
+    found.map(|k| run.tokens[k].start)
+}
+
+// The start of a plain or spaced hex listing ending `bytes` that spells a prefix of a target,
+// however short, read at any digit since plain hex has no alignment of its own.
+fn hex_prefix_start(bytes: &[u8], targets: &[Vec<u8>]) -> Option<usize> {
+    let longest = targets.iter().map(Vec::len).max()?;
+    let mut start = bytes.len();
+    while start > 0
+        && bytes.len() - start < 3 * longest + 3
+        && (bytes[start - 1].is_ascii_hexdigit() || bytes[start - 1] == b' ')
+    {
+        start -= 1;
+    }
+    let listings: Vec<String> = (targets.iter())
+        .flat_map(|t| {
+            let pairs: Vec<String> = t.iter().map(|b| format!("{b:02x}")).collect();
+            [pairs.concat(), pairs.join(" ")]
+        })
+        .collect();
+    (start..bytes.len())
+        .filter(|&k| bytes[k].is_ascii_hexdigit())
+        .find(|&k| {
+            let tail = bytes[k..].to_ascii_lowercase();
+            listings.iter().any(|l| l.as_bytes().starts_with(&tail))
+        })
 }
 
 /// Whether `b` belongs to the standard or URL-safe base64 alphabet, padding included.
@@ -942,6 +1219,123 @@ mod tests {
     fn a_base64_run_decoding_to_the_value_is_redacted() {
         let r = Redactor::new(&["abcd"]);
         assert!(!r.redact("Basic dXNlcjphYmNk").contains("dXNlcjphYmNk"));
+    }
+
+    const BYTES_SECRET: &str = "S3cret-tok-77";
+
+    /// `bytes` as a script prints a byte list: decimal numbers joined by `sep`.
+    fn decimals(bytes: &[u8], sep: &str) -> String {
+        let all: Vec<String> = bytes.iter().map(u8::to_string).collect();
+        all.join(sep)
+    }
+
+    fn hex(bytes: &[u8], sep: &str, upper: bool) -> String {
+        let all: Vec<String> = (bytes.iter())
+            .map(|b| match upper {
+                true => format!("{b:02X}"),
+                false => format!("{b:02x}"),
+            })
+            .collect();
+        all.join(sep)
+    }
+
+    #[test]
+    fn a_secret_in_a_buffers_json_is_redacted_keeping_the_list() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let list = decimals(BYTES_SECRET.as_bytes(), ",");
+        assert_eq!(
+            r.redact(&format!(
+                "{{\"type\":\"Buffer\",\"data\":[104,105,{list},33]}}"
+            )),
+            "{\"type\":\"Buffer\",\"data\":[104,105,[redacted],33]}"
+        );
+    }
+
+    #[test]
+    fn a_secret_in_a_typed_arrays_json_is_redacted_between_its_keys() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let bytes = [b"h", BYTES_SECRET.as_bytes(), b"!"].concat();
+        let pairs: Vec<String> = (bytes.iter().enumerate())
+            .map(|(i, b)| format!("\"{i}\":{b}"))
+            .collect();
+        let last = bytes.len() - 1;
+        assert_eq!(
+            r.redact(&format!("{{{}}}", pairs.join(","))),
+            format!("{{\"0\":104,\"1\":[redacted],\"{last}\":33}}")
+        );
+    }
+
+    #[test]
+    fn a_secret_in_a_byte_list_over_several_lines_is_redacted() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let list = decimals(BYTES_SECRET.as_bytes(), ",\n    ");
+        assert_eq!(
+            r.redact(&format!("[\n    104,\n    {list},\n    33\n]")),
+            "[\n    104,\n    [redacted],\n    33\n]"
+        );
+    }
+
+    #[test]
+    fn a_secret_in_spaced_hex_is_redacted_in_either_case() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        for upper in [false, true] {
+            let spaced = hex(BYTES_SECRET.as_bytes(), " ", upper);
+            assert_eq!(
+                r.redact(&format!("<Buffer 68 {spaced} 21>")),
+                "<Buffer 68 [redacted] 21>",
+                "{spaced}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_secret_in_plain_hex_is_redacted_at_either_alignment() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        for upper in [false, true] {
+            let plain = hex(BYTES_SECRET.as_bytes(), "", upper);
+            assert_eq!(r.redact(&format!("hex 68{plain}21")), "hex 68[redacted]21");
+            assert_eq!(r.redact(&format!("hex a{plain}")), "hex a[redacted]");
+        }
+    }
+
+    #[test]
+    fn a_utf16_secret_in_a_byte_list_is_redacted() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let wide = crate::secret_names::utf16_bytes(BYTES_SECRET, false);
+        let list = decimals(&wide, ",");
+        assert_eq!(r.redact(&format!("[{list}]")), "[[redacted]]");
+    }
+
+    #[test]
+    fn buffers_nested_in_an_object_or_side_by_side_are_redacted() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let buffer = format!(
+            "{{\"type\":\"Buffer\",\"data\":[{}]}}",
+            decimals(BYTES_SECRET.as_bytes(), ",")
+        );
+        let masked = "{\"type\":\"Buffer\",\"data\":[[redacted]]}";
+        assert_eq!(
+            r.redact(&format!("{{\"b\":{buffer}}}")),
+            format!("{{\"b\":{masked}}}")
+        );
+        assert_eq!(
+            r.redact(&format!("{buffer} {buffer}")),
+            format!("{masked} {masked}")
+        );
+    }
+
+    #[test]
+    fn number_lists_and_hex_holding_no_secret_are_kept() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        for text in [
+            "[1,2,3,4,5,6,7,8]",
+            "{\"0\":115,\"1\":51,\"2\":99}",
+            "<Buffer 0a 0b 0c 0d 0e>",
+            "id 0a0b0c0d0e0f1011",
+            "[300,400,500,600] [1.5,2.5,3.5,4.5] [-1,-2,-3,-4]",
+        ] {
+            assert_eq!(r.redact(text), text);
+        }
     }
 
     #[test]

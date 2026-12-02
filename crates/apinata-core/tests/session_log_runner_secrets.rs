@@ -75,6 +75,63 @@ async fn script_and_nested_sends_carrying_a_secret_are_redacted() {
     assert!(lines(&log).iter().any(|l| l.text == "tok is [redacted]"));
 }
 
+/// `value`'s bytes as a script prints them: a decimal list and plain hex.
+fn byte_listings(value: &str) -> [String; 2] {
+    let dec: Vec<String> = value.bytes().map(|b| b.to_string()).collect();
+    let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+    [dec.join(","), hex]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_a_script_prints_as_bytes_is_redacted() {
+    let s = MockServer::start().await;
+    route(&s, "/main", ResponseTemplate::new(200)).await;
+    let code = "const s = bru.getEnvVar('tok');\nconsole.log(Buffer.from(s), new Uint8Array(Buffer.from(s)), {b: Buffer.from(s)}, Buffer.from(s).toString('hex'));";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &scripted(
+                "R",
+                &format!("{}/main", s.uri()),
+                &script("before-request", code),
+                "",
+            ),
+        ),
+    ]);
+    let log = SessionLog::new();
+    let ctx = ContextOptions::new().sensitive_env_var("tok", SECRET);
+    let (r, _) = send_full(
+        dir.path(),
+        "r.yml",
+        on(),
+        ctx,
+        ExecOptions::new().session_log(log.clone()),
+    )
+    .await;
+    let [dec, hex] = byte_listings(SECRET);
+    // The raw line holds each listing, so the checks below test the printed shapes.
+    let raw = &r.console[0].text;
+    assert!(
+        raw.matches(dec.as_str()).count() >= 2 && raw.contains(&hex),
+        "{raw}"
+    );
+    let mut shown: Vec<String> = r.redacted_console().into_iter().map(|c| c.text).collect();
+    shown.extend(lines(&log).iter().map(|l| l.text.clone()));
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    // The typed array's keys split its bytes, so its listing is checked by its values.
+    let keyed: Vec<String> = (SECRET.bytes().enumerate())
+        .map(|(i, b)| format!("\"{i}\":{b}"))
+        .collect();
+    for text in &shown {
+        for listing in [&dec, &hex, &keyed[1..].join(",")] {
+            assert!(!text.contains(listing.as_str()), "{listing} in {text}");
+        }
+        assert_eq!(text.matches("[redacted]").count(), 4, "{text}");
+    }
+    assert_absent(&log, SECRET);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_the_response_echoes_and_a_script_reads_late_is_redacted() {
     let s = MockServer::start().await;

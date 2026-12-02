@@ -422,13 +422,24 @@ mod tests {
     #[test]
     #[ignore = "measurement; run in release with --nocapture"]
     fn redaction_cost() {
+        let mut text = String::new();
+        while text.len() < 64 * 1024 {
+            text.push_str("lorem ipsum a/b c\"d-1 dolor ");
+        }
+        // A script printing a large Buffer, with one value among its bytes.
+        let mut list: Vec<String> = (0..64 * 1024 / 4).map(|i| (i % 256).to_string()).collect();
+        list.extend("a/b c\"d-1".bytes().map(|b| b.to_string()));
+        let listed = format!("{{\"type\":\"Buffer\",\"data\":[{}]}}", list.join(","));
+        for (name, body) in [("text", text), ("byte list", listed)] {
+            redaction_cost_of(name, &body);
+        }
+    }
+
+    fn redaction_cost_of(name: &str, body: &str) {
         let values = ["a/b c\"d-1", "e/f g\"h-2", "i/j k\"l-3", "m/n o\"p-4"];
         let r = Redactor::new(&values);
         assert!(r.forms().len() >= 20, "{}", r.forms().len());
-        let mut body = String::new();
-        while body.len() < 64 * 1024 {
-            body.push_str("lorem ipsum a/b c\"d-1 dolor ");
-        }
+        let body = body.to_owned();
         let headers: Vec<(String, String)> = (0..20)
             .map(|i| (format!("X-H{i}"), format!("v{i} e/f g\"h-2")))
             .collect();
@@ -476,7 +487,7 @@ mod tests {
             .collect();
         times.sort();
         println!(
-            "redaction_cost: forms={} median={}us max={}us",
+            "redaction_cost {name}: forms={} median={}us max={}us",
             r.forms().len(),
             times[100],
             times[199]

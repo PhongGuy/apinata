@@ -85,9 +85,11 @@ pub(crate) fn recap(
 
 /// The shared core of `cap_bytes` and `recap`: redact, cut at `cap`, trim, mark with `total`.
 fn cap_window(r: &Redactor, bytes: &[u8], cap: usize, total: u64) -> (String, Option<Cut>) {
-    // Redact a window one longest form as drawn past the cap, so a value starting before the
-    // cut is either whole in the window or straddles its end as a prefix the trim then removes.
-    let mut window = window_end(bytes, cap, r.longest_form());
+    // Redact a window one longest form, or byte listing, as drawn past the cap, so a value
+    // starting before the cut is either whole in the window or straddles its end as a prefix
+    // the trim then removes.
+    let reach = r.longest_form().max(r.longest_listing());
+    let mut window = window_end(bytes, cap, reach);
     // End the window on a character start, so a value's prefix is never followed by U+FFFD.
     while window < bytes.len() && bytes[window] & 0xC0 == 0x80 {
         window += 1;
@@ -150,12 +152,24 @@ fn truncate_to(text: &mut String, cap: usize) {
     text.truncate(end);
 }
 
-/// Drops any trailing proper prefix of any form, repeatedly, since one trim can expose another.
-/// Text forms match ASCII case-insensitively, as in redaction; base64 forms match exactly.
+/// Drops any trailing proper prefix of any form or byte listing of a value, repeatedly, since
+/// one trim can expose another.
 fn trim_partial(r: &Redactor, text: &mut String) {
     if r.needles().is_empty() {
         return;
     }
+    loop {
+        trim_forms(r, text);
+        match r.listed_prefix_start(text) {
+            Some(start) if start < text.len() => text.truncate(start),
+            _ => return,
+        }
+    }
+}
+
+/// Drops any trailing proper prefix of any form, repeatedly. Text forms match ASCII
+/// case-insensitively, as in redaction; base64 forms match exactly.
+fn trim_forms(r: &Redactor, text: &mut String) {
     let bytes = text.as_bytes();
     let folded = Redactor::fold(text);
     let len = bytes.len();
@@ -633,6 +647,96 @@ mod tests {
         let whole = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "hunter22");
         let (text, _) = cap_bytes_of(&r, format!("x {}", &whole[..5]).as_bytes(), 100, 900);
         assert_eq!(text, format!("x {}", marker(2, 900)));
+    }
+
+    const BYTES_SECRET: &str = "S3cret-tok-77";
+
+    /// The secret printed as a decimal byte list, as spaced hex and as plain hex.
+    fn byte_listings(value: &str) -> [String; 3] {
+        let dec: Vec<String> = value.bytes().map(|b| b.to_string()).collect();
+        let hex: Vec<String> = value.bytes().map(|b| format!("{b:02x}")).collect();
+        [dec.join(","), hex.join(" "), hex.concat()]
+    }
+
+    #[test]
+    fn a_byte_list_cut_inside_a_secret_leaves_no_part_of_it() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        for listing in byte_listings(BYTES_SECRET) {
+            for end in 1..listing.len() {
+                let bytes = format!("abc [{}", &listing[..end]);
+                let (text, _) = cap_bytes_of(&r, bytes.as_bytes(), 1000, 9000);
+                assert_eq!(text, format!("abc [{}", marker(5, 9000)), "{bytes}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_byte_list_straddling_the_cap_is_redacted_whole_in_the_window() {
+        let r = Redactor::new(&[BYTES_SECRET]);
+        let [dec, _, _] = byte_listings(BYTES_SECRET);
+        let text = format!("ab [{dec},33] {}", ".".repeat(400));
+        let stored = cap_text(&r, &text, 7);
+        assert_eq!(stored, format!("ab [[re{}", marker(7, text.len() as u64)));
+    }
+
+    // Generated filler never holds a digit or hex letter, so every listing stays its own run.
+    const PLAIN: &[char] = &['g', 'x', 'Z', ' ', '[', ']', '=', ':', 'é'];
+
+    #[test]
+    fn randomised_cuts_leave_no_byte_listing_of_a_secret() {
+        let mut rng = Rng(0xB17E_5EED);
+        for case in 0..2000 {
+            let secrets: Vec<String> = (0..1 + rng.below(2))
+                .map(|_| {
+                    let len = 4 + rng.below(6);
+                    (0..len)
+                        .map(|_| char::from(b'!' + rng.below(90) as u8))
+                        .collect()
+                })
+                .collect();
+            let r = Redactor::new(&secrets);
+            let mut text = String::new();
+            for _ in 0..rng.below(8) {
+                for _ in 0..1 + rng.below(6) {
+                    text.push(PLAIN[rng.below(PLAIN.len())]);
+                }
+                let listings = byte_listings(&secrets[rng.below(secrets.len())]);
+                text.push_str(&listings[rng.below(3)]);
+            }
+            let cap = rng.below(text.len() + 4);
+            let (stored, cut) = cap_bytes(&r, text.as_bytes(), cap);
+            let kept = match cut {
+                Some(_) => split_marker(&stored).expect("cut").0,
+                None => stored.as_str(),
+            };
+            let probe = kept.to_ascii_lowercase();
+            for secret in &secrets {
+                for listing in byte_listings(&secret.to_ascii_lowercase())
+                    .into_iter()
+                    .chain(byte_listings(&secret.to_ascii_uppercase()))
+                {
+                    let listing = listing.to_ascii_lowercase();
+                    assert!(
+                        !probe.contains(&listing),
+                        "case {case}: {kept:?} holds {listing:?}"
+                    );
+                    // A cut kept text never ends in a whole byte or more of a listing.
+                    let unit = if listing.contains(',') || listing.contains(' ') {
+                        listing.find([',', ' ']).unwrap_or(listing.len()) + 1
+                    } else {
+                        2
+                    };
+                    if cut.is_some() {
+                        for end in unit..listing.len() {
+                            assert!(
+                                !probe.ends_with(&listing[..end]),
+                                "case {case}: {kept:?} ends in part of {listing:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
