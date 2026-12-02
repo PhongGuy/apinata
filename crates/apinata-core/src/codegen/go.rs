@@ -139,7 +139,8 @@ pub(super) fn net_http(req: &ResolvedRequest) -> String {
             main.push_str(&code);
             true
         }
-        Body::File { path, .. } => {
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
             imports.push("os");
             main.push_str(&format!(
                 "\tbody, err := os.Open({})\n{CHECK}\tdefer body.Close()\n",

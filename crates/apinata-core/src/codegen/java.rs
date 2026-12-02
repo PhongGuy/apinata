@@ -45,10 +45,13 @@ fn publisher(req: &ResolvedRequest) -> (String, bool) {
             format!("{P}.ofString({})", literal(&form_payload(pairs))),
             false,
         ),
-        Body::File { path, .. } => (
-            format!("{P}.ofFile(Path.of({}))", literal(&path.to_string_lossy())),
-            true,
-        ),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            (
+                format!("{P}.ofFile(Path.of({}))", literal(&path.to_string_lossy())),
+                true,
+            )
+        }
         Body::Multipart(parts) => {
             let mut reads_file = false;
             let items: Vec<String> = multipart_segments(parts)

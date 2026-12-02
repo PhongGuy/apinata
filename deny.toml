@@ -1,0 +1,9 @@
+# Only the advisories check runs (see .github/workflows/advisories.yml).
+[advisories]
+ignore = [
+    # Marvin: no 0.9 release fixes it, and every private-key operation runs locally on
+    # the user's own key and input, so no remote timing oracle exists. Tracked in #1135.
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 has no fix; local-only key use, see #1135" },
+    # Unmaintained, no successor named, and the UI kit depends on it too. Tracked in #1136.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no successor yet, see #1136" },
+]

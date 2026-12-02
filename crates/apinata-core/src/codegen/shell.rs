@@ -104,7 +104,10 @@ pub(super) fn httpie(req: &ResolvedRequest) -> String {
                 args.push(quote(&item));
             }
         }
-        Body::File { path, .. } => args.push(format!("@{}", quote(&path.to_string_lossy()))),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            args.push(format!("@{}", quote(&path.to_string_lossy())))
+        }
     }
 
     let command = args.join(SEPARATOR);
@@ -180,7 +183,8 @@ pub(super) fn wget(req: &ResolvedRequest) -> String {
         Body::FormUrlEncoded(pairs) => {
             args.push(format!("--body-data={}", quote(&form_payload(pairs))));
         }
-        Body::File { path, .. } => {
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
             args.push(format!("--body-file={}", quote(&path.to_string_lossy())));
         }
         Body::Multipart(_) => {

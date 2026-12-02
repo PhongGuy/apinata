@@ -66,14 +66,17 @@ fn content(req: &ResolvedRequest) -> Option<(String, bool, bool)> {
         Body::None => None,
         Body::Text(text) => Some((bytes(text), false, true)),
         Body::FormUrlEncoded(pairs) => Some((bytes(&form_payload(pairs)), false, true)),
-        Body::File { path, .. } => Some((
-            format!(
-                "request.Content = new StreamContent(File.OpenRead({}));\n",
-                literal(&path.to_string_lossy())
-            ),
-            true,
-            false,
-        )),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            Some((
+                format!(
+                    "request.Content = new StreamContent(File.OpenRead({}));\n",
+                    literal(&path.to_string_lossy())
+                ),
+                true,
+                false,
+            ))
+        }
         Body::Multipart(parts) => {
             let mut reads_file = false;
             // `Add` would RFC 2047-encode a non-ASCII name or filename, so such a part gets its

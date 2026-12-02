@@ -166,16 +166,10 @@ console.log((await r.json()).id);"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binary_bodies_are_refused() {
+async fn binary_responses_are_refused() {
     let s = server().await;
-    Mock::given(path("/bin"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&s)
-        .await;
     let code = format!(
         r#"const fetch = require("node-fetch");
-try {{ await fetch("{u}/bin", {{ method: "POST", body: new Uint8Array([1, 2]) }}); }} catch (e) {{ console.log(e.message); }}
 const r = await fetch("{u}/r");
 for (const m of ["arrayBuffer", "blob"]) {{ try {{ await r[m](); }} catch (e) {{ console.log(m, e.message); }} }}"#,
         u = s.uri()
@@ -186,7 +180,6 @@ for (const m of ["arrayBuffer", "blob"]) {{ try {{ await r[m](); }} catch (e) {{
     assert_eq!(
         console(&result),
         [
-            "log:binary bodies are not supported",
             "log:arrayBuffer binary bodies are not supported",
             "log:blob binary bodies are not supported",
         ]

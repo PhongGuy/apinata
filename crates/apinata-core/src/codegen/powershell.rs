@@ -66,10 +66,13 @@ fn body(req: &ResolvedRequest) -> Option<String> {
         Body::None => None,
         Body::Text(text) => Some(bytes(text)),
         Body::FormUrlEncoded(pairs) => Some(bytes(&form_payload(pairs))),
-        Body::File { path, .. } => Some(format!(
-            "$body = [System.IO.File]::ReadAllBytes({})\n",
-            literal(&path.to_string_lossy())
-        )),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            Some(format!(
+                "$body = [System.IO.File]::ReadAllBytes({})\n",
+                literal(&path.to_string_lossy())
+            ))
+        }
         Body::Multipart(parts) => {
             let mut out =
                 String::from("$body = [System.Net.Http.MultipartFormDataContent]::new()\n");

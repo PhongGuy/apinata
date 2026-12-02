@@ -82,7 +82,10 @@ pub(super) fn net_http(req: &ResolvedRequest) -> String {
             "request.body = {}\n",
             literal(&form_payload(pairs))
         )),
-        Body::File { path, .. } => out.push_str(&format!("request.body = {}\n", binread(path))),
+        body @ (Body::File { .. } | Body::Bytes(_)) => {
+            let path = body.source_file();
+            out.push_str(&format!("request.body = {}\n", binread(path)))
+        }
         Body::Multipart(parts) => {
             out.push_str(&format!(
                 "request[\"Content-Type\"] = \"multipart/form-data; boundary={BOUNDARY}\"\n"

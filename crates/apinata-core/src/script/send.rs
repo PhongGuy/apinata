@@ -8,23 +8,29 @@ use rquickjs::prelude::Async;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
 use super::engine::Installer;
+use super::fs_scope::MAX_FS_BYTES;
 use super::host::HostState;
 use crate::execute::{ExecError, SendTag};
-use crate::resolve::{ScriptSend, script_request};
+use crate::resolve::{ScriptBody, ScriptSend, script_request};
 use crate::secret_names::log_values;
 use crate::session_log::SendSource;
 
 const SEND_JS: &str = include_str!("send.js");
 
 /// The config `send.js` normalised from axios's or fetch's: headers in order, `timeout` in
-/// milliseconds, and `raw` asking for the body text in place of axios's parsed `data`.
+/// milliseconds, `raw` asking for the body text in place of axios's parsed `data`, and a binary
+/// body as `body_b64` in place of `body`.
 #[derive(Deserialize)]
 struct Config {
     method: String,
     url: String,
     headers: Vec<(String, String)>,
     body: Option<String>,
+    body_b64: Option<String>,
     timeout: Option<f64>,
     #[serde(default)]
     raw: bool,
@@ -68,11 +74,19 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .filter(|ms| ms.is_finite() && *ms > 0.0)
         .map(super::timers::wait);
     let raw = config.raw;
+    let body = match (config.body, config.body_b64) {
+        (Some(_), Some(_)) => {
+            return Err("invalid request config: both a text and a binary body".to_owned());
+        }
+        (Some(text), None) => Some(ScriptBody::Text(text)),
+        (None, Some(encoded)) => Some(ScriptBody::Bytes(binary_body(&encoded)?)),
+        (None, None) => None,
+    };
     let request = ScriptSend {
         method: config.method,
         url: config.url,
         headers: config.headers,
-        body: config.body,
+        body,
         timeout,
     };
     let resolved = script_request(request, &state.request, &state.ctx, &sensitive)
@@ -113,6 +127,28 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
     Ok(answer)
 }
 
+/// The bytes of a binary body, decoded from `encoded`, within the cap file writes share. A body
+/// whose encoding alone exceeds it is refused undecoded, so an oversized one never costs its
+/// size twice; the decoded length is checked too, as padding lets a few bytes past it through.
+fn binary_body(encoded: &str) -> Result<Vec<u8>, String> {
+    let over = || {
+        format!(
+            "the request body is over the {} MiB limit",
+            MAX_FS_BYTES / (1024 * 1024)
+        )
+    };
+    if encoded.len() as u64 > MAX_FS_BYTES.div_ceil(3) * 4 {
+        return Err(over());
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "invalid request config: the binary body is not base64".to_owned())?;
+    match bytes.len() as u64 > MAX_FS_BYTES {
+        true => Err(over()),
+        false => Ok(bytes),
+    }
+}
+
 /// Keeps a host policy refusal of `error` on the send's state, once per host and proxy.
 pub(super) fn record_refusal(state: &HostState, error: &ExecError) {
     let key = |e: &ExecError| match e {
@@ -126,5 +162,31 @@ pub(super) fn record_refusal(state: &HostState, error: &ExecError) {
     let mut refused = state.refused.lock().unwrap_or_else(PoisonError::into_inner);
     if !refused.iter().any(|e| key(e).as_ref() == Some(&wanted)) {
         refused.push(error.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_over_cap_body_is_refused_before_it_is_decoded() {
+        // Not base64 at all, so only a check made before decoding names the cap.
+        let encoded = "!".repeat((MAX_FS_BYTES.div_ceil(3) * 4 + 4) as usize);
+        assert_eq!(
+            binary_body(&encoded).unwrap_err(),
+            "the request body is over the 10 MiB limit"
+        );
+    }
+
+    #[test]
+    fn a_body_at_the_cap_decodes_and_one_byte_more_is_refused() {
+        let mut bytes = vec![7u8; MAX_FS_BYTES as usize];
+        assert_eq!(binary_body(&STANDARD.encode(&bytes)).unwrap(), bytes);
+        bytes.push(7);
+        assert_eq!(
+            binary_body(&STANDARD.encode(&bytes)).unwrap_err(),
+            "the request body is over the 10 MiB limit"
+        );
     }
 }

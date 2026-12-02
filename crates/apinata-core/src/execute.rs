@@ -1391,6 +1391,7 @@ impl Executor {
             Body::Text(text) => text.as_bytes().to_vec(),
             Body::FormUrlEncoded(pairs) => form_payload(pairs).into_bytes(),
             Body::None => Vec::new(),
+            Body::Bytes(bytes) => bytes.clone(),
             // Files are read once here, so a missing one fails before any hop and a 307 or 308
             // resends the same bytes. The reads yield, so a cancel does not wait for them.
             Body::Multipart(parts) => {
