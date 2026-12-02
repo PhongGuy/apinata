@@ -1084,6 +1084,18 @@ fn release_builds_a_static_cli_per_linux_arch_without_caches_or_secrets() {
     assert!(job.get("environment").is_none());
     let all = runs(&rel, "cli-static").join("\n");
     assert!(all.contains("musl-tools"), "{all}");
+    // musl-tools ships only `musl-gcc`; cc-rs would look for `<arch>-linux-musl-gcc`.
+    let build = steps(&rel, "cli-static")
+        .into_iter()
+        .find(|s| str_of(&s["run"]).contains("cargo build"))
+        .expect("a build step");
+    for arch in ["x86_64", "aarch64"] {
+        assert_eq!(
+            str_of(&build["env"][format!("CC_{arch}_unknown_linux_musl").as_str()]),
+            "musl-gcc",
+            "{arch}"
+        );
+    }
     assert!(
         all.contains(
             "cargo build --release --locked -p apinata-cli --target \"$ARCH-unknown-linux-musl\""
@@ -1225,6 +1237,14 @@ fn ci_builds_and_smokes_the_container_image_on_every_change() {
         assert!(all.contains(piece), "missing {piece:?} in {all}");
     }
     assert!(!all.contains("container.sh publish"), "{all}");
+    let build = steps(&ci, "container")
+        .into_iter()
+        .find(|s| str_of(&s["run"]).contains("cargo build"))
+        .expect("a build step");
+    assert_eq!(
+        str_of(&build["env"]["CC_x86_64_unknown_linux_musl"]),
+        "musl-gcc"
+    );
 }
 
 #[test]

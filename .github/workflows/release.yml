@@ -133,9 +133,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
+      # musl-tools ships only musl-gcc; cc-rs would look for <arch>-linux-musl-gcc.
       - name: Build the static CLI
         env:
           ARCH: ${{ matrix.arch }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
         run: |
           rustup target add "$ARCH-unknown-linux-musl"
           cargo build --release --locked -p apinata-cli --target "$ARCH-unknown-linux-musl"

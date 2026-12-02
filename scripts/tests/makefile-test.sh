@@ -70,7 +70,7 @@ test_container_check_builds_the_host_arch_image_then_smokes_it() {
   arch=$(uname -m)
   oci=amd64
   [[ $arch == aarch64 ]] && oci=arm64
-  want="cargo build --release --locked -p apinata-cli --target $arch-unknown-linux-musl
+  want="CC_${arch}_unknown_linux_musl=musl-gcc cargo build --release --locked -p apinata-cli --target $arch-unknown-linux-musl
 bash scripts/container.sh context target/container-context $arch=target/$arch-unknown-linux-musl/release/apinata
 bash scripts/container.sh build localhost/apinata:check target/container-context
 bash scripts/container.sh smoke localhost/apinata:check-$oci"

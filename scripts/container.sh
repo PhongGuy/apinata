@@ -7,6 +7,7 @@
 #   container.sh publish IMAGE REPO VERSION  push IMAGE to REPO:VERSION (and X.Y, latest when
 #                                            stable); needs REGISTRY_USER and REGISTRY_PASSWORD
 # CONTAINER_TOOL picks podman (the default) or docker; a two-arch build needs podman.
+# Publish checks the registry with skopeo (SKOPEO overrides the path).
 # Sourcing this file only defines functions; running it dispatches a subcommand.
 set -euo pipefail
 
@@ -82,7 +83,8 @@ cmd_build() {
   version=$(context_value "$dir" VERSION)
   revision=$(context_value "$dir" REVISION)
   epoch=$(context_value "$dir" SOURCE_DATE_EPOCH)
-  # An artifact download loses file modes, so set the ones the image needs every time.
+  # An artifact download loses file modes and empty directories, so restore both every time.
+  mkdir -p "$dir/rootfs/tmp" "$dir/rootfs/home/apinata"
   chmod 1777 "$dir/rootfs/tmp" "$dir/rootfs/home/apinata"
   find "$dir/rootfs" -type f -exec chmod 0644 {} +
   chmod 0755 "$dir"/bin/*/apinata
@@ -265,24 +267,28 @@ smoke_cases() {
   echo "container smoke: all cases passed"
 }
 
-# Exit 0 when REF is absent from the registry, 1 when it exists, 2 when the registry
-# could not say; only a definite "not found" counts as absent.
+# Exit 0 when REF is absent from the registry, 1 when it exists, 2 when the registry could
+# not say. skopeo reads the credentials podman login stored. Only the registry's own
+# not-found codes, which skopeo prints as "manifest unknown" or "name unknown", count as
+# absent; anything else, a denial included, fails closed.
 registry_state() {
   local err
-  if err=$("$TOOL" manifest inspect "docker://$1" 2>&1 >/dev/null); then return 1; fi
+  if err=$("${SKOPEO:-skopeo}" inspect --raw "docker://$1" 2>&1 >/dev/null); then return 1; fi
   case $err in
     *"manifest unknown"* | *"MANIFEST_UNKNOWN"* | *"name unknown"* | *"NAME_UNKNOWN"*) return 0 ;;
     *) echo "container: cannot tell whether $1 exists: $err" >&2; return 2 ;;
   esac
 }
 
+# Stdout carries only the final digest line, since the workflow appends it to
+# GITHUB_OUTPUT; every tool's own output goes to stderr.
 cmd_publish() {
-  local image=$1 repo=$2 version=$3 tags tag registry digest_file
+  local image=$1 repo=$2 version=$3 tags tag registry dir digest=""
   : "${REGISTRY_USER:?container: REGISTRY_USER is not set}"
   : "${REGISTRY_PASSWORD:?container: REGISTRY_PASSWORD is not set}"
   tags=$(image_tags "$repo" "$version")
   registry=${repo%%/*}
-  printf '%s' "$REGISTRY_PASSWORD" | "$TOOL" login --username "$REGISTRY_USER" --password-stdin "$registry"
+  printf '%s' "$REGISTRY_PASSWORD" | "$TOOL" login --username "$REGISTRY_USER" --password-stdin "$registry" >&2
   local state=0
   registry_state "$(head -n1 <<<"$tags")" || state=$?
   case $state in
@@ -290,12 +296,21 @@ cmd_publish() {
     1) echo "container: $(head -n1 <<<"$tags") already exists; a release never replaces an image" >&2; return 1 ;;
     *) return 1 ;;
   esac
-  digest_file=$(mktemp)
+  # Every tag must name the one manifest list that gets attested.
+  dir=$(mktemp -d)
   for tag in $tags; do
-    "$TOOL" manifest push --all "--digestfile=$digest_file" "$image" "docker://$tag"
+    "$TOOL" manifest push --all "--digestfile=$dir/digest" "$image" "docker://$tag" >&2
+    if [[ -z $digest ]]; then
+      digest=$(cat "$dir/digest")
+    elif [[ $(cat "$dir/digest") != "$digest" ]]; then
+      echo "container: $tag got digest $(cat "$dir/digest"), not $digest" >&2
+      rm -rf -- "$dir"
+      return 1
+    fi
   done
-  echo "digest=$(cat "$digest_file")"
-  rm -f "$digest_file"
+  rm -rf -- "$dir"
+  [[ $digest == sha256:* ]] || { echo "container: no digest from the push" >&2; return 1; }
+  echo "digest=$digest"
 }
 
 main() {
