@@ -1,7 +1,7 @@
 //! The per-user script trust file: whether each collection may run scripts, the exact script
 //! texts the user approved for agent-driven sends, whether its requests may read files outside
-//! it, and whether its scripts may load packages and reach its files, keyed by canonical
-//! collection root.
+//! it, whether its scripts may load packages and reach its files, which scripts a person
+//! reviewed for that, and what those scripts loaded, keyed by canonical collection root.
 
 use crate::file_access::FileAccess;
 use crate::script::{ScriptFs, WriteFolderError};
@@ -14,7 +14,12 @@ use std::path::{Component, Path, PathBuf};
 
 /// Lowercase hex SHA-256 of the text's UTF-8 bytes.
 pub fn script_hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+    digest(text.as_bytes())
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -23,6 +28,154 @@ pub fn script_hash(text: &str) -> String {
 /// Whether `hash` has the shape [`script_hash`] produces: 64 lowercase hex digits.
 pub(crate) fn is_script_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What a collection's granted scripts last resolved and loaded: each `(from, specifier)` pair's
+/// resolved path (`None` when nothing was found) and each loaded file's digest (`None` when it
+/// was absent). Paths are `/`-separated and relative to the collection root.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModuleRecord {
+    resolutions: BTreeMap<(String, String), Option<String>>,
+    files: BTreeMap<String, Option<String>>,
+}
+
+impl ModuleRecord {
+    /// An empty record.
+    pub fn new() -> ModuleRecord {
+        ModuleRecord::default()
+    }
+
+    /// What `specifier` resolved to from the folder `from`: `None` when unrecorded,
+    /// `Some(None)` when it was recorded as not found.
+    pub fn resolution(&self, from: &str, specifier: &str) -> Option<Option<&str>> {
+        self.resolutions
+            .get(&(from.to_owned(), specifier.to_owned()))
+            .map(Option::as_deref)
+    }
+
+    /// The recorded digest of `path`: `None` when unrecorded, `Some(None)` when it was absent.
+    pub fn file(&self, path: &str) -> Option<Option<&str>> {
+        self.files.get(path).map(Option::as_deref)
+    }
+
+    /// Record what `specifier` resolved to from `from`, replacing any earlier value.
+    pub fn set_resolution(&mut self, from: String, specifier: String, path: Option<String>) {
+        self.resolutions.insert((from, specifier), path);
+    }
+
+    /// Record `path`'s digest, or `None` for an absent file, replacing any earlier value.
+    pub fn set_file(&mut self, path: String, digest: Option<String>) {
+        self.files.insert(path, digest);
+    }
+
+    /// Whether nothing is recorded.
+    pub fn is_empty(&self) -> bool {
+        self.resolutions.is_empty() && self.files.is_empty()
+    }
+
+    pub(crate) fn resolutions(&self) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+        self.resolutions
+            .iter()
+            .map(|((from, spec), path)| (from.as_str(), spec.as_str(), path.as_deref()))
+    }
+
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.files
+            .iter()
+            .map(|(path, digest)| (path.as_str(), digest.as_deref()))
+    }
+
+    /// Copies in the entries the trust file can hold, so memory and disk always agree;
+    /// `replace` lets a given value win over a recorded one, otherwise the recorded one stays.
+    fn merge_storable(&mut self, other: &ModuleRecord, replace: bool) {
+        for (from, spec, path) in other.resolutions() {
+            let pair = (from.to_owned(), spec.to_owned());
+            if storable_resolution(from, spec, path)
+                && (replace || !self.resolutions.contains_key(&pair))
+            {
+                self.resolutions.insert(pair, path.map(str::to_owned));
+            }
+        }
+        for (path, digest) in other.files() {
+            if storable_file(path, digest) && (replace || !self.files.contains_key(path)) {
+                self.set_file(path.to_owned(), digest.map(str::to_owned));
+            }
+        }
+    }
+}
+
+/// Whether a recorded path is a plain collection-relative `/` path: non-empty, no root,
+/// backslash, empty, `.` or `..` segment, and no drive in its first segment.
+fn record_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains('\\')
+        && p.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        && !p.split('/').next().is_some_and(|first| first.contains(':'))
+}
+
+fn storable_resolution(from: &str, specifier: &str, path: Option<&str>) -> bool {
+    (from.is_empty() || record_path(from)) && !specifier.is_empty() && path.is_none_or(record_path)
+}
+
+fn storable_file(path: &str, digest: Option<&str>) -> bool {
+    record_path(path) && digest.is_none_or(is_script_hash)
+}
+
+/// Reads the on-disk `resolutions` and `modules` maps loosely: a value of the wrong type or
+/// shape drops that entry, never the file.
+fn read_record(
+    resolutions: Option<&serde_json::Value>,
+    modules: Option<&serde_json::Value>,
+) -> ModuleRecord {
+    let optional_str = |v: &serde_json::Value| match v {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::String(s) => Some(Some(s.clone())),
+        _ => None,
+    };
+    let mut loose = ModuleRecord::new();
+    for (from, specs) in resolutions
+        .and_then(|v| v.as_object())
+        .into_iter()
+        .flatten()
+    {
+        for (spec, path) in specs.as_object().into_iter().flatten() {
+            if let Some(path) = optional_str(path) {
+                loose.set_resolution(from.clone(), spec.clone(), path);
+            }
+        }
+    }
+    for (path, digest) in modules.and_then(|v| v.as_object()).into_iter().flatten() {
+        if let Some(digest) = optional_str(digest) {
+            loose.set_file(path.clone(), digest);
+        }
+    }
+    let mut record = ModuleRecord::new();
+    record.merge_storable(&loose, true);
+    record
+}
+
+/// The on-disk `resolutions` and `modules` maps, each `None` when empty.
+fn record_values(record: &ModuleRecord) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    let mut resolutions = serde_json::Map::new();
+    for (from, spec, path) in record.resolutions() {
+        let specs = resolutions
+            .entry(from.to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let serde_json::Value::Object(specs) = specs {
+            specs.insert(spec.to_owned(), path.into());
+        }
+    }
+    let modules: serde_json::Map<_, _> = record
+        .files()
+        .map(|(path, digest)| (path.to_owned(), digest.into()))
+        .collect();
+    let object = |map: serde_json::Map<String, serde_json::Value>| {
+        (!map.is_empty()).then_some(serde_json::Value::Object(map))
+    };
+    (object(resolutions), object(modules))
 }
 
 /// Whether a collection's scripts may run.
@@ -57,9 +210,11 @@ pub struct ScriptTrust {
 struct Entry {
     decision: Option<ScriptDecision>,
     approved: BTreeSet<String>,
+    granted: BTreeSet<String>,
     files: FileAccess,
     packages: bool,
     fs: ScriptFs,
+    modules: ModuleRecord,
 }
 
 // Values are read loosely so a hand-edited entry degrades to "absent" rather than failing
@@ -83,6 +238,12 @@ struct EntryFile {
     packages: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fs: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    granted: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolutions: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modules: Option<serde_json::Value>,
 }
 
 impl ScriptTrust {
@@ -128,13 +289,17 @@ impl ScriptTrust {
                     Some("blocked") => Some(ScriptDecision::Blocked),
                     _ => None,
                 };
-                let approved = entry
-                    .approved
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|h| is_script_hash(h))
-                    .map(str::to_owned)
-                    .collect();
+                let hashes = |values: &[serde_json::Value]| {
+                    values
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|h| is_script_hash(h))
+                        .map(str::to_owned)
+                        .collect()
+                };
+                let approved = hashes(&entry.approved);
+                let granted = hashes(&entry.granted);
+                let modules = read_record(entry.resolutions.as_ref(), entry.modules.as_ref());
                 // Only the exact word lifts the default; anything else keeps files inside.
                 let files = match entry.files.as_ref().and_then(|v| v.as_str()) {
                     Some("anywhere") => FileAccess::Anywhere,
@@ -147,9 +312,11 @@ impl ScriptTrust {
                     Entry {
                         decision,
                         approved,
+                        granted,
                         files,
                         packages,
                         fs,
+                        modules,
                     },
                 )
             })
@@ -304,8 +471,59 @@ impl ScriptTrust {
         );
     }
 
+    /// `collection`'s granted hashes: scripts a person reviewed for packages and files.
+    pub fn granted(&self, collection: &Path) -> BTreeSet<String> {
+        self.collections
+            .get(&key(collection))
+            .map(|e| e.granted.clone())
+            .unwrap_or_default()
+    }
+
+    /// Grant `hashes` for `collection` and approve them too, ignoring any that are not
+    /// [`script_hash`] values.
+    pub fn grant<S: AsRef<str>>(&mut self, collection: &Path, hashes: impl IntoIterator<Item = S>) {
+        let entry = self.collections.entry(key(collection)).or_default();
+        for hash in hashes.into_iter().map(|h| h.as_ref().to_owned()) {
+            if is_script_hash(&hash) {
+                entry.approved.insert(hash.clone());
+                entry.granted.insert(hash);
+            }
+        }
+    }
+
+    /// What `collection`'s granted scripts last resolved and loaded.
+    pub fn module_record(&self, collection: &Path) -> ModuleRecord {
+        self.collections
+            .get(&key(collection))
+            .map(|e| e.modules.clone())
+            .unwrap_or_default()
+    }
+
+    /// Merge what a run saw first into `collection`'s record: each given pair and file is
+    /// added only when unrecorded, so a value another run recorded or a person accepted
+    /// meanwhile stays. Entries the trust file could not hold are dropped.
+    pub fn record_modules(&mut self, collection: &Path, record: &ModuleRecord) {
+        self.collections
+            .entry(key(collection))
+            .or_default()
+            .modules
+            .merge_storable(record, false);
+    }
+
+    /// Write the module changes a person accepted into `collection`'s record: each given
+    /// pair and file replaces its recorded value, and entries the trust file could not hold
+    /// are dropped.
+    pub fn accept_modules(&mut self, collection: &Path, record: &ModuleRecord) {
+        self.collections
+            .entry(key(collection))
+            .or_default()
+            .modules
+            .merge_storable(record, true);
+    }
+
     /// Write the file atomically as pretty JSON, creating the directory and dropping
-    /// collections with no decision, no approvals, files kept inside and no grants.
+    /// collections with no decision, no approvals or grants, files kept inside, no capability
+    /// grants and no module record.
     pub fn save(&self) -> Result<(), TrustError> {
         let collections = self
             .collections
@@ -316,14 +534,20 @@ impl ScriptTrust {
                     || e.files != FileAccess::Collection
                     || e.packages
                     || e.fs != ScriptFs::Off
+                    || !e.granted.is_empty()
+                    || !e.modules.is_empty()
             })
             .map(|(root, e)| {
+                let (resolutions, modules) = record_values(&e.modules);
                 let entry = EntryFile {
                     scripts: e.decision.map(|d| d.name().into()),
                     approved: e.approved.iter().map(|h| h.as_str().into()).collect(),
                     files: (e.files == FileAccess::Anywhere).then(|| "anywhere".into()),
                     packages: e.packages.then(|| "allowed".into()),
                     fs: fs_value(&e.fs),
+                    granted: e.granted.iter().map(|h| h.as_str().into()).collect(),
+                    resolutions,
+                    modules,
                 };
                 (root.clone(), entry)
             })

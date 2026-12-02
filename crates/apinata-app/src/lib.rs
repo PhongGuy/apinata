@@ -154,6 +154,7 @@ pub mod scratch;
 pub mod script_approve;
 pub mod script_complete;
 pub mod script_gate;
+pub mod script_grant_dialog;
 pub mod script_prompt;
 pub mod script_section;
 pub mod script_settings;

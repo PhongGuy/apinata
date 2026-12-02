@@ -563,7 +563,7 @@ struct AwaitedApproval {
     // The file the write is meant to leave present; `None` for a draft, whose write is
     // confirmed by the actor's `Moved` notice.
     target: Option<Target>,
-    texts: Vec<String>,
+    texts: Vec<crate::script_approve::SavedScript>,
 }
 
 /// One git write for `Workspace::run_git_write`; the path `"."` stages the collection.
@@ -1487,7 +1487,7 @@ impl Workspace {
         target: &Path,
         parent: ItemPath,
         name: String,
-        texts: Vec<String>,
+        texts: Vec<crate::script_approve::SavedScript>,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
         let snapshot = self.request(from, &draft, cx)?.snapshot.clone()?;
@@ -1535,7 +1535,7 @@ impl Workspace {
         root: &Path,
         command: Option<u64>,
         target: Option<Target>,
-        texts: Vec<String>,
+        texts: Vec<crate::script_approve::SavedScript>,
     ) {
         if let Some(command) = command {
             self.awaiting.push(AwaitedApproval {

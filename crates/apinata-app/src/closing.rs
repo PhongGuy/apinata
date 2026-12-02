@@ -509,7 +509,12 @@ pub(crate) fn prompting(window: &Window, cx: &App) -> bool {
 }
 
 // The scripts typed in the editor of `target`, for the save that is about to be sent.
-fn typed_for(window: &Window, root: &Path, target: &Target, cx: &App) -> Vec<String> {
+fn typed_for(
+    window: &Window,
+    root: &Path,
+    target: &Target,
+    cx: &App,
+) -> Vec<crate::script_approve::SavedScript> {
     let shell = (window.root::<gpui_kit::base::Root>().flatten())
         .and_then(|root| root.read(cx).view().clone().downcast::<Shell>().ok());
     shell
@@ -518,7 +523,12 @@ fn typed_for(window: &Window, root: &Path, target: &Target, cx: &App) -> Vec<Str
 }
 
 // The scripts typed in the draft being saved; approved once its write is confirmed.
-fn draft_texts(window: &Window, root: &Path, draft: &ItemPath, cx: &App) -> Vec<String> {
+fn draft_texts(
+    window: &Window,
+    root: &Path,
+    draft: &ItemPath,
+    cx: &App,
+) -> Vec<crate::script_approve::SavedScript> {
     let shell = (window.root::<gpui_kit::base::Root>().flatten())
         .and_then(|root| root.read(cx).view().clone().downcast::<Shell>().ok());
     shell

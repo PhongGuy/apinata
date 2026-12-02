@@ -4,6 +4,7 @@
 use crate::support;
 
 use apinata_app::request_editor::Section;
+use apinata_app::script_approve::SavedScript;
 use apinata_app::script_section::ScriptSection;
 use apinata_app::snapshot::ScriptCode;
 use apinata_core::ScriptPhase;
@@ -53,7 +54,7 @@ fn a_click_appends_the_block_as_one_undoable_dirty_step(cx: &mut TestAppContext)
     assert!(first.contains("\"required\""), "{first}");
     assert!(view_of(cx, &ws, &root, "a.yml").dirty);
     assert_eq!(ed.read_with(cx, |e, _| e.section()), Section::Script);
-    let typed = ed.read_with(cx, |e, cx| e.typed_scripts(cx));
+    let typed = ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)));
     assert_eq!(typed, std::slice::from_ref(&first));
 
     // One undo returns the script to its exact earlier text, so the click was one step.
@@ -113,7 +114,10 @@ fn redo_of_the_appended_step_is_dirty_and_still_approved_on_save(cx: &mut TestAp
         .unwrap();
     cx.run_until_parked();
     assert!(!view_of(cx, &ws, &root, "a.yml").dirty, "dirty after undo");
-    assert!(ed.read_with(cx, |e, cx| e.typed_scripts(cx)).is_empty());
+    assert!(
+        ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)))
+            .is_empty()
+    );
 
     cx.update_window(win, |_, w, cx| ed.update(cx, |e, cx| e.redo_edit(w, cx)))
         .unwrap();
@@ -132,8 +136,10 @@ fn redo_of_the_appended_step_is_dirty_and_still_approved_on_save(cx: &mut TestAp
             .value()
             .to_string()
     });
+    // The redo echo is the user's own text, so the empty text it was typed over stays the
+    // baseline and a save still grants it.
     let typed = ed.read_with(cx, |e, cx| e.typed_scripts(cx));
-    assert_eq!(typed, vec![shown]);
+    assert_eq!(typed, vec![SavedScript::new(shown, "")]);
 }
 
 // Types `text` at the end of the tests editor with real key input, as a user would.
@@ -265,7 +271,8 @@ fn a_redo_approval_that_never_echoes_does_not_type_a_later_identical_load(cx: &m
     load(cx, "// other");
     load(cx, "// x");
     assert!(
-        ed.read_with(cx, |e, cx| e.typed_scripts(cx)).is_empty(),
+        ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)))
+            .is_empty(),
         "a stale approval typed a loaded text"
     );
 }
@@ -286,11 +293,17 @@ fn a_matching_redo_load_is_typed_once_and_a_repeat_is_not(cx: &mut TestAppContex
     };
     tests.update(cx, |s, _| s.expect_redo(ScriptPhase::Tests, "// x"));
     load(cx, "// x");
-    assert_eq!(ed.read_with(cx, |e, cx| e.typed_scripts(cx)), ["// x"]);
+    assert_eq!(
+        ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx))),
+        ["// x"]
+    );
     // A later reload with other text and then the same text again comes from the file.
     load(cx, "// y");
     load(cx, "// x");
-    assert!(ed.read_with(cx, |e, cx| e.typed_scripts(cx)).is_empty());
+    assert!(
+        ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)))
+            .is_empty()
+    );
 }
 
 // Presses `keys` with focus in the tests editor, as a user does.
@@ -368,7 +381,7 @@ fn editor_undo_after_typing_takes_the_typing_then_the_block(cx: &mut TestAppCont
     press_in_tests(cx, win, &redo_key());
     assert_eq!(shown_tests(cx, &tests), format!("{block}// mine"));
     // Approval survives the editor's own redo: a save would still be asked to approve it.
-    let typed = ed.read_with(cx, |e, cx| e.typed_scripts(cx));
+    let typed = ed.read_with(cx, |e, cx| script_texts(e.typed_scripts(cx)));
     assert_eq!(typed, vec![format!("{block}// mine")]);
 }
 

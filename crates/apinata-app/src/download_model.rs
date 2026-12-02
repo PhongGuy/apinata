@@ -13,7 +13,7 @@ use gpui_kit::{Context, Entity, Task};
 use crate::command::Command;
 use crate::executor;
 use crate::prompt_vars::prompt_answers;
-use crate::script_gate::{Prepared, prepare};
+use crate::script_gate::{Gated, Prepared, prepare};
 use crate::send_model::await_plan;
 use crate::settings;
 use crate::tokio_bridge;
@@ -171,8 +171,8 @@ impl DownloadModel {
                 planned.context = planned.context.with_prompt_values(answers);
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
-            let scripts = match prepare(root, &planned, cx) {
-                Prepared::Ready(scripts) => scripts,
+            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
+                Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => question.ask(cx).await,
             };
             let (tx, rx) = async_channel::unbounded::<RunEvent>();
@@ -212,6 +212,7 @@ impl DownloadModel {
                 }
             });
             drop(run);
+            admitted.save(cx).await;
         }));
         true
     }

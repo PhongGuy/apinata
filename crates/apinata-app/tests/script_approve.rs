@@ -974,7 +974,7 @@ fn await_write(cx: &mut TestAppContext, s: &Started, id: u64, text: &str) {
             &s.root,
             Some(id),
             Some(apinata_app::command::Target::Request(ip("a.yml"))),
-            vec![text.to_owned()],
+            vec![apinata_app::script_approve::SavedScript::new(text, "")],
         )
     });
 }
@@ -1020,7 +1020,10 @@ fn a_stale_or_failed_command_approves_nothing(cx: &mut TestAppContext) {
             &s.root,
             failed,
             Some(Target::Request(ip("a.yml"))),
-            vec!["let u = 19".into()],
+            vec![apinata_app::script_approve::SavedScript::new(
+                "let u = 19",
+                "",
+            )],
         )
     });
     // Stale: an edit held back because the file changed under the sender.
@@ -1044,10 +1047,27 @@ fn a_stale_or_failed_command_approves_nothing(cx: &mut TestAppContext) {
             &s.root,
             stale,
             Some(Target::Request(ip("a.yml"))),
-            vec!["let v = 20".into()],
+            vec![apinata_app::script_approve::SavedScript::new(
+                "let v = 20",
+                "",
+            )],
         )
     });
     settle(cx);
     assert!(!approved(&trust_path(&s), &s.root, "let u = 19"));
     assert!(!approved(&trust_path(&s), &s.root, "let v = 20"));
+}
+
+#[gpui_kit::test]
+fn a_saved_script_is_also_granted(cx: &mut TestAppContext) {
+    let col = plain();
+    let s = started(cx, &col);
+    type_and_save(cx, &s, "let g = 1");
+    let path = trust_path(&s);
+    wait_real(cx, |_| {
+        ScriptTrust::load(path.clone())
+            .map(|t| t.granted(&s.root).contains(&script_hash("let g = 1")))
+            .unwrap_or(false)
+    });
+    assert!(approved(&path, &s.root, "let g = 1"));
 }

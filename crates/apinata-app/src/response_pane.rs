@@ -291,7 +291,13 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
     }
 }
 
-/// The notice for a refusal a setting can fix; `None` for the others.
+// A granted run met a script or module never accepted or changed since; the grant is already
+// on, so this notice is fixed by sending again, not in Script settings.
+const UNREVIEWED_NOTICE: &str = "A script or a module it loads isn't reviewed for packages or \
+    files yet, so it ran without them. Send this request again to review it; a script run \
+    through bru.runRequest is reviewed when you send its own request.";
+
+/// The notice for a refusal a setting or a new review can fix; `None` for the others.
 pub fn capability_notice(r: &CapabilityRefusal) -> Option<&'static str> {
     match (r.capability(), r.reason()) {
         (ScriptCapability::Packages, RefusalReason::NotGranted) => {
@@ -303,6 +309,7 @@ pub fn capability_notice(r: &CapabilityRefusal) -> Option<&'static str> {
         (ScriptCapability::Files, RefusalReason::ReadOnly) => {
             Some("A script tried to write a file, but writing files is not allowed in this run.")
         }
+        (_, RefusalReason::Unreviewed) => Some(UNREVIEWED_NOTICE),
         _ => None,
     }
 }
@@ -1841,13 +1848,14 @@ impl ResponsePane {
         notices
     }
 
-    // The capability notices with one link to the collection's Script trust settings, which
-    // is where every notice is fixed; `None` when nothing was refused.
+    // The capability notices with one link to the collection's Script trust settings, where
+    // every notice but the unreviewed one is fixed; `None` when nothing was refused.
     fn capability_block(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let notices = self.capability_notices(cx);
         if notices.is_empty() {
             return None;
         }
+        let settings = notices.iter().any(|n| n != UNREVIEWED_NOTICE);
         let rows = notices.into_iter().enumerate().map(|(ix, text)| {
             div()
                 .id(("response-capability", ix))
@@ -1857,18 +1865,22 @@ impl ResponsePane {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
         });
-        let link = Button::new("response-capability-settings")
-            .solid_ring(cx)
-            .link()
-            .small()
-            .label("Script settings")
-            .on_click(|_, window, cx| window.dispatch_action(OpenScriptSettings.boxed_clone(), cx));
+        let link = settings.then(|| {
+            Button::new("response-capability-settings")
+                .solid_ring(cx)
+                .link()
+                .small()
+                .label("Script settings")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(OpenScriptSettings.boxed_clone(), cx)
+                })
+        });
         Some(
             v_flex()
                 .items_start()
                 .gap_1()
                 .children(rows)
-                .child(link)
+                .children(link)
                 .into_any_element(),
         )
     }

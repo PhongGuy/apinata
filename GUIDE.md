@@ -1148,6 +1148,14 @@ Script trust settings, and `apinata run` names the flag that would allow it.
 Over the MCP server scripts get neither packages nor file access, whatever the
 collection's settings say.
 
+The app gives a script packages and file access only once you have accepted its
+exact text: by typing and saving it in the app, or by answering a question
+before a send. When a script, or a module it loaded before, has changed since,
+the app lists what changed and asks before the send. Run with packages and
+files accepts it; Run without them runs the scripts with neither, and is the
+default. A module loaded for the first time is accepted without asking and
+remembered. `apinata run` keeps using its flags and never asks.
+
 ### JWT Bearer auth
 
 A request, folder or collection with `type: jwt` auth signs a fresh token on every send and

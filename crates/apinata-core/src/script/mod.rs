@@ -15,10 +15,13 @@ pub(crate) mod expr;
 mod fs;
 mod fs_rules;
 mod fs_scope;
+mod grant_review;
 pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
 mod libs;
+mod module_changes;
+mod module_guard;
 mod modules;
 mod oauth2;
 mod package_resolve;
@@ -45,7 +48,10 @@ pub(crate) use engine::Segment;
 pub use engine::own_script_line;
 use engine::{Failure, RawVerdict};
 pub use fs_rules::{WriteFolderError, check_write_folder};
+pub use grant_review::{GrantReview, grant_review};
 use host::HostState;
+pub use module_changes::{ModuleChange, ModuleChangeKind, accepted_record, module_changes};
+pub use module_guard::ModuleGuard;
 pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
 };
@@ -216,8 +222,18 @@ pub enum ExecutionMode {
     Cli,
 }
 
+/// The packages and file access one phase's scripts receive.
+pub(crate) struct PhaseGrants {
+    pub(crate) packages: bool,
+    pub(crate) fs: ScriptFs,
+    /// Whether a grant the options carry is withheld because some segment is not granted.
+    pub(crate) unreviewed: bool,
+    /// The run's module guard, set only in a granted phase that carries a grant.
+    pub(crate) guard: Option<ModuleGuard>,
+}
+
 /// Whether scripts run, and the bounds each phase runs under.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ScriptOptions {
     enabled: bool,
@@ -227,7 +243,31 @@ pub struct ScriptOptions {
     approved: Option<BTreeSet<String>>,
     packages: bool,
     fs: ScriptFs,
+    /// The hashes of the segments granted packages and files; `None` grants every phase.
+    granted: Option<BTreeSet<String>>,
+    guard: Option<ModuleGuard>,
 }
+
+// Guards compare by identity, since one guard is shared by every phase of a run.
+impl PartialEq for ScriptOptions {
+    fn eq(&self, other: &ScriptOptions) -> bool {
+        let guards = match (&self.guard, &other.guard) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        guards
+            && self.enabled == other.enabled
+            && self.timeout == other.timeout
+            && self.memory_limit == other.memory_limit
+            && self.approved == other.approved
+            && self.packages == other.packages
+            && self.fs == other.fs
+            && self.granted == other.granted
+    }
+}
+
+impl Eq for ScriptOptions {}
 
 impl Default for ScriptOptions {
     fn default() -> ScriptOptions {
@@ -238,6 +278,8 @@ impl Default for ScriptOptions {
             approved: None,
             packages: false,
             fs: ScriptFs::Off,
+            granted: None,
+            guard: None,
         }
     }
 }
@@ -291,6 +333,14 @@ impl ScriptOptions {
         self
     }
 
+    /// Give packages and files only to phases whose every segment's [`script_hash`] is in
+    /// `granted`, with module loads held to `guard`.
+    pub fn grants_only(mut self, granted: BTreeSet<String>, guard: ModuleGuard) -> ScriptOptions {
+        self.granted = Some(granted);
+        self.guard = Some(guard);
+        self
+    }
+
     /// Whether scripts may load packages, as [`ScriptOptions::packages`] set it.
     pub fn allows_packages(&self) -> bool {
         self.packages
@@ -299,6 +349,32 @@ impl ScriptOptions {
     /// The file access scripts have, as [`ScriptOptions::files`] set it.
     pub fn script_fs(&self) -> &ScriptFs {
         &self.fs
+    }
+
+    /// The grants a phase of `segments` runs with: the options' own, or with a granted set,
+    /// those only when every segment is in it, since one ungranted segment taints the phase.
+    pub(crate) fn phase_grants(&self, segments: &[engine::Segment]) -> PhaseGrants {
+        let carries_grant = self.packages || self.fs != ScriptFs::Off;
+        let granted = self.granted.as_ref().is_none_or(|hashes| {
+            segments
+                .iter()
+                .all(|s| hashes.contains(&script_hash(&s.code)))
+        });
+        if granted {
+            PhaseGrants {
+                packages: self.packages,
+                fs: self.fs.clone(),
+                unreviewed: false,
+                guard: self.guard.clone().filter(|_| carries_grant),
+            }
+        } else {
+            PhaseGrants {
+                packages: false,
+                fs: ScriptFs::Off,
+                unreviewed: carries_grant,
+                guard: None,
+            }
+        }
     }
 
     /// Whether an approved set is configured.
@@ -396,7 +472,8 @@ impl Record {
         );
         let live = host::PhaseLive::new();
         let ends = live.end_on_drop();
-        let installers = host::installers(state, phase, limits.outer, opts, &live);
+        let grants = opts.phase_grants(&segments);
+        let installers = host::installers(state, phase, limits.outer, &grants, &live);
         let run = engine::run_phase(segments, installers, limits, cancel.clone()).await;
         drop(ends);
         self.sensitive = (state.sensitive.lock())

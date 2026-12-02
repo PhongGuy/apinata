@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::command::Edit;
+use crate::script_approve::SavedScript;
 use crate::script_complete::ScriptCompletions;
 use crate::section::SectionEdit;
 use crate::snapshot::ScriptCode;
@@ -38,6 +39,9 @@ struct PhaseEditor {
     typed: bool,
     // A text the user's own redo is about to echo back; its load keeps the editor typed.
     redo_text: Option<String>,
+    // The `script_code` the last replacing load put here, so a save can tell an edit of
+    // someone else's text from the user's own; empty until a load brings a script.
+    baseline: String,
     // Whether this editor wraps long lines.
     wrap: bool,
     keys: Entity<EditorKeys>,
@@ -341,6 +345,7 @@ impl ScriptSection {
                 code,
                 typed: false,
                 redo_text: None,
+                baseline: String::new(),
                 wrap: default_wrap,
                 keys,
             });
@@ -465,6 +470,10 @@ impl ScriptSection {
             // The approval is one-shot: any load spends it, matched or not.
             let redone = replaced && redo.is_some();
             e.typed = (e.typed && !replaced) || redone;
+            // A redo echoes the user's own text, so the text they edited from still stands.
+            if replaced && !redone {
+                e.baseline = script_code(want).to_string();
+            }
         }
     }
 
@@ -634,13 +643,13 @@ impl ScriptSection {
     }
 
     /// The current text of each editor the user typed into since its text was last loaded,
-    /// in phase order; a text that came from the file, possibly written by someone else,
-    /// is never listed.
-    pub fn typed_texts(&self, cx: &App) -> Vec<String> {
+    /// in phase order, with the text that load brought; a text that came from the file,
+    /// possibly written by someone else, is never listed.
+    pub fn typed_texts(&self, cx: &App) -> Vec<SavedScript> {
         self.editors
             .iter()
             .filter(|e| e.typed)
-            .map(|e| e.code.read(cx).value().to_string())
+            .map(|e| SavedScript::new(e.code.read(cx).value().to_string(), e.baseline.clone()))
             .collect()
     }
 

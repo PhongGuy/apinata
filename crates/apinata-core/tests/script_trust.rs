@@ -438,3 +438,212 @@ fn script_options_carry_the_grants_and_default_them_off() {
     assert!(o.allows_packages());
     assert_eq!(o.script_fs(), &ScriptFs::ReadWrite("out".into()));
 }
+
+fn sample_record() -> apinata_core::ModuleRecord {
+    let mut r = apinata_core::ModuleRecord::new();
+    r.set_resolution(
+        String::new(),
+        "lodash".into(),
+        Some("node_modules/lodash/lodash.js".into()),
+    );
+    r.set_resolution("node_modules/lodash".into(), "./util".into(), None);
+    r.set_file(
+        "node_modules/lodash/lodash.js".into(),
+        Some(script_hash("x")),
+    );
+    r.set_file("node_modules/left-pad/package.json".into(), None);
+    r
+}
+
+fn canonical_key(dir: &std::path::Path) -> String {
+    fs::canonicalize(dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn grant_also_approves_and_both_round_trip() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("script-trust.json");
+    let mut trust = ScriptTrust::empty(&file);
+    let (a, b) = (script_hash("a"), script_hash("b"));
+    trust.approve(coll.path(), [b.clone()]);
+    trust.grant(coll.path(), [a.clone(), "not a hash".to_owned()]);
+    assert_eq!(
+        trust.granted(coll.path()).into_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&a)
+    );
+    assert!(trust.is_approved(coll.path(), &a));
+    trust.save().unwrap();
+    let back = ScriptTrust::load(&file).unwrap();
+    assert_eq!(
+        back.granted(coll.path()).into_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&a)
+    );
+    let mut approved = vec![a, b];
+    approved.sort();
+    assert_eq!(
+        back.approved(coll.path()).into_iter().collect::<Vec<_>>(),
+        approved
+    );
+}
+
+#[test]
+fn module_records_round_trip_with_absent_entries() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("script-trust.json");
+    let mut trust = ScriptTrust::empty(&file);
+    trust.record_modules(coll.path(), &sample_record());
+    trust.save().unwrap();
+    let back = ScriptTrust::load(&file).unwrap().module_record(coll.path());
+    assert_eq!(back, sample_record());
+    assert_eq!(
+        back.resolution("", "lodash"),
+        Some(Some("node_modules/lodash/lodash.js"))
+    );
+    assert_eq!(back.resolution("node_modules/lodash", "./util"), Some(None));
+    assert_eq!(back.resolution("", "other"), None);
+    assert_eq!(back.file("node_modules/left-pad/package.json"), Some(None));
+    assert_eq!(back.file("missing.js"), None);
+    assert!(!back.is_empty());
+    assert!(apinata_core::ModuleRecord::new().is_empty());
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let entry = &json["collections"][&canonical_key(coll.path())];
+    assert_eq!(
+        entry["resolutions"][""]["lodash"],
+        "node_modules/lodash/lodash.js"
+    );
+    let util = entry["resolutions"]["node_modules/lodash"]
+        .as_object()
+        .unwrap();
+    assert!(util.contains_key("./util") && util["./util"].is_null());
+    let modules = entry["modules"].as_object().unwrap();
+    assert!(modules["node_modules/left-pad/package.json"].is_null());
+}
+
+#[test]
+fn malformed_grant_and_record_values_are_dropped() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let good = script_hash("x");
+    let entry = serde_json::json!({
+        "granted": [good, "ZZ", good.to_uppercase(), 7],
+        "resolutions": {
+            "": {
+                "ok": "lib/ok.js", "none": null, "dotted": "lib/./x.js", "climb": "../x.js",
+                "abs": "/etc/x.js", "back": "lib\\x.js", "num": 3, "": "lib/ok.js"
+            },
+            "/abs": { "a": "lib/a.js" },
+            "node_modules/../x": { "a": "lib/a.js" },
+            "bad": 5
+        },
+        "modules": {
+            "lib/ok.js": good, "lib/gone.js": null, "lib/up.js": good.to_uppercase(),
+            "lib/short.js": "abc", "../out.js": good, "": good, "lib//x.js": good,
+            "C:/x.js": good, "lib/n.js": 1
+        }
+    });
+    let mut collections = serde_json::Map::new();
+    collections.insert(canonical_key(coll.path()), entry);
+    let file = state.path().join("t.json");
+    let text = serde_json::json!({ "version": 1, "collections": collections });
+    fs::write(&file, text.to_string()).unwrap();
+    let trust = ScriptTrust::load(&file).unwrap();
+    assert_eq!(
+        trust.granted(coll.path()).into_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&good)
+    );
+    let mut expected = apinata_core::ModuleRecord::new();
+    expected.set_resolution(String::new(), "ok".into(), Some("lib/ok.js".into()));
+    expected.set_resolution(String::new(), "none".into(), None);
+    expected.set_file("lib/ok.js".into(), Some(good));
+    expected.set_file("lib/gone.js".into(), None);
+    assert_eq!(trust.module_record(coll.path()), expected);
+}
+
+#[test]
+fn recording_adds_new_entries_and_keeps_recorded_ones() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("t.json"));
+    trust.record_modules(coll.path(), &sample_record());
+    let mut more = apinata_core::ModuleRecord::new();
+    more.set_file(
+        "node_modules/lodash/lodash.js".into(),
+        Some(script_hash("y")),
+    );
+    more.set_resolution(
+        String::new(),
+        "dayjs".into(),
+        Some("node_modules/dayjs/index.js".into()),
+    );
+    more.set_file("/abs/x.js".into(), Some(script_hash("z")));
+    trust.record_modules(coll.path(), &more);
+    let rec = trust.module_record(coll.path());
+    // A recorded value wins: a later run's first sight never overwrites it.
+    let x = script_hash("x");
+    assert_eq!(
+        rec.file("node_modules/lodash/lodash.js"),
+        Some(Some(x.as_str()))
+    );
+    assert_eq!(rec.file("node_modules/left-pad/package.json"), Some(None));
+    assert_eq!(
+        rec.resolution("", "lodash"),
+        Some(Some("node_modules/lodash/lodash.js"))
+    );
+    assert_eq!(
+        rec.resolution("", "dayjs"),
+        Some(Some("node_modules/dayjs/index.js"))
+    );
+    assert_eq!(rec.file("/abs/x.js"), None);
+}
+
+#[test]
+fn recording_keeps_a_recorded_resolution_and_absent_file() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("t.json"));
+    trust.record_modules(coll.path(), &sample_record());
+    let mut later = apinata_core::ModuleRecord::new();
+    later.set_resolution(String::new(), "lodash".into(), None);
+    later.set_file(
+        "node_modules/left-pad/package.json".into(),
+        Some(script_hash("p")),
+    );
+    trust.record_modules(coll.path(), &later);
+    let rec = trust.module_record(coll.path());
+    assert_eq!(
+        rec.resolution("", "lodash"),
+        Some(Some("node_modules/lodash/lodash.js"))
+    );
+    assert_eq!(rec.file("node_modules/left-pad/package.json"), Some(None));
+}
+
+#[test]
+fn accepting_replaces_recorded_values() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut trust = ScriptTrust::empty(state.path().join("t.json"));
+    trust.record_modules(coll.path(), &sample_record());
+    let mut accepted = apinata_core::ModuleRecord::new();
+    accepted.set_resolution(String::new(), "lodash".into(), None);
+    accepted.set_file(
+        "node_modules/lodash/lodash.js".into(),
+        Some(script_hash("y")),
+    );
+    accepted.set_file("/abs/x.js".into(), Some(script_hash("z")));
+    trust.accept_modules(coll.path(), &accepted);
+    let rec = trust.module_record(coll.path());
+    let y = script_hash("y");
+    assert_eq!(rec.resolution("", "lodash"), Some(None));
+    assert_eq!(
+        rec.file("node_modules/lodash/lodash.js"),
+        Some(Some(y.as_str()))
+    );
+    assert_eq!(rec.file("node_modules/left-pad/package.json"), Some(None));
+    assert_eq!(rec.file("/abs/x.js"), None);
+}

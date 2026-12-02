@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use super::engine::Installer;
-use super::{CapabilityRefusal, ExecutionMode, RunnerControl, ScriptOptions, ScriptPhase};
+use super::{CapabilityRefusal, ExecutionMode, PhaseGrants, RunnerControl, ScriptPhase};
 use crate::CancelHandle;
 use crate::assertion::AssertionOutcome;
 use crate::context::VarContext;
@@ -174,13 +174,13 @@ impl Drop for PhaseEnds {
 }
 
 /// The installers for one phase, in the order they run; later tasks append theirs here.
-/// `deadline` bounds every run the phase nests through `bru.runRequest`; `opts` carries the
-/// collection's grants, and `live` tells host work queued by the phase whether it still runs.
+/// `deadline` bounds every run the phase nests through `bru.runRequest`; `grants` carries the
+/// phase's packages and file access, and `live` tells host work queued by the phase whether it still runs.
 pub(crate) fn installers(
     state: &Arc<HostState>,
     phase: ScriptPhase,
     deadline: Option<Instant>,
-    opts: &ScriptOptions,
+    grants: &PhaseGrants,
     live: &PhaseLive,
 ) -> Vec<Installer> {
     let with_res = phase != ScriptPhase::PreRequest;
@@ -189,7 +189,13 @@ pub(crate) fn installers(
         super::bru::installer(Arc::clone(state)),
         super::req_res::installer(Arc::clone(state), with_res),
         super::chai::installer(),
-        super::packages::installer(Arc::clone(state), phase, opts.allows_packages()),
+        super::packages::installer(
+            Arc::clone(state),
+            phase,
+            grants.packages,
+            grants.unreviewed,
+            grants.guard.clone(),
+        ),
         super::send::installer(Arc::clone(state)),
         super::run_request::installer(Arc::clone(state), deadline),
         super::oauth2::installer(Arc::clone(state)),
@@ -203,10 +209,11 @@ pub(crate) fn installers(
         super::fs::installer(
             Arc::clone(state),
             phase,
-            opts.script_fs().clone(),
+            grants.fs.clone(),
+            grants.unreviewed,
             live.clone(),
         ),
-        super::modules::installer(Arc::clone(state)),
+        super::modules::installer(Arc::clone(state), phase, grants.guard.clone()),
     ]
 }
 

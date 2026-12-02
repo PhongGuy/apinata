@@ -161,7 +161,10 @@ fn a_cross_collection_save_approves_the_typed_scripts_for_the_target(cx: &mut Te
             &target,
             ItemPath::root(),
             "Echo".into(),
-            vec!["let h = 8".into()],
+            vec![apinata_app::script_approve::SavedScript::new(
+                "let h = 8",
+                "",
+            )],
             cx,
         )
     });

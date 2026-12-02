@@ -26,15 +26,28 @@ pub(crate) struct Grant {
 }
 
 /// Installs the `fs` layer of `require` for one phase under the grant `fs`. With no grant,
-/// every `fs` name records a refusal and throws; other names pass to the earlier layers.
+/// every `fs` name records a refusal and throws, naming the missing review when `unreviewed`;
+/// other names pass to the earlier layers.
 pub(crate) fn installer(
     state: Arc<HostState>,
     phase: ScriptPhase,
     fs: ScriptFs,
+    unreviewed: bool,
     live: PhaseLive,
 ) -> Installer {
     Box::new(move |ctx| {
         let off = fs == ScriptFs::Off;
+        let (reason, message) = if unreviewed {
+            (
+                RefusalReason::Unreviewed,
+                "fs is off until this script is reviewed for packages and files",
+            )
+        } else {
+            (
+                RefusalReason::NotGranted,
+                "fs is not enabled for this collection",
+            )
+        };
         let refusing = Arc::clone(&state);
         // Records the refusal before handing back the message, so a script that catches the
         // error cannot hide it from the result.
@@ -42,9 +55,9 @@ pub(crate) fn installer(
             refusing.refuse_capability(CapabilityRefusal::new(
                 ScriptCapability::Files,
                 phase,
-                RefusalReason::NotGranted,
+                reason,
             ));
-            "fs is not enabled for this collection".to_owned()
+            message.to_owned()
         };
         let scope = if off {
             None

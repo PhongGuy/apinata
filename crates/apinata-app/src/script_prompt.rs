@@ -17,17 +17,19 @@ use crate::approvals::{Approvals, ScriptPrompt};
 use crate::shell::Shell;
 use crate::ui::dialog_footer;
 
-/// `text` split into lines, each escaped as [`untrusted_text`] escapes but uncut: a tab
-/// becomes four spaces and a line's trailing carriage return is dropped.
+/// `text` split into lines and uncut: a tab becomes four spaces, a line's trailing carriage
+/// return is dropped, and each hidden character or variation selector becomes U+FFFD.
 pub fn untrusted_lines(text: &str) -> Vec<String> {
     text.split('\n')
         .map(|line| {
             let line = line.strip_suffix('\r').unwrap_or(line);
             let mut shown = String::with_capacity(line.len());
-            for c in line.chars().filter(|&c| !is_variation_selector(c)) {
+            // Script text is what runs, so selectors are marked rather than dropped: a run of
+            // them can carry a payload that would otherwise read as an empty string.
+            for c in line.chars() {
                 match c {
                     '\t' => shown.push_str("    "),
-                    c if is_hidden_char(c) => shown.push('\u{fffd}'),
+                    c if is_hidden_char(c) || is_variation_selector(c) => shown.push('\u{fffd}'),
                     c => shown.push(c),
                 }
             }
@@ -37,7 +39,7 @@ pub fn untrusted_lines(text: &str) -> Vec<String> {
 }
 
 /// Where a text comes from, in words.
-fn kind_label(kind: &ScriptTextKind) -> String {
+pub(crate) fn kind_label(kind: &ScriptTextKind) -> String {
     match kind {
         ScriptTextKind::Script { phase, level } => {
             format!("{} script, {}", phase.as_str(), untrusted_text(level))

@@ -19,7 +19,7 @@ use crate::executor;
 use crate::last_response::{self, SendExtra};
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep::{self, PlanAnswer};
-use crate::script_gate::{Prepared, prepare};
+use crate::script_gate::{Gated, Prepared, prepare};
 use crate::send_model::{extend_unique, plan_message, secret_values};
 use crate::session::SavedRunnerOptions;
 use crate::settings;
@@ -969,8 +969,8 @@ impl RunnerModel {
             }) {
                 planned.context = context;
             }
-            let scripts = match prepare(root, &planned, cx) {
-                Prepared::Ready(scripts) => scripts,
+            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
+                Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
                     question.ask(cx).await
@@ -1076,6 +1076,7 @@ impl RunnerModel {
             });
             drain(this, rx, cx).await;
             drop(run);
+            admitted.save(cx).await;
         }));
         true
     }

@@ -213,7 +213,25 @@ fn script_text_keeps_its_lines_and_marks_hidden_characters() {
     use apinata_app::script_prompt::untrusted_lines;
     assert_eq!(
         untrusted_lines("a\r\n\tb\u{202e}c\u{fe0f}"),
-        ["a", "    b\u{fffd}c"]
+        ["a", "    b\u{fffd}c\u{fffd}"]
+    );
+}
+
+#[test]
+fn a_string_literal_of_variation_selectors_or_tags_shows_a_mark_for_each() {
+    use apinata_app::script_prompt::untrusted_lines;
+    // Bytes smuggled as selectors after a visible character, and as tag characters.
+    let payload: String = ['\u{fe00}', '\u{fe0f}', '\u{e0100}', '\u{e01ef}']
+        .iter()
+        .collect();
+    let tags: String = ['\u{e0001}', '\u{e0041}', '\u{e007f}'].iter().collect();
+    let text = format!("const a = 'x{payload}';\nconst b = '{tags}';");
+    assert_eq!(
+        untrusted_lines(&text),
+        [
+            "const a = 'x\u{fffd}\u{fffd}\u{fffd}\u{fffd}';",
+            "const b = '\u{fffd}\u{fffd}\u{fffd}';"
+        ]
     );
 }
 
