@@ -815,3 +815,106 @@ fn the_assertion_question_keeps_its_buttons_inside_a_narrow_dialog_at_150_percen
         );
     }
 }
+
+// What a secret whose value is code would hide: the assertion runs it, the question masks it.
+const HIDDEN: &str = "exfil(1)";
+
+// An assertion-only collection whose JavaScript holds the dev environment's secret value,
+// started with that environment selected so the question masks it.
+fn masked_assertion(cx: &mut TestAppContext) -> (Started, tempfile::TempDir) {
+    let a = format!(
+        "{}runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"${{{HIDDEN}}}\"\n",
+        request("a", "http://127.0.0.1:9/ok")
+    );
+    let dev = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("a.yml", &a),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let secrets = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&secrets, &c.secret_key("dev", "token"), HIDDEN).unwrap();
+    let s = started_on(cx, &col, |_| {}, std::sync::Arc::new(secrets));
+    s.ws.update(cx, |w, cx| {
+        w.select_environment(&s.root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    (s, col)
+}
+
+fn opened(cx: &mut TestAppContext, s: &Started) -> bool {
+    cx.run_until_parked();
+    frame(cx, s.win);
+    present(cx, s.win, "script-trust-skip")
+}
+
+fn code(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find(("script-grant-code", 0usize))
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_masked_expression_offers_run_only_after_the_reveal_shows_it_whole(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (s, _col) = masked_assertion(cx);
+    let model = start_send(cx, &s);
+    wait_real(cx, |cx| opened(cx, &s));
+    assert!(!present(cx, s.win, "script-trust-run"));
+    assert!(present(cx, s.win, "script-trust-never"));
+    let note = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find("script-grant-hidden")
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(
+        note.as_deref(),
+        Some(apinata_app::script_grant_dialog::PLAIN_HIDDEN_NOTE)
+    );
+    let shown = code(cx, &s).unwrap_or_default();
+    assert!(!shown.contains(HIDDEN), "{shown}");
+    // The list shows the text, so the detail above it refers to it rather than quoting it.
+    let detail = label(cx, s.win, "script-grant-detail").unwrap_or_default();
+    assert!(detail.starts_with("The expression below runs"), "{detail}");
+    click(cx, &s, "script-grant-reveal");
+    let full = code(cx, &s).unwrap_or_default();
+    assert!(full.contains(HIDDEN), "{full}");
+    click(cx, &s, "script-trust-run");
+    finished(cx, &model);
+    let store = trust(&s);
+    assert_eq!(store.decision(&s.root), Some(ScriptDecision::Allowed));
+    assert!(store.is_approved(&s.root, &script_hash(&format!("${{{HIDDEN}}}"))));
+}
+
+#[gpui_kit::test]
+fn enter_before_the_reveal_does_not_approve_a_masked_expression(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (s, _col) = masked_assertion(cx);
+    let model = start_send(cx, &s);
+    wait_real(cx, |cx| opened(cx, &s));
+    cx.simulate_keystrokes(s.win, "enter");
+    finished(cx, &model);
+    let store = trust(&s);
+    assert_eq!(store.decision(&s.root), None);
+    assert!(!store.is_approved(&s.root, &script_hash(&format!("${{{HIDDEN}}}"))));
+}
+
+#[gpui_kit::test]
+fn an_expression_shown_whole_offers_run_at_once(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = assertion_only();
+    let s = started(cx, &col);
+    let model = start_send(cx, &s);
+    wait_real(cx, |cx| asked(cx, &s));
+    assert!(present(cx, s.win, "confirm-dialog"));
+    assert!(!present(cx, s.win, "script-grant-reveal"));
+    assert!(!present(cx, s.win, "script-grant-dialog"));
+    cx.simulate_keystrokes(s.win, "escape");
+    finished(cx, &model);
+}

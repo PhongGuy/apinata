@@ -14,8 +14,12 @@ use apinata_core::{ScriptTextKind, is_hidden_char, is_variation_selector};
 
 use crate::approval_prompt::untrusted_text;
 use crate::approvals::{Approvals, ScriptPrompt};
+use crate::script_grant_dialog::{GrantScript, GrantView, listed, reveal_block, script_list};
 use crate::shell::Shell;
 use crate::ui::dialog_footer;
+use gpui_kit::prelude::FluentBuilder as _;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// `text` split into lines and uncut: a tab becomes four spaces, a line's trailing carriage
 /// return is dropped, and each hidden character or variation selector becomes U+FFFD.
@@ -54,8 +58,9 @@ pub(crate) fn kind_label(kind: &ScriptTextKind) -> String {
 }
 
 /// Opens the modal for `prompt` over `window`, naming its collection `name`. Only a click on
-/// "Approve scripts" records anything; Enter, Escape, "Don't approve" and every other way
-/// out dismiss the request.
+/// "Approve scripts" records anything, offered once no listed text is masked or cut or the
+/// person showed them whole; Enter, Escape, "Don't approve" and every other way out dismiss
+/// the request.
 pub fn open(
     shell: WeakEntity<Shell>,
     approvals: Entity<Approvals>,
@@ -70,34 +75,41 @@ pub fn open(
         "" => "the whole collection".into(),
         request => untrusted_text(request).into(),
     };
-    let texts: Vec<(SharedString, Vec<SharedString>)> = prompt
+    let scripts = prompt
         .texts
         .iter()
         .map(|(item, text)| {
-            let head = format!(
-                "{} ({})",
-                untrusted_text(&item.to_string()),
-                kind_label(&text.kind)
-            );
-            let lines = untrusted_lines(&text.shown)
-                .into_iter()
-                .map(Into::into)
-                .collect();
-            (head.into(), lines)
+            let head = format!("{} ({})", item, kind_label(&text.kind));
+            if text.masked {
+                GrantScript::masked(&head, &text.shown, &text.text)
+            } else {
+                GrantScript::new(&head, &text.text)
+            }
         })
         .collect();
+    // As in the grant dialog, Approve stays off the footer until the person reveals what a
+    // mask or a cut hides, since approving covers the whole raw text.
+    let view = GrantView {
+        scripts,
+        modules: Vec::new(),
+    };
+    let note = view.reveal_note_for(false);
+    let revealed = Rc::new(Cell::new(note.is_none()));
+    let scripts = listed(view.scripts);
     let scroll = ScrollHandle::new();
     // The builder runs every frame, so each handler clones what it captures.
     crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
-        // The list scrolls in what the titled body leaves after four lines of header and
-        // the footer's buttons, its top padding and its ring room.
+        // The list scrolls in what the titled body leaves after four lines of header, the
+        // reveal note and button while they show, the footer's buttons, its top padding and
+        // its ring room.
+        let header = if revealed.get() { 10. } else { 14. };
         let room = crate::dialog_frame::titled_body_room(window)
-            - window.rem_size() * 10.
+            - window.rem_size() * header
             - crate::style::resolve(crate::style::DIALOG_FOOTER_GAP, window)
             - crate::style::FOCUS_RING_ROOM;
         let dialog = crate::dialog_frame::place(dialog, window);
-        // The text list is the dialog's only tab stop, so Enter and Escape reach the dialog
-        // and no key can press a button.
+        // The text list takes focus so Enter and Escape reach the dialog; the answer buttons
+        // are no tab stops and ignore keys, and the reveal button only reveals.
         let focus = window.use_keyed_state("script-approval-focus", cx, |_, cx| {
             cx.focus_handle().tab_stop(true)
         });
@@ -128,25 +140,8 @@ pub fn open(
                     }
                 })
         };
-        let mono = cx.theme().mono_font_family.clone();
-        let list = v_flex().gap_3().children(texts.iter().map(|(head, lines)| {
-            v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(crate::style::TEXT_SMALL)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(head.clone()),
-                )
-                .child(
-                    v_flex()
-                        .p_2()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .font_family(mono.clone())
-                        .children(lines.iter().map(|line| div().child(line.clone()))),
-                )
-        }));
+        let shown = revealed.get();
+        let list = script_list(&scripts, shown, cx);
         dialog
             .title("Run these scripts?")
             .close_button(false)
@@ -182,6 +177,9 @@ pub fn open(
                             .text_color(cx.theme().muted_foreground)
                             .child("Untrusted text from the collection files; read it before approving."),
                     )
+                    .when_some(note.filter(|_| !shown), |el, note| {
+                        el.child(reveal_block(note, &revealed, cx))
+                    })
                     .child(
                         div()
                             .relative()
@@ -200,11 +198,19 @@ pub fn open(
             )
             // Enter and Escape only dismiss, so the footer says so on the left.
             .footer(
-                dialog_footer(
-                    Some(button("script-approval-deny", "Don't approve", false)),
-                    [],
-                    button("script-approval-approve", "Approve scripts", true).primary(),
-                )
+                if shown {
+                    dialog_footer(
+                        Some(button("script-approval-deny", "Don't approve", false)),
+                        [],
+                        button("script-approval-approve", "Approve scripts", true).primary(),
+                    )
+                } else {
+                    dialog_footer(
+                        None,
+                        [],
+                        button("script-approval-deny", "Don't approve", false),
+                    )
+                }
                 .hint(
                     div()
                         .id("script-approval-dismiss-hint")
