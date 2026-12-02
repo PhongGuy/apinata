@@ -98,6 +98,34 @@ jobs:
         timeout-minutes: 50
         run: make check icons-check windows-check workflows-lint
 
+  # Builds the static CLI and the container image, then smoke-tests it. Not a required check.
+  container:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install musl tools and podman
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools podman
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about --version 0.9.3 --features cli
+      - name: Build and smoke-test the image
+        timeout-minutes: 30
+        run: |
+          cargo build --release --locked -p apinata-cli --target x86_64-unknown-linux-musl
+          scripts/container.sh context image-context x86_64=target/x86_64-unknown-linux-musl/release/apinata
+          scripts/container.sh build localhost/apinata:ci image-context
+          scripts/container.sh smoke localhost/apinata:ci-amd64
+
   # Audits every workflow for injection, credential and pinning mistakes.
   zizmor:
     runs-on: ubuntu-26.04

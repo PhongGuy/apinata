@@ -65,6 +65,19 @@ test_cargo_can_be_overridden() {
   expect '/opt/cargo clippy --all-targets --all-features --locked -- -Dwarnings' CARGO=/opt/cargo lint
 }
 
+test_container_check_builds_the_host_arch_image_then_smokes_it() {
+  local arch oci want got
+  arch=$(uname -m)
+  oci=amd64
+  [[ $arch == aarch64 ]] && oci=arm64
+  want="cargo build --release --locked -p apinata-cli --target $arch-unknown-linux-musl
+bash scripts/container.sh context target/container-context $arch=target/$arch-unknown-linux-musl/release/apinata
+bash scripts/container.sh build localhost/apinata:check target/container-context
+bash scripts/container.sh smoke localhost/apinata:check-$oci"
+  got=$(CARGO_TARGET_DIR='' dry container-check 2>&1) || { fail "make -n container-check failed: $got"; return 0; }
+  [[ $got == "$want" ]] || fail "make -n container-check printed [$got], want [$want]"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "makefile tests passed"

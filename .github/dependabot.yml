@@ -42,3 +42,9 @@ updates:
       actions:
         patterns:
           - "*"
+
+  # The Containerfile's digest-pinned distroless base, monthly.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"

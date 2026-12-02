@@ -459,15 +459,24 @@ fn environment(job: &Value) -> &str {
     env.as_str().unwrap_or_else(|| str_of(&env["name"]))
 }
 
+/// The jobs that hold release credentials: the update signer and the image publisher.
+const RELEASE_ENV_JOBS: [&str; 2] = ["sign", "image-publish"];
+
 #[test]
-fn only_the_signing_job_binds_the_release_environment() {
+fn only_the_signing_and_image_publish_jobs_bind_the_release_environment() {
     let rel = load("release.yml");
     for (job, body) in rel["jobs"].as_mapping().unwrap() {
         let release = environment(body) == "release";
-        assert_eq!(release, str_of(job) == "sign", "{job:?} environment");
+        assert_eq!(
+            release,
+            RELEASE_ENV_JOBS.contains(&str_of(job)),
+            "{job:?} environment"
+        );
     }
     // The environment admits only version tags, so a dry run never asks for it.
-    assert_eq!(str_of(&rel["jobs"]["sign"]["if"]), PUBLISH_GATE);
+    for job in RELEASE_ENV_JOBS {
+        assert_eq!(str_of(&rel["jobs"][job]["if"]), PUBLISH_GATE, "{job}");
+    }
 }
 
 #[test]
@@ -816,13 +825,18 @@ fn the_signing_job_ends_by_attesting_every_release_file() {
     );
     let subjects: Vec<&str> = str_of(&last["with"]["subject-path"]).lines().collect();
     assert_eq!(subjects, ["dist/*", "update/*"]);
-    // Attesting needs an OIDC token and write access to attestations; only this job has it.
+    // Attesting needs an OIDC token and write access to attestations; only the two
+    // release-environment jobs have it.
     for (job, body) in rel["jobs"].as_mapping().unwrap() {
         let perms = &body["permissions"];
         let attests = ["id-token", "attestations", "artifact-metadata"]
             .iter()
             .any(|p| perms.get(p).is_some());
-        assert_eq!(attests, str_of(job) == "sign", "{job:?} permissions");
+        assert_eq!(
+            attests,
+            RELEASE_ENV_JOBS.contains(&str_of(job)),
+            "{job:?} permissions"
+        );
     }
     let perms = &rel["jobs"]["sign"]["permissions"];
     let mut got: Vec<(&str, &str)> = perms
@@ -1030,4 +1044,210 @@ fn advisories_run_on_dependency_changes_daily_and_on_demand() {
         .expect("a cargo-deny step");
     assert_eq!(str_of(&deny["with"]["command"]), "check advisories");
     assert_eq!(str_of(&deny["with"]["arguments"]), "--locked");
+}
+
+/// The `run` scripts of a job's steps, trimmed, in order.
+fn runs(workflow: &Value, job: &str) -> Vec<String> {
+    steps(workflow, job)
+        .iter()
+        .map(|s| str_of(&s["run"]).trim().to_owned())
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
+/// The `uses` of a job's steps without the pinned commit, in order.
+fn actions(workflow: &Value, job: &str) -> Vec<String> {
+    steps(workflow, job)
+        .iter()
+        .filter_map(|s| s["uses"].as_str())
+        .map(|u| u.split('@').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn release_builds_a_static_cli_per_linux_arch_without_caches_or_secrets() {
+    let rel = load("release.yml");
+    let job = &rel["jobs"]["cli-static"];
+    assert_eq!(str_of(&job["needs"]), "guard");
+    assert!(job.get("if").is_none(), "dry runs build it too");
+    let include = job["strategy"]["matrix"]["include"].as_sequence().unwrap();
+    let legs: Vec<(&str, &str)> = include
+        .iter()
+        .map(|l| (str_of(&l["arch"]), str_of(&l["os"])))
+        .collect();
+    assert_eq!(
+        legs,
+        [("x86_64", "ubuntu-24.04"), ("aarch64", "ubuntu-24.04-arm")]
+    );
+    assert_eq!(str_of(&job["runs-on"]), "${{ matrix.os }}");
+    assert!(job.get("permissions").is_none(), "reads only");
+    assert!(job.get("environment").is_none());
+    let all = runs(&rel, "cli-static").join("\n");
+    assert!(all.contains("musl-tools"), "{all}");
+    assert!(
+        all.contains(
+            "cargo build --release --locked -p apinata-cli --target \"$ARCH-unknown-linux-musl\""
+        ),
+        "{all}"
+    );
+    let text = yaml_serde::to_string(job).unwrap();
+    assert!(!text.contains("secrets."), "cli-static holds no secrets");
+    let upload = steps(&rel, "cli-static")
+        .into_iter()
+        .find(|s| str_of(&s["uses"]).starts_with("actions/upload-artifact@"))
+        .expect("an upload");
+    assert_eq!(
+        str_of(&upload["with"]["name"]),
+        "cli-static-${{ matrix.arch }}"
+    );
+    // The static CLI ships only inside the image, never as a release download.
+    for (job, _) in rel["jobs"].as_mapping().unwrap() {
+        if ["assemble", "sign", "draft"].contains(&str_of(job)) {
+            let text = yaml_serde::to_string(&rel["jobs"][str_of(job)]).unwrap();
+            assert!(!text.contains("cli-static"), "{job:?} ships the static CLI");
+        }
+    }
+}
+
+#[test]
+fn the_image_job_builds_and_smokes_both_arches_on_every_run_without_pushing() {
+    let rel = load("release.yml");
+    let job = &rel["jobs"]["image"];
+    assert_eq!(strs(&job["needs"]), ["guard", "cli-static"]);
+    assert!(job.get("if").is_none(), "dry runs build the image too");
+    assert_eq!(str_of(&job["runs-on"]), "ubuntu-24.04");
+    assert!(job.get("permissions").is_none(), "reads only");
+    assert!(job.get("environment").is_none());
+    let text = yaml_serde::to_string(job).unwrap();
+    assert!(!text.contains("secrets."), "image holds no secrets");
+    let all = runs(&rel, "image");
+    let at = |needle: &str| {
+        all.iter()
+            .position(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("no step runs {needle:?}: {all:?}"))
+    };
+    let context = at("scripts/container.sh context");
+    let build = at("scripts/container.sh build");
+    let smoke = at("scripts/container.sh smoke");
+    assert!(context < build && build < smoke, "{all:?}");
+    assert!(all[context].contains("x86_64=") && all[context].contains("aarch64="));
+    assert!(
+        !all.iter().any(|r| r.contains("container.sh publish")),
+        "{all:?}"
+    );
+    let upload = steps(&rel, "image")
+        .into_iter()
+        .find(|s| str_of(&s["uses"]).starts_with("actions/upload-artifact@"))
+        .expect("the build context is handed to the publisher");
+    assert_eq!(str_of(&upload["with"]["name"]), "image-context");
+}
+
+#[test]
+fn the_image_is_published_only_on_tag_releases_and_attested_in_the_registry() {
+    let rel = load("release.yml");
+    let job = &rel["jobs"]["image-publish"];
+    assert_eq!(str_of(&job["if"]), PUBLISH_GATE);
+    assert_eq!(strs(&job["needs"]), ["guard", "sign", "image"]);
+    let mut perms: Vec<(&str, &str)> = job["permissions"]
+        .as_mapping()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (str_of(k), str_of(v)))
+        .collect();
+    perms.sort();
+    assert_eq!(
+        perms,
+        [
+            ("attestations", "write"),
+            ("contents", "read"),
+            ("id-token", "write"),
+            ("packages", "write")
+        ]
+    );
+    // It rebuilds from the smoked context, so nothing is compiled beside the token.
+    assert!(
+        !actions(&rel, "image-publish").contains(&"dtolnay/rust-toolchain".to_owned()),
+        "image-publish installs a toolchain"
+    );
+    let all = runs(&rel, "image-publish");
+    assert!(
+        all.iter().all(|r| !r.contains("cargo ")),
+        "image-publish runs cargo: {all:?}"
+    );
+    let publish = steps(&rel, "image-publish")
+        .into_iter()
+        .find(|s| str_of(&s["run"]).contains("scripts/container.sh publish"))
+        .expect("a publish step");
+    assert_eq!(str_of(&publish["id"]), "publish");
+    assert_eq!(
+        str_of(&publish["env"]["REGISTRY_PASSWORD"]),
+        "${{ github.token }}"
+    );
+    assert!(str_of(&publish["run"]).contains(">>\"$GITHUB_OUTPUT\""));
+    let all = steps(&rel, "image-publish");
+    let last = all.last().unwrap();
+    assert_eq!(
+        str_of(&last["uses"]),
+        "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
+    );
+    assert_eq!(
+        str_of(&last["with"]["subject-name"]),
+        "ghcr.io/phongguy/apinata"
+    );
+    assert_eq!(
+        str_of(&last["with"]["subject-digest"]),
+        "${{ steps.publish.outputs.digest }}"
+    );
+    assert_eq!(last["with"]["push-to-registry"], Value::Bool(true));
+    // Storage records exist only for organization-owned repositories.
+    assert_eq!(last["with"]["create-storage-record"], Value::Bool(false));
+}
+
+#[test]
+fn ci_builds_and_smokes_the_container_image_on_every_change() {
+    let ci = load("ci.yml");
+    let job = &ci["jobs"]["container"];
+    assert_eq!(str_of(&job["runs-on"]), "ubuntu-26.04");
+    assert!(
+        job.get("if").is_none(),
+        "runs on every push and pull request"
+    );
+    assert!(job.get("permissions").is_none(), "reads only");
+    let text = yaml_serde::to_string(job).unwrap();
+    assert!(!text.contains("secrets."), "container holds no secrets");
+    let all = runs(&ci, "container").join("\n");
+    for piece in [
+        "cargo build --release --locked -p apinata-cli --target x86_64-unknown-linux-musl",
+        "scripts/container.sh context",
+        "scripts/container.sh build",
+        "scripts/container.sh smoke",
+    ] {
+        assert!(all.contains(piece), "missing {piece:?} in {all}");
+    }
+    assert!(!all.contains("container.sh publish"), "{all}");
+}
+
+#[test]
+fn dependabot_bumps_the_containerfile_base_digest() {
+    let text =
+        std::fs::read_to_string(xtask::workspace_root().join(".github/dependabot.yml")).unwrap();
+    let config: Value = yaml_serde::from_str(&text).unwrap();
+    let docker = config["updates"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|u| str_of(&u["package-ecosystem"]) == "docker")
+        .expect("a docker entry");
+    assert_eq!(str_of(&docker["directory"]), "/");
+    assert_eq!(str_of(&docker["schedule"]["interval"]), "monthly");
+    let containerfile =
+        std::fs::read_to_string(xtask::workspace_root().join("Containerfile")).unwrap();
+    let base = containerfile
+        .lines()
+        .find(|l| l.starts_with("FROM ") && l.contains("distroless"))
+        .expect("a distroless stage");
+    assert!(
+        base.contains("gcr.io/distroless/static-debian13:nonroot@sha256:"),
+        "{base}"
+    );
 }
