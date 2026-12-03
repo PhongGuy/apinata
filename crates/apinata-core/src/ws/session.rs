@@ -1,5 +1,6 @@
 //! The handle a shell holds on a live WebSocket session.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -396,9 +397,16 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval
     });
+    // Sends that arrived while a write was stalled, served before anything new.
+    let mut queued = VecDeque::new();
     let (code, reason, by) = loop {
         tokio::select! {
-            command = commands.recv() => match command {
+            command = async {
+                match queued.pop_front() {
+                    Some(command) => Some(command),
+                    None => commands.recv().await,
+                }
+            } => match command {
                 // A close, or every handle gone: a normal close that waits briefly for the reply.
                 None | Some(Command::Close) => {
                     shared.set_state(WsState::Closing);
@@ -408,8 +416,8 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 Some(Command::Send { outgoing, reply }) => {
                     let frame = Message::text(outgoing.data().to_owned());
                     shared.learn(outgoing.hidden());
-                    match tokio::time::timeout(send_wait, ws.send(frame)).await {
-                        Ok(Ok(())) => {
+                    match write(&mut ws, frame, send_wait, &mut commands, &mut queued).await {
+                        Write::Done => {
                             let kind = WsEventKind::Sent {
                                 title: outgoing.title().map(str::to_owned),
                                 message_type: outgoing.message_type().to_owned(),
@@ -419,18 +427,23 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                             let seq = shared.record(WsDirection::Outgoing, kind, data, size);
                             let _ = reply.send(seq.ok_or(WsError::Closed));
                         }
-                        Ok(Err(e)) => {
+                        Write::Failed(e) => {
                             let text = format!("the connection was lost while sending: {e}");
                             shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
                             let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Dropped);
                         }
                         // A peer that stopped reading would stall every later send, so give up.
-                        Err(_) => {
+                        Write::TimedOut => {
                             let ms = u64::try_from(send_wait.as_millis()).unwrap_or(u64::MAX);
                             let text = format!("send timed out after {ms} ms; closing");
                             shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
                             let _ = reply.send(Err(WsError::TimedOut { ms }));
+                            break (None, String::new(), ClosedBy::Client);
+                        }
+                        // The socket is wedged mid-frame, so no close frame can follow it.
+                        Write::Interrupted => {
+                            let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Client);
                         }
                     }
@@ -444,11 +457,15 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     None => std::future::pending::<()>().await,
                 }
             } => {
-                let sent = tokio::time::timeout(send_wait, ws.send(Message::Ping(Bytes::new()))).await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    let text = "the keepalive ping could not be sent".to_owned();
-                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
-                    break (None, String::new(), ClosedBy::Dropped);
+                let ping = Message::Ping(Bytes::new());
+                match write(&mut ws, ping, send_wait, &mut commands, &mut queued).await {
+                    Write::Done => {}
+                    Write::Interrupted => break (None, String::new(), ClosedBy::Client),
+                    Write::Failed(_) | Write::TimedOut => {
+                        let text = "the keepalive ping could not be sent".to_owned();
+                        shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                        break (None, String::new(), ClosedBy::Dropped);
+                    }
                 }
             }
             next = ws.next() => match next {
@@ -498,6 +515,44 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     };
     shared.record(WsDirection::Info, kind, reason, 0);
     drop(closed);
+}
+
+/// How a bounded write ended.
+enum Write {
+    Done,
+    Failed(tungstenite::Error),
+    TimedOut,
+    /// A close came, or every handle went, before the write finished.
+    Interrupted,
+}
+
+/// Writes `frame` within `send_wait` while still listening to the handle, so a close abandons
+/// a write the peer stopped reading at once; sends that arrive meanwhile wait in `queued`.
+async fn write<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    frame: Message,
+    send_wait: Duration,
+    commands: &mut mpsc::Receiver<Command>,
+    queued: &mut VecDeque<Command>,
+) -> Write {
+    let sending = tokio::time::timeout(send_wait, ws.send(frame));
+    tokio::pin!(sending);
+    loop {
+        tokio::select! {
+            biased;
+            sent = &mut sending => {
+                return match sent {
+                    Ok(Ok(())) => Write::Done,
+                    Ok(Err(e)) => Write::Failed(e),
+                    Err(_) => Write::TimedOut,
+                };
+            }
+            command = commands.recv() => match command {
+                Some(send @ Command::Send { .. }) => queued.push_back(send),
+                None | Some(Command::Close) => return Write::Interrupted,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -810,6 +865,30 @@ mod tests {
         ));
         assert_eq!(s.state(), WsState::Closed);
         assert_eq!(bounded(s.send(text("late"))).await, Err(WsError::Closed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_stalled_send_ends_the_session_at_once() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(10));
+        let (s, _server) = pair(1024, None, options).await;
+        let s = Arc::new(s);
+        let sender = Arc::clone(&s);
+        let stalled = tokio::spawn(async move { sender.send(text(&"x".repeat(64 * 1024))).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = tokio::time::Instant::now();
+        bounded(s.close()).await;
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(1), "{waited:?}");
+        assert_eq!(bounded(stalled).await.expect("task"), Err(WsError::Closed));
+        let events = s.events_since(0).events;
+        assert!(matches!(
+            &events.last().expect("closed").kind,
+            WsEventKind::Closed {
+                by: ClosedBy::Client,
+                ..
+            }
+        ));
+        assert_eq!(s.state(), WsState::Closed);
     }
 
     #[tokio::test(start_paused = true)]

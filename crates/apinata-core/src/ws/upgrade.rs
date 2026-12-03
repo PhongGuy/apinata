@@ -42,7 +42,10 @@ impl Executor {
             upgrade: Some(Arc::clone(&raw)),
             ..SendTag::default()
         };
-        let response = self.send_as(req, &CancelHandle::new(), &tag).await?;
+        let response = self
+            .send_as(req, &CancelHandle::new(), &tag)
+            .await
+            .map_err(ws_named)?;
         // The hop loop fills the slot only on an accepted 101; any other end names its refusal.
         match raw.take() {
             Some(opened) => Ok((response, opened)),
@@ -62,6 +65,26 @@ impl Executor {
                 ))
             }
         }
+    }
+}
+
+/// A failure to connect names the hop as the person wrote it, `ws` or `wss`, rather than the
+/// `http` URL the handshake runs over. The hop URL is already redacted, so only the scheme moves.
+fn ws_named(e: ExecError) -> ExecError {
+    match e {
+        ExecError::Connect {
+            url,
+            message,
+            cause,
+        } => {
+            let url = match url.split_once(':') {
+                Some(("http", rest)) => format!("ws:{rest}"),
+                Some(("https", rest)) => format!("wss:{rest}"),
+                _ => url,
+            };
+            ExecError::connect(url, message, cause)
+        }
+        other => other,
     }
 }
 
@@ -133,6 +156,29 @@ mod tests {
             .await
             .expect("opens");
         assert_eq!(plain.protocol, None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_names_the_ws_url_redacted() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let url = format!("http://u:pw@127.0.0.1:{port}/path?key=s3cret");
+        let err = refusal(&exec(), &get(&url, "")).await;
+        assert!(matches!(err, ExecError::Connect { .. }), "{err:?}");
+        let text = err.to_string();
+        let (shown, _) = text
+            .split_once(": could not connect")
+            .expect("connect text");
+        assert!(shown.starts_with("ws://"), "{text}");
+        assert!(
+            shown.contains(&format!("127.0.0.1:{port}/path?key=")),
+            "{text}"
+        );
+        for leak in ["http://", "pw", "s3cret"] {
+            assert!(!text.contains(leak), "{leak}: {text}");
+        }
     }
 
     #[tokio::test]
