@@ -182,7 +182,8 @@ async fn a_refused_or_unanswered_handshake_fails_the_connect() {
     let top = "settings:\n  timeout: 300\n  keepAliveInterval: 0\n";
     let silent = item(ROOT, &format!("ws://127.0.0.1:{port}/ws"), "", top);
     let started = std::time::Instant::now();
-    let err = refusal(connect(&silent, WsOptions::new()).await);
+    let outcome = tokio::time::timeout(Duration::from_secs(10), connect(&silent, WsOptions::new()));
+    let err = refusal(outcome.await.expect("the handshake timeout fires"));
     assert!(matches!(err, ExecError::Timeout { .. }), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
