@@ -746,14 +746,23 @@ fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest,
     if req.kind() == RequestKind::Websocket {
         return Err(ResolveError::UnsupportedKind { kind: req.kind() });
     }
+    prepare_unchecked(req, ctx)
+}
+
+/// [`prepare`] without the kind refusal. A WebSocket item is prepared as a bodyless `GET` whose
+/// URL never passes through `encodeUrl`.
+pub(crate) fn prepare_unchecked(
+    req: &RequestFile,
+    ctx: &VarContext,
+) -> Result<PreparedRequest, ResolveError> {
+    let websocket = req.kind() == RequestKind::Websocket;
     let defaults = ctx.defaults_for(req);
     // Auth and body kinds are checked before anything is interpolated, so they fail first.
     let auth = effective_auth(req.document().get(&[req.root_key(), "auth"]), &defaults)?.cloned();
     let body = match req.kind() {
         RequestKind::Graphql => graphql_spec(req.document().get(&[req.root_key(), "body"])),
-        RequestKind::Http | RequestKind::Websocket => {
-            body_spec(req.document().get(&[req.root_key(), "body"]))?
-        }
+        RequestKind::Websocket => BodySpec::None,
+        RequestKind::Http => body_spec(req.document().get(&[req.root_key(), "body"]))?,
     };
     let raw = raw_headers(req, &defaults);
     let mut headers = raw.clone();
@@ -765,7 +774,11 @@ fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest,
     Ok(PreparedRequest {
         req: req.clone(),
         // The method is sent as written, uppercased, and never interpolated, as axios does.
-        method: req.method().to_ascii_uppercase(),
+        method: if websocket {
+            "GET".to_owned()
+        } else {
+            req.method().to_ascii_uppercase()
+        },
         url: req.url().to_owned(),
         headers,
         auth_slot,
@@ -773,7 +786,7 @@ fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest,
         auth,
         body,
         settings: settings(settings_block, ctx.default_timeout()),
-        has_settings_block: matches!(settings_block, Some(Value::Mapping(_))),
+        has_settings_block: !websocket && matches!(settings_block, Some(Value::Mapping(_))),
     })
 }
 
@@ -837,7 +850,11 @@ pub fn resolve_prepared(
             .filter(|from_end| *from_end > tail_cut)
             .map(|from_end| from_end - tail_cut)
             .collect();
-        let url_text = with_scheme(url);
+        let url_text = if req.kind() == RequestKind::Websocket {
+            ws_scheme(url)?
+        } else {
+            with_scheme(url)
+        };
         // Bruno runs `encodeUrl` only for a request that has a settings block with it on.
         let encode = has_settings_block && settings.encode_url;
         let encoded = encode.then(|| {
@@ -2852,6 +2869,49 @@ pub(crate) fn with_scheme(mut url: String) -> String {
     } else {
         format!("http://{url}")
     }
+}
+
+/// The handshake URL for a WebSocket item: `ws` and `wss` map to `http` and `https`, and a bare
+/// host is cleartext only when it is exactly `localhost` or `127.0.0.1`, else TLS.
+fn ws_scheme(mut url: String) -> Result<String, ResolveError> {
+    trim_padding(&mut url);
+    if !has_explicit_scheme(&url) {
+        let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
+        let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+        return Ok(format!("{}://{url}", if local { "http" } else { "https" }));
+    }
+    let (scheme, rest) = url.split_once("://").unwrap_or_default();
+    let mapped = match scheme.to_ascii_lowercase().as_str() {
+        "ws" | "http" => "http",
+        "wss" | "https" => "https",
+        _ => {
+            return Err(ResolveError::InvalidUrl {
+                url: redact_url(&url),
+            });
+        }
+    };
+    Ok(format!("{mapped}://{rest}"))
+}
+
+/// Interpolates `text` as `req` would see it in a request, returning the expanded text and the
+/// sensitive values it took.
+pub(crate) fn expand_text(
+    req: &RequestFile,
+    ctx: &VarContext,
+    text: &str,
+) -> Result<(String, Vec<String>), ResolveError> {
+    let (vars, sensitive) = ctx.lookup_for(req);
+    let scope = Scope {
+        vars,
+        tracker: ctx.tracker(sensitive),
+        generator: RefCell::new(ctx.generator()),
+    };
+    let expanded = scope
+        .expand(text)
+        .map_err(|e| e.with_hint(|name| ctx.undefined_hint(req, name)))?;
+    Ok((expanded, scope.tracker.into_values()))
 }
 
 /// Port of Bruno's `hasExplicitScheme`: a WHATWG scheme followed by `://`, so `localhost:8080`
