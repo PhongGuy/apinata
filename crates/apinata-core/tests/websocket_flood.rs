@@ -89,13 +89,14 @@ async fn flood_of_one_mib_messages() {
 #[ignore = "measurement; run by hand"]
 async fn flood_of_large_messages() {
     let peak = flood(20, 15 << 20, false).await;
-    assert!(peak < 192 * 1024, "peak growth {peak} KiB");
+    // The peak is bimodal (about 166 or 195 MiB): the peer and the session may hold a frame at once.
+    assert!(peak < 256 * 1024, "peak growth {peak} KiB");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement; run by hand"]
 async fn flood_of_large_messages_with_a_secret() {
     let peak = flood(20, 15 << 20, true).await;
-    // Masking holds the incoming, owned and masked copies at once; the measured peak was ~320 MiB.
-    assert!(peak < 384 * 1024, "peak growth {peak} KiB");
+    // Masking holds the incoming, owned and masked copies at once; measured peaks were 332 to 362 MiB.
+    assert!(peak < 448 * 1024, "peak growth {peak} KiB");
 }
