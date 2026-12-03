@@ -2162,6 +2162,8 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
             Edit::Auth(view.auth.clone())
         }
         Edit::Script(phase, _) => Edit::Script(*phase, view.scripts.get(*phase).to_string()),
+        Edit::WsMessages(_) => Edit::WsMessages(view.ws.as_ref()?.messages.clone()),
+        Edit::WsSettings(_) => Edit::WsSettings(view.ws.as_ref()?.settings),
         _ => return None,
     })
 }

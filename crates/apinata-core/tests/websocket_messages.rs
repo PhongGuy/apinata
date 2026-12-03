@@ -109,3 +109,31 @@ fn selecting_dirties_a_list_but_not_the_flat_message() {
     flat.select_ws_message(0).expect("selects");
     assert!(!flat.is_dirty());
 }
+
+#[test]
+fn set_ws_messages_writes_the_whole_list_and_skips_an_equal_one() {
+    let (_d, path) = staged(&source("synthetic/ws-list.yml"));
+    let mut r = RequestFile::load(&path).expect("loads");
+    let same = r.ws_messages();
+    r.set_ws_messages(&same).expect("same list");
+    assert!(!r.is_dirty(), "an equal list changes nothing");
+    let mut next = same.clone();
+    next.swap(0, 1);
+    r.set_ws_messages(&next).expect("reordered");
+    assert!(r.is_dirty());
+    assert_eq!(r.ws_messages(), next);
+    r.set_ws_messages(&[]).expect("emptied");
+    assert!(r.ws_messages().is_empty());
+}
+
+#[test]
+fn set_ws_messages_refuses_other_kinds() {
+    let (_d, path) =
+        staged("info:\n  name: h\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://x\n");
+    let mut r = RequestFile::load(&path).expect("loads");
+    let e = r
+        .set_ws_messages(&[WsMessage::new("a", "text", "b")])
+        .expect_err("not WebSocket");
+    assert!(matches!(e, EditError::WrongKind { .. }), "{e:?}");
+    assert!(!r.is_dirty());
+}
