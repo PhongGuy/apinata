@@ -83,6 +83,8 @@ impl WsSession {
         let started = Instant::now();
         let mut last = started;
         let (mut next, mut received) = (0u64, 0usize);
+        // Subscribed before the first drain, so every record after it wakes this loop.
+        let mut changes = self.subscribe();
         let end = loop {
             if stops.count == Some(0) {
                 break WsEnd::Count;
@@ -150,8 +152,10 @@ impl WsSession {
                     None => std::future::pending().await,
                 }
             };
+            // A change first, so a message landing on a deadline tick is still handed over.
             tokio::select! {
-                () = self.changed() => {}
+                biased;
+                _ = changes.changed() => {}
                 () = wait => break match max_at {
                     Some(at) if Instant::now() >= at => WsEnd::MaxTime,
                     _ => WsEnd::Idle,

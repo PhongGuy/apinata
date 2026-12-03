@@ -313,6 +313,12 @@ impl WsSession {
     pub fn state(&self) -> WsState {
         self.shared.state()
     }
+
+    /// A change receiver of the caller's own, so no other waiter on this handle can
+    /// consume a wake meant for it.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.shared.subscribe()
+    }
 }
 
 /// The handle over `shared`; its change receiver is subscribed here, before any task runs.
@@ -1360,5 +1366,32 @@ mod tests {
             .map(|e| e.kind.clone())
             .collect();
         assert_eq!(kinds, [client_close()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_waiter_on_the_handle_cannot_starve_collect() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            server.send(Message::text("hi")).await.expect("text");
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        // Another shell waits on the same handle and is polled first, so it holds the
+        // handle's receiver when the message lands.
+        let waiter = async {
+            while s.state() != WsState::Closed {
+                s.changed().await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let collecting = collected(&s, WsStops::new().count(1), std::future::pending());
+        let bounded = tokio::time::timeout(Duration::from_secs(5), collecting);
+        let (end, seen) = tokio::select! {
+            biased;
+            () = waiter => unreachable!("the waiter never ends"),
+            r = bounded => r.expect("collect sees the message"),
+        };
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(received_data(&seen), ["hi"]);
     }
 }
