@@ -172,7 +172,12 @@ impl Shared {
                         (name, value)
                     })
                     .collect(),
-                protocol,
+                protocol: protocol.map(|p| mask.redact(&p)),
+            },
+            WsEventKind::Closed { code, reason, by } => WsEventKind::Closed {
+                code,
+                reason: mask.redact(&reason),
+                by,
             },
             other => other,
         };
@@ -367,9 +372,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Some(Command::Send { outgoing, reply }) => {
                     let frame = Message::text(outgoing.data().to_owned());
+                    shared.learn(outgoing.hidden());
                     match tokio::time::timeout(send_wait, ws.send(frame)).await {
                         Ok(Ok(())) => {
-                            shared.learn(outgoing.hidden());
                             let kind = WsEventKind::Sent {
                                 title: outgoing.title().map(str::to_owned),
                                 message_type: outgoing.message_type().to_owned(),
@@ -1013,5 +1018,35 @@ mod tests {
         let shown: Vec<&str> = events.iter().map(|e| e.data.as_str()).collect();
         assert_eq!(shown, ["key [redacted]", "key [redacted]"]);
         assert_eq!(events[0].size, data.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn a_close_reason_and_a_subprotocol_are_masked() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        shared.learn(&[SECRET.to_owned()]);
+        let opened = WsEventKind::Opened {
+            status: 101,
+            headers: Vec::new(),
+            protocol: Some(format!("proto-{SECRET}")),
+        };
+        shared.record(WsDirection::Info, opened, "101".to_owned(), 0);
+        let closed = WsEventKind::Closed {
+            code: Some(1008),
+            reason: format!("bad {SECRET}"),
+            by: ClosedBy::Server,
+        };
+        shared.record(WsDirection::Info, closed, String::new(), 0);
+        let events = s.events_since(0).events;
+        let WsEventKind::Opened { protocol, .. } = &events[0].kind else {
+            panic!("{:?}", events[0])
+        };
+        assert!(
+            !protocol.as_deref().unwrap_or("").contains(SECRET),
+            "{protocol:?}"
+        );
+        let WsEventKind::Closed { reason, .. } = &events[1].kind else {
+            panic!("{:?}", events[1])
+        };
+        assert_eq!(reason, "bad [redacted]");
     }
 }
