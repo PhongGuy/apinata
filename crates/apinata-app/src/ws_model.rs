@@ -1,10 +1,13 @@
 //! A tab's WebSocket session: the connect attempt, the pump that copies the session's events
-//! into the tab's log, and the phase the badge shows.
+//! into the tab's log, the ordered send queue, and the phase the badge shows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use apinata_core::{ClosedBy, ItemPath, WsBatch, WsEventKind, WsOptions, WsSession, WsState};
+use apinata_core::{
+    ClosedBy, ItemPath, VarContext, WsBatch, WsError, WsEventKind, WsOptions, WsOutgoing,
+    WsSession, WsState,
+};
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::command::{Command, WsPrepared};
@@ -13,6 +16,7 @@ use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 use crate::ws_log::WsLog;
+use crate::ws_messages;
 
 /// Where the tab's connection stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +51,17 @@ pub struct WsModel {
     session: Option<Arc<WsSession>>,
     connecting: Option<Task<()>>,
     pump: Option<Task<()>>,
+    context: Option<VarContext>,
+    sends: Option<async_channel::Sender<SendJob>>,
+    queue: Option<Task<()>>,
+    send_error: Option<String>,
+}
+
+/// One send asked of the queue; saved messages are read from the draft when their turn comes.
+enum SendJob {
+    Selected { root: PathBuf, item: ItemPath },
+    All { root: PathBuf, item: ItemPath },
+    Text(String),
 }
 
 impl WsModel {
@@ -60,6 +75,10 @@ impl WsModel {
             session: None,
             connecting: None,
             pump: None,
+            context: None,
+            sends: None,
+            queue: None,
+            send_error: None,
         }
     }
 
@@ -72,6 +91,8 @@ impl WsModel {
         let attempt = self.attempt;
         self.session = None;
         self.pump = None;
+        self.drop_queue();
+        self.send_error = None;
         self.restart_log(cx);
         self.phase = WsPhase::Connecting;
         cx.notify();
@@ -89,7 +110,7 @@ impl WsModel {
             return true;
         }
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let Some(result) = open_session(&this, answer, exec, cx).await else {
+            let Some(result) = open_session(&this, attempt, answer, exec, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_connect(attempt, result, cx));
@@ -105,6 +126,7 @@ impl WsModel {
                 self.connecting = None;
                 self.pump = None;
                 self.session = None;
+                self.drop_queue();
                 self.attempt += 1;
                 self.phase = WsPhase::Idle;
                 cx.notify();
@@ -143,11 +165,76 @@ impl WsModel {
             Ok(session) => {
                 let session = Arc::new(session);
                 self.session = Some(Arc::clone(&session));
+                self.start_queue(Arc::clone(&session), cx);
                 self.pump =
                     Some(cx.spawn(async move |this, cx| pump(this, session, attempt, cx).await));
             }
         }
         cx.notify();
+    }
+
+    /// Queues the selected saved message of `item`'s current draft.
+    pub fn send_selected(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        self.enqueue(SendJob::Selected { root, item }, cx);
+    }
+
+    /// Queues every saved message whose data is not blank, in file order.
+    pub fn send_all(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        self.enqueue(SendJob::All { root, item }, cx);
+    }
+
+    /// Queues `text` as an untitled text message, resolved in the connect's context.
+    pub fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.enqueue(SendJob::Text(text), cx);
+    }
+
+    /// Why the last send sent nothing: "Connect first" when not Open, "Select a message first",
+    /// or the resolution error. Cleared when a send goes out.
+    pub fn send_error(&self) -> Option<&str> {
+        self.send_error.as_deref()
+    }
+
+    fn enqueue(&mut self, job: SendJob, cx: &mut Context<Self>) {
+        let queued = match &self.sends {
+            Some(sends) if self.phase == WsPhase::Open => sends.try_send(job).is_ok(),
+            _ => false,
+        };
+        if !queued {
+            self.set_send_error(Some("Connect first".into()), cx);
+        }
+    }
+
+    fn set_send_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if self.send_error != error {
+            self.send_error = error;
+            cx.notify();
+        }
+    }
+
+    // One task drains the session's queue, finishing each job's preparation and send before the
+    // next, so messages leave in the order they were asked for.
+    fn start_queue(&mut self, session: Arc<WsSession>, cx: &mut Context<Self>) {
+        let (sends, jobs) = async_channel::unbounded();
+        let context = self.context.clone();
+        self.sends = Some(sends);
+        self.queue = Some(cx.spawn(async move |this, cx| {
+            while let Ok(job) = jobs.recv().await {
+                if run_job(&this, &session, context.as_ref(), job, cx)
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn drop_queue(&mut self) {
+        self.sends = None;
+        self.queue = None;
+        self.context = None;
     }
 
     /// The current attempt's number; each connect and each dropped attempt counts one.
@@ -242,6 +329,7 @@ pub fn badge(phase: &WsPhase) -> String {
 /// `None` when the model went away meanwhile.
 async fn open_session(
     this: &WeakEntity<WsModel>,
+    attempt: u64,
     answer: async_channel::Receiver<Result<WsPrepared, String>>,
     exec: Arc<apinata_core::Executor>,
     cx: &mut AsyncApp,
@@ -251,9 +339,14 @@ async fn open_session(
         Ok(Err(message)) => return Some(Err(message)),
         Err(_) => return Some(Err("the collection was closed".into())),
     };
+    // Typed text is resolved later in this same context, so the model keeps it for the queue.
     let context = this
-        .update(cx, |_, cx| {
-            settings::with_send_settings(&prepared.context, cx)
+        .update(cx, |m, cx| {
+            let context = settings::with_send_settings(&prepared.context, cx);
+            if m.attempt == attempt {
+                m.context = Some(context.clone());
+            }
+            context
         })
         .ok()?;
     let target = match apinata_core::prepare_ws(&prepared.file, &context) {
@@ -270,6 +363,126 @@ async fn open_session(
         Ok(Err(e)) => Err(e.to_string()),
         Err(e) => Err(e.to_string()),
     })
+}
+
+/// Prepares and sends one job, recording why it sent nothing or clearing that once it went out.
+/// `None` when the model went away.
+async fn run_job(
+    this: &WeakEntity<WsModel>,
+    session: &Arc<WsSession>,
+    context: Option<&VarContext>,
+    job: SendJob,
+    cx: &mut AsyncApp,
+) -> Option<()> {
+    let outgoing = match job {
+        SendJob::Selected { root, item } => resolve_saved(this, &root, item, false, cx).await?,
+        SendJob::All { root, item } => resolve_saved(this, &root, item, true, cx).await?,
+        SendJob::Text(text) => {
+            let Some(context) = context.cloned() else {
+                return report(this, Err("Connect first".into()), cx);
+            };
+            let session = Arc::clone(session);
+            let sent = cx
+                .update(|cx| {
+                    tokio_bridge::spawn(cx, async move { session.send_text(text, &context).await })
+                })
+                .await;
+            return report(this, sent_outcome(sent), cx);
+        }
+    };
+    let messages = match outgoing {
+        Ok(messages) => messages,
+        Err(message) => return report(this, Err(message), cx),
+    };
+    for message in messages {
+        let session = Arc::clone(session);
+        let sent = cx
+            .update(|cx| tokio_bridge::spawn(cx, async move { session.send(message).await }))
+            .await;
+        report(this, sent_outcome(sent), cx)?;
+    }
+    Some(())
+}
+
+/// What a send leaves under the composer: its resolution error, nothing once it went out, and
+/// no change for any other failure, since the log already shows the close or timeout behind it.
+fn sent_outcome(
+    sent: Result<Result<u64, WsError>, tokio_bridge::JoinError>,
+) -> Result<bool, String> {
+    match sent {
+        Ok(Ok(_)) => Ok(true),
+        Ok(Err(WsError::Resolve(e))) => Err(e.to_string()),
+        _ => Ok(false),
+    }
+}
+
+/// Records `outcome` on the model; `None` when the model went away.
+fn report(
+    this: &WeakEntity<WsModel>,
+    outcome: Result<bool, String>,
+    cx: &mut AsyncApp,
+) -> Option<()> {
+    this.update(cx, |m, cx| match outcome {
+        Ok(true) => m.set_send_error(None, cx),
+        Ok(false) => {}
+        Err(message) => m.set_send_error(Some(message), cx),
+    })
+    .ok()
+}
+
+/// Resolves the selected saved message, or every non-blank one, from `item`'s current draft.
+/// The outer `None` means the model went away.
+async fn resolve_saved(
+    this: &WeakEntity<WsModel>,
+    root: &Path,
+    item: ItemPath,
+    all: bool,
+    cx: &mut AsyncApp,
+) -> Option<Result<Vec<WsOutgoing>, String>> {
+    let (reply, answer) = async_channel::bounded(1);
+    let sent = this
+        .update(cx, |m, cx| {
+            m.workspace.update(cx, |w, cx| {
+                w.send(root, Command::WsPrepare { item, reply }, cx)
+            })
+        })
+        .ok()?;
+    if sent.is_none() {
+        return Some(Err("the collection is not open".into()));
+    }
+    let prepared = match answer.recv().await {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(message)) => return Some(Err(message)),
+        Err(_) => return Some(Err("the collection was closed".into())),
+    };
+    let context = this
+        .update(cx, |_, cx| {
+            settings::with_send_settings(&prepared.context, cx)
+        })
+        .ok()?;
+    let list = prepared.file.ws_messages();
+    let indices: Vec<usize> = if all {
+        (list.iter().enumerate())
+            .filter(|(_, m)| !m.data.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        match ws_messages::selected(&list) {
+            Some(index) => vec![index],
+            None => return Some(Err("Select a message first".into())),
+        }
+    };
+    // Every message is resolved before any is sent, so a bad one holds back the whole job.
+    let resolved = indices
+        .into_iter()
+        .map(|index| {
+            apinata_core::ws_message(&prepared.file, &context, index).map_err(|e| {
+                e.with_hint(|name| context.undefined_hint(&prepared.file, name))
+                    .to_string()
+            })
+        })
+        .collect();
+    Some(resolved)
 }
 
 /// Copies the session's events into the model until the session closes or the attempt changes.

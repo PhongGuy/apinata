@@ -764,6 +764,7 @@ mod ws_log;
 mod ws_messages;
 mod ws_pane;
 mod ws_prepare;
+mod ws_send;
 mod zoom;
 mod zoom_keys;
 mod zoom_layout;
