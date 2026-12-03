@@ -599,3 +599,28 @@ async fn http_only_edits_of_a_websocket_item_are_refused_and_shared_ones_apply()
     assert_eq!(a.tree(), b.tree());
     assert!(a.tree()["ws.yml"].contains("name: renamed\n"));
 }
+
+// A regression guard: the shells refuse these before any setter runs; this pins each field.
+#[test]
+fn every_http_only_field_is_refused_on_a_websocket_item() {
+    let cases: [(&str, &[&str]); 8] = [
+        ("params", &["--query", "a=1"]),
+        ("params", &["--path-param", "id=1"]),
+        ("params", &["--sync-query", "url"]),
+        ("body", &["--body", "x"]),
+        ("body", &["--body-mode", "json"]),
+        ("assertions", &["--assert", "res.status=eq 200"]),
+        ("settings", &["--timeout", "5"]),
+        ("settings", &["--follow-redirects", "false"]),
+    ];
+    for (field, flags) in cases {
+        let a = ws_copy();
+        let before = a.tree();
+        let mut args = vec!["request", "ws.yml"];
+        args.extend_from_slice(flags);
+        a.item(&args).code(3).stderr(contains(format!(
+            "`{field}` cannot be set on WebSocket requests"
+        )));
+        assert_eq!(a.tree(), before, "{flags:?} wrote nothing");
+    }
+}

@@ -1,0 +1,216 @@
+//! The `apinata ws` transcript: each event of a WebSocket session as one stamped line. Only
+//! counters are kept, so a long session costs no memory here.
+
+use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
+use chrono::{DateTime, Local, Utc};
+use serde_json::{Value, json};
+use std::time::SystemTime;
+
+/// The sink `collect` feeds: prints each batch and counts what it saw.
+pub struct Printer {
+    json: bool,
+    received: u64,
+    errored: bool,
+}
+
+impl Printer {
+    /// A printer for text lines, or for one JSON object per line when `json` is set.
+    pub fn new(json: bool) -> Printer {
+        Printer {
+            json,
+            received: 0,
+            errored: false,
+        }
+    }
+
+    /// The `collect` sink: an eviction line when `batch.dropped > 0`, then one line per event.
+    pub fn batch(&mut self, batch: &WsBatch) {
+        if batch.dropped > 0 {
+            outln!(
+                "{}",
+                eviction_line(batch.dropped, SystemTime::now(), self.json)
+            );
+        }
+        for event in &batch.events {
+            match event.kind {
+                WsEventKind::Received { .. } => self.received += 1,
+                WsEventKind::Error => self.errored = true,
+                _ => {}
+            }
+            if self.json {
+                outln!("{}", json_line(event));
+            } else {
+                outln!("{}", text_line(event));
+            }
+        }
+    }
+
+    pub fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// True once an `Error` event printed.
+    pub fn errored(&self) -> bool {
+        self.errored
+    }
+}
+
+/// Local wall-clock time to the millisecond, the stamp every line starts with.
+fn stamp(at: DateTime<Local>) -> String {
+    at.format("%H:%M:%S%.3f").to_string()
+}
+
+/// Text `HH:MM:SS.mmm * N events dropped` (local time of `at`, the same stamp as event lines),
+/// or JSON `{"dropped":N}` with no other field.
+pub(crate) fn eviction_line(dropped: u64, at: SystemTime, json: bool) -> String {
+    if json {
+        json!({ "dropped": dropped }).to_string()
+    } else {
+        format!("{} * {dropped} events dropped", stamp(at.into()))
+    }
+}
+
+/// One event as a JSON object: the common fields, then the fields its kind carries.
+fn json_line(event: &WsEvent) -> String {
+    let direction = match event.direction {
+        WsDirection::Outgoing => "outgoing",
+        WsDirection::Incoming => "incoming",
+        _ => "info",
+    };
+    let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
+    let mut line = json!({
+        "seq": event.seq,
+        "at": at.to_string(),
+        "direction": direction,
+        "data": event.data,
+        "size": event.size,
+        "truncated": event.truncated,
+    });
+    let (kind, extra) = match &event.kind {
+        WsEventKind::Connecting => ("connecting", json!({})),
+        WsEventKind::Opened {
+            status, protocol, ..
+        } => ("opened", json!({ "status": status, "protocol": protocol })),
+        WsEventKind::Sent {
+            title,
+            message_type,
+        } => (
+            "sent",
+            json!({ "title": shown_title(title.as_deref()), "message_type": message_type }),
+        ),
+        WsEventKind::Received { binary } => ("received", json!({ "binary": binary })),
+        WsEventKind::Closed { code, reason, by } => {
+            let by = match by {
+                ClosedBy::Server => "server",
+                ClosedBy::Client => "client",
+                _ => "dropped",
+            };
+            (
+                "closed",
+                json!({ "code": code, "reason": reason, "by": by }),
+            )
+        }
+        _ => ("error", json!({})),
+    };
+    line["kind"] = Value::from(kind);
+    if let (Value::Object(line), Value::Object(extra)) = (&mut line, extra) {
+        line.extend(extra);
+    }
+    line.to_string()
+}
+
+/// One event as `stamp marker text`, with a cut payload marked by its wire size.
+fn text_line(event: &WsEvent) -> String {
+    let data = escape(&event.data);
+    let body = match &event.kind {
+        WsEventKind::Connecting => format!("* connecting {data}"),
+        WsEventKind::Opened { protocol, .. } => match protocol {
+            Some(p) => format!("* opened {data} (protocol {})", escape(p)),
+            None => format!("* opened {data}"),
+        },
+        WsEventKind::Sent { title, .. } => match shown_title(title.as_deref()) {
+            Some(t) => format!("> [{}] {data}", escape(t)),
+            None => format!("> {data}"),
+        },
+        WsEventKind::Received { binary: true } => {
+            format!("< [binary {} bytes] {data}", event.size)
+        }
+        WsEventKind::Received { .. } => format!("< {data}"),
+        WsEventKind::Closed { code, reason, by } => closed(*code, reason, *by),
+        _ => format!("! {data}"),
+    };
+    let cut = if event.truncated {
+        format!(" [cut, {} bytes]", event.size)
+    } else {
+        String::new()
+    };
+    format!("{} {body}{cut}", stamp(event.at.into()))
+}
+
+/// A sent message's title, with an empty one treated as untitled in both output forms.
+fn shown_title(title: Option<&str>) -> Option<&str> {
+    title.filter(|t| !t.is_empty())
+}
+
+/// The close line: who closed it with the code and reason present, or a dropped connection.
+fn closed(code: Option<u16>, reason: &str, by: ClosedBy) -> String {
+    let reason = escape(reason);
+    let side = match by {
+        ClosedBy::Server => "server",
+        ClosedBy::Client => "client",
+        _ => {
+            return match reason.as_str() {
+                "" => "* connection dropped".to_owned(),
+                r => format!("* connection dropped {r}"),
+            };
+        }
+    };
+    let mut line = format!("* closed by {side}");
+    if let Some(code) = code {
+        line.push_str(&format!(" {code}"));
+    }
+    if !reason.is_empty() {
+        line.push(' ');
+        line.push_str(&reason);
+    }
+    line
+}
+
+/// `text` with control characters escaped (`\n`, `\t`, `\u{1}`), so every event stays one line.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eviction_line;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn eviction_lines_have_a_fixed_format() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_millis(86_400_000 + 1_234);
+        let stamp = chrono::DateTime::<chrono::Local>::from(at)
+            .format("%H:%M:%S%.3f")
+            .to_string();
+        assert_eq!(stamp.len(), 12);
+        assert_eq!(
+            eviction_line(3, at, false),
+            format!("{stamp} * 3 events dropped")
+        );
+        assert_eq!(
+            eviction_line(1, at, false),
+            format!("{stamp} * 1 events dropped")
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&eviction_line(3, at, true)).expect("json");
+        assert_eq!(json, serde_json::json!({"dropped": 3}));
+    }
+}
