@@ -50,6 +50,12 @@ impl WsTarget {
         self.keep_alive
     }
 
+    /// Every value the session must never show: sensitive variables, auth secrets and the
+    /// tokens derived from them, for a shell that masks its own text as the session does.
+    pub fn hidden_values(&self) -> Vec<String> {
+        hidden_values(&self.request)
+    }
+
     /// The item this target was resolved from.
     pub(crate) fn file(&self) -> &RequestFile {
         &self.file
@@ -191,6 +197,25 @@ mod tests {
         let target = prepare_ws(&file, &vars).expect("resolves");
         let hidden = hidden_values(target.request());
         for value in ["t0ken-value", "s3cr3tv4lue"] {
+            assert!(hidden.iter().any(|h| h == value), "{value}: {hidden:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_reads_every_hidden_value_including_a_bearer_token() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: w\n  type: websocket\nwebsocket:\n  url: ws://127.0.0.1:1/\n  headers:\n    - name: X-Key\n      value: \"{{token}}\"\n  auth:\n    type: bearer\n    token: b34rer-t0ken\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        std::fs::write(dir.path().join("w.yml"), item).expect("write");
+        let c = Collection::open(dir.path()).expect("opens");
+        let options = ContextOptions::new().sensitive_env_var("token", "t0ken-value");
+        let vars = VarContext::new(&c, options).expect("context");
+        let file = RequestFile::load(dir.path().join("w.yml")).expect("loads");
+        let target = prepare_ws(&file, &vars).expect("resolves");
+        assert_eq!(target.hidden_values(), hidden_values(target.request()));
+        for value in ["t0ken-value", "b34rer-t0ken"] {
+            let hidden = target.hidden_values();
             assert!(hidden.iter().any(|h| h == value), "{value}: {hidden:?}");
         }
     }
