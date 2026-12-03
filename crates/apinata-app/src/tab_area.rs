@@ -1151,7 +1151,7 @@ impl TabArea {
             close_others: active
                 .is_some_and(|a| tabs.entries().iter().any(|e| e.id != a.id && !e.pinned)),
             reopen_closed: tabs.has_closed(),
-            stop: editor.is_some_and(|e| e.read(cx).is_streaming(cx)),
+            stop: editor.is_some_and(|e| e.read(cx).is_streaming(cx) || e.read(cx).ws_live(cx)),
             cancel: editor.is_some_and(|e| e.read(cx).send_model().read(cx).is_sending()),
             discard: active.is_some_and(|a| self.discardable(a, cx)),
             save_all: tabs.entries().iter().any(|e| self.is_dirty(e, cx)),
@@ -1180,7 +1180,8 @@ impl TabArea {
         }
     }
 
-    /// Stops the active tab's open response; with none open it does nothing.
+    /// Stops the active tab's open response or disconnects its live WebSocket session; with
+    /// neither it does nothing.
     pub fn stop_active(&mut self, _: &StopActive, _: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.read(cx).tabs().active().map(|e| e.id) else {
             return;
@@ -1188,6 +1189,11 @@ impl TabArea {
         let Some(editor) = self.editor(id).cloned() else {
             return;
         };
+        let ws = editor.read(cx).ws_model().clone();
+        if ws.read(cx).is_live() {
+            ws.update(cx, |m, cx| m.disconnect(cx));
+            return;
+        }
         let model = editor.read(cx).send_model().clone();
         if model.read(cx).is_streaming() {
             model.update(cx, |m, cx| m.stop(cx));

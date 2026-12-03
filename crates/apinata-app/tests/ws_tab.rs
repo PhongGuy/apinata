@@ -1,0 +1,165 @@
+//! The WebSocket tab end to end: buttons, Ctrl+Enter, Escape, Stop, closing, preview, rename.
+
+use crate::support::ws_script::{Script, Then};
+use crate::support::*;
+
+use apinata_app::command::{Command, TreeOp};
+use apinata_app::tab_area::{SendActive, StopActive, TabArea};
+use apinata_app::tabs::TabId;
+use apinata_app::ws_model::{WsModel, WsPhase};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, Window};
+use tempfile::TempDir;
+
+// The collection directory is returned so it outlives the test body.
+fn setup(cx: &mut TestAppContext) -> (ws_script::Peer, TempDir, Started, TabId) {
+    http_ready(cx);
+    let peer = ws_scripted(cx, Script::open(Then::Echo));
+    let col = ws_collection(&peer.ws("/ws"));
+    let s = started(cx, &col);
+    let tab =
+        s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("echo.yml"), true, cx))
+            .expect("a request");
+    frame(cx, s.win);
+    (peer, col, s, tab)
+}
+
+fn model(cx: &mut TestAppContext, s: &Started, tab: TabId) -> Entity<WsModel> {
+    cx.read(|cx| {
+        let area = s.shell.read(cx).tab_area().read(cx);
+        let editor = area.editor(tab).expect("the tab's editor");
+        editor.read(cx).ws_model().clone()
+    })
+}
+
+fn is_open(cx: &mut TestAppContext, m: &Entity<WsModel>) -> bool {
+    m.read_with(cx, |m, _| *m.phase() == WsPhase::Open)
+}
+
+fn act(
+    cx: &mut TestAppContext,
+    s: &Started,
+    f: impl FnOnce(&mut TabArea, &mut Window, &mut Context<TabArea>),
+) {
+    let area = cx.read(|cx| s.shell.read(cx).tab_area().clone());
+    cx.update_window(s.win, |_, w, cx| area.update(cx, |a, cx| f(a, w, cx)))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn closes(peer: &ws_script::Peer) -> Vec<String> {
+    peer.seen.with_prefix("close: ")
+}
+
+fn click(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle, id: &'static str) {
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.click(id, cx)).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn buttons_and_the_send_shortcut_drive_the_session(cx: &mut TestAppContext) {
+    let (peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    assert!(shown(cx, s.win, "ws-connect"));
+    click(cx, s.win, "ws-connect");
+    wait_real(cx, |cx| is_open(cx, &m));
+    assert!(shown(cx, s.win, "ws-disconnect"));
+    click(cx, s.win, "ws-send");
+    wait_real(cx, |_| peer.seen.with_prefix("recv: ") == ["hi"]);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |_| peer.seen.with_prefix("recv: ").len() == 2);
+    click(cx, s.win, "ws-send-all");
+    wait_real(cx, |_| peer.seen.with_prefix("recv: ").len() == 4);
+    act(cx, &s, |a, w, cx| a.stop_active(&StopActive, w, cx));
+    wait_real(cx, |_| closes(&peer) == ["1000"]);
+    wait_real(cx, |cx| shown(cx, s.win, "ws-connect"));
+}
+
+#[gpui_kit::test]
+fn the_send_shortcut_connects_a_closed_tab(cx: &mut TestAppContext) {
+    let (_peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| is_open(cx, &m));
+}
+
+#[gpui_kit::test]
+fn escape_disconnects_an_open_or_connecting_session(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let peer = ws_scripted(cx, Script::open(Then::Echo));
+    let col = ws_collection(&peer.ws("/ws"));
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, ed) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let m = ed.read_with(cx, |e, _| e.ws_model().clone());
+    click(cx, win, "ws-connect");
+    wait_real(cx, |cx| is_open(cx, &m));
+    cx.update_window(win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    wait_real(cx, |_| closes(&peer) == ["1000"]);
+
+    // A listener that never answers the handshake holds the second tab in Connecting.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let col2 = ws_collection(&format!("ws://127.0.0.1:{port}/ws"));
+    let (_state2, ws2, root2) = open_dir(cx, &col2);
+    let (win2, ed2) = editor_for(cx, &ws2, &root2, "echo.yml", false);
+    let m2 = ed2.read_with(cx, |e, _| e.ws_model().clone());
+    click(cx, win2, "ws-connect");
+    wait_real(cx, |cx| {
+        m2.read_with(cx, |m, _| *m.phase() == WsPhase::Connecting)
+    });
+    cx.update_window(win2, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(m2.read_with(cx, |m, _| m.phase().clone()), WsPhase::Idle);
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_closes_the_socket_politely(cx: &mut TestAppContext) {
+    let (peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| is_open(cx, &m));
+    drop(m);
+    act(cx, &s, |a, w, cx| a.close(vec![tab], w, cx));
+    wait_real(cx, |_| closes(&peer) == ["1000"]);
+}
+
+#[gpui_kit::test]
+fn a_preview_slot_taken_by_another_item_closes_the_old_session(cx: &mut TestAppContext) {
+    let (peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| is_open(cx, &m));
+    drop(m);
+    s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("a.yml"), true, cx));
+    frame(cx, s.win);
+    wait_real(cx, |_| closes(&peer) == ["1000"]);
+}
+
+#[gpui_kit::test]
+fn renaming_the_item_keeps_the_session(cx: &mut TestAppContext) {
+    let (peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| is_open(cx, &m));
+    let rename = TreeOp::Rename {
+        item: ip("echo.yml"),
+        name: "renamed".into(),
+        rename_file: true,
+    };
+    s.ws.update(cx, |w, cx| w.send(&s.root, Command::Tree(rename), cx));
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(is_open(cx, &m), "still connected");
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |_| peer.seen.with_prefix("recv: ") == ["hi"]);
+    assert!(closes(&peer).is_empty());
+}

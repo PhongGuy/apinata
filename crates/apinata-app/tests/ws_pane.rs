@@ -4,6 +4,7 @@ use crate::support;
 
 use apinata_app::request_editor::{Section, SendRequest};
 use apinata_app::send_model::SendState;
+use apinata_app::ws_model::WsPhase;
 use apinata_core::RequestKind;
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
@@ -90,6 +91,7 @@ fn a_websocket_tab_shows_its_own_sections_and_no_method_or_send(cx: &mut TestApp
     assert!(has(cx, win, "ws-tag"));
     assert!(!has(cx, win, "method"));
     assert!(!has(cx, win, "send-button"));
+    assert!(has(cx, win, "ws-connect"));
     assert!(has(cx, win, "ws-log"));
     assert_eq!(Section::for_kind(RequestKind::Http), &Section::ALL[..]);
 }
@@ -132,7 +134,8 @@ fn url_header_and_var_edits_of_a_websocket_tab_reach_the_view(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn the_send_action_never_plans_an_http_send(cx: &mut TestAppContext) {
+fn the_send_action_connects_instead_of_planning_an_http_send(cx: &mut TestAppContext) {
+    http_ready(cx);
     let col = echo_tree("");
     let (_state, ws, root) = open_dir(cx, &col);
     let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
@@ -145,6 +148,16 @@ fn the_send_action_never_plans_an_http_send(cx: &mut TestAppContext) {
         matches!(e.send_model().read(cx).state(), SendState::Idle)
     });
     assert!(idle, "nothing was planned or sent");
+    // Nothing listens on port 9, so the connect attempt ends refused.
+    let model = editor.read_with(cx, |e, _| e.ws_model().clone());
+    assert_eq!(
+        model.read_with(cx, |m, _| m.attempt()),
+        1,
+        "a connect was tried"
+    );
+    wait_real(cx, |cx| {
+        model.read_with(cx, |m, _| matches!(m.phase(), WsPhase::Failed(_)))
+    });
 }
 
 #[gpui_kit::test]

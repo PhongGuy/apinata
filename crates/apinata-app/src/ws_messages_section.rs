@@ -38,7 +38,18 @@ pub struct WsMessagesSection {
     // Why the last Beautify refused the data; cleared by the next data edit or by a load
     // that shows another message or other data.
     beautify_error: Option<String>,
+    // Whether the tab's session is open, so Send and Send all can go out.
+    open: bool,
     _subs: Vec<Subscription>,
+}
+
+/// Asks the editor to send over the tab's open session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsSendRequest {
+    /// The selected saved message.
+    Selected,
+    /// Every saved message with data, in order.
+    All,
 }
 
 // The column of the data cell in an edit's typing key, so a run of keystrokes in one
@@ -46,6 +57,7 @@ pub struct WsMessagesSection {
 const DATA_COLUMN: u8 = 1;
 
 impl EventEmitter<SectionEdit> for WsMessagesSection {}
+impl EventEmitter<WsSendRequest> for WsMessagesSection {}
 
 impl WsMessagesSection {
     /// An empty section; `load` fills it.
@@ -106,7 +118,16 @@ impl WsMessagesSection {
             data_shown: None,
             keys,
             beautify_error: None,
+            open: false,
             _subs: subs,
+        }
+    }
+
+    /// Offers Send and Send all only while the tab's session is open.
+    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.open != open {
+            self.open = open;
+            cx.notify();
         }
     }
 
@@ -323,6 +344,35 @@ impl WsMessagesSection {
 
 // The grammar a message's data is highlighted with, as the body editor picks it: XML borrows
 // the HTML grammar and any other type stays plain.
+impl WsMessagesSection {
+    // Send and Send all at the editor's foot, locked until the session is open.
+    fn send_row(&self, cx: &mut Context<Self>) -> Div {
+        let closed = !self.open;
+        let why = closed.then_some("Connect first");
+        h_flex()
+            .gap(SPACE_2)
+            .child(
+                Button::new("ws-send")
+                    .solid_ring(cx)
+                    .primary()
+                    .small()
+                    .label("Send")
+                    .tooltip(why.unwrap_or("Send the selected message"))
+                    .lock_filled(closed, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WsSendRequest::Selected))),
+            )
+            .child(
+                Button::new("ws-send-all")
+                    .solid_ring(cx)
+                    .small()
+                    .label("Send all")
+                    .tooltip(why.unwrap_or("Send every message with data, in order"))
+                    .lock(closed, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WsSendRequest::All))),
+            )
+    }
+}
+
 fn data_language(message_type: &str) -> &'static str {
     match message_type {
         "json" => "json",
@@ -481,7 +531,8 @@ impl Render for WsMessagesSection {
                             .text_color(cx.theme().danger)
                             .child(message)
                     })),
-            );
+            )
+            .child(self.send_row(cx));
         h_flex()
             .id("ws-messages-list")
             .items_stretch()
