@@ -44,6 +44,8 @@ pub struct RunPlan {
     load_errors: Vec<FileError>,
     /// Selected files the runner does not send, each with a note saying why; never an error.
     skipped_files: Vec<FileError>,
+    /// The collection root, which the skip lines name files relative to.
+    root: PathBuf,
     untested_dropped: usize,
     /// How many requests of one iteration may be in flight at once; 1 runs them in turn.
     parallel: usize,
@@ -176,23 +178,40 @@ impl RunPlan {
     }
 
     /// Why a run of this plan would do nothing: `Some` only when no request is selected and no
-    /// load error or skipped file exists (a plan with either reports those instead). `filter`
-    /// is the one that narrowed the plan, so the message can name it.
+    /// load error exists (a plan with load errors reports those instead). Skipped files do not
+    /// make a plan runnable; their skip lines follow the message, one per line. `filter` is
+    /// the one that narrowed the plan, so the message can name it.
     pub fn empty_message(&self, filter: &TagFilter) -> Option<String> {
-        if !self.requests.is_empty()
-            || !self.load_errors.is_empty()
-            || !self.skipped_files.is_empty()
-        {
+        if !self.requests.is_empty() || !self.load_errors.is_empty() {
             return None;
         }
         let dropped = self.untested_dropped;
-        Some(match (filter.describe(), dropped) {
+        let reason = match (filter.describe(), dropped) {
             (Some(what), 0) => format!("no requests matched: {what}"),
             (Some(what), n) => {
                 format!("no requests matched: {what}; with tests only ({n} skipped)")
             }
             (None, 0) => "no requests to run in the selected path".to_owned(),
             (None, n) => format!("no requests with tests to run ({n} skipped)"),
+        };
+        Some(
+            std::iter::once(reason)
+                .chain(self.skip_lines())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
+    /// One `path (skipped: note)` line per skipped file, the path relative to the collection
+    /// root and slash-joined as the run report writes it.
+    pub(crate) fn skip_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.skipped_files.iter().map(|e| {
+            let rel = e.path().strip_prefix(&self.root).unwrap_or(e.path());
+            let path = (rel.components())
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("{path} (skipped: {})", e.message())
         })
     }
 
@@ -365,6 +384,7 @@ impl Collection {
             requests,
             load_errors,
             skipped_files,
+            root: self.root().to_path_buf(),
             untested_dropped: 0,
             parallel: 1,
         })
@@ -389,6 +409,7 @@ impl Collection {
                 requests: Vec::new(),
                 load_errors: Vec::new(),
                 skipped_files: Vec::new(),
+                root: self.root().to_path_buf(),
                 untested_dropped: 0,
                 parallel: 1,
             };
@@ -2746,13 +2767,14 @@ mod tests {
             requests: Vec::new(),
             load_errors,
             skipped_files: Vec::new(),
+            root: PathBuf::new(),
             untested_dropped: 0,
             parallel: 1,
         }
     }
 
     #[test]
-    fn an_empty_plan_explains_itself_unless_load_errors_or_skips_speak() {
+    fn an_empty_plan_explains_itself_and_its_skips_unless_load_errors_speak() {
         let none = TagFilter::default();
         let nope = TagFilter::new(vec!["nope".into()], vec![]);
         assert_eq!(
@@ -2766,10 +2788,14 @@ mod tests {
         let broken = plan_with(vec![FileError::new(Path::new("a.yml"), "bad")]);
         assert_eq!(broken.empty_message(&nope), None);
         let skipping = RunPlan {
-            skipped_files: vec![FileError::new(Path::new("ws.yml"), "skipped")],
+            skipped_files: vec![FileError::new(&Path::new("/c").join("ws.yml"), "not run")],
+            root: PathBuf::from("/c"),
             ..plan_with(vec![])
         };
-        assert_eq!(skipping.empty_message(&none), None);
+        assert_eq!(
+            skipping.empty_message(&none).as_deref(),
+            Some("no requests to run in the selected path\nws.yml (skipped: not run)")
+        );
     }
 
     #[test]

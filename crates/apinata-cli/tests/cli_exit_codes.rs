@@ -186,6 +186,38 @@ fn run_exits_3_for_a_folder_with_no_requests() {
     );
 }
 
+const WS: &str = "info:\n  name: Echo\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n  auth: inherit\n";
+const WS_LINE: &str = "ws.yml (skipped: WebSocket requests are not run; the runner skips them)";
+
+#[test]
+fn a_tag_typo_beside_a_websocket_item_is_still_a_usage_error() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &get("A", 1, "http://127.0.0.1:1/", "    []\n")),
+        ("ws.yml", WS),
+    ]);
+    for extra in [&[][..], &["--users", "1", "--iterations", "1"][..]] {
+        let mut args = vec!["run", ".", "--tags", "nope"];
+        args.extend_from_slice(extra);
+        let (code, err) = stderr_of(&args, dir.path());
+        assert_eq!(code, 3, "{args:?}: {err}");
+        assert!(err.contains("no requests matched: tags nope"), "{err}");
+    }
+}
+
+#[test]
+fn running_a_websocket_item_alone_is_a_usage_error_naming_the_skip() {
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("ws.yml", WS)]);
+    for extra in [&[][..], &["--users", "1", "--iterations", "1"][..]] {
+        let mut args = vec!["run", "ws.yml"];
+        args.extend_from_slice(extra);
+        let (code, err) = stderr_of(&args, dir.path());
+        assert_eq!(code, 3, "{args:?}: {err}");
+        assert!(err.contains("no requests to run"), "{err}");
+        assert!(err.contains(WS_LINE), "{err}");
+    }
+}
+
 #[test]
 fn a_plan_with_only_a_load_error_still_exits_3_with_the_load_error() {
     let dir = write_tree(&[

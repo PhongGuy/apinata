@@ -29,9 +29,19 @@ pub(crate) fn precheck(
     }
     // Users loop over the walk, so a plan with nothing in it must never start them.
     if plan.requests().next().is_none() {
+        // With load errors present, a selection that also skipped files did not all fail to load.
         let message = plan
             .empty_message(&TagFilter::default())
-            .unwrap_or_else(|| "nothing to run: every selected file failed to load".to_owned());
+            .unwrap_or_else(|| {
+                if plan.skipped_files().is_empty() {
+                    return "nothing to run: every selected file failed to load".to_owned();
+                }
+                let head = "nothing to run: the selection holds no runnable request".to_owned();
+                std::iter::once(head)
+                    .chain(plan.skip_lines())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
         return Err(LoadError::Empty { message });
     }
     if run.scripts_on() {
@@ -182,6 +192,36 @@ mod tests {
             check(&plan, &ctx, &RunOptions::new(), &bounded()),
             Err(LoadError::Empty { message })
         );
+    }
+
+    const WS: &str = "info:\n  name: Echo\n  type: websocket\n  seq: 2\n";
+    const WS_LINE: &str = "ws.yml (skipped: WebSocket requests are not run; the runner skips them)";
+
+    #[test]
+    fn a_selection_of_skips_and_load_errors_holds_no_runnable_request() {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", "info:\n  name: [\n"),
+            ("ws.yml", WS),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        let message = format!("nothing to run: the selection holds no runnable request\n{WS_LINE}");
+        assert_eq!(
+            check(&plan, &ctx, &RunOptions::new(), &bounded()),
+            Err(LoadError::Empty { message })
+        );
+    }
+
+    #[test]
+    fn a_selection_of_skips_alone_lists_them_and_blames_no_load() {
+        let dir = write_tree(&[("opencollection.yml", ROOT), ("ws.yml", WS)]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        let Err(LoadError::Empty { message }) = check(&plan, &ctx, &RunOptions::new(), &bounded())
+        else {
+            panic!("an empty selection is refused");
+        };
+        assert!(!message.contains("failed to load"), "{message}");
+        assert!(message.contains(WS_LINE), "{message}");
     }
 
     #[test]
