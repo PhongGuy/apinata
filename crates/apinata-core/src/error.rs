@@ -883,6 +883,16 @@ pub enum TreeError {
         /// Why the renumbering stopped.
         source: Box<TreeError>,
     },
+    /// A request's draft holds an edit refused for its kind, so its file was not written.
+    #[error("{}: `{field}` cannot be set on {} requests", path.display(), kind.label())]
+    Refused {
+        /// The request file.
+        path: PathBuf,
+        /// The first field that was refused.
+        field: &'static str,
+        /// The request's kind.
+        kind: RequestKind,
+    },
 }
 
 impl From<SaveError> for TreeError {
@@ -890,14 +900,7 @@ impl From<SaveError> for TreeError {
         match error {
             SaveError::Conflict { path } => TreeError::Conflict { path },
             SaveError::Io { path, source } => TreeError::Io { path, source },
-            // Trees carry no kind refusal of their own; the message survives as the detail.
-            SaveError::Refused { path, field, kind } => TreeError::Io {
-                path,
-                source: std::io::Error::other(format!(
-                    "`{field}` cannot be set on {} requests",
-                    kind.label()
-                )),
-            },
+            SaveError::Refused { path, field, kind } => TreeError::Refused { path, field, kind },
         }
     }
 }

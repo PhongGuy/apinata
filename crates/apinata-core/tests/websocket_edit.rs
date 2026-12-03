@@ -4,8 +4,9 @@ use crate::common;
 use crate::websocket_corpus::{expected, normalized, source, staged};
 
 use apinata_core::{
-    Assertion, AuthSpec, BodySpec, Collection, EditError, KeyValue, Param, ParamKind,
-    PostResponseVar, ReplaceScope, RequestFile, RequestKind, SaveError, SearchOptions, WsSettings,
+    Assertion, AuthSpec, BodySpec, Collection, DropTarget, EditError, ItemPath, KeyValue, Param,
+    ParamKind, PostResponseVar, ReplaceScope, RequestFile, RequestKind, SaveError, SearchOptions,
+    TreeError, WsSettings,
 };
 use std::fs;
 
@@ -275,4 +276,92 @@ fn http_requests_pass_the_check_and_refuse_ws_settings() {
     assert!(!r.is_dirty());
     r.set_method("POST");
     r.save().expect("an HTTP request saves as before");
+}
+
+const SEQ_WS: &str =
+    "info:\n  name: ws\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://x.test/ws\n";
+
+fn http_item(name: &str, seq: u64) -> String {
+    format!(
+        "info:\n  name: {name}\n  type: http\n  seq: {seq}\n\nhttp:\n  method: GET\n  url: http://x.test\n"
+    )
+}
+
+/// A collection of `a`, the WebSocket item `ws` and `b`, numbered 1 to 3, with `method` refused on `ws`.
+fn refused_tree() -> (tempfile::TempDir, Collection) {
+    let (a, b) = (http_item("a", 1), http_item("b", 3));
+    let dir = common::write_tree(&[
+        ("opencollection.yml", common::ROOT),
+        ("a.yml", &a),
+        ("ws.yml", SEQ_WS),
+        ("b.yml", &b),
+    ]);
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let ws = ItemPath::new("ws.yml").expect("item path");
+    c.request_mut(&ws).expect("request").set_method("POST");
+    (dir, c)
+}
+
+fn root_order(c: &Collection) -> Vec<String> {
+    let list = c.list_items(None).expect("lists");
+    list.items().iter().map(|i| i.path().to_owned()).collect()
+}
+
+fn is_method_refusal(e: &TreeError) -> bool {
+    matches!(
+        e,
+        TreeError::Refused {
+            field: "method",
+            kind: RequestKind::Websocket,
+            ..
+        }
+    )
+}
+
+#[test]
+fn a_seq_rewrite_over_a_refused_item_fails_as_a_refusal() {
+    let (dir, mut c) = refused_tree();
+    let moved = c.move_item(
+        &ItemPath::new("b.yml").unwrap(),
+        DropTarget::Before(ItemPath::new("a.yml").unwrap()),
+    );
+    let e = moved.expect_err("the WebSocket seq write refuses");
+    assert!(is_method_refusal(&e), "{e:?}");
+    assert!(
+        e.to_string()
+            .ends_with("`method` cannot be set on WebSocket requests"),
+        "{e}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("ws.yml")).unwrap(),
+        SEQ_WS
+    );
+    let disk = Collection::open(dir.path()).expect("reopens");
+    assert_eq!(root_order(&c), root_order(&disk), "memory matches the disk");
+}
+
+#[test]
+fn renaming_a_refused_item_fails_as_a_refusal() {
+    let (dir, mut c) = refused_tree();
+    let e = c
+        .rename(&ItemPath::new("ws.yml").unwrap(), "renamed", false)
+        .expect_err("the name write refuses");
+    assert!(is_method_refusal(&e), "{e:?}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("ws.yml")).unwrap(),
+        SEQ_WS
+    );
+}
+
+#[test]
+fn reverting_clears_the_refusal() {
+    let (dir, mut c) = refused_tree();
+    let path = dir.path().join("ws.yml");
+    c.revert(&path).expect("reverts");
+    let r = c
+        .request_mut(&ItemPath::new("ws.yml").unwrap())
+        .expect("request");
+    assert!(!r.is_dirty());
+    r.save().expect("a reverted request saves");
+    assert_eq!(fs::read_to_string(&path).unwrap(), SEQ_WS);
 }
