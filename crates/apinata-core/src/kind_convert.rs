@@ -202,16 +202,16 @@ impl Collection {
     }
 }
 
-// A conversion to or from WebSocket, to the kind the request already is, or over unsaved
-// edits, is refused.
+// A conversion to the kind the request already is, to or from WebSocket, or over unsaved
+// edits, is refused; the same kind is named first, since it holds for WebSocket too.
 fn refuse(item: &ItemPath, r: &RequestFile, to: RequestKind) -> Result<(), ConvertError> {
     let item = item.clone();
     let from = r.kind();
+    if from == to {
+        return Err(ConvertError::SameKind { item, kind: to });
+    }
     if from == RequestKind::Websocket || to == RequestKind::Websocket {
         return Err(ConvertError::Unsupported { item, from, to });
-    }
-    if r.kind() == to {
-        return Err(ConvertError::SameKind { item, kind: to });
     }
     if r.is_dirty() {
         return Err(ConvertError::Unsaved { item });

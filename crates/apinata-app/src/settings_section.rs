@@ -286,7 +286,7 @@ pub struct SettingsSection {
 impl EventEmitter<SectionEdit> for SettingsSection {}
 
 // Bruno's number rule: digits only, empty is 0; a non-digit or an overflow is refused.
-fn digits<T: std::str::FromStr + Default>(text: &str) -> Option<T> {
+pub(crate) fn digits<T: std::str::FromStr + Default>(text: &str) -> Option<T> {
     if text.is_empty() {
         return Some(T::default());
     }

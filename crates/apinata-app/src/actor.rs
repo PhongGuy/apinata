@@ -2156,6 +2156,8 @@ impl Actor {
                     Edit::Docs(v) => r.set_docs(v),
                     Edit::Script(phase, v) => r.set_script(phase, v),
                     Edit::Tags(v) => r.set_tags(v),
+                    Edit::WsSettings(v) => r.set_ws_settings(v).map_err(failed)?,
+                    Edit::WsMessages(v) => r.set_ws_messages(&v).map_err(failed)?,
                     Edit::Variables(_)
                     | Edit::Color(_)
                     | Edit::Extends(_)

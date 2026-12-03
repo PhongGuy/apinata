@@ -1,5 +1,5 @@
-//! WebSocket and gRPC request files: their rows carry a kind tag and a tooltip, and opening one
-//! says it cannot be opened (WebSocket) or sent (gRPC) yet instead of doing nothing. The file itself is never touched.
+//! WebSocket and gRPC request files carry a kind tag. A WebSocket row opens its item; a gRPC row
+//! has a tooltip, and opening one says it cannot be sent yet. The file itself is never touched.
 
 use crate::support;
 
@@ -11,7 +11,6 @@ use support::*;
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 // A graphql file core cannot read stays an opaque row, but GraphQL is sendable.
 const BROKEN_GRAPHQL: &str = "info:\n  name: Query\n  type: graphql\n  seq: 4\n";
-const WS_NOTE: &str = "WebSocket requests cannot be opened yet. The file is kept as it is.";
 const GRPC_NOTE: &str = "gRPC requests cannot be sent yet. The file is kept as it is.";
 
 fn harness(cx: &mut TestAppContext) -> SidebarHarness {
@@ -71,30 +70,11 @@ fn websocket_and_grpc_rows_show_a_kind_tag(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn hovering_a_websocket_or_grpc_row_says_it_cannot_be_opened_or_sent_yet(cx: &mut TestAppContext) {
+fn hovering_a_grpc_row_says_it_cannot_be_sent_yet(cx: &mut TestAppContext) {
     let h = harness(cx);
-    assert_eq!(tooltip(cx, h.win, "ws.yml").as_deref(), Some(WS_NOTE));
+    assert_eq!(tooltip(cx, h.win, "ws.yml"), None);
     assert_eq!(tooltip(cx, h.win, "rpc.yml").as_deref(), Some(GRPC_NOTE));
     assert_eq!(tooltip(cx, h.win, "query.yml"), None);
-}
-
-#[gpui_kit::test]
-fn clicking_a_websocket_row_says_it_cannot_be_opened_and_keeps_the_file(cx: &mut TestAppContext) {
-    let h = harness(cx);
-    let events = sidebar_events(cx, &h.view);
-    let before = std::fs::read(h.root.join("ws.yml")).unwrap();
-    assert_eq!(note(cx, h.win), None);
-    cx.update_window(h.win, |_, w, cx| w.click(row("ws.yml"), cx))
-        .unwrap();
-    cx.run_until_parked();
-    assert_eq!(note(cx, h.win).as_deref(), Some(WS_NOTE));
-    assert!(events.borrow().is_empty(), "no tab opens");
-    assert_eq!(std::fs::read(h.root.join("ws.yml")).unwrap(), before);
-    assert_eq!(
-        h.view.read_with(cx, |s, cx| s.selected(cx)),
-        Some((h.root.clone(), ip("ws.yml"))),
-        "the row is selected"
-    );
 }
 
 #[gpui_kit::test]
@@ -126,11 +106,11 @@ fn clicking_a_broken_graphql_row_shows_no_unsupported_note(cx: &mut TestAppConte
     assert_eq!(note(cx, h.win), None);
 }
 
-// A WebSocket file the format fully models still opens nothing until the app can show it.
+// A WebSocket file the format fully models is a request row that opens its item.
 const FULL_WS: &str = "info:\n  name: Echo\n  type: websocket\n  seq: 5\n\nwebsocket:\n  url: ws://localhost:8081/ws\n  message:\n    - title: hello\n      selected: true\n      message:\n        type: text\n        data: hi\n  auth: inherit\n";
 
 #[gpui_kit::test]
-fn a_modelled_websocket_file_is_a_ws_row_that_opens_nothing(cx: &mut TestAppContext) {
+fn a_websocket_row_opens_a_tab_without_a_note(cx: &mut TestAppContext) {
     let mut files = sidebar_files();
     files.push(("echo.yml", FULL_WS.to_string()));
     let h = open_sidebar_with(cx, files);
@@ -139,11 +119,15 @@ fn a_modelled_websocket_file_is_a_ws_row_that_opens_nothing(cx: &mut TestAppCont
         "WS"
     );
     let events = sidebar_events(cx, &h.view);
-    let before = std::fs::read(h.root.join("echo.yml")).unwrap();
     cx.update_window(h.win, |_, w, cx| w.click(row("echo.yml"), cx))
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(note(cx, h.win).as_deref(), Some(WS_NOTE));
-    assert!(events.borrow().is_empty(), "no tab opens");
-    assert_eq!(std::fs::read(h.root.join("echo.yml")).unwrap(), before);
+    assert_eq!(note(cx, h.win), None);
+    assert!(
+        events.borrow().iter().any(|e| matches!(
+            e,
+            apinata_app::sidebar::SidebarEvent::OpenItem { path, .. } if *path == ip("echo.yml")
+        )),
+        "the row opens its item"
+    );
 }

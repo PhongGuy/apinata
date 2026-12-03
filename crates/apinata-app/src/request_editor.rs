@@ -75,6 +75,8 @@ use crate::ui::{self, IdItem, IdSelect, RingRoom as _, RingSides};
 use crate::url_unit::{Side, UrlParamsUnit};
 use crate::var_tokens::VarField;
 use crate::workspace::{Workspace, WorkspaceEvent};
+use crate::ws_messages_section::WsMessagesSection;
+use crate::ws_settings_section::WsSettingsSection;
 
 actions!(
     apinata,
@@ -136,7 +138,21 @@ pub enum Section {
     Assertions,
     Docs,
     Settings,
+    Messages,
 }
+
+// The sections a WebSocket request shows: its messages first, and nothing it never sends.
+const WS_SECTIONS: [Section; 6] = [
+    Section::Messages,
+    Section::Headers,
+    Section::Auth,
+    Section::Vars,
+    Section::Docs,
+    Section::Settings,
+];
+
+// One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
+const SECTION_IDS: usize = Section::Messages as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -164,6 +180,15 @@ impl Section {
             Section::Assertions => "Assertions",
             Section::Docs => "Docs",
             Section::Settings => "Settings",
+            Section::Messages => "Messages",
+        }
+    }
+
+    /// The sections a request of `kind` shows, in tab order.
+    pub fn for_kind(kind: RequestKind) -> &'static [Section] {
+        match kind {
+            RequestKind::Websocket => &WS_SECTIONS,
+            _ => &Section::ALL,
         }
     }
 
@@ -175,10 +200,12 @@ impl Section {
         }
     }
 
-    /// The section a new editor opens on: a GraphQL request's query, otherwise its params.
+    /// The section a new editor opens on: a GraphQL request's query, a WebSocket request's
+    /// messages, otherwise its params.
     pub fn first_for(kind: RequestKind) -> Section {
         match kind {
             RequestKind::Graphql => Section::Body,
+            RequestKind::Websocket => Section::Messages,
             _ => Section::Params,
         }
     }
@@ -245,6 +272,8 @@ pub struct RequestEditor {
     auth: Entity<AuthSection>,
     assertions: Entity<AssertionsSection>,
     settings: Entity<SettingsSection>,
+    ws_messages: Entity<WsMessagesSection>,
+    ws_settings: Entity<WsSettingsSection>,
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
@@ -290,7 +319,7 @@ pub struct RequestEditor {
     // Keeps the section tab that holds keyboard focus in view, apart from the chosen one.
     section_focus_reveal: ui::Reveal,
     section_fades: ui::StripFades,
-    // A focus marker under each section tab, indexed like `Section::ALL`.
+    // A focus marker under each section tab, indexed by `Section as usize`.
     section_markers: Vec<FocusHandle>,
     pinned: bool,
     unit: UrlParamsUnit,
@@ -340,13 +369,15 @@ enum PartInputs {
     // The method shown (the select's setters do not notify, so a reload's method must),
     // whether the custom field stands in for the picker, and whether a refused verb marks
     // it (the icon appears or clears without the part notifying).
-    Method(Option<SharedString>, bool, bool),
+    // The request kind leads: a WebSocket request shows its tag in the picker's place.
+    Method(RequestKind, Option<SharedString>, bool, bool),
     Breadcrumb(Option<Crumbs>),
     // Whether the URL is locked, and the variable set (identity and revision) it tints from.
     Url(bool, Option<(Same<VariableSet>, u64)>),
-    // Whether Save shows, which of Send, Cancel and Stop the slot holds, whether the
-    // buttons last laid out on their own line, and the undefined names the badge lists.
-    Buttons(bool, u8, bool, Vec<SharedString>),
+    // The request kind (a WebSocket request has no Send), whether Save shows, which of Send,
+    // Cancel and Stop the slot holds, whether the buttons last laid out on their own line,
+    // and the undefined names the badge lists.
+    Buttons(RequestKind, bool, u8, bool, Vec<SharedString>),
     // The request kind, the shown section, and each section's count and mode mark.
     Sections(
         RequestKind,
@@ -496,6 +527,8 @@ impl RequestEditor {
         let default_headers = cx.new(|cx| DefaultHeadersSection::new(window, cx));
         let inherited_headers = cx.new(|cx| InheritedHeadersSection::new(window, cx));
         let docs = cx.new(|cx| DocsSection::new(window, cx));
+        let ws_messages = cx.new(|cx| WsMessagesSection::new(window, cx));
+        let ws_settings = cx.new(|cx| WsSettingsSection::new(window, cx));
         let script = cx.new(|cx| {
             ScriptSection::new(
                 &[
@@ -704,6 +737,9 @@ impl RequestEditor {
                 &response_body,
                 window,
                 |this, _, e: &crate::body_view::SchemaTest, window, cx| {
+                    if this.kind(cx) == RequestKind::Websocket {
+                        return;
+                    }
                     let tests = this.script.read(cx).code(ScriptPhase::Tests).cloned();
                     let current = tests.map(|c| c.read(cx).value().to_string());
                     let current = current.unwrap_or_default();
@@ -724,6 +760,14 @@ impl RequestEditor {
             ),
             cx.subscribe_in(&settings, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit, cx);
+                on_edit(this, e, lags, cx)
+            }),
+            cx.subscribe_in(&ws_messages, window, move |this, section, e, _, cx| {
+                let lags = section.read(cx).lags(&e.edit);
+                on_edit(this, e, lags, cx)
+            }),
+            cx.subscribe_in(&ws_settings, window, move |this, section, e, _, cx| {
+                let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
             }),
             cx.subscribe_in(&default_headers, window, move |this, section, e, _, cx| {
@@ -786,6 +830,8 @@ impl RequestEditor {
             auth,
             assertions,
             settings,
+            ws_messages,
+            ws_settings,
             docs,
             script,
             send_model,
@@ -816,8 +862,7 @@ impl RequestEditor {
             section_reveal: ui::Reveal::whole_at_left(),
             section_focus_reveal: ui::Reveal::default(),
             section_fades: ui::StripFades::default(),
-            section_markers: Section::ALL
-                .iter()
+            section_markers: (0..SECTION_IDS)
                 .map(|_| ui::tab_marker_handle(cx))
                 .collect(),
             pinned: false,
@@ -944,6 +989,9 @@ impl RequestEditor {
 
     // Sends as `send` does; a sign-in dialog the send opens hands focus to `opener` on closing.
     fn send_from(&mut self, opener: Option<WeakFocusHandle>, cx: &mut Context<Self>) {
+        if self.kind(cx) == RequestKind::Websocket {
+            return;
+        }
         // A hover card left open would sit over the response that is about to arrive.
         self.graphql.update(cx, |g, cx| g.close_hovers(cx));
         if self.cancel_running(cx) {
@@ -1011,7 +1059,8 @@ impl RequestEditor {
         self.method.read(cx).focus_handle(cx)
     }
 
-    /// The section tab holding keyboard focus, as an index into [`Section::ALL`], as last drawn.
+    /// The section tab holding keyboard focus, as `Section as usize` (on an HTTP or GraphQL
+    /// request its index into [`Section::ALL`]), as last drawn.
     pub fn focused_section(&self, window: &Window, cx: &App) -> Option<usize> {
         ui::focused_tab(&self.section_markers, window, cx)
     }
@@ -1128,6 +1177,16 @@ impl RequestEditor {
         &self.settings
     }
 
+    /// The Messages section of a WebSocket tab.
+    pub fn ws_messages(&self) -> &Entity<WsMessagesSection> {
+        &self.ws_messages
+    }
+
+    /// The Settings section of a WebSocket tab.
+    pub fn ws_settings(&self) -> &Entity<WsSettingsSection> {
+        &self.ws_settings
+    }
+
     /// The docs section.
     pub fn docs(&self) -> &Entity<DocsSection> {
         &self.docs
@@ -1139,7 +1198,8 @@ impl RequestEditor {
     }
 
     /// Inserts `snippet` at the caret of the `phase` script editor, one undo step like the
-    /// Schema test. Shows that editor; false when it is missing or locked.
+    /// Schema test. Shows that editor; false when it is missing or locked,
+    /// or on a WebSocket request, which runs no scripts.
     pub fn insert_snippet(
         &mut self,
         phase: ScriptPhase,
@@ -1147,6 +1207,9 @@ impl RequestEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.kind(cx) == RequestKind::Websocket {
+            return false;
+        }
         let view = self.script.clone();
         let Some(text) = view.read(cx).snippet_text(phase, snippet, cx) else {
             return false;
@@ -1544,7 +1607,7 @@ impl RequestEditor {
     }
 
     // The kind of the request shown; HTTP until its snapshot arrives.
-    fn kind(&self, cx: &App) -> RequestKind {
+    pub(crate) fn kind(&self, cx: &App) -> RequestKind {
         self.view(cx).map_or(RequestKind::Http, |v| v.kind)
     }
 
@@ -1980,6 +2043,7 @@ impl RequestEditor {
         self.auth.update(cx, |a, cx| a.end_typing(window, cx));
         self.script.update(cx, |s, cx| s.end_typing(window, cx));
         self.settings.update(cx, |s, cx| s.end_typing(window, cx));
+        (self.ws_settings).update(cx, |s, cx| s.end_typing(window, cx));
         let graphql = self.graphql.read(cx);
         let editors = [
             self.body.read(cx).code().clone(),
@@ -2005,6 +2069,11 @@ impl RequestEditor {
             return;
         };
         self.clear_stale_error(&root, &item, &view, cx);
+        // A late snapshot or a reload can change the kind; a section the new kind lacks gives
+        // way to the kind's first, so the strip and the body always agree.
+        if !Section::for_kind(view.kind).contains(&self.section) {
+            self.show(Section::first_for(view.kind), cx);
+        }
         self.note_loaded(&root, cx);
         let saved =
             |&(dirty, reloaded): &(bool, u64)| (dirty && !view.dirty) || reloaded != view.reloaded;
@@ -2086,6 +2155,16 @@ impl RequestEditor {
         if !self.busy(Field::Docs, cx) {
             self.docs.update(cx, |s, cx| s.load(&view.docs, window, cx));
         }
+        if let Some(w) = view.ws.as_ref()
+            && !self.busy(Field::WsMessages, cx)
+        {
+            (self.ws_messages).update(cx, |s, cx| s.load(&w.messages, window, cx));
+        }
+        if let Some(w) = view.ws.as_ref()
+            && !self.busy(Field::WsSettings, cx)
+        {
+            (self.ws_settings).update(cx, |s, cx| s.load(w.settings, window, cx));
+        }
         // The two scripts load together, so an edit in flight in either holds both back; the
         // tests load on their own.
         let mut phases = Vec::new();
@@ -2102,7 +2181,7 @@ impl RequestEditor {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 13] = [
+const LOADED_ALONE: [Field; 15] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2116,6 +2195,8 @@ const LOADED_ALONE: [Field; 13] = [
     Field::Tags,
     Field::Docs,
     Field::ScriptTests,
+    Field::WsMessages,
+    Field::WsSettings,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -2162,6 +2243,8 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
             Edit::Auth(view.auth.clone())
         }
         Edit::Script(phase, _) => Edit::Script(*phase, view.scripts.get(*phase).to_string()),
+        Edit::WsMessages(_) => Edit::WsMessages(view.ws.as_ref()?.messages.clone()),
+        Edit::WsSettings(_) => Edit::WsSettings(view.ws.as_ref()?.settings),
         _ => return None,
     })
 }
@@ -2680,6 +2763,7 @@ impl Render for RequestEditor {
                     .text_color(cx.theme().danger)
                     .child(message)
             }))
+            .children(self.ws_scripts_note(cx))
             .child(sections)
             .child(
                 div()
@@ -2812,7 +2896,10 @@ impl Render for RequestEditor {
                 .test_support()
                 .when(horizontal, |d| d.ring_room(RingSides::TOP))
                 .when(horizontal, |d| d.h_full())
-                .child(response_strip(horizontal, window, cx));
+                .child(match self.kind(cx) {
+                    RequestKind::Websocket => ws_log(horizontal, cx).into_any_element(),
+                    _ => response_strip(horizontal, window, cx).into_any_element(),
+                });
             let (column, strip_pane) = match horizontal {
                 true => (h_flex(), response_pane.w_auto()),
                 false => (v_flex(), response_pane.h_auto()),
@@ -2878,6 +2965,7 @@ impl RequestEditor {
     fn chrome_inputs(&self, part: ChromePart, cx: &App) -> PartInputs {
         match part {
             ChromePart::Method => PartInputs::Method(
+                self.kind(cx),
                 self.method(cx),
                 self.custom_open,
                 self.custom_error.is_some(),
@@ -2888,6 +2976,7 @@ impl RequestEditor {
                 self.variables.as_ref().map(|v| (Same::of(v), v.revision())),
             ),
             ChromePart::Buttons => PartInputs::Buttons(
+                self.kind(cx),
                 self.save_shown(cx),
                 self.slot_now(cx),
                 self.buttons_wrapped.get(),
@@ -2896,7 +2985,7 @@ impl RequestEditor {
             ChromePart::Sections => PartInputs::Sections(
                 self.kind(cx),
                 self.section,
-                Section::ALL
+                Section::for_kind(self.kind(cx))
                     .iter()
                     .map(|&s| (self.section_count(s, cx), self.section_mark(s, cx)))
                     .collect(),
@@ -2916,6 +3005,7 @@ impl RequestEditor {
                 Some(crumbs) => self.breadcrumb(crumbs, window, cx),
                 None => Empty.into_any_element(),
             },
+            ChromePart::Method if self.kind(cx) == RequestKind::Websocket => ws_tag(cx),
             ChromePart::Method if !self.custom_open => div()
                 .w_full()
                 .child(
@@ -2969,8 +3059,11 @@ impl RequestEditor {
                     .children(unverified)
                     .children(badge)
                     .children(lead)
-                    .child(self.send_button(window, cx))
-                    .child(self.generate_code_button(cx))
+                    // Neither sending nor code generation applies to a WebSocket request.
+                    .when(self.kind(cx) != RequestKind::Websocket, |d| {
+                        d.child(self.send_button(window, cx))
+                            .child(self.generate_code_button(cx))
+                    })
                     .children(trail)
                     .into_any_element()
             }
@@ -3721,6 +3814,32 @@ impl RequestEditor {
         Some(banner.into_any_element())
     }
 
+    // A WebSocket request never runs its scripts, so any it holds earns a note under the URL
+    // bar whatever section is open; blank code is no script.
+    fn ws_scripts_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.view(cx)?;
+        let s = &view.scripts;
+        let any = [&s.pre_request, &s.post_response, &s.tests]
+            .iter()
+            .any(|code| !code.trim().is_empty());
+        if view.kind != RequestKind::Websocket || !any {
+            return None;
+        }
+        let text = "Scripts and tests do not run on WebSocket requests.";
+        Some(
+            div()
+                .id("ws-scripts-note")
+                .aria_label(text)
+                .test_support()
+                .flex_none()
+                .w_full()
+                .text_size(style::TEXT_SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
     // A hand-set header the auth writes over when sending is named above the table, so the
     // value shown is never mistaken for the one sent.
     fn headers_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3866,9 +3985,13 @@ impl RequestEditor {
         let this = cx.entity();
         // A counted section shows its enabled rows beside the label (nothing for zero);
         // the other sections instead show a muted dot naming what they hold.
+        // The strip holds the kind's sections, so clicks, the menu, fades and reveal speak in
+        // strip positions; each tab's ids and focus marker stay keyed by its section.
         let kind = self.kind(cx);
-        let selected = self.section as usize;
-        let tabs = Section::ALL.iter().enumerate().map(|(ix, &s)| {
+        let list = Section::for_kind(kind);
+        let selected = self.strip_position(cx);
+        let tabs = list.iter().map(|&s| {
+            let ix = s as usize;
             let tab = ui::section_tab(
                 &SECTION_TAB_IDS,
                 ix,
@@ -3890,14 +4013,11 @@ impl RequestEditor {
             .selected_index(selected)
             .children(tabs)
             .when(overflows, |bar| {
-                let labels = Section::ALL
-                    .iter()
-                    .map(|s| s.label_for(kind).into())
-                    .collect();
+                let labels = list.iter().map(|s| s.label_for(kind).into()).collect();
                 bar.suffix(ui::strip_overflow(
                     "section-overflow",
                     labels,
-                    self.section as usize,
+                    selected,
                     move |ix, _, cx| editor.update(cx, |e, cx| e.show_section(ix, cx)),
                     cx,
                 ))
@@ -3912,18 +4032,20 @@ impl RequestEditor {
             .children(self.section_fades.render(
                 "section-strip",
                 &self.section_scroll,
-                Section::ALL.len(),
+                list.len(),
                 cx,
             ))
             .child(ui::overflow_watch(&self.section_scroll, overflows))
-            .child(self.section_reveal.watch_strip(
-                &self.section_scroll,
-                self.section as usize,
-                Section::ALL.len(),
-            ))
+            .child(
+                self.section_reveal
+                    .watch_strip(&self.section_scroll, selected, list.len()),
+            )
             .children(
-                self.section_focus_reveal
-                    .watch_focused(&self.section_scroll, self.focused_section(window, cx)),
+                self.section_focus_reveal.watch_focused(
+                    &self.section_scroll,
+                    self.focused_section(window, cx)
+                        .and_then(|id| list.iter().position(|s| *s as usize == id)),
+                ),
             )
     }
 
@@ -4016,17 +4138,15 @@ impl RequestEditor {
     }
 
     /// Shows the section `step` places from the current one, wrapping at either end. Every
-    /// section is always in the strip, so the cycle is [`Section::ALL`].
+    /// section of the request's kind is always in the strip, so the cycle is
+    /// [`Section::for_kind`].
     ///
     /// When focus sat inside the section being left, it moves to the section body, which stays
     /// mounted, since the focused control unmounts and key dispatch would lose its path.
     pub fn step_section(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let inside = self.section_body_focus.contains_focused(window, cx);
-        let n = Section::ALL.len() as isize;
-        let at = Section::ALL
-            .iter()
-            .position(|s| *s == self.section)
-            .unwrap_or(0) as isize;
+        let n = Section::for_kind(self.kind(cx)).len() as isize;
+        let at = self.strip_position(cx) as isize;
         let ix = (at + step).rem_euclid(n) as usize;
         self.show_section(ix, cx);
         if inside {
@@ -4040,22 +4160,36 @@ impl RequestEditor {
 
     /// Shows `section` under the URL bar.
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
-        if let Some(ix) = Section::ALL.iter().position(|s| *s == section) {
+        let list = Section::for_kind(self.kind(cx));
+        if let Some(ix) = list.iter().position(|s| *s == section) {
             self.show_section(ix, cx);
         }
     }
 
+    // Shows the section at strip position `ix` of this request's kind.
     fn show_section(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.section != Section::ALL[ix] {
+        let Some(&section) = Section::for_kind(self.kind(cx)).get(ix) else {
+            return;
+        };
+        if self.section != section {
             self.body_scroll.set_offset(Point::default());
         }
-        self.section = Section::ALL[ix];
+        self.section = section;
         cx.notify();
+    }
+
+    // Where the shown section sits in the strip; the first tab when the kind has no such section.
+    fn strip_position(&self, cx: &App) -> usize {
+        Section::for_kind(self.kind(cx))
+            .iter()
+            .position(|s| *s == self.section)
+            .unwrap_or(0)
     }
 
     // Each section sits in a wrapper whose id scopes the ids of its controls; Vars heads its
     // table Pre-request and adds the Post-response block under it.
     fn section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let websocket = self.kind(cx) == RequestKind::Websocket;
         let (id, view): (&'static str, AnyView) = match self.section {
             Section::Params => {
                 return div()
@@ -4079,7 +4213,10 @@ impl RequestEditor {
                     .children(self.content_type_notice(cx))
                     .child(self.headers.clone())
                     .child(self.inherited_headers.clone())
-                    .child(div().mt(style::SPACE_3).child(self.default_headers.clone()))
+                    // The default-header switches write an HTTP setting a WebSocket file lacks.
+                    .when(!websocket, |d| {
+                        d.child(div().mt(style::SPACE_3).child(self.default_headers.clone()))
+                    })
                     .into_any_element();
             }
             Section::Auth => ("auth", self.auth.clone().into()),
@@ -4087,12 +4224,14 @@ impl RequestEditor {
             Section::Script => ("script", self.script.clone().into()),
             Section::Assertions => ("assertions", self.assertions.clone().into()),
             Section::Docs => ("docs", self.docs.clone().into()),
+            Section::Settings if websocket => ("settings", self.ws_settings.clone().into()),
             Section::Settings => ("settings", self.settings.clone().into()),
+            Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
             self.section,
-            Section::Body | Section::Script | Section::Docs
+            Section::Body | Section::Script | Section::Docs | Section::Messages
         );
         let notice = (self.section == Section::Body)
             .then(|| self.content_type_notice(cx))
@@ -4104,7 +4243,8 @@ impl RequestEditor {
             .when(fills, |d| d.flex().flex_col().flex_1())
             .children(notice)
             .child(view);
-        if self.section != Section::Vars {
+        // Core refuses post-response variables on a WebSocket request, so it shows none.
+        if self.section != Section::Vars || websocket {
             return body.into_any_element();
         }
         v_flex()
@@ -4142,6 +4282,38 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || matches!(s.timeout, Timeout::Millis(_))
         || s.verify_tls != d.verify_tls
         || s.http_version != d.http_version
+}
+
+// The method slot of a WebSocket request: a fixed tag, since it has no method to pick.
+fn ws_tag(cx: &App) -> AnyElement {
+    div()
+        .id("ws-tag")
+        .test_support()
+        .w_full()
+        .h(style::ROW_HEIGHT)
+        .flex()
+        .items_center()
+        .px(style::SPACE_2)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_color(ui::method_class("WS").color(cx))
+        .child("WS")
+        .into_any_element()
+}
+
+// The response area of a WebSocket request until it can connect: a quiet strip saying so.
+fn ws_log(horizontal: bool, cx: &App) -> impl IntoElement {
+    let strip = match horizontal {
+        true => v_flex().w(style::RESPONSE_STRIP_WIDTH).h_full(),
+        false => h_flex().w_full().h(style::ROW_HEIGHT).items_center(),
+    };
+    strip
+        .id("ws-log")
+        .test_support()
+        .flex_none()
+        .px(style::SPACE_2)
+        .text_size(style::TEXT_SMALL)
+        .text_color(cx.theme().muted_foreground)
+        .child("Not connected")
 }
 
 const SECTION_TAB_IDS: ui::SectionTabIds = ui::SectionTabIds {

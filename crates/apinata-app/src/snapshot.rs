@@ -52,8 +52,6 @@ pub enum RowKind {
 /// A request type whose files the app lists and keeps but cannot send yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A `websocket` request.
-    WebSocket,
     /// A `grpc` request.
     Grpc,
 }
@@ -62,7 +60,6 @@ impl Unsupported {
     /// The kind a file's `info.type` names; other types, GraphQL among them, are `None`.
     pub fn from_type(kind: &str) -> Option<Self> {
         match kind {
-            "websocket" => Some(Unsupported::WebSocket),
             "grpc" => Some(Unsupported::Grpc),
             _ => None,
         }
@@ -71,7 +68,6 @@ impl Unsupported {
     /// The short tag its row shows in the method column.
     pub fn tag(self) -> &'static str {
         match self {
-            Unsupported::WebSocket => "WS",
             Unsupported::Grpc => "gRPC",
         }
     }
@@ -79,7 +75,6 @@ impl Unsupported {
     /// The request type's own name, such as "gRPC".
     pub fn kind_name(self) -> &'static str {
         match self {
-            Unsupported::WebSocket => "WebSocket",
             Unsupported::Grpc => "gRPC",
         }
     }
@@ -93,9 +88,6 @@ impl Unsupported {
     /// What its row's tooltip and the note on opening it say.
     pub fn notice(self) -> &'static str {
         match self {
-            Unsupported::WebSocket => {
-                "WebSocket requests cannot be opened yet. The file is kept as it is."
-            }
             Unsupported::Grpc => "gRPC requests cannot be sent yet. The file is kept as it is.",
         }
     }
@@ -163,6 +155,16 @@ pub struct RequestView {
     pub snapshot: Option<Arc<apinata_core::DraftSnapshot>>,
     /// Whether `snapshot` blanked a literal credential.
     pub blanks_credentials: bool,
+    /// Settings and messages of a WebSocket request; `None` for HTTP and GraphQL.
+    pub ws: Option<WsView>,
+}
+
+/// The WebSocket-only parts of a request, as the editor shows them.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(missing_docs)]
+pub struct WsView {
+    pub settings: apinata_core::WsSettings,
+    pub messages: Vec<apinata_core::WsMessage>,
 }
 
 /// The code of each script phase, as the file holds it.
@@ -622,22 +624,6 @@ impl Walk<'_> {
                     self.folders.insert(path, view);
                     self.folder(sub, depth + 1);
                 }
-                // A WebSocket request keeps the row of an item that cannot open yet, with no view.
-                Sibling::Request(request) if request.kind() == RequestKind::Websocket => {
-                    self.rows.push(Row {
-                        disk: mark(
-                            self.changed,
-                            &Target::Request(path.clone()),
-                            request.disk_state().into(),
-                        ),
-                        path,
-                        kind: RowKind::Opaque,
-                        name: request.name().to_owned(),
-                        depth,
-                        dirty: request.is_dirty(),
-                        unsupported: Some(Unsupported::WebSocket),
-                    })
-                }
                 Sibling::Request(request) => {
                     let view = self.request(&path, request);
                     self.rows.push(Row {
@@ -710,13 +696,24 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         own => own,
     };
     let auth_header = effective.sets_header().map(str::to_owned);
+    // A WebSocket request keeps no params block, so none are derived from its URL query.
+    let websocket = r.kind() == RequestKind::Websocket;
+    let (params, query_mismatch) = if websocket {
+        (Vec::new(), None)
+    } else {
+        (r.shown_params(), r.query_mismatch())
+    };
+    let ws = websocket.then(|| WsView {
+        settings: r.ws_settings(),
+        messages: r.ws_messages(),
+    });
     RequestView {
         name: r.name().to_owned(),
         kind: r.kind(),
         method: r.method().to_owned(),
         url: r.url().to_owned(),
-        params: r.shown_params(),
-        query_mismatch: r.query_mismatch(),
+        params,
+        query_mismatch,
         headers: r.headers(),
         body: r.body(),
         auth,
@@ -739,6 +736,7 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         examples: r.examples(),
         snapshot,
         blanks_credentials,
+        ws,
     }
 }
 

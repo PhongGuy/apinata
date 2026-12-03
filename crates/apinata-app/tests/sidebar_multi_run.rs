@@ -21,7 +21,7 @@ fn run_count_expands_folders_from_the_snapshot_rows() {
         ("f/g/folder.yml", &folder("G")),
         ("f/g/y.yml", &request("Y", "http://x/y")),
         ("a.yml", &request("A", "http://x/a")),
-        ("w.yml", SOCKET),
+        ("w.yml", GREETER),
     ]);
     let c = SnapshotCache::new().build(&Collection::open(dir.path()).unwrap());
     let k = |p: &str| SelKey::new(dir.path(), ip(p));
@@ -41,7 +41,7 @@ fn unpicked_rows_are_those_a_selected_folder_carries_along() {
         ("f/g/folder.yml", &folder("G")),
         ("f/g/y.yml", &request("Y", "http://x/y")),
         ("a.yml", &request("A", "http://x/a")),
-        ("w.yml", SOCKET),
+        ("w.yml", GREETER),
     ]);
     let c = SnapshotCache::new().build(&Collection::open(dir.path()).unwrap());
     let k = |p: &str| SelKey::new(dir.path(), ip(p));
@@ -331,7 +331,7 @@ fn run_items_strips_the_root_and_opaque_rows_and_keeps_sidebar_order() {
         ("f/folder.yml", &folder("F")),
         ("f/x.yml", &request("X", "http://x/x")),
         ("a.yml", &request("A", "http://x/a")),
-        ("w.yml", SOCKET),
+        ("w.yml", GREETER),
     ]);
     let c = SnapshotCache::new().build(&Collection::open(dir.path()).unwrap());
     let k = |p: &str| SelKey::new(dir.path(), ip(p));

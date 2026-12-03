@@ -81,7 +81,7 @@ fn loss_ask(to: RequestKind, preview: &ConversionPreview) -> Ask {
         .collect::<Vec<_>>()
         .join(" ");
     Ask {
-        title: format!("Convert to {}?", kind_name(to)).into(),
+        title: format!("Convert to {}?", to.label()).into(),
         detail: Some(detail.into()),
         choices: vec![
             Choice {
@@ -142,18 +142,12 @@ fn run(
         .detach();
 }
 
-fn kind_name(kind: RequestKind) -> &'static str {
+/// The kind a request of `kind` converts to; a WebSocket request converts to nothing.
+pub fn other_kind(kind: RequestKind) -> Option<RequestKind> {
     match kind {
-        RequestKind::Graphql => "GraphQL",
-        _ => "HTTP",
-    }
-}
-
-/// The kind a request of `kind` converts to.
-pub fn other_kind(kind: RequestKind) -> RequestKind {
-    match kind {
-        RequestKind::Graphql => RequestKind::Http,
-        _ => RequestKind::Graphql,
+        RequestKind::Http => Some(RequestKind::Graphql),
+        RequestKind::Graphql => Some(RequestKind::Http),
+        _ => None,
     }
 }
 
@@ -164,7 +158,7 @@ fn converted(
     item: ItemPath,
     done: KindConversion,
 ) -> Notification {
-    let message = std::iter::once(format!("Converted to {}.", kind_name(done.kind())))
+    let message = std::iter::once(format!("Converted to {}.", done.kind().label()))
         .chain(done.dropped().iter().cloned())
         .chain(done.notes().iter().cloned())
         .collect::<Vec<_>>()

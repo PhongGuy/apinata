@@ -55,6 +55,10 @@ pub enum Field {
     Network,
     /// The collection's request presets.
     Presets,
+    /// A WebSocket request's timeout and keep-alive interval.
+    WsSettings,
+    /// A WebSocket request's saved messages, as one list.
+    WsMessages,
 }
 
 /// A new value for one field of a target.
@@ -86,6 +90,10 @@ pub enum Edit {
     /// A script phase's code; blank removes it.
     Script(ScriptPhase, String),
     Tags(Vec<String>),
+    /// A WebSocket request's settings.
+    WsSettings(apinata_core::WsSettings),
+    /// A WebSocket request's whole message list, so undo restores it as one value.
+    WsMessages(Vec<apinata_core::WsMessage>),
     Variables(Vec<EnvVariable>),
     Color(Option<String>),
     Extends(Option<String>),
@@ -191,6 +199,8 @@ impl Edit {
             Edit::Script(ScriptPhase::PostResponse, _) => Field::ScriptPostResponse,
             Edit::Script(..) => Field::ScriptTests,
             Edit::Tags(_) => Field::Tags,
+            Edit::WsSettings(_) => Field::WsSettings,
+            Edit::WsMessages(_) => Field::WsMessages,
             Edit::Variables(_) => Field::Variables,
             Edit::Color(_) => Field::Color,
             Edit::Extends(_) => Field::Extends,

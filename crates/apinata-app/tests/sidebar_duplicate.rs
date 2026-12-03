@@ -123,14 +123,16 @@ fn duplicating_a_folder_copies_its_nested_folders_and_their_requests(cx: &mut Te
 
 #[gpui_kit::test]
 fn duplicate_on_an_opaque_row_copies_the_item(cx: &mut TestAppContext) {
-    let h = open_sidebar(cx);
-    duplicate(cx, h.win, "ws.yml", NodeKind::Opaque);
-    let text = std::fs::read_to_string(h.root.join("Socket copy.yml")).unwrap();
-    assert!(text.contains("name: Socket copy\n"), "{text}");
-    assert!(text.contains("type: websocket\n"), "{text}");
+    let mut files = sidebar_files();
+    files.push(("rpc.yml", GREETER.to_string()));
+    let h = open_sidebar_with(cx, files);
+    duplicate(cx, h.win, "rpc.yml", NodeKind::Opaque);
+    let text = std::fs::read_to_string(h.root.join("Greeter copy.yml")).unwrap();
+    assert!(text.contains("name: Greeter copy\n"), "{text}");
+    assert!(text.contains("type: grpc\n"), "{text}");
     assert_eq!(
         h.view.read_with(cx, |s, cx| s.selected(cx)),
-        Some((h.root.clone(), ip("Socket copy.yml")))
+        Some((h.root.clone(), ip("Greeter copy.yml")))
     );
 }
 

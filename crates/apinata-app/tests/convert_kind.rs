@@ -342,3 +342,61 @@ fn a_file_that_changes_while_the_dialog_is_open_is_not_converted(cx: &mut TestAp
     assert_eq!(kind(cx, &s, "t.yml"), RequestKind::Http);
     assert_eq!(toasts(cx, &s), 1, "the refusal is toasted");
 }
+
+#[gpui_kit::test]
+fn a_websocket_row_offers_no_conversion(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", HTTP),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.right_click(row("w.yml"), cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    let labels = cx.update_window(s.win, |_, w, _| menu_labels(w)).unwrap();
+    assert!(
+        !labels.iter().flatten().any(|l| l.starts_with("Convert to")),
+        "{labels:?}"
+    );
+    cx.simulate_keystrokes(s.win, "escape");
+    assert_eq!(convert_label(cx, &s, "a.yml"), "Convert to GraphQL");
+}
+
+// The row menu's labels for `rel`, read with the menu open and then closed again.
+fn row_menu(cx: &mut TestAppContext, s: &Started, rel: &str) -> Vec<String> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.right_click(row(rel), cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    let labels = cx.update_window(s.win, |_, w, _| menu_labels(w)).unwrap();
+    cx.simulate_keystrokes(s.win, "escape");
+    frame(cx, s.win);
+    labels.into_iter().flatten().collect()
+}
+
+#[gpui_kit::test]
+fn a_websocket_row_offers_no_curl_or_code(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", HTTP),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    let offered = |labels: &[String], e: MenuEntry| labels.iter().any(|l| l == e.label());
+    let socket = row_menu(cx, &s, "w.yml");
+    assert!(!socket.is_empty());
+    let http = row_menu(cx, &s, "a.yml");
+    for entry in [MenuEntry::CopyAsCurl, MenuEntry::GenerateCode] {
+        assert!(
+            !offered(&socket, entry),
+            "{entry:?} on a WebSocket row: {socket:?}"
+        );
+        assert!(offered(&http, entry), "{entry:?} on an HTTP row: {http:?}");
+    }
+}

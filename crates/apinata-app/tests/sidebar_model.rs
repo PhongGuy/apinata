@@ -84,7 +84,7 @@ fn nodes_nest_the_rows_under_their_collection() {
             s("0:users/admin/create.yml", NodeKind::Request, false),
             s("0:users/list.yml", NodeKind::Request, false),
             s("0:health.yml", NodeKind::Request, false),
-            s("0:ws.yml", NodeKind::Opaque, false),
+            s("0:ws.yml", NodeKind::Request, false),
             s("0::0", NodeKind::Invalid, false),
         ]
     );
@@ -93,7 +93,7 @@ fn nodes_nest_the_rows_under_their_collection() {
     assert_eq!(find(&nodes, "0:users").name, "Users");
     assert_eq!(find(&nodes, "0:health.yml").method.as_deref(), Some("GET"));
     assert_eq!(find(&nodes, "0:health.yml").path, ip("health.yml"));
-    assert_eq!(find(&nodes, "0:ws.yml").method, None);
+    assert_eq!(find(&nodes, "0:ws.yml").method.as_deref(), Some("WS"));
     assert!(find(&nodes, "0::0").name.starts_with("broken.yml"));
 }
 
@@ -185,7 +185,7 @@ fn the_filter_keeps_matching_requests_and_expands_their_folders() {
         flat(&build(&input, &[], &none, "sock", None)),
         [
             s("0:", NodeKind::Collection, true),
-            s("0:ws.yml", NodeKind::Opaque, false)
+            s("0:ws.yml", NodeKind::Request, false)
         ]
     );
     assert_eq!(flat(&build(&input, &[], &none, "zzz", None)), Vec::new());

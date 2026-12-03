@@ -895,3 +895,44 @@ fn draft_commands_need_a_selected_draft_row(cx: &mut TestAppContext) {
     select_in_tree(cx, &s, row(&draft));
     assert!(palette_lists(cx, &s, save) && palette_lists(cx, &s, close));
 }
+
+#[gpui_kit::test]
+fn a_websocket_tab_offers_no_conversion(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "w.yml");
+    frame(cx, s.win);
+    assert!(!palette_lists(cx, &s, label("request.convert_to_graphql")));
+    assert!(!palette_lists(cx, &s, label("request.convert_to_http")));
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    assert!(
+        palette_lists(cx, &s, label("request.convert_to_graphql")),
+        "an HTTP tab still converts"
+    );
+}
+
+#[gpui_kit::test]
+fn a_websocket_tab_offers_no_curl_or_code(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    let (curl, code) = (
+        label("request.copy_as_curl"),
+        label("request.generate_code"),
+    );
+    open_tab(cx, &s.ws, &s.root, "w.yml");
+    frame(cx, s.win);
+    assert!(!palette_lists(cx, &s, curl), "no curl for a WebSocket tab");
+    assert!(!palette_lists(cx, &s, code), "no code for a WebSocket tab");
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    assert!(palette_lists(cx, &s, curl) && palette_lists(cx, &s, code));
+}

@@ -197,6 +197,16 @@ impl RequestFile {
         self.edit_ws_message(index, |messages| messages[index].data = data.to_owned())
     }
 
+    /// Replace the messages with `messages`, written by the reference rule (flat for one
+    /// untitled message with content, else a list). `WrongKind` for anything but WebSocket;
+    /// a list equal to `ws_messages()` changes nothing and leaves the file clean.
+    pub fn set_ws_messages(&mut self, messages: &[WsMessage]) -> Result<(), EditError> {
+        if self.ws_messages_for_edit()? != messages {
+            self.write_ws_messages(messages);
+        }
+        Ok(())
+    }
+
     /// The messages, or `WrongKind` for anything but a WebSocket request.
     fn ws_messages_for_edit(&self) -> Result<Vec<WsMessage>, EditError> {
         let kind = self.kind();
