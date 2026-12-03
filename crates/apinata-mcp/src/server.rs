@@ -12,9 +12,10 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
     ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RunError, RunEvent, RunOptions,
-    RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore, SyncDirection,
-    TokenCache, assertion_sensitive_values, introspect, request_secrets, script_texts, send_one,
+    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RequestKind, RunError, RunEvent,
+    RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore,
+    SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values, introspect,
+    prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -78,6 +79,7 @@ use crate::tree::{
     RestoredItem, RestoredPrune,
 };
 use crate::writes;
+use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
     GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, TimeoutStore,
@@ -102,6 +104,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "delete_cookie",
     "oauth2_token",
     "graphql_schema",
+    "ws_exchange",
     "set_runtime_variable",
     "clear_runtime_variables",
     "git_commit",
@@ -184,6 +187,8 @@ pub struct ApinataServer {
     watcher: Arc<std::sync::Mutex<Option<crate::watch::WatcherHandle>>>,
     /// Held for the whole of a `run_load` call, so one server runs one load test at a time.
     load_slot: Arc<Mutex<()>>,
+    /// Two permits, one per `ws_exchange` call in flight; a third call is refused, not queued.
+    ws_slots: Arc<tokio::sync::Semaphore>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -305,6 +310,7 @@ impl ApinataServer {
             writes: crate::gate::WriteGate::default(),
             watcher: Arc::new(std::sync::Mutex::new(None)),
             load_slot: Arc::new(Mutex::new(())),
+            ws_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             tool_router: Self::tool_router(),
         })
     }
@@ -967,12 +973,15 @@ impl ApinataServer {
     }
 
     #[tool(
-        description = "Read one HTTP or GraphQL request file: method, URL, params, headers, \
-                       body, auth, variables, assertions, settings, docs, tags and seq. Values \
-                       are as written, variables unresolved. `query_mismatch` is present when \
-                       the URL's query and the enabled query params disagree, naming the \
-                       params; the URL's query is what a send uses. `examples` lists the saved \
-                       response examples (name, description, status), when there are any.",
+        description = "Read one HTTP, GraphQL or WebSocket request file: method, URL, params, \
+                       headers, body, auth, variables, assertions, settings, docs, tags and \
+                       seq. Values are as written, variables unresolved. `query_mismatch` is \
+                       present when the URL's query and the enabled query params disagree, \
+                       naming the params; the URL's query is what a send uses. `examples` \
+                       lists the saved response examples (name, description, status), when \
+                       there are any. A WebSocket request has no params, body, assertions or \
+                       settings; its `websocket` object holds `settings` (milliseconds) and \
+                       the saved `messages`.",
         annotations(read_only_hint = true)
     )]
     async fn read_request(
@@ -1142,6 +1151,128 @@ impl ApinataServer {
                 &seen,
             )),
         }
+    }
+
+    #[tool(
+        description = "Open a WebSocket request, send its saved messages and any `text`, \
+                       collect what arrives, then close the socket; no socket outlives the \
+                       call. The request is resolved against an environment and `vars` as \
+                       send_request would be. `messages` `all` (the default) sends every saved \
+                       message whose data is not blank; a list of titles sends those; `[]` \
+                       sends none. Collecting stops at the first of `until.count` received \
+                       messages (200 by default, at most 200), `until.idle_ms` without one \
+                       (2000 by default, at most 10000), `until.max_ms` in all (30000 by \
+                       default, at most 60000) or a close. Each event's data is cut to 16 KiB \
+                       and events past 256 KiB in all are counted in `dropped`. At most two \
+                       exchanges run at once. Only local hosts and hosts the user trusts are \
+                       connected to; others need the user's approval in the Apinata app, as \
+                       for send_request.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn ws_exchange(
+        &self,
+        Parameters(args): Parameters<WsExchangeArgs>,
+        ct: CancellationToken,
+    ) -> Result<Json<WsExchangeDoc>, String> {
+        let Ok(_slot) = Arc::clone(&self.ws_slots).try_acquire_owned() else {
+            return Err(
+                "two ws_exchange calls are already running; retry when one has finished; \
+                 nothing was sent"
+                    .to_owned(),
+            );
+        };
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
+        let overlay = self.overlay.clone();
+        let (env, vars, item) = (
+            args.environment.clone(),
+            args.vars.clone(),
+            args.path.clone(),
+        );
+        let (ctx, file) = self
+            .with_collection(move |c| {
+                let ctx = send::context(
+                    c,
+                    env.as_deref(),
+                    &vars,
+                    &options,
+                    store,
+                    runtime,
+                    tokens,
+                    overlay,
+                )?;
+                Ok((ctx, send::request_file(c, &item)?))
+            })
+            .await
+            .map_err(|e| self.seen().scrub(&e))?;
+        // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
+        let mut early = Redactor::default();
+        early.add_values(assertion_sensitive_values(&file, &ctx));
+        self.remember(&early);
+        let fail = |e: String| self.seen().scrub(&e);
+        let stops = ws::stops(&args.until).map_err(fail)?;
+        let chosen = ws::chosen(&file, args.messages.as_ref()).map_err(fail)?;
+        self.trust.refresh();
+        let target =
+            prepare_ws(&file, &ctx).map_err(|e| fail(send::resolve_message(&e, &file, &ctx)))?;
+        if let Some(refused) = run::host_guard(target.request(), &self.seen) {
+            return Err(fail(refused));
+        }
+        let session = self
+            .exec
+            .connect_ws(&target, WsOptions::new())
+            .await
+            .map_err(|e| {
+                let seen = self.seen();
+                seen.scrub(
+                    &self
+                        .trust
+                        .refusal(&e, &args.path, self.inbox.as_ref(), &seen),
+                )
+            })?;
+        // A message that does not resolve is already an Error event, so sending goes on; a
+        // closed or stalled socket ends the sending and collect reports why.
+        'send: {
+            for &index in &chosen {
+                match session.send_saved(index, &ctx).await {
+                    Ok(_) | Err(WsError::Resolve(_)) => {}
+                    Err(_) => break 'send,
+                }
+            }
+            for text in &args.text {
+                match session.send_text(text.clone(), &ctx).await {
+                    Ok(_) | Err(WsError::Resolve(_)) => {}
+                    Err(_) => break 'send,
+                }
+            }
+        }
+        let seen = self.seen();
+        let mut collector = Collector::new(&seen);
+        let end = session
+            .collect(stops, |b| collector.batch(b), ct.cancelled())
+            .await;
+        if end == WsEnd::Cancelled {
+            return Err("cancelled; the socket was closed".to_owned());
+        }
+        let url = seen.scrub(target.url());
+        // Scripts and assertions belong to the HTTP flow; a WebSocket item keeps them but never
+        // runs them.
+        let phases = [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+        ];
+        let scripted = phases.iter().any(|p| !file.script(*p).trim().is_empty());
+        let warnings = if scripted || !file.assertions().is_empty() {
+            vec!["scripts, tests and assertions do not run on WebSocket requests".to_owned()]
+        } else {
+            Vec::new()
+        };
+        Ok(Json(collector.doc(url, &end, warnings)))
     }
 
     #[tool(
@@ -1677,6 +1808,11 @@ impl ApinataServer {
                 Ok((ctx, send::request_file(c, &args.path)?))
             })
             .await?;
+        if file.kind() == RequestKind::Websocket {
+            return Err(format!(
+                "`{item}` is a WebSocket request; open it with ws_exchange; nothing was sent"
+            ));
+        }
         self.trust.refresh();
         // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
         let mut early = Redactor::default();

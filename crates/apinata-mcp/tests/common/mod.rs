@@ -693,6 +693,9 @@ pub mod sse_server;
 #[path = "../../../apinata-core/tests/common/raw_server.rs"]
 pub mod raw_server;
 
+#[path = "../../../apinata-core/tests/common/ws_peer.rs"]
+pub mod ws_peer;
+
 /// Drops a path's permissions for one test and puts the original mode back on drop, so a
 /// failing assertion never leaves a temp dir the cleanup cannot remove. Bind it with
 /// `let _g =` after the `TempDir` so it drops first.

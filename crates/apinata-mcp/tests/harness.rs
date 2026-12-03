@@ -113,6 +113,7 @@ async fn the_server_lists_the_read_and_write_tools_of_the_spec() {
             "update_folder",
             "update_global_environment",
             "update_request",
+            "ws_exchange",
         ]
     );
 }
