@@ -12,7 +12,10 @@ mod test_support;
 pub(crate) use hold::{HoldGuard, SendHold};
 pub use redact::SecretMask;
 pub(crate) use retained::Logged;
-pub(crate) use {capture::Exchange, redact::Redactor};
+pub(crate) use {
+    capture::Exchange,
+    redact::{REDACTED, Redactor},
+};
 
 use crate::{ConsoleLevel, HttpVersion, ScriptPhase};
 use cap::Cut;

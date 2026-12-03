@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 use std::time::SystemTime;
 
+use crate::session_log::{REDACTED, Redactor};
+
 /// Which side an event belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -124,6 +126,8 @@ pub(crate) struct EventRing {
     dropped: u64,
     max_events: usize,
     max_bytes: usize,
+    /// Set by the `Closed` event, after which the ring takes nothing more.
+    closed: bool,
 }
 
 /// The bytes an event holds against the ring's byte bound.
@@ -144,11 +148,13 @@ impl EventRing {
             dropped: 0,
             max_events,
             max_bytes,
+            closed: false,
         }
     }
 
     /// Cuts `data` to `DISPLAY_CAP` on a char boundary (setting `truncated`), assigns the next
     /// seq, appends, then evicts the oldest while over either bound, always keeping the newest.
+    /// Once a `Closed` event is in, every later push is dropped and returns `None`.
     pub(crate) fn push(
         &mut self,
         at: SystemTime,
@@ -156,7 +162,11 @@ impl EventRing {
         kind: WsEventKind,
         mut data: String,
         size: u64,
-    ) -> u64 {
+    ) -> Option<u64> {
+        if self.closed {
+            return None;
+        }
+        self.closed = matches!(kind, WsEventKind::Closed { .. });
         let truncated = data.len() > DISPLAY_CAP;
         if truncated {
             data.truncate(data.floor_char_boundary(DISPLAY_CAP));
@@ -184,7 +194,7 @@ impl EventRing {
                 self.dropped += 1;
             }
         }
-        seq
+        Some(seq)
     }
 
     /// Events with seq at least `seq`; `dropped` counts the evicted ones at or after `seq`.
@@ -205,15 +215,25 @@ impl EventRing {
     }
 }
 
-/// Lowercase hex pairs joined by spaces, of at most `DISPLAY_CAP / 3 + 1` bytes.
-pub(crate) fn hex_preview(bytes: &[u8]) -> String {
+/// Lowercase hex pairs joined by spaces, of at most `DISPLAY_CAP / 3 + 1` bytes, with every
+/// value `mask` finds in the raw bytes shown as one `[redacted]` in place of its pairs.
+pub(crate) fn hex_preview(bytes: &[u8], mask: &Redactor) -> String {
     let take = bytes.len().min(DISPLAY_CAP / 3 + 1);
+    // Spans come from the whole payload, so a value the preview cuts short is still caught.
+    let mut spans = mask.byte_spans(bytes).into_iter().peekable();
     let mut out = String::with_capacity(take * 3);
-    for (i, b) in bytes[..take].iter().enumerate() {
-        if i > 0 {
+    let mut i = 0;
+    while i < take {
+        if !out.is_empty() {
             out.push(' ');
         }
-        let _ = write!(out, "{b:02x}");
+        if let Some(span) = spans.next_if(|span| span.start == i) {
+            out.push_str(REDACTED);
+            i = span.end;
+            continue;
+        }
+        let _ = write!(out, "{:02x}", bytes[i]);
+        i += 1;
     }
     out
 }
@@ -222,7 +242,7 @@ pub(crate) fn hex_preview(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn push(ring: &mut EventRing, data: &str) -> u64 {
+    fn push(ring: &mut EventRing, data: &str) -> Option<u64> {
         let kind = WsEventKind::Received { binary: false };
         let size = data.len() as u64;
         ring.push(
@@ -246,7 +266,7 @@ mod tests {
             push(&mut ring, "b"),
             push(&mut ring, "c"),
         );
-        assert_eq!(pushed, (0, 1, 2));
+        assert_eq!(pushed, (Some(0), Some(1), Some(2)));
         assert_eq!(seqs(&ring.since(0)), vec![0, 1, 2]);
         assert_eq!(seqs(&ring.since(2)), vec![2]);
         assert_eq!(ring.since(3), WsBatch::default());
@@ -330,8 +350,9 @@ mod tests {
 
     #[test]
     fn binary_previews_as_spaced_hex_and_a_long_payload_comes_out_truncated() {
-        assert_eq!(hex_preview(&[0xde, 0xad, 0x01]), "de ad 01");
-        assert_eq!(hex_preview(&[]), "");
+        let none = Redactor::none();
+        assert_eq!(hex_preview(&[0xde, 0xad, 0x01], &none), "de ad 01");
+        assert_eq!(hex_preview(&[], &none), "");
         let mut ring = EventRing::new(10, RING_BYTES);
         let payload = vec![0xab; DISPLAY_CAP];
         let kind = WsEventKind::Received { binary: true };
@@ -340,7 +361,7 @@ mod tests {
             SystemTime::UNIX_EPOCH,
             WsDirection::Incoming,
             kind,
-            hex_preview(&payload),
+            hex_preview(&payload, &none),
             size,
         );
         let e = &ring.since(0).events[0];
