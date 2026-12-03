@@ -12,10 +12,10 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
     ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RunError, RunEvent, RunOptions,
-    RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore, SyncDirection,
-    TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values, introspect, prepare_ws,
-    request_secrets, script_texts, send_one,
+    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RequestKind, RunError, RunEvent,
+    RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore,
+    SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values, introspect,
+    prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -1806,6 +1806,11 @@ impl ApinataServer {
                 Ok((ctx, send::request_file(c, &args.path)?))
             })
             .await?;
+        if file.kind() == RequestKind::Websocket {
+            return Err(format!(
+                "`{item}` is a WebSocket request; open it with ws_exchange; nothing was sent"
+            ));
+        }
         self.trust.refresh();
         // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
         let mut early = Redactor::default();

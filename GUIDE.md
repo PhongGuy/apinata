@@ -1808,7 +1808,7 @@ Reading the collection:
 - `list_items`: the folders and requests as a tree, one folder or one page at a time on a large collection.
 - `search`: find text in requests' names, URLs, headers, bodies, scripts and docs, never in secret values.
 - `check_collection`: the `apinata check` report, without sending anything.
-- `read_request`: one request file, with its saved examples.
+- `read_request`: one request file, with its saved examples; for a WebSocket request, its settings and saved messages.
 - `read_folder`: the headers, auth, variables and docs a folder (or the collection root) shares.
 - `list_trusted_hosts`: the hosts this collection may reach without approval, and the denied ones.
 
@@ -1828,6 +1828,7 @@ Changing requests and folders:
 Sending, examples and exports:
 
 - `send_request`: send one request and return its response.
+- `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
 - `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
