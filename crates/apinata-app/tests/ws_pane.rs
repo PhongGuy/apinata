@@ -2,8 +2,12 @@
 
 use crate::support;
 
+use apinata_app::request_editor::{Section, SendRequest};
+use apinata_app::send_model::SendState;
 use apinata_core::RequestKind;
+use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 use support::*;
 
 pub const ECHO: &str = "info:\n  name: Echo\n  type: websocket\n  seq: 5\n\nwebsocket:\n  url: ws://127.0.0.1:9/ws\n  message:\n    - title: hello\n      selected: true\n      message:\n        type: text\n        data: hi\n    - title: ping\n      selected: false\n      message:\n        type: json\n        data: \"{\\\"op\\\":1}\"\n  auth: inherit\n";
@@ -36,4 +40,134 @@ fn a_websocket_item_has_a_view_and_opens_in_a_tab(cx: &mut TestAppContext) {
     let before = std::fs::read(col.path().join("echo.yml")).unwrap();
     cx.run_until_parked();
     assert_eq!(std::fs::read(col.path().join("echo.yml")).unwrap(), before);
+}
+
+fn has(
+    cx: &mut TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) -> bool {
+    shown(cx, win, id)
+}
+
+fn click(
+    cx: &mut TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.click(id, cx)).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_websocket_tab_shows_its_own_sections_and_no_method_or_send(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    for s in [
+        Section::Messages,
+        Section::Headers,
+        Section::Auth,
+        Section::Vars,
+        Section::Docs,
+        Section::Settings,
+    ] {
+        assert!(has(cx, win, ("section", s as usize)), "{s:?} is offered");
+    }
+    for s in [
+        Section::Params,
+        Section::Body,
+        Section::Script,
+        Section::Assertions,
+    ] {
+        assert!(
+            !has(cx, win, ("section", s as usize)),
+            "{s:?} is not offered"
+        );
+    }
+    assert!(has(cx, win, "ws-messages"), "the tab opens on its messages");
+    assert!(has(cx, win, "ws-tag"));
+    assert!(!has(cx, win, "method"));
+    assert!(!has(cx, win, "send-button"));
+    assert!(has(cx, win, "ws-log"));
+    assert_eq!(Section::for_kind(RequestKind::Http), &Section::ALL[..]);
+}
+
+#[gpui_kit::test]
+fn an_http_tab_keeps_every_section_and_no_messages(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "a.yml", false);
+    assert!(!has(cx, win, ("section", Section::Messages as usize)));
+    assert!(has(cx, win, ("section", Section::Params as usize)));
+    assert!(has(cx, win, "send-button"));
+}
+
+#[gpui_kit::test]
+fn url_header_and_var_edits_of_a_websocket_tab_reach_the_view(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    type_at_end(cx, win, None, "url", "?room=1");
+    click(cx, win, ("section", Section::Headers as usize));
+    type_at_end(cx, win, Some("headers"), ("kv-name", 0usize), "X-A");
+    assert!(
+        !has(cx, win, "default-headers"),
+        "no HTTP default-header switches"
+    );
+    click(cx, win, ("section", Section::Vars as usize));
+    type_at_end(cx, win, Some("vars"), ("kv-name", 0usize), "token");
+    assert!(
+        !has(cx, win, "post-response-vars"),
+        "no post-response table"
+    );
+    cx.run_until_parked();
+    let view = view_of(cx, &ws, &root, "echo.yml");
+    assert_eq!(view.url, "ws://127.0.0.1:9/ws?room=1");
+    assert!(view.params.is_empty(), "a WebSocket URL never syncs params");
+    assert_eq!(view.headers[0].name, "X-A");
+    assert_eq!(view.vars[0].name, "token");
+    assert!(view.dirty);
+}
+
+#[gpui_kit::test]
+fn the_send_action_never_plans_an_http_send(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    cx.update_window(win, |_, w, cx| {
+        editor.update(cx, |e, cx| e.send(&SendRequest, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let idle = editor.read_with(cx, |e, cx| {
+        matches!(e.send_model().read(cx).state(), SendState::Idle)
+    });
+    assert!(idle, "nothing was planned or sent");
+}
+
+#[gpui_kit::test]
+fn the_scripts_strip_shows_for_any_phase_in_every_section(cx: &mut TestAppContext) {
+    for phase in ["before-request", "after-response", "tests"] {
+        let col = echo_tree(&format!(
+            "runtime:\n  scripts:\n    - type: {phase}\n      code: x()\n"
+        ));
+        let (_state, ws, root) = open_dir(cx, &col);
+        let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+        assert!(has(cx, win, "ws-scripts-note"), "{phase}");
+        click(cx, win, ("section", Section::Headers as usize));
+        assert!(
+            has(cx, win, "ws-scripts-note"),
+            "{phase}, under the URL bar in every section"
+        );
+        assert!(
+            !has(cx, win, ("section", Section::Script as usize)),
+            "the Scripts tab stays hidden"
+        );
+    }
+    let col = echo_tree("runtime:\n  scripts:\n    - type: tests\n      code: \"  \"\n");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    assert!(!has(cx, win, "ws-scripts-note"), "blank code is no script");
 }
