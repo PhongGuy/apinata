@@ -3,8 +3,10 @@
 
 use crate::common;
 use crate::common::raw_server::raw_server;
+use crate::common::ws_peer::{Frame, Script, Then, peer};
 use crate::git_support;
 use crate::read_request::WS_ITEM;
+use crate::ws_exchange::ws_item;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -680,6 +682,19 @@ async fn every_tool_result_matches_its_output_schema() {
     server.write("ws-read.yml", WS_ITEM);
     ex.run(&server, "read_request", json!({"path": "ws-read.yml"}))
         .await;
+    let p = peer(Script::open(Then::Say(vec![
+        Frame::Text("hi".into()),
+        Frame::Binary(vec![1]),
+        Frame::Close(1000, "done"),
+    ])))
+    .await;
+    server.write("w.yml", &ws_item(&p.ws("/ws"), "", ""));
+    ex.run(
+        &server,
+        "ws_exchange",
+        json!({"path": "w.yml", "messages": [], "until": {"idle_ms": 500}}),
+    )
+    .await;
 
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();
     let missed: Vec<&String> = listed.difference(&ex.seen).collect();

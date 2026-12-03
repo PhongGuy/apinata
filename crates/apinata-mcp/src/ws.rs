@@ -1,0 +1,345 @@
+//! The `ws_exchange` tool's arguments, stops, message choice and result.
+//!
+//! Core's `WsSession::collect` runs the stop loop; this module only turns `until` into its
+//! stops and turns each batch it hands over into capped, scrubbed event docs.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use apinata_core::{
+    ClosedBy, RequestFile, WsBatch, WsDirection, WsEnd, WsEvent, WsEventKind, WsStops,
+};
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::redact::Redactor;
+
+/// The most of one event's `data` a result carries.
+const DATA_CAP: usize = 16 * 1024;
+/// The most a result's serialized `events` array may take.
+const EVENTS_CAP: usize = 256 * 1024;
+
+/// Arguments of `ws_exchange`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WsExchangeArgs {
+    /// The WebSocket request's item path, relative to the collection root.
+    pub path: String,
+    /// The environment to resolve variables from; the collection's default when absent.
+    pub environment: Option<String>,
+    /// Variables that override every other source for this call.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    /// Which saved messages to send: `"all"` (the default) sends every one whose data is not
+    /// blank, in file order; a list of titles sends those in that order; `[]` sends none.
+    pub messages: Option<MessagePick>,
+    /// Text messages to send after the saved ones, with variables resolved.
+    #[serde(default)]
+    pub text: Vec<String>,
+    /// When to stop collecting and close the socket.
+    #[serde(default)]
+    pub until: Until,
+}
+
+/// The saved messages to send.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum MessagePick {
+    /// Every saved message whose data is not blank.
+    All(AllWord),
+    /// These titles, in this order.
+    Titles(Vec<String>),
+}
+
+/// The word `all`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AllWord {
+    /// Every saved message.
+    All,
+}
+
+/// The stops of one exchange; the first one reached ends it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Until {
+    /// Stop after this many received messages (200 when absent).
+    #[schemars(range(min = 1, max = 200))]
+    pub count: Option<u64>,
+    /// Stop after this many milliseconds without a message (2000 when absent).
+    #[schemars(range(min = 1, max = 10000))]
+    pub idle_ms: Option<u64>,
+    /// Stop after this many milliseconds in all (30000 when absent).
+    #[schemars(range(min = 1, max = 60000))]
+    pub max_ms: Option<u64>,
+}
+
+/// Core's stops from `until`: count 200, idle 2000 ms and max 30000 ms when absent.
+pub(crate) fn stops(until: &Until) -> Result<WsStops, String> {
+    let count = until.count.unwrap_or(200);
+    let idle = until.idle_ms.unwrap_or(2000);
+    let max = until.max_ms.unwrap_or(30000);
+    Ok(WsStops::new()
+        .count(usize::try_from(count).unwrap_or(usize::MAX))
+        .idle(Duration::from_millis(idle))
+        .max(Duration::from_millis(max)))
+}
+
+/// The indexes of the saved messages `pick` names, in sending order. An unknown title is an
+/// error listing the titles there are; a flat-form message has no title to name.
+pub(crate) fn chosen(file: &RequestFile, pick: Option<&MessagePick>) -> Result<Vec<usize>, String> {
+    let messages = file.ws_messages();
+    let Some(MessagePick::Titles(titles)) = pick else {
+        let filled = messages.iter().enumerate();
+        return Ok(filled
+            .filter(|(_, m)| !m.data.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect());
+    };
+    titles
+        .iter()
+        .map(|title| {
+            messages
+                .iter()
+                .position(|m| &m.title == title)
+                .ok_or_else(|| {
+                    let known: Vec<String> = messages
+                        .iter()
+                        .filter(|m| !m.title.is_empty())
+                        .map(|m| format!("`{}`", m.title))
+                        .collect();
+                    let known = if known.is_empty() {
+                        "this request has no titled messages".to_owned()
+                    } else {
+                        format!("the titles are {}", known.join(", "))
+                    };
+                    format!("no message titled `{title}`; {known}; nothing was sent")
+                })
+        })
+        .collect()
+}
+
+/// The result of `ws_exchange`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct WsExchangeDoc {
+    /// The URL connected to, with secrets scrubbed.
+    pub url: String,
+    /// The session's events in order, until the size cap.
+    pub events: Vec<WsEventDoc>,
+    /// Why collecting stopped: `count`, `idle`, `max_time` or `closed`.
+    pub end: String,
+    /// The close that ended the socket; absent when no close event arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<WsCloseDoc>,
+    /// Messages sent.
+    pub sent: u64,
+    /// Messages received.
+    pub received: u64,
+    /// Events not in `events`: evicted by the session or past the size cap.
+    pub dropped: u64,
+    /// Notes about the exchange.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// One event of the session.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct WsEventDoc {
+    /// Position in the session, from 0.
+    pub seq: u64,
+    /// When it happened, RFC 3339 UTC with milliseconds.
+    pub at: String,
+    /// `outgoing`, `incoming` or `info`.
+    pub direction: String,
+    /// `connecting`, `opened`, `sent`, `received`, `closed` or `error`.
+    pub kind: String,
+    /// The payload as text, scrubbed and cut to 16 KiB.
+    pub data: String,
+    /// The payload's size on the wire in bytes.
+    pub size: u64,
+    /// Whether `data` was cut.
+    pub truncated: bool,
+    /// The handshake status, on `opened`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// The negotiated subprotocol, on `opened`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// The saved message's title, on `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The message's declared type, on `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_type: Option<String>,
+    /// Whether the frame was binary, on `received`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<bool>,
+    /// The close code, on `closed` when one was exchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u16>,
+    /// The close reason, on `closed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Who ended the connection, on `closed`: `client`, `server` or `dropped`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// The close that ended the socket.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct WsCloseDoc {
+    /// The close code; absent when no close frame carried one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<u16>,
+    /// The close reason, empty when none was given.
+    pub reason: String,
+    /// `client`, `server` or `dropped`.
+    pub by: String,
+}
+
+/// The `collect` sink: event docs under the caps, counters, and the close it saw.
+pub(crate) struct Collector<'a> {
+    redactor: &'a Redactor,
+    events: Vec<WsEventDoc>,
+    /// The serialized size of `events` so far, brackets and separators included.
+    bytes: usize,
+    dropped: u64,
+    sent: u64,
+    received: u64,
+    close: Option<WsCloseDoc>,
+}
+
+impl<'a> Collector<'a> {
+    /// An empty sink that scrubs every text with `redactor`.
+    pub(crate) fn new(redactor: &'a Redactor) -> Collector<'a> {
+        Collector {
+            redactor,
+            events: Vec::new(),
+            bytes: 2,
+            dropped: 0,
+            sent: 0,
+            received: 0,
+            close: None,
+        }
+    }
+
+    /// Count and keep `batch`'s events. Counters and the close see every event; an event whose
+    /// doc would push the array past the cap is counted as dropped instead of kept.
+    pub(crate) fn batch(&mut self, batch: &WsBatch) {
+        self.dropped += batch.dropped;
+        for event in &batch.events {
+            match &event.kind {
+                WsEventKind::Sent { .. } => self.sent += 1,
+                WsEventKind::Received { .. } => self.received += 1,
+                WsEventKind::Closed { code, reason, by } => {
+                    self.close = Some(WsCloseDoc {
+                        code: *code,
+                        reason: self.redactor.scrub(reason),
+                        by: by_name(*by).to_owned(),
+                    });
+                }
+                _ => {}
+            }
+            let doc = self.event_doc(event);
+            let len = serde_json::to_vec(&doc).map_or(usize::MAX, |v| v.len());
+            match self.bytes.checked_add(len + 1) {
+                Some(total) if total <= EVENTS_CAP => {
+                    self.bytes = total;
+                    self.events.push(doc);
+                }
+                _ => self.dropped += 1,
+            }
+        }
+    }
+
+    /// The result; `url` and `warnings` arrive scrubbed.
+    pub(crate) fn doc(self, url: String, end: &WsEnd, warnings: Vec<String>) -> WsExchangeDoc {
+        let end = match end {
+            WsEnd::Count => "count",
+            WsEnd::Idle => "idle",
+            WsEnd::MaxTime => "max_time",
+            _ => "closed",
+        };
+        WsExchangeDoc {
+            url,
+            events: self.events,
+            end: end.to_owned(),
+            close: self.close,
+            sent: self.sent,
+            received: self.received,
+            dropped: self.dropped,
+            warnings,
+        }
+    }
+
+    /// One event as its doc, with every text that leaves the tool scrubbed.
+    fn event_doc(&self, event: &WsEvent) -> WsEventDoc {
+        let direction = match event.direction {
+            WsDirection::Outgoing => "outgoing",
+            WsDirection::Incoming => "incoming",
+            _ => "info",
+        };
+        let (data, truncated) = self
+            .redactor
+            .scrub_cut(&event.data, DATA_CAP, event.truncated);
+        let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
+        let mut doc = WsEventDoc {
+            seq: event.seq,
+            at: at.to_string(),
+            direction: direction.to_owned(),
+            kind: String::new(),
+            data,
+            size: event.size,
+            truncated,
+            status: None,
+            protocol: None,
+            title: None,
+            message_type: None,
+            binary: None,
+            code: None,
+            reason: None,
+            by: None,
+        };
+        doc.kind = match &event.kind {
+            WsEventKind::Connecting => "connecting",
+            WsEventKind::Opened {
+                status, protocol, ..
+            } => {
+                doc.status = Some(*status);
+                doc.protocol = protocol.as_deref().map(|p| self.redactor.scrub(p));
+                "opened"
+            }
+            WsEventKind::Sent {
+                title,
+                message_type,
+            } => {
+                doc.title = title.clone().filter(|t| !t.is_empty());
+                doc.message_type = Some(message_type.clone());
+                "sent"
+            }
+            WsEventKind::Received { binary } => {
+                doc.binary = Some(*binary);
+                "received"
+            }
+            WsEventKind::Closed { code, reason, by } => {
+                doc.code = *code;
+                doc.reason = Some(self.redactor.scrub(reason));
+                doc.by = Some(by_name(*by).to_owned());
+                "closed"
+            }
+            _ => "error",
+        }
+        .to_owned();
+        doc
+    }
+}
+
+/// The name of the side that ended a connection.
+fn by_name(by: ClosedBy) -> &'static str {
+    match by {
+        ClosedBy::Server => "server",
+        ClosedBy::Client => "client",
+        _ => "dropped",
+    }
+}
