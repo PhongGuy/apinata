@@ -128,5 +128,6 @@ mod cli_verbose_connection;
 mod cli_verbose_cookies;
 mod cli_watch;
 mod cli_workspace_env;
+mod cli_ws;
 mod readme;
 mod spawn_guard;

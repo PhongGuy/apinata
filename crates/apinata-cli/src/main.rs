@@ -45,6 +45,8 @@ mod team_cmd;
 mod test_store;
 mod trust;
 mod watch;
+mod ws_cmd;
+mod ws_out;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -114,6 +116,13 @@ enum Command {
         2  the request errored\n  \
         3  usage error, an unusable URL or curl command, or a file that could not be written")]
     Send(Box<send::SendArgs>),
+    /// Connect to a WebSocket request, send its saved messages and print what arrives.
+    #[command(after_help = "Exit codes:\n  \
+        0  collection ended by --count, --idle, --max-time or a normal close\n  \
+        2  the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped\n  \
+        3  usage or collection error, not a WebSocket request, or an unknown --message title\n  \
+        130  stopped with Ctrl+C")]
+    Ws(Box<ws_cmd::WsArgs>),
     /// Print a shell completion script to stdout.
     #[command(
         after_help = "Install (bash, zsh, fish; elvish and powershell source the output):\n  \
@@ -1785,6 +1794,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Command::Send(args) => return send::run(*args),
+        Command::Ws(args) => return ws_cmd::run(&args),
         Command::Mcp(args) => return mcp::serve(&args),
         Command::Mock(args) => return mock_cmd::run(&args),
         Command::Trust(args) => return trust::run(&args),
