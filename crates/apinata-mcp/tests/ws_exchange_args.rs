@@ -109,6 +109,23 @@ async fn an_unresolved_message_is_an_error_event_and_the_rest_still_go() {
 }
 
 #[tokio::test]
+async fn assertions_alone_on_the_item_are_named_in_warnings() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"101\"\n";
+    let server = start(&p.ws("/ws"), "", top).await;
+    let r = server
+        .ok(
+            "ws_exchange",
+            json!({"path": "w.yml", "messages": [], "until": {"idle_ms": 200}}),
+        )
+        .await;
+    assert_eq!(
+        r["warnings"],
+        json!(["scripts, tests and assertions do not run on WebSocket requests"])
+    );
+}
+
+#[tokio::test]
 async fn text_is_sent_after_the_saved_messages_with_variables_resolved() {
     let p = peer(Script::open(Then::Echo)).await;
     let server = start(&p.ws("/ws"), "", "").await;
@@ -131,6 +148,6 @@ async fn scripts_on_the_item_are_named_in_warnings() {
         .await;
     assert_eq!(
         r["warnings"],
-        json!(["scripts and tests do not run on WebSocket requests"])
+        json!(["scripts, tests and assertions do not run on WebSocket requests"])
     );
 }

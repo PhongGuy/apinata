@@ -309,6 +309,16 @@ async fn a_websocket_item_reads_its_settings_and_messages_not_http_sections() {
 }
 
 #[tokio::test]
+async fn a_websocket_items_assertions_are_left_out_since_they_never_run() {
+    let item = format!(
+        "{WS_ITEM}runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"101\"\n"
+    );
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("feed.yml", &item)]).await;
+    let doc = server.ok("read_request", json!({"path": "feed.yml"})).await;
+    assert_eq!(doc["assertions"], json!([]), "{doc}");
+}
+
+#[tokio::test]
 async fn a_websocket_item_without_settings_reads_zeros_and_http_has_no_websocket() {
     let bare = "info:\n  name: B\n  type: websocket\nwebsocket:\n  url: ws://localhost:9/\n";
     let server = TestServer::start(&[("opencollection.yml", ROOT), ("b.yml", bare)]).await;
