@@ -1,0 +1,19 @@
+info:
+  name: legacy auth
+  type: websocket
+  seq: 8
+
+websocket:
+  url: ws://localhost:8081/ws
+  message:
+    type: text
+    data: hi
+
+runtime:
+  auth:
+    type: bearer
+    token: "{{token}}"
+
+settings:
+  timeout: 0
+  keepAliveInterval: 0

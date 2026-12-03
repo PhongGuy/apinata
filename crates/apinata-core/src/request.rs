@@ -16,6 +16,19 @@ pub enum RequestKind {
     Http,
     /// A GraphQL request under the `graphql` key.
     Graphql,
+    /// A WebSocket request under the `websocket` key.
+    Websocket,
+}
+
+impl RequestKind {
+    /// The kind's display name: `HTTP`, `GraphQL` or `WebSocket`.
+    pub fn label(self) -> &'static str {
+        match self {
+            RequestKind::Http => "HTTP",
+            RequestKind::Graphql => "GraphQL",
+            RequestKind::Websocket => "WebSocket",
+        }
+    }
 }
 
 /// A request file opened from disk.
@@ -28,7 +41,8 @@ pub struct RequestFile {
 
 impl RequestFile {
     /// Load one request file: an absent or `http` `info.type` needs an `http` mapping, `graphql`
-    /// needs a `graphql` mapping, and any other type is refused by name.
+    /// needs a `graphql` mapping, `websocket` takes an absent or mapping `websocket` key, and
+    /// any other type is refused by name.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -43,6 +57,7 @@ impl RequestFile {
             Some(kind) => match kind.as_str() {
                 Some("http") => "http",
                 Some("graphql") => "graphql",
+                Some("websocket") => "websocket",
                 Some(other) => return Err(unsupported(path, other)),
                 None => {
                     let shown = yaml_serde::to_string(kind)
@@ -51,7 +66,9 @@ impl RequestFile {
                 }
             },
         };
-        if !doc.get(&[key]).is_some_and(|v| v.is_mapping()) {
+        // The reference parse reads a WebSocket file without its key as an empty request.
+        let absent_ok = key == "websocket" && doc.get(&[key]).is_none();
+        if !absent_ok && !doc.get(&[key]).is_some_and(|v| v.is_mapping()) {
             return Err(FileError::new(
                 path,
                 format!("the file has no `{key}` mapping"),
@@ -61,7 +78,7 @@ impl RequestFile {
         Ok(RequestFile::from_document(doc))
     }
 
-    /// Wrap a document already known to be an `http` or `graphql` request.
+    /// Wrap a document already known to be an `http`, `graphql` or `websocket` request.
     pub(crate) fn from_document(doc: Document) -> RequestFile {
         let file_name = doc
             .path()
@@ -75,14 +92,17 @@ impl RequestFile {
     pub fn kind(&self) -> RequestKind {
         match self.doc.get(&["info", "type"]).and_then(Value::as_str) {
             Some("graphql") => RequestKind::Graphql,
+            Some("websocket") => RequestKind::Websocket,
             _ => RequestKind::Http,
         }
     }
 
-    /// The top-level key holding the request: `http` or `graphql`, following `kind()`.
+    /// The top-level key holding the request: `http`, `graphql` or `websocket`, following
+    /// `kind()`.
     pub(crate) fn root_key(&self) -> &'static str {
         match self.kind() {
             RequestKind::Graphql => "graphql",
+            RequestKind::Websocket => "websocket",
             RequestKind::Http => "http",
         }
     }
@@ -150,11 +170,13 @@ impl RequestFile {
         post_response_vars_in(self.doc.get(&["runtime", "actions"]))
     }
 
-    /// The root's `method`, else `GET` for HTTP and `POST` for GraphQL.
+    /// The root's `method`, else `GET` for HTTP and `POST` for GraphQL; always `WS` for a
+    /// WebSocket request, which has no method.
     pub fn method(&self) -> &str {
         let default = match self.kind() {
             RequestKind::Graphql => "POST",
             RequestKind::Http => "GET",
+            RequestKind::Websocket => return "WS",
         };
         self.doc
             .get(&[self.root_key(), "method"])
@@ -181,6 +203,9 @@ impl RequestFile {
 
     /// Set the root's `method`.
     pub fn set_method(&mut self, method: impl Into<String>) {
+        if self.refuse_ws("method") {
+            return;
+        }
         let key = self.root_key();
         self.doc.set(
             &[key, "method"],
@@ -218,6 +243,8 @@ impl RequestFile {
 fn unsupported(path: &Path, shown: &str) -> FileError {
     FileError::new(
         path,
-        format!("unsupported request type `{shown}`, only `http` and `graphql` are supported"),
+        format!(
+            "unsupported request type `{shown}`, only `http`, `graphql` and `websocket` are supported"
+        ),
     )
 }

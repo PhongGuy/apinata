@@ -608,3 +608,34 @@ async fn tests_only_runs_only_requests_with_checks_and_counts_the_rest() {
         "{shown}"
     );
 }
+
+#[tokio::test]
+async fn a_websocket_item_is_a_skipped_file_not_a_load_error() {
+    let mock = echo_ok().await;
+    let ws = "info:\n  name: Echo\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n  auth: inherit\n";
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &get("a", 1, &mock.uri(), "")),
+        ("ws.yml", ws),
+    ])
+    .await;
+    let result = server.ok("run_folder", json!({"path": ""})).await;
+    assert_eq!(result["load_errors"], json!([]), "{result}");
+    let skipped = result["skipped_files"][0].as_str().expect("a skip note");
+    assert!(
+        skipped.contains("ws.yml") && skipped.contains("WebSocket requests are not run"),
+        "{skipped}"
+    );
+}
+
+#[tokio::test]
+async fn a_websocket_only_folder_is_refused_with_the_skip() {
+    let ws = "info:\n  name: Echo\n  type: websocket\n  seq: 1\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n  auth: inherit\n";
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("sock/ws.yml", ws)]).await;
+    let message = server.err("run_folder", json!({"path": "sock"})).await;
+    assert!(message.contains("no requests to run"), "{message}");
+    assert!(
+        message.contains("WebSocket requests are not run"),
+        "{message}"
+    );
+}

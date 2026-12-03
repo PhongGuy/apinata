@@ -136,7 +136,10 @@ fn fetch(args: &SchemaArgs, secrets: &mut Vec<NamedSecret>) -> Result<(), Failur
         options,
     )?;
     let Some(file) = target.plan.requests().next() else {
-        let error = target.plan.load_errors().first();
+        let plan = &target.plan;
+        let error = (plan.load_errors().iter())
+            .chain(plan.skipped_files())
+            .next();
         let message = error.map_or("the file holds no request", |e| e.message());
         return Err(anyhow!("{message}").into());
     };

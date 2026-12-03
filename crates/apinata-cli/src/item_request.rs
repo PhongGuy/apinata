@@ -272,6 +272,20 @@ pub(crate) fn update_request(
     }
 
     let r = find(c, label)?;
+    // Refuse fields the request's kind lacks before any setter runs, so a mixed edit writes nothing.
+    let http_only = [
+        ("method", args.method.is_some()),
+        (
+            "params",
+            !query.is_empty() || !args.path_params.is_empty() || args.sync_query.is_some(),
+        ),
+        ("body", body_edit),
+        ("assertions", !asserts.is_empty()),
+        ("settings", settings_edit),
+    ];
+    for (field, _) in http_only.iter().filter(|(_, asked)| *asked) {
+        r.http_only(field).map_err(|e| anyhow!("{label}: {e}"))?;
+    }
     if let Some(name) = &args.name {
         r.set_name(name.clone());
     }

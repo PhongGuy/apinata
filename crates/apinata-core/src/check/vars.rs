@@ -11,7 +11,9 @@ use crate::context::definable_name;
 use crate::document::Document;
 use crate::environment::{EnvValue, resolve_environment};
 use crate::error::{ContextError, HintShell, ResolveError};
-use crate::{Collection, ContextOptions, RequestFile, VarContext, resolve, script_texts};
+use crate::{
+    Collection, ContextOptions, RequestFile, RequestKind, VarContext, resolve, script_texts,
+};
 
 use super::report::{Finding, FindingKind, Severity};
 
@@ -233,7 +235,12 @@ pub(super) fn check_variables(
 
 fn check_folder(pass: &Pass<'_>, folder: &Folder, sinks: (&mut Vec<Finding>, &mut Vec<String>)) {
     let (out, unresolved) = sinks;
-    for req in folder.requests() {
+    // A WebSocket request is never sent from here, so there is nothing to judge.
+    for req in folder
+        .requests()
+        .iter()
+        .filter(|r| r.kind() != RequestKind::Websocket)
+    {
         if !check_request(pass, req, out) {
             unresolved.push(relative(pass.collection, req.path()));
         }

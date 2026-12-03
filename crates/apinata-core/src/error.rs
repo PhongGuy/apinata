@@ -4,6 +4,7 @@ use crate::document::rebase;
 use crate::item_path::ItemPath;
 use crate::not_found::{env_text, not_found_text};
 use crate::outside_env::EnvFileKind;
+use crate::request::RequestKind;
 use crate::secret_renames::SecretName;
 use crate::secrets::SecretError;
 use crate::shell_word::shell_word;
@@ -112,6 +113,16 @@ pub enum SaveError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// An edit earlier refused for the request's kind left the draft unsaveable.
+    #[error("{}: `{field}` cannot be set on {} requests", path.display(), kind.label())]
+    Refused {
+        /// The request file.
+        path: PathBuf,
+        /// The first field that was refused.
+        field: &'static str,
+        /// The request's kind.
+        kind: RequestKind,
+    },
 }
 
 /// Why a request could not be resolved against its variables.
@@ -144,6 +155,12 @@ pub enum ResolveError {
     CyclicVariable {
         /// The placeholder that was entered a second time.
         name: String,
+    },
+    /// The request is of a kind that is not sent over HTTP.
+    #[error("{} requests cannot be sent as HTTP requests", kind.label())]
+    UnsupportedKind {
+        /// The request's kind.
+        kind: RequestKind,
     },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
@@ -535,6 +552,20 @@ pub enum EditError {
         /// The zero-based index of the refused header in the list that was set.
         row: usize,
     },
+    /// The field does not exist on requests of this kind.
+    #[error("`{field}` cannot be set on {} requests", kind.label())]
+    WrongKind {
+        /// The field asked for.
+        field: String,
+        /// The request's kind.
+        kind: RequestKind,
+    },
+    /// No WebSocket message sits at this index.
+    #[error("there is no message at index {index}")]
+    NoMessage {
+        /// The zero-based index asked for.
+        index: usize,
+    },
 }
 
 /// Why a new collection could not be created; nothing is left on disk.
@@ -852,6 +883,16 @@ pub enum TreeError {
         /// Why the renumbering stopped.
         source: Box<TreeError>,
     },
+    /// A request's draft holds an edit refused for its kind, so its file was not written.
+    #[error("{}: `{field}` cannot be set on {} requests", path.display(), kind.label())]
+    Refused {
+        /// The request file.
+        path: PathBuf,
+        /// The first field that was refused.
+        field: &'static str,
+        /// The request's kind.
+        kind: RequestKind,
+    },
 }
 
 impl From<SaveError> for TreeError {
@@ -859,6 +900,7 @@ impl From<SaveError> for TreeError {
         match error {
             SaveError::Conflict { path } => TreeError::Conflict { path },
             SaveError::Io { path, source } => TreeError::Io { path, source },
+            SaveError::Refused { path, field, kind } => TreeError::Refused { path, field, kind },
         }
     }
 }

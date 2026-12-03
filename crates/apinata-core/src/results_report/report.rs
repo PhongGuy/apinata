@@ -16,11 +16,14 @@ const REPORT_VERSION: u32 = 1;
 pub(crate) struct Report {
     pub(crate) apinata: u32,
     pub(crate) load_errors: Vec<LoadErrorRow>,
+    /// Selected files the runner skipped, with a note each; absent from the JSON when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) skipped_files: Vec<LoadErrorRow>,
     pub(crate) results: Vec<ResultRow>,
     pub(crate) summary: Summary,
 }
 
-/// A file under the selection that could not be loaded.
+/// A file under the selection, with why it could not be loaded or was skipped.
 #[derive(Serialize)]
 pub(crate) struct LoadErrorRow {
     pub path: String,
@@ -538,12 +541,14 @@ impl Report {
         Report {
             apinata: REPORT_VERSION,
             load_errors,
+            skipped_files: Vec::new(),
             results,
             summary,
         }
     }
 
     /// 3 if a file did not load, else 2 if a request was not sent, else 1 if one failed, else 0.
+    /// Skipped files never count.
     pub(crate) fn exit_code(&self) -> u8 {
         if !self.load_errors.is_empty() {
             3
@@ -556,12 +561,15 @@ impl Report {
         }
     }
 
-    /// The human report: one line per load error and request, its warnings and assertions
-    /// indented beneath, then the totals.
+    /// The human report: one line per load error, skipped file and request, its warnings and
+    /// assertions indented beneath, then the totals.
     pub(crate) fn to_text(&self) -> String {
         let mut out = String::new();
         for e in &self.load_errors {
             let _ = writeln!(out, "{} (load error: {})", e.path, e.message);
+        }
+        for e in &self.skipped_files {
+            let _ = writeln!(out, "{} (skipped: {})", e.path, e.message);
         }
         let mut iteration = None;
         for r in &self.results {

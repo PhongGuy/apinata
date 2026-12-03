@@ -2175,6 +2175,9 @@ impl ApinataServer {
             results,
             iterations,
             load_errors: report.load_errors.iter().map(ToString::to_string).collect(),
+            skipped_files: (report.skipped_files.iter())
+                .map(ToString::to_string)
+                .collect(),
             skipped_without_tests: prepared.plan.untested_dropped(),
         }))
     }

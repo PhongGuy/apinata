@@ -15,7 +15,7 @@ use crate::Collection;
 use crate::collection::Folder;
 use crate::edit::KeyValue;
 use crate::js::script_code;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::HeaderSource;
 use crate::script::ScriptPhase;
 use crate::sequence::sort_by_name_then_seq;
@@ -191,6 +191,15 @@ impl Walker<'_> {
             self.folder(sub, &path, tag.or(Some(sub)));
         }
         for req in folder.requests() {
+            if req.kind() == RequestKind::Websocket {
+                let source = [trail, &[req.name()]].concat().join(" / ");
+                let detail = format!(
+                    "only HTTP requests are exported; this {} item was left out",
+                    super::item_kind_label("websocket")
+                );
+                self.notes.push(ExportNote::new(source, detail));
+                continue;
+            }
             let path = [trail, &[req.name()]].concat();
             self.request(req, &path, tag);
         }

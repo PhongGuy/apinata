@@ -74,3 +74,12 @@ fn exit_code_follows_load_errors_and_failures() {
         0
     );
 }
+
+#[test]
+fn json_has_no_skipped_files_key_when_nothing_was_skipped() {
+    let value: serde_json::Value = serde_json::from_str(&report().to_json()).expect("valid json");
+    assert!(value.get("skipped_files").is_none(), "{value}");
+    let skipping = report().with_skipped_files([("ws.yml".to_owned(), "not run".to_owned())]);
+    let value: serde_json::Value = serde_json::from_str(&skipping.to_json()).expect("valid json");
+    assert_eq!(value["skipped_files"][0]["path"], "ws.yml");
+}

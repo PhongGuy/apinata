@@ -3,7 +3,15 @@
 
 /// Top-level keys.
 pub(crate) const TOP: &[&str] = &[
-    "info", "http", "graphql", "runtime", "settings", "examples", "docs", "app",
+    "info",
+    "http",
+    "graphql",
+    "websocket",
+    "runtime",
+    "settings",
+    "examples",
+    "docs",
+    "app",
 ];
 
 /// Keys of `info`.
@@ -11,6 +19,18 @@ pub(crate) const INFO: &[&str] = &["name", "type", "seq", "tags", "description"]
 
 /// Keys of `http`, and of `graphql`, which shares them.
 pub(crate) const HTTP: &[&str] = &["method", "url", "headers", "params", "body", "auth"];
+
+/// Keys of `websocket`.
+pub(crate) const WEBSOCKET: &[&str] = &["url", "headers", "message", "auth"];
+
+/// Keys of `settings` in a WebSocket request.
+pub(crate) const WS_SETTINGS: &[&str] = &["timeout", "keepAliveInterval"];
+
+/// Keys of one entry of a WebSocket `message` list.
+pub(crate) const WS_MESSAGE_ENTRY: &[&str] = &["title", "selected", "message"];
+
+/// Keys of one WebSocket message.
+pub(crate) const WS_MESSAGE: &[&str] = &["type", "data"];
 
 /// Keys of `runtime`.
 pub(crate) const RUNTIME: &[&str] = &["variables", "scripts", "assertions", "actions"];
@@ -35,6 +55,7 @@ pub(crate) fn children_of(key: &str) -> &'static [&'static str] {
     match key {
         "info" => INFO,
         "http" | "graphql" => HTTP,
+        "websocket" => WEBSOCKET,
         "runtime" => RUNTIME,
         "settings" => SETTINGS,
         _ => &[],
@@ -52,12 +73,20 @@ mod tests {
         assert_eq!(children_of("info"), INFO);
         assert_eq!(children_of("http"), HTTP);
         assert_eq!(children_of("graphql"), HTTP);
+        assert_eq!(children_of("websocket"), WEBSOCKET);
         assert!(children_of("docs").is_empty());
     }
 
     #[test]
     fn every_modelled_key_is_a_top_level_key() {
-        for key in ["info", "http", "graphql", "runtime", "settings"] {
+        for key in [
+            "info",
+            "http",
+            "graphql",
+            "websocket",
+            "runtime",
+            "settings",
+        ] {
             assert!(TOP.contains(&key));
         }
     }

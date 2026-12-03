@@ -1,0 +1,15 @@
+info:
+  name: no settings
+  type: websocket
+  seq: 6
+
+websocket:
+  url: ws://localhost:8081/ws
+  message:
+    type: text
+    data: hi
+  auth: inherit
+
+settings:
+  timeout: 1500
+  keepAliveInterval: 10000

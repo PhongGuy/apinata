@@ -48,6 +48,22 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
         last_attempt_error: None,
         cookies: Vec::new(),
     });
+    // A file the runner skipped is a suite of one skipped case, beside the load errors.
+    let skipped_files = report.skipped_files.iter().map(|e| Suite {
+        name: Cow::Borrowed(&e.path),
+        file: &e.path,
+        errors: 0,
+        seconds: 0.0,
+        cases: vec![verdict_case(
+            "Request not run".into(),
+            "skipped",
+            &e.message,
+        )],
+        skip_message: None,
+        attempts: 1,
+        last_attempt_error: None,
+        cookies: Vec::new(),
+    });
     let skip_message = if bail {
         "Request skipped due to bail"
     } else {
@@ -57,7 +73,7 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
         .results
         .iter()
         .map(|r| request_suite(r, skip_message));
-    let suites: Vec<Suite> = load_errors.chain(requests).collect();
+    let suites: Vec<Suite> = load_errors.chain(skipped_files).chain(requests).collect();
 
     let mut out = String::from("<?xml version=\"1.0\"?>\n");
     if suites.is_empty() {
@@ -268,7 +284,7 @@ fn text_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::results_report::report::{Outcome, Report, ResultRow, sample};
+    use crate::results_report::report::{LoadErrorRow, Outcome, Report, ResultRow, sample};
 
     const TS: &str = "2026-10-12T10:00:00.000";
 
@@ -309,6 +325,24 @@ mod tests {
           </testsuite>
         </testsuites>
         "#);
+    }
+
+    #[test]
+    fn a_skipped_file_is_a_suite_of_one_skipped_case() {
+        let mut report = Report::new(vec![], vec![]);
+        report.skipped_files = vec![LoadErrorRow {
+            path: "ws.yml".into(),
+            message: "WebSocket requests are not run".into(),
+        }];
+        let xml = render(&report, TS, "h", false);
+        assert!(
+            xml.contains(r#"<testsuite name="ws.yml" file="ws.yml" errors="0" failures="0" skipped="1" tests="1""#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<skipped message="WebSocket requests are not run"/>"#),
+            "{xml}"
+        );
     }
 
     #[test]

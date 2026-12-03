@@ -1,0 +1,33 @@
+info:
+  name: echo flat
+  type: websocket
+  seq: 3
+  tags:
+    - smoke
+
+websocket:
+  url: "{{wsHost}}/echo"
+  headers:
+    - name: x-client
+      value: apinata
+    - name: x-off
+      value: "{{off}}"
+      disabled: true
+  message:
+    type: json
+    data: |-
+      {
+        "op": "{{op}}"
+      }
+  auth: inherit
+
+runtime:
+  variables:
+    - name: op
+      value: ping
+
+settings:
+  timeout: 5000
+  keepAliveInterval: 30000
+
+docs: Echoes one JSON message.

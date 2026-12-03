@@ -93,6 +93,19 @@ pub(crate) fn render(report: &Report, generated: &str) -> String {
         out.push_str("</ul>\n");
     }
 
+    if !report.skipped_files.is_empty() {
+        out.push_str("<h2>Skipped</h2>\n<ul>\n");
+        for e in &report.skipped_files {
+            let _ = writeln!(
+                out,
+                "<li><span class=\"name\">{}</span>: {}</li>",
+                escape(&e.path),
+                escape(&e.message)
+            );
+        }
+        out.push_str("</ul>\n");
+    }
+
     if !report.results.is_empty() {
         out.push_str("<h2>Requests</h2>\n");
     }

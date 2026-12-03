@@ -537,3 +537,22 @@ fn keep_scripts_is_a_usage_error_for_other_formats() {
         );
     }
 }
+
+#[test]
+fn a_websocket_item_is_a_note_in_every_format_and_the_export_exits_0() {
+    let ws = "info:\n  name: Echo\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n  auth: inherit\n";
+    let col = collection();
+    std::fs::write(col.path().join("ws.yml"), ws).expect("writes");
+    for format in ["postman", "openapi", "html"] {
+        let out = apinata()
+            .arg("export")
+            .arg(col.path())
+            .args(["--format", format, "--out", "-"])
+            .output()
+            .expect("runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{format}: {stderr}");
+        assert!(stderr.contains("Echo"), "{format}: {stderr}");
+        assert!(!stderr.contains("warning"), "{format}: {stderr}");
+    }
+}

@@ -9,6 +9,7 @@ mod text;
 
 use super::{ExportNote, HtmlExport, HtmlOptions};
 use crate::collection::{Collection, Folder};
+use crate::request::RequestKind;
 use crate::resolve::is_pass_through;
 use crate::sequence::sort_by_name_then_seq;
 use parts::{auth_line, credential_notes, kv_table, method_badge};
@@ -117,7 +118,11 @@ impl Walk<'_> {
                 credential_notes(&headers, &path.join(" / "), &mut self.notes);
             }
             // Only rendered children open a nested list; a folder of opaque items has none.
-            if sub.folders().is_empty() && sub.requests().is_empty() {
+            let rendered = sub
+                .requests()
+                .iter()
+                .any(|r| r.kind() != RequestKind::Websocket);
+            if sub.folders().is_empty() && !rendered {
                 self.folder(sub, &trail, &path);
                 self.nav.push_str("</li>\n");
             } else {
@@ -128,6 +133,15 @@ impl Walk<'_> {
             self.main.push_str("</section>\n");
         }
         for req in folder.requests() {
+            if req.kind() == RequestKind::Websocket {
+                let source = [path, &[req.name()]].concat().join(" / ");
+                let detail = format!(
+                    "only HTTP requests are exported; this {} item was left out",
+                    super::item_kind_label("websocket")
+                );
+                self.notes.push(ExportNote::new(source, detail));
+                continue;
+            }
             position += 1;
             let id = anchor("r", &[trail, &[position]].concat());
             let badge = method_badge(req.method());

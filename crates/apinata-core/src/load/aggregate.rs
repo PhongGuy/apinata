@@ -82,6 +82,7 @@ pub(crate) struct Finish {
     pub(crate) iterations: u64,
     pub(crate) stop: LoadStop,
     pub(crate) load_errors: Vec<FileError>,
+    pub(crate) skipped_files: Vec<FileError>,
 }
 
 /// One plan item's running figures.
@@ -169,6 +170,7 @@ impl Aggregator {
             errors: self.tallies.to_vec(),
             stop: finish.stop,
             load_errors: finish.load_errors,
+            skipped_files: finish.skipped_files,
         }
     }
 }
@@ -226,6 +228,7 @@ mod tests {
             iterations: 5,
             stop: LoadStop::Completed,
             load_errors: Vec::new(),
+            skipped_files: Vec::new(),
         }
     }
 

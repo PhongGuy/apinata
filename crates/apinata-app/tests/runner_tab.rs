@@ -560,6 +560,36 @@ fn a_request_the_app_cannot_send_shows_as_a_muted_skip_note(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn a_websocket_item_is_a_skip_note_and_not_a_load_error(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("A", &format!("{}/a", server.uri()))),
+        (
+            "ws.yml",
+            "info:\n  name: Echo\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n",
+        ),
+    ]);
+    let s = started(cx, &col);
+    let (_, model) = run_to_end(cx, &s, ItemPath::root());
+    assert_eq!(
+        label(cx, &s, ("run-skipped", 0usize)).as_deref(),
+        Some("Echo (WebSocket) was skipped: WebSocket requests cannot be sent yet")
+    );
+    assert!(!present(cx, s.win, ("run-load-error", 0usize)));
+    let report = model
+        .read_with(cx, |m, _| m.export_report())
+        .expect("finished");
+    assert_eq!(report.exit_code(), 0);
+    let text = report.to_text();
+    assert!(
+        text.contains("ws.yml (skipped: WebSocket requests are not run; the runner skips them)"),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_narrow_runner_keeps_names_and_labels_beside_their_inputs(cx: &mut TestAppContext) {
     use apinata_app::style::{RUN_NAME_MIN_WIDTH, at_zoom};
     http_ready(cx);

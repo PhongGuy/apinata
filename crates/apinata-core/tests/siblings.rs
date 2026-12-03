@@ -136,8 +136,8 @@ fn opaque_items_join_the_siblings_and_stay_load_errors() {
     ]);
     let root = c.tree();
     let opaque: Vec<&str> = root.opaque_items().iter().map(|o| o.file_name()).collect();
-    assert_eq!(opaque, ["query.yml", "stream.yml"]);
-    assert_eq!(root.requests().len(), 1);
+    assert_eq!(opaque, ["query.yml"]);
+    assert_eq!(root.requests().len(), 2);
     // Every file RequestFile rejects is still reported; an unknown type is named in the message.
     let mut failed: Vec<String> = c
         .load_errors()
@@ -158,7 +158,6 @@ fn opaque_items_join_the_siblings_and_stay_load_errors() {
             "http-without-block.yml",
             "no-type.yml",
             "query.yml",
-            "stream.yml"
         ]
     );
     let grpc = c
@@ -168,7 +167,7 @@ fn opaque_items_join_the_siblings_and_stay_load_errors() {
         .expect("reported");
     assert_eq!(
         grpc.message(),
-        "unsupported request type `grpc`, only `http` and `graphql` are supported"
+        "unsupported request type `grpc`, only `http`, `graphql` and `websocket` are supported"
     );
 }
 

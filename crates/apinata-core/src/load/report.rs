@@ -92,6 +92,8 @@ pub struct LoadReport {
     pub stop: LoadStop,
     /// Files that could not be loaded.
     pub load_errors: Vec<FileError>,
+    /// Selected files the runner skips, each with a note; they never change the exit code.
+    pub skipped_files: Vec<FileError>,
 }
 
 impl LoadReport {
@@ -112,6 +114,9 @@ impl LoadReport {
         let mut lines = vec![format!("Load test: {}, closed model", self.settings())];
         for error in &self.load_errors {
             lines.push(format!("Could not load: {error}"));
+        }
+        for skip in &self.skipped_files {
+            lines.push(format!("Skipped: {skip}"));
         }
         lines.push(format!(
             "Requests: {} sent over {} in {:.1}s, {:.1}/s",
@@ -190,7 +195,7 @@ impl LoadReport {
             .iter()
             .map(|(code, n)| (code.to_string(), json!(n)))
             .collect();
-        let value = json!({
+        let mut value = json!({
             "model": "closed",
             "users": self.shape.users,
             "ramp_up_ms": whole_ms(self.shape.ramp_up),
@@ -221,6 +226,14 @@ impl LoadReport {
                 "message": e.message(),
             })).collect::<Vec<_>>(),
         });
+        // Skipped files are a note, present only when there is one.
+        if !self.skipped_files.is_empty() {
+            value["skipped_files"] = self
+                .skipped_files
+                .iter()
+                .map(|e| json!({"path": e.path().display().to_string(), "message": e.message()}))
+                .collect();
+        }
         // Serializing a `Value` cannot fail; the rate guards only keep empty-run rates at 0
         // rather than null.
         let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
@@ -435,7 +448,23 @@ mod tests {
             }],
             stop: LoadStop::Completed,
             load_errors: Vec::new(),
+            skipped_files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_skipped_file_is_a_note_and_keeps_a_clean_exit() {
+        let mut report = fixture();
+        report.counts = counts(10, 0, 0, 0);
+        report.skipped_files = vec![FileError::new(Path::new("ws.yml"), "not run")];
+        assert_eq!(report.exit_code(), 0);
+        assert!(report.to_text().contains("\nSkipped: ws.yml: not run\n"));
+        let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(
+            json["skipped_files"],
+            json!([{"path": "ws.yml", "message": "not run"}])
+        );
+        assert!(!fixture().to_json().contains("skipped_files"));
     }
 
     #[test]

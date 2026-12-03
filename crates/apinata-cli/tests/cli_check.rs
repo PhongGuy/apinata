@@ -460,3 +460,17 @@ fn a_disabled_header_with_a_bad_name_is_not_reported() {
     let out = cmd.current_dir(dir.path()).arg("check").assert().code(0);
     assert!(!stdout(&out).contains("Bad Name"), "{}", stdout(&out));
 }
+
+#[test]
+fn a_websocket_item_alone_finds_nothing() {
+    let ws = "info:\n  name: Echo\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n  auth: inherit\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("http://x/")),
+        ("ws.yml", ws),
+    ]);
+    let (mut cmd, _home) = apinata();
+    let out = cmd.current_dir(dir.path()).arg("check").assert().code(0);
+    let text = stdout(&out);
+    assert!(text.contains("0 errors"), "{text}");
+}
