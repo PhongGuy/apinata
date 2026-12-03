@@ -1,19 +1,21 @@
 //! The Messages section of a WebSocket tab: the saved messages listed beside the selected
-//! one's title and type. Every change sends the whole next list as one `Edit::WsMessages`.
+//! one's title, type and data. Every change sends the whole next list as one `Edit::WsMessages`.
 
 use apinata_core::WsMessage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Div, Entity, EventEmitter, SharedString, Subscription, TestSupportExt, Window, div, px,
 };
 
+use crate::body_text::{beautify_json, beautify_xml};
 use crate::command::Edit;
+use crate::editor_keys::EditorKeys;
 use crate::section::SectionEdit;
 use crate::style::{self, FORM_INPUT_WIDTH, SPACE_1, SPACE_2};
 use crate::ui::{self, IdItem, IdSelect, LockButton as _, SolidRing as _};
@@ -26,8 +28,19 @@ pub struct WsMessagesSection {
     // The message index and title the title field was last filled from.
     title_shown: Option<(usize, String)>,
     type_select: Entity<IdSelect>,
+    data: Entity<EditorState>,
+    // The message index the data editor was last filled from; `None` while a sent change to
+    // the list's shape has yet to come back, so stray keystrokes never land in another message.
+    data_shown: Option<usize>,
+    keys: Entity<EditorKeys>,
+    // Why the last Beautify refused the data; cleared by the next data edit or load.
+    beautify_error: Option<String>,
     _subs: Vec<Subscription>,
 }
+
+// The column of the data cell in an edit's typing key, so a run of keystrokes in one
+// message's data is one undo step.
+const DATA_COLUMN: u8 = 1;
 
 impl EventEmitter<SectionEdit> for WsMessagesSection {}
 
@@ -36,6 +49,12 @@ impl WsMessagesSection {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let type_select = cx.new(|cx| SelectState::new(type_rows("json"), None, window, cx));
+        let data = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("text")
+                .soft_wrap(crate::settings::wrap_editors(cx))
+        });
+        let keys = cx.new(|cx| EditorKeys::new(&data, cx));
         // Core trims titles, so a title goes out only once typing is done: on Enter or when
         // the field loses focus, never per keystroke.
         let subs = vec![
@@ -53,12 +72,23 @@ impl WsMessagesSection {
                     }
                 },
             ),
+            cx.subscribe(&data, |this, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    this.edit_data(&text, cx);
+                }
+            }),
+            cx.observe(&keys, |_, _, cx| cx.notify()),
         ];
         WsMessagesSection {
             messages: Vec::new(),
             title,
             title_shown: None,
             type_select,
+            data,
+            data_shown: None,
+            keys,
+            beautify_error: None,
             _subs: subs,
         }
     }
@@ -68,16 +98,49 @@ impl WsMessagesSection {
         self.messages = messages.to_vec();
         let Some((index, message)) = self.current() else {
             self.title_shown = None;
+            self.data_shown = None;
             cx.notify();
             return;
         };
         let shown = (index, message.title.clone());
         let message_type = message.message_type.clone();
+        let data = message.data.clone();
         if self.title_shown.as_ref() != Some(&shown) {
             ui::sync_input_text(&self.title, &shown.1, window, cx);
             self.title_shown = Some(shown);
         }
         self.show_type(&message_type, window, cx);
+        // The editor's own change event then finds the list already holding this data, so a
+        // load never sends an edit.
+        self.beautify_error = None;
+        self.data_shown = Some(index);
+        ui::sync_editor_text(&self.data, &data, window, cx);
+        cx.notify();
+    }
+
+    /// Re-lays out the shown message's JSON or XML data by whitespace alone, as one undo
+    /// step. Data that does not parse stays as written and the section says why.
+    pub fn beautify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, message)) = self.current() else {
+            return;
+        };
+        let layout = match message.message_type.as_str() {
+            "json" => beautify_json,
+            "xml" => beautify_xml,
+            _ => return,
+        };
+        let text = message.data.clone();
+        if text.trim().is_empty() {
+            return;
+        }
+        match layout(&text) {
+            Ok(laid_out) => {
+                self.beautify_error = None;
+                self.send(ws_messages::set_data(&self.messages, index, &laid_out), cx);
+                ui::sync_editor_text(&self.data, &laid_out, window, cx);
+            }
+            Err(message) => self.beautify_error = Some(message),
+        }
         cx.notify();
     }
 
@@ -111,6 +174,26 @@ impl WsMessagesSection {
             s.set_items(type_rows(message_type), window, cx);
             s.set_selected_value(&value, window, cx);
         });
+        let language = data_language(message_type);
+        self.data.update(cx, |c, cx| {
+            if c.language_name() != language {
+                c.set_highlighter(language, cx);
+            }
+        });
+    }
+
+    // Sends a keystroke in the data editor as an edit of the shown message's data, keyed to
+    // that message's data cell so the run merges into one undo step.
+    fn edit_data(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.data_shown else {
+            return;
+        };
+        if self.messages.get(index).is_none_or(|m| m.data == text) {
+            return;
+        }
+        self.beautify_error = None;
+        let next = ws_messages::set_data(&self.messages, index, text);
+        self.send_typed(next, Some((index, DATA_COLUMN)), cx);
     }
 
     // Renames the message the field was filled from, while it still holds that title, so a
@@ -131,11 +214,28 @@ impl WsMessagesSection {
 
     // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it.
     fn send(&mut self, next: Vec<WsMessage>, cx: &mut Context<Self>) {
+        self.send_typed(next, None, cx);
+    }
+
+    // [`Self::send`] for an edit a keystroke in the cell `typed` caused.
+    fn send_typed(
+        &mut self,
+        next: Vec<WsMessage>,
+        typed: Option<(usize, u8)>,
+        cx: &mut Context<Self>,
+    ) {
         if next == self.messages {
             return;
         }
+        let reshaped = next.len() != self.messages.len()
+            || ws_messages::selected(&next) != ws_messages::selected(&self.messages);
+        if reshaped {
+            self.data_shown = None;
+        }
         self.messages = next.clone();
-        cx.emit(SectionEdit::new(Edit::WsMessages(next)));
+        let mut edit = SectionEdit::new(Edit::WsMessages(next));
+        edit.typed = typed;
+        cx.emit(edit);
         cx.notify();
     }
 
@@ -189,6 +289,16 @@ impl WsMessagesSection {
     }
 }
 
+// The grammar a message's data is highlighted with, as the body editor picks it: XML borrows
+// the HTML grammar and any other type stays plain.
+fn data_language(message_type: &str) -> &'static str {
+    match message_type {
+        "json" => "json",
+        "xml" => "html",
+        _ => "text",
+    }
+}
+
 // The type picker's rows, keyed by the type so an unknown one has a stable id too.
 fn type_rows(current: &str) -> Vec<IdItem> {
     ui::id_items("ws-message-type", ws_messages::type_items(current))
@@ -201,7 +311,7 @@ impl Render for WsMessagesSection {
             let (next, _) = ws_messages::add(&this.messages);
             this.send(next, cx);
         });
-        let Some((shown, _)) = self.current() else {
+        let Some((shown, current)) = self.current() else {
             return v_flex()
                 .id("ws-messages-empty")
                 .test_support()
@@ -219,6 +329,15 @@ impl Render for WsMessagesSection {
                 .into_any_element();
         };
         let last = self.messages.len() - 1;
+        let beautify = matches!(current.message_type.as_str(), "json" | "xml").then(|| {
+            Button::new("ws-message-beautify")
+                .solid_ring(cx)
+                .ghost()
+                .small()
+                .label("Beautify")
+                .tooltip("Re-indent the message")
+                .on_click(cx.listener(|this, _, window, cx| this.beautify(window, cx)))
+        });
         let header = h_flex()
             .w_full()
             .gap(SPACE_1)
@@ -289,10 +408,38 @@ impl Render for WsMessagesSection {
             .child(ui::form_row(
                 "ws-message-type-row",
                 "Type",
+                h_flex()
+                    .gap(SPACE_2)
+                    .child(
+                        div()
+                            .w(FORM_INPUT_WIDTH)
+                            .child(Select::new(&self.type_select).id("ws-message-type")),
+                    )
+                    .children(beautify)
+                    .children(crate::editor_keys::mode_label(
+                        "ws-message-vim-mode",
+                        &self.keys,
+                        cx,
+                    )),
+            ))
+            .child(
+                crate::editor_keys::scope(div().id("ws-message-data"), &self.keys, cx)
+                    .test_support()
+                    .w_full()
+                    .h(style::EDITOR_MIN_HEIGHT)
+                    .child(ui::ringed_editor(
+                        Editor::new(&self.data).h_full(),
+                        &self.data,
+                    )),
+            )
+            .children(self.beautify_error.clone().map(|message| {
                 div()
-                    .w(FORM_INPUT_WIDTH)
-                    .child(Select::new(&self.type_select).id("ws-message-type")),
-            ));
+                    .id("ws-message-beautify-error")
+                    .test_support()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(message)
+            }));
         h_flex()
             .id("ws-messages-list")
             .items_start()

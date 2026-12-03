@@ -396,3 +396,79 @@ fn the_type_picker_lists_an_unknown_type_beside_the_known_ones(cx: &mut TestAppC
         assert!(has(cx, win, format!("ws-message-type-option-{t}")), "{t}");
     }
 }
+
+fn save(
+    cx: &mut TestAppContext,
+    ws: &gpui_kit::Entity<apinata_app::workspace::Workspace>,
+    root: &std::path::Path,
+) {
+    use apinata_app::command::{Command, Target};
+    ws.update(cx, |w, cx| {
+        w.send(root, Command::Save(Target::Request(ip("echo.yml"))), cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn typing_data_edits_the_selected_message_and_saves(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-data", " there");
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].3, "hi there");
+    save(cx, &ws, &root);
+    let text = std::fs::read_to_string(col.path().join("echo.yml")).unwrap();
+    assert!(text.contains("data: hi there\n"), "{text}");
+}
+
+#[gpui_kit::test]
+fn an_unknown_type_survives_a_data_edit_and_a_save(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let section = editor.read_with(cx, |e, _| e.ws_messages().clone());
+    cx.update_window(win, |_, w, cx| {
+        section.update(cx, |s, cx| s.set_type("protobuf", w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-data", "!");
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].2, "protobuf");
+    assert_eq!(messages(cx, &ws, &root)[0].3, "hi!");
+    assert!(
+        !has(cx, win, "ws-message-beautify"),
+        "no layout for an unknown type"
+    );
+    save(cx, &ws, &root);
+    let text = std::fs::read_to_string(col.path().join("echo.yml")).unwrap();
+    assert!(
+        text.contains("type: protobuf\n        data: hi!\n"),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn beautify_lays_out_json_data(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    click(cx, win, ("ws-message", 1usize));
+    click(cx, win, "ws-message-beautify");
+    let want = apinata_app::body_text::beautify_json("{\"op\":1}").unwrap();
+    assert_eq!(messages(cx, &ws, &root)[1].3, want);
+}
+
+#[gpui_kit::test]
+fn beautify_keeps_data_that_does_not_parse_and_says_why(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    click(cx, win, ("ws-message", 1usize));
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-data", "x");
+    cx.run_until_parked();
+    click(cx, win, "ws-message-beautify");
+    assert_eq!(messages(cx, &ws, &root)[1].3, "{\"op\":1}x");
+    assert!(has(cx, win, "ws-message-beautify-error"));
+}
