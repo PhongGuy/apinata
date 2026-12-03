@@ -245,25 +245,33 @@ impl WsSession {
     pub async fn send_text(&self, text: String, vars: &VarContext) -> Result<u64, WsError> {
         let resolved = expand_text(&self.file, vars, &text)
             .map(|(data, hidden)| WsOutgoing::new(None, "text".to_owned(), data, hidden));
-        self.send_resolved(resolved).await
+        self.send_resolved(resolved, vars).await
     }
 
     /// Resolves saved message `index` (`ws_message`) and sends it.
     pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, WsError> {
-        self.send_resolved(ws_message(&self.file, vars, index))
+        self.send_resolved(ws_message(&self.file, vars, index), vars)
             .await
     }
 
-    /// Sends a resolved message, or records why resolving failed and sends nothing.
+    /// Sends a resolved message. A resolution failure sends nothing and, while the session is
+    /// still live, lands as an `Error` event that carries the hint, so `Closed` stays last.
     async fn send_resolved(
         &self,
         resolved: Result<WsOutgoing, ResolveError>,
+        vars: &VarContext,
     ) -> Result<u64, WsError> {
         match resolved {
             Ok(message) => self.send(message).await,
+            Err(_) if self.state() == WsState::Closed => Err(WsError::Closed),
             Err(e) => {
+                let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
+                let text = match e.cli_hint() {
+                    Some(hint) => format!("{e}: {hint}"),
+                    None => e.to_string(),
+                };
                 self.shared
-                    .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
+                    .record(WsDirection::Info, WsEventKind::Error, text, 0);
                 Err(WsError::Resolve(e))
             }
         }

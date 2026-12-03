@@ -7,10 +7,9 @@ use crate::common::{ROOT, request, write_tree};
 use crate::network_support::{custom_proxy, http_proxy, root_with};
 use apinata_core::HttpVersionPolicy::Auto;
 use apinata_core::{
-    ClosedBy, Collection, ContextOptions, ExecError, RequestFile, VarContext, WsEvent, WsEventKind,
-    WsOptions, WsSession, WsState, prepare_ws,
+    ClosedBy, Collection, ContextOptions, ExecError, RequestFile, ResolveError, VarContext,
+    WsDirection, WsError, WsEvent, WsEventKind, WsOptions, WsSession, WsState, prepare_ws,
 };
-use apinata_core::{ResolveError, WsDirection, WsError};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -329,4 +328,36 @@ async fn typed_text_resolves_and_an_undefined_variable_sends_nothing() {
         .until(|l| l.iter().any(|l| l.starts_with("recv: ")))
         .await;
     assert_eq!(p.seen.with_prefix("recv: "), vec!["hi me"]);
+}
+
+#[tokio::test]
+async fn an_undefined_saved_variable_shows_its_hint_in_the_error_event() {
+    let ghost = "  message:\n    - title: g\n      message:\n        type: text\n        data: \"{{ghost}}\"\n";
+    let p = peer(Script::open(Then::Echo)).await;
+    let (it, s) = open(&p, "/ws", ghost).await;
+    let err = s.send_saved(0, &it.ctx).await.expect_err("refused");
+    let WsError::Resolve(e) = err else {
+        panic!("{err:?}")
+    };
+    let hint = e.cli_hint().expect("hinted");
+    let events = s.events_since(0).events;
+    let error = events
+        .iter()
+        .find(|e| e.kind == WsEventKind::Error)
+        .expect("error event");
+    assert!(error.data.contains(&hint), "{} / {hint}", error.data);
+}
+
+#[tokio::test]
+async fn a_failed_resolve_on_a_closed_session_records_nothing_after_closed() {
+    let p = peer(Script::open(Then::Say(vec![Frame::Close(1000, "")]))).await;
+    let (it, s) = open(&p, "/ws", "").await;
+    let before = until(&s, closed).await.len();
+    assert_eq!(
+        s.send_text("{{nope}}".to_owned(), &it.ctx).await,
+        Err(WsError::Closed)
+    );
+    let after = s.events_since(0).events;
+    assert_eq!(after.len(), before);
+    assert!(closed(&after));
 }
