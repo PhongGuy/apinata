@@ -179,7 +179,7 @@ fn a_reload_that_changes_the_kind_moves_to_a_section_of_the_new_kind(cx: &mut Te
     let (_state, ws, root) = open_dir(cx, &col);
     let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
     let path = col.path().join("echo.yml");
-    let mut reload = |cx: &mut TestAppContext, text: &str| {
+    let reload = |cx: &mut TestAppContext, text: &str| {
         std::fs::write(&path, text).unwrap();
         ws.update(cx, |w, cx| {
             w.send(&root, Command::Reload(vec![path.clone()]), cx)
