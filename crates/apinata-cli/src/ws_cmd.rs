@@ -59,7 +59,7 @@ pub struct WsArgs {
     /// Stop after this many milliseconds without a received message (default 2000).
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "follow")]
     pub idle: Option<u64>,
-    /// Stop after this many seconds in total (default 30, none with --follow).
+    /// Stop after this many seconds of listening once the sends are done (default 30, none with --follow).
     #[arg(long, value_name = "S", value_parser = clap::value_parser!(u64).range(1..=86_400))]
     pub max_time: Option<u64>,
     /// Keep printing until the server closes or Ctrl+C.

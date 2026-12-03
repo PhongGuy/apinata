@@ -118,9 +118,9 @@ enum Command {
     Send(Box<send::SendArgs>),
     /// Connect to a WebSocket request, send its saved messages and print what arrives.
     #[command(after_help = "Exit codes:\n  \
-        0  stopped by --count, --idle, --max-time or a normal close\n  \
-        2  the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped\n  \
-        3  usage or collection error, not a WebSocket request, or an unknown --message title\n  \
+        0    stopped by --count, --idle, --max-time or a normal close\n  \
+        2    the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped\n  \
+        3    usage or collection error, not a WebSocket request, or an unknown --message title\n  \
         130  stopped with Ctrl+C")]
     Ws(Box<ws_cmd::WsArgs>),
     /// Print a shell completion script to stdout.

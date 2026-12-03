@@ -191,3 +191,39 @@ async fn scripts_on_the_item_get_a_note() {
         r.stderr
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_in_the_url_or_a_header_never_reaches_the_output() {
+    const SECRET: &str = "ws-tok-9137";
+    let env = "name: local\nvariables:\n  - name: token\n    secret: true\n";
+    let under = "  headers:\n    - name: x-key\n      value: \"{{token}}\"\n";
+    let p = peer(Script::open(Then::Echo)).await;
+    let secret = format!("token={SECRET}");
+    let args = [
+        "--no-messages",
+        "--no-keychain",
+        "--idle",
+        "300",
+        "--env",
+        "local",
+        "--env-var",
+        secret.as_str(),
+    ];
+
+    // An opened session and a refused handshake both print the URL somewhere.
+    for path in ["/ws", "/refused"] {
+        let dir = collection(&p.ws(&format!("{path}?t={{{{token}}}}")), under, "");
+        std::fs::create_dir(dir.path().join("environments")).unwrap();
+        std::fs::write(dir.path().join("environments/local.yml"), env).unwrap();
+        let r = ws(&dir, &args).await;
+        let expected = if path == "/ws" { 0 } else { 2 };
+        assert_eq!(r.code, expected, "{}", r.stderr);
+        assert!(!r.stdout.contains(SECRET), "{path}: {}", r.stdout);
+        assert!(!r.stderr.contains(SECRET), "{path}: {}", r.stderr);
+    }
+    assert!(
+        p.seen.lines().iter().any(|l| l.contains(SECRET)),
+        "the secret was sent: {:?}",
+        p.seen.lines()
+    );
+}

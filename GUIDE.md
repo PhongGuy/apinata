@@ -1050,11 +1050,11 @@ and tests saved on the request do not run, and `ws` says so on stderr.
 After sending, `ws` keeps listening until one of four stops: `--count N`
 received messages, `--idle MS` without a received message (2000 by default),
 `--max-time S` of listening (30 by default), or the server closing the
-connection. On the first three it closes the connection itself. `--follow` drops the idle
-gap and the default time limit and keeps printing until the server closes or
-you press Ctrl+C; an explicit `--max-time` still applies, and `--count` and
-`--idle` cannot be used with it. Ctrl+C at any point stops `ws` and exits
-130, closing the connection if it is open.
+connection. On the first three it closes the connection itself. `--follow`
+drops the idle gap and the default time limit and keeps printing until the
+server closes or you press Ctrl+C; an explicit `--max-time` still applies, and
+`--count` and `--idle` cannot be used with it. Ctrl+C at any point stops `ws`
+and exits 130, closing the connection if it is open.
 
 Each event is one line on stdout: the local time, a marker and the text. `*`
 is a connection event (connecting, opened, closed), `>` a message sent, `<` a
@@ -1064,8 +1064,9 @@ stays on one line. With `--json` each event is one JSON object instead, with
 `seq`, `at`, `direction`, `kind`, `data`, `size` and `truncated`, plus the
 fields of its kind. If messages arrive faster than they can be kept and the
 oldest are dropped, one line says how many (`{"dropped": N}` with `--json`).
-Once connected, the last line on stderr says why it stopped and how many
-messages arrived, such as `ended: idle (3 received)`. The codes are in the
+The last line on stderr says why it stopped and how many messages arrived,
+such as `ended: idle (3 received)`, or starts with `error:` if `ws` failed
+before the connection opened. The codes are in the
 [exit code table](#exit-codes).
 
 ```sh

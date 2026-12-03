@@ -96,7 +96,7 @@ fn json_line(event: &WsEvent) -> String {
             message_type,
         } => (
             "sent",
-            json!({ "title": title, "message_type": message_type }),
+            json!({ "title": shown_title(title.as_deref()), "message_type": message_type }),
         ),
         WsEventKind::Received { binary } => ("received", json!({ "binary": binary })),
         WsEventKind::Closed { code, reason, by } => {
@@ -128,9 +128,9 @@ fn text_line(event: &WsEvent) -> String {
             Some(p) => format!("* opened {data} (protocol {})", escape(p)),
             None => format!("* opened {data}"),
         },
-        WsEventKind::Sent { title, .. } => match title {
-            Some(t) if !t.is_empty() => format!("> [{}] {data}", escape(t)),
-            _ => format!("> {data}"),
+        WsEventKind::Sent { title, .. } => match shown_title(title.as_deref()) {
+            Some(t) => format!("> [{}] {data}", escape(t)),
+            None => format!("> {data}"),
         },
         WsEventKind::Received { binary: true } => {
             format!("< [binary {} bytes] {data}", event.size)
@@ -145,6 +145,11 @@ fn text_line(event: &WsEvent) -> String {
         String::new()
     };
     format!("{} {body}{cut}", stamp(event.at.into()))
+}
+
+/// A sent message's title, with an empty one treated as untitled in both output forms.
+fn shown_title(title: Option<&str>) -> Option<&str> {
+    title.filter(|t| !t.is_empty())
 }
 
 /// The close line: who closed it with the code and reason present, or a dropped connection.

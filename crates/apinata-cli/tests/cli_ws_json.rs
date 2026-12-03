@@ -76,3 +76,21 @@ async fn a_sent_message_carries_its_title_and_type() {
     assert_eq!(sent["direction"], "outgoing");
     assert_eq!(events.last().unwrap()["by"], "client");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_flat_forms_untitled_message_has_a_null_title() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let under = "  message:\n    type: text\n    data: hi\n";
+    let r = ws(
+        &collection(&p.ws("/ws"), under, ""),
+        &["--json", "--idle", "300"],
+    )
+    .await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let events = objects(&r.stdout);
+    let sent = events
+        .iter()
+        .find(|e| e["kind"] == "sent")
+        .expect("a sent event");
+    assert_eq!(sent["title"], Value::Null, "{sent}");
+}
