@@ -305,6 +305,35 @@ fn the_exit_code_table_matches_every_commands_help() {
     assert!(table.len() >= commands.len() - 1, "{table:?}");
 }
 
+// Each `Exit codes:` block right-aligns its codes, so every description starts in one column
+// even when a block mixes one-digit codes with 130.
+#[test]
+fn every_exit_code_block_lines_up_its_descriptions() {
+    for name in subcommands(&[]) {
+        let text = help(&[&name]);
+        // A row's column is where its code ends; the description follows after exactly two spaces.
+        let rows: Vec<usize> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("Exit codes:"))
+            .skip(1)
+            .map_while(|l| {
+                let code_at = l.len() - l.trim_start().len();
+                let code_end = code_at + l[code_at..].find(|c: char| !c.is_ascii_digit())?;
+                let gap = l[code_end..].strip_prefix("  ")?;
+                (code_end > code_at && !gap.starts_with(' ')).then_some(code_end)
+            })
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "`apinata {name} --help` has no exit codes"
+        );
+        assert!(
+            rows.iter().all(|row| *row == rows[0]),
+            "`apinata {name} --help` exit codes are not aligned: {rows:?}\n{text}"
+        );
+    }
+}
+
 // The GUIDE names the entries that leave a folder "empty" for a new collection; the list must
 // be the one the core rule uses.
 #[test]

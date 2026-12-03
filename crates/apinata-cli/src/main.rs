@@ -98,10 +98,10 @@ enum Command {
         3  the directory already holds a collection, is not empty, or could not be written")]
     Init(init_cmd::InitArgs),
     /// Run a collection, a folder in it, or one request file.
-    #[command(after_help = "Exit codes:\n  \
-        0  all passed\n  \
-        1  an assertion or test failed\n  \
-        2  a request errored\n  \
+    #[command(after_help = "Exit codes:\n    \
+        0  all passed\n    \
+        1  an assertion or test failed\n    \
+        2  a request errored\n    \
         3  usage error, collection or file that failed to load, a report file could not be written, or no request matched\n  \
         130  watch stopped with Ctrl+C before any run finished\n  \
         In a load test (--users): 0 clean, 1 a failed or errored request, a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, no request matched, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
@@ -117,10 +117,10 @@ enum Command {
         3  usage error, an unusable URL or curl command, or a file that could not be written")]
     Send(Box<send::SendArgs>),
     /// Connect to a WebSocket request, send its saved messages and print what arrives.
-    #[command(after_help = "Exit codes:\n  \
-        0    stopped by --count, --idle, --max-time or a normal close\n  \
-        2    the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped\n  \
-        3    usage or collection error, not a WebSocket request, or an unknown --message title\n  \
+    #[command(after_help = "Exit codes:\n    \
+        0  stopped by --count, --idle, --max-time or a normal close\n    \
+        2  the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped\n    \
+        3  usage or collection error, not a WebSocket request, or an unknown --message title\n  \
         130  stopped with Ctrl+C")]
     Ws(Box<ws_cmd::WsArgs>),
     /// Print a shell completion script to stdout.
@@ -193,8 +193,8 @@ enum Command {
         3  the conversion failed (usage, legacy format or write error)")]
     Convert(convert::ConvertArgs),
     /// Show what changed in a collection since the last commit.
-    #[command(after_help = "Exit codes:\n  \
-        0  printed, or no git or no repository (a note on stderr; commit, pull and push exit 3 instead)\n  \
+    #[command(after_help = "Exit codes:\n    \
+        0  printed, or no git or no repository (a note on stderr; commit, pull and push exit 3 instead)\n    \
         3  git failed, the file is not a request file or is outside the collection, or usage or collection error (clone: bad URL or folder name, or the folder exists)\n  \
         130  a clone, fetch, pull or push was cancelled with Ctrl+C")]
     Git(GitArgs),
@@ -249,10 +249,10 @@ enum Command {
         or settings that do not resolve")]
     Oauth2(OAuth2Args),
     /// Sign in to a team server, show the kept sign-ins, and sign out; tokens are never shown.
-    #[command(after_help = "Exit codes:\n  \
-        0  signed in, signed out, or every sign-in shown is valid\n  \
-        1  signed out, expired, or the server refused the sign-in\n  \
-        2  the server could not be reached or its answer was not understood\n  \
+    #[command(after_help = "Exit codes:\n    \
+        0  signed in, signed out, or every sign-in shown is valid\n    \
+        1  signed out, expired, or the server refused the sign-in\n    \
+        2  the server could not be reached or its answer was not understood\n    \
         3  usage or local error, such as --no-keychain with sign-in or sign-out, or a team file or keychain failure\n  \
         130  sign-in stopped with Ctrl+C")]
     Team(team_cmd::TeamArgs),
