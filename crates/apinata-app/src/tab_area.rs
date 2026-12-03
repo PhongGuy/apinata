@@ -15,8 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, Anchor, AnyElement, AnyView, App, Bounds, DragMoveEvent, Empty, Entity, FocusHandle,
-    Focusable, MouseButton, Pixels, Role, ScrollHandle, SharedString, StyleRefinement,
+    Action, Anchor, AnyElement, AnyView, App, Bounds, DragMoveEvent, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, MouseButton, Pixels, Role, ScrollHandle, SharedString, StyleRefinement,
     Subscription, TestSupportExt, Window, actions, div, relative, rems,
 };
 
@@ -374,6 +374,9 @@ impl Render for TabDragPreview {
     }
 }
 
+/// A request tab's WebSocket session moved to another phase.
+pub struct WsPhaseChanged;
+
 /// The workspace's tabs and one cached editor per tab that has been shown, with the kind
 /// it was built for.
 pub struct TabArea {
@@ -407,6 +410,8 @@ pub struct TabArea {
     _focus_lost: Subscription,
     _drafts: Subscription,
 }
+
+impl EventEmitter<WsPhaseChanged> for TabArea {}
 
 impl TabArea {
     /// A tab area over the tabs of `workspace`.
@@ -2271,7 +2276,19 @@ impl TabArea {
         let (ws, root, id) = (self.workspace.clone(), entry.root.clone(), entry.id);
         match &entry.kind {
             TabKind::Request(_) => {
-                TabView::Request(cx.new(|cx| RequestEditor::new(ws, id, window, cx)))
+                let editor = cx.new(|cx| RequestEditor::new(ws, id, window, cx));
+                // The model notifies on every log batch; only a phase change is passed on.
+                let model = editor.read(cx).ws_model().clone();
+                let mut last = model.read(cx).phase().clone();
+                cx.observe(&model, move |_, model, cx| {
+                    let phase = model.read(cx).phase();
+                    if *phase != last {
+                        last = phase.clone();
+                        cx.emit(WsPhaseChanged);
+                    }
+                })
+                .detach();
+                TabView::Request(editor)
             }
             TabKind::Folder(path) => {
                 let target = ConfigTarget::Folder(path.clone());

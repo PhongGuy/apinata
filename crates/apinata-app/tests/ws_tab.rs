@@ -163,3 +163,25 @@ fn renaming_the_item_keeps_the_session(cx: &mut TestAppContext) {
     wait_real(cx, |_| peer.seen.with_prefix("recv: ") == ["hi"]);
     assert!(closes(&peer).is_empty());
 }
+
+fn status(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, _| {
+        w.try_find("status-ws")
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_status_bar_shows_the_active_tabs_connection(cx: &mut TestAppContext) {
+    let (_peer, _col, s, tab) = setup(cx);
+    assert_eq!(status(cx, &s), None, "an idle tab shows nothing");
+    let m = model(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| is_open(cx, &m));
+    assert_eq!(status(cx, &s).as_deref(), Some("WebSocket: Open"));
+    s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("a.yml"), false, cx));
+    frame(cx, s.win);
+    assert_eq!(status(cx, &s), None, "another tab is active");
+}
