@@ -70,22 +70,21 @@ impl Executor {
 
 /// A failure to connect names the hop as the person wrote it, `ws` or `wss`, rather than the
 /// `http` URL the handshake runs over. The hop URL is already redacted, so only the scheme moves.
-fn ws_named(e: ExecError) -> ExecError {
-    match e {
-        ExecError::Connect {
-            url,
-            message,
-            cause,
-        } => {
-            let url = match url.split_once(':') {
-                Some(("http", rest)) => format!("ws:{rest}"),
-                Some(("https", rest)) => format!("wss:{rest}"),
-                _ => url,
-            };
-            ExecError::connect(url, message, cause)
-        }
-        other => other,
+fn ws_named(mut e: ExecError) -> ExecError {
+    if let ExecError::Connect { url, .. }
+    | ExecError::Timeout { url, .. }
+    | ExecError::Transport { url, .. }
+    | ExecError::Proxy { url, .. }
+    | ExecError::BodyCut { url, .. } = &mut e
+    {
+        let ws = match url.split_once(':') {
+            Some(("http", rest)) => format!("ws:{rest}"),
+            Some(("https", rest)) => format!("wss:{rest}"),
+            _ => return e,
+        };
+        *url = ws;
     }
+    e
 }
 
 #[cfg(test)]
@@ -178,6 +177,118 @@ mod tests {
         );
         for leak in ["http://", "pw", "s3cret"] {
             assert!(!text.contains(leak), "{leak}: {text}");
+        }
+    }
+
+    /// A 127.0.0.1 server that hands each accepted connection to `serve`; its port.
+    async fn server<F, Fut>(serve: F) -> u16
+    where
+        F: Fn(tokio::net::TcpStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(serve(tcp));
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn every_connect_failure_names_the_ws_url_redacted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Holds the connection open and never answers.
+        let silent = server(|tcp| async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            drop(tcp);
+        })
+        .await;
+        // Reads the request, then hangs up without a reply.
+        let hangup = server(|mut tcp| async move {
+            let mut buf = [0u8; 4096];
+            let _ = tcp.read(&mut buf).await;
+        })
+        .await;
+        // Answers anything, a TLS hello included, with plain HTTP.
+        let plain = server(|mut tcp| async move {
+            let mut buf = [0u8; 4096];
+            let _ = tcp.read(&mut buf).await;
+            let _ = tcp
+                .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n")
+                .await;
+        })
+        .await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let capped = Executor::new(
+            ExecOptions::new()
+                .network(NetworkSettings::new().proxy(GlobalProxy::Off))
+                .timeout_cap(Some(std::time::Duration::from_millis(300))),
+        )
+        .expect("executor");
+        let proxy =
+            crate::ResolvedProxy::new("http", "127.0.0.1", &closed.to_string()).expect("proxy");
+        let proxied = Executor::new(ExecOptions::new().network(NetworkSettings::new().proxy(
+            GlobalProxy::Manual {
+                proxy,
+                bypass: String::new(),
+            },
+        )))
+        .expect("executor");
+        let secret = "/p?key=s3cret";
+        let timeout: fn(&ExecError) -> bool = |e| matches!(e, ExecError::Timeout { .. });
+        let dropped: fn(&ExecError) -> bool = |e| matches!(e, ExecError::Transport { .. });
+        let not_tls: fn(&ExecError) -> bool = |e| {
+            e.connect_cause() == Some(crate::ConnectCause::TlsWrongProtocol)
+                && e.hinted_line()
+                    .is_some_and(|l| l.contains("may need ws:// instead of wss://"))
+        };
+        let no_proxy: fn(&ExecError) -> bool = |e| matches!(e, ExecError::Proxy { .. });
+        let cases = [
+            (
+                &capped,
+                format!("http://u:pw@127.0.0.1:{silent}{secret}"),
+                "ws://",
+                timeout,
+            ),
+            (
+                &exec(),
+                format!("http://u:pw@127.0.0.1:{hangup}{secret}"),
+                "ws://",
+                dropped,
+            ),
+            (
+                &exec(),
+                format!("https://u:pw@127.0.0.1:{plain}{secret}"),
+                "wss://",
+                not_tls,
+            ),
+            (
+                &proxied,
+                format!("https://u:pw@ws.invalid{secret}"),
+                "wss://",
+                no_proxy,
+            ),
+        ];
+        for (exec, url, scheme, kind) in cases {
+            let err = refusal(exec, &get(&url, "")).await;
+            // An HTTP proxy is named by its own http URL; only the hop's URL must read ws.
+            let text = err
+                .hinted_line()
+                .unwrap_or_else(|| err.to_string())
+                .replace(&format!("proxy http://127.0.0.1:{closed}"), "proxy");
+            assert!(kind(&err), "{err:?}: {text}");
+            assert!(text.starts_with(scheme), "{err:?}: {text}");
+            for leak in ["http://", "https://", "pw", "s3cret"] {
+                assert!(!text.contains(leak), "{leak}: {err:?}: {text}");
+            }
         }
     }
 

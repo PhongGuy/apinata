@@ -28,6 +28,9 @@ use crate::ws::target::{WsOutgoing, ws_message};
 /// The largest incoming message or frame a session accepts.
 const MAX_INCOMING: usize = 16 << 20;
 
+/// How long a close lets an unfinished write complete before abandoning it without a close frame.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
 /// Bounds of a session: how much of its event log is kept and how long a send may take.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -443,6 +446,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         // The socket is wedged mid-frame, so no close frame can follow it.
                         Write::Interrupted => {
+                            record_cut_write(shared, "an unfinished send");
                             let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Client);
                         }
@@ -460,7 +464,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 let ping = Message::Ping(Bytes::new());
                 match write(&mut ws, ping, send_wait, &mut commands, &mut queued).await {
                     Write::Done => {}
-                    Write::Interrupted => break (None, String::new(), ClosedBy::Client),
+                    Write::Interrupted => {
+                        record_cut_write(shared, "a keepalive ping");
+                        break (None, String::new(), ClosedBy::Client);
+                    }
                     Write::Failed(_) | Write::TimedOut => {
                         let text = "the keepalive ping could not be sent".to_owned();
                         shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
@@ -517,6 +524,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     drop(closed);
 }
 
+/// Says why a session closed by the client ends without a close frame: the close cut off `what`.
+fn record_cut_write(shared: &Shared, what: &str) {
+    let text = format!("the close cut off {what}; no close frame was sent");
+    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+}
+
 /// How a bounded write ended.
 enum Write {
     Done,
@@ -526,8 +539,9 @@ enum Write {
     Interrupted,
 }
 
-/// Writes `frame` within `send_wait` while still listening to the handle, so a close abandons
-/// a write the peer stopped reading at once; sends that arrive meanwhile wait in `queued`.
+/// Writes `frame` within `send_wait` while still listening to the handle; sends that arrive
+/// meanwhile wait in `queued`. A close gives the write `CLOSE_GRACE` to finish, then queues the
+/// close to run next, or abandons a write the peer stopped reading.
 async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     frame: Message,
@@ -540,18 +554,28 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         tokio::select! {
             biased;
-            sent = &mut sending => {
-                return match sent {
-                    Ok(Ok(())) => Write::Done,
-                    Ok(Err(e)) => Write::Failed(e),
-                    Err(_) => Write::TimedOut,
-                };
-            }
+            sent = &mut sending => return finished(sent),
             command = commands.recv() => match command {
                 Some(send @ Command::Send { .. }) => queued.push_back(send),
-                None | Some(Command::Close) => return Write::Interrupted,
+                None | Some(Command::Close) => break,
             },
         }
+    }
+    match tokio::time::timeout(CLOSE_GRACE, &mut sending).await {
+        Ok(sent) => {
+            queued.push_front(Command::Close);
+            finished(sent)
+        }
+        Err(_) => Write::Interrupted,
+    }
+}
+
+/// How a bounded write that ran to its end ended.
+fn finished(sent: Result<Result<(), tungstenite::Error>, tokio::time::error::Elapsed>) -> Write {
+    match sent {
+        Ok(Ok(())) => Write::Done,
+        Ok(Err(e)) => Write::Failed(e),
+        Err(_) => Write::TimedOut,
     }
 }
 
@@ -766,7 +790,9 @@ mod tests {
     }
 
     /// Reads the server side until it ends; the close code the client sent, if any.
-    fn serve(mut server: Server) -> tokio::task::JoinHandle<Option<u16>> {
+    fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        mut server: WebSocketStream<S>,
+    ) -> tokio::task::JoinHandle<Option<u16>> {
         tokio::spawn(async move {
             let mut code = None;
             while let Some(Ok(m)) = server.next().await {
@@ -868,7 +894,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_close_during_a_stalled_send_ends_the_session_at_once() {
+    async fn a_close_during_a_stalled_send_abandons_it_after_the_grace_period() {
         let options = WsOptions::new().send_timeout(Duration::from_secs(10));
         let (s, _server) = pair(1024, None, options).await;
         let s = Arc::new(s);
@@ -878,17 +904,179 @@ mod tests {
         let started = tokio::time::Instant::now();
         bounded(s.close()).await;
         let waited = started.elapsed();
-        assert!(waited < Duration::from_secs(1), "{waited:?}");
+        assert!(
+            waited >= CLOSE_GRACE && waited < CLOSE_GRACE + Duration::from_millis(100),
+            "{waited:?}"
+        );
         assert_eq!(bounded(stalled).await.expect("task"), Err(WsError::Closed));
-        let events = s.events_since(0).events;
+        assert_ends_mid_send(&s.events_since(0).events, CUT_SEND);
+        assert_eq!(s.state(), WsState::Closed);
+    }
+
+    const CUT_SEND: &str = "the close cut off an unfinished send; no close frame was sent";
+    const CUT_PING: &str = "the close cut off a keepalive ping; no close frame was sent";
+
+    /// The log ends with `reason` for the cut write, then a client close with no code.
+    fn assert_ends_mid_send(events: &[WsEvent], reason: &str) {
+        let [.., why, last] = events else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (&why.kind, why.data.as_str()),
+            (&WsEventKind::Error, reason),
+            "{events:?}"
+        );
         assert!(matches!(
-            &events.last().expect("closed").kind,
+            &last.kind,
             WsEventKind::Closed {
+                code: None,
                 by: ClosedBy::Client,
                 ..
             }
         ));
-        assert_eq!(s.state(), WsState::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_stalled_keepalive_ping_says_why() {
+        let (s, _server) = pair(1024, Some(Duration::from_secs(1)), WsOptions::new()).await;
+        // A 1016-byte text is a 1024-byte masked frame, which fills the pipe exactly.
+        bounded(s.send(text(&"x".repeat(1016))))
+            .await
+            .expect("sent");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        bounded(s.close()).await;
+        assert_ends_mid_send(&s.events_since(0).events, CUT_PING);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_last_handle_during_a_stalled_send_ends_it_after_the_grace_period() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(10));
+        let (client, _server) = tokio::io::duplex(1024);
+        let client =
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(ws_config())).await;
+        let shared = Shared::new(&options);
+        let mut changes = shared.subscribe();
+        let s = spawn(client, Arc::clone(&shared), ws_file(), None, &options);
+        // The only handle lives in the sending task, so aborting it drops the last one.
+        let stalled = tokio::spawn(async move { s.send(text(&"x".repeat(64 * 1024))).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stalled.abort();
+        assert!(bounded(stalled).await.expect_err("aborted").is_cancelled());
+        let started = tokio::time::Instant::now();
+        bounded(async {
+            while shared.state() != WsState::Closed {
+                let _ = changes.changed().await;
+            }
+        })
+        .await;
+        let waited = started.elapsed();
+        assert!(
+            waited >= CLOSE_GRACE && waited < CLOSE_GRACE + Duration::from_millis(100),
+            "{waited:?}"
+        );
+        let events = shared
+            .ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .since(0)
+            .events;
+        assert_ends_mid_send(&events, CUT_SEND);
+    }
+
+    /// A server socket that reads at most 1 KiB every 10 ms: a peer that drains, slowly.
+    struct Slow {
+        inner: DuplexStream,
+        pause: std::pin::Pin<Box<tokio::time::Sleep>>,
+    }
+
+    impl AsyncRead for Slow {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::ready!(self.pause.as_mut().poll(cx));
+            let mut bytes = [0u8; 1024];
+            let n = buf.remaining().min(bytes.len());
+            let mut chunk = tokio::io::ReadBuf::new(&mut bytes[..n]);
+            std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_read(cx, &mut chunk))?;
+            buf.put_slice(chunk.filled());
+            let next = Instant::now() + Duration::from_millis(10);
+            self.pause.as_mut().reset(next);
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Slow {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            data: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+        }
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_draining_send_lets_it_finish_then_closes_normally() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(10));
+        let (client, server) = tokio::io::duplex(1024);
+        let client =
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(ws_config())).await;
+        let slow = Slow {
+            inner: server,
+            pause: Box::pin(tokio::time::sleep(Duration::ZERO)),
+        };
+        let server = WebSocketStream::from_raw_socket(slow, Role::Server, None).await;
+        let seen = serve(server);
+        let s = Arc::new(spawn(
+            client,
+            Shared::new(&options),
+            ws_file(),
+            None,
+            &options,
+        ));
+        let sender = Arc::clone(&s);
+        // 16 KiB at 1 KiB per 10 ms drains in about 160 ms, inside the grace period.
+        let draining = tokio::spawn(async move { sender.send(text(&"x".repeat(16 * 1024))).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let started = tokio::time::Instant::now();
+        bounded(s.close()).await;
+        let waited = started.elapsed();
+        assert!(
+            waited < CLOSE_GRACE + Duration::from_millis(100),
+            "{waited:?}"
+        );
+        assert!(bounded(draining).await.expect("task").is_ok());
+        let events = s.events_since(0).events;
+        let sent = events
+            .iter()
+            .filter(|e| matches!(e.kind, WsEventKind::Sent { .. }))
+            .count();
+        assert_eq!(sent, 1, "{events:?}");
+        let [.., sent, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!(matches!(sent.kind, WsEventKind::Sent { .. }), "{events:?}");
+        let want = WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Client,
+        };
+        assert_eq!(last.kind, want);
+        assert_eq!(bounded(seen).await.expect("server"), Some(1000));
     }
 
     #[tokio::test(start_paused = true)]
