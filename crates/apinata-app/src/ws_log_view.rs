@@ -130,7 +130,7 @@ impl WsLogView {
         if (appended, evicted) == self.synced {
             return;
         }
-        let before = self.shown_count(log);
+        let before = self.rows.item_count();
         let fresh = was_appended.max(evicted)..appended;
         let (gone, added) = match self.matches.as_mut() {
             None => (
@@ -317,7 +317,7 @@ impl Render for WsLogView {
         let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
         let view = cx.entity();
         let model = self.model.clone();
-        let open = self.expanded.clone();
+        let open = Rc::clone(&self.expanded);
         let rows = list(self.rows.clone(), move |k, _, cx| {
             let log_ix = match &matches {
                 None => Some(k),
