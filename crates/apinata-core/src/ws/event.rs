@@ -197,7 +197,7 @@ impl EventRing {
     }
 
     /// Every eviction so far.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the ring's tests read it"))]
+    #[cfg(test)]
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
     }

@@ -306,7 +306,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     send_wait: Duration,
 ) {
     let shared = &closed.0;
-    let mut ping = keep_alive.map(|every| tokio::time::interval_at(Instant::now() + every, every));
+    // A stalled task sends one late ping on waking, not a burst of missed ones.
+    let mut ping = keep_alive.map(|every| {
+        let mut interval = tokio::time::interval_at(Instant::now() + every, every);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval
+    });
     let (code, reason, by) = loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -329,7 +334,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                             let seq = shared.record(WsDirection::Outgoing, kind, data, size);
                             let _ = reply.send(Ok(seq));
                         }
-                        Ok(Err(_)) => {
+                        Ok(Err(e)) => {
+                            let text = format!("the connection was lost while sending: {e}");
+                            shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
                             let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Dropped);
                         }
@@ -383,7 +390,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
                     break (None, String::new(), ClosedBy::Dropped);
                 }
-                None | Some(Err(_)) => break (None, String::new(), ClosedBy::Dropped),
+                // A lost connection says why before its Closed, so the tail explains the end.
+                Some(Err(e)) => {
+                    let text = format!("the connection was lost: {e}");
+                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                    break (None, String::new(), ClosedBy::Dropped);
+                }
+                None => {
+                    let text = "the connection was lost without a close frame".to_owned();
+                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                    break (None, String::new(), ClosedBy::Dropped);
+                }
             },
         }
     };
@@ -766,5 +783,123 @@ mod tests {
         })
         .await
         .expect("waiters return once closed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_connection_logs_why_before_the_dropped_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        drop(server);
+        let events = until(&s, closed).await;
+        let [.., why, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(why.kind, WsEventKind::Error, "{events:?}");
+        assert!(
+            why.data.starts_with("the connection was lost"),
+            "{}",
+            why.data
+        );
+        let want = WsEventKind::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(last.kind, want);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_over_the_limit_names_the_limit_and_drops() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        tokio::spawn(async move {
+            let _ = server
+                .send(Message::text("x".repeat(MAX_INCOMING + 1)))
+                .await;
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        let events = until(&s, closed).await;
+        let [.., why, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (&why.kind, why.data.as_str()),
+            (
+                &WsEventKind::Error,
+                "the server sent a message over the 16 MiB limit"
+            )
+        );
+        assert!(matches!(
+            &last.kind,
+            WsEventKind::Closed {
+                code: None,
+                by: ClosedBy::Dropped,
+                ..
+            }
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.kind, WsEventKind::Received { .. }))
+        );
+    }
+
+    /// A socket whose reads never finish and whose writes always fail.
+    struct WriteFails;
+
+    impl AsyncRead for WriteFails {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for WriteFails {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_write_logs_why_before_the_dropped_close() {
+        let ws =
+            WebSocketStream::from_raw_socket(WriteFails, Role::Client, Some(ws_config())).await;
+        let options = WsOptions::new();
+        let s = spawn(ws, Shared::new(&options), ws_file(), None, &options);
+        assert_eq!(s.send(text("x")).await, Err(WsError::Closed));
+        let events = until(&s, closed).await;
+        let [.., why, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(why.kind, WsEventKind::Error, "{events:?}");
+        assert!(
+            why.data
+                .starts_with("the connection was lost while sending"),
+            "{}",
+            why.data
+        );
+        let want = WsEventKind::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(last.kind, want);
     }
 }
