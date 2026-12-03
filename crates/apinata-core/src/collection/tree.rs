@@ -234,9 +234,9 @@ pub(super) fn numbered(dir_path: &ItemPath, dir: &Folder) -> Vec<Numbered> {
 }
 
 /// The file a new request named `name` of `kind` starts as: an empty URL, inherited auth and
-/// Bruno's default settings, with GET for HTTP and POST for GraphQL. The timeout is `inherit`
-/// rather than Bruno's `0`, so the default timeout applies to it, as in
-/// `RequestSettings::for_new_file`.
+/// Bruno's default settings, with GET for HTTP and POST for GraphQL; a WebSocket request instead
+/// holds one empty message and no settings. The timeout is `inherit` rather than Bruno's `0`, so
+/// the default timeout applies to it, as in `RequestSettings::for_new_file`.
 pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mapping {
     let info = |key: &str| {
         (
@@ -248,9 +248,9 @@ pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mappi
             ])),
         )
     };
-    let key = match kind {
-        RequestKind::Graphql => "graphql",
-        RequestKind::Http => "http",
+    let (key, method) = match kind {
+        RequestKind::Graphql => ("graphql", "POST"),
+        RequestKind::Http => ("http", "GET"),
         // A new WebSocket request holds one empty JSON message and no settings.
         RequestKind::Websocket => {
             let message = mapping(vec![
@@ -273,11 +273,6 @@ pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mappi
                 ),
             ]);
         }
-    };
-    let method = if kind == RequestKind::Graphql {
-        "POST"
-    } else {
-        "GET"
     };
     mapping(vec![
         info(key),

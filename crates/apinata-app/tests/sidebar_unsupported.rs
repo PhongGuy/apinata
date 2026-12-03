@@ -1,5 +1,5 @@
 //! WebSocket and gRPC request files: their rows carry a kind tag and a tooltip, and opening one
-//! says it cannot be sent yet instead of doing nothing. The file itself is never touched.
+//! says it cannot be opened (WebSocket) or sent (gRPC) yet instead of doing nothing. The file itself is never touched.
 
 use crate::support;
 
@@ -46,7 +46,7 @@ fn tooltip(cx: &mut TestAppContext, win: AnyWindowHandle, path: &str) -> Option<
     .unwrap()
 }
 
-// The text of the "cannot be sent yet" toast showing, if any.
+// The text of the "cannot be opened or sent yet" toast showing, if any.
 fn note(cx: &mut TestAppContext, win: AnyWindowHandle) -> Option<String> {
     frame(cx, win);
     cx.update_window(win, |_, w, _| {
@@ -71,7 +71,7 @@ fn websocket_and_grpc_rows_show_a_kind_tag(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn hovering_a_websocket_or_grpc_row_says_it_cannot_be_sent_yet(cx: &mut TestAppContext) {
+fn hovering_a_websocket_or_grpc_row_says_it_cannot_be_opened_or_sent_yet(cx: &mut TestAppContext) {
     let h = harness(cx);
     assert_eq!(tooltip(cx, h.win, "ws.yml").as_deref(), Some(WS_NOTE));
     assert_eq!(tooltip(cx, h.win, "rpc.yml").as_deref(), Some(GRPC_NOTE));
@@ -79,7 +79,7 @@ fn hovering_a_websocket_or_grpc_row_says_it_cannot_be_sent_yet(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn clicking_a_websocket_row_says_it_cannot_be_sent_and_keeps_the_file(cx: &mut TestAppContext) {
+fn clicking_a_websocket_row_says_it_cannot_be_opened_and_keeps_the_file(cx: &mut TestAppContext) {
     let h = harness(cx);
     let events = sidebar_events(cx, &h.view);
     let before = std::fs::read(h.root.join("ws.yml")).unwrap();
