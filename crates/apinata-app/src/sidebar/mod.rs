@@ -3828,7 +3828,10 @@ fn fill_row_menu(
     let extra = changed.then_some(MenuEntry::ShowChanges);
     let mut prev = None;
     for &choice in menu_entries(node.kind).iter().chain(&extra) {
-        let choice = request_kind.map_or(choice, |k| menu::for_request_kind(choice, k));
+        let Some(choice) = request_kind.map_or(Some(choice), |k| menu::for_request_kind(choice, k))
+        else {
+            continue;
+        };
         // Paste greys out with nothing cut or copied, or when it would put a folder into
         // itself; the scratch's row greys out what needs collection files.
         let blocked = (choice == MenuEntry::PasteItem && paste_blocked)

@@ -1260,7 +1260,7 @@ impl TabArea {
             return false;
         };
         ws.request(&entry.root, item, cx)
-            .is_some_and(|v| v.kind == crate::convert_kind::other_kind(to))
+            .is_some_and(|v| crate::convert_kind::other_kind(v.kind) == Some(to))
     }
 
     /// Copies the JSON value at the active request's response body caret.

@@ -472,3 +472,37 @@ fn beautify_keeps_data_that_does_not_parse_and_says_why(cx: &mut TestAppContext)
     assert_eq!(messages(cx, &ws, &root)[1].3, "{\"op\":1}x");
     assert!(has(cx, win, "ws-message-beautify-error"));
 }
+
+fn replace(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle, id: &'static str, text: &str) {
+    cx.update_window(win, |_, w, cx| {
+        w.within("settings").click(id, cx);
+        w.press(&secondary("a"), cx);
+        w.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn settings_edit_timeout_and_keep_alive(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    click(cx, win, ("section", Section::Settings as usize));
+    replace(cx, win, "ws-timeout", "1500");
+    replace(cx, win, "ws-keep-alive", "20");
+    let s = view_of(cx, &ws, &root, "echo.yml")
+        .ws
+        .clone()
+        .unwrap()
+        .settings;
+    assert_eq!((s.timeout, s.keep_alive_interval), (1500, 20));
+    replace(cx, win, "ws-timeout", "x");
+    assert!(has(cx, win, "ws-settings-error"));
+    let s = view_of(cx, &ws, &root, "echo.yml")
+        .ws
+        .clone()
+        .unwrap()
+        .settings;
+    assert_eq!(s.timeout, 1500, "invalid text sends nothing");
+}

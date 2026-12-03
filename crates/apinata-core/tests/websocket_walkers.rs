@@ -139,3 +139,26 @@ fn every_export_leaves_a_websocket_request_out_with_a_note() {
     );
     assert!(!export_support::html_page(&c).contains("nowhere"));
 }
+
+#[test]
+fn converting_to_the_kind_a_request_already_is_says_so() {
+    let (_dir, c) = open(&[("opencollection.yml", ROOT), ("ws.yml", BARE)]);
+    let e = c
+        .conversion_preview(&ip("ws.yml"), RequestKind::Websocket)
+        .expect_err("refused");
+    assert!(
+        matches!(e, apinata_core::ConvertError::SameKind { .. }),
+        "{e:?}"
+    );
+    assert!(
+        e.to_string().ends_with("is already a WebSocket request"),
+        "{e}"
+    );
+    let e = c
+        .conversion_preview(&ip("ws.yml"), RequestKind::Graphql)
+        .expect_err("refused");
+    assert!(
+        matches!(e, apinata_core::ConvertError::Unsupported { .. }),
+        "{e:?}"
+    );
+}

@@ -76,6 +76,7 @@ use crate::url_unit::{Side, UrlParamsUnit};
 use crate::var_tokens::VarField;
 use crate::workspace::{Workspace, WorkspaceEvent};
 use crate::ws_messages_section::WsMessagesSection;
+use crate::ws_settings_section::WsSettingsSection;
 
 actions!(
     apinata,
@@ -272,6 +273,7 @@ pub struct RequestEditor {
     assertions: Entity<AssertionsSection>,
     settings: Entity<SettingsSection>,
     ws_messages: Entity<WsMessagesSection>,
+    ws_settings: Entity<WsSettingsSection>,
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
@@ -526,6 +528,7 @@ impl RequestEditor {
         let inherited_headers = cx.new(|cx| InheritedHeadersSection::new(window, cx));
         let docs = cx.new(|cx| DocsSection::new(window, cx));
         let ws_messages = cx.new(|cx| WsMessagesSection::new(window, cx));
+        let ws_settings = cx.new(|cx| WsSettingsSection::new(window, cx));
         let script = cx.new(|cx| {
             ScriptSection::new(
                 &[
@@ -763,6 +766,10 @@ impl RequestEditor {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
             }),
+            cx.subscribe_in(&ws_settings, window, move |this, section, e, _, cx| {
+                let lags = section.read(cx).lags(&e.edit);
+                on_edit(this, e, lags, cx)
+            }),
             cx.subscribe_in(&default_headers, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -824,6 +831,7 @@ impl RequestEditor {
             assertions,
             settings,
             ws_messages,
+            ws_settings,
             docs,
             script,
             send_model,
@@ -1172,6 +1180,11 @@ impl RequestEditor {
     /// The Messages section of a WebSocket tab.
     pub fn ws_messages(&self) -> &Entity<WsMessagesSection> {
         &self.ws_messages
+    }
+
+    /// The Settings section of a WebSocket tab.
+    pub fn ws_settings(&self) -> &Entity<WsSettingsSection> {
+        &self.ws_settings
     }
 
     /// The docs section.
@@ -2030,6 +2043,7 @@ impl RequestEditor {
         self.auth.update(cx, |a, cx| a.end_typing(window, cx));
         self.script.update(cx, |s, cx| s.end_typing(window, cx));
         self.settings.update(cx, |s, cx| s.end_typing(window, cx));
+        (self.ws_settings).update(cx, |s, cx| s.end_typing(window, cx));
         let graphql = self.graphql.read(cx);
         let editors = [
             self.body.read(cx).code().clone(),
@@ -2146,6 +2160,11 @@ impl RequestEditor {
         {
             (self.ws_messages).update(cx, |s, cx| s.load(&w.messages, window, cx));
         }
+        if let Some(w) = view.ws.as_ref()
+            && !self.busy(Field::WsSettings, cx)
+        {
+            (self.ws_settings).update(cx, |s, cx| s.load(w.settings, window, cx));
+        }
         // The two scripts load together, so an edit in flight in either holds both back; the
         // tests load on their own.
         let mut phases = Vec::new();
@@ -2162,7 +2181,7 @@ impl RequestEditor {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 14] = [
+const LOADED_ALONE: [Field; 15] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2177,6 +2196,7 @@ const LOADED_ALONE: [Field; 14] = [
     Field::Docs,
     Field::ScriptTests,
     Field::WsMessages,
+    Field::WsSettings,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -4204,9 +4224,7 @@ impl RequestEditor {
             Section::Script => ("script", self.script.clone().into()),
             Section::Assertions => ("assertions", self.assertions.clone().into()),
             Section::Docs => ("docs", self.docs.clone().into()),
-            Section::Settings if websocket => {
-                return div().id("settings").test_support().into_any_element();
-            }
+            Section::Settings if websocket => ("settings", self.ws_settings.clone().into()),
             Section::Settings => ("settings", self.settings.clone().into()),
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
         };
