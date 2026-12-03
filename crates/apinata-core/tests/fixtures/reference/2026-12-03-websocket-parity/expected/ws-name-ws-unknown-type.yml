@@ -1,0 +1,14 @@
+info:
+  name: renamed
+  type: websocket
+  seq: 7
+
+websocket:
+  url: ws://localhost:8081/ws
+  message:
+    type: protobuf
+    data: CgVoZWxsbw==
+
+settings:
+  timeout: 0
+  keepAliveInterval: 0

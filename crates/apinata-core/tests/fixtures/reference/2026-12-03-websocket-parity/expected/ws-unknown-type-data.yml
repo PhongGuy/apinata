@@ -1,0 +1,14 @@
+info:
+  name: unknown type
+  type: websocket
+  seq: 7
+
+websocket:
+  url: ws://localhost:8081/ws
+  message:
+    type: protobuf
+    data: CgVieWU=
+
+settings:
+  timeout: 0
+  keepAliveInterval: 0

@@ -549,5 +549,6 @@ mod url_trim;
 mod variable_set;
 mod watch;
 mod watch_seams;
+mod websocket_corpus;
 mod wsse_edgegrid_edit;
 mod xml_filter;

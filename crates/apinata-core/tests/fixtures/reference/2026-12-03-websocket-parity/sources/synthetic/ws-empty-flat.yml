@@ -1,0 +1,11 @@
+info:
+  name: empty flat
+  type: websocket
+  seq: 5
+
+websocket:
+  url: ws://localhost:8081/ws
+  message:
+    type: text
+    data: "   "
+  auth: inherit

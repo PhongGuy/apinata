@@ -1,0 +1,15 @@
+info:
+  name: echo list
+  type: websocket
+  seq: 4
+
+websocket:
+  url: wss://echo.example.com/ws
+  message:
+    type: text
+    data: hello
+  auth: inherit
+
+settings:
+  timeout: 0
+  keepAliveInterval: 0

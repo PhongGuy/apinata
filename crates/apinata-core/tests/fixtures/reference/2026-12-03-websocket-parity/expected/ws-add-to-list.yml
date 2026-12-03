@@ -1,0 +1,33 @@
+info:
+  name: echo list
+  type: websocket
+  seq: 4
+
+websocket:
+  url: wss://echo.example.com/ws
+  message:
+    - title: hello
+      selected: false
+      message:
+        type: text
+        data: hello
+    - title: message 2
+      selected: false
+      message:
+        type: xml
+        data: <ping/>
+    - title: blank
+      selected: false
+      message:
+        type: json
+        data: ""
+    - title: message 4
+      selected: true
+      message:
+        type: json
+        data: ""
+  auth: inherit
+
+settings:
+  timeout: 0
+  keepAliveInterval: 0

@@ -1,0 +1,134 @@
+[
+  {
+    "id": "ws-name-ws-flat",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-name-ws-list",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-name-ws-empty-flat",
+    "fixture": "synthetic/ws-empty-flat.yml"
+  },
+  {
+    "id": "ws-name-ws-no-settings",
+    "fixture": "synthetic/ws-no-settings.yml"
+  },
+  {
+    "id": "ws-name-ws-unknown-type",
+    "fixture": "synthetic/ws-unknown-type.yml"
+  },
+  {
+    "id": "ws-name-ws-legacy-auth",
+    "fixture": "synthetic/ws-legacy-auth.yml"
+  },
+  {
+    "id": "ws-name-ws-single-msg",
+    "fixture": "reference/ws-single-msg.yml"
+  },
+  {
+    "id": "ws-name-ws-multi-msg",
+    "fixture": "reference/ws-multi-msg.yml"
+  },
+  {
+    "id": "ws-url-set",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-headers-set",
+    "fixture": "reference/ws-single-msg.yml"
+  },
+  {
+    "id": "ws-auth-inherit",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-auth-add",
+    "fixture": "synthetic/ws-unknown-type.yml"
+  },
+  {
+    "id": "ws-auth-bearer",
+    "fixture": "reference/ws-single-msg.yml"
+  },
+  {
+    "id": "ws-settings-set",
+    "fixture": "synthetic/ws-no-settings.yml"
+  },
+  {
+    "id": "ws-settings-zero",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-add-to-flat",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-rename-flat",
+    "fixture": "reference/ws-single-msg.yml"
+  },
+  {
+    "id": "ws-list-to-flat",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-add-to-empty",
+    "fixture": "synthetic/ws-empty-flat.yml"
+  },
+  {
+    "id": "ws-add-to-list",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-remove-first",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-remove-all",
+    "fixture": "reference/ws-multi-msg.yml"
+  },
+  {
+    "id": "ws-rename-blank",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-reorder",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-select",
+    "fixture": "synthetic/ws-list.yml"
+  },
+  {
+    "id": "ws-select-flat",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-type-set",
+    "fixture": "reference/ws-multi-msg.yml"
+  },
+  {
+    "id": "ws-data-set",
+    "fixture": "reference/ws-multi-msg.yml"
+  },
+  {
+    "id": "ws-data-flat",
+    "fixture": "synthetic/ws-flat.yml"
+  },
+  {
+    "id": "ws-data-clear-flat",
+    "fixture": "reference/ws-single-msg.yml"
+  },
+  {
+    "id": "ws-unknown-type-data",
+    "fixture": "synthetic/ws-unknown-type.yml"
+  },
+  {
+    "id": "ws-legacy-auth-none",
+    "fixture": "synthetic/ws-legacy-auth.yml"
+  },
+  {
+    "id": "ws-new",
+    "fixture": null
+  }
+]
