@@ -132,6 +132,11 @@ impl MockHandle {
         self.routes = summarize(&table);
         self.warnings = warnings;
         *self.shared.table.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(table);
+        *self
+            .shared
+            .dynamic
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = ctx.dynamic_seed();
     }
 
     /// Stops the server; the listener is closed when this returns.
@@ -152,6 +157,10 @@ impl Drop for MockHandle {
 }
 
 /// Builds the route table from `collection`, binds the listener and starts answering.
+///
+/// Each hit fills known `{{$name}}` placeholders in the example's header values and text body
+/// with fresh random values. When `ctx` was built with [`crate::ContextOptions::dynamic_values`],
+/// every hit repeats the same values instead.
 ///
 /// The loopback guard runs before anything else is built. Fails with
 /// [`MockError::NonLoopbackBind`] or [`MockError::Bind`].
@@ -180,6 +189,7 @@ pub async fn start(
         log: Arc::clone(&log),
         delay: options.delay,
         hook: options.hook,
+        dynamic: std::sync::RwLock::new(ctx.dynamic_seed()),
     });
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     Ok(MockHandle {
