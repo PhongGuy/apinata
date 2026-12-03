@@ -252,7 +252,9 @@ impl WsModel {
         self.log.absorb(batch);
         for event in &batch.events {
             match &event.kind {
-                WsEventKind::Opened { .. } if self.phase == WsPhase::Connecting => {
+                WsEventKind::Opened { .. }
+                    if matches!(self.phase, WsPhase::Idle | WsPhase::Connecting) =>
+                {
                     self.phase = WsPhase::Open;
                 }
                 WsEventKind::Closed { code, reason, by } => {

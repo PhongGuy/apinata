@@ -1,0 +1,211 @@
+//! The log pane renders the tab's events: rows, expansion, search, Clear, the badge.
+
+use crate::support::*;
+
+use apinata_app::ws_log_view::WsLogView;
+use apinata_app::ws_model::WsModel;
+use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use std::time::SystemTime;
+
+fn ev(seq: u64, direction: WsDirection, kind: WsEventKind, data: &str, truncated: bool) -> WsEvent {
+    WsEvent::new(
+        seq,
+        SystemTime::now(),
+        direction,
+        kind,
+        data.into(),
+        data.len() as u64,
+        truncated,
+    )
+}
+
+fn got(seq: u64, data: &str) -> WsEvent {
+    ev(
+        seq,
+        WsDirection::Incoming,
+        WsEventKind::Received { binary: false },
+        data,
+        false,
+    )
+}
+
+fn empty_pane(
+    cx: &mut TestAppContext,
+) -> (
+    AnyWindowHandle,
+    Entity<WsModel>,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    let col = ws_collection("ws://127.0.0.1:9/ws");
+    let (state, ws, _root) = open_dir(cx, &col);
+    init(cx);
+    let model = cx.new(|_| WsModel::new(ws.clone()));
+    let m = model.clone();
+    let (win, _view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| WsLogView::new(m, w, cx))
+            })
+        })
+        .unwrap();
+    (win, model, col, state)
+}
+
+fn pane(
+    cx: &mut TestAppContext,
+) -> (
+    AnyWindowHandle,
+    Entity<WsModel>,
+    tempfile::TempDir,
+    tempfile::TempDir,
+) {
+    let (win, model, col, state) = empty_pane(cx);
+    let events = vec![
+        ev(
+            0,
+            WsDirection::Info,
+            WsEventKind::Opened {
+                status: 101,
+                headers: Vec::new(),
+                protocol: None,
+            },
+            "101 Switching Protocols",
+            false,
+        ),
+        ev(
+            1,
+            WsDirection::Outgoing,
+            WsEventKind::Sent {
+                title: Some("hello".into()),
+                message_type: "json".into(),
+            },
+            "{\"a\":1}",
+            false,
+        ),
+        ev(
+            2,
+            WsDirection::Incoming,
+            WsEventKind::Received { binary: false },
+            "Alpha",
+            true,
+        ),
+        ev(
+            3,
+            WsDirection::Incoming,
+            WsEventKind::Received { binary: true },
+            "00 01 ff",
+            false,
+        ),
+    ];
+    model.update(cx, |m, cx| m.absorb(&WsBatch::new(events, 7), cx));
+    frame(cx, win);
+    (win, model, col, state)
+}
+
+fn text(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) -> Option<String> {
+    frame(cx, win);
+    let id = id.into();
+    cx.update_window(win, |_, w, _| {
+        w.try_find(id).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+fn click(cx: &mut TestAppContext, win: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
+    cx.update_window(win, |_, w, cx| w.click(id, cx)).unwrap();
+    frame(cx, win);
+}
+
+#[gpui_kit::test]
+fn rows_badge_cut_and_dropped_count_render(cx: &mut TestAppContext) {
+    let (win, _model, _c, _s) = pane(cx);
+    assert_eq!(text(cx, win, "ws-badge").as_deref(), Some("Open"));
+    for i in 0..4usize {
+        assert!(shown(cx, win, ("ws-row", i)), "row {i}");
+    }
+    assert!(shown(cx, win, ("ws-row-cut", 2usize)));
+    assert!(!shown(cx, win, ("ws-row-cut", 1usize)));
+    assert_eq!(
+        text(cx, win, "ws-log-dropped").as_deref(),
+        Some("7 earlier events not shown")
+    );
+}
+
+#[gpui_kit::test]
+fn a_row_expands_to_its_pretty_body(cx: &mut TestAppContext) {
+    let (win, _model, _c, _s) = pane(cx);
+    assert!(!shown(cx, win, ("ws-row-body", 1usize)));
+    click(cx, win, ("ws-row", 1usize));
+    let want = apinata_app::body_text::beautify_json("{\"a\":1}").unwrap();
+    assert_eq!(text(cx, win, ("ws-row-body", 1usize)), Some(want));
+}
+
+#[gpui_kit::test]
+fn expansion_keeps_two_sessions_with_the_same_seq_apart(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = empty_pane(cx);
+    model.update(cx, |m, cx| {
+        m.absorb(&WsBatch::new(vec![got(0, "first")], 0), cx)
+    });
+    model.update(cx, |m, cx| m.restart_log(cx));
+    model.update(cx, |m, cx| {
+        m.absorb(&WsBatch::new(vec![got(0, "second")], 0), cx)
+    });
+    frame(cx, win);
+    click(cx, win, ("ws-row", 1usize));
+    assert_eq!(
+        text(cx, win, ("ws-row-body", 1usize)).as_deref(),
+        Some("second")
+    );
+    assert!(
+        !shown(cx, win, ("ws-row-body", 0usize)),
+        "the earlier session's seq 0 stays closed"
+    );
+}
+
+#[gpui_kit::test]
+fn search_narrows_rows_and_clear_empties_the_log(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = pane(cx);
+    type_at_end(cx, win, None, "ws-log-search", "alpha");
+    assert_eq!(text(cx, win, "ws-log-matches").as_deref(), Some("1 of 4"));
+    assert!(shown(cx, win, ("ws-row", 0usize)));
+    assert!(!shown(cx, win, ("ws-row", 1usize)));
+    click(cx, win, "ws-log-clear");
+    assert_eq!(model.read_with(cx, |m, _| m.log().events().len()), 0);
+    assert!(!shown(cx, win, "ws-log-dropped"));
+}
+
+#[gpui_kit::test]
+fn the_badge_follows_a_close_and_the_composer_waits_for_open(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = pane(cx);
+    let closed = ev(
+        4,
+        WsDirection::Info,
+        WsEventKind::Closed {
+            code: Some(4001),
+            reason: "bye".into(),
+            by: ClosedBy::Server,
+        },
+        "",
+        false,
+    );
+    model.update(cx, |m, cx| m.absorb(&WsBatch::new(vec![closed], 0), cx));
+    assert_eq!(
+        text(cx, win, "ws-badge").as_deref(),
+        Some("Closed 4001 bye")
+    );
+    type_at_end(cx, win, None, "ws-composer", "x");
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    frame(cx, win);
+    assert_eq!(
+        text(cx, win, "ws-send-error").as_deref(),
+        Some("Connect first")
+    );
+}
