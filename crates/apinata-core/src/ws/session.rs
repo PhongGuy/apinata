@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::error::ResolveError;
 use crate::request::RequestFile;
+use crate::session_log::Redactor;
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{
     ClosedBy, EventRing, RING_BYTES, RING_EVENTS, WsBatch, WsDirection, WsEventKind, WsState,
@@ -96,6 +97,10 @@ pub(crate) struct Shared {
     state: Mutex<WsState>,
     /// Bumped on every record and state change, so waiters wake.
     version: watch::Sender<u64>,
+    /// Every sensitive value a connect or message has carried, in the order learned.
+    hidden: Mutex<Vec<String>>,
+    /// The mask built from `hidden`, swapped whole so masking never holds a lock.
+    mask: Mutex<Arc<Redactor>>,
 }
 
 impl Shared {
@@ -109,7 +114,24 @@ impl Shared {
             ring: Mutex::new(EventRing::new(options.max_events, options.max_bytes)),
             state: Mutex::new(WsState::Open),
             version: watch::Sender::new(0),
+            hidden: Mutex::new(Vec::new()),
+            mask: Mutex::new(Arc::new(Redactor::none())),
         })
+    }
+
+    /// Adds `values` (empties skipped, duplicates ignored) to what every later event is masked with.
+    pub(crate) fn learn(&self, values: &[String]) {
+        let mut hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = hidden.len();
+        for value in values {
+            if !value.is_empty() && !hidden.contains(value) {
+                hidden.push(value.clone());
+            }
+        }
+        if hidden.len() != before {
+            let mask = Arc::new(Redactor::new(&hidden));
+            *self.mask.lock().unwrap_or_else(PoisonError::into_inner) = mask;
+        }
     }
 
     /// Records an event stamped now and returns its seq.
@@ -129,9 +151,31 @@ impl Shared {
         at: SystemTime,
         direction: WsDirection,
         kind: WsEventKind,
-        data: String,
+        mut data: String,
         size: u64,
     ) -> u64 {
+        // Mask before the ring cuts the display, with no lock held, so a secret on the cut is
+        // never half shown and a huge message never blocks readers.
+        let mask = Arc::clone(&self.mask.lock().unwrap_or_else(PoisonError::into_inner));
+        data = mask.redact(&data);
+        let kind = match kind {
+            WsEventKind::Opened {
+                status,
+                headers,
+                protocol,
+            } => WsEventKind::Opened {
+                status,
+                headers: headers
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let value = mask.redact_header(&name, &value);
+                        (name, value)
+                    })
+                    .collect(),
+                protocol,
+            },
+            other => other,
+        };
         let seq = self
             .ring
             .lock()
@@ -325,6 +369,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     let frame = Message::text(outgoing.data().to_owned());
                     match tokio::time::timeout(send_wait, ws.send(frame)).await {
                         Ok(Ok(())) => {
+                            shared.learn(outgoing.hidden());
                             let kind = WsEventKind::Sent {
                                 title: outgoing.title().map(str::to_owned),
                                 message_type: outgoing.message_type().to_owned(),
@@ -901,5 +946,72 @@ mod tests {
             by: ClosedBy::Dropped,
         };
         assert_eq!(last.kind, want);
+    }
+
+    use crate::ws::event::DISPLAY_CAP;
+
+    const SECRET: &str = "s3cr3t-t0ken-value";
+
+    #[tokio::test]
+    async fn learned_values_mask_data_and_opened_headers_but_not_size() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        shared.learn(&[SECRET.to_owned(), String::new()]);
+        received(&shared, &format!("token is {SECRET}"));
+        let opened = WsEventKind::Opened {
+            status: 101,
+            headers: vec![
+                ("x-key".to_owned(), SECRET.to_owned()),
+                ("server".to_owned(), "peer".to_owned()),
+            ],
+            protocol: None,
+        };
+        shared.record(
+            WsDirection::Info,
+            opened,
+            "101 Switching Protocols".to_owned(),
+            0,
+        );
+        let events = s.events_since(0).events;
+        assert_eq!(events[0].data, "token is [redacted]");
+        assert_eq!(events[0].size, format!("token is {SECRET}").len() as u64);
+        let WsEventKind::Opened { headers, .. } = &events[1].kind else {
+            panic!("{:?}", events[1])
+        };
+        assert!(!headers[0].1.contains(SECRET), "{headers:?}");
+        assert_eq!(headers[1], ("server".to_owned(), "peer".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_secret_across_the_display_cut_is_masked_first() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        shared.learn(&[SECRET.to_owned()]);
+        received(&shared, &format!("{}{SECRET}", "a".repeat(DISPLAY_CAP - 5)));
+        let shown = s.events_since(0).events[0].data.clone();
+        assert!(
+            !shown.contains(&SECRET[..5]),
+            "{}",
+            &shown[shown.len() - 20..]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sent_messages_hidden_values_mask_it_and_every_later_event() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        let data = format!("key {SECRET}");
+        let outgoing = WsOutgoing::new(
+            None,
+            "text".to_owned(),
+            data.clone(),
+            vec![SECRET.to_owned()],
+        );
+        s.send(outgoing).await.expect("sent");
+        // The wire carries the real value; only the log is masked.
+        let echoed = server.next().await.expect("a frame").expect("read");
+        assert_eq!(echoed, Message::text(data.clone()));
+        server.send(echoed).await.expect("echo");
+        let events = until(&s, |e| e.len() == 2).await;
+        let shown: Vec<&str> = events.iter().map(|e| e.data.as_str()).collect();
+        assert_eq!(shown, ["key [redacted]", "key [redacted]"]);
+        assert_eq!(events[0].size, data.len() as u64);
     }
 }

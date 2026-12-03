@@ -100,7 +100,6 @@ impl WsOutgoing {
     }
 
     /// The sensitive values the data took, to scrub from anything shown.
-    #[expect(dead_code, reason = "the session scrubs with it")]
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
     }
