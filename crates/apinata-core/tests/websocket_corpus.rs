@@ -32,6 +32,14 @@ pub fn source(rel: &str) -> String {
     fs::read_to_string(corpus().join("sources").join(rel)).expect(rel)
 }
 
+/// `text` written as `r.yml` in a fresh directory: the directory guard and the file's path.
+pub fn staged(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let path = dir.path().join("r.yml");
+    fs::write(&path, text).expect("copy");
+    (dir, path)
+}
+
 #[test]
 fn every_case_has_expected_bytes_and_a_normalised_fixture() {
     let cases = cases();

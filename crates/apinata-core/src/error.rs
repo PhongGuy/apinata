@@ -4,6 +4,7 @@ use crate::document::rebase;
 use crate::item_path::ItemPath;
 use crate::not_found::{env_text, not_found_text};
 use crate::outside_env::EnvFileKind;
+use crate::request::RequestKind;
 use crate::secret_renames::SecretName;
 use crate::secrets::SecretError;
 use crate::shell_word::shell_word;
@@ -144,6 +145,12 @@ pub enum ResolveError {
     CyclicVariable {
         /// The placeholder that was entered a second time.
         name: String,
+    },
+    /// The request is of a kind that is not sent over HTTP.
+    #[error("{} requests cannot be sent as HTTP requests", kind.label())]
+    UnsupportedKind {
+        /// The request's kind.
+        kind: RequestKind,
     },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]

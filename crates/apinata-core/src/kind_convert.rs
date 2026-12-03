@@ -85,12 +85,26 @@ pub enum ConvertError {
         item: ItemPath,
     },
     /// The request already is of the kind asked for.
-    #[error("{item} is already a {} request", kind_name(*kind))]
+    #[error("{item} is already a {} request", kind.label())]
     SameKind {
         /// The request.
         item: ItemPath,
         /// Its kind.
         kind: RequestKind,
+    },
+    /// One side of the conversion is a kind that cannot be converted.
+    #[error(
+        "{item}: {} and {} requests cannot be converted into each other",
+        from.label(),
+        to.label()
+    )]
+    Unsupported {
+        /// The request.
+        item: ItemPath,
+        /// Its kind.
+        from: RequestKind,
+        /// The kind asked for.
+        to: RequestKind,
     },
     /// The request holds unsaved edits, which a conversion would write unasked.
     #[error("Save or discard your unsaved edits in this request first")]
@@ -113,13 +127,6 @@ pub enum ConvertError {
     /// Writing the file failed; the request is left as it was before the call.
     #[error(transparent)]
     Save(#[from] SaveError),
-}
-
-fn kind_name(kind: RequestKind) -> &'static str {
-    match kind {
-        RequestKind::Graphql => "GraphQL",
-        RequestKind::Http => "HTTP",
-    }
 }
 
 impl Collection {
@@ -195,9 +202,14 @@ impl Collection {
     }
 }
 
-// A conversion to the kind the request already is, or over unsaved edits, is refused.
+// A conversion to or from WebSocket, to the kind the request already is, or over unsaved
+// edits, is refused.
 fn refuse(item: &ItemPath, r: &RequestFile, to: RequestKind) -> Result<(), ConvertError> {
     let item = item.clone();
+    let from = r.kind();
+    if from == RequestKind::Websocket || to == RequestKind::Websocket {
+        return Err(ConvertError::Unsupported { item, from, to });
+    }
     if r.kind() == to {
         return Err(ConvertError::SameKind { item, kind: to });
     }
@@ -215,7 +227,7 @@ fn rewrite(r: &mut RequestFile, to: RequestKind) -> (Vec<String>, Vec<String>) {
     let from_key = r.root_key();
     let to_key = match to {
         RequestKind::Graphql => "graphql",
-        RequestKind::Http => "http",
+        RequestKind::Http | RequestKind::Websocket => "http",
     };
     let doc = r.document_mut();
     let mut root = doc
@@ -266,7 +278,7 @@ fn rewrite(r: &mut RequestFile, to: RequestKind) -> (Vec<String>, Vec<String>) {
                 });
             }
         }
-        RequestKind::Http => {
+        RequestKind::Http | RequestKind::Websocket => {
             if let BodySpec::Graphql { query, variables } = body
                 && !(query.is_empty() && variables.is_empty())
             {

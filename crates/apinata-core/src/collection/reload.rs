@@ -392,7 +392,7 @@ impl Collection {
             .is_err_and(|e| e.kind() == ErrorKind::NotFound);
         let loaded = match hidden {
             true => Err(FileError::new(full, "ignored")),
-            false => RequestFile::load(full),
+            false => RequestFile::load_routed(full),
         };
         match loaded {
             Ok(fresh) => {

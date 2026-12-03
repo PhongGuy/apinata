@@ -743,12 +743,17 @@ pub fn prepare(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest, R
 }
 
 fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest, ResolveError> {
+    if req.kind() == RequestKind::Websocket {
+        return Err(ResolveError::UnsupportedKind { kind: req.kind() });
+    }
     let defaults = ctx.defaults_for(req);
     // Auth and body kinds are checked before anything is interpolated, so they fail first.
     let auth = effective_auth(req.document().get(&[req.root_key(), "auth"]), &defaults)?.cloned();
     let body = match req.kind() {
         RequestKind::Graphql => graphql_spec(req.document().get(&[req.root_key(), "body"])),
-        RequestKind::Http => body_spec(req.document().get(&[req.root_key(), "body"]))?,
+        RequestKind::Http | RequestKind::Websocket => {
+            body_spec(req.document().get(&[req.root_key(), "body"]))?
+        }
     };
     let raw = raw_headers(req, &defaults);
     let mut headers = raw.clone();

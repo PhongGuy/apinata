@@ -238,11 +238,7 @@ pub(super) fn numbered(dir_path: &ItemPath, dir: &Folder) -> Vec<Numbered> {
 /// rather than Bruno's `0`, so the default timeout applies to it, as in
 /// `RequestSettings::for_new_file`.
 pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mapping {
-    let (key, method) = match kind {
-        RequestKind::Graphql => ("graphql", "POST"),
-        RequestKind::Http => ("http", "GET"),
-    };
-    mapping(vec![
+    let info = |key: &str| {
         (
             "info",
             Value::Mapping(mapping(vec![
@@ -250,7 +246,41 @@ pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mappi
                 ("type", key.into()),
                 ("seq", Value::Number(seq.into())),
             ])),
-        ),
+        )
+    };
+    let key = match kind {
+        RequestKind::Graphql => "graphql",
+        RequestKind::Http => "http",
+        // A new WebSocket request holds one empty JSON message and no settings.
+        RequestKind::Websocket => {
+            let message = mapping(vec![
+                ("title", "message 1".into()),
+                ("selected", false.into()),
+                (
+                    "message",
+                    Value::Mapping(mapping(vec![("type", "json".into()), ("data", "".into())])),
+                ),
+            ]);
+            return mapping(vec![
+                info("websocket"),
+                (
+                    "websocket",
+                    Value::Mapping(mapping(vec![
+                        ("url", "".into()),
+                        ("message", Value::Sequence(vec![Value::Mapping(message)])),
+                        ("auth", "inherit".into()),
+                    ])),
+                ),
+            ]);
+        }
+    };
+    let method = if kind == RequestKind::Graphql {
+        "POST"
+    } else {
+        "GET"
+    };
+    mapping(vec![
+        info(key),
         (
             key,
             Value::Mapping(mapping(vec![
@@ -410,7 +440,8 @@ impl Collection {
         if !url.is_empty() {
             let key = match kind {
                 RequestKind::Graphql => "graphql",
-                _ => "http",
+                RequestKind::Http => "http",
+                RequestKind::Websocket => "websocket",
             };
             set_value(&mut root, &[key, "url"], Value::String(url), &[]);
         }
