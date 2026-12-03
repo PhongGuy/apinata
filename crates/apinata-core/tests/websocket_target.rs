@@ -211,3 +211,34 @@ fn a_flat_message_has_no_title() {
         (None, "xml", "<a/>")
     );
 }
+
+#[test]
+fn a_sensitive_value_is_hidden_in_every_form_the_url_spells_it() {
+    let options = ContextOptions::new().sensitive_env_var("pw", "a b<c");
+    let (_dir, c, ctx) = open(ROOT, "wss://example.test/x?t={{pw}}&q=1", "", "", options);
+    let t = prepare_ws(request(&c, "w.yml"), &ctx).expect("resolves");
+    assert!(t.url().contains("q=1"), "{}", t.url());
+    for form in ["a b<c", "a%20b%3Cc", "a+b%3Cc"] {
+        assert!(!t.url().contains(form), "{form} in {}", t.url());
+    }
+}
+
+#[test]
+fn an_api_key_placed_in_the_query_is_hidden() {
+    let under =
+        "  auth:\n    type: apikey\n    key: k\n    value: s3cr3tv4lue\n    placement: query\n";
+    let t = target("wss://example.test/x?q=1", under, "").expect("resolves");
+    assert!(t.request().url().contains("s3cr3tv4lue"));
+    assert!(!t.url().contains("s3cr3tv4lue"), "{}", t.url());
+    assert!(t.url().contains("q=1"), "{}", t.url());
+}
+
+#[test]
+fn userinfo_never_shows() {
+    let t = target("wss://user:pw@example.test/x", "", "").expect("resolves");
+    assert!(
+        !t.url().contains("user") && !t.url().contains("pw"),
+        "{}",
+        t.url()
+    );
+}

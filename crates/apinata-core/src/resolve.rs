@@ -2878,6 +2878,7 @@ fn ws_scheme(mut url: String) -> Result<String, ResolveError> {
     if !has_explicit_scheme(&url) {
         let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
         let host = authority.rsplit('@').next().unwrap_or_default();
+        // A bare IPv6 literal never matches, so it takes TLS: the safe side.
         let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
         let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
         return Ok(format!("{}://{url}", if local { "http" } else { "https" }));

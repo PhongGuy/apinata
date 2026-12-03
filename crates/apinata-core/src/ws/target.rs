@@ -2,14 +2,11 @@
 
 use std::time::Duration;
 
-use url::Url;
-
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{
-    ResolvedRequest, expand_text, prepare_unchecked, redact_url, resolve_prepared,
-};
+use crate::resolve::{ResolvedRequest, expand_text, prepare_unchecked, resolve_prepared};
+use crate::session_log::Redactor;
 use crate::subscription::handshake::offered;
 
 /// The handshake timeout when neither the item nor the context names one.
@@ -139,24 +136,18 @@ pub fn prepare_ws(file: &RequestFile, vars: &VarContext) -> Result<WsTarget, Res
     })
 }
 
-/// The `ws` or `wss` form of the handshake URL with any userinfo dropped and every sensitive
-/// value hidden. The query stays readable, as the item shows it.
+/// The `ws` or `wss` form of the handshake URL with userinfo dropped and every credential
+/// hidden in whatever form the URL spells it. The rest of the query stays readable.
 fn shown_url(request: &ResolvedRequest) -> String {
-    let Ok(mut url) = Url::parse(request.url()) else {
-        return redact_url(request.url());
-    };
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    let text = url.as_str();
-    let mut shown = match url.scheme() {
-        "http" => format!("ws{}", &text[4..]),
-        "https" => format!("wss{}", &text[5..]),
-        _ => text.to_owned(),
-    };
-    for secret in request.sensitive_values() {
-        shown = shown.replace(secret.as_str(), "<redacted>");
+    let mut secrets = request.sensitive_values().to_vec();
+    secrets.extend_from_slice(request.auth_secrets());
+    secrets.extend_from_slice(request.derived());
+    let hidden = Redactor::new(&secrets).redact_url(request.url());
+    match hidden.split_once(':') {
+        Some(("http", rest)) => format!("ws:{rest}"),
+        Some(("https", rest)) => format!("wss:{rest}"),
+        _ => hidden,
     }
-    shown
 }
 
 /// Resolves the saved message at `index` of a WebSocket item.
