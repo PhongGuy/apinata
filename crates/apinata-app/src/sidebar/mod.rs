@@ -4310,19 +4310,17 @@ fn item_lead(
             .child(chevron_slot(n))
             .child(marker("icon", n).child(Icon::new(folder_icon(n.expanded)).small()))
     } else {
-        let method = match (n.method_tag(), n.unsupported) {
-            // The kind tag of a request the app cannot send yet is named for assistive tools.
-            (Some(tag), Some(kind)) => div()
+        let method = match n.method_tag() {
+            // The tag, a method or the kind of a request the app cannot send yet, is named for
+            // assistive tools.
+            Some(tag) => div()
                 .id(marker_id("method", &n.id))
                 .test_support()
                 .flex_none()
-                .aria_label(kind.tag())
+                .aria_label(tag.label().clone())
                 .child(tag.record(paints, n.id.clone()))
                 .into_any_element(),
-            (Some(tag), None) => marker("method", n)
-                .child(tag.record(paints, n.id.clone()))
-                .into_any_element(),
-            (None, _) => div().w(style::METHOD_COLUMN).flex_none().into_any_element(),
+            None => div().w(style::METHOD_COLUMN).flex_none().into_any_element(),
         };
         h_flex()
             .gap(style::SPACE_1)

@@ -1020,13 +1020,26 @@ impl RunnerModel {
                     m.state = RunState::Running;
                     return cx.notify();
                 }
-                let rows = m.workspace.read(cx).snapshot(&m.root, cx);
-                let rows = rows.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
+                let snapshot = m.workspace.read(cx).snapshot(&m.root, cx);
+                let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
+                // A row the app cannot send names its kind; a WebSocket request opens but never runs.
+                let skip_note = |r: &crate::snapshot::Row| match r.unsupported {
+                    Some(kind) => Some(kind.skip_note(&r.name)),
+                    None => {
+                        let view = snapshot.as_ref()?.content.requests.get(&r.path)?;
+                        (view.kind == apinata_core::RequestKind::Websocket).then(|| {
+                            format!(
+                                "{} (WebSocket) was skipped: WebSocket requests are not run",
+                                r.name
+                            )
+                        })
+                    }
+                };
                 let (mut errors, mut skipped) = (Vec::new(), Vec::new());
                 for e in planned.plan.load_errors() {
                     let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
-                    match row.and_then(|r| Some((r.unsupported?, &r.name))) {
-                        Some((kind, name)) => skipped.push(kind.skip_note(name)),
+                    match row.and_then(skip_note) {
+                        Some(note) => skipped.push(note),
                         None => {
                             let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
                             errors.push(format!("{}: {}", path.display(), e.message()));
@@ -1036,8 +1049,8 @@ impl RunnerModel {
                 // A file the runner skips is a note, named as the sidebar names it when it can be.
                 for e in planned.plan.skipped_files() {
                     let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
-                    match row.and_then(|r| Some((r.unsupported?, &r.name))) {
-                        Some((kind, name)) => skipped.push(kind.skip_note(name)),
+                    match row.and_then(skip_note) {
+                        Some(note) => skipped.push(note),
                         None => {
                             let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
                             skipped.push(format!(

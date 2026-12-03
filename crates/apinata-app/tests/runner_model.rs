@@ -188,7 +188,7 @@ fn requests_of_a_type_the_app_cannot_send_are_named_as_skipped(cx: &mut TestAppC
         // listed after the load errors.
         [
             "Say hello (gRPC) was skipped: gRPC requests cannot be sent yet",
-            "Chat (WebSocket) was skipped: WebSocket requests cannot be sent yet",
+            "Chat (WebSocket) was skipped: WebSocket requests are not run",
         ]
     );
 }

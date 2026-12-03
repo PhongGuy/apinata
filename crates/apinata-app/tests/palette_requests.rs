@@ -1,5 +1,5 @@
 //! The palette lists every request of the open collections and opens the chosen one; a
-//! WebSocket or gRPC request is listed with its kind tag and says it cannot be sent yet.
+//! WebSocket or gRPC request is listed with its kind tag, and a gRPC one says it cannot be sent yet.
 
 use crate::support;
 
@@ -16,7 +16,6 @@ use support::*;
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 // A graphql file core cannot read is opaque, but it is not a kind the app cannot send.
 const BROKEN_GRAPHQL: &str = "info:\n  name: Query\n  type: graphql\n  seq: 4\n";
-const WS_NOTE: &str = "WebSocket requests cannot be opened yet. The file is kept as it is.";
 const GRPC_NOTE: &str = "gRPC requests cannot be sent yet. The file is kept as it is.";
 
 fn zoo() -> tempfile::TempDir {
@@ -49,7 +48,7 @@ fn entries_name_each_request_with_its_collection_and_folder(cx: &mut TestAppCont
         ("Fetch lion", "c", "lion.yml", None),
         ("Fetch zebra", "c / users", "users/zebra.yml", None),
         ("Greeter", "c", "rpc.yml", Some(Unsupported::Grpc)),
-        ("Socket", "c", "ws.yml", Some(Unsupported::WebSocket)),
+        ("Socket", "c", "ws.yml", None),
     ]
     .map(|(a, b, c, d)| (a.to_owned(), b.to_owned(), c.to_owned(), d));
     assert_eq!(got, want, "the broken graphql file is not offered");
@@ -131,10 +130,9 @@ fn a_websocket_row_name_starts_where_an_http_row_name_does(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn choosing_a_websocket_request_says_it_cannot_be_sent(cx: &mut TestAppContext) {
+fn choosing_a_websocket_request_opens_it(cx: &mut TestAppContext) {
     let col = zoo();
     let s = started(cx, &col);
-    let before = std::fs::read(s.root.join("ws.yml")).unwrap();
     search(cx, s.win, "Socket");
     cx.simulate_keystrokes(s.win, "enter");
     frame(cx, s.win);
@@ -143,9 +141,8 @@ fn choosing_a_websocket_request_says_it_cannot_be_sent(cx: &mut TestAppContext) 
         .update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
         .unwrap();
     assert!(!open, "the palette closed");
-    assert_eq!(note(cx, s.win).as_deref(), Some(WS_NOTE));
-    assert!(tab_names(cx, &s.ws).is_empty(), "no tab opens");
-    assert_eq!(std::fs::read(s.root.join("ws.yml")).unwrap(), before);
+    assert_eq!(note(cx, s.win), None);
+    assert_eq!(tab_names(cx, &s.ws), ["ws.yml"]);
 }
 
 #[gpui_kit::test]

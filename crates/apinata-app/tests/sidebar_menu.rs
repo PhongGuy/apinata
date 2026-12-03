@@ -266,7 +266,9 @@ fn a_create_under_a_filter_clears_it_and_renames_at_once(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn delete_asks_first_for_folders_and_opaque_items(cx: &mut TestAppContext) {
-    let h = open_sidebar(cx);
+    let mut files = sidebar_files();
+    files.push(("rpc.yml", GREETER.to_string()));
+    let h = open_sidebar_with(cx, files);
     choose(cx, &h, "users", NodeKind::Folder, MenuEntry::Delete);
     assert!(confirm_open(cx));
     answer_confirm(cx, "confirm-cancel");
@@ -277,10 +279,10 @@ fn delete_asks_first_for_folders_and_opaque_items(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!h.root.join("users").exists());
     assert!(!shown(cx, h.win, row("users")));
-    choose(cx, &h, "ws.yml", NodeKind::Opaque, MenuEntry::Delete);
+    choose(cx, &h, "rpc.yml", NodeKind::Opaque, MenuEntry::Delete);
     answer_confirm(cx, "confirm-delete");
     cx.run_until_parked();
-    assert!(!h.root.join("ws.yml").exists());
+    assert!(!h.root.join("rpc.yml").exists());
 }
 
 #[gpui_kit::test]

@@ -575,7 +575,7 @@ fn a_websocket_item_is_a_skip_note_and_not_a_load_error(cx: &mut TestAppContext)
     let (_, model) = run_to_end(cx, &s, ItemPath::root());
     assert_eq!(
         label(cx, &s, ("run-skipped", 0usize)).as_deref(),
-        Some("Echo (WebSocket) was skipped: WebSocket requests cannot be sent yet")
+        Some("Echo (WebSocket) was skipped: WebSocket requests are not run")
     );
     assert!(!present(cx, s.win, ("run-load-error", 0usize)));
     let report = model

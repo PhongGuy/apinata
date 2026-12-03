@@ -47,7 +47,7 @@ fn clicking_a_request_opens_it_and_a_double_click_keeps_it(cx: &mut TestAppConte
     files.push(("broken.yml", "info: [\n".to_string()));
     let h = open_sidebar_with(cx, files);
     let events = sidebar_events(cx, &h.view);
-    for id in [row("ws.yml"), row("users"), invalid_id(0, 0)] {
+    for id in [row("users"), invalid_id(0, 0)] {
         cx.update_window(h.win, |_, w, cx| w.click(id, cx)).unwrap();
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));

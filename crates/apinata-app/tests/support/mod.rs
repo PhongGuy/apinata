@@ -203,6 +203,8 @@ pub fn events(
 }
 
 pub const SOCKET: &str = "info:\n  name: Socket\n  type: websocket\n  seq: 2\n";
+/// A gRPC request file, a kind the app keeps as an opaque row.
+pub const GREETER: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 
 pub fn sidebar_files() -> Vec<(&'static str, String)> {
     vec![
@@ -2068,7 +2070,7 @@ pub fn multi_files() -> Vec<(&'static str, String)> {
         ("d.yml", request("D", "http://x/d")),
         ("f/folder.yml", folder("F")),
         ("f/x.yml", request("X", "http://x/x")),
-        ("w.yml", SOCKET.to_string()),
+        ("w.yml", GREETER.to_string()),
     ]
 }
 
