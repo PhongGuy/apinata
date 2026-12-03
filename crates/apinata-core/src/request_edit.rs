@@ -21,6 +21,7 @@ use crate::url_params::{
 };
 use yaml_serde::Value;
 
+/// The body writer order, which only HTTP and GraphQL requests use.
 const HTTP: &[&[&str]] = &[order::TOP, order::HTTP];
 const RUNTIME: &[&[&str]] = &[order::TOP, order::RUNTIME];
 const INFO: &[&[&str]] = &[order::TOP, order::INFO];
@@ -45,9 +46,10 @@ impl RequestFile {
     /// Replace the root's `headers`; no headers removes the key. A name with a line break is
     /// [`EditError::InvalidHeaderName`] and leaves the file unchanged.
     pub fn set_headers(&mut self, headers: Vec<KeyValue>) -> Result<(), EditError> {
-        let key = self.root_key();
+        let (key, order) = (self.root_key(), self.root_order());
         let items = headers_to_yaml(&headers)?;
-        self.document_mut().set_list(&[key, "headers"], items, HTTP);
+        self.document_mut()
+            .set_list(&[key, "headers"], items, &order);
         Ok(())
     }
 
@@ -277,8 +279,8 @@ impl RequestFile {
     /// `Unsupported` does nothing. The same mode rewrites only its own keys, so others survive;
     /// another mode replaces the whole mapping.
     pub fn set_auth(&mut self, auth: AuthSpec) {
-        let key = self.root_key();
-        write_auth(self.document_mut(), &[key, "auth"], HTTP, &auth);
+        let (key, order) = (self.root_key(), self.root_order());
+        write_auth(self.document_mut(), &[key, "auth"], &order, &auth);
     }
 
     /// The root's `params` in file order, disabled ones included.
@@ -332,6 +334,10 @@ impl RequestFile {
         if url == self.url() {
             return;
         }
+        // A WebSocket request keeps no params of its own, so only the URL is written.
+        if self.kind() == RequestKind::Websocket {
+            return self.write_url(url);
+        }
         let params = derive_params(&url, &self.params());
         self.write_params(&params);
         self.write_url(url);
@@ -344,7 +350,8 @@ impl RequestFile {
         if url == self.url() {
             return;
         }
-        if self.document().get(&[self.root_key(), "params"]).is_some() {
+        let has_params = self.document().get(&[self.root_key(), "params"]).is_some();
+        if has_params && self.kind() != RequestKind::Websocket {
             let current = self.params();
             let derived = derive_params(&url, &current);
             if derived != derive_params(self.url(), &current) {
@@ -402,15 +409,21 @@ impl RequestFile {
     }
 
     fn write_params(&mut self, params: &[Param]) {
-        let key = self.root_key();
+        let (key, order) = (self.root_key(), self.root_order());
         let items = params.iter().map(Param::to_yaml).collect();
-        self.document_mut().set_list(&[key, "params"], items, HTTP);
+        self.document_mut()
+            .set_list(&[key, "params"], items, &order);
     }
 
     fn write_url(&mut self, url: String) {
-        let key = self.root_key();
+        let (key, order) = (self.root_key(), self.root_order());
         self.document_mut()
-            .set(&[key, "url"], Value::String(url), HTTP);
+            .set(&[key, "url"], Value::String(url), &order);
+    }
+
+    /// The writer order for keys under the request's root, following its kind.
+    fn root_order(&self) -> [&'static [&'static str]; 2] {
+        [order::TOP, order::children_of(self.root_key())]
     }
 }
 

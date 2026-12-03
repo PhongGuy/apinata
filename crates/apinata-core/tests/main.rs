@@ -550,6 +550,7 @@ mod variable_set;
 mod watch;
 mod watch_seams;
 mod websocket_corpus;
+mod websocket_edit;
 mod websocket_load;
 mod websocket_walkers;
 mod wsse_edgegrid_edit;

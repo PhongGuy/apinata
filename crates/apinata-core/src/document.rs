@@ -290,7 +290,7 @@ impl Document {
                 .and_then(|r| r.get("auth"))
                 .is_some_and(|a| !a.is_null());
             if !has_current && !legacy.is_null() {
-                let orders: &[&[&str]] = &[order::TOP, order::HTTP];
+                let orders: &[&[&str]] = &[order::TOP, order::children_of(root_key)];
                 set_in(tree, &[root_key, "auth"], legacy, orders, 0);
             }
         }
