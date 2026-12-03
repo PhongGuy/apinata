@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 use std::time::SystemTime;
 
+use crate::session_log::{REDACTED, Redactor};
+
 /// Which side an event belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -205,15 +207,25 @@ impl EventRing {
     }
 }
 
-/// Lowercase hex pairs joined by spaces, of at most `DISPLAY_CAP / 3 + 1` bytes.
-pub(crate) fn hex_preview(bytes: &[u8]) -> String {
+/// Lowercase hex pairs joined by spaces, of at most `DISPLAY_CAP / 3 + 1` bytes, with every
+/// value `mask` finds in the raw bytes shown as one `[redacted]` in place of its pairs.
+pub(crate) fn hex_preview(bytes: &[u8], mask: &Redactor) -> String {
     let take = bytes.len().min(DISPLAY_CAP / 3 + 1);
+    // Spans come from the whole payload, so a value the preview cuts short is still caught.
+    let mut spans = mask.byte_spans(bytes).into_iter().peekable();
     let mut out = String::with_capacity(take * 3);
-    for (i, b) in bytes[..take].iter().enumerate() {
-        if i > 0 {
+    let mut i = 0;
+    while i < take {
+        if !out.is_empty() {
             out.push(' ');
         }
-        let _ = write!(out, "{b:02x}");
+        if let Some(span) = spans.next_if(|span| span.start == i) {
+            out.push_str(REDACTED);
+            i = span.end;
+            continue;
+        }
+        let _ = write!(out, "{:02x}", bytes[i]);
+        i += 1;
     }
     out
 }
@@ -330,8 +342,9 @@ mod tests {
 
     #[test]
     fn binary_previews_as_spaced_hex_and_a_long_payload_comes_out_truncated() {
-        assert_eq!(hex_preview(&[0xde, 0xad, 0x01]), "de ad 01");
-        assert_eq!(hex_preview(&[]), "");
+        let none = Redactor::none();
+        assert_eq!(hex_preview(&[0xde, 0xad, 0x01], &none), "de ad 01");
+        assert_eq!(hex_preview(&[], &none), "");
         let mut ring = EventRing::new(10, RING_BYTES);
         let payload = vec![0xab; DISPLAY_CAP];
         let kind = WsEventKind::Received { binary: true };
@@ -340,7 +353,7 @@ mod tests {
             SystemTime::UNIX_EPOCH,
             WsDirection::Incoming,
             kind,
-            hex_preview(&payload),
+            hex_preview(&payload, &none),
             size,
         );
         let e = &ring.since(0).events[0];

@@ -154,7 +154,7 @@ impl Shared {
     ) -> u64 {
         // Mask before the ring cuts the display, with no lock held, so a secret on the cut is
         // never half shown and a huge message never blocks readers.
-        let mask = Arc::clone(&self.mask.lock().unwrap_or_else(PoisonError::into_inner));
+        let mask = self.mask();
         data = mask.redact(&data);
         let kind = match kind {
             WsEventKind::Opened {
@@ -186,6 +186,11 @@ impl Shared {
             .push(at, direction, kind, data, size);
         self.bump();
         seq
+    }
+
+    /// The mask in force now.
+    pub(crate) fn mask(&self) -> Arc<Redactor> {
+        Arc::clone(&self.mask.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn set_state(&self, state: WsState) {
@@ -452,7 +457,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Some(Ok(Message::Binary(bytes))) => {
                     let kind = WsEventKind::Received { binary: true };
-                    shared.record(WsDirection::Incoming, kind, hex_preview(&bytes), bytes.len() as u64);
+                    // Masked as raw bytes, since a value spelled in hex no longer matches its text forms.
+                    let shown = hex_preview(&bytes, &shared.mask());
+                    shared.record(WsDirection::Incoming, kind, shown, bytes.len() as u64);
                 }
                 // tungstenite queues the close reply; draining flushes it.
                 Some(Ok(Message::Close(frame))) => {
@@ -1076,6 +1083,64 @@ mod tests {
             panic!("{:?}", events[1])
         };
         assert_eq!(reason, "bad [redacted]");
+    }
+
+    /// A session over a duplex pipe that hides `values` from its first event on, as connect does.
+    async fn pair_hiding(values: &[String]) -> (WsSession, Server) {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let client =
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(ws_config())).await;
+        let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let options = WsOptions::new();
+        let shared = Shared::new(&options);
+        shared.learn(values);
+        (spawn(client, shared, ws_file(), None, &options), server)
+    }
+
+    fn spaced_hex(bytes: &[u8]) -> String {
+        let pairs: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        pairs.join(" ")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_secret_inside_a_binary_frame_shows_as_the_marker_in_the_hex() {
+        let (s, mut server) = pair_hiding(&[SECRET.to_owned()]).await;
+        let mut payload = vec![0xde, 0xad];
+        payload.extend_from_slice(SECRET.as_bytes());
+        payload.push(0x01);
+        let size = payload.len() as u64;
+        server.send(Message::binary(payload)).await.expect("binary");
+        let events = until(&s, |e| !e.is_empty()).await;
+        assert_eq!(events[0].data, "de ad [redacted] 01");
+        assert_eq!(events[0].size, size);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_secret_across_the_binary_preview_cut_leaves_none_of_its_hex() {
+        let (s, mut server) = pair_hiding(&[SECRET.to_owned()]).await;
+        // The preview keeps DISPLAY_CAP / 3 + 1 bytes, so the secret starts eight bytes before it ends.
+        let mut payload = vec![0xab; DISPLAY_CAP / 3 + 1 - 8];
+        payload.extend_from_slice(SECRET.as_bytes());
+        payload.extend_from_slice(&[0xab; 64]);
+        server.send(Message::binary(payload)).await.expect("binary");
+        let events = until(&s, |e| !e.is_empty()).await;
+        let shown = &events[0].data;
+        assert!(
+            !shown.contains(&spaced_hex(&SECRET.as_bytes()[..3])),
+            "{}",
+            &shown[shown.len() - 40..]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_secret_in_its_utf16_form_inside_a_binary_frame_is_masked() {
+        let (s, mut server) = pair_hiding(&[SECRET.to_owned()]).await;
+        let wide: Vec<u8> = SECRET.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut payload = vec![0x00, 0x01];
+        payload.extend_from_slice(&wide);
+        server.send(Message::binary(payload)).await.expect("binary");
+        let events = until(&s, |e| !e.is_empty()).await;
+        assert_eq!(events[0].data, "00 01 [redacted]");
     }
 
     use crate::ws::collect::{WsEnd, WsStops};
