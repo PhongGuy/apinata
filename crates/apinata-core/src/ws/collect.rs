@@ -165,8 +165,7 @@ impl WsSession {
         };
         if !matches!(end, WsEnd::Closed { .. }) {
             self.close().await;
-            // Only why the session ended matters now, and nothing after its Closed event:
-            // a send racing the close can still record an Error behind it.
+            // Only why the session ended matters now, ending at its Closed event.
             let mut tail = self.events_since(next);
             tail.events
                 .retain(|e| matches!(e.kind, WsEventKind::Closed { .. } | WsEventKind::Error));

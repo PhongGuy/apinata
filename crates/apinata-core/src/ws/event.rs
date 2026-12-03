@@ -126,6 +126,8 @@ pub(crate) struct EventRing {
     dropped: u64,
     max_events: usize,
     max_bytes: usize,
+    /// Set by the `Closed` event, after which the ring takes nothing more.
+    closed: bool,
 }
 
 /// The bytes an event holds against the ring's byte bound.
@@ -146,11 +148,13 @@ impl EventRing {
             dropped: 0,
             max_events,
             max_bytes,
+            closed: false,
         }
     }
 
     /// Cuts `data` to `DISPLAY_CAP` on a char boundary (setting `truncated`), assigns the next
     /// seq, appends, then evicts the oldest while over either bound, always keeping the newest.
+    /// Once a `Closed` event is in, every later push is dropped and returns `None`.
     pub(crate) fn push(
         &mut self,
         at: SystemTime,
@@ -158,7 +162,11 @@ impl EventRing {
         kind: WsEventKind,
         mut data: String,
         size: u64,
-    ) -> u64 {
+    ) -> Option<u64> {
+        if self.closed {
+            return None;
+        }
+        self.closed = matches!(kind, WsEventKind::Closed { .. });
         let truncated = data.len() > DISPLAY_CAP;
         if truncated {
             data.truncate(data.floor_char_boundary(DISPLAY_CAP));
@@ -186,7 +194,7 @@ impl EventRing {
                 self.dropped += 1;
             }
         }
-        seq
+        Some(seq)
     }
 
     /// Events with seq at least `seq`; `dropped` counts the evicted ones at or after `seq`.
@@ -234,7 +242,7 @@ pub(crate) fn hex_preview(bytes: &[u8], mask: &Redactor) -> String {
 mod tests {
     use super::*;
 
-    fn push(ring: &mut EventRing, data: &str) -> u64 {
+    fn push(ring: &mut EventRing, data: &str) -> Option<u64> {
         let kind = WsEventKind::Received { binary: false };
         let size = data.len() as u64;
         ring.push(
@@ -258,7 +266,7 @@ mod tests {
             push(&mut ring, "b"),
             push(&mut ring, "c"),
         );
-        assert_eq!(pushed, (0, 1, 2));
+        assert_eq!(pushed, (Some(0), Some(1), Some(2)));
         assert_eq!(seqs(&ring.since(0)), vec![0, 1, 2]);
         assert_eq!(seqs(&ring.since(2)), vec![2]);
         assert_eq!(ring.since(3), WsBatch::default());

@@ -132,18 +132,18 @@ impl Shared {
         }
     }
 
-    /// Records an event stamped now and returns its seq.
+    /// Records an event stamped now and returns its seq; `None` once `Closed` is recorded.
     pub(crate) fn record(
         &self,
         direction: WsDirection,
         kind: WsEventKind,
         data: String,
         size: u64,
-    ) -> u64 {
+    ) -> Option<u64> {
         self.record_at(SystemTime::now(), direction, kind, data, size)
     }
 
-    /// Records an event stamped `at` and returns its seq.
+    /// Records an event stamped `at` and returns its seq; `None` once `Closed` is recorded.
     pub(crate) fn record_at(
         &self,
         at: SystemTime,
@@ -151,7 +151,7 @@ impl Shared {
         kind: WsEventKind,
         mut data: String,
         size: u64,
-    ) -> u64 {
+    ) -> Option<u64> {
         // Mask before the ring cuts the display, with no lock held, so a secret on the cut is
         // never half shown and a huge message never blocks readers.
         let mask = self.mask();
@@ -184,7 +184,9 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(at, direction, kind, data, size);
-        self.bump();
+        if seq.is_some() {
+            self.bump();
+        }
         seq
     }
 
@@ -415,7 +417,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                             let size = outgoing.data().len() as u64;
                             let data = outgoing.data().to_owned();
                             let seq = shared.record(WsDirection::Outgoing, kind, data, size);
-                            let _ = reply.send(Ok(seq));
+                            let _ = reply.send(seq.ok_or(WsError::Closed));
                         }
                         Ok(Err(e)) => {
                             let text = format!("the connection was lost while sending: {e}");
@@ -513,12 +515,10 @@ mod tests {
 
     fn received(shared: &Shared, data: &str) -> u64 {
         let kind = WsEventKind::Received { binary: false };
-        shared.record(
-            WsDirection::Incoming,
-            kind,
-            data.to_owned(),
-            data.len() as u64,
-        )
+        let size = data.len() as u64;
+        shared
+            .record(WsDirection::Incoming, kind, data.to_owned(), size)
+            .expect("open")
     }
 
     fn outgoing(data: &str) -> WsOutgoing {
@@ -1364,8 +1364,39 @@ mod tests {
         assert_eq!(closing.await.expect("joined"), Some(1000));
     }
 
-    // A send racing a close can record an Error after the Closed event; collection
-    // must end on the Closed itself and never hand that stray Error to the sink.
+    // The task records Closed before it marks the state, so a send resolving in that window
+    // sees Open; the ring itself must refuse its Error.
+    #[tokio::test(start_paused = true)]
+    async fn a_send_failing_between_closed_and_the_state_change_records_nothing() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        let c = crate::Collection::open(dir.path()).expect("opens");
+        let vars = VarContext::new(&c, crate::ContextOptions::new()).expect("context");
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        let close = WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Server,
+        };
+        shared.record(WsDirection::Info, close, String::new(), 0);
+        assert_eq!(s.state(), WsState::Open);
+        let sent = s.send_text("{{nope}}".to_owned(), &vars).await;
+        assert!(matches!(sent, Err(WsError::Resolve(_))), "{sent:?}");
+        let kinds: Vec<WsEventKind> = s
+            .events_since(0)
+            .events
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert!(
+            matches!(kinds.as_slice(), [WsEventKind::Closed { .. }]),
+            "{kinds:?}"
+        );
+    }
+
+    // An Error offered after the Closed event, as a send racing the close would, is
+    // never handed to the sink: collection ends on the Closed itself.
     #[tokio::test(start_paused = true)]
     async fn a_stray_error_after_the_close_is_not_handed_over() {
         let (s, shared, _commands) = detached(&WsOptions::new());
