@@ -1,8 +1,12 @@
 //! When collecting a WebSocket session's events stops, and why it stopped.
 
+use std::future::Future;
 use std::time::Duration;
 
-use crate::ws::event::ClosedBy;
+use tokio::time::Instant;
+
+use crate::ws::event::{ClosedBy, WsBatch, WsEventKind, WsState};
+use crate::ws::session::WsSession;
 
 /// The stops that end a collection; the first one reached wins. With none set,
 /// collection runs until the session closes or the caller cancels.
@@ -63,6 +67,119 @@ pub enum WsEnd {
     },
     /// The caller cancelled the collection.
     Cancelled,
+}
+
+impl WsSession {
+    /// Hands `sink` every batch from seq 0 on until a stop, `cancel` resolving, or a `Closed`
+    /// event (`WsEnd::Closed` with its code, reason and side). On any other end it closes the
+    /// session politely, then hands `sink` only the remaining `Closed` and `Error` events.
+    pub async fn collect(
+        &self,
+        stops: WsStops,
+        mut sink: impl FnMut(&WsBatch),
+        cancel: impl Future<Output = ()>,
+    ) -> WsEnd {
+        tokio::pin!(cancel);
+        let started = Instant::now();
+        let mut last = started;
+        let (mut next, mut received) = (0u64, 0usize);
+        let end = loop {
+            if stops.count == Some(0) {
+                break WsEnd::Count;
+            }
+            // Read the state before the events: a task records Closed before it marks the state,
+            // so a Closed state with no Closed event in this batch means the task died.
+            let gone = self.state() == WsState::Closed;
+            let mut batch = self.events_since(next);
+            // `dropped` counts evictions at or after `next`, so step past them too.
+            next = batch
+                .events
+                .last()
+                .map_or(next + batch.dropped, |e| e.seq + 1);
+            let mut stop = None;
+            let mut fresh = false;
+            for (i, e) in batch.events.iter().enumerate() {
+                match &e.kind {
+                    WsEventKind::Received { .. } => {
+                        received += 1;
+                        fresh = true;
+                        if stops.count.is_some_and(|n| received >= n) {
+                            stop = Some((i, WsEnd::Count));
+                            break;
+                        }
+                    }
+                    WsEventKind::Closed { code, reason, by } => {
+                        let end = WsEnd::Closed {
+                            code: *code,
+                            reason: reason.clone(),
+                            by: *by,
+                        };
+                        stop = Some((i, end));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((i, _)) = &stop {
+                batch.events.truncate(i + 1);
+                next = batch.events[*i].seq + 1;
+            }
+            if !batch.events.is_empty() || batch.dropped > 0 {
+                sink(&batch);
+            }
+            if fresh {
+                last = Instant::now();
+            }
+            if let Some((_, end)) = stop {
+                break end;
+            }
+            if gone {
+                break WsEnd::Closed {
+                    code: None,
+                    reason: String::new(),
+                    by: ClosedBy::Dropped,
+                };
+            }
+            // Sleep until the nearer of the idle and total deadlines; with neither, only a
+            // change or the cancel wakes the loop.
+            let max_at = stops.max.map(|d| started + d);
+            let due = stops.idle.map(|d| last + d).into_iter().chain(max_at).min();
+            let wait = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = self.changed() => {}
+                () = wait => break match max_at {
+                    Some(at) if Instant::now() >= at => WsEnd::MaxTime,
+                    _ => WsEnd::Idle,
+                },
+                () = &mut cancel => break WsEnd::Cancelled,
+            }
+        };
+        if !matches!(end, WsEnd::Closed { .. }) {
+            self.close().await;
+            // Only why the session ended matters now, and nothing after its Closed event:
+            // a send racing the close can still record an Error behind it.
+            let mut tail = self.events_since(next);
+            tail.events
+                .retain(|e| matches!(e.kind, WsEventKind::Closed { .. } | WsEventKind::Error));
+            if let Some(i) = tail
+                .events
+                .iter()
+                .position(|e| matches!(e.kind, WsEventKind::Closed { .. }))
+            {
+                tail.events.truncate(i + 1);
+            }
+            tail.dropped = 0;
+            if !tail.events.is_empty() {
+                sink(&tail);
+            }
+        }
+        end
+    }
 }
 
 #[cfg(test)]

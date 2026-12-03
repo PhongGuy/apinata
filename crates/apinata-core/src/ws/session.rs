@@ -1071,4 +1071,294 @@ mod tests {
         };
         assert_eq!(reason, "bad [redacted]");
     }
+
+    use crate::ws::collect::{WsEnd, WsStops};
+
+    /// `collect`'s end and every batch its sink saw.
+    async fn collected(
+        s: &WsSession,
+        stops: WsStops,
+        cancel: impl std::future::Future<Output = ()>,
+    ) -> (WsEnd, Vec<WsBatch>) {
+        let mut seen = Vec::new();
+        let end = s.collect(stops, |b| seen.push(b.clone()), cancel).await;
+        (end, seen)
+    }
+
+    fn received_data(batches: &[WsBatch]) -> Vec<String> {
+        batches
+            .iter()
+            .flat_map(|b| &b.events)
+            .filter(|e| matches!(e.kind, WsEventKind::Received { .. }))
+            .map(|e| e.data.clone())
+            .collect()
+    }
+
+    fn client_close() -> WsEventKind {
+        WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Client,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn count_stops_after_exactly_n_received_even_when_more_wait() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        for t in ["a", "b", "c"] {
+            server.send(Message::text(t)).await.expect("text");
+        }
+        until(&s, |e| e.len() == 3).await;
+        let closing = serve(server);
+        let (end, seen) = collected(&s, WsStops::new().count(2), std::future::pending()).await;
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(received_data(&seen), ["a", "b"]);
+        let last = seen.last().and_then(|b| b.events.last()).expect("an event");
+        assert_eq!(last.kind, client_close());
+        assert_eq!(closing.await.expect("joined"), Some(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_restarts_only_on_a_received_message() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        let started = tokio::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            server.send(Message::text("late")).await.expect("text");
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        // The send at 1.5 s is outgoing, so the clock still runs from the reply at 0.8 s.
+        let send_later = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            s.send(text("out")).await.expect("sent");
+        };
+        let stops = WsStops::new().idle(Duration::from_secs(1));
+        let ((end, seen), ()) =
+            tokio::join!(collected(&s, stops, std::future::pending()), send_later);
+        assert_eq!(end, WsEnd::Idle);
+        assert_eq!(received_data(&seen), ["late"]);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(1800) && took < Duration::from_millis(1900),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_time_ends_and_wins_a_tie_with_idle() {
+        for (idle, max, want) in [(1, 1, 1000), (5, 2, 2000)] {
+            let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+            let _closing = serve(server);
+            let started = tokio::time::Instant::now();
+            let stops = WsStops::new()
+                .idle(Duration::from_secs(idle))
+                .max(Duration::from_secs(max));
+            let (end, _) = collected(&s, stops, std::future::pending()).await;
+            assert_eq!(end, WsEnd::MaxTime, "idle {idle} s, max {max} s");
+            let took = started.elapsed().as_millis();
+            assert!(took >= want && took < want + 100, "{took} ms");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_close_ends_collection_with_its_code_and_reason() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        server.send(Message::text("hi")).await.expect("text");
+        let frame = CloseFrame {
+            code: CloseCode::from(4001),
+            reason: "bye".into(),
+        };
+        server.close(Some(frame)).await.expect("close");
+        let _closing = serve(server);
+        let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
+        let want = WsEnd::Closed {
+            code: Some(4001),
+            reason: "bye".to_owned(),
+            by: ClosedBy::Server,
+        };
+        assert_eq!(end, want);
+        assert_eq!(received_data(&seen), ["hi"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evictions_reach_the_sink_and_add_up() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new().ring(3, 1 << 20)).await;
+        for i in 0..10 {
+            server
+                .send(Message::text(i.to_string()))
+                .await
+                .expect("text");
+        }
+        let frame = CloseFrame {
+            code: CloseCode::Normal,
+            reason: "bye".into(),
+        };
+        server.close(Some(frame)).await.expect("close");
+        let _closing = serve(server);
+        until(&s, closed).await;
+        let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
+        assert!(
+            matches!(
+                end,
+                WsEnd::Closed {
+                    code: Some(1000),
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+        let shown: usize = seen.iter().map(|b| b.events.len()).sum();
+        let dropped: u64 = seen.iter().map(|b| b.dropped).sum();
+        // 10 received and 1 closed; the ring keeps the newest 3.
+        assert_eq!((shown, dropped), (3, 8));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn count_zero_ends_at_once() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        let closing = serve(server);
+        let (end, _) = collected(&s, WsStops::new().count(0), std::future::pending()).await;
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(closing.await.expect("joined"), Some(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_socket_hands_over_the_error_then_the_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        drop(server);
+        let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
+        assert!(
+            matches!(
+                end,
+                WsEnd::Closed {
+                    code: None,
+                    by: ClosedBy::Dropped,
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+        let kinds: Vec<&WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| &e.kind)
+            .collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [WsEventKind::Error, WsEventKind::Closed { .. }]
+            ),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_dies_without_a_close_ends_collection_as_dropped() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        let task = tokio::spawn(async move {
+            let _closed = ClosedOnExit(shared);
+            panic!("the socket task died");
+        });
+        assert!(task.await.expect_err("panicked").is_panic());
+        let collecting = collected(&s, WsStops::new(), std::future::pending());
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
+            .await
+            .expect("collect returns");
+        let want = WsEnd::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(end, want);
+        assert!(seen.is_empty(), "{seen:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_closes_politely_and_hands_over_the_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        let closing = serve(server);
+        let (end, seen) = collected(
+            &s,
+            WsStops::new(),
+            tokio::time::sleep(Duration::from_secs(1)),
+        )
+        .await;
+        assert_eq!(end, WsEnd::Cancelled);
+        let kinds: Vec<WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(kinds, [client_close()]);
+        assert_eq!(closing.await.expect("joined"), Some(1000));
+    }
+
+    // A send racing a close can record an Error after the Closed event; collection
+    // must end on the Closed itself and never hand that stray Error to the sink.
+    #[tokio::test(start_paused = true)]
+    async fn a_stray_error_after_the_close_is_not_handed_over() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        received(&shared, "hi");
+        let close = WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Server,
+        };
+        shared.record(WsDirection::Info, close, String::new(), 0);
+        shared.record(WsDirection::Info, WsEventKind::Error, "late".to_owned(), 0);
+        shared.set_state(WsState::Closed);
+        let collecting = collected(&s, WsStops::new(), std::future::pending());
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
+            .await
+            .expect("collect returns");
+        let want = WsEnd::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Server,
+        };
+        assert_eq!(end, want);
+        let kinds: Vec<&WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| &e.kind)
+            .collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [WsEventKind::Received { .. }, WsEventKind::Closed { .. }]
+            ),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stray_error_after_a_cancel_close_is_not_handed_over() {
+        let (s, shared, mut commands) = detached(&WsOptions::new());
+        // Play the socket task: answer the close, then let a racing send's Error land late.
+        tokio::spawn(async move {
+            while let Some(c) = commands.recv().await {
+                if matches!(c, Command::Close) {
+                    let close = WsEventKind::Closed {
+                        code: Some(1000),
+                        reason: String::new(),
+                        by: ClosedBy::Client,
+                    };
+                    shared.record(WsDirection::Info, close, String::new(), 0);
+                    shared.record(WsDirection::Info, WsEventKind::Error, "late".to_owned(), 0);
+                    shared.set_state(WsState::Closed);
+                }
+            }
+        });
+        let collecting = collected(&s, WsStops::new(), std::future::ready(()));
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
+            .await
+            .expect("collect returns");
+        assert_eq!(end, WsEnd::Cancelled);
+        let kinds: Vec<WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(kinds, [client_close()]);
+    }
 }
