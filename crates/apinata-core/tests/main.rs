@@ -551,6 +551,7 @@ mod watch;
 mod watch_seams;
 mod websocket_corpus;
 mod websocket_edit;
+mod websocket_flood;
 mod websocket_guards;
 mod websocket_load;
 mod websocket_messages;
