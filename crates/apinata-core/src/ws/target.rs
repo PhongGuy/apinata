@@ -136,15 +136,21 @@ pub fn prepare_ws(file: &RequestFile, vars: &VarContext) -> Result<WsTarget, Res
 /// The `ws` or `wss` form of the handshake URL with userinfo dropped and every credential
 /// hidden in whatever form the URL spells it. The rest of the query stays readable.
 fn shown_url(request: &ResolvedRequest) -> String {
-    let mut secrets = request.sensitive_values().to_vec();
-    secrets.extend_from_slice(request.auth_secrets());
-    secrets.extend_from_slice(request.derived());
-    let hidden = Redactor::new(&secrets).redact_url(request.url());
+    let hidden = Redactor::new(&hidden_values(request)).redact_url(request.url());
     match hidden.split_once(':') {
         Some(("http", rest)) => format!("ws:{rest}"),
         Some(("https", rest)) => format!("wss:{rest}"),
         _ => hidden,
     }
+}
+
+/// Every value the handshake request carries that a session must never show: sensitive
+/// variables, auth secrets and the credentials derived from them.
+pub(crate) fn hidden_values(request: &ResolvedRequest) -> Vec<String> {
+    let mut hidden = request.sensitive_values().to_vec();
+    hidden.extend_from_slice(request.auth_secrets());
+    hidden.extend_from_slice(request.derived());
+    hidden
 }
 
 /// Resolves the saved message at `index` of a WebSocket item.
@@ -164,4 +170,28 @@ pub fn ws_message(
     let (data, hidden) = expand_text(file, vars, &message.data)?;
     let title = (!message.title.is_empty()).then_some(message.title);
     Ok(WsOutgoing::new(title, message.message_type, data, hidden))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collection, ContextOptions};
+
+    #[test]
+    fn hidden_values_hold_a_sensitive_header_and_a_literal_auth_secret() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: w\n  type: websocket\nwebsocket:\n  url: ws://127.0.0.1:1/\n  headers:\n    - name: X-Key\n      value: \"{{token}}\"\n  auth:\n    type: apikey\n    key: k\n    value: s3cr3tv4lue\n    placement: query\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        std::fs::write(dir.path().join("w.yml"), item).expect("write");
+        let c = Collection::open(dir.path()).expect("opens");
+        let options = ContextOptions::new().sensitive_env_var("token", "t0ken-value");
+        let vars = VarContext::new(&c, options).expect("context");
+        let file = RequestFile::load(dir.path().join("w.yml")).expect("loads");
+        let target = prepare_ws(&file, &vars).expect("resolves");
+        let hidden = hidden_values(target.request());
+        for value in ["t0ken-value", "s3cr3tv4lue"] {
+            assert!(hidden.iter().any(|h| h == value), "{value}: {hidden:?}");
+        }
+    }
 }

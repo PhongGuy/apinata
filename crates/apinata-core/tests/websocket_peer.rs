@@ -1,5 +1,6 @@
 //! The scripted peer answers each path as scripted, plays its frames and records what it saw.
 
+use crate::common::bounded;
 use crate::common::ws_peer::{Frame, Reply, Script, Then, peer};
 use futures_util::{SinkExt as _, StreamExt as _};
 use std::time::Duration;
@@ -11,13 +12,15 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 /// The reply head, lowercased, to a hand-written upgrade request for `path`.
 async fn head(port: u16, path: &str) -> String {
-    let mut tcp = TcpStream::connect(("127.0.0.1", port))
+    let mut tcp = bounded(TcpStream::connect(("127.0.0.1", port)))
         .await
         .expect("connect");
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
-    tcp.write_all(request.as_bytes()).await.expect("write");
+    bounded(tcp.write_all(request.as_bytes()))
+        .await
+        .expect("write");
     let read = async {
         let mut reply = Vec::new();
         let mut buf = [0u8; 1024];
@@ -36,14 +39,14 @@ async fn head(port: u16, path: &str) -> String {
 #[tokio::test]
 async fn an_accepted_socket_echoes_and_the_handshake_is_recorded() {
     let p = peer(Script::open(Then::Echo).route("/chat", Reply::Accept(Some("chat")))).await;
-    let tcp = TcpStream::connect(("127.0.0.1", p.port))
+    let tcp = bounded(TcpStream::connect(("127.0.0.1", p.port)))
         .await
         .expect("connect");
     let mut request = p.ws("/chat").into_client_request().expect("request");
     request
         .headers_mut()
         .insert("sec-websocket-protocol", "chat".parse().expect("value"));
-    let (mut ws, response) = tokio_tungstenite::client_async(request, tcp)
+    let (mut ws, response) = bounded(tokio_tungstenite::client_async(request, tcp))
         .await
         .expect("handshake");
     let chosen = response
@@ -51,12 +54,12 @@ async fn an_accepted_socket_echoes_and_the_handshake_is_recorded() {
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok());
     assert_eq!(chosen, Some("chat"));
-    ws.send(Message::text("hi")).await.expect("send");
+    bounded(ws.send(Message::text("hi"))).await.expect("send");
     assert_eq!(
-        ws.next().await.expect("frame").expect("ok"),
+        bounded(ws.next()).await.expect("frame").expect("ok"),
         Message::text("hi")
     );
-    ws.close(None).await.expect("close");
+    bounded(ws.close(None)).await.expect("close");
     let lines = p
         .seen
         .until(|l| l.iter().any(|l| l.starts_with("close: ")))
@@ -104,23 +107,23 @@ async fn scripted_frames_play_in_order() {
         Frame::Close(4001, "bye"),
     ];
     let p = peer(Script::open(Then::Say(frames))).await;
-    let tcp = TcpStream::connect(("127.0.0.1", p.port))
+    let tcp = bounded(TcpStream::connect(("127.0.0.1", p.port)))
         .await
         .expect("connect");
-    let (mut ws, _) = tokio_tungstenite::client_async(p.ws("/ws"), tcp)
+    let (mut ws, _) = bounded(tokio_tungstenite::client_async(p.ws("/ws"), tcp))
         .await
         .expect("handshake");
     assert_eq!(
-        ws.next().await.expect("frame").expect("ok"),
+        bounded(ws.next()).await.expect("frame").expect("ok"),
         Message::binary(vec![1, 2])
     );
     for _ in 0..3 {
         assert_eq!(
-            ws.next().await.expect("frame").expect("ok"),
+            bounded(ws.next()).await.expect("frame").expect("ok"),
             Message::text("xxxxx")
         );
     }
-    match ws.next().await.expect("frame").expect("ok") {
+    match bounded(ws.next()).await.expect("frame").expect("ok") {
         Message::Close(Some(f)) => {
             assert_eq!((f.code, f.reason.as_str()), (CloseCode::from(4001), "bye"))
         }
@@ -128,11 +131,11 @@ async fn scripted_frames_play_in_order() {
     }
 
     let p = peer(Script::open(Then::Say(vec![Frame::Drop]))).await;
-    let tcp = TcpStream::connect(("127.0.0.1", p.port))
+    let tcp = bounded(TcpStream::connect(("127.0.0.1", p.port)))
         .await
         .expect("connect");
-    let (mut ws, _) = tokio_tungstenite::client_async(p.ws("/ws"), tcp)
+    let (mut ws, _) = bounded(tokio_tungstenite::client_async(p.ws("/ws"), tcp))
         .await
         .expect("handshake");
-    assert!(matches!(ws.next().await, None | Some(Err(_))));
+    assert!(matches!(bounded(ws.next()).await, None | Some(Err(_))));
 }

@@ -3,7 +3,7 @@
 
 use crate::common::ws_peer::{Frame, Peer, Reply, Script, Then, peer};
 use crate::common::ws_server::ws_exec;
-use crate::common::{ROOT, request, write_tree};
+use crate::common::{ROOT, bounded, request, write_tree};
 use crate::network_support::{custom_proxy, http_proxy, root_with};
 use apinata_core::HttpVersionPolicy::Auto;
 use apinata_core::{
@@ -50,7 +50,7 @@ pub fn item(root: &str, url: &str, under: &str, top: &str) -> Item {
 
 pub async fn connect(it: &Item, options: WsOptions) -> Result<WsSession, ExecError> {
     let target = prepare_ws(&it.file, &it.ctx).expect("resolves");
-    ws_exec(Auto).connect_ws(&target, options).await
+    bounded(ws_exec(Auto).connect_ws(&target, options)).await
 }
 
 async fn open(p: &Peer, path: &str, under: &str) -> (Item, WsSession) {
@@ -145,7 +145,7 @@ async fn a_connection_dropped_without_a_close_frame_is_reported_as_dropped() {
 async fn close_and_drop_both_close_politely() {
     let p = peer(Script::open(Then::Echo)).await;
     let (_it, s) = open(&p, "/ws", "").await;
-    s.close().await;
+    bounded(s.close()).await;
     assert_eq!(s.state(), WsState::Closed);
     let want = WsEventKind::Closed {
         code: Some(1000),
@@ -241,7 +241,7 @@ async fn plain_ws_through_an_http_proxy_is_refused_before_connecting() {
 async fn a_saved_message_is_sent_and_its_echo_logged_after_the_opening_events() {
     let p = peer(Script::open(Then::Echo)).await;
     let (it, s) = open(&p, "/ws", MESSAGES).await;
-    let seq = s.send_saved(0, &it.ctx).await.expect("sent");
+    let seq = bounded(s.send_saved(0, &it.ctx)).await.expect("sent");
     let events = until(&s, |e| e.len() == 4).await;
     assert_eq!(seq, 2);
     let directions: Vec<WsDirection> = events.iter().map(|e| e.direction).collect();
@@ -292,21 +292,23 @@ async fn sending_after_the_server_closed_is_refused() {
     let (it, s) = open(&p, "/ws", MESSAGES).await;
     until(&s, closed).await;
     assert_eq!(
-        s.send_text("late".to_owned(), &it.ctx).await,
+        bounded(s.send_text("late".to_owned(), &it.ctx)).await,
         Err(WsError::Closed)
     );
-    assert_eq!(s.send_saved(0, &it.ctx).await, Err(WsError::Closed));
+    assert_eq!(
+        bounded(s.send_saved(0, &it.ctx)).await,
+        Err(WsError::Closed)
+    );
 }
 
 #[tokio::test]
 async fn typed_text_resolves_and_an_undefined_variable_sends_nothing() {
     let p = peer(Script::open(Then::Echo)).await;
     let (it, s) = open(&p, "/ws", "").await;
-    s.send_text("hi {{who}}".to_owned(), &it.ctx)
+    bounded(s.send_text("hi {{who}}".to_owned(), &it.ctx))
         .await
         .expect("sent");
-    let err = s
-        .send_text("{{nope}}".to_owned(), &it.ctx)
+    let err = bounded(s.send_text("{{nope}}".to_owned(), &it.ctx))
         .await
         .expect_err("refused");
     assert!(
@@ -335,7 +337,9 @@ async fn an_undefined_saved_variable_hints_the_error_but_not_the_event_text() {
     let ghost = "  message:\n    - title: g\n      message:\n        type: text\n        data: \"{{ghost}}\"\n";
     let p = peer(Script::open(Then::Echo)).await;
     let (it, s) = open(&p, "/ws", ghost).await;
-    let err = s.send_saved(0, &it.ctx).await.expect_err("refused");
+    let err = bounded(s.send_saved(0, &it.ctx))
+        .await
+        .expect_err("refused");
     let WsError::Resolve(e) = err else {
         panic!("{err:?}")
     };
@@ -355,10 +359,16 @@ async fn a_failed_resolve_on_a_closed_session_records_nothing_after_closed() {
     let (it, s) = open(&p, "/ws", "").await;
     let before = until(&s, closed).await.len();
     assert_eq!(
-        s.send_text("{{nope}}".to_owned(), &it.ctx).await,
+        bounded(s.send_text("{{nope}}".to_owned(), &it.ctx)).await,
         Err(WsError::Closed)
     );
     let after = s.events_since(0).events;
     assert_eq!(after.len(), before);
     assert!(closed(&after));
+}
+
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "did not finish within 60 s")]
+async fn a_bounded_wait_that_never_ends_fails_the_test() {
+    bounded(std::future::pending::<()>()).await;
 }

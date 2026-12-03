@@ -1,8 +1,8 @@
 //! The guards around a session: the 16 MiB cap, the ring under a flood, a peer that stops
 //! reading, masking of echoed secrets, and the handshake's one session-log entry.
 
-use crate::common::ROOT;
 use crate::common::ws_peer::{Frame, Script, Then, peer};
+use crate::common::{ROOT, bounded};
 use crate::websocket_session::{Item, closed, item_with, until};
 use apinata_core::{
     ClosedBy, ContextOptions, ExecOptions, Executor, GlobalProxy, NetworkSettings, SessionLog,
@@ -24,7 +24,7 @@ fn exec_with(log: Option<SessionLog>) -> Executor {
 
 async fn connect_with(exec: &Executor, it: &Item, options: WsOptions) -> WsSession {
     let target = prepare_ws(&it.file, &it.ctx).expect("resolves");
-    match exec.connect_ws(&target, options).await {
+    match bounded(exec.connect_ws(&target, options)).await {
         Ok(s) => s,
         Err(e) => panic!("connect failed: {e}"),
     }
@@ -90,7 +90,7 @@ async fn a_peer_that_stops_reading_times_the_send_out_and_closes() {
     let pump = async {
         let mut outcome = Ok(0);
         for _ in 0..256 {
-            outcome = s.send_text(chunk.clone(), &it.ctx).await;
+            outcome = bounded(s.send_text(chunk.clone(), &it.ctx)).await;
             if outcome.is_err() {
                 break;
             }
@@ -119,7 +119,7 @@ async fn echoed_secrets_are_masked_before_the_ring() {
         .sensitive_env_var("other", MESSAGE_SECRET);
     let it = item_with(ROOT, &p.ws("/ws"), KEY_HEADER, "", options);
     let s = connect_with(&exec_with(None), &it, WsOptions::new()).await;
-    s.send_text("again {{token}} and {{other}}".to_owned(), &it.ctx)
+    bounded(s.send_text("again {{token}} and {{other}}".to_owned(), &it.ctx))
         .await
         .expect("sent");
     let text = WsEventKind::Received { binary: false };
@@ -158,7 +158,9 @@ async fn the_handshake_is_logged_as_one_network_entry_without_the_secret() {
     let it = item_with(ROOT, &p.ws("/ws"), KEY_HEADER, "", options);
     let log = SessionLog::new();
     let s = connect_with(&exec_with(Some(log.clone())), &it, WsOptions::new()).await;
-    s.send_text("ping".to_owned(), &it.ctx).await.expect("sent");
+    bounded(s.send_text("ping".to_owned(), &it.ctx))
+        .await
+        .expect("sent");
     // Wait for the echo, so a change that logged received messages would show up below.
     let text = WsEventKind::Received { binary: false };
     until(&s, |e| e.iter().any(|e| e.kind == text)).await;
