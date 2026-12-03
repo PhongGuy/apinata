@@ -203,6 +203,9 @@ impl RequestFile {
 
     /// Set the root's `method`.
     pub fn set_method(&mut self, method: impl Into<String>) {
+        if self.refuse_ws("method") {
+            return;
+        }
         let key = self.root_key();
         self.doc.set(
             &[key, "method"],

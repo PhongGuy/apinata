@@ -3,7 +3,10 @@
 use crate::common;
 use crate::websocket_corpus::{expected, normalized, source, staged};
 
-use apinata_core::{AuthSpec, Collection, KeyValue, ReplaceScope, RequestFile, SearchOptions};
+use apinata_core::{
+    Assertion, AuthSpec, BodySpec, Collection, EditError, KeyValue, Param, ParamKind,
+    PostResponseVar, ReplaceScope, RequestFile, RequestKind, SaveError, SearchOptions, WsSettings,
+};
 use std::fs;
 
 const FLAT: &str = "synthetic/ws-flat.yml";
@@ -98,4 +101,178 @@ fn the_legacy_runtime_auth_moves_under_websocket_after_the_message() {
         edited(&source(LEGACY), |r| r.set_auth(AuthSpec::None)),
         expected("ws-legacy-auth-none")
     );
+}
+
+const NOSET: &str = "synthetic/ws-no-settings.yml";
+
+#[test]
+fn settings_read_with_zero_defaults() {
+    let read = |text: &str| {
+        let (_d, path) = staged(text);
+        RequestFile::load(&path).expect("loads").ws_settings()
+    };
+    assert_eq!(read(&normalized(FLAT)), WsSettings::new(5000, 30000));
+    assert_eq!(read(&source(NOSET)), WsSettings::new(0, 0));
+}
+
+#[test]
+fn a_settings_edit_writes_both_keys_with_or_without_a_block() {
+    let set = |r: &mut RequestFile| r.set_ws_settings(WsSettings::new(1500, 10000)).expect("ws");
+    assert_eq!(edited(&normalized(NOSET), set), expected("ws-settings-set"));
+    assert_eq!(edited(&source(NOSET), set), expected("ws-settings-set"));
+    let zero = |r: &mut RequestFile| r.set_ws_settings(WsSettings::new(0, 0)).expect("ws");
+    assert_eq!(
+        edited(&normalized(FLAT), zero),
+        expected("ws-settings-zero")
+    );
+}
+
+#[test]
+fn an_unedited_file_without_settings_never_gains_them() {
+    let raw = source(NOSET);
+    assert_eq!(edited(&raw, |_| {}), raw);
+    let renamed = expected("ws-name-ws-no-settings")
+        .replace("\nsettings:\n  timeout: 0\n  keepAliveInterval: 0\n", "");
+    assert_eq!(edited(&raw, |r| r.set_name("renamed")), renamed);
+    assert_eq!(
+        edited(&raw, |r| r
+            .set_ws_settings(WsSettings::new(0, 0))
+            .expect("ws")),
+        raw
+    );
+}
+
+#[test]
+fn the_early_check_names_the_field_and_kind_and_records_nothing() {
+    let (_dir, path) = staged(&normalized(FLAT));
+    let r = RequestFile::load(&path).expect("loads");
+    for field in [
+        "method",
+        "params",
+        "body",
+        "assertions",
+        "post-response variables",
+        "settings",
+    ] {
+        let e = r.http_only(field).expect_err(field);
+        assert!(
+            matches!(
+                e,
+                EditError::WrongKind {
+                    kind: RequestKind::Websocket,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            format!("`{field}` cannot be set on WebSocket requests")
+        );
+    }
+    assert!(!r.is_dirty());
+}
+
+#[test]
+fn every_guarded_setter_makes_save_fail_naming_its_field() {
+    type Edit = fn(&mut RequestFile);
+    let cases: [(&str, Edit); 9] = [
+        ("method", |r| r.set_method("POST")),
+        ("params", |r| {
+            r.set_params(vec![Param::new("a", "1", ParamKind::Query)])
+        }),
+        ("params", |r| r.use_url_query()),
+        ("params", |r| r.use_params_query()),
+        ("body", |r| r.set_body(BodySpec::Text("x".into()))),
+        ("assertions", |r| {
+            r.set_assertions(vec![Assertion::new("res.status", "eq", Some("200".into()))])
+        }),
+        ("post-response variables", |r| {
+            r.set_post_response_vars(vec![PostResponseVar::new("id", "res.body.id")])
+        }),
+        ("settings", |r| {
+            let mut s = r.settings();
+            s.encode_url = !s.encode_url;
+            r.set_settings(s)
+        }),
+        ("settings", |r| r.set_omitted_headers(["User-Agent"])),
+    ];
+    for (field, edit) in cases {
+        let text = normalized(FLAT);
+        let (_dir, path) = staged(&text);
+        let mut r = RequestFile::load(&path).expect("loads");
+        edit(&mut r);
+        assert!(r.is_dirty(), "{field}: a refused edit never looks clean");
+        let e = r.save().expect_err(field);
+        assert!(
+            matches!(
+                e,
+                SaveError::Refused {
+                    kind: RequestKind::Websocket,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        let tail = format!("`{field}` cannot be set on WebSocket requests");
+        assert!(e.to_string().ends_with(&tail), "{e}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            text,
+            "{field}: nothing written"
+        );
+        r.set_name("still refused");
+        assert!(r.save().is_err(), "{field}: the refusal is sticky");
+    }
+}
+
+#[test]
+fn every_save_path_refuses_and_writes_nothing() {
+    let text = normalized(FLAT);
+    let dir = common::write_tree(&[("opencollection.yml", common::ROOT), ("ws.yml", &text)]);
+    let path = dir.path().join("ws.yml");
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let item = apinata_core::ItemPath::new("ws.yml").expect("item path");
+    let r = c.request_mut(&item).expect("request");
+    r.set_name("other edit");
+    r.set_method("POST");
+    let e = c
+        .save_overwrite(&path)
+        .expect_err("the conflict overwrite refuses too");
+    assert!(
+        matches!(
+            e,
+            SaveError::Refused {
+                field: "method",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), text, "nothing written");
+    let e = c
+        .request_mut(&item)
+        .expect("request")
+        .save()
+        .expect_err("save refuses");
+    assert!(matches!(e, SaveError::Refused { .. }), "{e:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn http_requests_pass_the_check_and_refuse_ws_settings() {
+    let (_dir, path) =
+        staged("info:\n  name: a\n  type: http\nhttp:\n  method: GET\n  url: http://x\n");
+    let mut r = RequestFile::load(&path).expect("loads");
+    assert!(r.http_only("method").is_ok());
+    let e = r
+        .set_ws_settings(WsSettings::new(1, 1))
+        .expect_err("refused");
+    assert_eq!(
+        e.to_string(),
+        "`websocket settings` cannot be set on HTTP requests"
+    );
+    assert!(!r.is_dirty());
+    r.set_method("POST");
+    r.save().expect("an HTTP request saves as before");
 }

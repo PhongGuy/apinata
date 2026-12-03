@@ -24,7 +24,6 @@ pub(crate) const HTTP: &[&str] = &["method", "url", "headers", "params", "body",
 pub(crate) const WEBSOCKET: &[&str] = &["url", "headers", "message", "auth"];
 
 /// Keys of `settings` in a WebSocket request.
-#[expect(dead_code, reason = "the WebSocket message editor uses it")]
 pub(crate) const WS_SETTINGS: &[&str] = &["timeout", "keepAliveInterval"];
 
 /// Keys of one entry of a WebSocket `message` list.

@@ -111,6 +111,9 @@ impl RequestFile {
 
     /// Replace `runtime.assertions`; none removes the key, and an emptied `runtime` with it.
     pub fn set_assertions(&mut self, assertions: Vec<Assertion>) {
+        if self.refuse_ws("assertions") {
+            return;
+        }
         let items = assertions.iter().map(Assertion::to_yaml).collect();
         self.set_runtime_list("assertions", items);
     }
@@ -118,6 +121,9 @@ impl RequestFile {
     /// Replace the after-response `set-variable` entries of `runtime.actions`, keeping other
     /// actions in place; an empty result removes the key and an emptied `runtime`.
     pub fn set_post_response_vars(&mut self, vars: Vec<PostResponseVar>) {
+        if self.refuse_ws("post-response variables") {
+            return;
+        }
         let items = merge_actions(self.document().get(&["runtime", "actions"]), &vars);
         self.set_runtime_list("actions", items);
     }
@@ -155,6 +161,9 @@ impl RequestFile {
     /// value gets the saved node back (or is removed if the saved file lacked it, with an emptied
     /// block it lacked too); an ill-typed saved node is written canonically instead.
     pub fn set_settings(&mut self, settings: RequestSettings) {
+        if self.refuse_ws("settings") {
+            return;
+        }
         let saved_block = self.document().get_saved(&["settings"]).cloned();
         let differs_from_saved: Vec<&str> = settings
             .changes_from(&RequestSettings::from_yaml(saved_block.as_ref()))
@@ -200,6 +209,9 @@ impl RequestFile {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        if self.refuse_ws("settings") {
+            return;
+        }
         let names: Vec<String> = names
             .into_iter()
             .map(Into::into)
@@ -231,6 +243,9 @@ impl RequestFile {
     /// A GraphQL request takes only `Graphql` (both fields empty removes `body`) or `None`; an
     /// HTTP request ignores `Graphql`.
     pub fn set_body(&mut self, body: BodySpec) {
+        if self.refuse_ws("body") {
+            return;
+        }
         let key = self.root_key();
         if body == BodySpec::None {
             self.document_mut().remove(&[key, "body"]);
@@ -295,6 +310,9 @@ impl RequestFile {
     /// enabled query params; the rest of the URL is kept. Delimiters in their text are escaped,
     /// so no param splits the query; a later URL edit reads them back as that URL text.
     pub fn set_params(&mut self, params: Vec<Param>) {
+        if self.refuse_ws("params") {
+            return;
+        }
         let url = self.url().to_owned();
         let (base, _) = split_on_first(&url, '?');
         let escaped: Vec<(String, String)> = params
@@ -387,6 +405,9 @@ impl RequestFile {
     /// Settle a mismatch for the URL: the table's query params become the URL's, keeping its
     /// disabled query and path params. An agreeing request is left as it is.
     pub fn use_url_query(&mut self) {
+        if self.refuse_ws("params") {
+            return;
+        }
         if self.query_mismatch().is_some() {
             let params = derive_params(self.url(), &self.params());
             self.write_params(&params);
@@ -396,6 +417,9 @@ impl RequestFile {
     /// Settle a mismatch for the table: the URL's query is rebuilt from its enabled query
     /// params. An agreeing request is left as it is.
     pub fn use_params_query(&mut self) {
+        if self.refuse_ws("params") {
+            return;
+        }
         if self.query_mismatch().is_some() {
             self.set_params(self.params());
         }
@@ -404,8 +428,37 @@ impl RequestFile {
     /// Set the root's `url` and `params` exactly as given, deriving neither from the other, so
     /// an import keeps its source's URL and params byte for byte.
     pub(crate) fn set_url_and_params(&mut self, url: String, params: &[Param]) {
-        self.write_params(params);
+        // A WebSocket request keeps its URL edit; only params it cannot hold are refused.
+        if self.kind() == RequestKind::Websocket {
+            if !params.is_empty() {
+                self.refuse_ws("params");
+            }
+        } else {
+            self.write_params(params);
+        }
         self.write_url(url);
+    }
+
+    /// `Ok` for HTTP and GraphQL requests; `WrongKind` naming `field` for a WebSocket one.
+    /// The early check a shell makes before an HTTP-only edit; it records nothing.
+    pub fn http_only(&self, field: &str) -> Result<(), EditError> {
+        match self.kind() {
+            RequestKind::Websocket => Err(EditError::WrongKind {
+                field: field.to_owned(),
+                kind: RequestKind::Websocket,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// On a WebSocket request, record `field` as refused so the next save fails, and say so.
+    pub(crate) fn refuse_ws(&mut self, field: &'static str) -> bool {
+        let kind = self.kind();
+        let refused = kind == RequestKind::Websocket;
+        if refused {
+            self.document_mut().refuse(field, kind);
+        }
+        refused
     }
 
     fn write_params(&mut self, params: &[Param]) {

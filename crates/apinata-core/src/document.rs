@@ -2,6 +2,7 @@
 
 use crate::error::{FileError, SaveError};
 use crate::order;
+use crate::request::RequestKind;
 use crate::yaml::emit::to_bruno_yaml;
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -105,6 +106,8 @@ pub(crate) struct Document {
     in_memory: bool,
     /// Dirty whatever the tree holds, until a successful save; a restored draft sets it.
     unsaved: bool,
+    /// The first edit refused for the request's kind; every write fails until it is discarded.
+    refused: Option<(&'static str, RequestKind)>,
 }
 
 /// What the disk holds for an open document.
@@ -152,6 +155,7 @@ impl Document {
             disk: DiskState::Present,
             in_memory: false,
             unsaved: false,
+            refused: None,
         })
     }
 
@@ -166,6 +170,7 @@ impl Document {
             disk: DiskState::Present,
             in_memory: false,
             unsaved: false,
+            refused: None,
         }
     }
 
@@ -181,6 +186,7 @@ impl Document {
             disk: DiskState::Present,
             in_memory: true,
             unsaved: false,
+            refused: None,
         }
     }
 
@@ -206,6 +212,7 @@ impl Document {
             disk: DiskState::Present,
             in_memory: false,
             unsaved: false,
+            refused: None,
         })
     }
 
@@ -245,7 +252,12 @@ impl Document {
 
     /// Whether an edit has changed the document since it was loaded or last saved.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.unsaved || !same_tree(&self.root, &self.saved)
+        self.refused.is_some() || self.unsaved || !same_tree(&self.root, &self.saved)
+    }
+
+    /// Record an edit refused for the request's kind; the first refusal is the one reported.
+    pub(crate) fn refuse(&mut self, field: &'static str, kind: RequestKind) {
+        self.refused.get_or_insert((field, kind));
     }
 
     /// Keep the document dirty until it is saved, whatever its tree holds.
@@ -341,6 +353,7 @@ impl Document {
     /// Drop the unsaved edits, so the draft is the snapshot last loaded or saved.
     pub(crate) fn discard_draft(&mut self) {
         self.root = self.saved.clone();
+        self.refused = None;
     }
 
     /// What the disk holds for this document.
@@ -439,6 +452,13 @@ impl Document {
     /// new bytes' hash. The caller decides which tree becomes the saved snapshot. An in-memory
     /// draft is never written.
     fn write_tree(&mut self, tree: &Mapping, force: bool) -> Result<(), SaveError> {
+        if let Some((field, kind)) = self.refused {
+            return Err(SaveError::Refused {
+                path: self.path.clone(),
+                field,
+                kind,
+            });
+        }
         let io_err = |source| SaveError::Io {
             path: self.path.clone(),
             source,

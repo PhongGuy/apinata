@@ -113,6 +113,16 @@ pub enum SaveError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// An edit earlier refused for the request's kind left the draft unsaveable.
+    #[error("{}: `{field}` cannot be set on {} requests", path.display(), kind.label())]
+    Refused {
+        /// The request file.
+        path: PathBuf,
+        /// The first field that was refused.
+        field: &'static str,
+        /// The request's kind.
+        kind: RequestKind,
+    },
 }
 
 /// Why a request could not be resolved against its variables.
@@ -542,6 +552,14 @@ pub enum EditError {
         /// The zero-based index of the refused header in the list that was set.
         row: usize,
     },
+    /// The field does not exist on requests of this kind.
+    #[error("`{field}` cannot be set on {} requests", kind.label())]
+    WrongKind {
+        /// The field asked for.
+        field: String,
+        /// The request's kind.
+        kind: RequestKind,
+    },
 }
 
 /// Why a new collection could not be created; nothing is left on disk.
@@ -866,6 +884,14 @@ impl From<SaveError> for TreeError {
         match error {
             SaveError::Conflict { path } => TreeError::Conflict { path },
             SaveError::Io { path, source } => TreeError::Io { path, source },
+            // Trees carry no kind refusal of their own; the message survives as the detail.
+            SaveError::Refused { path, field, kind } => TreeError::Io {
+                path,
+                source: std::io::Error::other(format!(
+                    "`{field}` cannot be set on {} requests",
+                    kind.label()
+                )),
+            },
         }
     }
 }
