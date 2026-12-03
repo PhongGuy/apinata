@@ -33,6 +33,17 @@ fn item_kind_label(kind: &str) -> &str {
     }
 }
 
+/// The note for an item the export leaves out because only HTTP requests are exported:
+/// `trail` is the folder names above it, `name` the item, `kind` its sidebar kind.
+pub(crate) fn skipped_item_note(trail: &[&str], name: &str, kind: &str) -> ExportNote {
+    let source = [trail, &[name]].concat().join(" / ");
+    let detail = format!(
+        "only HTTP requests are exported; this {} item was left out",
+        item_kind_label(kind)
+    );
+    ExportNote::new(source, detail)
+}
+
 /// Longest stem in UTF-16 units, leaving room for `.postman_environment.json` and a ` (n)`
 /// suffix inside Windows' 255-unit file name limit.
 const MAX_STEM_UNITS: usize = 200;
@@ -312,4 +323,28 @@ pub(crate) fn url_query_credentials(url: &str, params: &[crate::edit::Param]) ->
         })
         .map(|(name, _)| name)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skipped_item_note_names_its_path_and_spells_the_kind() {
+        let note = skipped_item_note(&["API", "Live"], "feed", "websocket");
+        assert_eq!(note.source, "API / Live / feed");
+        assert_eq!(
+            note.detail,
+            "only HTTP requests are exported; this WebSocket item was left out"
+        );
+        assert_eq!(note.kind, ExportNoteKind::Lost);
+        let grpc = skipped_item_note(&[], "svc", "grpc");
+        assert_eq!(grpc.source, "svc");
+        assert!(grpc.detail.contains("this gRPC item"));
+        assert!(
+            skipped_item_note(&[], "x", "file")
+                .detail
+                .contains("this file item")
+        );
+    }
 }
