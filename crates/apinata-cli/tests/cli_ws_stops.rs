@@ -106,7 +106,8 @@ async fn follow_ignores_idle_and_ctrl_c_closes_with_130() {
         let mut child = apinata_std()
             .arg("ws")
             .arg(&path)
-            .args(["--no-messages", "--follow"])
+            // A time limit far past the test's own waits, so a regression fails instead of hanging.
+            .args(["--no-messages", "--follow", "--max-time", "20"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()

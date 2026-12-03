@@ -87,6 +87,11 @@ fn usage(e: anyhow::Error) -> Failure {
 
 /// Resolve the item, open the session and print it until it ends; the exit code on success.
 fn connect(args: &WsArgs) -> Result<u8, Failure> {
+    // The WebSocket handshake is always HTTP/1.1, so a forced version would be silently ignored.
+    if args.network.http_version.is_some() {
+        let message = "--http-version does not apply to WebSocket requests";
+        return Err((EXIT_USAGE, message.to_owned()));
+    }
     let path = std::fs::canonicalize(&args.path)
         .with_context(|| format!("cannot open {}", args.path.display()))
         .map_err(usage)?;
@@ -124,9 +129,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     let chosen = chosen_messages(file, args).map_err(usage)?;
     let ws_target = prepare_ws(file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
-    let mut exec = ExecOptions::new()
-        .network(network::settings(&args.network))
-        .force_http_version(args.network.http_version);
+    let mut exec = ExecOptions::new().network(network::settings(&args.network));
     if let Some(check) = crate::network_notice::check() {
         exec = exec.network_check(check);
     }
@@ -192,26 +195,30 @@ fn chosen_messages(file: &RequestFile, args: &WsArgs) -> anyhow::Result<Vec<usiz
     }
     if args.message.is_empty() {
         let filled = messages.iter().enumerate();
-        return Ok((filled.filter(|(_, m)| !m.data.trim().is_empty()))
+        return Ok(filled
+            .filter(|(_, m)| !m.data.trim().is_empty())
             .map(|(i, _)| i)
             .collect());
     }
-    (args.message.iter())
+    args.message
+        .iter()
         .map(|title| {
             messages
                 .iter()
                 .position(|m| &m.title == title)
                 .ok_or_else(|| {
-                    let titles: Vec<&str> = messages.iter().map(|m| m.title.as_str()).collect();
-                    match titles.is_empty() {
-                        true => {
-                            anyhow!("no saved message is titled {title:?}; this request has none")
-                        }
-                        false => anyhow!(
-                            "no saved message is titled {title:?}; the titles are: {}",
-                            titles.join(", ")
-                        ),
-                    }
+                    // A flat-form message has an empty title, which no --message can name.
+                    let titles: Vec<String> = messages
+                        .iter()
+                        .filter(|m| !m.title.is_empty())
+                        .map(|m| format!("{:?}", m.title))
+                        .collect();
+                    let known = if titles.is_empty() {
+                        "this request has no titled messages".to_owned()
+                    } else {
+                        format!("the titles are: {}", titles.join(", "))
+                    };
+                    anyhow!("no saved message is titled {title:?}; {known}")
                 })
         })
         .collect()
@@ -264,8 +271,8 @@ fn end_name(end: &WsEnd) -> &'static str {
     }
 }
 
-/// 130 for Ctrl+C; 0, or 2 for an `Error` event, or a `WsEnd::Closed` by the server with a code other than
-/// 1000, 1001 or none, or one `by: Dropped`.
+/// 130 for Ctrl+C; 0, or 2 for an `Error` event, or a `WsEnd::Closed` by the server with a
+/// code other than 1000, 1001 or none, or one `by: Dropped`.
 fn exit_code(end: &WsEnd, printer: &Printer) -> u8 {
     if *end == WsEnd::Cancelled {
         return EXIT_INTERRUPTED;

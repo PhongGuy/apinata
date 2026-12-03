@@ -135,6 +135,24 @@ async fn an_undefined_url_variable_exits_2_and_connects_nowhere() {
     assert!(p.seen.lines().is_empty(), "{:?}", p.seen.lines());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_version_is_refused_with_exit_3_before_connecting() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let r = ws(
+        &collection(&p.ws("/ws"), "", ""),
+        &["--no-messages", "--http-version", "auto"],
+    )
+    .await;
+    assert_eq!(r.code, 3, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("--http-version does not apply to WebSocket requests"),
+        "{}",
+        r.stderr
+    );
+    assert!(p.seen.lines().is_empty(), "{:?}", p.seen.lines());
+}
+
 #[test]
 fn an_http_request_is_refused_with_exit_3() {
     let item = "info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: http://127.0.0.1:9/\n";

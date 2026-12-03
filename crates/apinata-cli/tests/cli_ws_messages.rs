@@ -87,7 +87,20 @@ async fn an_unknown_title_exits_3_before_connecting() {
     .await;
     assert_eq!(r.code, 3, "{}", r.stderr);
     assert!(
-        r.stderr.contains("nope") && r.stderr.contains("first"),
+        r.stderr.contains(
+            "no saved message is titled \"nope\"; the titles are: \"first\", \"empty\", \"second\""
+        ),
+        "{}",
+        r.stderr
+    );
+    assert!(p.seen.lines().is_empty(), "{:?}", p.seen.lines());
+    // A flat message has no title, so there is nothing to list.
+    let flat = "  message:\n    type: text\n    data: flat\n";
+    let r = ws(&collection(&p.ws("/ws"), flat, ""), &["--message", "nope"]).await;
+    assert_eq!(r.code, 3, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("no saved message is titled \"nope\"; this request has no titled messages"),
         "{}",
         r.stderr
     );
