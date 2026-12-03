@@ -210,6 +210,18 @@ pub fn ws_item(url: &str) -> String {
         .replace("URL", url)
 }
 
+#[path = "../../../apinata-core/tests/common/ws_peer.rs"]
+pub mod ws_script;
+
+/// Starts the scripted WebSocket peer on a free 127.0.0.1 port, on the app's tokio runtime.
+pub fn ws_scripted(
+    cx: &mut gpui_kit::TestAppContext,
+    script: ws_script::Script,
+) -> ws_script::Peer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(ws_script::peer(script))
+}
+
 /// A collection holding `echo.yml` (`ws_item(url)`) and an HTTP `a.yml`.
 pub fn ws_collection(url: &str) -> TempDir {
     write_tree(&[

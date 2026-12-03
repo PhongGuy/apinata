@@ -209,5 +209,6 @@ pub mod workspace;
 pub mod ws_log;
 pub mod ws_messages;
 pub mod ws_messages_section;
+pub mod ws_model;
 pub mod ws_settings_section;
 pub mod zoom;
