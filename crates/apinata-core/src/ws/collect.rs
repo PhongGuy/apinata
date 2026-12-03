@@ -85,10 +85,14 @@ impl WsSession {
         let (mut next, mut received) = (0u64, 0usize);
         // Subscribed before the first drain, so every record after it wakes this loop.
         let mut changes = self.subscribe();
+        let max_at = stops.max.map(|d| started + d);
         let end = loop {
             if stops.count == Some(0) {
                 break WsEnd::Count;
             }
+            // Read the clock before draining: anything recorded before a deadline passed is in
+            // this batch, so the sink gets it before the deadline ends the collection.
+            let now = Instant::now();
             // Read the state before the events: a task records Closed before it marks the state,
             // so a Closed state with no Closed event in this batch means the task died.
             let gone = self.state() == WsState::Closed;
@@ -142,9 +146,13 @@ impl WsSession {
                     by: ClosedBy::Dropped,
                 };
             }
-            // Sleep until the nearer of the idle and total deadlines; with neither, only a
-            // change or the cancel wakes the loop.
-            let max_at = stops.max.map(|d| started + d);
+            // Max time wins a tie with idle; idle cannot pass while messages keep arriving.
+            if max_at.is_some_and(|at| now >= at) {
+                break WsEnd::MaxTime;
+            }
+            if !fresh && stops.idle.is_some_and(|d| now >= last + d) {
+                break WsEnd::Idle;
+            }
             let due = stops.idle.map(|d| last + d).into_iter().chain(max_at).min();
             let wait = async {
                 match due {
@@ -152,15 +160,13 @@ impl WsSession {
                     None => std::future::pending().await,
                 }
             };
-            // A change first, so a message landing on a deadline tick is still handed over.
+            // Cancel first, then the deadline, so a flood of changes cannot starve either. A
+            // deadline only wakes the loop: the next pass drains before deciding to stop.
             tokio::select! {
                 biased;
-                _ = changes.changed() => {}
-                () = wait => break match max_at {
-                    Some(at) if Instant::now() >= at => WsEnd::MaxTime,
-                    _ => WsEnd::Idle,
-                },
                 () = &mut cancel => break WsEnd::Cancelled,
+                () = wait => {}
+                _ = changes.changed() => {}
             }
         };
         if !matches!(end, WsEnd::Closed { .. }) {

@@ -1512,4 +1512,62 @@ mod tests {
         assert_eq!(end, WsEnd::Count);
         assert_eq!(received_data(&seen), ["hi"]);
     }
+
+    /// One step of a peer that never pauses: a message stamped with its time since `started`,
+    /// then the clock moved on 1 ms. Run from the sink, it lands between every drain and the
+    /// wait that follows, so a change is ready on every poll.
+    fn flood_step(shared: &Shared, started: tokio::time::Instant) {
+        received(shared, &started.elapsed().as_millis().to_string());
+        let advance = std::pin::pin!(tokio::time::advance(Duration::from_millis(1)));
+        // The first poll moves the clock; the yield it then waits on is not needed.
+        let _ = advance.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_ends_collection_during_a_flood() {
+        let (s, shared, commands) = detached(&WsOptions::new().ring(1 << 14, 1 << 24));
+        drop(commands);
+        let started = tokio::time::Instant::now();
+        flood_step(&shared, started);
+        let cancel = tokio::time::sleep(Duration::from_secs(1));
+        let collecting = s.collect(WsStops::new(), |_| flood_step(&shared, started), cancel);
+        let end = tokio::time::timeout(Duration::from_secs(30), collecting)
+            .await
+            .expect("cancel ends the flood before the 30 s bound");
+        assert_eq!(end, WsEnd::Cancelled);
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1100), "{took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_time_ends_collection_during_a_flood_and_hands_over_every_earlier_message() {
+        let (s, shared, commands) = detached(&WsOptions::new().ring(1 << 14, 1 << 24));
+        drop(commands);
+        let started = tokio::time::Instant::now();
+        flood_step(&shared, started);
+        let mut seen = Vec::new();
+        let sink = |b: &WsBatch| {
+            seen.push(b.clone());
+            flood_step(&shared, started);
+        };
+        let stops = WsStops::new().max(Duration::from_secs(1));
+        let collecting = s.collect(stops, sink, std::future::pending());
+        let end = tokio::time::timeout(Duration::from_secs(30), collecting)
+            .await
+            .expect("max time ends the flood before the 30 s bound");
+        assert_eq!(end, WsEnd::MaxTime);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_millis(1100),
+            "{took:?}"
+        );
+        // Every message stamped before the deadline was recorded before it, so it is owed.
+        let before: Vec<String> = received_data(&[s.events_since(0)])
+            .into_iter()
+            .filter(|d| d.parse::<u128>().is_ok_and(|ms| ms < 1000))
+            .collect();
+        assert!(before.len() > 900, "{}", before.len());
+        let handed = received_data(&seen);
+        assert_eq!(handed[..before.len()], before[..]);
+    }
 }
