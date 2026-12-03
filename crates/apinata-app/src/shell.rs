@@ -35,7 +35,7 @@ use gpui_kit::{
     ImageFormat, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
     PathPromptOptions, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Subscription, TestSupportExt, WeakEntity, Window, WindowControls,
-    actions, canvas, div, img, px,
+    actions, canvas, div, img, px, relative,
 };
 
 use crate::app::{AppState, window_decorations};
@@ -64,7 +64,10 @@ use crate::keymap::{
     ToggleConsole, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::mock_server::{MOCK_TIP, MockState};
-use crate::palette::{GoToRequest, OpenCommandPalette, OpenRequest, SwitchTab};
+use crate::palette::{
+    GoToRequest, OpenCommandPalette, OpenRecent, OpenRecentCollection, OpenRequest, RecentEntry,
+    SwitchTab,
+};
 use crate::path_display;
 use crate::persisted::{Persisted, SaveFailed};
 use crate::preferences::OpenPreferences;
@@ -76,7 +79,7 @@ use crate::settings::{LinuxTitleBar, Orientation, ThemeChoice};
 use crate::sidebar::{FocusFilter, Sidebar, SidebarEvent, UndoDelete};
 use crate::stand_in::StandIn;
 use crate::style;
-use crate::tab_area::{GoBack, GoForward, TabArea};
+use crate::tab_area::{ActivateTab, GoBack, GoForward, TabArea};
 use crate::tabs::{TabId, TabKind};
 use crate::team_sync_dialog;
 use crate::team_text::{self, SyncKind};
@@ -1719,6 +1722,63 @@ impl Shell {
             .collect()
     }
 
+    // The closed recents with their names, as the title bar's switcher and menu list them.
+    fn named_recents(&self, cx: &App) -> Vec<(PathBuf, SharedString)> {
+        (self.closed_recents(cx).into_iter())
+            .map(|r| {
+                let name = self.recent_name(&r);
+                (r, name)
+            })
+            .collect()
+    }
+
+    // The closed recents with their names and the folder hint that tells each from a namesake,
+    // the open collections counted too, as the switcher and sidebar count them.
+    fn hinted_recents(&self, cx: &App) -> Vec<(PathBuf, SharedString, Option<String>)> {
+        let workspace = self.workspace.read(cx);
+        let open: Vec<_> = (self.open_roots(cx).into_iter())
+            .map(|root| (workspace.collection_name(&root, cx), root))
+            .collect();
+        let recent = self.named_recents(cx);
+        let listed: Vec<(&Path, &str)> = (open.iter())
+            .map(|(name, root)| (root.as_path(), name.as_ref()))
+            .chain(recent.iter().map(|(r, name)| (r.as_path(), name.as_ref())))
+            .collect();
+        let hints = crate::name_hints::collection_hints(&listed).split_off(open.len());
+        (recent.into_iter().zip(hints))
+            .map(|((root, name), hint)| (root, name, hint))
+            .collect()
+    }
+
+    // The recent picker's rows, one per closed recent.
+    fn recent_picker_entries(&self, cx: &App) -> Vec<RecentEntry> {
+        (self.hinted_recents(cx).into_iter())
+            .map(|(root, name, hint)| RecentEntry {
+                root,
+                name: name.to_string(),
+                hint,
+            })
+            .collect()
+    }
+
+    // On the empty screen there are no tabs, so the first tab keys open the recent rows it lists
+    // in the same order; anywhere else they switch tabs.
+    fn activate_tab_or_recent(
+        &mut self,
+        a: &ActivateTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.read(cx).shows_empty_state(cx) && a.0 < RECENT_KEYS {
+            if let Some(root) = self.closed_recents(cx).into_iter().nth(a.0) {
+                window.dispatch_action(Box::new(OpenRecentCollection { root }), cx);
+            }
+            return;
+        }
+        self.tab_area
+            .update(cx, |v, cx| v.activate_tab(a, window, cx));
+    }
+
     // The recents list of the empty state: a muted heading, then one row per closed recent with
     // the collection name over its muted, truncated path, all centred under the centred actions.
     // Nothing renders without recents.
@@ -1762,7 +1822,7 @@ impl Shell {
                         })
                         .child(path),
                 );
-            Button::new(("recent", ix))
+            let button = Button::new(("recent", ix))
                 .solid_ring(cx)
                 .ghost()
                 .w_full()
@@ -1773,7 +1833,27 @@ impl Shell {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open(root.clone(), window, cx)),
                 )
-                .child(lines)
+                .child(lines);
+            // The tab key that opens the row hangs off its right edge, as the actions' keys do,
+            // so rows with and without one stay the same width.
+            let hint = (ix < RECENT_KEYS)
+                .then(|| ui::key_hint(&ActivateTab(ix), None, window, cx))
+                .flatten();
+            h_flex()
+                .relative()
+                .w_full()
+                .child(button)
+                .children(hint.map(|kbd| {
+                    h_flex()
+                        .id(("recent-kbd", ix))
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .left(relative(1.))
+                        .ml(style::SPACE_2)
+                        .child(kbd)
+                }))
         });
         Some(
             v_flex()
@@ -2675,12 +2755,7 @@ impl Shell {
             open: (self.open_roots(cx).into_iter())
                 .map(|root| (workspace.collection_name(&root, cx), root))
                 .collect(),
-            recent: (self.closed_recents(cx).into_iter())
-                .map(|r| {
-                    let name = self.recent_name(&r);
-                    (r, name)
-                })
-                .collect(),
+            recent: self.named_recents(cx),
             branch: branch_text(self.branch.as_deref(), changes.as_deref()),
             changes_root: root.filter(|_| counted),
             clipped: (self.branch_clipped.get(), self.changes_clipped.get()),
@@ -3029,6 +3104,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
+                                    &self.hinted_recents(cx),
                                     cx,
                                 ),
                                 self.app_menu_open.get(),
@@ -3370,6 +3446,14 @@ impl Render for Shell {
                 let (focus, ws) = (this.focus.clone(), this.workspace.clone());
                 crate::palette::open_tab_switcher(focus, open, closed, ws, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenRecent, window, cx| {
+                let entries = this.recent_picker_entries(cx);
+                let (focus, home) = (this.focus.clone(), this.home.clone());
+                crate::palette::open_recent_picker(focus, entries, home, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &OpenRecentCollection, window, cx| {
+                this.open(a.root.clone(), window, cx)
+            }))
             .on_action(cx.listener(|this, a: &OpenRequest, _, cx| {
                 (this.workspace)
                     .update(cx, |w, cx| w.open_item(&a.root, a.path.clone(), false, cx));
@@ -3506,7 +3590,7 @@ impl Render for Shell {
             .on_action(cx.listener(to_tabs(TabArea::reopen_closed_tab)))
             .on_action(cx.listener(to_tabs(TabArea::go_back)))
             .on_action(cx.listener(to_tabs(TabArea::go_forward)))
-            .on_action(cx.listener(to_tabs(TabArea::activate_tab)))
+            .on_action(cx.listener(Self::activate_tab_or_recent))
             .on_action(cx.listener(to_tabs(TabArea::activate_last_tab)))
             .on_action(cx.listener(to_tabs(TabArea::activate_prev_tab)))
             .on_action(cx.listener(to_tabs(TabArea::activate_next_tab)))
@@ -3646,6 +3730,9 @@ fn to_sidebar<A: Action>(
 ) -> impl Fn(&mut Shell, &A, &mut Window, &mut Context<Shell>) {
     move |this, a, window, cx| this.sidebar.update(cx, |v, cx| f(v, a, window, cx))
 }
+
+// How many recent rows on the empty screen the tab keys reach.
+const RECENT_KEYS: usize = 5;
 
 fn to_tabs<A: Action>(
     f: Handler<TabArea, A>,

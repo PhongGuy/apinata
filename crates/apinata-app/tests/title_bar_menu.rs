@@ -3,8 +3,8 @@
 use crate::support;
 
 use apinata_app::app_menu::{
-    EXPORT_COMMANDS, EXPORT_MENU, app_menu_disabled_reasons, app_menu_groups, app_menu_index,
-    app_menu_items, app_menu_rows,
+    EXPORT_COMMANDS, EXPORT_MENU, RECENT_MENU, app_menu_disabled_reasons, app_menu_groups,
+    app_menu_index, app_menu_items, app_menu_rows,
 };
 use apinata_app::commands::registry;
 use apinata_app::keymap::{NewRequest, bindings};
@@ -173,6 +173,7 @@ fn the_menu_is_five_groups_named_by_the_registry() {
         [
             vec![
                 "Open collection…",
+                "Open recent collection…",
                 "Close collection",
                 "New collection…",
                 "Import collection…",
@@ -237,7 +238,7 @@ fn separators_split_the_open_menu_into_its_groups(cx: &mut TestAppContext) {
     }
     want.resize(40, None);
     assert_eq!(rows, want);
-    assert_eq!(app_menu_index(&OpenCookies), Some(22));
+    assert_eq!(app_menu_index(&OpenCookies), Some(23));
 }
 
 // The four exports fold into one Export row, at the place the first of them held.
@@ -248,6 +249,7 @@ fn the_app_menu_folds_the_exports_into_one_row() {
         rows[0],
         [
             "Open collection…",
+            RECENT_MENU,
             "Close collection",
             "New collection…",
             "Import collection…",
@@ -257,7 +259,7 @@ fn the_app_menu_folds_the_exports_into_one_row() {
             "Collection settings",
         ]
     );
-    assert_eq!(rows.iter().flatten().count(), 26);
+    assert_eq!(rows.iter().flatten().count(), 27);
     let export_row = app_menu_index(&ExportCollection).expect("in the app menu");
     let exports: [&dyn Action; 4] = [
         &ExportCollection,
@@ -273,18 +275,18 @@ fn the_app_menu_folds_the_exports_into_one_row() {
             action.name()
         );
     }
-    assert_eq!(export_row, 5);
+    assert_eq!(export_row, 6);
 }
 
 // With only the scratch pad open the whole Export row greys out, saying why.
 #[test]
 fn the_export_row_greys_out_without_a_collection() {
-    let off = app_menu_disabled_reasons(true, true, true);
+    let off = app_menu_disabled_reasons(true, true, true, true);
     assert!(
         off.contains(&(EXPORT_MENU, "Open a collection to use this")),
         "{off:?}"
     );
-    let on = app_menu_disabled_reasons(false, true, true);
+    let on = app_menu_disabled_reasons(false, true, true, true);
     assert!(!on.iter().any(|(l, _)| *l == EXPORT_MENU), "{on:?}");
 }
 
