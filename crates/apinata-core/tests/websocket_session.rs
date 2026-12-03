@@ -331,7 +331,7 @@ async fn typed_text_resolves_and_an_undefined_variable_sends_nothing() {
 }
 
 #[tokio::test]
-async fn an_undefined_saved_variable_shows_its_hint_in_the_error_event() {
+async fn an_undefined_saved_variable_hints_the_error_but_not_the_event_text() {
     let ghost = "  message:\n    - title: g\n      message:\n        type: text\n        data: \"{{ghost}}\"\n";
     let p = peer(Script::open(Then::Echo)).await;
     let (it, s) = open(&p, "/ws", ghost).await;
@@ -339,13 +339,14 @@ async fn an_undefined_saved_variable_shows_its_hint_in_the_error_event() {
     let WsError::Resolve(e) = err else {
         panic!("{err:?}")
     };
-    let hint = e.cli_hint().expect("hinted");
+    assert!(e.hint().is_some(), "{e:?}");
     let events = s.events_since(0).events;
     let error = events
         .iter()
         .find(|e| e.kind == WsEventKind::Error)
         .expect("error event");
-    assert!(error.data.contains(&hint), "{} / {hint}", error.data);
+    assert_eq!(error.data, e.to_string());
+    assert!(!error.data.contains("--env-var"), "{}", error.data);
 }
 
 #[tokio::test]
