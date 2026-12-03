@@ -213,7 +213,8 @@ pub(crate) struct WsCloseDoc {
 pub(crate) struct Collector<'a> {
     redactor: &'a Redactor,
     events: Vec<WsEventDoc>,
-    /// The serialized size of `events` so far, brackets and separators included.
+    /// The serialized size of `events`: the opening bracket, then each doc with the comma or
+    /// closing bracket after it.
     bytes: usize,
     dropped: u64,
     sent: u64,
@@ -227,7 +228,7 @@ impl<'a> Collector<'a> {
         Collector {
             redactor,
             events: Vec::new(),
-            bytes: 2,
+            bytes: 1,
             dropped: 0,
             sent: 0,
             received: 0,
@@ -253,14 +254,19 @@ impl<'a> Collector<'a> {
                 _ => {}
             }
             let doc = self.event_doc(event);
-            let len = serde_json::to_vec(&doc).map_or(usize::MAX, |v| v.len());
-            match self.bytes.checked_add(len + 1) {
-                Some(total) if total <= EVENTS_CAP => {
-                    self.bytes = total;
-                    self.events.push(doc);
-                }
-                _ => self.dropped += 1,
+            self.keep(doc);
+        }
+    }
+
+    /// Keep `doc` when the array with it stays within the cap, else count it as dropped.
+    fn keep(&mut self, doc: WsEventDoc) {
+        let len = serde_json::to_vec(&doc).map_or(usize::MAX, |v| v.len());
+        match self.bytes.checked_add(len + 1) {
+            Some(total) if total <= EVENTS_CAP => {
+                self.bytes = total;
+                self.events.push(doc);
             }
+            _ => self.dropped += 1,
         }
     }
 
@@ -352,5 +358,62 @@ fn by_name(by: ClosedBy) -> &'static str {
         ClosedBy::Server => "server",
         ClosedBy::Client => "client",
         _ => "dropped",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(data_len: usize) -> WsEventDoc {
+        WsEventDoc {
+            seq: 0,
+            at: "2026-01-01T00:00:00.000Z".to_owned(),
+            direction: "incoming".to_owned(),
+            kind: "received".to_owned(),
+            data: "x".repeat(data_len),
+            size: 0,
+            truncated: false,
+            status: None,
+            protocol: None,
+            title: None,
+            message_type: None,
+            binary: None,
+            code: None,
+            reason: None,
+            by: None,
+        }
+    }
+
+    fn json_len(value: &impl Serialize) -> usize {
+        serde_json::to_vec(value).unwrap().len()
+    }
+
+    #[test]
+    fn events_fill_the_cap_exactly_and_never_pass_it() {
+        // Fill with equal docs, then size a last doc so the array lands on the cap byte for
+        // byte: kept docs plus a comma each, minus one, plus the two brackets.
+        let redactor = Redactor::default();
+        let mut c = Collector::new(&redactor);
+        let base = json_len(&doc(0));
+        let k = 200;
+        for _ in 0..k {
+            c.keep(doc(1000));
+        }
+        let used = k * (base + 1000) + (k - 1) + 2;
+        let last = EVENTS_CAP - used - 1 - base;
+        c.keep(doc(last));
+        assert_eq!(
+            c.events.len(),
+            k + 1,
+            "the doc that fits exactly was dropped"
+        );
+        assert_eq!(json_len(&c.events), EVENTS_CAP);
+
+        // Any further doc, even an empty one, would pass the cap.
+        c.keep(doc(0));
+        assert_eq!(c.events.len(), k + 1);
+        assert_eq!(c.dropped, 1);
+        assert!(json_len(&c.events) <= EVENTS_CAP);
     }
 }
