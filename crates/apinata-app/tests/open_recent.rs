@@ -160,6 +160,89 @@ fn the_picker_tells_two_recents_with_one_name_apart(cx: &mut TestAppContext) {
     assert_eq!(hints, [Some("one".to_owned()), Some("two".to_owned())]);
 }
 
+// Two "api" collections in folders `one` and `two`, both recents.
+fn api_twins() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let root = "opencollection: 1.0.0\ninfo:\n  name: api\n";
+    let tree = write_tree(&[
+        ("one/api/opencollection.yml", root),
+        ("two/api/opencollection.yml", root),
+    ]);
+    let (one, two) = (tree.path().join("one/api"), tree.path().join("two/api"));
+    (tree, one, two)
+}
+
+// An open namesake counts too, so the closed twin keeps its folder hint.
+#[gpui_kit::test]
+fn the_picker_tells_a_recent_apart_from_an_open_namesake(cx: &mut TestAppContext) {
+    let (_tree, one, two) = api_twins();
+    let s = blank_with_recents(cx, &[&one, &two]);
+    open_recent(cx, &s, &one);
+    dispatch(cx, &s, OpenRecent);
+    assert_eq!(picker_rows(cx, &s), ["api"]);
+    let hint = cx
+        .update_window(s.win, |_, w, _| {
+            (w.within("recent-picker")
+                .try_find(("recent-pick-hint", 0usize)))
+            .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(hint.as_deref(), Some("two"));
+}
+
+#[gpui_kit::test]
+fn the_submenu_tells_a_recent_apart_from_an_open_namesake(cx: &mut TestAppContext) {
+    let (_tree, one, two) = api_twins();
+    let s = blank_with_recents(cx, &[&one, &two]);
+    open_recent(cx, &s, &one);
+    open_app_menu(cx, &s);
+    let ix = app_menu_index(&OpenRecent).expect("in the app menu");
+    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
+        .unwrap();
+    frame(cx, s.win);
+    let shown = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            (w.within("submenu").try_find(0usize)).and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(shown.as_deref(), Some("api (two)"));
+}
+
+// The shown path of the picker's first row.
+fn picker_path(cx: &mut TestAppContext, s: &Started) -> String {
+    cx.update_window(s.win, |_, w, _| {
+        (w.within("recent-picker").find(("recent-pick-path", 0usize)))
+            .value()
+            .map(str::to_owned)
+    })
+    .unwrap()
+    .expect("a shown path")
+}
+
+// A long path gives way in the middle, so the folders that tell collections apart stay.
+#[gpui_kit::test]
+fn the_picker_path_keeps_its_tail(cx: &mut TestAppContext) {
+    let deep = "a-rather-long-folder-name/another-rather-long-folder/yet-another-long-folder";
+    let root = "opencollection: 1.0.0\ninfo:\n  name: api\n";
+    let tree = write_tree(&[(&format!("{deep}/two/api/opencollection.yml"), root)]);
+    let api = tree.path().join(deep).join("two/api");
+    let s = blank_with_recents(cx, &[&api]);
+    dispatch(cx, &s, OpenRecent);
+    let shown = picker_path(cx, &s);
+    assert!(shown.contains('…'), "{shown}");
+    assert!(shown.ends_with("/two/api"), "{shown}");
+}
+
+#[gpui_kit::test]
+fn the_picker_path_shortens_home_to_a_tilde(cx: &mut TestAppContext) {
+    let (tree, one, _two) = api_twins();
+    let s = blank_with_recents(cx, &[&one]);
+    s.shell
+        .update(cx, |sh, _| sh.set_home(Some(tree.path().to_path_buf())));
+    dispatch(cx, &s, OpenRecent);
+    assert_eq!(picker_path(cx, &s), "~/one/api");
+}
+
 fn open_app_menu(cx: &mut TestAppContext, s: &Started) {
     cx.update_window(s.win, |_, w, cx| {
         w.within("title-bar").click("app-menu", cx)

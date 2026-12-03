@@ -187,8 +187,8 @@ pub fn app_menu_index(action: &dyn Action) -> Option<usize> {
 /// `#app-menu`: a ghost Menu-icon button whose dropdown lists `app_menu_groups`, split by
 /// separators, and dispatches from `shell` (the PopupMenu's action_context). `stand_in` keeps
 /// what held focus before the menu opened while it is open, and `open` follows the popup.
-/// `recent` lists the recent collections not open, by root and name, for the Open recent
-/// submenu.
+/// `recent` lists the recent collections not open, by root, name and the folder hint that
+/// tells each from a namesake, for the Open recent submenu.
 // Each input is a plain fact the shell already holds; bundling them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub fn app_menu(
@@ -198,7 +198,7 @@ pub fn app_menu(
     scratch_only: bool,
     in_repo: bool,
     updates: bool,
-    recent: &[(PathBuf, SharedString)],
+    recent: &[(PathBuf, SharedString, Option<String>)],
     cx: &App,
 ) -> impl IntoElement {
     // The open popup holds focus, so entries dispatch from the shell's handle to reach
@@ -258,15 +258,13 @@ pub const RECENT_MENU: &str = "Open recent";
 /// Why the Open recent row is greyed out.
 pub const NO_RECENTS: &str = "No recent collections";
 
-// The Open recent submenu's rows: each name with the folder that tells it apart from another
-// listed recent of the same name, if any.
-fn recent_entries(recent: &[(PathBuf, SharedString)]) -> Vec<(SharedString, PathBuf)> {
-    let listed: Vec<_> = (recent.iter())
-        .map(|(root, name)| (root.as_path(), name.as_ref()))
-        .collect();
-    let hints = crate::name_hints::collection_hints(&listed);
-    (recent.iter().zip(hints))
-        .map(|((root, name), hint)| {
+// The Open recent submenu's rows: each name with its folder hint, if any, in parentheses.
+fn recent_entries(
+    recent: &[(PathBuf, SharedString, Option<String>)],
+) -> Vec<(SharedString, PathBuf)> {
+    recent
+        .iter()
+        .map(|(root, name, hint)| {
             let label = match hint {
                 Some(hint) => format!("{name} ({hint})").into(),
                 None => name.clone(),

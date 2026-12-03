@@ -1732,18 +1732,29 @@ impl Shell {
             .collect()
     }
 
-    // The recent picker's rows: each closed recent with the folder that tells it apart from a
-    // listed namesake, and its path shortened under the home folder.
-    fn recent_picker_entries(&self, cx: &App) -> Vec<RecentEntry> {
-        let recent = self.named_recents(cx);
-        let listed: Vec<(&Path, &str)> = (recent.iter())
-            .map(|(root, name)| (root.as_path(), name.as_ref()))
+    // The closed recents with their names and the folder hint that tells each from a namesake,
+    // the open collections counted too, as the switcher and sidebar count them.
+    fn hinted_recents(&self, cx: &App) -> Vec<(PathBuf, SharedString, Option<String>)> {
+        let workspace = self.workspace.read(cx);
+        let open: Vec<_> = (self.open_roots(cx).into_iter())
+            .map(|root| (workspace.collection_name(&root, cx), root))
             .collect();
-        let hints = crate::name_hints::collection_hints(&listed);
-        (recent.iter().zip(hints))
-            .map(|((root, name), hint)| RecentEntry {
-                path: path_display::tilde(root, self.home.as_deref()),
-                root: root.clone(),
+        let recent = self.named_recents(cx);
+        let listed: Vec<(&Path, &str)> = (open.iter())
+            .map(|(name, root)| (root.as_path(), name.as_ref()))
+            .chain(recent.iter().map(|(r, name)| (r.as_path(), name.as_ref())))
+            .collect();
+        let hints = crate::name_hints::collection_hints(&listed).split_off(open.len());
+        (recent.into_iter().zip(hints))
+            .map(|((root, name), hint)| (root, name, hint))
+            .collect()
+    }
+
+    // The recent picker's rows, one per closed recent.
+    fn recent_picker_entries(&self, cx: &App) -> Vec<RecentEntry> {
+        (self.hinted_recents(cx).into_iter())
+            .map(|(root, name, hint)| RecentEntry {
+                root,
                 name: name.to_string(),
                 hint,
             })
@@ -3093,7 +3104,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
-                                    &self.named_recents(cx),
+                                    &self.hinted_recents(cx),
                                     cx,
                                 ),
                                 self.app_menu_open.get(),
@@ -3437,7 +3448,8 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenRecent, window, cx| {
                 let entries = this.recent_picker_entries(cx);
-                crate::palette::open_recent_picker(this.focus.clone(), entries, window, cx)
+                let (focus, home) = (this.focus.clone(), this.home.clone());
+                crate::palette::open_recent_picker(focus, entries, home, window, cx)
             }))
             .on_action(cx.listener(|this, a: &OpenRecentCollection, window, cx| {
                 this.open(a.root.clone(), window, cx)

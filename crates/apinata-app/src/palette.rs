@@ -4,7 +4,7 @@
 //! registry lists the open collections' requests.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use apinata_core::{ItemPath, RequestKind};
@@ -18,7 +18,7 @@ use gpui_kit::{
     Action, AnyElement, App, AppContext as _, AsKeystroke as _, Entity, FocusHandle,
     Focusable as _, InteractiveElement, IntoElement as _, KeyBindingContextPredicate, KeyContext,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, actions, div,
+    TestSupportExt as _, Window, actions, div, px,
 };
 
 use crate::body_node::{
@@ -31,6 +31,7 @@ use crate::keymap::{
     ToggleOrientation, UndoActive,
 };
 use crate::mock_server::MockState;
+use crate::path_display;
 use crate::percent_codec::{PercentDecode, PercentEncode};
 use crate::request_editor::CancelRequest;
 use crate::shell::{
@@ -127,11 +128,9 @@ pub struct RecentEntry {
     pub root: PathBuf,
     /// The collection's name; also what the filter matches.
     pub name: String,
-    /// The part of the folder path that tells it apart from another listed recent with the
-    /// same name; `None` when no other one has it.
+    /// The part of the folder path that tells it apart from another open or recent collection
+    /// with the same name; `None` when no other one has it.
     pub hint: Option<String>,
-    /// The folder as the row shows it, shortened under the home folder.
-    pub path: String,
 }
 
 /// What a tab switcher row stands for.
@@ -860,14 +859,17 @@ pub fn open_tab_switcher(
     state.read(cx).focus_handle(cx).focus(window, cx);
 }
 
-/// Opens the recent collection picker (`#recent-picker`) over `window`, one row per entry.
-/// Confirming a row dispatches [`OpenRecentCollection`] for it from the focus it opened over.
+/// Opens the recent collection picker (`#recent-picker`) over `window`, one row per entry,
+/// each path shortened under `home`. Confirming a row dispatches [`OpenRecentCollection`] for
+/// it from the focus it opened over.
 pub fn open_recent_picker(
     fallback: FocusHandle,
     entries: Vec<RecentEntry>,
+    home: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let home: Option<Rc<Path>> = home.map(Into::into);
     let target = window.focused(cx).unwrap_or(fallback);
     let entries: Rc<[RecentEntry]> = entries.into();
     let state = cx.new(|cx| CommandState::new(window, cx));
@@ -877,7 +879,7 @@ pub fn open_recent_picker(
         let max_h = list_max_height(window);
         let key = (dialog_state.read(cx).query(cx), max_h);
         let command = rows_key.render(&dialog_state, key, || {
-            let rows = entries.iter().enumerate().map(|(r, e)| recent_row(r, e));
+            let rows = (entries.iter().enumerate()).map(|(r, e)| recent_row(r, e, home.clone()));
             Command::new(&dialog_state)
                 .bordered(false)
                 .max_h(max_h)
@@ -913,53 +915,64 @@ pub fn open_recent_picker(
     state.read(cx).focus_handle(cx).focus(window, cx);
 }
 
-// A picker row shows the collection's name and any telling folder, with its path muted and
-// truncated on the right.
-fn recent_row(r: usize, entry: &RecentEntry) -> CommandItem {
-    let RecentEntry {
-        name, hint, path, ..
-    } = entry.clone();
-    let full = entry.root.display().to_string();
-    CommandItem::new().label(name.clone()).child(move |_, cx| {
-        count_row_build();
-        let muted = cx.theme().muted_foreground;
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(style::SPACE_2)
-            .justify_between()
-            .pr(style::SCROLLBAR_GUTTER)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(style::SPACE_1)
-                    .child(
-                        div()
-                            .id(("recent-pick", r))
-                            .test_support()
-                            .aria_label(name.clone())
-                            .child(name.clone()),
-                    )
-                    .children(hint.clone().map(|hint| {
-                        div()
-                            .id(("recent-pick-hint", r))
-                            .test_support()
-                            .aria_label(hint.clone())
-                            .text_color(muted)
-                            .child(hint)
-                    })),
-            )
-            .child(
-                div()
-                    .id(("recent-pick-path", r))
-                    .test_support()
-                    .aria_label(full.clone())
-                    .min_w_0()
-                    .truncate()
-                    .text_color(muted)
-                    .child(path.clone()),
-            )
-    })
+// A picker row shows the collection's name and any telling folder, with its path muted in the
+// room left beside them, elided in the middle so the folders that tell it apart stay.
+fn recent_row(r: usize, entry: &RecentEntry, home: Option<Rc<Path>>) -> CommandItem {
+    let RecentEntry { root, name, hint } = entry.clone();
+    let full = root.display().to_string();
+    CommandItem::new()
+        .label(name.clone())
+        .child(move |window, cx| {
+            count_row_build();
+            let muted = cx.theme().muted_foreground;
+            let named = path_display::measurer(window, window.rem_size())(&format!(
+                "{name} {}",
+                hint.as_deref().unwrap_or_default()
+            ));
+            let room = style::resolve(style::PALETTE_WIDTH, window)
+                - style::SCROLLBAR_GUTTER
+                - style::resolve(style::SPACE_2, window) * 6.
+                - Pixels::from(named);
+            let path = path_display::fitted(&root, home.as_deref(), room.max(px(0.)), window);
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(style::SPACE_2)
+                .justify_between()
+                .pr(style::SCROLLBAR_GUTTER)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(style::SPACE_1)
+                        .child(
+                            div()
+                                .id(("recent-pick", r))
+                                .test_support()
+                                .aria_label(name.clone())
+                                .child(name.clone()),
+                        )
+                        .children(hint.clone().map(|hint| {
+                            div()
+                                .id(("recent-pick-hint", r))
+                                .test_support()
+                                .aria_label(hint.clone())
+                                .text_color(muted)
+                                .child(hint)
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("recent-pick-path", r))
+                        .test_support()
+                        .aria_label(full.clone())
+                        .aria_value(path.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_size(style::TEXT_SMALL)
+                        .text_color(muted)
+                        .child(path),
+                )
+        })
 }
 
 // The row ids of the switcher's two groups, so tests can tell an open row from a closed one.
