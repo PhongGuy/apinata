@@ -438,6 +438,7 @@ mod oauth2_signin;
 mod oauth2_tokens;
 mod open_external;
 mod open_in_place;
+mod open_recent;
 mod open_reveal;
 mod open_url;
 mod palette;

@@ -2,6 +2,7 @@
 
 use crate::ui::SolidRing as _;
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -9,14 +10,18 @@ use gpui_kit::base::{ElementExt as _, Placement};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{Action, Anchor, App, Bounds, FocusHandle, IntoElement, TestSupportExt as _, div};
+use gpui_kit::{
+    Action, Anchor, App, Bounds, FocusHandle, IntoElement, SharedString, TestSupportExt as _, div,
+};
 
 use crate::commands::registry;
+use crate::palette::OpenRecentCollection;
 use crate::stand_in::StandIn;
 
 const MENU_GROUPS: [&[&str]; 5] = [
     &[
         "collection.open",
+        "collection.open_recent",
         "collection.close",
         "collection.new",
         "collection.import",
@@ -94,10 +99,12 @@ pub const EXPORT_COMMANDS: [&str; 4] = [
     "collection.export_html",
 ];
 
-// One top-level row of the open menu: a command, or the Export submenu with its commands.
+// One top-level row of the open menu: a command, the Export submenu with its commands, or the
+// submenu of recent collections, standing for the recent picker's command.
 enum Row {
     Command(&'static str, Box<dyn Action>),
     Exports(Vec<(&'static str, Box<dyn Action>)>),
+    Recent(Box<dyn Action>),
 }
 
 impl Row {
@@ -105,6 +112,7 @@ impl Row {
         match self {
             Row::Command(label, _) => label,
             Row::Exports(_) => EXPORT_MENU,
+            Row::Recent(_) => RECENT_MENU,
         }
     }
 }
@@ -116,14 +124,16 @@ fn is_export(label: &str) -> bool {
 }
 
 // The groups as the menu draws them: the exports fold into one Export row where the first of
-// them stood.
+// them stood, and the recent picker's command becomes the Open recent submenu.
 fn rows() -> Vec<Vec<Row>> {
     app_menu_groups()
         .into_iter()
         .map(|group| {
             let mut rows: Vec<Row> = Vec::new();
             for (label, action) in group {
-                if !is_export(label) {
+                if label == crate::commands::label("collection.open_recent") {
+                    rows.push(Row::Recent(action));
+                } else if !is_export(label) {
                     rows.push(Row::Command(label, action));
                 } else if let Some(Row::Exports(exports)) =
                     rows.iter_mut().find(|r| matches!(r, Row::Exports(_)))
@@ -162,7 +172,7 @@ pub fn app_menu_index(action: &dyn Action) -> Option<usize> {
         }
         for r in group {
             let holds = match r {
-                Row::Command(_, a) => a.partial_eq(action),
+                Row::Command(_, a) | Row::Recent(a) => a.partial_eq(action),
                 Row::Exports(exports) => exports.iter().any(|(_, a)| a.partial_eq(action)),
             };
             if holds {
@@ -177,6 +187,10 @@ pub fn app_menu_index(action: &dyn Action) -> Option<usize> {
 /// `#app-menu`: a ghost Menu-icon button whose dropdown lists `app_menu_groups`, split by
 /// separators, and dispatches from `shell` (the PopupMenu's action_context). `stand_in` keeps
 /// what held focus before the menu opened while it is open, and `open` follows the popup.
+/// `recent` lists the recent collections not open, by root and name, for the Open recent
+/// submenu.
+// Each input is a plain fact the shell already holds; bundling them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn app_menu(
     shell: FocusHandle,
     stand_in: Rc<StandIn>,
@@ -184,11 +198,13 @@ pub fn app_menu(
     scratch_only: bool,
     in_repo: bool,
     updates: bool,
+    recent: &[(PathBuf, SharedString)],
     cx: &App,
 ) -> impl IntoElement {
     // The open popup holds focus, so entries dispatch from the shell's handle to reach
     // the same handlers as the shell's key bindings.
-    let disabled = app_menu_disabled_reasons(scratch_only, in_repo, updates);
+    let disabled = app_menu_disabled_reasons(scratch_only, in_repo, updates, !recent.is_empty());
+    let recent = recent_entries(recent);
     Button::new("app-menu")
         .solid_ring(cx)
         .ghost()
@@ -214,6 +230,15 @@ pub fn app_menu(
                                 })
                             })
                         }
+                        (Row::Recent(_), None) => {
+                            let recent = recent.clone();
+                            menu.submenu(label, window, cx, move |sub, _, _| {
+                                recent.iter().fold(sub, |sub, (label, root)| {
+                                    let root = root.clone();
+                                    sub.menu(label.clone(), Box::new(OpenRecentCollection { root }))
+                                })
+                            })
+                        }
                     };
                 }
             }
@@ -225,6 +250,30 @@ pub fn app_menu(
             open.set(*now);
             window.refresh();
         })
+}
+
+/// The label of the submenu that lists the recent collections not open.
+pub const RECENT_MENU: &str = "Open recent";
+
+/// Why the Open recent row is greyed out.
+pub const NO_RECENTS: &str = "No recent collections";
+
+// The Open recent submenu's rows: each name with the folder that tells it apart from another
+// listed recent of the same name, if any.
+fn recent_entries(recent: &[(PathBuf, SharedString)]) -> Vec<(SharedString, PathBuf)> {
+    let listed: Vec<_> = (recent.iter())
+        .map(|(root, name)| (root.as_path(), name.as_ref()))
+        .collect();
+    let hints = crate::name_hints::collection_hints(&listed);
+    (recent.iter().zip(hints))
+        .map(|((root, name), hint)| {
+            let label = match hint {
+                Some(hint) => format!("{name} ({hint})").into(),
+                None => name.clone(),
+            };
+            (label, root.clone())
+        })
+        .collect()
 }
 
 /// The id of the tooltip that says why a greyed entry cannot be used.
@@ -245,10 +294,15 @@ pub(crate) const COLLECTION_ONLY: [&str; 7] = [
 const REPOSITORY_ONLY: [&str; 2] = ["collection.switch_branch", "collection.show_changes"];
 
 /// The labels of the entries to grey out: those that act on a collection while only the
-/// scratch pad is open, those that act on a repository while the collection is in none, and
-/// Check for updates on a build without an update source.
-pub fn app_menu_disabled(scratch_only: bool, in_repo: bool, updates: bool) -> Vec<&'static str> {
-    app_menu_disabled_reasons(scratch_only, in_repo, updates)
+/// scratch pad is open, those that act on a repository while the collection is in none,
+/// Check for updates on a build without an update source, and Open recent without `recents`.
+pub fn app_menu_disabled(
+    scratch_only: bool,
+    in_repo: bool,
+    updates: bool,
+    recents: bool,
+) -> Vec<&'static str> {
+    app_menu_disabled_reasons(scratch_only, in_repo, updates, recents)
         .into_iter()
         .map(|(label, _)| label)
         .collect()
@@ -259,6 +313,7 @@ pub fn app_menu_disabled_reasons(
     scratch_only: bool,
     in_repo: bool,
     updates: bool,
+    recents: bool,
 ) -> Vec<(&'static str, &'static str)> {
     let mut off = registry()
         .into_iter()
@@ -284,6 +339,9 @@ pub fn app_menu_disabled_reasons(
         && exports.len() == EXPORT_COMMANDS.len()
     {
         off.push((EXPORT_MENU, reason));
+    }
+    if !recents {
+        off.push((RECENT_MENU, NO_RECENTS));
     }
     off
 }

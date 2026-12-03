@@ -62,8 +62,8 @@ fn the_tab_menu_greys_out_close_choices_with_nothing_to_close(cx: &mut TestAppCo
 #[test]
 fn the_app_menu_greys_out_check_for_updates_without_an_update_source() {
     let check = label("view.check_for_updates");
-    assert!(app_menu_disabled(false, true, false).contains(&check));
-    assert!(!app_menu_disabled(false, true, true).contains(&check));
+    assert!(app_menu_disabled(false, true, false, true).contains(&check));
+    assert!(!app_menu_disabled(false, true, true, true).contains(&check));
 }
 
 // A greyed app-menu entry says on hover why it cannot be used. The test collection is in no

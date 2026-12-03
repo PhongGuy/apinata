@@ -63,7 +63,9 @@ actions!(
         /// Opens the palette on the open collections' requests alone.
         GoToRequest,
         /// Opens the tab switcher: open tabs by visit, then recently closed ones.
-        SwitchTab
+        SwitchTab,
+        /// Opens the picker of recent collections that are not open.
+        OpenRecent
     ]
 );
 
@@ -108,6 +110,28 @@ pub struct OpenRequest {
     pub root: PathBuf,
     /// The request's path in its collection.
     pub path: ItemPath,
+}
+
+/// Opens the recent collection at `root`; the Shell handles it.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = apinata, no_json)]
+pub struct OpenRecentCollection {
+    /// The collection's root folder.
+    pub root: PathBuf,
+}
+
+/// A row of the recent collection picker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecentEntry {
+    /// The collection's root folder, opened on confirm.
+    pub root: PathBuf,
+    /// The collection's name; also what the filter matches.
+    pub name: String,
+    /// The part of the folder path that tells it apart from another listed recent with the
+    /// same name; `None` when no other one has it.
+    pub hint: Option<String>,
+    /// The folder as the row shows it, shortened under the home folder.
+    pub path: String,
 }
 
 /// What a tab switcher row stands for.
@@ -834,6 +858,108 @@ pub fn open_tab_switcher(
     });
     // The dialog took focus for itself; the query input takes it over so typing filters.
     state.read(cx).focus_handle(cx).focus(window, cx);
+}
+
+/// Opens the recent collection picker (`#recent-picker`) over `window`, one row per entry.
+/// Confirming a row dispatches [`OpenRecentCollection`] for it from the focus it opened over.
+pub fn open_recent_picker(
+    fallback: FocusHandle,
+    entries: Vec<RecentEntry>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let target = window.focused(cx).unwrap_or(fallback);
+    let entries: Rc<[RecentEntry]> = entries.into();
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    let dialog_state = state.clone();
+    let rows_key = Rc::new(RowsKey::new());
+    crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
+        let max_h = list_max_height(window);
+        let key = (dialog_state.read(cx).query(cx), max_h);
+        let command = rows_key.render(&dialog_state, key, || {
+            let rows = entries.iter().enumerate().map(|(r, e)| recent_row(r, e));
+            Command::new(&dialog_state)
+                .bordered(false)
+                .max_h(max_h)
+                .placeholder("Type a collection name")
+                .group(CommandGroup::new().label("Recent collections").items(rows))
+                .on_confirm({
+                    let (target, entries) = (target.clone(), Rc::clone(&entries));
+                    move |path, window, cx| {
+                        let Some(entry) = entries.get(path.row) else {
+                            return;
+                        };
+                        let action = Box::new(OpenRecentCollection {
+                            root: entry.root.clone(),
+                        });
+                        window.close_dialog(cx);
+                        target.focus(window, cx);
+                        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+                    }
+                })
+        });
+        crate::dialog_frame::place(dialog, window)
+            .w(style::resolve(style::PALETTE_WIDTH, window))
+            .close_button(false)
+            .child(
+                div()
+                    .id("recent-picker")
+                    .test_support()
+                    .capture_action(escape_closes(&dialog_state))
+                    .child(command),
+            )
+    });
+    // The dialog took focus for itself; the query input takes it over so typing filters.
+    state.read(cx).focus_handle(cx).focus(window, cx);
+}
+
+// A picker row shows the collection's name and any telling folder, with its path muted and
+// truncated on the right.
+fn recent_row(r: usize, entry: &RecentEntry) -> CommandItem {
+    let RecentEntry {
+        name, hint, path, ..
+    } = entry.clone();
+    let full = entry.root.display().to_string();
+    CommandItem::new().label(name.clone()).child(move |_, cx| {
+        count_row_build();
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(style::SPACE_2)
+            .justify_between()
+            .pr(style::SCROLLBAR_GUTTER)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(style::SPACE_1)
+                    .child(
+                        div()
+                            .id(("recent-pick", r))
+                            .test_support()
+                            .aria_label(name.clone())
+                            .child(name.clone()),
+                    )
+                    .children(hint.clone().map(|hint| {
+                        div()
+                            .id(("recent-pick-hint", r))
+                            .test_support()
+                            .aria_label(hint.clone())
+                            .text_color(muted)
+                            .child(hint)
+                    })),
+            )
+            .child(
+                div()
+                    .id(("recent-pick-path", r))
+                    .test_support()
+                    .aria_label(full.clone())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(muted)
+                    .child(path.clone()),
+            )
+    })
 }
 
 // The row ids of the switcher's two groups, so tests can tell an open row from a closed one.
