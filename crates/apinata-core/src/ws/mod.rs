@@ -3,3 +3,5 @@
 #[cfg(test)]
 #[path = "../../tests/common/ws_peer.rs"]
 pub(crate) mod test_peer;
+
+pub(crate) mod upgrade;
