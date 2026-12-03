@@ -12,7 +12,7 @@ use crate::iteration_data::{IterationData, iteration_total};
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{ResolvedRequest, Warning, prepare, resolve_prepared};
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
@@ -321,7 +321,17 @@ impl Collection {
             .cloned()
             .collect();
         // A loaded file whose name cannot be an item path (non-UTF-8, or holding `:` or `\`)
-        // is not run; it is reported after the collection's own load errors instead.
+        // is not run, nor is a WebSocket request; each is reported after the collection's own
+        // load errors instead.
+        let (sockets, selected): (Vec<_>, Vec<_>) = selected
+            .into_iter()
+            .partition(|r| r.kind() == RequestKind::Websocket);
+        load_errors.extend(sockets.into_iter().map(|r| {
+            FileError::new(
+                r.path(),
+                "WebSocket requests are not run; the runner skips them",
+            )
+        }));
         let mut requests = Vec::with_capacity(selected.len());
         for request in selected {
             match self.item_path(request.path()) {

@@ -17,7 +17,7 @@ use crate::edit::{
 };
 use crate::http_version::HttpVersionPolicy;
 use crate::js::js_trim;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::HeaderSource;
 use crate::script::ScriptPhase;
 use crate::sequence::sort_by_name_then_seq;
@@ -144,7 +144,17 @@ fn folder_items(
         insert_events(&mut out, folder_events, scripted);
         items.push(Value::Object(out));
     }
+    // A WebSocket request is noted where it stands, so notes keep tree order.
     for req in folder.requests() {
+        if req.kind() == RequestKind::Websocket {
+            let source = [trail, &[req.name()]].concat().join(" / ");
+            let detail = format!(
+                "only HTTP requests are exported; this {} item was left out",
+                super::item_kind_label("websocket")
+            );
+            notes.push(ExportNote::new(source, detail));
+            continue;
+        }
         let path = [trail, &[req.name()]].concat();
         items.push(request_item(
             collection, req, &path, notes, scripted, options,
@@ -339,6 +349,9 @@ fn count_copies(collection: &Collection, folder: &Folder, copies: &mut HashMap<S
         count_copies(collection, sub, copies);
     }
     for req in folder.requests() {
+        if req.kind() == RequestKind::Websocket {
+            continue;
+        }
         let Some(path) = collection.item_path(req.path()) else {
             continue;
         };

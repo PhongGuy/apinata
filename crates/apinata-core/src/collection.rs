@@ -652,7 +652,7 @@ fn walk(dir: &Path, ignore: &Ignore, errors: &mut Vec<FileError>) -> Result<Fold
             && is_item_file(&file_name)
             && !(is_root && file_name == WORKSPACE_FILE)
         {
-            match RequestFile::load_routed(&path) {
+            match RequestFile::load(&path) {
                 Ok(request) => requests.push(request),
                 // A rejected file stays a load error; one of another request type also joins
                 // the folder's items so it keeps its place in the ordering.

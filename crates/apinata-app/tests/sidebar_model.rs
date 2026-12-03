@@ -101,13 +101,16 @@ fn nodes_nest_the_rows_under_their_collection() {
 fn an_opaque_item_yields_no_invalid_row() {
     let dir = write_tree(&[
         ("opencollection.yml", ROOT),
-        ("ws.yml", SOCKET),
+        (
+            "rpc.yml",
+            "info:\n  name: Greeter\n  type: grpc\n  seq: 2\n",
+        ),
         ("b.yml", "info: [\n"),
         ("a/x.yml", "info: [\n"),
     ]);
     let c = content(&dir);
     // Core reports the opaque file as a load error too; the sidebar must not.
-    assert!(c.load_errors.iter().any(|e| e.path == Path::new("ws.yml")));
+    assert!(c.load_errors.iter().any(|e| e.path == Path::new("rpc.yml")));
     let nodes = build(
         &[(dir.path(), "c", Some(&c))],
         &[],
@@ -124,7 +127,7 @@ fn an_opaque_item_yields_no_invalid_row() {
     assert_eq!(invalid[0].id, invalid_id(0, 0));
     assert!(invalid[0].name.contains("x.yml"));
     assert!(invalid[1].name.starts_with("b.yml"));
-    assert!(!invalid.iter().any(|n| n.name.contains("ws.yml")));
+    assert!(!invalid.iter().any(|n| n.name.contains("rpc.yml")));
 }
 
 #[test]

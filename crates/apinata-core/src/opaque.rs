@@ -6,8 +6,8 @@ use crate::order;
 use std::path::Path;
 use yaml_serde::Value;
 
-/// A request file of a non-`http` type, such as graphql or websocket. Only its name and `seq`
-/// are read, and only `seq` can be changed; an untouched file is never rewritten.
+/// A request file of a type Apinata does not model as a request, such as grpc. Only its name
+/// and `seq` are read, and only `seq` can be changed; an untouched file is never rewritten.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct OpaqueItem {
@@ -16,12 +16,12 @@ pub struct OpaqueItem {
 }
 
 impl OpaqueItem {
-    /// Load `path` as an opaque item: a mapping whose `info.type` is a string other than `http`.
-    /// Any other file, readable or not, is `None`.
+    /// Load `path` as an opaque item: a mapping whose `info.type` is a string other than `http`
+    /// or `websocket`. Any other file, readable or not, is `None`.
     pub(crate) fn load(path: &Path) -> Option<OpaqueItem> {
         let doc = Document::load(path).ok()?;
         let kind = doc.get(&["info", "type"])?.as_str()?;
-        if kind == "http" {
+        if matches!(kind, "http" | "websocket") {
             return None;
         }
         let file_name = path.file_name()?.to_string_lossy().into_owned();

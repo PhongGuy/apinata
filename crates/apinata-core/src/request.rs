@@ -48,16 +48,6 @@ impl RequestFile {
         RequestFile::checked(Document::load(path)?)
     }
 
-    /// [`RequestFile::load`], except a WebSocket file is refused as unsupported, so the walk
-    /// and reload keep it an opaque item for now.
-    pub(crate) fn load_routed(path: &Path) -> Result<RequestFile, FileError> {
-        let r = RequestFile::load(path)?;
-        match r.kind() {
-            RequestKind::Websocket => Err(unsupported(path, "websocket")),
-            _ => Ok(r),
-        }
-    }
-
     /// Accept a parsed document as a request under the rules of [`RequestFile::load`].
     pub(crate) fn checked(mut doc: Document) -> Result<RequestFile, FileError> {
         let path = doc.path().to_path_buf();

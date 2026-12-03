@@ -11,7 +11,7 @@ use support::*;
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 // A graphql file core cannot read stays an opaque row, but GraphQL is sendable.
 const BROKEN_GRAPHQL: &str = "info:\n  name: Query\n  type: graphql\n  seq: 4\n";
-const WS_NOTE: &str = "WebSocket requests cannot be sent yet. The file is kept as it is.";
+const WS_NOTE: &str = "WebSocket requests cannot be opened yet. The file is kept as it is.";
 const GRPC_NOTE: &str = "gRPC requests cannot be sent yet. The file is kept as it is.";
 
 fn harness(cx: &mut TestAppContext) -> SidebarHarness {
@@ -124,4 +124,26 @@ fn clicking_a_broken_graphql_row_shows_no_unsupported_note(cx: &mut TestAppConte
         .unwrap();
     cx.run_until_parked();
     assert_eq!(note(cx, h.win), None);
+}
+
+// A WebSocket file the format fully models still opens nothing until the app can show it.
+const FULL_WS: &str = "info:\n  name: Echo\n  type: websocket\n  seq: 5\n\nwebsocket:\n  url: ws://localhost:8081/ws\n  message:\n    - title: hello\n      selected: true\n      message:\n        type: text\n        data: hi\n  auth: inherit\n";
+
+#[gpui_kit::test]
+fn a_modelled_websocket_file_is_a_ws_row_that_opens_nothing(cx: &mut TestAppContext) {
+    let mut files = sidebar_files();
+    files.push(("echo.yml", FULL_WS.to_string()));
+    let h = open_sidebar_with(cx, files);
+    assert_eq!(
+        label(cx, h.win, marker_id("method", &row("echo.yml"))),
+        "WS"
+    );
+    let events = sidebar_events(cx, &h.view);
+    let before = std::fs::read(h.root.join("echo.yml")).unwrap();
+    cx.update_window(h.win, |_, w, cx| w.click(row("echo.yml"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(note(cx, h.win).as_deref(), Some(WS_NOTE));
+    assert!(events.borrow().is_empty(), "no tab opens");
+    assert_eq!(std::fs::read(h.root.join("echo.yml")).unwrap(), before);
 }

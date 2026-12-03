@@ -8,7 +8,7 @@ use std::sync::Arc;
 use apinata_core::{
     Assertion, AuthSpec, BodySpec, Collection, CollectionNetwork, EnvError, EnvVariable,
     Environment, Folder, InheritedVariable, ItemPath, KeyValue, Param, PostResponseVar,
-    RequestFile, RequestSettings, ScriptPhase, Sibling, Variable,
+    RequestFile, RequestKind, RequestSettings, ScriptPhase, Sibling, Variable,
 };
 
 use crate::auth_section::inherit_text;
@@ -94,7 +94,7 @@ impl Unsupported {
     pub fn notice(self) -> &'static str {
         match self {
             Unsupported::WebSocket => {
-                "WebSocket requests cannot be sent yet. The file is kept as it is."
+                "WebSocket requests cannot be opened yet. The file is kept as it is."
             }
             Unsupported::Grpc => "gRPC requests cannot be sent yet. The file is kept as it is.",
         }
@@ -126,7 +126,7 @@ pub struct Row {
 pub struct RequestView {
     pub name: String,
     /// HTTP or GraphQL; a GraphQL request edits its body as a query and variables.
-    pub kind: apinata_core::RequestKind,
+    pub kind: RequestKind,
     pub method: String,
     pub url: String,
     pub params: Vec<Param>,
@@ -621,6 +621,22 @@ impl Walk<'_> {
                     });
                     self.folders.insert(path, view);
                     self.folder(sub, depth + 1);
+                }
+                // A WebSocket request keeps the row of an item that cannot open yet, with no view.
+                Sibling::Request(request) if request.kind() == RequestKind::Websocket => {
+                    self.rows.push(Row {
+                        disk: mark(
+                            self.changed,
+                            &Target::Request(path.clone()),
+                            request.disk_state().into(),
+                        ),
+                        path,
+                        kind: RowKind::Opaque,
+                        name: request.name().to_owned(),
+                        depth,
+                        dirty: request.is_dirty(),
+                        unsupported: Some(Unsupported::WebSocket),
+                    })
                 }
                 Sibling::Request(request) => {
                     let view = self.request(&path, request);

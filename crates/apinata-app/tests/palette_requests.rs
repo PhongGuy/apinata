@@ -16,7 +16,7 @@ use support::*;
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 // A graphql file core cannot read is opaque, but it is not a kind the app cannot send.
 const BROKEN_GRAPHQL: &str = "info:\n  name: Query\n  type: graphql\n  seq: 4\n";
-const WS_NOTE: &str = "WebSocket requests cannot be sent yet. The file is kept as it is.";
+const WS_NOTE: &str = "WebSocket requests cannot be opened yet. The file is kept as it is.";
 const GRPC_NOTE: &str = "gRPC requests cannot be sent yet. The file is kept as it is.";
 
 fn zoo() -> tempfile::TempDir {
