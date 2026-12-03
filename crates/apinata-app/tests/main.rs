@@ -759,6 +759,7 @@ mod window_drop;
 mod window_identity;
 mod workspace;
 mod workspace_tabs;
+mod ws_log;
 mod ws_messages;
 mod ws_pane;
 mod zoom;
