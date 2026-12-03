@@ -967,12 +967,15 @@ impl ApinataServer {
     }
 
     #[tool(
-        description = "Read one HTTP or GraphQL request file: method, URL, params, headers, \
-                       body, auth, variables, assertions, settings, docs, tags and seq. Values \
-                       are as written, variables unresolved. `query_mismatch` is present when \
-                       the URL's query and the enabled query params disagree, naming the \
-                       params; the URL's query is what a send uses. `examples` lists the saved \
-                       response examples (name, description, status), when there are any.",
+        description = "Read one HTTP, GraphQL or WebSocket request file: method, URL, params, \
+                       headers, body, auth, variables, assertions, settings, docs, tags and \
+                       seq. Values are as written, variables unresolved. `query_mismatch` is \
+                       present when the URL's query and the enabled query params disagree, \
+                       naming the params; the URL's query is what a send uses. `examples` \
+                       lists the saved response examples (name, description, status), when \
+                       there are any. A WebSocket request has no params, body, assertions or \
+                       settings; its `websocket` object holds `settings` (milliseconds) and \
+                       the saved `messages`.",
         annotations(read_only_hint = true)
     )]
     async fn read_request(

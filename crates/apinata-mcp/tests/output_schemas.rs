@@ -4,6 +4,7 @@
 use crate::common;
 use crate::common::raw_server::raw_server;
 use crate::git_support;
+use crate::read_request::WS_ITEM;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -675,6 +676,10 @@ async fn every_tool_result_matches_its_output_schema() {
         json!({"path": "load-target.yml", "users": 1, "duration_secs": 5, "iterations": 1}),
     )
     .await;
+
+    server.write("ws-read.yml", WS_ITEM);
+    ex.run(&server, "read_request", json!({"path": "ws-read.yml"}))
+        .await;
 
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();
     let missed: Vec<&String> = listed.difference(&ex.seen).collect();

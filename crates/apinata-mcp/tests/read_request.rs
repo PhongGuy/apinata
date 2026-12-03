@@ -283,3 +283,60 @@ async fn read_requests_output_schema_names_query_mismatch() {
             .contains("query_mismatch")
     );
 }
+
+pub const WS_ITEM: &str = "info:\n  name: Feed\n  type: websocket\n  seq: 4\nwebsocket:\n  url: \"ws://localhost:9/feed?x=1\"\n  headers:\n    - name: X-Key\n      value: k\n  message:\n    - title: hello\n      selected: true\n      message:\n        type: json\n        data: '{\"a\":1}'\n    - title: bye\n      selected: false\n      message:\n        type: text\n        data: bye\nsettings:\n  timeout: 1500\n  keepAliveInterval: 10000\n";
+
+#[tokio::test]
+async fn a_websocket_item_reads_its_settings_and_messages_not_http_sections() {
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("feed.yml", WS_ITEM)]).await;
+    let doc = server.ok("read_request", json!({"path": "feed.yml"})).await;
+    assert_eq!(doc["name"], "Feed");
+    assert_eq!(doc["url"], "ws://localhost:9/feed?x=1");
+    assert_eq!(doc["params"], json!([]));
+    assert_eq!(doc["headers"][0]["name"], "X-Key");
+    assert!(doc.get("settings").is_none(), "{doc}");
+    assert!(doc.get("query_mismatch").is_none(), "{doc}");
+    assert_eq!(
+        doc["websocket"],
+        json!({
+            "settings": {"timeout_ms": 1500, "keep_alive_interval_ms": 10000},
+            "messages": [
+                {"title": "hello", "selected": true, "type": "json", "data": "{\"a\":1}"},
+                {"title": "bye", "selected": false, "type": "text", "data": "bye"}
+            ]
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_websocket_item_without_settings_reads_zeros_and_http_has_no_websocket() {
+    let bare = "info:\n  name: B\n  type: websocket\nwebsocket:\n  url: ws://localhost:9/\n";
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("b.yml", bare)]).await;
+    let doc = server.ok("read_request", json!({"path": "b.yml"})).await;
+    assert_eq!(
+        doc["websocket"],
+        json!({"settings": {"timeout_ms": 0, "keep_alive_interval_ms": 0}, "messages": []})
+    );
+    let http = shop().await;
+    let doc = http
+        .ok("read_request", json!({"path": "users/get.yml"}))
+        .await;
+    assert!(doc.get("websocket").is_none(), "{doc}");
+    assert!(doc["settings"].is_object(), "{doc}");
+}
+
+#[tokio::test]
+async fn read_requests_description_names_the_websocket_section() {
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let tools = server.tools().await;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "read_request")
+        .expect("read_request");
+    assert!(
+        tool.description
+            .as_deref()
+            .unwrap_or_default()
+            .contains("`websocket`")
+    );
+}

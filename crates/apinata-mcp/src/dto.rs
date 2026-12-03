@@ -4,8 +4,8 @@
 use apinata_core::{
     ApiKeyPlacement, Assertion, AuthSpec, BodySpec, ClientAuth, EnvVariable, KeyValue,
     MultipartValue, OAuth1KeyKind, OAuth1PrivateKey, OAuth2Flow, OAuth2ParamPlacement, OAuth2Spec,
-    OAuth2Stage, Param, ParamKind, RequestFile, RequestSettings, Timeout, TokenPlacement,
-    TokenSource, VarValue, Variable,
+    OAuth2Stage, Param, ParamKind, RequestFile, RequestKind, RequestSettings, Timeout,
+    TokenPlacement, TokenSource, VarValue, Variable, WsMessage, WsSettings,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,9 @@ pub(crate) struct RequestDoc {
     /// Request variables, set before the request is sent.
     pub vars: Vec<VarDoc>,
     pub assertions: Vec<AssertionDoc>,
-    pub settings: SettingsDoc,
+    /// The HTTP settings; absent on a WebSocket request, whose settings are in `websocket`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsDoc>,
     pub docs: String,
     pub tags: Vec<String>,
     pub seq: Option<u64>,
@@ -38,6 +40,37 @@ pub(crate) struct RequestDoc {
     /// The saved response examples, in file order; read only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<ExampleDoc>,
+    /// A WebSocket request's settings and saved messages; absent on other kinds; read only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub websocket: Option<WebsocketDoc>,
+}
+
+/// A WebSocket request's own sections as `read_request` shows them.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WebsocketDoc {
+    pub settings: WsSettingsDoc,
+    /// The saved messages, in file order.
+    pub messages: Vec<WsMessageDoc>,
+}
+
+/// A WebSocket request's settings in milliseconds; 0 when the file leaves one out.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WsSettingsDoc {
+    pub timeout_ms: u64,
+    pub keep_alive_interval_ms: u64,
+}
+
+/// One saved WebSocket message; `type` is as written, `text` when the file leaves it out.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WsMessageDoc {
+    pub title: String,
+    pub selected: bool,
+    #[serde(rename = "type")]
+    pub message_type: String,
+    pub data: String,
 }
 
 /// One saved example as `read_request` lists it: no headers or body.
@@ -565,25 +598,34 @@ pub(crate) fn env_var(v: &EnvVariable) -> Result<EnvVarDoc, String> {
 
 /// Mirror every section of `r`; fails naming the first core variant MCP does not model.
 pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
+    // A WebSocket item keeps its query in the URL and has no HTTP settings, so the HTTP-shaped
+    // params, settings and mismatch are left out and its own sections shown instead.
+    let ws = r.kind() == RequestKind::Websocket;
     Ok(RequestDoc {
         name: r.name().to_owned(),
         method: r.method().to_owned(),
         url: r.url().to_owned(),
-        params: r
-            .shown_params()
-            .iter()
-            .map(param)
-            .collect::<Result<_, _>>()?,
+        params: match ws {
+            true => Vec::new(),
+            false => r
+                .shown_params()
+                .iter()
+                .map(param)
+                .collect::<Result<_, _>>()?,
+        },
         headers: r.headers().iter().map(key_value).collect(),
         body: body(r.body())?,
         auth: auth(r.auth())?,
         vars: r.vars().iter().map(var).collect::<Result<_, _>>()?,
         assertions: r.assertions().iter().map(assertion).collect(),
-        settings: settings(r.settings())?,
+        settings: match ws {
+            true => None,
+            false => Some(settings(r.settings())?),
+        },
         docs: r.docs(),
         tags: r.tags(),
         seq: r.seq(),
-        query_mismatch: query_mismatch_doc(r),
+        query_mismatch: query_mismatch_doc(r).filter(|_| !ws),
         examples: r
             .examples()
             .into_iter()
@@ -593,7 +635,26 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
                 status: e.response.and_then(|r| r.status),
             })
             .collect(),
+        websocket: ws.then(|| websocket_doc(r.ws_settings(), r.ws_messages())),
     })
+}
+
+fn websocket_doc(s: WsSettings, messages: Vec<WsMessage>) -> WebsocketDoc {
+    WebsocketDoc {
+        settings: WsSettingsDoc {
+            timeout_ms: s.timeout,
+            keep_alive_interval_ms: s.keep_alive_interval,
+        },
+        messages: messages
+            .into_iter()
+            .map(|m| WsMessageDoc {
+                title: m.title,
+                selected: m.selected,
+                message_type: m.message_type,
+                data: m.data,
+            })
+            .collect(),
+    }
 }
 
 /// `r`'s URL and params disagreement as the tools report it, or `None` when they agree.
