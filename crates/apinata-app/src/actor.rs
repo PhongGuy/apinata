@@ -25,7 +25,7 @@ use async_channel::{Receiver, Sender};
 use crate::auth_secrets;
 use crate::command::{
     Command, Edit, EnvOp, Envelope, Field, HeldSecret, MOVE_SLOT, NetworkOp, Notice, NoticeKind,
-    PlanError, Planned, SecretRef, Target, TreeOp,
+    PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
 };
 use crate::context_cache::ContextCache;
 use crate::env_table;
@@ -503,6 +503,10 @@ impl Actor {
                 let _ = reply.try_send(self.plan(&item));
                 Ok(())
             }
+            Command::WsPrepare { item, reply } => {
+                let _ = reply.try_send(self.ws_prepare(&item));
+                Ok(())
+            }
             Command::PlanSaved { item, reply } => {
                 let _ = reply.try_send(self.plan_saved(&item));
                 Ok(())
@@ -751,6 +755,18 @@ impl Actor {
         Ok(Planned { plan, context })
     }
 
+    /// The draft of the WebSocket request at `item` with its context. A run skips WebSocket
+    /// items, so this reads the draft directly rather than through a plan.
+    fn ws_prepare(&mut self, item: &ItemPath) -> Result<WsPrepared, String> {
+        let file = (self.collection.request(item).cloned())
+            .ok_or_else(|| format!("no request at {item}"))?;
+        if file.kind() != apinata_core::RequestKind::Websocket {
+            return Err(format!("{item} is not a WebSocket request"));
+        }
+        let context = self.draft_context(Some(item)).map_err(|e| e.to_string())?;
+        Ok(WsPrepared { file, context })
+    }
+
     /// A run plan for `item` from the files on disk, with a context built for this plan
     /// alone: the actor's drafts and cached context stay as they are.
     fn plan_saved(&mut self, item: &ItemPath) -> Result<Planned, PlanError> {
@@ -944,6 +960,10 @@ impl Actor {
                 reply,
             },
             Command::Plan { item, reply } => Command::Plan {
+                item: p(item),
+                reply,
+            },
+            Command::WsPrepare { item, reply } => Command::WsPrepare {
                 item: p(item),
                 reply,
             },
@@ -2647,6 +2667,7 @@ fn shapes_context(command: &Command) -> bool {
         | Command::Overwrite(target) => !matches!(target, Target::Request(_)),
         Command::DiscardStale(_)
         | Command::Plan { .. }
+        | Command::WsPrepare { .. }
         | Command::PlanSaved { .. }
         | Command::PlanSavedItems { .. }
         | Command::FileTexts { .. }

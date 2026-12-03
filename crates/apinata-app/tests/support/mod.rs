@@ -203,6 +203,21 @@ pub fn events(
 }
 
 pub const SOCKET: &str = "info:\n  name: Socket\n  type: websocket\n  seq: 2\n";
+/// A WebSocket item at `url`: `hello` (text `hi`, selected), `blank` (no data), `ping`
+/// (json `{"op":1}`), so a blank message sits between two with content.
+pub fn ws_item(url: &str) -> String {
+    "info:\n  name: Echo\n  type: websocket\n  seq: 1\n\nwebsocket:\n  url: \"URL\"\n  message:\n    - title: hello\n      selected: true\n      message:\n        type: text\n        data: hi\n    - title: blank\n      selected: false\n      message:\n        type: text\n        data: \"\"\n    - title: ping\n      selected: false\n      message:\n        type: json\n        data: \"{\\\"op\\\":1}\"\n  auth: inherit\n"
+        .replace("URL", url)
+}
+
+/// A collection holding `echo.yml` (`ws_item(url)`) and an HTTP `a.yml`.
+pub fn ws_collection(url: &str) -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("echo.yml", &ws_item(url)),
+        ("a.yml", &request("a", "http://x/0")),
+    ])
+}
 /// A gRPC request file, a kind the app keeps as an opaque row.
 pub const GREETER: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 
