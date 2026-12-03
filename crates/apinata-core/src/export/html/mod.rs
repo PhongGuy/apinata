@@ -134,12 +134,8 @@ impl Walk<'_> {
         }
         for req in folder.requests() {
             if req.kind() == RequestKind::Websocket {
-                let source = [path, &[req.name()]].concat().join(" / ");
-                let detail = format!(
-                    "only HTTP requests are exported; this {} item was left out",
-                    super::item_kind_label("websocket")
-                );
-                self.notes.push(ExportNote::new(source, detail));
+                self.notes
+                    .push(super::skipped_item_note(path, req.name(), "websocket"));
                 continue;
             }
             position += 1;
@@ -160,12 +156,8 @@ impl Walk<'_> {
             self.main.push_str(&article);
         }
         for opaque in folder.opaque_items() {
-            let source = [path, &[opaque.name()]].concat().join(" / ");
-            let detail = format!(
-                "only HTTP requests are exported; this {} item was left out",
-                super::item_kind_label(opaque.kind())
-            );
-            self.notes.push(ExportNote::new(source, detail));
+            self.notes
+                .push(super::skipped_item_note(path, opaque.name(), opaque.kind()));
         }
     }
 }
