@@ -1,8 +1,4 @@
 //! Events of a WebSocket session and the bounded ring that keeps them.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session task builds the ring")
-)]
 
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -201,6 +197,7 @@ impl EventRing {
     }
 
     /// Every eviction so far.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the ring's tests read it"))]
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
     }
