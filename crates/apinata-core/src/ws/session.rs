@@ -446,6 +446,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         // The socket is wedged mid-frame, so no close frame can follow it.
                         Write::Interrupted => {
+                            record_cut_send(shared);
                             let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Client);
                         }
@@ -463,7 +464,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 let ping = Message::Ping(Bytes::new());
                 match write(&mut ws, ping, send_wait, &mut commands, &mut queued).await {
                     Write::Done => {}
-                    Write::Interrupted => break (None, String::new(), ClosedBy::Client),
+                    Write::Interrupted => {
+                        record_cut_send(shared);
+                        break (None, String::new(), ClosedBy::Client);
+                    }
                     Write::Failed(_) | Write::TimedOut => {
                         let text = "the keepalive ping could not be sent".to_owned();
                         shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
@@ -518,6 +522,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     };
     shared.record(WsDirection::Info, kind, reason, 0);
     drop(closed);
+}
+
+/// Says why a session closed by the client ends without a close frame: a write was cut off.
+fn record_cut_send(shared: &Shared) {
+    let text = "closed during a send; no close frame was sent".to_owned();
+    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
 }
 
 /// How a bounded write ended.
@@ -899,16 +909,43 @@ mod tests {
             "{waited:?}"
         );
         assert_eq!(bounded(stalled).await.expect("task"), Err(WsError::Closed));
-        let events = s.events_since(0).events;
+        assert_ends_mid_send(&s.events_since(0).events);
+        assert_eq!(s.state(), WsState::Closed);
+    }
+
+    /// The log ends with the reason a send was cut, then a client close with no code.
+    fn assert_ends_mid_send(events: &[WsEvent]) {
+        let [.., why, last] = events else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (&why.kind, why.data.as_str()),
+            (
+                &WsEventKind::Error,
+                "closed during a send; no close frame was sent"
+            ),
+            "{events:?}"
+        );
         assert!(matches!(
-            &events.last().expect("closed").kind,
+            &last.kind,
             WsEventKind::Closed {
                 code: None,
                 by: ClosedBy::Client,
                 ..
             }
         ));
-        assert_eq!(s.state(), WsState::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_stalled_keepalive_ping_says_why() {
+        let (s, _server) = pair(1024, Some(Duration::from_secs(1)), WsOptions::new()).await;
+        // A 1016-byte text is a 1024-byte masked frame, which fills the pipe exactly.
+        bounded(s.send(text(&"x".repeat(1016))))
+            .await
+            .expect("sent");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        bounded(s.close()).await;
+        assert_ends_mid_send(&s.events_since(0).events);
     }
 
     /// A server socket that reads at most 1 KiB every 10 ms: a peer that drains, slowly.
