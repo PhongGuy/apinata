@@ -1,19 +1,23 @@
 //! The `apinata ws` transcript: each event of a WebSocket session as one stamped line. Only
 //! counters are kept, so a long session costs no memory here.
 
-use apinata_core::{ClosedBy, WsBatch, WsEvent, WsEventKind};
-use chrono::{DateTime, Local};
+use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
+use chrono::{DateTime, Local, Utc};
+use serde_json::{Value, json};
+use std::time::SystemTime;
 
 /// The sink `collect` feeds: prints each batch and counts what it saw.
 pub struct Printer {
+    json: bool,
     received: u64,
     errored: bool,
 }
 
 impl Printer {
-    /// A printer for text lines; `json` selects JSON lines once that form exists.
-    pub fn new(_json: bool) -> Printer {
+    /// A printer for text lines, or for one JSON object per line when `json` is set.
+    pub fn new(json: bool) -> Printer {
         Printer {
+            json,
             received: 0,
             errored: false,
         }
@@ -22,7 +26,10 @@ impl Printer {
     /// The `collect` sink: an eviction line when `batch.dropped > 0`, then one line per event.
     pub fn batch(&mut self, batch: &WsBatch) {
         if batch.dropped > 0 {
-            outln!("{} * {} events dropped", stamp(Local::now()), batch.dropped);
+            outln!(
+                "{}",
+                eviction_line(batch.dropped, SystemTime::now(), self.json)
+            );
         }
         for event in &batch.events {
             match event.kind {
@@ -30,7 +37,11 @@ impl Printer {
                 WsEventKind::Error => self.errored = true,
                 _ => {}
             }
-            outln!("{}", text_line(event));
+            if self.json {
+                outln!("{}", json_line(event));
+            } else {
+                outln!("{}", text_line(event));
+            }
         }
     }
 
@@ -47,6 +58,65 @@ impl Printer {
 /// Local wall-clock time to the millisecond, the stamp every line starts with.
 fn stamp(at: DateTime<Local>) -> String {
     at.format("%H:%M:%S%.3f").to_string()
+}
+
+/// Text `HH:MM:SS.mmm * N events dropped` (local time of `at`, the same stamp as event lines),
+/// or JSON `{"dropped":N}` with no other field.
+pub(crate) fn eviction_line(dropped: u64, at: SystemTime, json: bool) -> String {
+    if json {
+        json!({ "dropped": dropped }).to_string()
+    } else {
+        format!("{} * {dropped} events dropped", stamp(at.into()))
+    }
+}
+
+/// One event as a JSON object: the common fields, then the fields its kind carries.
+fn json_line(event: &WsEvent) -> String {
+    let direction = match event.direction {
+        WsDirection::Outgoing => "outgoing",
+        WsDirection::Incoming => "incoming",
+        _ => "info",
+    };
+    let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
+    let mut line = json!({
+        "seq": event.seq,
+        "at": at.to_string(),
+        "direction": direction,
+        "data": event.data,
+        "size": event.size,
+        "truncated": event.truncated,
+    });
+    let (kind, extra) = match &event.kind {
+        WsEventKind::Connecting => ("connecting", json!({})),
+        WsEventKind::Opened {
+            status, protocol, ..
+        } => ("opened", json!({ "status": status, "protocol": protocol })),
+        WsEventKind::Sent {
+            title,
+            message_type,
+        } => (
+            "sent",
+            json!({ "title": title, "message_type": message_type }),
+        ),
+        WsEventKind::Received { binary } => ("received", json!({ "binary": binary })),
+        WsEventKind::Closed { code, reason, by } => {
+            let by = match by {
+                ClosedBy::Server => "server",
+                ClosedBy::Client => "client",
+                _ => "dropped",
+            };
+            (
+                "closed",
+                json!({ "code": code, "reason": reason, "by": by }),
+            )
+        }
+        _ => ("error", json!({})),
+    };
+    line["kind"] = Value::from(kind);
+    if let (Value::Object(line), Value::Object(extra)) = (&mut line, extra) {
+        line.extend(extra);
+    }
+    line.to_string()
 }
 
 /// One event as `stamp marker text`, with a cut payload marked by its wire size.
@@ -112,4 +182,30 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eviction_line;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn eviction_lines_have_a_fixed_format() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_millis(86_400_000 + 1_234);
+        let stamp = chrono::DateTime::<chrono::Local>::from(at)
+            .format("%H:%M:%S%.3f")
+            .to_string();
+        assert_eq!(stamp.len(), 12);
+        assert_eq!(
+            eviction_line(3, at, false),
+            format!("{stamp} * 3 events dropped")
+        );
+        assert_eq!(
+            eviction_line(1, at, false),
+            format!("{stamp} * 1 events dropped")
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&eviction_line(3, at, true)).expect("json");
+        assert_eq!(json, serde_json::json!({"dropped": 3}));
+    }
 }
