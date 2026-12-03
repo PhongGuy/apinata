@@ -75,15 +75,26 @@ pub(crate) struct Until {
     pub max_ms: Option<u64>,
 }
 
-/// Core's stops from `until`: count 200, idle 2000 ms and max 30000 ms when absent.
+/// Core's stops from `until`: count 200, idle 2000 ms and max 30000 ms when absent. A value
+/// outside its range is an error naming the field; the schema's ranges are not enforced on input.
 pub(crate) fn stops(until: &Until) -> Result<WsStops, String> {
-    let count = until.count.unwrap_or(200);
-    let idle = until.idle_ms.unwrap_or(2000);
-    let max = until.max_ms.unwrap_or(30000);
+    let count = in_range("until.count", until.count, 200, 200)?;
+    let idle = in_range("until.idle_ms", until.idle_ms, 2000, 10000)?;
+    let max = in_range("until.max_ms", until.max_ms, 30000, 60000)?;
     Ok(WsStops::new()
         .count(usize::try_from(count).unwrap_or(usize::MAX))
         .idle(Duration::from_millis(idle))
         .max(Duration::from_millis(max)))
+}
+
+/// `value`, or `default` when absent, if it lies in 1 to `max`.
+fn in_range(name: &str, value: Option<u64>, default: u64, max: u64) -> Result<u64, String> {
+    match value.unwrap_or(default) {
+        v @ 1.. if v <= max => Ok(v),
+        v => Err(format!(
+            "`{name}` is {v}; it must be 1 to {max}; nothing was sent"
+        )),
+    }
 }
 
 /// The indexes of the saved messages `pick` names, in sending order. An unknown title is an

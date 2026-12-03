@@ -1259,7 +1259,18 @@ impl ApinataServer {
             return Err("cancelled; the socket was closed".to_owned());
         }
         let url = seen.scrub(target.url());
-        Ok(Json(collector.doc(url, &end, Vec::new())))
+        // Scripts belong to the HTTP flow; a WebSocket item keeps them but never runs them.
+        let phases = [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+        ];
+        let warnings = if phases.iter().any(|p| !file.script(*p).trim().is_empty()) {
+            vec!["scripts and tests do not run on WebSocket requests".to_owned()]
+        } else {
+            Vec::new()
+        };
+        Ok(Json(collector.doc(url, &end, warnings)))
     }
 
     #[tool(
