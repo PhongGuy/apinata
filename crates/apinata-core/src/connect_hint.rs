@@ -35,10 +35,20 @@ impl ConnectHint {
                      Trust its CA or turn certificate verification off."
                 ),
             ),
-            ConnectCause::TlsWrongProtocol => (
-                "TLS error",
-                format!("{host} did not answer TLS. The URL may need http:// instead of https://."),
-            ),
+            // The plain scheme to suggest is the secure one's own: ws for wss, http otherwise.
+            ConnectCause::TlsWrongProtocol => {
+                let (plain, secure) = match url.split_once("://") {
+                    Some(("wss", _)) => ("ws", "wss"),
+                    _ => ("http", "https"),
+                };
+                (
+                    "TLS error",
+                    format!(
+                        "{host} did not answer TLS. The URL may need {plain}:// instead of \
+                         {secure}://."
+                    ),
+                )
+            }
             ConnectCause::TlsExpired => (
                 "TLS error",
                 format!("The certificate of {host} has expired."),
