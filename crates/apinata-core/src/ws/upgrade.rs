@@ -10,9 +10,7 @@ use crate::stream::StreamEnd;
 
 /// An accepted handshake: the upgraded connection and the subprotocol the server chose.
 pub(crate) struct Opened {
-    #[expect(dead_code, reason = "the session reads it")]
     pub(crate) io: reqwest::Upgraded,
-    #[cfg_attr(not(test), expect(dead_code, reason = "the session reads it"))]
     pub(crate) protocol: Option<String>,
 }
 
@@ -27,10 +25,6 @@ impl RawUpgrade {
     }
 
     /// Empties the slot, returning what it held.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the WebSocket connect calls it")
-    )]
     pub(crate) fn take(&self) -> Option<Opened> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
@@ -39,10 +33,6 @@ impl RawUpgrade {
 impl Executor {
     /// Sends `req` as a WebSocket handshake through `send_as` (redirects followed) and hands back
     /// the final 101 response and its socket; any other end is `ExecError::Handshake`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the WebSocket connect calls it")
-    )]
     pub(crate) async fn upgrade_ws(
         &self,
         req: &ResolvedRequest,

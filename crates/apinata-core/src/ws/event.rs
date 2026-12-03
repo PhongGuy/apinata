@@ -160,6 +160,8 @@ impl EventRing {
         let truncated = data.len() > DISPLAY_CAP;
         if truncated {
             data.truncate(data.floor_char_boundary(DISPLAY_CAP));
+            // truncate keeps the allocation, so a cut 16 MiB message would pin all of it.
+            data.shrink_to_fit();
         }
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -197,7 +199,7 @@ impl EventRing {
     }
 
     /// Every eviction so far.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the ring's tests read it"))]
+    #[cfg(test)]
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -285,6 +287,22 @@ mod tests {
         assert_eq!(
             (all.events.len(), all.dropped, all.events[0].seq),
             (10_000, 5, 5)
+        );
+    }
+
+    #[test]
+    fn a_cut_event_gives_back_the_capacity_of_the_text_it_dropped() {
+        let mut ring = EventRing::new(10, RING_BYTES);
+        let kind = WsEventKind::Received { binary: false };
+        let mut big = String::with_capacity(8 * DISPLAY_CAP);
+        big.push_str(&"a".repeat(2 * DISPLAY_CAP));
+        ring.push(SystemTime::UNIX_EPOCH, WsDirection::Incoming, kind, big, 1);
+        // `since` hands out clones, which are tight, so read the stored event.
+        let e = &ring.events[0];
+        assert!(
+            e.data.capacity() <= e.data.len() + 64,
+            "{}",
+            e.data.capacity()
         );
     }
 

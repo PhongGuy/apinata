@@ -12,14 +12,17 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 
+use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::request::RequestFile;
+use crate::resolve::expand_text;
+use crate::session_log::Redactor;
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{
     ClosedBy, EventRing, RING_BYTES, RING_EVENTS, WsBatch, WsDirection, WsEventKind, WsState,
     hex_preview,
 };
-use crate::ws::target::WsOutgoing;
+use crate::ws::target::{WsOutgoing, ws_message};
 
 /// The largest incoming message or frame a session accepts.
 const MAX_INCOMING: usize = 16 << 20;
@@ -96,20 +99,37 @@ pub(crate) struct Shared {
     state: Mutex<WsState>,
     /// Bumped on every record and state change, so waiters wake.
     version: watch::Sender<u64>,
+    /// Every sensitive value a connect or message has carried, in the order learned.
+    hidden: Mutex<Vec<String>>,
+    /// The mask built from `hidden`, swapped whole so masking never holds a lock.
+    mask: Mutex<Arc<Redactor>>,
 }
 
 impl Shared {
     /// An open session with an empty ring bounded by `options`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the WebSocket connect calls it")
-    )]
     pub(crate) fn new(options: &WsOptions) -> Arc<Shared> {
         Arc::new(Shared {
             ring: Mutex::new(EventRing::new(options.max_events, options.max_bytes)),
             state: Mutex::new(WsState::Open),
             version: watch::Sender::new(0),
+            hidden: Mutex::new(Vec::new()),
+            mask: Mutex::new(Arc::new(Redactor::none())),
         })
+    }
+
+    /// Adds `values` (empties skipped, duplicates ignored) to what every later event is masked with.
+    pub(crate) fn learn(&self, values: &[String]) {
+        let mut hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = hidden.len();
+        for value in values {
+            if !value.is_empty() && !hidden.contains(value) {
+                hidden.push(value.clone());
+            }
+        }
+        if hidden.len() != before {
+            let mask = Arc::new(Redactor::new(&hidden));
+            *self.mask.lock().unwrap_or_else(PoisonError::into_inner) = mask;
+        }
     }
 
     /// Records an event stamped now and returns its seq.
@@ -129,9 +149,36 @@ impl Shared {
         at: SystemTime,
         direction: WsDirection,
         kind: WsEventKind,
-        data: String,
+        mut data: String,
         size: u64,
     ) -> u64 {
+        // Mask before the ring cuts the display, with no lock held, so a secret on the cut is
+        // never half shown and a huge message never blocks readers.
+        let mask = Arc::clone(&self.mask.lock().unwrap_or_else(PoisonError::into_inner));
+        data = mask.redact(&data);
+        let kind = match kind {
+            WsEventKind::Opened {
+                status,
+                headers,
+                protocol,
+            } => WsEventKind::Opened {
+                status,
+                headers: headers
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let value = mask.redact_header(&name, &value);
+                        (name, value)
+                    })
+                    .collect(),
+                protocol: protocol.map(|p| mask.redact(&p)),
+            },
+            WsEventKind::Closed { code, reason, by } => WsEventKind::Closed {
+                code,
+                reason: mask.redact(&reason),
+                by,
+            },
+            other => other,
+        };
         let seq = self
             .ring
             .lock()
@@ -165,7 +212,6 @@ pub struct WsSession {
     shared: Arc<Shared>,
     commands: mpsc::Sender<Command>,
     changes: tokio::sync::Mutex<watch::Receiver<u64>>,
-    #[expect(dead_code, reason = "the WebSocket connect reads it")]
     file: RequestFile,
 }
 
@@ -193,6 +239,39 @@ impl WsSession {
             .await
             .map_err(|_| WsError::Closed)?;
         answer.await.unwrap_or(Err(WsError::Closed))
+    }
+
+    /// Resolves `text` against the session's item and sends it as an untitled `text` message.
+    pub async fn send_text(&self, text: String, vars: &VarContext) -> Result<u64, WsError> {
+        let resolved = expand_text(&self.file, vars, &text)
+            .map(|(data, hidden)| WsOutgoing::new(None, "text".to_owned(), data, hidden));
+        self.send_resolved(resolved, vars).await
+    }
+
+    /// Resolves saved message `index` (`ws_message`) and sends it.
+    pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, WsError> {
+        self.send_resolved(ws_message(&self.file, vars, index), vars)
+            .await
+    }
+
+    /// Sends a resolved message. A resolution failure sends nothing and, while the session is
+    /// still live, lands as an `Error` event, so `Closed` stays last. The hint rides on the returned error
+    /// only, because each shell words it for its own remedies.
+    async fn send_resolved(
+        &self,
+        resolved: Result<WsOutgoing, ResolveError>,
+        vars: &VarContext,
+    ) -> Result<u64, WsError> {
+        match resolved {
+            Ok(message) => self.send(message).await,
+            Err(_) if self.state() == WsState::Closed => Err(WsError::Closed),
+            Err(e) => {
+                let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
+                self.shared
+                    .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
+                Err(WsError::Resolve(e))
+            }
+        }
     }
 
     /// Closes the connection and returns once it is closed; at once if it already is.
@@ -234,6 +313,12 @@ impl WsSession {
     pub fn state(&self) -> WsState {
         self.shared.state()
     }
+
+    /// A change receiver of the caller's own, so no other waiter on this handle can
+    /// consume a wake meant for it.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.shared.subscribe()
+    }
 }
 
 /// The handle over `shared`; its change receiver is subscribed here, before any task runs.
@@ -252,10 +337,6 @@ pub(crate) fn handle(
 }
 
 /// Incoming messages and frames capped at 16 MiB.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the WebSocket connect calls it")
-)]
 pub(crate) fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(MAX_INCOMING))
@@ -263,10 +344,6 @@ pub(crate) fn ws_config() -> WebSocketConfig {
 }
 
 /// Spawns the task that owns `ws` and returns its handle (built with `handle`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the WebSocket connect calls it")
-)]
 pub(crate) fn spawn<S>(
     ws: WebSocketStream<S>,
     shared: Arc<Shared>,
@@ -306,7 +383,12 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     send_wait: Duration,
 ) {
     let shared = &closed.0;
-    let mut ping = keep_alive.map(|every| tokio::time::interval_at(Instant::now() + every, every));
+    // A stalled task sends one late ping on waking, not a burst of missed ones.
+    let mut ping = keep_alive.map(|every| {
+        let mut interval = tokio::time::interval_at(Instant::now() + every, every);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval
+    });
     let (code, reason, by) = loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -318,6 +400,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Some(Command::Send { outgoing, reply }) => {
                     let frame = Message::text(outgoing.data().to_owned());
+                    shared.learn(outgoing.hidden());
                     match tokio::time::timeout(send_wait, ws.send(frame)).await {
                         Ok(Ok(())) => {
                             let kind = WsEventKind::Sent {
@@ -329,7 +412,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                             let seq = shared.record(WsDirection::Outgoing, kind, data, size);
                             let _ = reply.send(Ok(seq));
                         }
-                        Ok(Err(_)) => {
+                        Ok(Err(e)) => {
+                            let text = format!("the connection was lost while sending: {e}");
+                            shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
                             let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Dropped);
                         }
@@ -383,7 +468,17 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
                     break (None, String::new(), ClosedBy::Dropped);
                 }
-                None | Some(Err(_)) => break (None, String::new(), ClosedBy::Dropped),
+                // A lost connection says why before its Closed, so the tail explains the end.
+                Some(Err(e)) => {
+                    let text = format!("the connection was lost: {e}");
+                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                    break (None, String::new(), ClosedBy::Dropped);
+                }
+                None => {
+                    let text = "the connection was lost without a close frame".to_owned();
+                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                    break (None, String::new(), ClosedBy::Dropped);
+                }
             },
         }
     };
@@ -766,5 +861,537 @@ mod tests {
         })
         .await
         .expect("waiters return once closed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_connection_logs_why_before_the_dropped_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        drop(server);
+        let events = until(&s, closed).await;
+        let [.., why, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(why.kind, WsEventKind::Error, "{events:?}");
+        assert!(
+            why.data.starts_with("the connection was lost"),
+            "{}",
+            why.data
+        );
+        let want = WsEventKind::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(last.kind, want);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_over_the_limit_names_the_limit_and_drops() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        tokio::spawn(async move {
+            let _ = server
+                .send(Message::text("x".repeat(MAX_INCOMING + 1)))
+                .await;
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        let events = until(&s, closed).await;
+        let [.., why, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (&why.kind, why.data.as_str()),
+            (
+                &WsEventKind::Error,
+                "the server sent a message over the 16 MiB limit"
+            )
+        );
+        assert!(matches!(
+            &last.kind,
+            WsEventKind::Closed {
+                code: None,
+                by: ClosedBy::Dropped,
+                ..
+            }
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.kind, WsEventKind::Received { .. }))
+        );
+    }
+
+    /// A socket whose reads never finish and whose writes always fail.
+    struct WriteFails;
+
+    impl AsyncRead for WriteFails {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for WriteFails {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_write_logs_why_before_the_dropped_close() {
+        let ws =
+            WebSocketStream::from_raw_socket(WriteFails, Role::Client, Some(ws_config())).await;
+        let options = WsOptions::new();
+        let s = spawn(ws, Shared::new(&options), ws_file(), None, &options);
+        assert_eq!(s.send(text("x")).await, Err(WsError::Closed));
+        let events = until(&s, closed).await;
+        let [.., why, last] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(why.kind, WsEventKind::Error, "{events:?}");
+        assert!(
+            why.data
+                .starts_with("the connection was lost while sending"),
+            "{}",
+            why.data
+        );
+        let want = WsEventKind::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(last.kind, want);
+    }
+
+    use crate::ws::event::DISPLAY_CAP;
+
+    const SECRET: &str = "s3cr3t-t0ken-value";
+
+    #[tokio::test]
+    async fn learned_values_mask_data_and_opened_headers_but_not_size() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        shared.learn(&[SECRET.to_owned(), String::new()]);
+        received(&shared, &format!("token is {SECRET}"));
+        let opened = WsEventKind::Opened {
+            status: 101,
+            headers: vec![
+                ("x-key".to_owned(), SECRET.to_owned()),
+                ("server".to_owned(), "peer".to_owned()),
+            ],
+            protocol: None,
+        };
+        shared.record(
+            WsDirection::Info,
+            opened,
+            "101 Switching Protocols".to_owned(),
+            0,
+        );
+        let events = s.events_since(0).events;
+        assert_eq!(events[0].data, "token is [redacted]");
+        assert_eq!(events[0].size, format!("token is {SECRET}").len() as u64);
+        let WsEventKind::Opened { headers, .. } = &events[1].kind else {
+            panic!("{:?}", events[1])
+        };
+        assert!(!headers[0].1.contains(SECRET), "{headers:?}");
+        assert_eq!(headers[1], ("server".to_owned(), "peer".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_secret_across_the_display_cut_is_masked_first() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        shared.learn(&[SECRET.to_owned()]);
+        received(&shared, &format!("{}{SECRET}", "a".repeat(DISPLAY_CAP - 5)));
+        let shown = s.events_since(0).events[0].data.clone();
+        assert!(
+            !shown.contains(&SECRET[..5]),
+            "{}",
+            &shown[shown.len() - 20..]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sent_messages_hidden_values_mask_it_and_every_later_event() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        let data = format!("key {SECRET}");
+        let outgoing = WsOutgoing::new(
+            None,
+            "text".to_owned(),
+            data.clone(),
+            vec![SECRET.to_owned()],
+        );
+        s.send(outgoing).await.expect("sent");
+        // The wire carries the real value; only the log is masked.
+        let echoed = server.next().await.expect("a frame").expect("read");
+        assert_eq!(echoed, Message::text(data.clone()));
+        server.send(echoed).await.expect("echo");
+        let events = until(&s, |e| e.len() == 2).await;
+        let shown: Vec<&str> = events.iter().map(|e| e.data.as_str()).collect();
+        assert_eq!(shown, ["key [redacted]", "key [redacted]"]);
+        assert_eq!(events[0].size, data.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn a_close_reason_and_a_subprotocol_are_masked() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        shared.learn(&[SECRET.to_owned()]);
+        let opened = WsEventKind::Opened {
+            status: 101,
+            headers: Vec::new(),
+            protocol: Some(format!("proto-{SECRET}")),
+        };
+        shared.record(WsDirection::Info, opened, "101".to_owned(), 0);
+        let closed = WsEventKind::Closed {
+            code: Some(1008),
+            reason: format!("bad {SECRET}"),
+            by: ClosedBy::Server,
+        };
+        shared.record(WsDirection::Info, closed, String::new(), 0);
+        let events = s.events_since(0).events;
+        let WsEventKind::Opened { protocol, .. } = &events[0].kind else {
+            panic!("{:?}", events[0])
+        };
+        assert!(
+            !protocol.as_deref().unwrap_or("").contains(SECRET),
+            "{protocol:?}"
+        );
+        let WsEventKind::Closed { reason, .. } = &events[1].kind else {
+            panic!("{:?}", events[1])
+        };
+        assert_eq!(reason, "bad [redacted]");
+    }
+
+    use crate::ws::collect::{WsEnd, WsStops};
+
+    /// `collect`'s end and every batch its sink saw.
+    async fn collected(
+        s: &WsSession,
+        stops: WsStops,
+        cancel: impl std::future::Future<Output = ()>,
+    ) -> (WsEnd, Vec<WsBatch>) {
+        let mut seen = Vec::new();
+        let end = s.collect(stops, |b| seen.push(b.clone()), cancel).await;
+        (end, seen)
+    }
+
+    fn received_data(batches: &[WsBatch]) -> Vec<String> {
+        batches
+            .iter()
+            .flat_map(|b| &b.events)
+            .filter(|e| matches!(e.kind, WsEventKind::Received { .. }))
+            .map(|e| e.data.clone())
+            .collect()
+    }
+
+    fn client_close() -> WsEventKind {
+        WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Client,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn count_stops_after_exactly_n_received_even_when_more_wait() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        for t in ["a", "b", "c"] {
+            server.send(Message::text(t)).await.expect("text");
+        }
+        until(&s, |e| e.len() == 3).await;
+        let closing = serve(server);
+        let (end, seen) = collected(&s, WsStops::new().count(2), std::future::pending()).await;
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(received_data(&seen), ["a", "b"]);
+        let last = seen.last().and_then(|b| b.events.last()).expect("an event");
+        assert_eq!(last.kind, client_close());
+        assert_eq!(closing.await.expect("joined"), Some(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_restarts_only_on_a_received_message() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        let started = tokio::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            server.send(Message::text("late")).await.expect("text");
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        // The send at 1.5 s is outgoing, so the clock still runs from the reply at 0.8 s.
+        let send_later = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            s.send(text("out")).await.expect("sent");
+        };
+        let stops = WsStops::new().idle(Duration::from_secs(1));
+        let ((end, seen), ()) =
+            tokio::join!(collected(&s, stops, std::future::pending()), send_later);
+        assert_eq!(end, WsEnd::Idle);
+        assert_eq!(received_data(&seen), ["late"]);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(1800) && took < Duration::from_millis(1900),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_time_ends_and_wins_a_tie_with_idle() {
+        for (idle, max, want) in [(1, 1, 1000), (5, 2, 2000)] {
+            let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+            let _closing = serve(server);
+            let started = tokio::time::Instant::now();
+            let stops = WsStops::new()
+                .idle(Duration::from_secs(idle))
+                .max(Duration::from_secs(max));
+            let (end, _) = collected(&s, stops, std::future::pending()).await;
+            assert_eq!(end, WsEnd::MaxTime, "idle {idle} s, max {max} s");
+            let took = started.elapsed().as_millis();
+            assert!(took >= want && took < want + 100, "{took} ms");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_close_ends_collection_with_its_code_and_reason() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        server.send(Message::text("hi")).await.expect("text");
+        let frame = CloseFrame {
+            code: CloseCode::from(4001),
+            reason: "bye".into(),
+        };
+        server.close(Some(frame)).await.expect("close");
+        let _closing = serve(server);
+        let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
+        let want = WsEnd::Closed {
+            code: Some(4001),
+            reason: "bye".to_owned(),
+            by: ClosedBy::Server,
+        };
+        assert_eq!(end, want);
+        assert_eq!(received_data(&seen), ["hi"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evictions_reach_the_sink_and_add_up() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new().ring(3, 1 << 20)).await;
+        for i in 0..10 {
+            server
+                .send(Message::text(i.to_string()))
+                .await
+                .expect("text");
+        }
+        let frame = CloseFrame {
+            code: CloseCode::Normal,
+            reason: "bye".into(),
+        };
+        server.close(Some(frame)).await.expect("close");
+        let _closing = serve(server);
+        until(&s, closed).await;
+        let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
+        assert!(
+            matches!(
+                end,
+                WsEnd::Closed {
+                    code: Some(1000),
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+        let shown: usize = seen.iter().map(|b| b.events.len()).sum();
+        let dropped: u64 = seen.iter().map(|b| b.dropped).sum();
+        // 10 received and 1 closed; the ring keeps the newest 3.
+        assert_eq!((shown, dropped), (3, 8));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn count_zero_ends_at_once() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        let closing = serve(server);
+        let (end, _) = collected(&s, WsStops::new().count(0), std::future::pending()).await;
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(closing.await.expect("joined"), Some(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_socket_hands_over_the_error_then_the_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        drop(server);
+        let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
+        assert!(
+            matches!(
+                end,
+                WsEnd::Closed {
+                    code: None,
+                    by: ClosedBy::Dropped,
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+        let kinds: Vec<&WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| &e.kind)
+            .collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [WsEventKind::Error, WsEventKind::Closed { .. }]
+            ),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_dies_without_a_close_ends_collection_as_dropped() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        let task = tokio::spawn(async move {
+            let _closed = ClosedOnExit(shared);
+            panic!("the socket task died");
+        });
+        assert!(task.await.expect_err("panicked").is_panic());
+        let collecting = collected(&s, WsStops::new(), std::future::pending());
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
+            .await
+            .expect("collect returns");
+        let want = WsEnd::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(end, want);
+        assert!(seen.is_empty(), "{seen:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_closes_politely_and_hands_over_the_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        let closing = serve(server);
+        let (end, seen) = collected(
+            &s,
+            WsStops::new(),
+            tokio::time::sleep(Duration::from_secs(1)),
+        )
+        .await;
+        assert_eq!(end, WsEnd::Cancelled);
+        let kinds: Vec<WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(kinds, [client_close()]);
+        assert_eq!(closing.await.expect("joined"), Some(1000));
+    }
+
+    // A send racing a close can record an Error after the Closed event; collection
+    // must end on the Closed itself and never hand that stray Error to the sink.
+    #[tokio::test(start_paused = true)]
+    async fn a_stray_error_after_the_close_is_not_handed_over() {
+        let (s, shared, _commands) = detached(&WsOptions::new());
+        received(&shared, "hi");
+        let close = WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Server,
+        };
+        shared.record(WsDirection::Info, close, String::new(), 0);
+        shared.record(WsDirection::Info, WsEventKind::Error, "late".to_owned(), 0);
+        shared.set_state(WsState::Closed);
+        let collecting = collected(&s, WsStops::new(), std::future::pending());
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
+            .await
+            .expect("collect returns");
+        let want = WsEnd::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Server,
+        };
+        assert_eq!(end, want);
+        let kinds: Vec<&WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| &e.kind)
+            .collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [WsEventKind::Received { .. }, WsEventKind::Closed { .. }]
+            ),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stray_error_after_a_cancel_close_is_not_handed_over() {
+        let (s, shared, mut commands) = detached(&WsOptions::new());
+        // Play the socket task: answer the close, then let a racing send's Error land late.
+        tokio::spawn(async move {
+            while let Some(c) = commands.recv().await {
+                if matches!(c, Command::Close) {
+                    let close = WsEventKind::Closed {
+                        code: Some(1000),
+                        reason: String::new(),
+                        by: ClosedBy::Client,
+                    };
+                    shared.record(WsDirection::Info, close, String::new(), 0);
+                    shared.record(WsDirection::Info, WsEventKind::Error, "late".to_owned(), 0);
+                    shared.set_state(WsState::Closed);
+                }
+            }
+        });
+        let collecting = collected(&s, WsStops::new(), std::future::ready(()));
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
+            .await
+            .expect("collect returns");
+        assert_eq!(end, WsEnd::Cancelled);
+        let kinds: Vec<WsEventKind> = seen
+            .iter()
+            .flat_map(|b| &b.events)
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(kinds, [client_close()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_waiter_on_the_handle_cannot_starve_collect() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            server.send(Message::text("hi")).await.expect("text");
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        // Another shell waits on the same handle and is polled first, so it holds the
+        // handle's receiver when the message lands.
+        let waiter = async {
+            while s.state() != WsState::Closed {
+                s.changed().await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let collecting = collected(&s, WsStops::new().count(1), std::future::pending());
+        let bounded = tokio::time::timeout(Duration::from_secs(5), collecting);
+        let (end, seen) = tokio::select! {
+            biased;
+            () = waiter => unreachable!("the waiter never ends"),
+            r = bounded => r.expect("collect sees the message"),
+        };
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(received_data(&seen), ["hi"]);
     }
 }

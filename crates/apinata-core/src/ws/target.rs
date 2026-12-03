@@ -16,7 +16,6 @@ const DEFAULT_HANDSHAKE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WsTarget {
-    #[expect(dead_code, reason = "connect reads it")]
     file: RequestFile,
     request: ResolvedRequest,
     url: String,
@@ -52,7 +51,6 @@ impl WsTarget {
     }
 
     /// The item this target was resolved from.
-    #[expect(dead_code, reason = "connect reads it")]
     pub(crate) fn file(&self) -> &RequestFile {
         &self.file
     }
@@ -100,7 +98,6 @@ impl WsOutgoing {
     }
 
     /// The sensitive values the data took, to scrub from anything shown.
-    #[expect(dead_code, reason = "the session scrubs with it")]
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
     }
