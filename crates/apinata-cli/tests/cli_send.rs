@@ -608,3 +608,17 @@ fn a_request_file_hint_quotes_a_path_with_spaces() {
         .code(3)
         .stderr(predicates::str::contains("apinata run 'my get.yml'"));
 }
+
+#[test]
+fn a_websocket_request_file_points_to_apinata_ws() {
+    let dir = cwd();
+    fs::write(
+        dir.path().join("ws.yml"),
+        "info:\n  name: ws\n  type: websocket\nwebsocket:\n  url: ws://localhost/ws\n",
+    )
+    .unwrap();
+    send(&dir).arg("ws.yml").assert().code(3).stderr(
+        predicates::str::contains("ws.yml is a WebSocket request file")
+            .and(predicates::str::contains("apinata ws ws.yml")),
+    );
+}

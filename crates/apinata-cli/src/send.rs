@@ -266,6 +266,13 @@ fn command_text(args: &SendArgs) -> anyhow::Result<String> {
     ) && path.is_file()
     {
         let word = apinata_core::shell_word(url);
+        if apinata_core::RequestFile::load(path)
+            .is_ok_and(|r| r.kind() == apinata_core::RequestKind::Websocket)
+        {
+            bail!(
+                "{url} is a WebSocket request file; connect to it with `apinata ws {word}`, which is coming"
+            );
+        }
         bail!("{url} is a request file, not a URL; send it with `apinata run {word}`");
     }
     let mut words = vec!["curl".to_owned()];

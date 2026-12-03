@@ -538,3 +538,64 @@ fn a_bad_jwt_auth_json_exits_3_naming_the_field_and_no_value() {
     assert!(!stderr.contains("s3cr3t"), "{stderr}");
     assert_eq!(a.tree(), copy().tree());
 }
+
+const WS: &str = "info:\n  name: echo\n  type: websocket\n  seq: 6\n\nwebsocket:\n  url: ws://localhost/ws\n  auth: inherit\n";
+
+fn ws_copy() -> Copy {
+    Copy::of(&write_tree(&[("opencollection.yml", ROOT), ("ws.yml", WS)]))
+}
+
+// A regression guard more than a red test: Task 5's refused save already fails this edit;
+// the guard pins that the shells refuse before any setter runs, so a mixed edit writes nothing.
+#[tokio::test]
+async fn http_only_edits_of_a_websocket_item_are_refused_and_shared_ones_apply() {
+    let a = ws_copy();
+    let before = a.tree();
+    a.item(&["request", "ws.yml", "--method", "POST"])
+        .code(3)
+        .stderr(contains("`method` cannot be set on WebSocket requests"));
+    assert_eq!(a.tree(), before, "nothing was written");
+    a.item(&["request", "ws.yml", "--name", "x", "--method", "POST"])
+        .code(3)
+        .stderr(contains("`method` cannot be set on WebSocket requests"));
+    assert_eq!(
+        a.tree(),
+        before,
+        "the shared part of a mixed edit is not written either"
+    );
+    let e = a
+        .mcp(
+            "update_request",
+            json!({"path": "ws.yml", "name": "x", "method": "POST"}),
+        )
+        .await
+        .expect_err("refused");
+    assert!(
+        e.contains("`method` cannot be set on WebSocket requests"),
+        "{e}"
+    );
+    assert_eq!(a.tree(), before);
+    let e = a
+        .mcp(
+            "update_request",
+            json!({"path": "ws.yml", "method": "POST"}),
+        )
+        .await
+        .expect_err("refused");
+    assert!(
+        e.contains("`method` cannot be set on WebSocket requests"),
+        "{e}"
+    );
+    assert_eq!(a.tree(), before);
+
+    a.item(&["request", "ws.yml", "--name", "renamed"]).code(0);
+    let b = ws_copy();
+    b.mcp(
+        "update_request",
+        json!({"path": "ws.yml", "name": "renamed"}),
+    )
+    .await
+    .expect("the tool succeeds");
+    assert_eq!(a.tree(), b.tree());
+    assert!(a.tree()["ws.yml"].contains("name: renamed\n"));
+}

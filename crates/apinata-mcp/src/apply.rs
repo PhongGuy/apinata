@@ -96,6 +96,17 @@ fn edit_error(e: EditError) -> String {
 /// Apply every present section of `p` to `r`, in file order: the URL before the params, so params
 /// that equal what the URL derived are left alone. Nothing is saved.
 pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(), String> {
+    // Refuse fields the request's kind lacks before any setter runs, so a mixed edit writes nothing.
+    let http_only = [
+        ("method", p.method.is_some()),
+        ("params", p.params.is_some() || p.sync_query.is_some()),
+        ("body", p.body.is_some()),
+        ("assertions", p.assertions.is_some()),
+        ("settings", p.settings.is_some()),
+    ];
+    for (field, _) in http_only.iter().filter(|(_, asked)| *asked) {
+        r.http_only(field).map_err(|e| e.to_string())?;
+    }
     if let Some(name) = &p.name {
         r.set_name(name.clone());
     }
