@@ -177,6 +177,8 @@ pub fn app_menu_index(action: &dyn Action) -> Option<usize> {
 /// `#app-menu`: a ghost Menu-icon button whose dropdown lists `app_menu_groups`, split by
 /// separators, and dispatches from `shell` (the PopupMenu's action_context). `stand_in` keeps
 /// what held focus before the menu opened while it is open, and `open` follows the popup.
+// Each input is a plain fact the shell already holds; bundling them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn app_menu(
     shell: FocusHandle,
     stand_in: Rc<StandIn>,
