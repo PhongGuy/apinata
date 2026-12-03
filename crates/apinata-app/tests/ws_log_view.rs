@@ -41,7 +41,7 @@ fn empty_pane(
 ) {
     let col = ws_collection("ws://127.0.0.1:9/ws");
     let (state, ws, _root) = open_dir(cx, &col);
-    init(cx);
+    crate::support::init(cx);
     let model = cx.new(|_| WsModel::new(ws.clone()));
     let m = model.clone();
     let (win, _view) = cx

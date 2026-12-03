@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
-    Subscription, TestSupportExt as _, Window, div, list, px,
+    Subscription, TestSupportExt as _, Window, div, list,
 };
 
 use crate::log_feed::omitted_label;
@@ -52,7 +52,7 @@ impl WsLogView {
         let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Type a message"));
         // Rows are measured one by one because an expanded row is taller than the rest; the list
         // follows the newest row only while it already sits at the end.
-        let rows = ListState::new(0, ListAlignment::Top, px(200.));
+        let rows = ListState::new(0, ListAlignment::Top, style::WS_LOG_OVERDRAW);
         rows.set_follow_mode(FollowMode::Tail);
         let subs = vec![
             cx.observe(&model, |this, _, cx| {
