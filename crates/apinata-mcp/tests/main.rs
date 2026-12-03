@@ -105,3 +105,7 @@ mod unix_socket;
 mod update_environment;
 mod update_folder;
 mod update_request;
+mod ws_exchange;
+mod ws_exchange_args;
+mod ws_exchange_caps;
+mod ws_exchange_policy;

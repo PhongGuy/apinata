@@ -40,6 +40,7 @@ mod tagged;
 mod tree;
 mod watch;
 mod writes;
+mod ws;
 
 pub use error::McpError;
 pub use options::McpOptions;

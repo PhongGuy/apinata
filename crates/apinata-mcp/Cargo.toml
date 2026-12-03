@@ -11,6 +11,7 @@ autotests = false
 [dependencies]
 apinata-core = { path = "../apinata-core" }
 base64.workspace = true
+chrono.workspace = true
 percent-encoding.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
@@ -24,13 +25,15 @@ tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-rmcp = { workspace = true, features = ["client"] }
+futures-util.workspace = true
 hmac.workspace = true
 md-5.workspace = true
 md4.workspace = true
+rmcp = { workspace = true, features = ["client"] }
 socket2 = { workspace = true }
-tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time", "test-util"] }
+tokio-rustls.workspace = true
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 wiremock.workspace = true
 
 # A single test executable keeps the link count (and the target dir) small.
