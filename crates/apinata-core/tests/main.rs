@@ -555,6 +555,7 @@ mod websocket_load;
 mod websocket_messages;
 mod websocket_parity;
 mod websocket_peer;
+mod websocket_session;
 mod websocket_target;
 mod websocket_walkers;
 mod wsse_edgegrid_edit;

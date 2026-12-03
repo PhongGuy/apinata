@@ -105,10 +105,6 @@ pub(crate) struct Shared {
 
 impl Shared {
     /// An open session with an empty ring bounded by `options`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the WebSocket connect calls it")
-    )]
     pub(crate) fn new(options: &WsOptions) -> Arc<Shared> {
         Arc::new(Shared {
             ring: Mutex::new(EventRing::new(options.max_events, options.max_bytes)),
@@ -301,10 +297,6 @@ pub(crate) fn handle(
 }
 
 /// Incoming messages and frames capped at 16 MiB.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the WebSocket connect calls it")
-)]
 pub(crate) fn ws_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_message_size(Some(MAX_INCOMING))
@@ -312,10 +304,6 @@ pub(crate) fn ws_config() -> WebSocketConfig {
 }
 
 /// Spawns the task that owns `ws` and returns its handle (built with `handle`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the WebSocket connect calls it")
-)]
 pub(crate) fn spawn<S>(
     ws: WebSocketStream<S>,
     shared: Arc<Shared>,
