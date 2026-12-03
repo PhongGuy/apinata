@@ -3141,7 +3141,7 @@ impl RequestEditor {
                     .children(lead)
                     // A WebSocket request connects instead of sending and has no code to generate.
                     .map(|d| match self.kind(cx) {
-                        RequestKind::Websocket => d.child(self.ws_connect_button(cx)),
+                        RequestKind::Websocket => d.child(self.ws_connect_button(window, cx)),
                         _ => d
                             .child(self.send_button(window, cx))
                             .child(self.generate_code_button(cx)),
@@ -3736,10 +3736,12 @@ impl RequestEditor {
     }
 
     // Connect while the session is idle or ended, Disconnect while it is live, in Send's slot.
-    fn ws_connect_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn ws_connect_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.carry_focus(window, cx);
         let slot = h_flex()
             .id("send-slot")
             .test_support()
+            .track_focus(&self.slot_focus)
             .flex_none()
             .w(style::SEND_SLOT_WIDTH)
             .justify_end();

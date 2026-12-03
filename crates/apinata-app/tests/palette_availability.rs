@@ -1025,3 +1025,39 @@ fn curl_and_code_refuse_a_websocket_tab_quietly(cx: &mut TestAppContext) {
     assert_eq!(toasts(cx), 0, "no error toast");
     assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
 }
+
+#[gpui_kit::test]
+fn curl_and_code_refuse_a_focused_websocket_row_quietly(cx: &mut TestAppContext) {
+    use apinata_app::tab_area::{CopyAsCurl, GenerateCode};
+    use gpui_kit::component::WindowExt as _;
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    frame(cx, s.win);
+    // A click selects the row and leaves the tree focused, so the sidebar takes the commands.
+    cx.update_window(s.win, |_, w, cx| w.click(row("w.yml"), cx))
+        .unwrap();
+    frame(cx, s.win);
+    let focused = cx
+        .update_window(s.win, |_, w, cx| {
+            let sidebar = s.shell.read(cx).sidebar().clone();
+            sidebar.read(cx).tree_request_kind(w, cx)
+        })
+        .unwrap();
+    assert_eq!(focused, Some(apinata_core::RequestKind::Websocket));
+    cx.update_window(s.win, |_, w, cx| {
+        w.dispatch_action(Box::new(CopyAsCurl), cx);
+        w.dispatch_action(Box::new(GenerateCode), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let toasts = cx
+        .update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap();
+    assert_eq!(toasts, 0, "no error toast");
+    assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
+}

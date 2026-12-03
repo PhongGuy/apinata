@@ -342,8 +342,6 @@ impl WsMessagesSection {
     }
 }
 
-// The grammar a message's data is highlighted with, as the body editor picks it: XML borrows
-// the HTML grammar and any other type stays plain.
 impl WsMessagesSection {
     // Send and Send all at the editor's foot, locked until the session is open.
     fn send_row(&self, cx: &mut Context<Self>) -> Div {
@@ -373,6 +371,8 @@ impl WsMessagesSection {
     }
 }
 
+// The grammar a message's data is highlighted with, as the body editor picks it: XML borrows
+// the HTML grammar and any other type stays plain.
 fn data_language(message_type: &str) -> &'static str {
     match message_type {
         "json" => "json",

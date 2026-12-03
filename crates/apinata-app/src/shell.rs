@@ -3073,7 +3073,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
-                                    !self.websocket_active(cx),
+                                    !websocket,
                                     cx,
                                 ),
                                 self.app_menu_open.get(),
