@@ -86,13 +86,20 @@ async fn a_peer_that_stops_reading_times_the_send_out_and_closes() {
     let options = WsOptions::new().send_timeout(Duration::from_millis(300));
     let s = connect_with(&exec_with(None), &it, options).await;
     let chunk = "y".repeat(1 << 20);
-    let mut outcome = Ok(0);
-    for _ in 0..256 {
-        outcome = s.send_text(chunk.clone(), &it.ctx).await;
-        if outcome.is_err() {
-            break;
+    // Bounded, so a removed send timeout fails this test instead of hanging it.
+    let pump = async {
+        let mut outcome = Ok(0);
+        for _ in 0..256 {
+            outcome = s.send_text(chunk.clone(), &it.ctx).await;
+            if outcome.is_err() {
+                break;
+            }
         }
-    }
+        outcome
+    };
+    let outcome = tokio::time::timeout(Duration::from_secs(5), pump)
+        .await
+        .expect("the send timeout fires");
     assert_eq!(outcome, Err(WsError::TimedOut { ms: 300 }));
     let events = until(&s, closed).await;
     assert!(
@@ -152,6 +159,9 @@ async fn the_handshake_is_logged_as_one_network_entry_without_the_secret() {
     let log = SessionLog::new();
     let s = connect_with(&exec_with(Some(log.clone())), &it, WsOptions::new()).await;
     s.send_text("ping".to_owned(), &it.ctx).await.expect("sent");
+    // Wait for the echo, so a change that logged received messages would show up below.
+    let text = WsEventKind::Received { binary: false };
+    until(&s, |e| e.iter().any(|e| e.kind == text)).await;
     let entries = log.network_since(0).entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(
