@@ -2654,6 +2654,18 @@ impl Shell {
         self.status.view()
     }
 
+    // Whether the active tab is a WebSocket request, which has no code to generate.
+    fn websocket_active(&self, cx: &App) -> bool {
+        let workspace = self.workspace.read(cx);
+        let Some(entry) = workspace.tabs().active() else {
+            return false;
+        };
+        let view = entry
+            .item()
+            .and_then(|item| workspace.request(&entry.root, item, cx));
+        view.is_some_and(|v| v.kind == apinata_core::RequestKind::Websocket)
+    }
+
     // Everything the title bar reads that does not notify it. The env selects are views of
     // their own that notify; theme, focus, key bindings and resizes refresh the window.
     fn title_inputs(&self, window: &Window, cx: &App) -> TitleInputs {
@@ -2671,6 +2683,7 @@ impl Shell {
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
             scratch_only: workspace.user_collections().is_empty(),
+            websocket: self.websocket_active(cx),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
                 .map(|root| (workspace.collection_name(&root, cx), root))
@@ -3029,6 +3042,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
+                                    !self.websocket_active(cx),
                                     cx,
                                 ),
                                 self.app_menu_open.get(),
@@ -3070,6 +3084,7 @@ struct TitleInputs {
     // global select.
     widths: (bool, bool, bool),
     scratch_only: bool,
+    websocket: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
     recent: Vec<(PathBuf, SharedString)>,

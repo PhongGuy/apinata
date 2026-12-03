@@ -279,12 +279,12 @@ fn the_app_menu_folds_the_exports_into_one_row() {
 // With only the scratch pad open the whole Export row greys out, saying why.
 #[test]
 fn the_export_row_greys_out_without_a_collection() {
-    let off = app_menu_disabled_reasons(true, true, true);
+    let off = app_menu_disabled_reasons(true, true, true, true);
     assert!(
         off.contains(&(EXPORT_MENU, "Open a collection to use this")),
         "{off:?}"
     );
-    let on = app_menu_disabled_reasons(false, true, true);
+    let on = app_menu_disabled_reasons(false, true, true, true);
     assert!(!on.iter().any(|(l, _)| *l == EXPORT_MENU), "{on:?}");
 }
 

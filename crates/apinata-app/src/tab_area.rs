@@ -1180,6 +1180,12 @@ impl TabArea {
         }
     }
 
+    // Whether tab `id` shows a WebSocket request.
+    fn is_websocket(&self, id: TabId, cx: &App) -> bool {
+        self.editor(id)
+            .is_some_and(|e| e.read(cx).kind(cx) == RequestKind::Websocket)
+    }
+
     /// Stops the active tab's open response or disconnects its live WebSocket session; with
     /// neither it does nothing.
     pub fn stop_active(&mut self, _: &StopActive, _: &mut Window, cx: &mut Context<Self>) {
@@ -1211,7 +1217,8 @@ impl TabArea {
         }
     }
 
-    /// Copies the active tab's request as curl; without an active request tab it does nothing.
+    /// Copies the active tab's request as curl; without an active HTTP or GraphQL request tab
+    /// it does nothing.
     pub fn copy_active_as_curl(
         &mut self,
         _: &CopyAsCurl,
@@ -1221,6 +1228,9 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
+        if self.is_websocket(entry.id, cx) {
+            return;
+        }
         if let Some(item) = entry.item().cloned() {
             crate::copy_curl::copy_as_curl(&self.workspace, &entry.root, item, window, cx);
         }
@@ -1385,8 +1395,8 @@ impl TabArea {
         }
     }
 
-    /// Opens the Generate Code dialog on the active tab's request; without an active request
-    /// tab it does nothing.
+    /// Opens the Generate Code dialog on the active tab's request; without an active HTTP or
+    /// GraphQL request tab it does nothing.
     pub fn generate_active_code(
         &mut self,
         _: &GenerateCode,
@@ -1396,6 +1406,10 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
+        // A WebSocket request has no code, so it is refused here rather than with an error.
+        if self.is_websocket(entry.id, cx) {
+            return;
+        }
         if let Some(item) = entry.item().cloned() {
             let ws = &self.workspace;
             crate::generate_code::open_generate_code(ws, &entry.root, item, window, cx);

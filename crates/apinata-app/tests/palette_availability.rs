@@ -936,3 +936,92 @@ fn a_websocket_tab_offers_no_curl_or_code(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert!(palette_lists(cx, &s, curl) && palette_lists(cx, &s, code));
 }
+
+// The app menu's reason tooltip on Generate code, or None when the entry is not greyed out.
+fn generate_code_reason(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    use apinata_app::app_menu::APP_MENU_REASON_TIP;
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("title-bar").click("app-menu", cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    // Only a greyed entry is drawn with its label as an id, so an enabled one is not found.
+    let code = label("request.generate_code");
+    let greyed = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let greyed = w.within("popup-menu").try_find(code).is_some();
+            if greyed {
+                w.within("popup-menu").hover(code, cx);
+            }
+            greyed
+        })
+        .unwrap();
+    if !greyed {
+        cx.simulate_keystrokes(s.win, "escape");
+        cx.run_until_parked();
+        return None;
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    frame(cx, s.win);
+    let tip = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find(APP_MENU_REASON_TIP)
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    tip
+}
+
+#[gpui_kit::test]
+fn the_app_menu_greys_out_generate_code_for_a_websocket_tab(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "w.yml");
+    frame(cx, s.win);
+    assert_eq!(
+        generate_code_reason(cx, &s).as_deref(),
+        Some("A WebSocket request has no code to generate")
+    );
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    assert_eq!(generate_code_reason(cx, &s), None, "an HTTP tab has code");
+}
+
+#[gpui_kit::test]
+fn curl_and_code_refuse_a_websocket_tab_quietly(cx: &mut TestAppContext) {
+    use apinata_app::tab_area::{CopyAsCurl, GenerateCode};
+    use gpui_kit::component::WindowExt as _;
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "w.yml");
+    frame(cx, s.win);
+    let area = cx.read(|cx| s.shell.read(cx).tab_area().clone());
+    let toasts = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+            .unwrap()
+    };
+    cx.update_window(s.win, |_, w, cx| {
+        area.update(cx, |a, cx| {
+            a.copy_active_as_curl(&CopyAsCurl, w, cx);
+            a.generate_active_code(&GenerateCode, w, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(toasts(cx), 0, "no error toast");
+    assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
+}
