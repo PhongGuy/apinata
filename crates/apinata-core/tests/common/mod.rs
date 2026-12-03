@@ -69,6 +69,7 @@ pub mod body_server;
 pub mod potluck;
 pub mod raw_server;
 pub mod sse_server;
+pub mod ws_peer;
 pub mod ws_server;
 
 /// A port that refuses every connection and that no other process can take: the socket is

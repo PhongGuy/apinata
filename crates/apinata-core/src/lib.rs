@@ -143,6 +143,7 @@ mod url_password;
 mod variable_set;
 pub mod watch;
 mod workspace_file;
+mod ws;
 mod ws_edit;
 mod wsse;
 mod xml_filter;
