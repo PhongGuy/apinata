@@ -51,7 +51,7 @@ use crate::stream::{HiddenValues, StreamBound, StreamEnd, StreamEvent, StreamOpt
 use crate::subscription::{ack_wait, detect, handshake, socket, unstreamed_limits};
 use crate::timing::{Recorder, SystemResolve, TimedConnect, TimedResolve};
 use crate::trust::normalize_host;
-use crate::ws::upgrade::RawUpgrade;
+use crate::ws::upgrade::{Opened, RawUpgrade};
 use crate::wsse;
 
 mod deadline;
@@ -428,6 +428,17 @@ pub enum ExecError {
         /// The underlying error.
         message: String,
     },
+    /// The WebSocket handshake was answered but not accepted.
+    #[error("{message}")]
+    #[non_exhaustive]
+    Handshake {
+        /// The handshake URL, redacted.
+        url: String,
+        /// The status of the final answer.
+        status: u16,
+        /// Why it was refused, naming the ws URL.
+        message: String,
+    },
     /// The response's status and headers arrived but the connection failed before the whole
     /// body did. The send still fails; the head is kept so a front end can show it.
     #[error(
@@ -580,6 +591,15 @@ impl ExecError {
     pub fn transport(url: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Transport {
             url: url.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Builds a `Handshake` error: the handshake to `url` ended with `status`, refused as `message`.
+    pub fn handshake(url: impl Into<String>, status: u16, message: impl Into<String>) -> Self {
+        Self::Handshake {
+            url: url.into(),
+            status,
             message: message.into(),
         }
     }
@@ -1466,6 +1486,8 @@ impl Executor {
                 ));
             }
         }
+        // Empty unless upgrading; a raw upgrade's reply must choose one of these.
+        let offered = handshake::offered(&headers);
         let limit = if req.follow_redirects() && subscription.is_none() {
             req.max_redirects()
         } else {
@@ -1903,6 +1925,16 @@ impl Executor {
                 .then(|| {
                     handshake::check_reply(ws_key.as_deref().unwrap_or_default(), &hop_headers)
                 });
+            // A raw upgrade's 101 is judged against the key and the subprotocols it offered.
+            let raw_reply =
+                (raw.is_some() && challenge.is_none() && status == StatusCode::SWITCHING_PROTOCOLS)
+                    .then(|| {
+                        handshake::check_raw_reply(
+                            ws_key.as_deref().unwrap_or_default(),
+                            &offered,
+                            &hop_headers,
+                        )
+                    });
             // A refusal that is not a 101 names the status, and where a redirect pointed.
             let why = || {
                 let mut why = status.to_string();
@@ -1915,6 +1947,54 @@ impl Executor {
                 why
             };
             let read = match (stream, &subscription) {
+                // A raw upgrade's final answer that is not a 101 is its refusal; a followable
+                // redirect and a digest challenge fall through to the plain read.
+                _ if raw.is_some()
+                    && challenge.is_none()
+                    && next.is_none()
+                    && status != StatusCode::SWITCHING_PROTOCOLS =>
+                {
+                    let why = why();
+                    let read = leg
+                        .run(read_body(
+                            WireBody::new(res, decode_coding),
+                            self.max_body_bytes,
+                        ))
+                        .await
+                        .ok_or_else(timed_out)?
+                        .map_err(|f| body_fail(f, status, &hop_headers))?;
+                    BodyRead {
+                        end: Some(refused(why)),
+                        ..read
+                    }
+                }
+                _ if let Some(Err(why)) = &raw_reply => BodyRead {
+                    bytes: Vec::new(),
+                    size: 0,
+                    encoded_size: None,
+                    truncated: false,
+                    end: Some(refused(why.clone())),
+                    file: None,
+                },
+                _ if let (Some(slot), Some(Ok(protocol))) = (raw, &raw_reply) => {
+                    let io = leg
+                        .run(res.upgrade())
+                        .await
+                        .ok_or_else(timed_out)?
+                        .map_err(transport)?;
+                    slot.put(Opened {
+                        io,
+                        protocol: protocol.clone(),
+                    });
+                    BodyRead {
+                        bytes: Vec::new(),
+                        size: 0,
+                        encoded_size: None,
+                        truncated: false,
+                        end: None,
+                        file: None,
+                    }
+                }
                 (_, Some(_))
                     if challenge.is_none() && status != StatusCode::SWITCHING_PROTOCOLS =>
                 {

@@ -77,3 +77,15 @@ fn certificate_carries_path_and_message() {
             if path == Path::new("certs/ca.pem") && message == "unreadable"
     ));
 }
+
+#[test]
+fn handshake_carries_url_status_and_message() {
+    let message = "WebSocket handshake to ws://a.test/ failed: 403 Forbidden";
+    let e = ExecError::handshake("ws://a.test/", 403, message);
+    assert!(matches!(
+        &e,
+        ExecError::Handshake { url, status: 403, message: m, .. }
+            if url == "ws://a.test/" && m == message
+    ));
+    assert_eq!(e.to_string(), message);
+}

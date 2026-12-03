@@ -51,7 +51,6 @@ pub(crate) fn accept_for(key: &str) -> String {
 }
 
 /// Every `Sec-WebSocket-Protocol` value in `headers`, split on commas, trimmed, empties dropped.
-#[cfg_attr(not(test), expect(dead_code, reason = "the raw upgrade calls it"))]
 pub(crate) fn offered(headers: &[(String, String)]) -> Vec<String> {
     headers
         .iter()
@@ -76,7 +75,6 @@ fn check_extensions(headers: &HeaderMap) -> Result<(), String> {
 
 /// Judges a raw upgrade's 101: the accept must match, no extension may be named, and the
 /// chosen subprotocol must be one offered (none only when none was offered). Ok holds it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the raw upgrade calls it"))]
 pub(crate) fn check_raw_reply(
     key: &str,
     offered: &[String],
