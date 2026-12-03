@@ -211,3 +211,29 @@ async fn send_request_points_a_websocket_item_to_ws_exchange() {
     );
     assert!(p.seen.lines().is_empty());
 }
+
+#[tokio::test]
+async fn a_bearer_token_one_exchange_used_is_masked_by_the_session_in_a_later_echo() {
+    const TOKEN: &str = "b34rer-t0ken-value";
+    let p = peer(Script::open(Then::Echo)).await;
+    let bearer = format!("  auth:\n    type: bearer\n    token: {TOKEN}\n");
+    let files = [
+        ("opencollection.yml", ROOT.to_owned()),
+        ("b.yml", ws_item(&p.ws("/ws"), &bearer, "")),
+        ("plain.yml", ws_item(&p.ws("/ws"), "", "")),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    // The plain item's own session hides nothing, so core passes the echoed token through.
+    let echo = json!({"path": "plain.yml", "text": [TOKEN], "until": {"count": 1}});
+    let fresh = TestServer::start(&files).await;
+    let unmasked = fresh.ok("ws_exchange", echo.clone()).await.to_string();
+    assert!(unmasked.contains(TOKEN), "{unmasked}");
+
+    // After an exchange that placed the token, the session redactor hides it in that echo.
+    let server = TestServer::start(&files).await;
+    let quiet = json!({"path": "b.yml", "messages": [], "until": {"idle_ms": 200}});
+    server.ok("ws_exchange", quiet).await;
+    let masked = server.ok("ws_exchange", echo).await.to_string();
+    assert!(!masked.contains(TOKEN), "{masked}");
+    assert_eq!(p.seen.with_prefix("recv: "), [TOKEN, TOKEN]);
+}

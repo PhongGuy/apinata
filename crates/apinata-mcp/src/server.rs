@@ -1219,6 +1219,9 @@ impl ApinataServer {
         self.trust.refresh();
         let target =
             prepare_ws(&file, &ctx).map_err(|e| fail(send::resolve_message(&e, &file, &ctx)))?;
+        // Auth secrets and placed tokens join the session before connecting, so a later
+        // call's text that echoes them is scrubbed even where its own request hid nothing.
+        self.learn(target.hidden_values());
         if let Some(refused) = run::host_guard(target.request(), &self.seen) {
             return Err(fail(refused));
         }
