@@ -120,6 +120,12 @@ fn the_hint_reads_per_cause() {
             "127.0.0.1 did not answer TLS. The URL may need http:// instead of https://.",
         ),
         (
+            "wss://127.0.0.1:8080/",
+            ConnectCause::TlsWrongProtocol,
+            "TLS error",
+            "127.0.0.1 did not answer TLS. The URL may need ws:// instead of wss://.",
+        ),
+        (
             "https://old.test/",
             ConnectCause::TlsExpired,
             "TLS error",
