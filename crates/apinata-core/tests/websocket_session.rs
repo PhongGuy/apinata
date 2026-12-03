@@ -10,8 +10,11 @@ use apinata_core::{
     ClosedBy, Collection, ContextOptions, ExecError, RequestFile, VarContext, WsEvent, WsEventKind,
     WsOptions, WsSession, WsState, prepare_ws,
 };
+use apinata_core::{ResolveError, WsDirection, WsError};
 use std::time::Duration;
 use tempfile::TempDir;
+
+const MESSAGES: &str = "  message:\n    - title: first\n      selected: true\n      message:\n        type: text\n        data: \"hello {{who}}\"\n";
 
 /// The WebSocket item `w.yml` and its context, the collection directory kept alive.
 pub struct Item {
@@ -233,4 +236,97 @@ async fn plain_ws_through_an_http_proxy_is_refused_before_connecting() {
     );
     assert!(proxy.seen.lines().is_empty());
     assert!(p.seen.lines().is_empty());
+}
+
+#[tokio::test]
+async fn a_saved_message_is_sent_and_its_echo_logged_after_the_opening_events() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let (it, s) = open(&p, "/ws", MESSAGES).await;
+    let seq = s.send_saved(0, &it.ctx).await.expect("sent");
+    let events = until(&s, |e| e.len() == 4).await;
+    assert_eq!(seq, 2);
+    let directions: Vec<WsDirection> = events.iter().map(|e| e.direction).collect();
+    assert_eq!(
+        directions,
+        [
+            WsDirection::Info,
+            WsDirection::Info,
+            WsDirection::Outgoing,
+            WsDirection::Incoming
+        ]
+    );
+    assert_eq!(
+        (&events[0].kind, events[0].data.as_str()),
+        (&WsEventKind::Connecting, p.ws("/ws").as_str())
+    );
+    assert!(
+        matches!(
+            &events[1].kind,
+            WsEventKind::Opened {
+                status: 101,
+                protocol: None,
+                ..
+            }
+        ),
+        "{:?}",
+        events[1]
+    );
+    assert_eq!(events[1].data, "101 Switching Protocols");
+    let sent = WsEventKind::Sent {
+        title: Some("first".to_owned()),
+        message_type: "text".to_owned(),
+    };
+    assert_eq!(
+        (&events[2].kind, events[2].data.as_str(), events[2].size),
+        (&sent, "hello me", 8)
+    );
+    assert_eq!(
+        (&events[3].kind, events[3].data.as_str(), events[3].size),
+        (&WsEventKind::Received { binary: false }, "hello me", 8)
+    );
+    assert_eq!(s.state(), WsState::Open);
+}
+
+#[tokio::test]
+async fn sending_after_the_server_closed_is_refused() {
+    let p = peer(Script::open(Then::Say(vec![Frame::Close(1000, "")]))).await;
+    let (it, s) = open(&p, "/ws", MESSAGES).await;
+    until(&s, closed).await;
+    assert_eq!(
+        s.send_text("late".to_owned(), &it.ctx).await,
+        Err(WsError::Closed)
+    );
+    assert_eq!(s.send_saved(0, &it.ctx).await, Err(WsError::Closed));
+}
+
+#[tokio::test]
+async fn typed_text_resolves_and_an_undefined_variable_sends_nothing() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let (it, s) = open(&p, "/ws", "").await;
+    s.send_text("hi {{who}}".to_owned(), &it.ctx)
+        .await
+        .expect("sent");
+    let err = s
+        .send_text("{{nope}}".to_owned(), &it.ctx)
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&err, WsError::Resolve(ResolveError::UndefinedVariable { name, .. }) if name == "nope"),
+        "{err:?}"
+    );
+    let events = until(&s, |e| {
+        e.iter().any(|e| e.kind == WsEventKind::Error)
+            && e.iter()
+                .any(|e| e.kind == WsEventKind::Received { binary: false })
+    })
+    .await;
+    let error = events
+        .iter()
+        .find(|e| e.kind == WsEventKind::Error)
+        .expect("error event");
+    assert!(error.data.contains("nope"), "{}", error.data);
+    p.seen
+        .until(|l| l.iter().any(|l| l.starts_with("recv: ")))
+        .await;
+    assert_eq!(p.seen.with_prefix("recv: "), vec!["hi me"]);
 }

@@ -12,15 +12,17 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 
+use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::request::RequestFile;
+use crate::resolve::expand_text;
 use crate::session_log::Redactor;
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{
     ClosedBy, EventRing, RING_BYTES, RING_EVENTS, WsBatch, WsDirection, WsEventKind, WsState,
     hex_preview,
 };
-use crate::ws::target::WsOutgoing;
+use crate::ws::target::{WsOutgoing, ws_message};
 
 /// The largest incoming message or frame a session accepts.
 const MAX_INCOMING: usize = 16 << 20;
@@ -210,7 +212,6 @@ pub struct WsSession {
     shared: Arc<Shared>,
     commands: mpsc::Sender<Command>,
     changes: tokio::sync::Mutex<watch::Receiver<u64>>,
-    #[expect(dead_code, reason = "the WebSocket connect reads it")]
     file: RequestFile,
 }
 
@@ -238,6 +239,34 @@ impl WsSession {
             .await
             .map_err(|_| WsError::Closed)?;
         answer.await.unwrap_or(Err(WsError::Closed))
+    }
+
+    /// Resolves `text` against the session's item and sends it as an untitled `text` message.
+    pub async fn send_text(&self, text: String, vars: &VarContext) -> Result<u64, WsError> {
+        let resolved = expand_text(&self.file, vars, &text)
+            .map(|(data, hidden)| WsOutgoing::new(None, "text".to_owned(), data, hidden));
+        self.send_resolved(resolved).await
+    }
+
+    /// Resolves saved message `index` (`ws_message`) and sends it.
+    pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, WsError> {
+        self.send_resolved(ws_message(&self.file, vars, index))
+            .await
+    }
+
+    /// Sends a resolved message, or records why resolving failed and sends nothing.
+    async fn send_resolved(
+        &self,
+        resolved: Result<WsOutgoing, ResolveError>,
+    ) -> Result<u64, WsError> {
+        match resolved {
+            Ok(message) => self.send(message).await,
+            Err(e) => {
+                self.shared
+                    .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
+                Err(WsError::Resolve(e))
+            }
+        }
     }
 
     /// Closes the connection and returns once it is closed; at once if it already is.
