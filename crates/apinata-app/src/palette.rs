@@ -311,7 +311,7 @@ pub struct Availability {
     /// assertions": the active request tab shows a response.
     pub has_response: bool,
     /// "Copy as curl" and "Generate code": the active tab is a request tab, or the tree holds
-    /// focus on one request row, which they then act on.
+    /// focus on one request row, which they then act on; never a WebSocket request.
     pub request_target: bool,
     /// "Convert to GraphQL": the active tab is a saved HTTP request, or from the tree, the
     /// selected request is.
@@ -913,7 +913,10 @@ fn availability_now(
         has_tabs: tabs.is_none_or(|t| t.has_tabs),
         request_tab: tabs.is_none_or(|t| t.request_tab),
         has_response: tabs.is_none_or(|t| t.has_response),
-        request_target: tree_request.is_some() || tabs.is_none_or(|t| t.request_tab),
+        request_target: match tree_request {
+            Some(kind) => kind != RequestKind::Websocket,
+            None => tabs.is_none_or(|t| t.code_target),
+        },
         to_graphql: match tree_request {
             Some(kind) => kind == RequestKind::Http,
             None => tabs.is_none_or(|t| t.to_graphql),

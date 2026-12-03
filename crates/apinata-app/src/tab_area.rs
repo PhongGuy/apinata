@@ -246,6 +246,8 @@ pub(crate) struct TabPaletteFlags {
     pub beautify_query: bool,
     pub has_tabs: bool,
     pub request_tab: bool,
+    // The active tab is a request that curl and generated code can express.
+    pub code_target: bool,
     pub has_response: bool,
     pub to_graphql: bool,
     pub to_http: bool,
@@ -1157,6 +1159,7 @@ impl TabArea {
             beautify_query: editor.is_some_and(|e| e.read(cx).can_beautify_query(cx)),
             has_tabs: active.is_some(),
             request_tab: editor.is_some(),
+            code_target: editor.is_some_and(|e| e.read(cx).kind(cx) != RequestKind::Websocket),
             has_response: editor.is_some_and(|e| {
                 let send = e.read(cx).send_model().read(cx);
                 matches!(send.state(), SendState::Done(r) if r.response.is_some())

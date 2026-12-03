@@ -1607,7 +1607,7 @@ impl RequestEditor {
     }
 
     // The kind of the request shown; HTTP until its snapshot arrives.
-    fn kind(&self, cx: &App) -> RequestKind {
+    pub(crate) fn kind(&self, cx: &App) -> RequestKind {
         self.view(cx).map_or(RequestKind::Http, |v| v.kind)
     }
 
