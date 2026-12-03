@@ -8,7 +8,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use crate::execute::{ExecError, Executor};
 use crate::ws::event::{WsDirection, WsEventKind};
 use crate::ws::session::{Shared, WsOptions, WsSession, spawn, ws_config};
-use crate::ws::target::WsTarget;
+use crate::ws::target::{WsTarget, hidden_values};
 
 impl Executor {
     /// Opens `target`: the handshake through `upgrade_ws`, then a session whose ring starts with
@@ -27,10 +27,7 @@ impl Executor {
 
         // Every value the handshake hid is learned before the first event, so none is ever shown.
         let shared = Shared::new(&options);
-        let request = target.request();
-        let mut hidden = request.sensitive_values().to_vec();
-        hidden.extend_from_slice(request.auth_secrets());
-        hidden.extend_from_slice(request.derived());
+        let mut hidden = hidden_values(target.request());
         hidden.extend_from_slice(response.derived_credentials());
         shared.learn(&hidden);
 
