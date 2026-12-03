@@ -51,6 +51,7 @@ use crate::stream::{HiddenValues, StreamBound, StreamEnd, StreamEvent, StreamOpt
 use crate::subscription::{ack_wait, detect, handshake, socket, unstreamed_limits};
 use crate::timing::{Recorder, SystemResolve, TimedConnect, TimedResolve};
 use crate::trust::normalize_host;
+use crate::ws::upgrade::{Opened, RawUpgrade};
 use crate::wsse;
 
 mod deadline;
@@ -212,6 +213,8 @@ pub(crate) struct SendTag {
     pub(crate) stream: Option<crate::stream::StreamOptions>,
     /// This send's number and how many sends a retrying request may make; `None` without retries.
     pub(crate) attempt: Option<(u32, u32)>,
+    /// Set to upgrade the connection to a raw WebSocket; the opened IO is left in this slot.
+    pub(crate) upgrade: Option<Arc<RawUpgrade>>,
 }
 
 impl Default for SendTag {
@@ -223,6 +226,7 @@ impl Default for SendTag {
             response_tokens: false,
             stream: None,
             attempt: None,
+            upgrade: None,
         }
     }
 }
@@ -424,6 +428,17 @@ pub enum ExecError {
         /// The underlying error.
         message: String,
     },
+    /// The WebSocket handshake was answered but not accepted.
+    #[error("{message}")]
+    #[non_exhaustive]
+    Handshake {
+        /// The handshake URL, redacted.
+        url: String,
+        /// The status of the final answer.
+        status: u16,
+        /// Why it was refused, naming the ws URL.
+        message: String,
+    },
     /// The response's status and headers arrived but the connection failed before the whole
     /// body did. The send still fails; the head is kept so a front end can show it.
     #[error(
@@ -576,6 +591,15 @@ impl ExecError {
     pub fn transport(url: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Transport {
             url: url.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Builds a `Handshake` error: the handshake to `url` ended with `status`, refused as `message`.
+    pub fn handshake(url: impl Into<String>, status: u16, message: impl Into<String>) -> Self {
+        Self::Handshake {
+            url: url.into(),
+            status,
             message: message.into(),
         }
     }
@@ -1224,6 +1248,7 @@ impl Executor {
                 &mut pac,
                 tag.stream.as_ref().map(|options| (options, cancel)),
                 preloaded.as_ref(),
+                tag.upgrade.as_deref(),
             ))
             .await
             .unwrap_or(Err(ExecError::Cancelled));
@@ -1316,6 +1341,7 @@ impl Executor {
         pac: &mut PacSend,
         stream: Option<(&StreamOptions, &CancelHandle)>,
         preloaded: Option<&Preloaded>,
+        raw: Option<&RawUpgrade>,
     ) -> Result<Response, ExecError> {
         // Read the cookie switches once, so every hop of this send follows one policy.
         let store_cookies = self.store_cookies_enabled();
@@ -1344,11 +1370,36 @@ impl Executor {
             _ => None,
         };
         // NTLM's negotiate legs would each carry the upgrade headers, so it is refused up front.
-        if subscription.is_some() && matches!(req.send_auth(), Some(SendAuth::Ntlm { .. })) {
-            return Err(invalid(
-                "NTLM is not supported for subscriptions".to_owned(),
-            ));
+        if matches!(req.send_auth(), Some(SendAuth::Ntlm { .. })) {
+            if subscription.is_some() {
+                return Err(invalid(
+                    "NTLM is not supported for subscriptions".to_owned(),
+                ));
+            }
+            if raw.is_some() {
+                return Err(invalid(
+                    "NTLM is not supported for WebSocket connections".to_owned(),
+                ));
+            }
         }
+        let upgrading = subscription.is_some() || raw.is_some();
+        // A forwarding HTTP proxy drops the upgrade, so plain ws must tunnel or go direct.
+        let through_http_proxy = |url: &Url, proxy: Option<&ResolvedProxy>| {
+            if url.scheme() == "http"
+                && proxy.is_some_and(|p| matches!(p.scheme(), "http" | "https"))
+            {
+                let what = if raw.is_some() {
+                    "connection"
+                } else {
+                    "subscription"
+                };
+                return Err(invalid(format!(
+                    "a ws:// {what} cannot pass through an HTTP proxy; \
+                     use wss:// or bypass the proxy for this host"
+                )));
+            }
+            Ok(())
+        };
         let mut url = Url::parse(req.url())
             .map_err(|e| invalid(format!("{}: {e}", redact_url(req.url()))))?;
         let socket = uds::split(&url).map_err(invalid)?;
@@ -1366,18 +1417,8 @@ impl Executor {
             .await?;
         let mut proxy = self.check_route(&hop_rule, &url, 0, &overrides)?;
         self.check_insecure_hop(req, &url, 0, &overrides, proxy.is_some())?;
-        // A forwarding HTTP proxy drops the upgrade, so plain ws must tunnel or go direct.
-        if subscription.is_some()
-            && url.scheme() == "http"
-            && proxy
-                .as_ref()
-                .is_some_and(|p| matches!(p.scheme(), "http" | "https"))
-        {
-            return Err(invalid(
-                "a ws:// subscription cannot pass through an HTTP proxy; \
-                 use wss:// or bypass the proxy for this host"
-                    .to_owned(),
-            ));
+        if upgrading {
+            through_http_proxy(&url, proxy.as_ref())?;
         }
         confine(req)?;
         // Read on every send, so an edited certificate or key takes effect on the next one;
@@ -1421,16 +1462,10 @@ impl Executor {
             buf.place(&nonce);
             headers.push(("X-WSSE".to_owned(), value));
         }
-        // A subscription's handshake is a bodiless GET carrying the upgrade headers, set before
-        // the hop loop so cookies, auth and signing all see it; its 3xx is never followed.
-        let mut ws_key = None;
-        if subscription.is_some() {
-            let key = handshake::new_key().ok_or_else(|| ExecError::Transport {
-                url: redact_url(url.as_str()),
-                message: "could not create a WebSocket key: the OS random generator failed"
-                    .to_owned(),
-            })?;
-            ws_key = Some(key.clone());
+        // A handshake is a bodiless GET carrying the upgrade headers, set before the hop loop so
+        // cookies, auth and signing all see it; a subscription's 3xx is never followed.
+        let mut ws_key: Option<String> = None;
+        if upgrading {
             method = Method::GET;
             body = Vec::new();
             // The handshake's own upgrade headers replace any the item set, so none goes twice;
@@ -1438,18 +1473,21 @@ impl Executor {
             let pinned = headers
                 .iter()
                 .any(|(n, _)| n.eq_ignore_ascii_case("sec-websocket-protocol"));
-            let upgrade = handshake::upgrade_headers(&key);
+            // The key is a placeholder; every pass of the loop writes a fresh one in place.
+            let upgrade = handshake::upgrade_headers("");
             let names: Vec<&str> = upgrade.iter().map(|(n, _)| n.as_str()).collect();
             drop_headers(&mut headers, &["content-type", "content-length"]);
             drop_headers(&mut headers, &names);
             headers.extend(upgrade);
-            if !pinned {
+            if subscription.is_some() && !pinned {
                 headers.push((
                     "Sec-WebSocket-Protocol".to_owned(),
                     handshake::OFFER.to_owned(),
                 ));
             }
         }
+        // Empty unless upgrading; a raw upgrade's reply must choose one of these.
+        let offered = handshake::offered(&headers);
         let limit = if req.follow_redirects() && subscription.is_none() {
             req.max_redirects()
         } else {
@@ -1463,7 +1501,7 @@ impl Executor {
             rule: hop_rule,
             identity,
             overrides: Arc::clone(&overrides),
-            http1_only: subscription.is_some(),
+            http1_only: upgrading,
             insecure: self.skips_check(req),
             http_version: (self.force_http_version)
                 .or(req.http_version())
@@ -1483,6 +1521,22 @@ impl Executor {
         // Each pass sends one hop; a followable 3xx rewrites the loop state for the next one,
         // anything else becomes the response.
         loop {
+            // Every pass sends a fresh key, so a redirected or digest-retried handshake never
+            // reuses one.
+            if upgrading {
+                let key = handshake::new_key().ok_or_else(|| ExecError::Transport {
+                    url: redact_url(url.as_str()),
+                    message: "could not create a WebSocket key: the OS random generator failed"
+                        .to_owned(),
+                })?;
+                if let Some(slot) = headers
+                    .iter_mut()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("sec-websocket-key"))
+                {
+                    slot.1 = key.clone();
+                }
+                ws_key = Some(key);
+            }
             // Hops pushed from here on are this pass's, NTLM legs included.
             let first_new_hop = buf.hops.len();
             left_origin |= !uds::same_origin(&url, &first_url);
@@ -1871,17 +1925,80 @@ impl Executor {
                 .then(|| {
                     handshake::check_reply(ws_key.as_deref().unwrap_or_default(), &hop_headers)
                 });
+            // A raw upgrade's 101 is judged against the key and the subprotocols it offered.
+            let raw_reply =
+                (raw.is_some() && challenge.is_none() && status == StatusCode::SWITCHING_PROTOCOLS)
+                    .then(|| {
+                        handshake::check_raw_reply(
+                            ws_key.as_deref().unwrap_or_default(),
+                            &offered,
+                            &hop_headers,
+                        )
+                    });
+            // A refusal that is not a 101 names the status, and where a redirect pointed.
+            let why = || {
+                let mut why = status.to_string();
+                if let Some(location) = hop_headers.get("location") {
+                    why.push_str(&format!(
+                        " (Location: {})",
+                        redact_url(&String::from_utf8_lossy(location.as_bytes()))
+                    ));
+                }
+                why
+            };
             let read = match (stream, &subscription) {
+                // A raw upgrade's final answer that is not a 101 is its refusal; a followable
+                // redirect and a digest challenge fall through to the plain read.
+                _ if raw.is_some()
+                    && challenge.is_none()
+                    && next.is_none()
+                    && status != StatusCode::SWITCHING_PROTOCOLS =>
+                {
+                    let why = why();
+                    let read = leg
+                        .run(read_body(
+                            WireBody::new(res, decode_coding),
+                            self.max_body_bytes,
+                        ))
+                        .await
+                        .ok_or_else(timed_out)?
+                        .map_err(|f| body_fail(f, status, &hop_headers))?;
+                    BodyRead {
+                        end: Some(refused(why)),
+                        ..read
+                    }
+                }
+                _ if let Some(Err(why)) = &raw_reply => BodyRead {
+                    bytes: Vec::new(),
+                    size: 0,
+                    encoded_size: None,
+                    truncated: false,
+                    end: Some(refused(why.clone())),
+                    file: None,
+                },
+                _ if let (Some(slot), Some(Ok(protocol))) = (raw, &raw_reply) => {
+                    let io = leg
+                        .run(res.upgrade())
+                        .await
+                        .ok_or_else(timed_out)?
+                        .map_err(transport)?;
+                    slot.put(Opened {
+                        io,
+                        protocol: protocol.clone(),
+                    });
+                    BodyRead {
+                        bytes: Vec::new(),
+                        size: 0,
+                        encoded_size: None,
+                        truncated: false,
+                        end: None,
+                        file: None,
+                    }
+                }
                 (_, Some(_))
                     if challenge.is_none() && status != StatusCode::SWITCHING_PROTOCOLS =>
                 {
-                    let mut why = status.to_string();
-                    if let Some(location) = hop_headers.get("location") {
-                        why.push_str(&format!(
-                            " (Location: {})",
-                            redact_url(&String::from_utf8_lossy(location.as_bytes()))
-                        ));
-                    }
+                    let why = why();
                     let read = leg
                         .run(read_body(
                             WireBody::new(res, decode_coding),
@@ -2141,6 +2258,9 @@ impl Executor {
                 )
                 .await?;
             proxy = self.check_route(&next_rule, &next, followed as usize, &overrides)?;
+            if raw.is_some() {
+                through_http_proxy(&next, proxy.as_ref())?;
+            }
             let proxied = proxy.is_some();
             self.check_insecure_hop(req, &next, followed as usize, &overrides, proxied)?;
             let next_socket = uds::split(&next)

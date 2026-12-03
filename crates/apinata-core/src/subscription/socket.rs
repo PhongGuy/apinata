@@ -279,7 +279,10 @@ fn write(
 }
 
 /// Sends a close frame with `code` and waits briefly for the server's reply.
-async fn close<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>, code: u16) {
+pub(crate) async fn close<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    code: u16,
+) {
     let frame = CloseFrame {
         code: CloseCode::from(code),
         reason: "".into(),
@@ -290,7 +293,7 @@ async fn close<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>, c
 }
 
 /// Reads what is left so a queued close reply is flushed, for at most `CLOSE_WAIT`.
-async fn drain<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>) {
+pub(crate) async fn drain<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>) {
     let rest = async { while let Some(Ok(_)) = ws.next().await {} };
     let _ = tokio::time::timeout(CLOSE_WAIT, rest).await;
 }

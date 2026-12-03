@@ -68,6 +68,7 @@ fn is_refusal(error: &ExecError) -> bool {
         | ExecError::Connect { .. }
         | ExecError::Proxy { .. }
         | ExecError::Transport { .. }
+        | ExecError::Handshake { .. }
         | ExecError::BodyCut { .. }
         | ExecError::File { .. }
         | ExecError::Cancelled
@@ -114,6 +115,7 @@ fn exec_text(error: &ExecError) -> String {
         | ExecError::Connect { url, .. }
         | ExecError::Proxy { url, .. }
         | ExecError::Transport { url, .. }
+        | ExecError::Handshake { url, .. }
         | ExecError::BodyCut { url, .. } => url,
         ExecError::HostNotAllowed { .. }
         | ExecError::ProxyNotAllowed { .. }

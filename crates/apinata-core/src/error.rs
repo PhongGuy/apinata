@@ -162,6 +162,18 @@ pub enum ResolveError {
         /// The request's kind.
         kind: RequestKind,
     },
+    /// The request is not a WebSocket item, so it has no connection to open.
+    #[error("{} requests cannot be opened as WebSocket connections", kind.label())]
+    NotWebsocket {
+        /// The request's kind.
+        kind: RequestKind,
+    },
+    /// No saved WebSocket message sits at this index.
+    #[error("there is no message at index {index}")]
+    NoMessage {
+        /// The zero-based index asked for.
+        index: usize,
+    },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
     UnsupportedBody {

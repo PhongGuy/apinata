@@ -50,6 +50,57 @@ pub(crate) fn accept_for(key: &str) -> String {
     STANDARD.encode(sha1::Sha1::digest(format!("{key}{GUID}").as_bytes()))
 }
 
+/// Every `Sec-WebSocket-Protocol` value in `headers`, split on commas, trimmed, empties dropped.
+pub(crate) fn offered(headers: &[(String, String)]) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-protocol"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Neither handshake offers an extension, so any the server names is a refusal.
+fn check_extensions(headers: &HeaderMap) -> Result<(), String> {
+    match headers.get("sec-websocket-extensions") {
+        Some(value) => Err(format!(
+            "the server chose extension {:?}, which was not offered",
+            String::from_utf8_lossy(value.as_bytes()).trim()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Judges a raw upgrade's 101: the accept must match, no extension may be named, and the
+/// chosen subprotocol must be one offered (none only when none was offered). Ok holds it.
+pub(crate) fn check_raw_reply(
+    key: &str,
+    offered: &[String],
+    headers: &HeaderMap,
+) -> Result<Option<String>, String> {
+    let accept = headers
+        .get("sec-websocket-accept")
+        .and_then(|v| v.to_str().ok());
+    if accept != Some(accept_for(key).as_str()) {
+        return Err("Sec-WebSocket-Accept does not match".to_owned());
+    }
+    check_extensions(headers)?;
+    let chosen = headers
+        .get("sec-websocket-protocol")
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_owned())
+        .filter(|name| !name.is_empty());
+    match chosen {
+        Some(name) if offered.contains(&name) => Ok(Some(name)),
+        Some(name) => Err(format!(
+            "the server chose subprotocol {name:?}, which was not offered"
+        )),
+        None if offered.is_empty() => Ok(None),
+        None => Err("the server chose no subprotocol".to_owned()),
+    }
+}
+
 /// The GraphQL-over-WebSocket protocol a socket speaks, as the server's reply chose it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Codec {
@@ -68,6 +119,7 @@ pub(crate) fn check_reply(key: &str, headers: &HeaderMap) -> Result<Codec, Strin
     if accept != Some(accept_for(key).as_str()) {
         return Err("Sec-WebSocket-Accept does not match".to_owned());
     }
+    check_extensions(headers)?;
     match headers
         .get("sec-websocket-protocol")
         .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_owned())
@@ -127,5 +179,85 @@ mod tests {
             reply(None),
             Err("the server chose no subprotocol".to_owned())
         );
+    }
+
+    /// A 101's headers carrying the right accept for `key`, plus `rows`.
+    fn reply_with(key: &str, rows: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "sec-websocket-accept",
+            accept_for(key).parse().expect("value"),
+        );
+        for (name, value) in rows {
+            h.append(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).expect("name"),
+                value.parse().expect("value"),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn a_raw_reply_names_an_offered_subprotocol_or_none() {
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let offered = vec!["chat".to_owned(), "superchat".to_owned()];
+        let chose = |p: &str| reply_with(key, &[("sec-websocket-protocol", p)]);
+        assert_eq!(
+            check_raw_reply(key, &offered, &chose("superchat")),
+            Ok(Some("superchat".to_owned()))
+        );
+        assert_eq!(check_raw_reply(key, &[], &reply_with(key, &[])), Ok(None));
+        let unoffered = |p: &str| {
+            Err(format!(
+                "the server chose subprotocol \"{p}\", which was not offered"
+            ))
+        };
+        assert_eq!(
+            check_raw_reply(key, &offered, &chose("other")),
+            unoffered("other")
+        );
+        assert_eq!(check_raw_reply(key, &[], &chose("chat")), unoffered("chat"));
+        assert_eq!(
+            check_raw_reply(key, &offered, &reply_with(key, &[])),
+            Err("the server chose no subprotocol".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_forged_accept_or_any_extension_is_refused() {
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let mut forged = reply_with(key, &[]);
+        forged.insert("sec-websocket-accept", "Zm9yZ2Vk".parse().expect("value"));
+        assert_eq!(
+            check_raw_reply(key, &[], &forged),
+            Err("Sec-WebSocket-Accept does not match".to_owned())
+        );
+        let refusal = "the server chose extension \"permessage-deflate\", which was not offered";
+        let deflate = reply_with(key, &[("sec-websocket-extensions", "permessage-deflate")]);
+        assert_eq!(check_raw_reply(key, &[], &deflate), Err(refusal.to_owned()));
+        let subscription = reply_with(
+            key,
+            &[
+                ("sec-websocket-protocol", "graphql-ws"),
+                ("sec-websocket-extensions", "permessage-deflate"),
+            ],
+        );
+        assert_eq!(
+            check_reply(key, &subscription).map(|_| ()),
+            Err(refusal.to_owned())
+        );
+    }
+
+    #[test]
+    fn the_offer_is_every_protocol_header_split_on_commas() {
+        let headers = vec![
+            (
+                "Sec-WebSocket-Protocol".to_owned(),
+                "chat, superchat ,".to_owned(),
+            ),
+            ("x-other".to_owned(), "a, b".to_owned()),
+            ("sec-websocket-protocol".to_owned(), "v2".to_owned()),
+        ];
+        assert_eq!(offered(&headers), vec!["chat", "superchat", "v2"]);
     }
 }

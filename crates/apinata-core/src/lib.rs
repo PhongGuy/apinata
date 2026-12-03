@@ -143,6 +143,7 @@ mod url_password;
 mod variable_set;
 pub mod watch;
 mod workspace_file;
+mod ws;
 mod ws_edit;
 mod wsse;
 mod xml_filter;
@@ -366,5 +367,8 @@ pub use variable_set::{ScopedVariable, VarScope, VariableInfo, VariableSet};
 pub use workspace_file::{
     WorkspaceCollection, WorkspaceError, WorkspaceFile, WorkspaceSpec, is_workspace_dir,
 };
+pub use ws::event::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind, WsState};
+pub use ws::session::{WsError, WsOptions, WsSession};
+pub use ws::target::{WsOutgoing, WsTarget, prepare_ws, ws_message};
 pub use ws_edit::{WsMessage, WsSettings};
 pub use xml_filter::{ParsedXml, XmlFilter, filter_xml};

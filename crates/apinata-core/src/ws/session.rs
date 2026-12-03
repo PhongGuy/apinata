@@ -1,0 +1,770 @@
+//! The handle a shell holds on a live WebSocket session.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use bytes::Bytes;
+use futures_util::{SinkExt as _, StreamExt as _};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{self, Message};
+
+use crate::error::ResolveError;
+use crate::request::RequestFile;
+use crate::subscription::socket::{close, drain};
+use crate::ws::event::{
+    ClosedBy, EventRing, RING_BYTES, RING_EVENTS, WsBatch, WsDirection, WsEventKind, WsState,
+    hex_preview,
+};
+use crate::ws::target::WsOutgoing;
+
+/// The largest incoming message or frame a session accepts.
+const MAX_INCOMING: usize = 16 << 20;
+
+/// Bounds of a session: how much of its event log is kept and how long a send may take.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WsOptions {
+    max_events: usize,
+    max_bytes: usize,
+    send_wait: Duration,
+}
+
+impl WsOptions {
+    /// Keeps 10,000 events or 32 MiB, and gives a send 10 seconds.
+    pub fn new() -> WsOptions {
+        WsOptions {
+            max_events: RING_EVENTS,
+            max_bytes: RING_BYTES,
+            send_wait: Duration::from_secs(10),
+        }
+    }
+
+    /// Keeps at most `max_events` events and `max_bytes` bytes of them.
+    pub fn ring(mut self, max_events: usize, max_bytes: usize) -> WsOptions {
+        self.max_events = max_events;
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    /// Closes the connection when a send takes longer than `wait`.
+    pub fn send_timeout(mut self, wait: Duration) -> WsOptions {
+        self.send_wait = wait;
+        self
+    }
+}
+
+impl Default for WsOptions {
+    fn default() -> WsOptions {
+        WsOptions::new()
+    }
+}
+
+/// Why a session operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum WsError {
+    /// The connection is gone.
+    #[error("the WebSocket connection is closed")]
+    Closed,
+    /// A send outlasted the send timeout, which ends the connection.
+    #[error("the send did not finish within {ms} ms, so the connection was closed")]
+    TimedOut {
+        /// The timeout in milliseconds.
+        ms: u64,
+    },
+    /// The message could not be resolved.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+}
+
+/// What the handle asks of the task that owns the socket.
+pub(crate) enum Command {
+    Send {
+        outgoing: WsOutgoing,
+        reply: oneshot::Sender<Result<u64, WsError>>,
+    },
+    Close,
+}
+
+/// The state the socket task writes and every handle reads.
+pub(crate) struct Shared {
+    ring: Mutex<EventRing>,
+    state: Mutex<WsState>,
+    /// Bumped on every record and state change, so waiters wake.
+    version: watch::Sender<u64>,
+}
+
+impl Shared {
+    /// An open session with an empty ring bounded by `options`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the WebSocket connect calls it")
+    )]
+    pub(crate) fn new(options: &WsOptions) -> Arc<Shared> {
+        Arc::new(Shared {
+            ring: Mutex::new(EventRing::new(options.max_events, options.max_bytes)),
+            state: Mutex::new(WsState::Open),
+            version: watch::Sender::new(0),
+        })
+    }
+
+    /// Records an event stamped now and returns its seq.
+    pub(crate) fn record(
+        &self,
+        direction: WsDirection,
+        kind: WsEventKind,
+        data: String,
+        size: u64,
+    ) -> u64 {
+        self.record_at(SystemTime::now(), direction, kind, data, size)
+    }
+
+    /// Records an event stamped `at` and returns its seq.
+    pub(crate) fn record_at(
+        &self,
+        at: SystemTime,
+        direction: WsDirection,
+        kind: WsEventKind,
+        data: String,
+        size: u64,
+    ) -> u64 {
+        let seq = self
+            .ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(at, direction, kind, data, size);
+        self.bump();
+        seq
+    }
+
+    pub(crate) fn set_state(&self, state: WsState) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
+        self.bump();
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.version.subscribe()
+    }
+
+    fn state(&self) -> WsState {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bump(&self) {
+        self.version.send_modify(|v| *v = v.wrapping_add(1));
+    }
+}
+
+/// A live WebSocket connection: send messages, close it, and read its event log.
+#[non_exhaustive]
+pub struct WsSession {
+    shared: Arc<Shared>,
+    commands: mpsc::Sender<Command>,
+    changes: tokio::sync::Mutex<watch::Receiver<u64>>,
+    #[expect(dead_code, reason = "the WebSocket connect reads it")]
+    file: RequestFile,
+}
+
+impl std::fmt::Debug for WsSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsSession")
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WsSession {
+    /// Sends `message` and returns the seq of its `Sent` event.
+    ///
+    /// Fails with [`WsError::Closed`] when the connection is gone, and with
+    /// [`WsError::TimedOut`] when the send outlasted the send timeout.
+    pub async fn send(&self, message: WsOutgoing) -> Result<u64, WsError> {
+        let (reply, answer) = oneshot::channel();
+        let command = Command::Send {
+            outgoing: message,
+            reply,
+        };
+        self.commands
+            .send(command)
+            .await
+            .map_err(|_| WsError::Closed)?;
+        answer.await.unwrap_or(Err(WsError::Closed))
+    }
+
+    /// Closes the connection and returns once it is closed; at once if it already is.
+    pub async fn close(&self) {
+        // Subscribe before asking, so the task's state change cannot slip past unseen.
+        let mut rx = self.shared.subscribe();
+        if self.commands.send(Command::Close).await.is_err() {
+            return;
+        }
+        while self.state() != WsState::Closed {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The retained events with seq at least `seq`, and how many of those were evicted.
+    pub fn events_since(&self, seq: u64) -> WsBatch {
+        self.shared
+            .ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .since(seq)
+    }
+
+    /// Wakes on any record or state change since the last return; at once once Closed.
+    /// Waiters on one handle serialise: each call holds the handle's receiver until it returns.
+    pub async fn changed(&self) {
+        let mut rx = self.changes.lock().await;
+        // Once closed nothing more can happen, so a waiter must not sleep forever.
+        if self.state() == WsState::Closed {
+            rx.borrow_and_update();
+            return;
+        }
+        let _ = rx.changed().await;
+    }
+
+    /// The connection's lifecycle state.
+    pub fn state(&self) -> WsState {
+        self.shared.state()
+    }
+}
+
+/// The handle over `shared`; its change receiver is subscribed here, before any task runs.
+pub(crate) fn handle(
+    shared: Arc<Shared>,
+    commands: mpsc::Sender<Command>,
+    file: RequestFile,
+) -> WsSession {
+    let changes = tokio::sync::Mutex::new(shared.subscribe());
+    WsSession {
+        shared,
+        commands,
+        changes,
+        file,
+    }
+}
+
+/// Incoming messages and frames capped at 16 MiB.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the WebSocket connect calls it")
+)]
+pub(crate) fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_INCOMING))
+        .max_frame_size(Some(MAX_INCOMING))
+}
+
+/// Spawns the task that owns `ws` and returns its handle (built with `handle`).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the WebSocket connect calls it")
+)]
+pub(crate) fn spawn<S>(
+    ws: WebSocketStream<S>,
+    shared: Arc<Shared>,
+    file: RequestFile,
+    keep_alive: Option<Duration>,
+    options: &WsOptions,
+) -> WsSession
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    // The handle subscribes before the task starts, so no event can predate its receiver.
+    let (commands, rx) = mpsc::channel(16);
+    let session = handle(Arc::clone(&shared), commands, file);
+    // The guard exists before the task does, so even a task dropped unpolled marks Closed.
+    let closed = ClosedOnExit(shared);
+    tokio::spawn(run(ws, closed, rx, keep_alive, options.send_wait));
+    session
+}
+
+/// Marks the session Closed when the socket task ends by any path, a panic included,
+/// so `close()` and `changed()` never wait on a task that is gone.
+struct ClosedOnExit(Arc<Shared>);
+
+impl Drop for ClosedOnExit {
+    fn drop(&mut self) {
+        self.0.set_state(WsState::Closed);
+    }
+}
+
+/// Owns the socket: serves the handle's commands, pings on `keep_alive`, records every
+/// message, and ends with exactly one `Closed` event.
+async fn run<S: AsyncRead + AsyncWrite + Unpin>(
+    mut ws: WebSocketStream<S>,
+    closed: ClosedOnExit,
+    mut commands: mpsc::Receiver<Command>,
+    keep_alive: Option<Duration>,
+    send_wait: Duration,
+) {
+    let shared = &closed.0;
+    let mut ping = keep_alive.map(|every| tokio::time::interval_at(Instant::now() + every, every));
+    let (code, reason, by) = loop {
+        tokio::select! {
+            command = commands.recv() => match command {
+                // A close, or every handle gone: a normal close that waits briefly for the reply.
+                None | Some(Command::Close) => {
+                    shared.set_state(WsState::Closing);
+                    close(&mut ws, 1000).await;
+                    break (Some(1000), String::new(), ClosedBy::Client);
+                }
+                Some(Command::Send { outgoing, reply }) => {
+                    let frame = Message::text(outgoing.data().to_owned());
+                    match tokio::time::timeout(send_wait, ws.send(frame)).await {
+                        Ok(Ok(())) => {
+                            let kind = WsEventKind::Sent {
+                                title: outgoing.title().map(str::to_owned),
+                                message_type: outgoing.message_type().to_owned(),
+                            };
+                            let size = outgoing.data().len() as u64;
+                            let data = outgoing.data().to_owned();
+                            let seq = shared.record(WsDirection::Outgoing, kind, data, size);
+                            let _ = reply.send(Ok(seq));
+                        }
+                        Ok(Err(_)) => {
+                            let _ = reply.send(Err(WsError::Closed));
+                            break (None, String::new(), ClosedBy::Dropped);
+                        }
+                        // A peer that stopped reading would stall every later send, so give up.
+                        Err(_) => {
+                            let ms = u64::try_from(send_wait.as_millis()).unwrap_or(u64::MAX);
+                            let text = format!("send timed out after {ms} ms; closing");
+                            shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                            let _ = reply.send(Err(WsError::TimedOut { ms }));
+                            break (None, String::new(), ClosedBy::Client);
+                        }
+                    }
+                }
+            },
+            () = async {
+                match ping.as_mut() {
+                    Some(every) => {
+                        every.tick().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                let sent = tokio::time::timeout(send_wait, ws.send(Message::Ping(Bytes::new()))).await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    let text = "the keepalive ping could not be sent".to_owned();
+                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                    break (None, String::new(), ClosedBy::Dropped);
+                }
+            }
+            next = ws.next() => match next {
+                Some(Ok(Message::Text(text))) => {
+                    let size = text.len() as u64;
+                    let kind = WsEventKind::Received { binary: false };
+                    shared.record(WsDirection::Incoming, kind, text.as_str().to_owned(), size);
+                }
+                Some(Ok(Message::Binary(bytes))) => {
+                    let kind = WsEventKind::Received { binary: true };
+                    shared.record(WsDirection::Incoming, kind, hex_preview(&bytes), bytes.len() as u64);
+                }
+                // tungstenite queues the close reply; draining flushes it.
+                Some(Ok(Message::Close(frame))) => {
+                    drain(&mut ws).await;
+                    break match frame {
+                        Some(f) => (Some(u16::from(f.code)), f.reason.as_str().to_owned(), ClosedBy::Server),
+                        None => (None, String::new(), ClosedBy::Server),
+                    };
+                }
+                Some(Ok(_)) => {}
+                Some(Err(tungstenite::Error::Capacity(_))) => {
+                    let text = "the server sent a message over the 16 MiB limit".to_owned();
+                    shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+                    break (None, String::new(), ClosedBy::Dropped);
+                }
+                None | Some(Err(_)) => break (None, String::new(), ClosedBy::Dropped),
+            },
+        }
+    };
+    let kind = WsEventKind::Closed {
+        code,
+        reason: reason.clone(),
+        by,
+    };
+    shared.record(WsDirection::Info, kind, reason, 0);
+    drop(closed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ws::event::{WsDirection, WsEvent, WsEventKind};
+
+    fn ws_file() -> RequestFile {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("w.yml");
+        let text = "info:\n  name: w\n  type: websocket\nwebsocket:\n  url: ws://127.0.0.1:1/\n";
+        std::fs::write(&path, text).expect("write");
+        RequestFile::load(&path).expect("loads")
+    }
+
+    fn received(shared: &Shared, data: &str) -> u64 {
+        let kind = WsEventKind::Received { binary: false };
+        shared.record(
+            WsDirection::Incoming,
+            kind,
+            data.to_owned(),
+            data.len() as u64,
+        )
+    }
+
+    fn outgoing(data: &str) -> WsOutgoing {
+        WsOutgoing::new(None, "text".to_owned(), data.to_owned(), Vec::new())
+    }
+
+    /// A handle with no socket task: the test plays the task through the receiver.
+    fn detached(options: &WsOptions) -> (WsSession, Arc<Shared>, mpsc::Receiver<Command>) {
+        let shared = Shared::new(options);
+        let (commands, rx) = mpsc::channel(16);
+        (handle(Arc::clone(&shared), commands, ws_file()), shared, rx)
+    }
+
+    #[test]
+    fn options_default_to_the_spec_bounds_and_a_ten_second_send() {
+        let o = WsOptions::new();
+        assert_eq!(
+            (o.max_events, o.max_bytes, o.send_wait),
+            (RING_EVENTS, RING_BYTES, Duration::from_secs(10))
+        );
+        let o = WsOptions::default()
+            .ring(3, 99)
+            .send_timeout(Duration::from_millis(5));
+        assert_eq!(
+            (o.max_events, o.max_bytes, o.send_wait),
+            (3, 99, Duration::from_millis(5))
+        );
+    }
+
+    #[test]
+    fn incoming_messages_and_frames_are_capped_at_16_mib() {
+        let config = ws_config();
+        assert_eq!(
+            (config.max_message_size, config.max_frame_size),
+            (Some(16 << 20), Some(16 << 20))
+        );
+    }
+
+    #[tokio::test]
+    async fn events_since_reads_the_ring_with_the_option_bounds() {
+        let (s, shared, _rx) = detached(&WsOptions::new().ring(3, 1 << 20));
+        for n in 0..5 {
+            received(&shared, &n.to_string());
+        }
+        let all = s.events_since(0);
+        assert_eq!((all.events.len(), all.dropped), (3, 2));
+        assert_eq!(s.events_since(4).events[0].data, "4");
+        assert_eq!(s.state(), WsState::Open);
+    }
+
+    #[tokio::test]
+    async fn record_at_keeps_the_given_time() {
+        let (s, shared, _rx) = detached(&WsOptions::new());
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(7);
+        shared.record_at(
+            at,
+            WsDirection::Info,
+            WsEventKind::Connecting,
+            "ws://x/".to_owned(),
+            0,
+        );
+        let events: Vec<WsEvent> = s.events_since(0).events;
+        assert_eq!((events[0].at, events[0].seq), (at, 0));
+    }
+
+    #[tokio::test]
+    async fn changed_wakes_on_an_event_and_returns_at_once_once_closed() {
+        let (s, shared, _rx) = detached(&WsOptions::new());
+        let waiter = async {
+            s.changed().await;
+            s.events_since(0).events.len()
+        };
+        let (n, _) = tokio::join!(waiter, async {
+            tokio::task::yield_now().await;
+            received(&shared, "a")
+        });
+        assert_eq!(n, 1);
+        shared.set_state(WsState::Closed);
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(1), s.changed())
+                .await
+                .expect("returns at once once closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn send_hands_the_message_to_the_task_and_returns_its_reply() {
+        let (s, _shared, mut rx) = detached(&WsOptions::new());
+        let task = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(Command::Send { outgoing, reply }) => {
+                    let _ = reply.send(Ok(7));
+                    outgoing.data().to_owned()
+                }
+                _ => panic!("expected a send"),
+            }
+        });
+        assert_eq!(s.send(outgoing("hi")).await, Ok(7));
+        assert_eq!(task.await.expect("task"), "hi");
+    }
+
+    #[tokio::test]
+    async fn without_a_task_send_is_closed_and_close_returns_at_once() {
+        let (s, _shared, rx) = detached(&WsOptions::new());
+        drop(rx);
+        assert_eq!(s.send(outgoing("hi")).await, Err(WsError::Closed));
+        tokio::time::timeout(Duration::from_secs(1), s.close())
+            .await
+            .expect("close returns at once");
+    }
+
+    #[tokio::test]
+    async fn close_waits_for_the_task_to_report_closed() {
+        let (s, shared, mut rx) = detached(&WsOptions::new());
+        tokio::spawn(async move {
+            if let Some(Command::Close) = rx.recv().await {
+                tokio::task::yield_now().await;
+                shared.set_state(WsState::Closed);
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(1), s.close())
+            .await
+            .expect("closed");
+        assert_eq!(s.state(), WsState::Closed);
+    }
+
+    use crate::ws::event::ClosedBy;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::DuplexStream;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
+
+    type Server = WebSocketStream<DuplexStream>;
+
+    async fn pair(
+        buffer: usize,
+        keep_alive: Option<Duration>,
+        options: WsOptions,
+    ) -> (WsSession, Server) {
+        let (client, server) = tokio::io::duplex(buffer);
+        let client =
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(ws_config())).await;
+        let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let shared = Shared::new(&options);
+        (
+            spawn(client, shared, ws_file(), keep_alive, &options),
+            server,
+        )
+    }
+
+    fn text(data: &str) -> WsOutgoing {
+        WsOutgoing::new(
+            Some("m".to_owned()),
+            "text".to_owned(),
+            data.to_owned(),
+            Vec::new(),
+        )
+    }
+
+    /// The events once `done` holds; a minute of virtual time without it fails the test.
+    async fn until(s: &WsSession, done: impl Fn(&[WsEvent]) -> bool) -> Vec<WsEvent> {
+        let wait = async {
+            loop {
+                let events = s.events_since(0).events;
+                if done(&events) {
+                    return events;
+                }
+                s.changed().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), wait)
+            .await
+            .expect("condition within 60 s")
+    }
+
+    fn closed(events: &[WsEvent]) -> bool {
+        matches!(
+            events.last().map(|e| &e.kind),
+            Some(WsEventKind::Closed { .. })
+        )
+    }
+
+    /// Reads the server side until it ends; the close code the client sent, if any.
+    fn serve(mut server: Server) -> tokio::task::JoinHandle<Option<u16>> {
+        tokio::spawn(async move {
+            let mut code = None;
+            while let Some(Ok(m)) = server.next().await {
+                if let Message::Close(Some(f)) = m {
+                    code = Some(u16::from(f.code));
+                }
+            }
+            code
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sends_and_frames_become_events() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        let seq = s.send(text("hello")).await.expect("sent");
+        assert_eq!(
+            server.next().await.expect("frame").expect("ok"),
+            Message::text("hello")
+        );
+        server.send(Message::text("hi")).await.expect("text");
+        server
+            .send(Message::binary(vec![0xde, 0xad]))
+            .await
+            .expect("binary");
+        let events = until(&s, |e| e.len() == 3).await;
+        assert_eq!(events[0].seq, seq);
+        let sent = WsEventKind::Sent {
+            title: Some("m".to_owned()),
+            message_type: "text".to_owned(),
+        };
+        assert_eq!(
+            (
+                events[0].direction,
+                &events[0].kind,
+                events[0].data.as_str(),
+                events[0].size
+            ),
+            (WsDirection::Outgoing, &sent, "hello", 5)
+        );
+        assert_eq!(
+            (&events[1].kind, events[1].data.as_str(), events[1].size),
+            (&WsEventKind::Received { binary: false }, "hi", 2)
+        );
+        assert_eq!(
+            (&events[2].kind, events[2].data.as_str(), events[2].size),
+            (&WsEventKind::Received { binary: true }, "de ad", 2)
+        );
+        assert_eq!(s.state(), WsState::Open);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keepalive_pings_at_the_interval_and_not_without_one() {
+        for (keep_alive, want) in [(Some(Duration::from_secs(1)), 3), (None, 0)] {
+            let (s, mut server) = pair(1 << 16, keep_alive, WsOptions::new()).await;
+            let pings = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&pings);
+            tokio::spawn(async move {
+                while let Some(Ok(m)) = server.next().await {
+                    if m.is_ping() {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            assert_eq!(pings.load(Ordering::SeqCst), want, "{keep_alive:?}");
+            drop(s);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stops_reading_times_the_send_out_and_closes() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(10));
+        let (s, _server) = pair(1024, None, options).await;
+        let started = tokio::time::Instant::now();
+        let err = s
+            .send(text(&"x".repeat(64 * 1024)))
+            .await
+            .expect_err("stalled");
+        assert_eq!(err, WsError::TimedOut { ms: 10_000 });
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(10) && waited < Duration::from_secs(11),
+            "{waited:?}"
+        );
+        let events = until(&s, closed).await;
+        let n = events.len();
+        assert_eq!(events[n - 2].kind, WsEventKind::Error);
+        assert_eq!(events[n - 2].data, "send timed out after 10000 ms; closing");
+        assert!(matches!(
+            &events[n - 1].kind,
+            WsEventKind::Closed {
+                code: None,
+                by: ClosedBy::Client,
+                ..
+            }
+        ));
+        assert_eq!(s.state(), WsState::Closed);
+        assert_eq!(s.send(text("late")).await, Err(WsError::Closed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_servers_close_and_a_dropped_connection_end_the_session() {
+        let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
+        let frame = CloseFrame {
+            code: CloseCode::from(4001),
+            reason: "bye".into(),
+        };
+        server.close(Some(frame)).await.expect("close");
+        let events = until(&s, closed).await;
+        let last = events.last().expect("closed");
+        let want = WsEventKind::Closed {
+            code: Some(4001),
+            reason: "bye".to_owned(),
+            by: ClosedBy::Server,
+        };
+        assert_eq!((&last.kind, last.data.as_str()), (&want, "bye"));
+        assert_eq!(s.state(), WsState::Closed);
+
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        drop(server);
+        let events = until(&s, closed).await;
+        let want = WsEventKind::Closed {
+            code: None,
+            reason: String::new(),
+            by: ClosedBy::Dropped,
+        };
+        assert_eq!(events.last().expect("closed").kind, want);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_and_drop_both_send_a_normal_close() {
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        let seen = serve(server);
+        s.close().await;
+        assert_eq!(s.state(), WsState::Closed);
+        let want = WsEventKind::Closed {
+            code: Some(1000),
+            reason: String::new(),
+            by: ClosedBy::Client,
+        };
+        assert_eq!(s.events_since(0).events.last().expect("closed").kind, want);
+        assert_eq!(seen.await.expect("server"), Some(1000));
+
+        let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
+        let seen = serve(server);
+        drop(s);
+        assert_eq!(seen.await.expect("server"), Some(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_socket_task_that_panics_still_leaves_the_session_closed() {
+        let (s, shared, _rx) = detached(&WsOptions::new());
+        let task = tokio::spawn(async move {
+            let _closed = ClosedOnExit(shared);
+            panic!("the socket task died");
+        });
+        assert!(task.await.expect_err("panicked").is_panic());
+        assert_eq!(s.state(), WsState::Closed);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            s.changed().await;
+            s.close().await;
+        })
+        .await
+        .expect("waiters return once closed");
+    }
+}
