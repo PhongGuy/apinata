@@ -171,3 +171,72 @@ fn the_scripts_strip_shows_for_any_phase_in_every_section(cx: &mut TestAppContex
     let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
     assert!(!has(cx, win, "ws-scripts-note"), "blank code is no script");
 }
+
+#[gpui_kit::test]
+fn a_reload_that_changes_the_kind_moves_to_a_section_of_the_new_kind(cx: &mut TestAppContext) {
+    use apinata_app::command::Command;
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let path = col.path().join("echo.yml");
+    let mut reload = |cx: &mut TestAppContext, text: &str| {
+        std::fs::write(&path, text).unwrap();
+        ws.update(cx, |w, cx| {
+            w.send(&root, Command::Reload(vec![path.clone()]), cx)
+        });
+        cx.run_until_parked();
+    };
+    reload(cx, &request("echo", "http://x/1"));
+    assert_eq!(editor.read_with(cx, |e, _| e.section()), Section::Params);
+    assert!(has(cx, win, "params"), "the HTTP tab draws its params");
+    assert!(!has(cx, win, "ws-messages"));
+    reload(cx, ECHO);
+    assert_eq!(editor.read_with(cx, |e, _| e.section()), Section::Messages);
+    assert!(
+        has(cx, win, "ws-messages"),
+        "the WebSocket tab draws its messages"
+    );
+    assert!(!has(cx, win, "params"));
+}
+
+#[gpui_kit::test]
+fn a_websocket_tab_offers_no_generate_code(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    assert!(!has(cx, win, "generate-code-button"));
+    let (win, _editor) = editor_for(cx, &ws, &root, "a.yml", false);
+    assert!(has(cx, win, "generate-code-button"));
+}
+
+#[gpui_kit::test]
+fn snippets_and_schema_tests_leave_a_websocket_tab_alone(cx: &mut TestAppContext) {
+    use apinata_app::body_view::SchemaTest;
+    use apinata_core::{ScriptPhase, script_snippets};
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let snip = &script_snippets()[0];
+    let added = cx
+        .update_window(win, |_, w, cx| {
+            editor.update(cx, |e, cx| {
+                e.insert_snippet(ScriptPhase::Tests, snip, w, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!added, "no snippet goes into a hidden script editor");
+    let body = editor.read_with(cx, |e, cx| e.response().read(cx).body().clone());
+    body.update(cx, |_, cx| cx.emit(SchemaTest("{\"a\":1}".into())));
+    cx.run_until_parked();
+    assert_eq!(editor.read_with(cx, |e, _| e.section()), Section::Messages);
+    let tests = editor.read_with(cx, |e, cx| {
+        let script = e.script().read(cx);
+        script
+            .code(ScriptPhase::Tests)
+            .map(|c| c.read(cx).value().to_string())
+            .unwrap_or_default()
+    });
+    assert!(tests.is_empty(), "the tests script is untouched: {tests:?}");
+    assert!(view_of(cx, &ws, &root, "echo.yml").scripts.tests.is_empty());
+}

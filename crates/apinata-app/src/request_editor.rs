@@ -731,6 +731,9 @@ impl RequestEditor {
                 &response_body,
                 window,
                 |this, _, e: &crate::body_view::SchemaTest, window, cx| {
+                    if this.kind(cx) == RequestKind::Websocket {
+                        return;
+                    }
                     let tests = this.script.read(cx).code(ScriptPhase::Tests).cloned();
                     let current = tests.map(|c| c.read(cx).value().to_string());
                     let current = current.unwrap_or_default();
@@ -1169,7 +1172,8 @@ impl RequestEditor {
     }
 
     /// Inserts `snippet` at the caret of the `phase` script editor, one undo step like the
-    /// Schema test. Shows that editor; false when it is missing or locked.
+    /// Schema test. Shows that editor; false when it is missing or locked,
+    /// or on a WebSocket request, which runs no scripts.
     pub fn insert_snippet(
         &mut self,
         phase: ScriptPhase,
@@ -1177,6 +1181,9 @@ impl RequestEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.kind(cx) == RequestKind::Websocket {
+            return false;
+        }
         let view = self.script.clone();
         let Some(text) = view.read(cx).snippet_text(phase, snippet, cx) else {
             return false;
@@ -2035,6 +2042,11 @@ impl RequestEditor {
             return;
         };
         self.clear_stale_error(&root, &item, &view, cx);
+        // A late snapshot or a reload can change the kind; a section the new kind lacks gives
+        // way to the kind's first, so the strip and the body always agree.
+        if !Section::for_kind(view.kind).contains(&self.section) {
+            self.show(Section::first_for(view.kind), cx);
+        }
         self.note_loaded(&root, cx);
         let saved =
             |&(dirty, reloaded): &(bool, u64)| (dirty && !view.dirty) || reloaded != view.reloaded;
@@ -3008,10 +3020,11 @@ impl RequestEditor {
                     .children(unverified)
                     .children(badge)
                     .children(lead)
+                    // Neither sending nor code generation applies to a WebSocket request.
                     .when(self.kind(cx) != RequestKind::Websocket, |d| {
                         d.child(self.send_button(window, cx))
+                            .child(self.generate_code_button(cx))
                     })
-                    .child(self.generate_code_button(cx))
                     .children(trail)
                     .into_any_element()
             }
@@ -3762,8 +3775,6 @@ impl RequestEditor {
         Some(banner.into_any_element())
     }
 
-    // A hand-set header the auth writes over when sending is named above the table, so the
-    // value shown is never mistaken for the one sent.
     // A WebSocket request never runs its scripts, so any it holds earns a note under the URL
     // bar whatever section is open; blank code is no script.
     fn ws_scripts_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3790,6 +3801,8 @@ impl RequestEditor {
         )
     }
 
+    // A hand-set header the auth writes over when sending is named above the table, so the
+    // value shown is never mistaken for the one sent.
     fn headers_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view(cx)?;
         let auth = view.auth_header.as_deref()?;
