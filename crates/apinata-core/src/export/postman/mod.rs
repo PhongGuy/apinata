@@ -147,12 +147,7 @@ fn folder_items(
     // A WebSocket request is noted where it stands, so notes keep tree order.
     for req in folder.requests() {
         if req.kind() == RequestKind::Websocket {
-            let source = [trail, &[req.name()]].concat().join(" / ");
-            let detail = format!(
-                "only HTTP requests are exported; this {} item was left out",
-                super::item_kind_label("websocket")
-            );
-            notes.push(ExportNote::new(source, detail));
+            notes.push(super::skipped_item_note(trail, req.name(), "websocket"));
             continue;
         }
         let path = [trail, &[req.name()]].concat();
@@ -161,12 +156,11 @@ fn folder_items(
         ));
     }
     for opaque in folder.opaque_items() {
-        let source = [trail, &[opaque.name()]].concat().join(" / ");
-        let detail = format!(
-            "only HTTP requests are exported; this {} item was left out",
-            super::item_kind_label(opaque.kind())
-        );
-        notes.push(ExportNote::new(source, detail));
+        notes.push(super::skipped_item_note(
+            trail,
+            opaque.name(),
+            opaque.kind(),
+        ));
     }
     items
 }
