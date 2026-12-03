@@ -622,3 +622,17 @@ fn a_websocket_request_file_points_to_apinata_ws() {
             .and(predicates::str::contains("apinata ws ws.yml")),
     );
 }
+
+#[test]
+fn the_websocket_pointer_names_a_command_that_exists() {
+    let dir = cwd();
+    fs::write(
+        dir.path().join("ws.yml"),
+        "info:\n  name: ws\n  type: websocket\nwebsocket:\n  url: ws://localhost/ws\n",
+    )
+    .unwrap();
+    send(&dir).arg("ws.yml").assert().code(3).stderr(
+        predicates::str::contains("apinata ws ws.yml")
+            .and(predicates::str::contains("coming").not()),
+    );
+}

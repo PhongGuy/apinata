@@ -27,6 +27,7 @@ and a quick start, see the [README](README.md).
   - [Reports](#reports)
   - [Running in CI](#running-in-ci)
   - [Sending one request](#sending-one-request)
+  - [WebSocket connections](#websocket-connections)
   - [Code generation](#code-generation)
   - [GraphQL schema](#graphql-schema)
   - [GraphQL queries](#graphql-queries)
@@ -540,7 +541,7 @@ the command never exits with that code.
 
 One more code exists. `130` is a `git clone`, `git branches --fetch`,
 `git pull` or `git push` stopped with Ctrl+C, a `team sign-in` stopped with
-Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
+Ctrl+C, a `ws` stopped with Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
 value) exits 3 for every command, not clap's usual 2. `--help` and `--version`
 exit 0.
 
@@ -1029,6 +1030,48 @@ saves the response exactly as received instead.
 ```sh
 apinata send https://api.example.com/users -X POST -H 'Content-Type: application/json' -d '{"name":"Ada"}'
 pbpaste | apinata send --curl - --save ./my-api/create-user.yml
+```
+
+### WebSocket connections
+
+`apinata ws REQUEST` connects to a saved WebSocket request, sends its saved
+messages and prints what arrives until the connection stops. The URL, headers
+and messages resolve as `run` would resolve them, with `--env`, `--no-env`,
+`--env-var` and `--no-keychain`, and the proxy and certificate flags work as
+for other commands. `--http-version` is refused, since the handshake is always
+HTTP/1.1.
+
+By default every saved message that is not blank is sent, in file order.
+`--message TITLE` sends only the message with that title, and can be repeated
+to send several in the order given; `--no-messages` sends none. `--text TEXT`
+sends a text message after the saved ones, and can also be repeated. Scripts
+and tests saved on the request do not run, and `ws` says so on stderr.
+
+After sending, `ws` keeps listening until one of four stops: `--count N`
+received messages, `--idle MS` without a received message (2000 by default),
+`--max-time S` in total (30 by default), or the server closing the connection.
+On the first three it closes the connection itself. `--follow` drops the idle
+gap and the default time limit and keeps printing until the server closes or
+you press Ctrl+C; an explicit `--max-time` still applies, and `--count` and
+`--idle` cannot be used with it. Ctrl+C at any point closes the connection
+and exits 130.
+
+Each event is one line on stdout: the local time, a marker and the text. `*`
+is a connection event (connecting, opened, closed), `>` a message sent, `<` a
+message received and `!` an error. A binary message shows its size and its
+bytes in hex, and control characters in text are escaped, so every message
+stays on one line. With `--json` each event is one JSON object instead, with
+`seq`, `at`, `direction`, `kind`, `data`, `size` and `truncated`, plus the
+fields of its kind. If messages arrive faster than they can be kept and the
+oldest are dropped, one line says how many (`{"dropped": N}` with `--json`).
+The last line on stderr says why it stopped and how many messages arrived,
+such as `ended: idle (3 received)`. The codes are in the
+[exit code table](#exit-codes).
+
+```sh
+apinata ws ./my-api/chat.yml --env local
+apinata ws ./my-api/chat.yml --no-messages --text '{"type":"ping"}' --count 1
+apinata ws ./my-api/feed.yml --follow --json > feed.jsonl
 ```
 
 ### Code generation

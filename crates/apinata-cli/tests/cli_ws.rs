@@ -166,3 +166,17 @@ fn an_http_request_is_refused_with_exit_3() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not a WebSocket request"), "{stderr}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scripts_on_the_item_get_a_note() {
+    let p = peer(Script::open(Then::Say(vec![Frame::Close(1000, "")]))).await;
+    let top = "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
+    let r = ws(&collection(&p.ws("/ws"), "", top), &["--no-messages"]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("note: scripts and tests do not run on WebSocket requests"),
+        "{}",
+        r.stderr
+    );
+}

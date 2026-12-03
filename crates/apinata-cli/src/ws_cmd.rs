@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ClosedBy, ContextOptions, ExecOptions, Executor, RequestFile, RequestKind, VarContext, WsEnd,
-    WsError, WsOptions, WsSession, WsStops, derived_secrets, prepare_ws, replace_secrets,
+    ClosedBy, ContextOptions, ExecOptions, Executor, RequestFile, RequestKind, ScriptPhase,
+    VarContext, WsEnd, WsError, WsOptions, WsSession, WsStops, derived_secrets, prepare_ws,
+    replace_secrets,
 };
 
 use crate::import::secret_store;
@@ -127,6 +128,18 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         ));
     }
     let chosen = chosen_messages(file, args).map_err(usage)?;
+    // Scripts and tests are saved with the item but only HTTP requests run them; say so once.
+    let phases = [
+        ScriptPhase::PreRequest,
+        ScriptPhase::PostResponse,
+        ScriptPhase::Tests,
+    ];
+    if phases
+        .into_iter()
+        .any(|p| !file.script(p).trim().is_empty())
+    {
+        eprintln!("note: scripts and tests do not run on WebSocket requests");
+    }
     let ws_target = prepare_ws(file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
     let mut exec = ExecOptions::new().network(network::settings(&args.network));
