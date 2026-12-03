@@ -126,6 +126,36 @@ async fn unsent_requests_exit_2_and_load_errors_exit_3_over_failures() {
     assert_eq!(report["load_errors"][0]["path"], "broken.yml");
 }
 
+const WS: &str = "info:\n  name: Echo\n  type: websocket\n  seq: 2\n\nwebsocket:\n  url: ws://127.0.0.1:1/ws\n  auth: inherit\n";
+const WS_SKIP: &str = "WebSocket requests are not run; the runner skips them";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_websocket_item_is_listed_as_skipped_and_leaves_the_exit_code_alone() {
+    let s = server().await;
+    let ok = format!("{}/ok", s.uri());
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &get("A", 1, &ok, &check("res.status", "eq", "200")),
+        ),
+        ("ws.yml", WS),
+    ]);
+    let out = apinata().arg("run").arg(dir.path()).assert().code(0);
+    let text = String::from_utf8(out.get_output().stdout.clone()).expect("utf-8");
+    assert!(
+        text.contains(&format!("ws.yml (skipped: {WS_SKIP})")),
+        "{text}"
+    );
+    assert!(!text.contains("load error"), "{text}");
+
+    let (code, report) = run_json(dir.path(), &[]);
+    assert_eq!(code, 0);
+    assert_eq!(report["load_errors"], serde_json::json!([]));
+    assert_eq!(report["skipped_files"][0]["path"], "ws.yml");
+    assert_eq!(report["skipped_files"][0]["message"], WS_SKIP);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn environment_warnings_go_to_stderr_and_keep_json_clean() {
     let s = server().await;

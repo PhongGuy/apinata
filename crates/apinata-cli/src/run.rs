@@ -516,10 +516,14 @@ pub async fn run(
         .iter()
         .map(|e| (relative(root, e.path()), e.message().to_owned()))
         .collect::<Vec<_>>();
+    let skipped = (report.skipped_files.iter())
+        .map(|e| (relative(root, e.path()), e.message().to_owned()))
+        .collect::<Vec<_>>();
     let rows = || report.results.iter().map(|r| r.as_ref());
     // The core words are neutral; `run` has flags that fix an untrusted certificate.
-    let results =
-        ResultsReport::new(load_errors, rows()).with_connect_advice(|cause| match cause {
+    let results = ResultsReport::new(load_errors, rows())
+        .with_skipped_files(skipped)
+        .with_connect_advice(|cause| match cause {
             ConnectCause::TlsUnknownIssuer => Some("Try --cacert <file> or --insecure.".to_owned()),
             _ => None,
         });

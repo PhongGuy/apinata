@@ -44,7 +44,10 @@ fn resolved(args: &GenArgs) -> anyhow::Result<ResolvedRequest> {
         ContextOptions::new(),
     )?;
     let Some(file) = target.plan.requests().next() else {
-        let error = target.plan.load_errors().first();
+        let plan = &target.plan;
+        let error = (plan.load_errors().iter())
+            .chain(plan.skipped_files())
+            .next();
         return Err(anyhow!(
             "{}",
             error.map_or("the file holds no request", |e| e.message())

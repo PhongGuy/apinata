@@ -72,6 +72,19 @@ impl ResultsReport {
         }
     }
 
+    /// Add the files the runner skipped, as `(path, message)` pairs. Each is a note in the text,
+    /// HTML and JSON reports (`skipped_files`, absent when empty) and never changes the exit code.
+    pub fn with_skipped_files(
+        mut self,
+        skipped: impl IntoIterator<Item = (String, String)>,
+    ) -> ResultsReport {
+        self.inner.skipped_files = skipped
+            .into_iter()
+            .map(|(path, message)| LoadErrorRow { path, message })
+            .collect();
+        self
+    }
+
     /// Add `advice(cause)` to the line of each connect failure, after the hint's sentence and
     /// before the transport detail, for a front end that has flags the core does not know.
     /// The JSON `hint` is left as it is.
@@ -98,6 +111,7 @@ impl ResultsReport {
     }
 
     /// 3 if a file did not load, else 2 if a request was not sent, else 1 if one failed, else 0.
+    /// Skipped files never count.
     pub fn exit_code(&self) -> u8 {
         self.inner.exit_code()
     }

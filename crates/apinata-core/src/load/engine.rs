@@ -99,6 +99,7 @@ pub async fn run_load(
     drop(fetcher);
     let items: Vec<ItemPath> = plan.items().cloned().collect();
     let load_errors = plan.load_errors().to_vec();
+    let skipped_files = plan.skipped_files().to_vec();
     // A cancel during the fetch ends the run here, with no user started.
     if cancel.is_cancelled() {
         let report = Aggregator::new(items).finish(Finish {
@@ -108,6 +109,7 @@ pub async fn run_load(
             iterations: 0,
             stop: LoadStop::Cancelled,
             load_errors,
+            skipped_files,
         });
         on_event(LoadEvent::Finished(LoadSummary {
             elapsed: report.elapsed,
@@ -207,6 +209,7 @@ pub async fn run_load(
         iterations: shared.iterations.load(SeqCst),
         stop,
         load_errors,
+        skipped_files,
     });
     on_event(LoadEvent::Finished(LoadSummary {
         elapsed: report.elapsed,

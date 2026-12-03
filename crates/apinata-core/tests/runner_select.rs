@@ -129,5 +129,8 @@ fn load_errors_are_kept_per_selected_item_and_never_for_a_skipped_one() {
     );
     // A stale member under a broken ancestor must not keep that ancestor's error.
     let stale = c.plan_selected(&[ip("g/gone.yml"), ip("w.yml")]);
-    assert_eq!(errors(&stale, root), ["w.yml"]);
+    assert!(errors(&stale, root).is_empty(), "{:?}", stale.load_errors());
+    // A selected WebSocket request is a skipped file, not a load error.
+    let skipped: Vec<&Path> = (stale.skipped_files().iter()).map(|e| e.path()).collect();
+    assert_eq!(skipped, [root.join("w.yml")]);
 }

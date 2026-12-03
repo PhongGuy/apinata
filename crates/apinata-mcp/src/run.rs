@@ -255,6 +255,10 @@ pub(crate) struct RunResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<Vec<IterationDoc>>,
     pub load_errors: Vec<String>,
+    /// Selected files the runner skipped, such as WebSocket requests, each with why; absent
+    /// when none. A skip is a note, not an error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_files: Vec<String>,
     /// How many requests `tests_only` left out because they check nothing; absent when none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped_without_tests: usize,

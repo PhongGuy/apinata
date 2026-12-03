@@ -146,6 +146,8 @@ pub struct RunnerModel {
     skipped: Vec<String>,
     // The same errors as (relative path, message), the shape the exported report carries.
     load_error_rows: Vec<(String, String)>,
+    // The plan's skipped files in that shape, a note in the exported report.
+    skipped_file_rows: Vec<(String, String)>,
     unsaved: Vec<String>,
     cancel: Option<CancelHandle>,
     // A prompt-variable or trust dialog is open for this run.
@@ -248,6 +250,7 @@ impl RunnerModel {
             load_errors: Vec::new(),
             skipped: Vec::new(),
             load_error_rows: Vec::new(),
+            skipped_file_rows: Vec::new(),
             unsaved: Vec::new(),
             cancel: None,
             waiting: false,
@@ -744,7 +747,8 @@ impl RunnerModel {
             RowState::Done(result) => Some(result.as_ref()),
             _ => None,
         });
-        Some(ResultsReport::new(self.load_error_rows.clone(), results))
+        let report = ResultsReport::new(self.load_error_rows.clone(), results);
+        Some(report.with_skipped_files(self.skipped_file_rows.clone()))
     }
 
     /// Whether the shown run stopped at its first failure.
@@ -848,6 +852,7 @@ impl RunnerModel {
             self.load_errors.clear();
             self.skipped.clear();
             self.load_error_rows.clear();
+            self.skipped_file_rows.clear();
         }
         self.ran_with = self.choice();
         (self.template, self.slots, self.replaced) = (Vec::new(), Vec::new(), Vec::new());
@@ -1028,23 +1033,29 @@ impl RunnerModel {
                         }
                     }
                 }
+                // A file the runner skips is a note, named as the sidebar names it when it can be.
+                for e in planned.plan.skipped_files() {
+                    let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
+                    match row.and_then(|r| Some((r.unsupported?, &r.name))) {
+                        Some((kind, name)) => skipped.push(kind.skip_note(name)),
+                        None => {
+                            let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
+                            skipped.push(format!(
+                                "{} was skipped: {}",
+                                path.display(),
+                                e.message()
+                            ));
+                        }
+                    }
+                }
                 let dropped = planned.plan.untested_dropped();
                 if dropped > 0 {
                     let noun = if dropped == 1 { "request" } else { "requests" };
                     skipped.push(format!("Skipped {dropped} {noun} without tests"));
                 }
                 (m.load_errors, m.skipped) = (errors, skipped);
-                m.load_error_rows = (planned.plan.load_errors().iter())
-                    .map(|e| {
-                        let rel = e.path().strip_prefix(&m.root).unwrap_or(e.path());
-                        // Slash-joined like the CLI, so the report reads the same on every platform.
-                        let path = (rel.components())
-                            .map(|c| c.as_os_str().to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        (path, e.message().to_owned())
-                    })
-                    .collect();
+                m.load_error_rows = report_rows(&m.root, planned.plan.load_errors());
+                m.skipped_file_rows = report_rows(&m.root, planned.plan.skipped_files());
                 m.state = RunState::Running;
                 cx.notify();
             });
@@ -1298,6 +1309,21 @@ impl RunnerModel {
         }
         cx.notify();
     }
+}
+
+/// Each file as (path relative to `root`, message), slash-joined like the CLI, so the exported
+/// report reads the same on every platform.
+fn report_rows(root: &Path, files: &[apinata_core::FileError]) -> Vec<(String, String)> {
+    (files.iter())
+        .map(|e| {
+            let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+            let path = (rel.components())
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            (path, e.message().to_owned())
+        })
+        .collect()
 }
 
 // Inserts `cookies` into `jar`, noting in the console each one the jar refuses, by name only.

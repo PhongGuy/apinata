@@ -35,13 +35,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-/// An owned snapshot of what a run sends: the selected requests in run order and the
-/// load errors that bear on them, in the collection's order.
+/// An owned snapshot of what a run sends: the selected requests in run order, the load errors
+/// that bear on them in the collection's order, and the selected files the runner skips.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct RunPlan {
     requests: Vec<(ItemPath, RequestFile, Vec<String>)>,
     load_errors: Vec<FileError>,
+    /// Selected files the runner does not send, each with a note saying why; never an error.
+    skipped_files: Vec<FileError>,
     untested_dropped: usize,
     /// How many requests of one iteration may be in flight at once; 1 runs them in turn.
     parallel: usize,
@@ -167,11 +169,20 @@ impl RunPlan {
         &self.load_errors
     }
 
+    /// The selected files the runner skips, such as WebSocket requests, each with a note. A
+    /// skip is not a load error and does not change a run's exit code.
+    pub fn skipped_files(&self) -> &[FileError] {
+        &self.skipped_files
+    }
+
     /// Why a run of this plan would do nothing: `Some` only when no request is selected and no
-    /// load error exists (a plan with load errors reports those instead). `filter` is the one
-    /// that narrowed the plan, so the message can name it.
+    /// load error or skipped file exists (a plan with either reports those instead). `filter`
+    /// is the one that narrowed the plan, so the message can name it.
     pub fn empty_message(&self, filter: &TagFilter) -> Option<String> {
-        if !self.requests.is_empty() || !self.load_errors.is_empty() {
+        if !self.requests.is_empty()
+            || !self.load_errors.is_empty()
+            || !self.skipped_files.is_empty()
+        {
             return None;
         }
         let dropped = self.untested_dropped;
@@ -198,13 +209,14 @@ impl RunPlan {
 
     /// The plan without the requests whose item path is not in `items`, in the original plan
     /// order. Load errors are kept only when they bear on a kept request, as `plan_selected`
-    /// does. Under a data file the kept requests still run once per row: this selects items,
-    /// not iterations.
+    /// does, and skipped files are dropped, since only requests are chosen. Under a data file
+    /// the kept requests still run once per row: this selects items, not iterations.
     pub fn retain_items(mut self, items: &[ItemPath]) -> RunPlan {
         self.requests.retain(|(path, _, _)| items.contains(path));
         let kept: Vec<&Path> = self.requests.iter().map(|(_, r, _)| r.path()).collect();
         self.load_errors
             .retain(|e| kept.iter().any(|k| affects(e.path(), k)));
+        self.skipped_files.clear();
         self
     }
 
@@ -281,6 +293,7 @@ impl std::fmt::Debug for RunPlan {
         f.debug_struct("RunPlan")
             .field("requests", &paths)
             .field("load_errors", &self.load_errors.len())
+            .field("skipped_files", &self.skipped_files.len())
             .finish_non_exhaustive()
     }
 }
@@ -320,18 +333,21 @@ impl Collection {
             .filter(|e| affects(e.path(), target))
             .cloned()
             .collect();
-        // A loaded file whose name cannot be an item path (non-UTF-8, or holding `:` or `\`)
-        // is not run, nor is a WebSocket request; each is reported after the collection's own
-        // load errors instead.
+        // A WebSocket request is not run and is listed as skipped, never as a load error. A
+        // loaded file whose name cannot be an item path (non-UTF-8, or holding `:` or `\`) is
+        // not run either, and is reported after the collection's own load errors.
         let (sockets, selected): (Vec<_>, Vec<_>) = selected
             .into_iter()
             .partition(|r| r.kind() == RequestKind::Websocket);
-        load_errors.extend(sockets.into_iter().map(|r| {
-            FileError::new(
-                r.path(),
-                "WebSocket requests are not run; the runner skips them",
-            )
-        }));
+        let skipped_files = sockets
+            .into_iter()
+            .map(|r| {
+                FileError::new(
+                    r.path(),
+                    "WebSocket requests are not run; the runner skips them",
+                )
+            })
+            .collect();
         let mut requests = Vec::with_capacity(selected.len());
         for request in selected {
             match self.item_path(request.path()) {
@@ -348,6 +364,7 @@ impl Collection {
         Ok(RunPlan {
             requests,
             load_errors,
+            skipped_files,
             untested_dropped: 0,
             parallel: 1,
         })
@@ -371,6 +388,7 @@ impl Collection {
             return RunPlan {
                 requests: Vec::new(),
                 load_errors: Vec::new(),
+                skipped_files: Vec::new(),
                 untested_dropped: 0,
                 parallel: 1,
             };
@@ -379,6 +397,8 @@ impl Collection {
             .retain(|(_, r, _)| chosen.iter().any(|c| r.path().starts_with(c)));
         plan.load_errors
             .retain(|e| chosen.iter().any(|c| affects(e.path(), c)));
+        plan.skipped_files
+            .retain(|e| chosen.iter().any(|c| e.path().starts_with(c)));
         plan
     }
 
@@ -1000,12 +1020,15 @@ pub enum RunStop {
     Script,
 }
 
-/// What a run produced: the plan's load errors, each request's result in run order, and counts.
+/// What a run produced: the plan's load errors and skipped files, each request's result in run
+/// order, and counts.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RunReport {
     /// The plan's load errors, in the collection's order.
     pub load_errors: Vec<FileError>,
+    /// The selected files the runner skipped, each with a note; not errors.
+    pub skipped_files: Vec<FileError>,
     /// One result per request run or skipped, in execution order: a request jumped over has
     /// none and a repeated one has several. Each is the allocation its
     /// `RequestFinished` event carried.
@@ -1291,6 +1314,7 @@ pub async fn run(
     });
     RunReport {
         load_errors: plan.load_errors,
+        skipped_files: plan.skipped_files,
         results,
         summary,
     }
@@ -2721,13 +2745,14 @@ mod tests {
         RunPlan {
             requests: Vec::new(),
             load_errors,
+            skipped_files: Vec::new(),
             untested_dropped: 0,
             parallel: 1,
         }
     }
 
     #[test]
-    fn an_empty_plan_explains_itself_unless_load_errors_speak() {
+    fn an_empty_plan_explains_itself_unless_load_errors_or_skips_speak() {
         let none = TagFilter::default();
         let nope = TagFilter::new(vec!["nope".into()], vec![]);
         assert_eq!(
@@ -2740,6 +2765,11 @@ mod tests {
         );
         let broken = plan_with(vec![FileError::new(Path::new("a.yml"), "bad")]);
         assert_eq!(broken.empty_message(&nope), None);
+        let skipping = RunPlan {
+            skipped_files: vec![FileError::new(Path::new("ws.yml"), "skipped")],
+            ..plan_with(vec![])
+        };
+        assert_eq!(skipping.empty_message(&none), None);
     }
 
     #[test]

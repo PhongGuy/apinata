@@ -4,7 +4,9 @@ use crate::common;
 use crate::export_support;
 use crate::tree_support;
 
-use apinata_core::{ChangeKind, CheckOptions, ItemKind, ItemPath, RequestFile, RequestKind};
+use apinata_core::{
+    ChangeKind, CheckOptions, ItemKind, ItemPath, RequestFile, RequestKind, ResultsReport,
+};
 use std::fs;
 use tree_support::{ROOT, ip, open, reload, request};
 
@@ -48,8 +50,9 @@ fn the_runner_lists_a_websocket_request_as_skipped() {
     let plan = c.plan(dir.path()).expect("plans");
     let names: Vec<&str> = plan.requests().map(|r| r.name()).collect();
     assert_eq!(names, ["a"]);
+    assert!(plan.load_errors().is_empty(), "{:?}", plan.load_errors());
     let skipped: Vec<(String, &str)> = plan
-        .load_errors()
+        .skipped_files()
         .iter()
         .map(|e| {
             (
@@ -65,7 +68,40 @@ fn the_runner_lists_a_websocket_request_as_skipped() {
     assert_eq!(skipped, [("ws.yml".to_owned(), SKIP)]);
     let only = c.plan_selected(&[ip("ws.yml")]);
     assert!(only.requests().next().is_none());
-    assert_eq!(only.load_errors().len(), 1);
+    assert!(only.load_errors().is_empty());
+    assert_eq!(only.skipped_files().len(), 1);
+}
+
+#[test]
+fn a_run_report_notes_a_skipped_websocket_request_and_exits_0() {
+    let (dir, c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("ws.yml", WS),
+    ]);
+    let plan = c.plan(dir.path()).expect("plans");
+    let rows = |errors: &[apinata_core::FileError]| -> Vec<(String, String)> {
+        let rel = |e: &apinata_core::FileError| {
+            let path = e.path().strip_prefix(dir.path()).unwrap();
+            path.display().to_string()
+        };
+        errors
+            .iter()
+            .map(|e| (rel(e), e.message().to_owned()))
+            .collect()
+    };
+    let report = ResultsReport::new(rows(plan.load_errors()), std::iter::empty())
+        .with_skipped_files(rows(plan.skipped_files()));
+    assert_eq!(report.exit_code(), 0);
+    let text = report.to_text();
+    assert!(
+        text.contains(&format!("ws.yml (skipped: {SKIP})")),
+        "{text}"
+    );
+    assert!(!text.contains("load error"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    assert_eq!(json["skipped_files"][0]["path"], "ws.yml");
+    assert_eq!(json["skipped_files"][0]["message"], SKIP);
 }
 
 #[test]
