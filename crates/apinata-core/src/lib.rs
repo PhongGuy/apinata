@@ -366,5 +366,5 @@ pub use variable_set::{ScopedVariable, VarScope, VariableInfo, VariableSet};
 pub use workspace_file::{
     WorkspaceCollection, WorkspaceError, WorkspaceFile, WorkspaceSpec, is_workspace_dir,
 };
-pub use ws_edit::WsSettings;
+pub use ws_edit::{WsMessage, WsSettings};
 pub use xml_filter::{ParsedXml, XmlFilter, filter_xml};

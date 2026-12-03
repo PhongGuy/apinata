@@ -560,6 +560,12 @@ pub enum EditError {
         /// The request's kind.
         kind: RequestKind,
     },
+    /// No WebSocket message sits at this index.
+    #[error("there is no message at index {index}")]
+    NoMessage {
+        /// The zero-based index asked for.
+        index: usize,
+    },
 }
 
 /// Why a new collection could not be created; nothing is left on disk.

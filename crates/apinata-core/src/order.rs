@@ -27,11 +27,9 @@ pub(crate) const WEBSOCKET: &[&str] = &["url", "headers", "message", "auth"];
 pub(crate) const WS_SETTINGS: &[&str] = &["timeout", "keepAliveInterval"];
 
 /// Keys of one entry of a WebSocket `message` list.
-#[expect(dead_code, reason = "the WebSocket message editor uses it")]
 pub(crate) const WS_MESSAGE_ENTRY: &[&str] = &["title", "selected", "message"];
 
 /// Keys of one WebSocket message.
-#[expect(dead_code, reason = "the WebSocket message editor uses it")]
 pub(crate) const WS_MESSAGE: &[&str] = &["type", "data"];
 
 /// Keys of `runtime`.
