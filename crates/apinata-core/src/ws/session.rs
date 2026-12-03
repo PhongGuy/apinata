@@ -446,7 +446,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         // The socket is wedged mid-frame, so no close frame can follow it.
                         Write::Interrupted => {
-                            record_cut_send(shared);
+                            record_cut_write(shared, "an unfinished send");
                             let _ = reply.send(Err(WsError::Closed));
                             break (None, String::new(), ClosedBy::Client);
                         }
@@ -465,7 +465,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 match write(&mut ws, ping, send_wait, &mut commands, &mut queued).await {
                     Write::Done => {}
                     Write::Interrupted => {
-                        record_cut_send(shared);
+                        record_cut_write(shared, "a keepalive ping");
                         break (None, String::new(), ClosedBy::Client);
                     }
                     Write::Failed(_) | Write::TimedOut => {
@@ -524,9 +524,9 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     drop(closed);
 }
 
-/// Says why a session closed by the client ends without a close frame: a write was cut off.
-fn record_cut_send(shared: &Shared) {
-    let text = "closed during a send; no close frame was sent".to_owned();
+/// Says why a session closed by the client ends without a close frame: the close cut off `what`.
+fn record_cut_write(shared: &Shared, what: &str) {
+    let text = format!("the close cut off {what}; no close frame was sent");
     shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
 }
 
@@ -909,21 +909,21 @@ mod tests {
             "{waited:?}"
         );
         assert_eq!(bounded(stalled).await.expect("task"), Err(WsError::Closed));
-        assert_ends_mid_send(&s.events_since(0).events);
+        assert_ends_mid_send(&s.events_since(0).events, CUT_SEND);
         assert_eq!(s.state(), WsState::Closed);
     }
 
-    /// The log ends with the reason a send was cut, then a client close with no code.
-    fn assert_ends_mid_send(events: &[WsEvent]) {
+    const CUT_SEND: &str = "the close cut off an unfinished send; no close frame was sent";
+    const CUT_PING: &str = "the close cut off a keepalive ping; no close frame was sent";
+
+    /// The log ends with `reason` for the cut write, then a client close with no code.
+    fn assert_ends_mid_send(events: &[WsEvent], reason: &str) {
         let [.., why, last] = events else {
             panic!("{events:?}")
         };
         assert_eq!(
             (&why.kind, why.data.as_str()),
-            (
-                &WsEventKind::Error,
-                "closed during a send; no close frame was sent"
-            ),
+            (&WsEventKind::Error, reason),
             "{events:?}"
         );
         assert!(matches!(
@@ -945,7 +945,42 @@ mod tests {
             .expect("sent");
         tokio::time::sleep(Duration::from_millis(1500)).await;
         bounded(s.close()).await;
-        assert_ends_mid_send(&s.events_since(0).events);
+        assert_ends_mid_send(&s.events_since(0).events, CUT_PING);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_last_handle_during_a_stalled_send_ends_it_after_the_grace_period() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(10));
+        let (client, _server) = tokio::io::duplex(1024);
+        let client =
+            WebSocketStream::from_raw_socket(client, Role::Client, Some(ws_config())).await;
+        let shared = Shared::new(&options);
+        let mut changes = shared.subscribe();
+        let s = spawn(client, Arc::clone(&shared), ws_file(), None, &options);
+        // The only handle lives in the sending task, so aborting it drops the last one.
+        let stalled = tokio::spawn(async move { s.send(text(&"x".repeat(64 * 1024))).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stalled.abort();
+        assert!(bounded(stalled).await.expect_err("aborted").is_cancelled());
+        let started = tokio::time::Instant::now();
+        bounded(async {
+            while shared.state() != WsState::Closed {
+                let _ = changes.changed().await;
+            }
+        })
+        .await;
+        let waited = started.elapsed();
+        assert!(
+            waited >= CLOSE_GRACE && waited < CLOSE_GRACE + Duration::from_millis(100),
+            "{waited:?}"
+        );
+        let events = shared
+            .ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .since(0)
+            .events;
+        assert_ends_mid_send(&events, CUT_SEND);
     }
 
     /// A server socket that reads at most 1 KiB every 10 ms: a peer that drains, slowly.
@@ -1017,9 +1052,20 @@ mod tests {
         // 16 KiB at 1 KiB per 10 ms drains in about 160 ms, inside the grace period.
         let draining = tokio::spawn(async move { sender.send(text(&"x".repeat(16 * 1024))).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
+        let started = tokio::time::Instant::now();
         bounded(s.close()).await;
+        let waited = started.elapsed();
+        assert!(
+            waited < CLOSE_GRACE + Duration::from_millis(100),
+            "{waited:?}"
+        );
         assert!(bounded(draining).await.expect("task").is_ok());
         let events = s.events_since(0).events;
+        let sent = events
+            .iter()
+            .filter(|e| matches!(e.kind, WsEventKind::Sent { .. }))
+            .count();
+        assert_eq!(sent, 1, "{events:?}");
         let [.., sent, last] = events.as_slice() else {
             panic!("{events:?}")
         };
