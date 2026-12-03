@@ -1180,8 +1180,8 @@ impl ApinataServer {
     ) -> Result<Json<WsExchangeDoc>, String> {
         let Ok(_slot) = Arc::clone(&self.ws_slots).try_acquire_owned() else {
             return Err(
-                "two ws_exchange calls are already running; wait for one to finish; \
-                        nothing was sent"
+                "two ws_exchange calls are already running; retry when one has finished; \
+                 nothing was sent"
                     .to_owned(),
             );
         };
