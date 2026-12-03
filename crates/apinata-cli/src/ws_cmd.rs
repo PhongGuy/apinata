@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ClosedBy, ContextOptions, ExecOptions, Executor, RequestKind, WsEnd, WsOptions, WsStops,
-    derived_secrets, prepare_ws, replace_secrets,
+    ClosedBy, ContextOptions, ExecOptions, Executor, RequestFile, RequestKind, VarContext, WsEnd,
+    WsError, WsOptions, WsSession, WsStops, derived_secrets, prepare_ws, replace_secrets,
 };
 
 use crate::import::secret_store;
@@ -121,6 +121,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
             ),
         ));
     }
+    let chosen = chosen_messages(file, args).map_err(usage)?;
     let ws_target = prepare_ws(file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
     let mut exec = ExecOptions::new()
@@ -156,10 +157,22 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
             let line = e.hinted_line().unwrap_or_else(|| e.to_string());
             (EXIT_FAILED, replace_secrets(&line, &secrets))
         })?;
+        // Sends share the Ctrl+C watch; an interrupt there hands collect a cancel that is
+        // already due, so it closes politely and reports what arrived so far.
+        let sent_all = tokio::select! {
+            biased;
+            () = &mut interrupted => false,
+            () = send_all(&session, &chosen, &args.text, &target.ctx) => true,
+        };
         let mut printer = Printer::new(args.json);
-        let end = session
-            .collect(stops(args), |b| printer.batch(b), &mut interrupted)
-            .await;
+        let sink = |b: &_| printer.batch(b);
+        let end = if sent_all {
+            session.collect(stops(args), sink, &mut interrupted).await
+        } else {
+            session
+                .collect(stops(args), sink, std::future::ready(()))
+                .await
+        };
         eprintln!(
             "ended: {} ({} received)",
             end_name(&end),
@@ -167,6 +180,58 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         );
         Ok(exit_code(&end, &printer))
     })
+}
+
+/// The indexes of `file.ws_messages()` to send: `--message` titles in the order given, none
+/// with `--no-messages`, else every message whose data is not blank, in file order.
+/// An unknown title is an error naming it and listing the titles there are.
+fn chosen_messages(file: &RequestFile, args: &WsArgs) -> anyhow::Result<Vec<usize>> {
+    let messages = file.ws_messages();
+    if args.no_messages {
+        return Ok(Vec::new());
+    }
+    if args.message.is_empty() {
+        let filled = messages.iter().enumerate();
+        return Ok((filled.filter(|(_, m)| !m.data.trim().is_empty()))
+            .map(|(i, _)| i)
+            .collect());
+    }
+    (args.message.iter())
+        .map(|title| {
+            messages
+                .iter()
+                .position(|m| &m.title == title)
+                .ok_or_else(|| {
+                    let titles: Vec<&str> = messages.iter().map(|m| m.title.as_str()).collect();
+                    match titles.is_empty() {
+                        true => {
+                            anyhow!("no saved message is titled {title:?}; this request has none")
+                        }
+                        false => anyhow!(
+                            "no saved message is titled {title:?}; the titles are: {}",
+                            titles.join(", ")
+                        ),
+                    }
+                })
+        })
+        .collect()
+}
+
+/// Send the chosen saved messages, then each `--text`. A message that does not resolve is
+/// already an `Error` event, so sending goes on; a closed or stalled connection ends it.
+async fn send_all(session: &WsSession, chosen: &[usize], texts: &[String], ctx: &VarContext) {
+    for &index in chosen {
+        match session.send_saved(index, ctx).await {
+            Ok(_) | Err(WsError::Resolve(_)) => {}
+            Err(_) => return,
+        }
+    }
+    for text in texts {
+        match session.send_text(text.clone(), ctx).await {
+            Ok(_) | Err(WsError::Resolve(_)) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// `--count` when given; `--idle` or 2000 ms; `--max-time` or 30 s. Under --follow: no idle,
