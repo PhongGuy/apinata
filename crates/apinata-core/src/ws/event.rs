@@ -1,0 +1,335 @@
+//! Events of a WebSocket session and the bounded ring that keeps them.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session task builds the ring")
+)]
+
+use std::collections::VecDeque;
+use std::fmt::Write;
+use std::time::SystemTime;
+
+/// Which side an event belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WsDirection {
+    /// A message the client sent.
+    Outgoing,
+    /// A message the server sent.
+    Incoming,
+    /// A lifecycle note, not a message.
+    Info,
+}
+
+/// Who ended the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClosedBy {
+    /// The client closed it.
+    Client,
+    /// The server closed it.
+    Server,
+    /// The connection broke without a close handshake.
+    Dropped,
+}
+
+/// The lifecycle state of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WsState {
+    /// Messages can be sent.
+    Open,
+    /// A close was started and has not finished.
+    Closing,
+    /// The socket is gone.
+    Closed,
+}
+
+/// What happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WsEventKind {
+    /// The handshake started.
+    Connecting,
+    /// The handshake succeeded.
+    Opened {
+        /// The handshake's HTTP status.
+        status: u16,
+        /// The handshake reply's headers.
+        headers: Vec<(String, String)>,
+        /// The negotiated subprotocol, if any.
+        protocol: Option<String>,
+    },
+    /// A message was sent.
+    Sent {
+        /// The saved message's title, if it came from one.
+        title: Option<String>,
+        /// The message's declared type, such as `text` or `json`.
+        message_type: String,
+    },
+    /// A message arrived.
+    Received {
+        /// Whether the frame was binary.
+        binary: bool,
+    },
+    /// The connection closed.
+    Closed {
+        /// The close code, if one was exchanged.
+        code: Option<u16>,
+        /// The close reason.
+        reason: String,
+        /// Who ended it.
+        by: ClosedBy,
+    },
+    /// Something failed; `data` says what.
+    Error,
+}
+
+/// One entry of the session log. `data` is cut for display; `size` is the wire size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WsEvent {
+    /// Position in the session, counting from 0.
+    pub seq: u64,
+    /// When it happened.
+    pub at: SystemTime,
+    /// Which side it belongs to.
+    pub direction: WsDirection,
+    /// What happened.
+    pub kind: WsEventKind,
+    /// The payload as text, cut to the display cap.
+    pub data: String,
+    /// The payload's size on the wire in bytes.
+    pub size: u64,
+    /// Whether `data` was cut.
+    pub truncated: bool,
+}
+
+/// Events read from a ring, with the count of evicted ones the reader missed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WsBatch {
+    /// The retained events at or after the requested seq.
+    pub events: Vec<WsEvent>,
+    /// How many events at or after the requested seq were evicted.
+    pub dropped: u64,
+}
+
+pub(crate) const DISPLAY_CAP: usize = 1 << 20;
+pub(crate) const RING_EVENTS: usize = 10_000;
+pub(crate) const RING_BYTES: usize = 32 << 20;
+/// Counted per event beside its data and header bytes.
+pub(crate) const EVENT_OVERHEAD: usize = 64;
+
+/// Retains the newest events within an event-count and a byte bound.
+pub(crate) struct EventRing {
+    events: VecDeque<WsEvent>,
+    bytes: usize,
+    next_seq: u64,
+    dropped: u64,
+    max_events: usize,
+    max_bytes: usize,
+}
+
+/// The bytes an event holds against the ring's byte bound.
+fn event_bytes(event: &WsEvent) -> usize {
+    let headers = match &event.kind {
+        WsEventKind::Opened { headers, .. } => headers.iter().map(|(n, v)| n.len() + v.len()).sum(),
+        _ => 0,
+    };
+    event.data.len() + EVENT_OVERHEAD + headers
+}
+
+impl EventRing {
+    pub(crate) fn new(max_events: usize, max_bytes: usize) -> EventRing {
+        EventRing {
+            events: VecDeque::new(),
+            bytes: 0,
+            next_seq: 0,
+            dropped: 0,
+            max_events,
+            max_bytes,
+        }
+    }
+
+    /// Cuts `data` to `DISPLAY_CAP` on a char boundary (setting `truncated`), assigns the next
+    /// seq, appends, then evicts the oldest while over either bound, always keeping the newest.
+    pub(crate) fn push(
+        &mut self,
+        at: SystemTime,
+        direction: WsDirection,
+        kind: WsEventKind,
+        mut data: String,
+        size: u64,
+    ) -> u64 {
+        let truncated = data.len() > DISPLAY_CAP;
+        if truncated {
+            data.truncate(data.floor_char_boundary(DISPLAY_CAP));
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let event = WsEvent {
+            seq,
+            at,
+            direction,
+            kind,
+            data,
+            size,
+            truncated,
+        };
+        self.bytes += event_bytes(&event);
+        self.events.push_back(event);
+        while self.events.len() > 1
+            && (self.events.len() > self.max_events || self.bytes > self.max_bytes)
+        {
+            if let Some(old) = self.events.pop_front() {
+                self.bytes -= event_bytes(&old);
+                self.dropped += 1;
+            }
+        }
+        seq
+    }
+
+    /// Events with seq at least `seq`; `dropped` counts the evicted ones at or after `seq`.
+    pub(crate) fn since(&self, seq: u64) -> WsBatch {
+        // Retained events are contiguous, so the oldest one's seq is `next_seq - len`.
+        let oldest = self.next_seq - self.events.len() as u64;
+        let skip = seq.saturating_sub(oldest) as usize;
+        WsBatch {
+            events: self.events.iter().skip(skip).cloned().collect(),
+            dropped: oldest.saturating_sub(seq),
+        }
+    }
+
+    /// Every eviction so far.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+}
+
+/// Lowercase hex pairs joined by spaces, of at most `DISPLAY_CAP / 3 + 1` bytes.
+pub(crate) fn hex_preview(bytes: &[u8]) -> String {
+    let take = bytes.len().min(DISPLAY_CAP / 3 + 1);
+    let mut out = String::with_capacity(take * 3);
+    for (i, b) in bytes[..take].iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(ring: &mut EventRing, data: &str) -> u64 {
+        let kind = WsEventKind::Received { binary: false };
+        let size = data.len() as u64;
+        ring.push(
+            SystemTime::UNIX_EPOCH,
+            WsDirection::Incoming,
+            kind,
+            data.to_owned(),
+            size,
+        )
+    }
+
+    fn seqs(batch: &WsBatch) -> Vec<u64> {
+        batch.events.iter().map(|e| e.seq).collect()
+    }
+
+    #[test]
+    fn seqs_count_from_zero_and_since_returns_the_tail() {
+        let mut ring = EventRing::new(10, 1 << 20);
+        let pushed = (
+            push(&mut ring, "a"),
+            push(&mut ring, "b"),
+            push(&mut ring, "c"),
+        );
+        assert_eq!(pushed, (0, 1, 2));
+        assert_eq!(seqs(&ring.since(0)), vec![0, 1, 2]);
+        assert_eq!(seqs(&ring.since(2)), vec![2]);
+        assert_eq!(ring.since(3), WsBatch::default());
+    }
+
+    #[test]
+    fn the_oldest_events_go_first_and_are_counted() {
+        let mut ring = EventRing::new(3, 1 << 20);
+        for d in ["a", "b", "c", "d", "e"] {
+            push(&mut ring, d);
+        }
+        let all = ring.since(0);
+        assert_eq!((seqs(&all), all.dropped), (vec![2, 3, 4], 2));
+        assert_eq!(ring.since(1).dropped, 1);
+        assert_eq!(ring.since(3).dropped, 0);
+        assert_eq!(ring.dropped(), 2);
+    }
+
+    #[test]
+    fn the_byte_bound_drops_too_but_keeps_the_newest() {
+        let mut ring = EventRing::new(100, 2 * (EVENT_OVERHEAD + 10));
+        for _ in 0..3 {
+            push(&mut ring, "0123456789");
+        }
+        assert_eq!(seqs(&ring.since(0)), vec![1, 2]);
+        let mut tiny = EventRing::new(100, 1);
+        push(&mut tiny, "over the bound on its own");
+        assert_eq!(seqs(&tiny.since(0)), vec![0]);
+    }
+
+    #[test]
+    fn the_default_bounds_keep_ten_thousand_events() {
+        let mut ring = EventRing::new(RING_EVENTS, RING_BYTES);
+        for _ in 0..10_005 {
+            push(&mut ring, "x");
+        }
+        let all = ring.since(0);
+        assert_eq!(
+            (all.events.len(), all.dropped, all.events[0].seq),
+            (10_000, 5, 5)
+        );
+    }
+
+    #[test]
+    fn data_is_cut_for_display_on_a_char_boundary_and_size_stays_the_wire_size() {
+        let mut ring = EventRing::new(10, RING_BYTES);
+        let kind = WsEventKind::Received { binary: false };
+        let long = "a".repeat(DISPLAY_CAP + 5);
+        ring.push(
+            SystemTime::UNIX_EPOCH,
+            WsDirection::Incoming,
+            kind,
+            long,
+            99,
+        );
+        let e = &ring.since(0).events[0];
+        assert_eq!((e.data.len(), e.truncated, e.size), (DISPLAY_CAP, true, 99));
+        let wide = format!("a{}", "é".repeat(DISPLAY_CAP / 2));
+        push(&mut ring, &wide);
+        let e = &ring.since(1).events[0];
+        assert_eq!((e.data.len(), e.truncated), (DISPLAY_CAP - 1, true));
+        push(&mut ring, "short");
+        assert!(!ring.since(2).events[0].truncated);
+    }
+
+    #[test]
+    fn binary_previews_as_spaced_hex_and_a_long_payload_comes_out_truncated() {
+        assert_eq!(hex_preview(&[0xde, 0xad, 0x01]), "de ad 01");
+        assert_eq!(hex_preview(&[]), "");
+        let mut ring = EventRing::new(10, RING_BYTES);
+        let payload = vec![0xab; DISPLAY_CAP];
+        let kind = WsEventKind::Received { binary: true };
+        let size = payload.len() as u64;
+        ring.push(
+            SystemTime::UNIX_EPOCH,
+            WsDirection::Incoming,
+            kind,
+            hex_preview(&payload),
+            size,
+        );
+        let e = &ring.since(0).events[0];
+        assert_eq!((e.truncated, e.size), (true, DISPLAY_CAP as u64));
+        assert!(e.data.len() <= DISPLAY_CAP);
+    }
+}

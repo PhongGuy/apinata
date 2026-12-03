@@ -4,5 +4,6 @@
 #[path = "../../tests/common/ws_peer.rs"]
 pub(crate) mod test_peer;
 
+pub(crate) mod event;
 pub(crate) mod target;
 pub(crate) mod upgrade;
