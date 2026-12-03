@@ -525,6 +525,14 @@ mod tests {
         WsOutgoing::new(None, "text".to_owned(), data.to_owned(), Vec::new())
     }
 
+    /// Awaits `wait`, failing the test when it has not finished within a minute.
+    async fn bounded<T>(wait: impl Future<Output = T>) -> T {
+        match tokio::time::timeout(Duration::from_secs(60), wait).await {
+            Ok(out) => out,
+            Err(_) => panic!("the wait did not finish within 60 s"),
+        }
+    }
+
     /// A handle with no socket task: the test plays the task through the receiver.
     fn detached(options: &WsOptions) -> (WsSession, Arc<Shared>, mpsc::Receiver<Command>) {
         let shared = Shared::new(options);
@@ -588,7 +596,7 @@ mod tests {
     async fn changed_wakes_on_an_event_and_returns_at_once_once_closed() {
         let (s, shared, _rx) = detached(&WsOptions::new());
         let waiter = async {
-            s.changed().await;
+            bounded(s.changed()).await;
             s.events_since(0).events.len()
         };
         let (n, _) = tokio::join!(waiter, async {
@@ -616,15 +624,15 @@ mod tests {
                 _ => panic!("expected a send"),
             }
         });
-        assert_eq!(s.send(outgoing("hi")).await, Ok(7));
-        assert_eq!(task.await.expect("task"), "hi");
+        assert_eq!(bounded(s.send(outgoing("hi"))).await, Ok(7));
+        assert_eq!(bounded(task).await.expect("task"), "hi");
     }
 
     #[tokio::test]
     async fn without_a_task_send_is_closed_and_close_returns_at_once() {
         let (s, _shared, rx) = detached(&WsOptions::new());
         drop(rx);
-        assert_eq!(s.send(outgoing("hi")).await, Err(WsError::Closed));
+        assert_eq!(bounded(s.send(outgoing("hi"))).await, Err(WsError::Closed));
         tokio::time::timeout(Duration::from_secs(1), s.close())
             .await
             .expect("close returns at once");
@@ -718,14 +726,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn sends_and_frames_become_events() {
         let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
-        let seq = s.send(text("hello")).await.expect("sent");
+        let seq = bounded(s.send(text("hello"))).await.expect("sent");
         assert_eq!(
-            server.next().await.expect("frame").expect("ok"),
+            bounded(server.next()).await.expect("frame").expect("ok"),
             Message::text("hello")
         );
-        server.send(Message::text("hi")).await.expect("text");
-        server
-            .send(Message::binary(vec![0xde, 0xad]))
+        bounded(server.send(Message::text("hi")))
+            .await
+            .expect("text");
+        bounded(server.send(Message::binary(vec![0xde, 0xad])))
             .await
             .expect("binary");
         let events = until(&s, |e| e.len() == 3).await;
@@ -778,8 +787,7 @@ mod tests {
         let options = WsOptions::new().send_timeout(Duration::from_secs(10));
         let (s, _server) = pair(1024, None, options).await;
         let started = tokio::time::Instant::now();
-        let err = s
-            .send(text(&"x".repeat(64 * 1024)))
+        let err = bounded(s.send(text(&"x".repeat(64 * 1024))))
             .await
             .expect_err("stalled");
         assert_eq!(err, WsError::TimedOut { ms: 10_000 });
@@ -801,7 +809,7 @@ mod tests {
             }
         ));
         assert_eq!(s.state(), WsState::Closed);
-        assert_eq!(s.send(text("late")).await, Err(WsError::Closed));
+        assert_eq!(bounded(s.send(text("late"))).await, Err(WsError::Closed));
     }
 
     #[tokio::test(start_paused = true)]
@@ -811,7 +819,7 @@ mod tests {
             code: CloseCode::from(4001),
             reason: "bye".into(),
         };
-        server.close(Some(frame)).await.expect("close");
+        bounded(server.close(Some(frame))).await.expect("close");
         let events = until(&s, closed).await;
         let last = events.last().expect("closed");
         let want = WsEventKind::Closed {
@@ -837,7 +845,7 @@ mod tests {
     async fn close_and_drop_both_send_a_normal_close() {
         let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
         let seen = serve(server);
-        s.close().await;
+        bounded(s.close()).await;
         assert_eq!(s.state(), WsState::Closed);
         let want = WsEventKind::Closed {
             code: Some(1000),
@@ -845,12 +853,12 @@ mod tests {
             by: ClosedBy::Client,
         };
         assert_eq!(s.events_since(0).events.last().expect("closed").kind, want);
-        assert_eq!(seen.await.expect("server"), Some(1000));
+        assert_eq!(bounded(seen).await.expect("server"), Some(1000));
 
         let (s, server) = pair(1 << 16, None, WsOptions::new()).await;
         let seen = serve(server);
         drop(s);
-        assert_eq!(seen.await.expect("server"), Some(1000));
+        assert_eq!(bounded(seen).await.expect("server"), Some(1000));
     }
 
     #[tokio::test(start_paused = true)]
@@ -860,11 +868,11 @@ mod tests {
             let _closed = ClosedOnExit(shared);
             panic!("the socket task died");
         });
-        assert!(task.await.expect_err("panicked").is_panic());
+        assert!(bounded(task).await.expect_err("panicked").is_panic());
         assert_eq!(s.state(), WsState::Closed);
         tokio::time::timeout(Duration::from_secs(1), async {
             s.changed().await;
-            s.close().await;
+            bounded(s.close()).await;
         })
         .await
         .expect("waiters return once closed");
@@ -968,7 +976,7 @@ mod tests {
             WebSocketStream::from_raw_socket(WriteFails, Role::Client, Some(ws_config())).await;
         let options = WsOptions::new();
         let s = spawn(ws, Shared::new(&options), ws_file(), None, &options);
-        assert_eq!(s.send(text("x")).await, Err(WsError::Closed));
+        assert_eq!(bounded(s.send(text("x"))).await, Err(WsError::Closed));
         let events = until(&s, closed).await;
         let [.., why, last] = events.as_slice() else {
             panic!("{events:?}")
@@ -1044,11 +1052,14 @@ mod tests {
             data.clone(),
             vec![SECRET.to_owned()],
         );
-        s.send(outgoing).await.expect("sent");
+        bounded(s.send(outgoing)).await.expect("sent");
         // The wire carries the real value; only the log is masked.
-        let echoed = server.next().await.expect("a frame").expect("read");
+        let echoed = bounded(server.next())
+            .await
+            .expect("a frame")
+            .expect("read");
         assert_eq!(echoed, Message::text(data.clone()));
-        server.send(echoed).await.expect("echo");
+        bounded(server.send(echoed)).await.expect("echo");
         let events = until(&s, |e| e.len() == 2).await;
         let shown: Vec<&str> = events.iter().map(|e| e.data.as_str()).collect();
         assert_eq!(shown, ["key [redacted]", "key [redacted]"]);
@@ -1109,7 +1120,9 @@ mod tests {
         payload.extend_from_slice(SECRET.as_bytes());
         payload.push(0x01);
         let size = payload.len() as u64;
-        server.send(Message::binary(payload)).await.expect("binary");
+        bounded(server.send(Message::binary(payload)))
+            .await
+            .expect("binary");
         let events = until(&s, |e| !e.is_empty()).await;
         assert_eq!(events[0].data, "de ad [redacted] 01");
         assert_eq!(events[0].size, size);
@@ -1122,7 +1135,9 @@ mod tests {
         let mut payload = vec![0xab; DISPLAY_CAP / 3 + 1 - 8];
         payload.extend_from_slice(SECRET.as_bytes());
         payload.extend_from_slice(&[0xab; 64]);
-        server.send(Message::binary(payload)).await.expect("binary");
+        bounded(server.send(Message::binary(payload)))
+            .await
+            .expect("binary");
         let events = until(&s, |e| !e.is_empty()).await;
         let shown = &events[0].data;
         assert!(
@@ -1138,7 +1153,9 @@ mod tests {
         let wide: Vec<u8> = SECRET.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let mut payload = vec![0x00, 0x01];
         payload.extend_from_slice(&wide);
-        server.send(Message::binary(payload)).await.expect("binary");
+        bounded(server.send(Message::binary(payload)))
+            .await
+            .expect("binary");
         let events = until(&s, |e| !e.is_empty()).await;
         assert_eq!(events[0].data, "00 01 [redacted]");
     }
@@ -1152,7 +1169,7 @@ mod tests {
         cancel: impl std::future::Future<Output = ()>,
     ) -> (WsEnd, Vec<WsBatch>) {
         let mut seen = Vec::new();
-        let end = s.collect(stops, |b| seen.push(b.clone()), cancel).await;
+        let end = bounded(s.collect(stops, |b| seen.push(b.clone()), cancel)).await;
         (end, seen)
     }
 
@@ -1177,7 +1194,7 @@ mod tests {
     async fn count_stops_after_exactly_n_received_even_when_more_wait() {
         let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
         for t in ["a", "b", "c"] {
-            server.send(Message::text(t)).await.expect("text");
+            bounded(server.send(Message::text(t))).await.expect("text");
         }
         until(&s, |e| e.len() == 3).await;
         let closing = serve(server);
@@ -1186,7 +1203,7 @@ mod tests {
         assert_eq!(received_data(&seen), ["a", "b"]);
         let last = seen.last().and_then(|b| b.events.last()).expect("an event");
         assert_eq!(last.kind, client_close());
-        assert_eq!(closing.await.expect("joined"), Some(1000));
+        assert_eq!(bounded(closing).await.expect("joined"), Some(1000));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1195,13 +1212,15 @@ mod tests {
         let started = tokio::time::Instant::now();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(800)).await;
-            server.send(Message::text("late")).await.expect("text");
+            bounded(server.send(Message::text("late")))
+                .await
+                .expect("text");
             while let Some(Ok(_)) = server.next().await {}
         });
         // The send at 1.5 s is outgoing, so the clock still runs from the reply at 0.8 s.
         let send_later = async {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            s.send(text("out")).await.expect("sent");
+            bounded(s.send(text("out"))).await.expect("sent");
         };
         let stops = WsStops::new().idle(Duration::from_secs(1));
         let ((end, seen), ()) =
@@ -1234,12 +1253,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_server_close_ends_collection_with_its_code_and_reason() {
         let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
-        server.send(Message::text("hi")).await.expect("text");
+        bounded(server.send(Message::text("hi")))
+            .await
+            .expect("text");
         let frame = CloseFrame {
             code: CloseCode::from(4001),
             reason: "bye".into(),
         };
-        server.close(Some(frame)).await.expect("close");
+        bounded(server.close(Some(frame))).await.expect("close");
         let _closing = serve(server);
         let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
         let want = WsEnd::Closed {
@@ -1255,8 +1276,7 @@ mod tests {
     async fn evictions_reach_the_sink_and_add_up() {
         let (s, mut server) = pair(1 << 16, None, WsOptions::new().ring(3, 1 << 20)).await;
         for i in 0..10 {
-            server
-                .send(Message::text(i.to_string()))
+            bounded(server.send(Message::text(i.to_string())))
                 .await
                 .expect("text");
         }
@@ -1264,7 +1284,7 @@ mod tests {
             code: CloseCode::Normal,
             reason: "bye".into(),
         };
-        server.close(Some(frame)).await.expect("close");
+        bounded(server.close(Some(frame))).await.expect("close");
         let _closing = serve(server);
         until(&s, closed).await;
         let (end, seen) = collected(&s, WsStops::new(), std::future::pending()).await;
@@ -1290,7 +1310,7 @@ mod tests {
         let closing = serve(server);
         let (end, _) = collected(&s, WsStops::new().count(0), std::future::pending()).await;
         assert_eq!(end, WsEnd::Count);
-        assert_eq!(closing.await.expect("joined"), Some(1000));
+        assert_eq!(bounded(closing).await.expect("joined"), Some(1000));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1330,7 +1350,7 @@ mod tests {
             let _closed = ClosedOnExit(shared);
             panic!("the socket task died");
         });
-        assert!(task.await.expect_err("panicked").is_panic());
+        assert!(bounded(task).await.expect_err("panicked").is_panic());
         let collecting = collected(&s, WsStops::new(), std::future::pending());
         let (end, seen) = tokio::time::timeout(Duration::from_secs(1), collecting)
             .await
@@ -1361,7 +1381,7 @@ mod tests {
             .map(|e| e.kind.clone())
             .collect();
         assert_eq!(kinds, [client_close()]);
-        assert_eq!(closing.await.expect("joined"), Some(1000));
+        assert_eq!(bounded(closing).await.expect("joined"), Some(1000));
     }
 
     // The task records Closed before it marks the state, so a send resolving in that window
@@ -1381,7 +1401,7 @@ mod tests {
         };
         shared.record(WsDirection::Info, close, String::new(), 0);
         assert_eq!(s.state(), WsState::Open);
-        let sent = s.send_text("{{nope}}".to_owned(), &vars).await;
+        let sent = bounded(s.send_text("{{nope}}".to_owned(), &vars)).await;
         assert!(matches!(sent, Err(WsError::Resolve(_))), "{sent:?}");
         let kinds: Vec<WsEventKind> = s
             .events_since(0)
@@ -1469,7 +1489,9 @@ mod tests {
         let (s, mut server) = pair(1 << 16, None, WsOptions::new()).await;
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            server.send(Message::text("hi")).await.expect("text");
+            bounded(server.send(Message::text("hi")))
+                .await
+                .expect("text");
             while let Some(Ok(_)) = server.next().await {}
         });
         // Another shell waits on the same handle and is polled first, so it holds the

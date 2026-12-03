@@ -7,7 +7,17 @@ use apinata_core::{
 };
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 use tempfile::TempDir;
+
+/// Awaits `wait`, failing the test when it has not finished within a minute, so a hang fails
+/// instead of stalling the run.
+pub async fn bounded<T>(wait: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(Duration::from_secs(60), wait).await {
+        Ok(out) => out,
+        Err(_) => panic!("the wait did not finish within 60 s"),
+    }
+}
 
 pub fn write_tree(files: &[(&str, &str)]) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
