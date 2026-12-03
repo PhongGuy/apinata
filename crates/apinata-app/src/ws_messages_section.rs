@@ -122,7 +122,10 @@ impl WsMessagesSection {
         let text = self.title.read(cx).value().to_string();
         let same = self.messages.get(index).is_some_and(|m| m.title == title);
         if same && text != title {
-            self.send(ws_messages::rename(&self.messages, index, &text), cx);
+            let next = ws_messages::rename(&self.messages, index, &text);
+            // The field now stands for the title sent, so its echo leaves later typing alone.
+            self.title_shown = Some((index, next[index].title.clone()));
+            self.send(next, cx);
         }
     }
 

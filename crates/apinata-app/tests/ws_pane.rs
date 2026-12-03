@@ -335,3 +335,64 @@ fn the_type_picker_sets_and_lists_an_unknown_type(cx: &mut TestAppContext) {
     assert_eq!(messages(cx, &ws, &root)[0].2, "protobuf");
     assert!(has(cx, win, "ws-message-type"));
 }
+
+#[gpui_kit::test]
+fn typing_on_after_enter_survives_the_echo(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-title", " there");
+    // The commit goes out when the Enter's update ends; the echo arrives only once parked.
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.update_window(win, |_, w, cx| w.input(" now", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].0, "hello there");
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        messages(cx, &ws, &root)[0].0,
+        "hello there now",
+        "the echo of the first commit kept the text typed after it"
+    );
+}
+
+#[gpui_kit::test]
+fn a_title_commits_when_the_field_loses_focus(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    // Focus events carry no paths while the window is inactive, and a blur is seen by
+    // comparing drawn frames, so the window is activated and each focus change drawn.
+    cx.update_window(win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, win);
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-title", " world");
+    frame(cx, win);
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].0, "hello");
+    type_at_end(cx, win, None, "url", "");
+    frame(cx, win);
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].0, "hello world");
+}
+
+#[gpui_kit::test]
+fn the_type_picker_lists_an_unknown_type_beside_the_known_ones(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let section = editor.read_with(cx, |e, _| e.ws_messages().clone());
+    cx.update_window(win, |_, w, cx| {
+        section.update(cx, |s, cx| s.set_type("protobuf", w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, win, "ws-message-type");
+    frame(cx, win);
+    for t in ["text", "json", "xml", "protobuf"] {
+        assert!(has(cx, win, format!("ws-message-type-option-{t}")), "{t}");
+    }
+}
