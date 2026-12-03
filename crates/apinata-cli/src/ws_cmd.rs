@@ -23,7 +23,10 @@ const EXIT_FAILED: u8 = 2;
 /// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
 const EXIT_INTERRUPTED: u8 = 130;
 
+// --http-version stays parseable so it can be refused with a reason, but a WebSocket
+// handshake has no HTTP version to pick, so the help does not offer it.
 #[derive(clap::Args)]
+#[command(mut_arg("http_version", |a| a.hide(true)))]
 pub struct WsArgs {
     /// The WebSocket request file.
     pub path: PathBuf,

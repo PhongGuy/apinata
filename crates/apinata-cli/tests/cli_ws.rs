@@ -154,6 +154,17 @@ async fn http_version_is_refused_with_exit_3_before_connecting() {
 }
 
 #[test]
+fn ws_help_hides_http_version_but_send_help_keeps_it() {
+    let help = |cmd: &str| {
+        let out = apinata_std().args([cmd, "--help"]).output().unwrap();
+        assert!(out.status.success(), "{cmd} --help failed");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(!help("ws").contains("--http-version"));
+    assert!(help("send").contains("--http-version"));
+}
+
+#[test]
 fn an_http_request_is_refused_with_exit_3() {
     let item = "info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: http://127.0.0.1:9/\n";
     let dir = write_tree(&[("opencollection.yml", ROOT), ("w.yml", item)]);
