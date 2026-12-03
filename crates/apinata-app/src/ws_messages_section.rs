@@ -29,11 +29,14 @@ pub struct WsMessagesSection {
     title_shown: Option<(usize, String)>,
     type_select: Entity<IdSelect>,
     data: Entity<EditorState>,
+    // Whether the data editor wraps long lines, following the Preferences default.
+    wrap: bool,
     // The message index the data editor was last filled from; `None` while a sent change to
     // the list's shape has yet to come back, so stray keystrokes never land in another message.
     data_shown: Option<usize>,
     keys: Entity<EditorKeys>,
-    // Why the last Beautify refused the data; cleared by the next data edit or load.
+    // Why the last Beautify refused the data; cleared by the next data edit or by a load
+    // that shows another message or other data.
     beautify_error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -49,15 +52,28 @@ impl WsMessagesSection {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let type_select = cx.new(|cx| SelectState::new(type_rows("json"), None, window, cx));
+        let wrap = crate::settings::wrap_editors(cx);
         let data = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("text")
-                .soft_wrap(crate::settings::wrap_editors(cx))
+                .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&data, cx));
+        let mut subs = Vec::new();
+        if let Some(app) = cx.try_global::<crate::app::AppState>() {
+            let settings = app.settings.clone();
+            subs.push(cx.observe_in(&settings, window, |this, _, window, cx| {
+                let want = crate::settings::wrap_editors(cx);
+                if want != this.wrap {
+                    this.wrap = want;
+                    (this.data).update(cx, |c, cx| c.set_soft_wrap(want, window, cx));
+                    cx.notify();
+                }
+            }));
+        }
         // Core trims titles, so a title goes out only once typing is done: on Enter or when
         // the field loses focus, never per keystroke.
-        let subs = vec![
+        subs.extend([
             cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.commit_title(cx);
@@ -79,13 +95,14 @@ impl WsMessagesSection {
                 }
             }),
             cx.observe(&keys, |_, _, cx| cx.notify()),
-        ];
+        ]);
         WsMessagesSection {
             messages: Vec::new(),
             title,
             title_shown: None,
             type_select,
             data,
+            wrap,
             data_shown: None,
             keys,
             beautify_error: None,
@@ -95,6 +112,8 @@ impl WsMessagesSection {
 
     /// Shows `messages`; keeps the title being typed when only another field changed.
     pub fn load(&mut self, messages: &[WsMessage], window: &mut Window, cx: &mut Context<Self>) {
+        let was_shown =
+            (self.data_shown).and_then(|i| self.messages.get(i).map(|m| (i, m.data.clone())));
         self.messages = messages.to_vec();
         let Some((index, message)) = self.current() else {
             self.title_shown = None;
@@ -110,16 +129,20 @@ impl WsMessagesSection {
             self.title_shown = Some(shown);
         }
         self.show_type(&message_type, window, cx);
-        // The editor's own change event then finds the list already holding this data, so a
-        // load never sends an edit.
-        self.beautify_error = None;
+        // A Beautify refusal stands until the shown message or its data changes, so a snapshot
+        // from an unrelated edit leaves it. The editor's change event then finds the list
+        // already holding this data, so a load never sends an edit.
+        if was_shown.as_ref() != Some(&(index, data.clone())) {
+            self.beautify_error = None;
+        }
         self.data_shown = Some(index);
         ui::sync_editor_text(&self.data, &data, window, cx);
         cx.notify();
     }
 
     /// Re-lays out the shown message's JSON or XML data by whitespace alone, as one undo
-    /// step. Data that does not parse stays as written and the section says why.
+    /// step in both the tab and the editor. Data that does not parse stays as written and
+    /// the section says why.
     pub fn beautify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, message)) = self.current() else {
             return;
@@ -136,12 +159,21 @@ impl WsMessagesSection {
         match layout(&text) {
             Ok(laid_out) => {
                 self.beautify_error = None;
-                self.send(ws_messages::set_data(&self.messages, index, &laid_out), cx);
-                ui::sync_editor_text(&self.data, &laid_out, window, cx);
+                // The list goes out first, as one untyped edit, so the editor's change event
+                // finds it already sent; `replace_all` keeps the editor's own undo and caret.
+                if laid_out != text {
+                    self.send(ws_messages::set_data(&self.messages, index, &laid_out), cx);
+                    (self.data).update(cx, |c, cx| c.replace_all(laid_out, window, cx));
+                }
             }
             Err(message) => self.beautify_error = Some(message),
         }
         cx.notify();
+    }
+
+    /// Whether the data editor wraps long lines.
+    pub fn wrap(&self) -> bool {
+        self.wrap
     }
 
     /// Sets the selected message's type.
@@ -422,28 +454,39 @@ impl Render for WsMessagesSection {
                         cx,
                     )),
             ))
+            // The error row shares the editor's floor, as the body's does, so the editor
+            // grows into the pane yet a short pane keeps the error in view.
             .child(
-                crate::editor_keys::scope(div().id("ws-message-data"), &self.keys, cx)
-                    .test_support()
+                v_flex()
                     .w_full()
-                    .h(style::EDITOR_MIN_HEIGHT)
-                    .child(ui::ringed_editor(
-                        Editor::new(&self.data).h_full(),
-                        &self.data,
-                    )),
-            )
-            .children(self.beautify_error.clone().map(|message| {
-                div()
-                    .id("ws-message-beautify-error")
-                    .test_support()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(message)
-            }));
+                    .flex_1()
+                    .min_h(style::EDITOR_MIN_HEIGHT)
+                    .gap_2()
+                    .child(
+                        crate::editor_keys::scope(div().id("ws-message-data"), &self.keys, cx)
+                            .test_support()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .child(ui::ringed_editor(
+                                Editor::new(&self.data).h_full(),
+                                &self.data,
+                            )),
+                    )
+                    .children(self.beautify_error.clone().map(|message| {
+                        div()
+                            .id("ws-message-beautify-error")
+                            .test_support()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(message)
+                    })),
+            );
         h_flex()
             .id("ws-messages-list")
-            .items_start()
+            .items_stretch()
             .w_full()
+            .flex_1()
             .gap(style::SPACE_4)
             .child(list)
             .child(editor)

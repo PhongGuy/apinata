@@ -506,3 +506,77 @@ fn settings_edit_timeout_and_keep_alive(cx: &mut TestAppContext) {
         .settings;
     assert_eq!(s.timeout, 1500, "invalid text sends nothing");
 }
+
+#[gpui_kit::test]
+fn changing_the_wrap_default_reaches_the_message_editor(cx: &mut TestAppContext) {
+    use apinata_app::app::AppState;
+    let col = echo_tree("");
+    let st = started(cx, &col);
+    let (win, editor) = editor_for(cx, &st.ws, &st.root, "echo.yml", false);
+    frame(cx, win);
+    let section = editor.read_with(cx, |e, _| e.ws_messages().clone());
+    assert!(section.read_with(cx, |s, _| s.wrap()));
+    let settings = cx.update(|cx| cx.global::<AppState>().settings.clone());
+    settings.update(cx, |p, cx| p.update(cx, |s| s.wrap_editors = false));
+    frame(cx, win);
+    assert!(!section.read_with(cx, |s, _| s.wrap()));
+}
+
+#[gpui_kit::test]
+fn an_unrelated_edit_keeps_the_beautify_error_until_the_message_changes(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    click(cx, win, ("ws-message", 1usize));
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-data", "x");
+    cx.run_until_parked();
+    click(cx, win, "ws-message-beautify");
+    assert!(has(cx, win, "ws-message-beautify-error"));
+    type_at_end(cx, win, None, "url", "1");
+    cx.run_until_parked();
+    assert!(view_of(cx, &ws, &root, "echo.yml").url.ends_with("/ws1"));
+    assert!(
+        has(cx, win, "ws-message-beautify-error"),
+        "a URL edit's snapshot leaves the error"
+    );
+    click(cx, win, ("ws-message", 0usize));
+    assert!(!has(cx, win, "ws-message-beautify-error"));
+}
+
+#[gpui_kit::test]
+fn the_data_editor_undoes_a_beautify(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    click(cx, win, ("ws-message", 1usize));
+    click(cx, win, "ws-message-beautify");
+    assert_ne!(messages(cx, &ws, &root)[1].3, "{\"op\":1}");
+    cx.update_window(win, |_, w, cx| {
+        w.within("ws-messages")
+            .click_at("ws-message-data", code_at(), cx);
+        w.press(&key("z"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[1].3, "{\"op\":1}");
+}
+
+#[gpui_kit::test]
+fn consecutive_data_keystrokes_undo_as_one_step(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-data", " ");
+    cx.run_until_parked();
+    for k in ["t", "h", "e", "r", "e"] {
+        cx.update_window(win, |_, w, cx| w.input(k, cx)).unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(messages(cx, &ws, &root)[0].3, "hi there");
+    cx.update_window(win, |_, w, cx| {
+        editor.update(cx, |e, cx| e.undo_edit(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].3, "hi");
+}

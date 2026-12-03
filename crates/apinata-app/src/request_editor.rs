@@ -4231,7 +4231,7 @@ impl RequestEditor {
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
             self.section,
-            Section::Body | Section::Script | Section::Docs
+            Section::Body | Section::Script | Section::Docs | Section::Messages
         );
         let notice = (self.section == Section::Body)
             .then(|| self.content_type_notice(cx))
