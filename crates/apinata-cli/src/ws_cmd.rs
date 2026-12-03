@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
@@ -17,6 +18,9 @@ use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var, run as run_
 
 /// Exit code for a session that failed to open or ended badly.
 const EXIT_FAILED: u8 = 2;
+
+/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
+const EXIT_INTERRUPTED: u8 = 130;
 
 #[derive(clap::Args)]
 pub struct WsArgs {
@@ -131,18 +135,30 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         .build()
         .map_err(|e| usage(anyhow!(e)))?;
     runtime.block_on(async {
+        // Ctrl+C is watched from before the handshake: its first poll in the select below
+        // installs the handler, so an interrupt at any point ends with 130 and a polite close.
+        let interrupted = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        tokio::pin!(interrupted);
+        let connected = tokio::select! {
+            biased;
+            () = &mut interrupted => None,
+            r = executor.connect_ws(&ws_target, WsOptions::new()) => Some(r),
+        };
+        let Some(connected) = connected else {
+            eprintln!("ended: interrupted (0 received)");
+            return Ok(EXIT_INTERRUPTED);
+        };
         // Session events are masked in core; only a handshake error needs hiding here.
-        let session = executor
-            .connect_ws(&ws_target, WsOptions::new())
-            .await
-            .map_err(|e| {
-                let secrets = derived_secrets(ws_target.request().sensitive_values());
-                let line = e.hinted_line().unwrap_or_else(|| e.to_string());
-                (EXIT_FAILED, replace_secrets(&line, &secrets))
-            })?;
+        let session = connected.map_err(|e| {
+            let secrets = derived_secrets(ws_target.request().sensitive_values());
+            let line = e.hinted_line().unwrap_or_else(|| e.to_string());
+            (EXIT_FAILED, replace_secrets(&line, &secrets))
+        })?;
         let mut printer = Printer::new(args.json);
         let end = session
-            .collect(WsStops::new(), |b| printer.batch(b), std::future::pending())
+            .collect(stops(args), |b| printer.batch(b), &mut interrupted)
             .await;
         eprintln!(
             "ended: {} ({} received)",
@@ -151,6 +167,25 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         );
         Ok(exit_code(&end, &printer))
     })
+}
+
+/// `--count` when given; `--idle` or 2000 ms; `--max-time` or 30 s. Under --follow: no idle,
+/// no count, and a max only when `--max-time` was given.
+fn stops(args: &WsArgs) -> WsStops {
+    let max = Duration::from_secs(args.max_time.unwrap_or(30));
+    if args.follow {
+        return match args.max_time {
+            Some(_) => WsStops::new().max(max),
+            None => WsStops::new(),
+        };
+    }
+    let mut stops = WsStops::new()
+        .idle(Duration::from_millis(args.idle.unwrap_or(2000)))
+        .max(max);
+    if let Some(n) = args.count {
+        stops = stops.count(usize::try_from(n).unwrap_or(usize::MAX));
+    }
+    stops
 }
 
 /// The word the `ended:` line names for why collection stopped.
@@ -164,9 +199,12 @@ fn end_name(end: &WsEnd) -> &'static str {
     }
 }
 
-/// 0, or 2 for an `Error` event, or a `WsEnd::Closed` by the server with a code other than
+/// 130 for Ctrl+C; 0, or 2 for an `Error` event, or a `WsEnd::Closed` by the server with a code other than
 /// 1000, 1001 or none, or one `by: Dropped`.
 fn exit_code(end: &WsEnd, printer: &Printer) -> u8 {
+    if *end == WsEnd::Cancelled {
+        return EXIT_INTERRUPTED;
+    }
     let bad_end = match end {
         WsEnd::Closed {
             by: ClosedBy::Server,
