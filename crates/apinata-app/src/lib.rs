@@ -207,4 +207,5 @@ pub mod watch;
 pub mod window_drop;
 pub mod workspace;
 pub mod ws_messages;
+pub mod ws_messages_section;
 pub mod zoom;

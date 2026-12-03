@@ -240,3 +240,98 @@ fn snippets_and_schema_tests_leave_a_websocket_tab_alone(cx: &mut TestAppContext
     assert!(tests.is_empty(), "the tests script is untouched: {tests:?}");
     assert!(view_of(cx, &ws, &root, "echo.yml").scripts.tests.is_empty());
 }
+
+fn messages(
+    cx: &mut TestAppContext,
+    ws: &gpui_kit::Entity<apinata_app::workspace::Workspace>,
+    root: &std::path::Path,
+) -> Vec<(String, bool, String, String)> {
+    let view = view_of(cx, ws, root, "echo.yml");
+    (view.ws.clone().unwrap().messages.into_iter())
+        .map(|m| (m.title, m.selected, m.message_type, m.data))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn add_select_reorder_and_remove_edit_the_list(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    click(cx, win, "ws-message-add");
+    let m = messages(cx, &ws, &root);
+    assert_eq!(m.len(), 3);
+    assert_eq!(
+        m[2],
+        (
+            String::from("message 3"),
+            true,
+            String::from("json"),
+            String::new()
+        )
+    );
+    click(cx, win, ("ws-message", 0usize));
+    click(cx, win, "ws-message-down");
+    let titles: Vec<(String, bool)> = messages(cx, &ws, &root)
+        .into_iter()
+        .map(|m| (m.0, m.1))
+        .collect();
+    let want =
+        [("ping", false), ("hello", true), ("message 3", false)].map(|(t, s)| (t.to_owned(), s));
+    assert_eq!(titles, want);
+    click(cx, win, "ws-message-remove");
+    let titles: Vec<_> = messages(cx, &ws, &root).into_iter().map(|m| m.0).collect();
+    assert_eq!(titles, ["ping", "message 3"]);
+    assert!(view_of(cx, &ws, &root, "echo.yml").dirty);
+}
+
+#[gpui_kit::test]
+fn undo_restores_the_message_list_and_selection(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let before = messages(cx, &ws, &root);
+    click(cx, win, ("ws-message", 1usize));
+    assert!(messages(cx, &ws, &root)[1].1, "ping is selected");
+    cx.update_window(win, |_, w, cx| {
+        editor.update(cx, |e, cx| e.undo_edit(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root), before);
+}
+
+#[gpui_kit::test]
+fn a_title_commits_on_enter_with_its_inner_space(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    type_at_end(cx, win, Some("ws-messages"), "ws-message-title", " ");
+    cx.run_until_parked();
+    assert_eq!(
+        messages(cx, &ws, &root)[0].0,
+        "hello",
+        "nothing is sent while typing"
+    );
+    cx.update_window(win, |_, w, cx| {
+        w.input("world", cx);
+        w.press("enter", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].0, "hello world");
+}
+
+#[gpui_kit::test]
+fn the_type_picker_sets_and_lists_an_unknown_type(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    let section = editor.read_with(cx, |e, _| e.ws_messages().clone());
+    cx.update_window(win, |_, w, cx| {
+        section.update(cx, |s, cx| s.set_type("protobuf", w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(messages(cx, &ws, &root)[0].2, "protobuf");
+    assert!(has(cx, win, "ws-message-type"));
+}

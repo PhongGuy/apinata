@@ -75,6 +75,7 @@ use crate::ui::{self, IdItem, IdSelect, RingRoom as _, RingSides};
 use crate::url_unit::{Side, UrlParamsUnit};
 use crate::var_tokens::VarField;
 use crate::workspace::{Workspace, WorkspaceEvent};
+use crate::ws_messages_section::WsMessagesSection;
 
 actions!(
     apinata,
@@ -270,6 +271,7 @@ pub struct RequestEditor {
     auth: Entity<AuthSection>,
     assertions: Entity<AssertionsSection>,
     settings: Entity<SettingsSection>,
+    ws_messages: Entity<WsMessagesSection>,
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
@@ -523,6 +525,7 @@ impl RequestEditor {
         let default_headers = cx.new(|cx| DefaultHeadersSection::new(window, cx));
         let inherited_headers = cx.new(|cx| InheritedHeadersSection::new(window, cx));
         let docs = cx.new(|cx| DocsSection::new(window, cx));
+        let ws_messages = cx.new(|cx| WsMessagesSection::new(window, cx));
         let script = cx.new(|cx| {
             ScriptSection::new(
                 &[
@@ -756,6 +759,10 @@ impl RequestEditor {
                 let lags = section.read(cx).lags(&e.edit, cx);
                 on_edit(this, e, lags, cx)
             }),
+            cx.subscribe_in(&ws_messages, window, move |this, section, e, _, cx| {
+                let lags = section.read(cx).lags(&e.edit);
+                on_edit(this, e, lags, cx)
+            }),
             cx.subscribe_in(&default_headers, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -816,6 +823,7 @@ impl RequestEditor {
             auth,
             assertions,
             settings,
+            ws_messages,
             docs,
             script,
             send_model,
@@ -1159,6 +1167,11 @@ impl RequestEditor {
     /// The settings section.
     pub fn settings(&self) -> &Entity<SettingsSection> {
         &self.settings
+    }
+
+    /// The Messages section of a WebSocket tab.
+    pub fn ws_messages(&self) -> &Entity<WsMessagesSection> {
+        &self.ws_messages
     }
 
     /// The docs section.
@@ -2128,6 +2141,11 @@ impl RequestEditor {
         if !self.busy(Field::Docs, cx) {
             self.docs.update(cx, |s, cx| s.load(&view.docs, window, cx));
         }
+        if let Some(w) = view.ws.as_ref()
+            && !self.busy(Field::WsMessages, cx)
+        {
+            (self.ws_messages).update(cx, |s, cx| s.load(&w.messages, window, cx));
+        }
         // The two scripts load together, so an edit in flight in either holds both back; the
         // tests load on their own.
         let mut phases = Vec::new();
@@ -2144,7 +2162,7 @@ impl RequestEditor {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 13] = [
+const LOADED_ALONE: [Field; 14] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2158,6 +2176,7 @@ const LOADED_ALONE: [Field; 13] = [
     Field::Tags,
     Field::Docs,
     Field::ScriptTests,
+    Field::WsMessages,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -4189,9 +4208,7 @@ impl RequestEditor {
                 return div().id("settings").test_support().into_any_element();
             }
             Section::Settings => ("settings", self.settings.clone().into()),
-            Section::Messages => {
-                return div().id("ws-messages").test_support().into_any_element();
-            }
+            Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
