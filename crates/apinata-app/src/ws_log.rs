@@ -22,6 +22,8 @@ pub struct WsLog {
     generation: u64,
     next_seq: u64,
     dropped: u64,
+    appended: u64,
+    evicted: u64,
     max_events: usize,
     max_bytes: usize,
 }
@@ -46,6 +48,8 @@ impl WsLog {
             generation: 0,
             next_seq: 0,
             dropped: 0,
+            appended: 0,
+            evicted: 0,
             max_events,
             max_bytes,
         }
@@ -76,6 +80,7 @@ impl WsLog {
         for event in &batch.events {
             self.bytes += event.data.len();
             self.rows.push_back((self.generation, event.clone()));
+            self.appended += 1;
         }
         // The newest row stays even when it alone is over the byte cap, as the core ring does.
         while self.rows.len() > self.max_events
@@ -86,6 +91,7 @@ impl WsLog {
             };
             self.bytes -= old.data.len();
             self.dropped += 1;
+            self.evicted += 1;
         }
     }
 
@@ -106,6 +112,7 @@ impl WsLog {
 
     /// Empties the rows and the dropped count; the generation and the cursor stay.
     pub fn clear(&mut self) {
+        self.evicted += self.rows.len() as u64;
         self.rows.clear();
         self.bytes = 0;
         self.dropped = 0;
@@ -114,15 +121,33 @@ impl WsLog {
     /// Indexes of the events whose label or data hold `query`, ignoring case.
     pub fn find(&self, query: &str) -> Vec<usize> {
         let query = query.to_lowercase();
-        self.events()
-            .enumerate()
-            .filter(|(_, e)| {
-                query.is_empty()
-                    || label(&e.kind).to_lowercase().contains(&query)
-                    || e.data.to_lowercase().contains(&query)
-            })
-            .map(|(i, _)| i)
+        (0..self.rows.len())
+            .filter(|&i| self.matches(i, &query))
             .collect()
+    }
+
+    /// Whether kept row `ix`'s label or data holds `needle`, which is already lowercase.
+    pub fn matches(&self, ix: usize, needle: &str) -> bool {
+        self.rows.get(ix).is_some_and(|(_, e)| {
+            needle.is_empty()
+                || label(&e.kind).to_lowercase().contains(needle)
+                || e.data.to_lowercase().contains(needle)
+        })
+    }
+
+    /// Kept row `ix`, oldest first, with its generation.
+    pub fn entry(&self, ix: usize) -> Option<(u64, &WsEvent)> {
+        self.rows.get(ix).map(|(g, e)| (*g, e))
+    }
+
+    /// Rows ever appended; with [`WsLog::evicted`] it numbers rows across evictions.
+    pub fn appended(&self) -> u64 {
+        self.appended
+    }
+
+    /// Rows ever removed from the front, by the caps or by Clear.
+    pub fn evicted(&self) -> u64 {
+        self.evicted
     }
 }
 

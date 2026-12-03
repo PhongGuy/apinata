@@ -197,3 +197,23 @@ fn expanded_bodies_pretty_print_json_and_search_finds_rows() {
     assert_eq!(log.find(""), [0, 1, 2]);
     assert!(log.find("zeta").is_empty());
 }
+
+#[test]
+fn counters_track_rows_appended_and_evicted_and_rows_index_directly() {
+    let mut log = WsLog::with_caps(3, 1 << 20);
+    log.absorb(&WsBatch::new(
+        (0..5).map(|n| got(n, &format!("m{n}"))).collect(),
+        0,
+    ));
+    assert_eq!((log.appended(), log.evicted()), (5, 2));
+    assert_eq!(log.entry(0).map(|(_, e)| e.seq), Some(2));
+    assert_eq!(log.entry(2).map(|(_, e)| e.data.as_str()), Some("m4"));
+    assert!(log.entry(3).is_none());
+    assert!(log.matches(2, "m4") && !log.matches(1, "m4"));
+    log.clear();
+    assert_eq!(
+        (log.appended(), log.evicted()),
+        (5, 5),
+        "Clear counts its rows as evicted"
+    );
+}

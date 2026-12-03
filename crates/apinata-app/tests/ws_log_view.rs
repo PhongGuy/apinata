@@ -2,11 +2,13 @@
 
 use crate::support::*;
 
-use apinata_app::ws_log_view::WsLogView;
+use apinata_app::body_text::format_size;
+use apinata_app::ws_log::LOG_EVENTS;
+use apinata_app::ws_log_view::{EXPANDED_CAP, WsLogView};
 use apinata_app::ws_model::WsModel;
 use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, ScrollDelta, TestAppContext, point, px};
 use std::time::SystemTime;
 
 fn ev(seq: u64, direction: WsDirection, kind: WsEventKind, data: &str, truncated: bool) -> WsEvent {
@@ -208,4 +210,68 @@ fn the_badge_follows_a_close_and_the_composer_waits_for_open(cx: &mut TestAppCon
         text(cx, win, "ws-send-error").as_deref(),
         Some("Connect first")
     );
+}
+
+fn many(from: u64, n: u64) -> WsBatch {
+    WsBatch::new(
+        (from..from + n).map(|k| got(k, &format!("m{k}"))).collect(),
+        0,
+    )
+}
+
+#[gpui_kit::test]
+fn a_reader_scrolled_up_on_a_full_log_stays_put_as_events_arrive(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = empty_pane(cx);
+    let full = LOG_EVENTS as u64;
+    model.update(cx, |m, cx| m.absorb(&many(0, full), cx));
+    let last = LOG_EVENTS - 1;
+    assert!(
+        shown(cx, win, ("ws-row", last)),
+        "a new log follows its end"
+    );
+    let up = ScrollDelta::Pixels(point(px(0.), px(800.)));
+    cx.update_window(win, |_, w, cx| w.scroll("ws-log-rows", up, cx))
+        .unwrap();
+    assert!(
+        !shown(cx, win, ("ws-row", last)),
+        "scrolled up from the end"
+    );
+    for k in 0..3 {
+        model.update(cx, |m, cx| m.absorb(&many(full + 5 * k, 5), cx));
+        assert!(!shown(cx, win, ("ws-row", 0usize)), "not thrown to the top");
+        assert!(!shown(cx, win, ("ws-row", last)), "not thrown to the end");
+    }
+}
+
+#[gpui_kit::test]
+fn a_search_takes_in_new_matches_and_lets_evicted_ones_go(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = pane(cx);
+    type_at_end(cx, win, None, "ws-log-search", "alpha");
+    model.update(cx, |m, cx| {
+        m.absorb(&WsBatch::new(vec![got(4, "alpha two")], 0), cx)
+    });
+    assert_eq!(text(cx, win, "ws-log-matches").as_deref(), Some("2 of 5"));
+    assert!(shown(cx, win, ("ws-row", 1usize)));
+    model.update(cx, |m, cx| m.clear_log(cx));
+    assert_eq!(text(cx, win, "ws-log-matches").as_deref(), Some("0 of 0"));
+    assert!(!shown(cx, win, ("ws-row", 0usize)));
+}
+
+#[gpui_kit::test]
+fn a_large_expanded_row_is_capped_with_a_note(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = empty_pane(cx);
+    let big = "x".repeat(EXPANDED_CAP * 3);
+    model.update(cx, |m, cx| {
+        m.absorb(&WsBatch::new(vec![got(0, &big)], 0), cx)
+    });
+    frame(cx, win);
+    click(cx, win, ("ws-row", 0usize));
+    let body = text(cx, win, ("ws-row-body", 0usize)).unwrap();
+    assert_eq!(body.len(), EXPANDED_CAP);
+    let want = format!(
+        "Showing the first {} of {}.",
+        format_size(EXPANDED_CAP as u64),
+        format_size(big.len() as u64)
+    );
+    assert_eq!(text(cx, win, ("ws-row-cap", 0usize)), Some(want));
 }

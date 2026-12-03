@@ -1,10 +1,10 @@
 //! The log pane of a WebSocket tab: the connection badge, search, Clear, the rows of every
 //! session the tab opened, and a one-line composer that sends typed text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-use apinata_core::WsDirection;
+use apinata_core::{WsDirection, WsEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -12,23 +12,26 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
-    Subscription, TestSupportExt as _, Window, div, list,
+    SharedString, Subscription, TestSupportExt as _, Window, div, list,
 };
 
+use crate::body_text::format_size;
 use crate::log_feed::omitted_label;
 use crate::style;
 use crate::ui;
 use crate::ui::SolidRing as _;
-use crate::ws_log::{expanded, ws_row};
+use crate::ws_log::{WsLog, expanded, ws_row};
 use crate::ws_model::{WsModel, WsPhase, badge};
 
-/// What the list state was last told about the shown rows, so appends grow it in place and
-/// anything else resets it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Listed {
-    count: usize,
-    first: Option<(u64, u64)>,
-    filtered: bool,
+/// Characters of an expanded row's text the pane lays out; the rest is left out with a note.
+pub const EXPANDED_CAP: usize = 64 << 10;
+
+/// An expanded row's text, made once when the row opens.
+#[derive(Clone)]
+struct Pretty {
+    text: SharedString,
+    /// The note that says the text was capped.
+    cap: Option<SharedString>,
 }
 
 /// A WebSocket tab's log pane over its [`WsModel`].
@@ -37,11 +40,14 @@ pub struct WsLogView {
     search: Entity<InputState>,
     composer: Entity<InputState>,
     /// Expanded rows by `(generation, seq)`, so two sessions' equal seqs stay apart.
-    expanded: HashSet<(u64, u64)>,
-    /// Log indexes matching the search; `None` while the search is empty.
-    matches: Option<Rc<Vec<usize>>>,
+    expanded: Rc<HashMap<(u64, u64), Pretty>>,
+    /// The lowercase search, empty when there is none.
+    needle: String,
+    /// Matching rows by their number in the log (see [`WsLog::appended`]); `None` with no search.
+    matches: Option<Rc<VecDeque<u64>>>,
     rows: ListState,
-    listed: Option<Listed>,
+    /// The log's `(appended, evicted)` the list last took in.
+    synced: (u64, u64),
     _subs: Vec<Subscription>,
 }
 
@@ -50,13 +56,19 @@ impl WsLogView {
     pub fn new(model: Entity<WsModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
         let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Type a message"));
+        let log = model.read(cx).log();
+        let synced = (log.appended(), log.evicted());
         // Rows are measured one by one because an expanded row is taller than the rest; the list
         // follows the newest row only while it already sits at the end.
-        let rows = ListState::new(0, ListAlignment::Top, style::WS_LOG_OVERDRAW);
+        let rows = ListState::new(
+            log.events().len(),
+            ListAlignment::Top,
+            style::WS_LOG_OVERDRAW,
+        );
         rows.set_follow_mode(FollowMode::Tail);
         let subs = vec![
             cx.observe(&model, |this, _, cx| {
-                this.refind(cx);
+                this.follow_log(cx);
                 cx.notify();
             }),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -79,17 +91,74 @@ impl WsLogView {
             model,
             search,
             composer,
-            expanded: HashSet::new(),
+            expanded: Rc::default(),
+            needle: String::new(),
             matches: None,
             rows,
-            listed: None,
+            synced,
             _subs: subs,
         }
     }
 
+    fn shown_count(&self, log: &WsLog) -> usize {
+        self.matches
+            .as_ref()
+            .map_or(log.events().len(), |m| m.len())
+    }
+
+    // A new search scans the whole log once and starts the list over.
     fn refind(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().to_string();
-        self.matches = (!query.is_empty()).then(|| Rc::new(self.model.read(cx).log().find(&query)));
+        self.needle = self.search.read(cx).value().to_lowercase();
+        let log = self.model.read(cx).log();
+        self.matches = (!self.needle.is_empty()).then(|| {
+            let base = log.evicted();
+            let found = (0..log.events().len())
+                .filter(|&i| log.matches(i, &self.needle))
+                .map(|i| base + i as u64);
+            Rc::new(found.collect())
+        });
+        self.synced = (log.appended(), log.evicted());
+        self.rows.reset(self.shown_count(log));
+    }
+
+    // A batch only adds rows at the end and evicts rows from the front, so the list is spliced
+    // at both ends and a reader scrolled up stays where they are. Only new rows are searched.
+    fn follow_log(&mut self, cx: &mut Context<Self>) {
+        let log = self.model.read(cx).log();
+        let (appended, evicted) = (log.appended(), log.evicted());
+        let (was_appended, was_evicted) = self.synced;
+        if (appended, evicted) == self.synced {
+            return;
+        }
+        let before = self.shown_count(log);
+        let fresh = was_appended.max(evicted)..appended;
+        let (gone, added) = match self.matches.as_mut() {
+            None => (
+                usize::try_from(evicted.min(was_appended).saturating_sub(was_evicted))
+                    .unwrap_or(before),
+                usize::try_from(fresh.end - fresh.start).unwrap_or(0),
+            ),
+            Some(matches) => {
+                let matches = Rc::make_mut(matches);
+                let kept = matches.len();
+                matches.retain(|&n| n >= evicted);
+                let gone = kept - matches.len();
+                let kept = matches.len();
+                matches.extend(fresh.filter(|&n| {
+                    usize::try_from(n - evicted).is_ok_and(|i| log.matches(i, &self.needle))
+                }));
+                (gone, matches.len() - kept)
+            }
+        };
+        let gone = gone.min(before);
+        self.rows.splice(0..gone, 0);
+        self.rows.splice(before - gone..before - gone, added);
+        // Rows that left the log take their expansion with them; keys grow in log order.
+        let first = log.entry(0).map(|(g, e)| (g, e.seq));
+        if self.expanded.keys().any(|k| first.is_none_or(|f| *k < f)) {
+            Rc::make_mut(&mut self.expanded).retain(|k, _| first.is_some_and(|f| *k >= f));
+        }
+        self.synced = (appended, evicted);
     }
 
     fn send_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -106,39 +175,18 @@ impl WsLogView {
         }
     }
 
+    // Opening a row pretty-prints its data once and caps what is laid out.
     fn toggle(&mut self, shown_ix: usize, key: (u64, u64), cx: &mut Context<Self>) {
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
+        let expanded = Rc::make_mut(&mut self.expanded);
+        if expanded.remove(&key).is_none() {
+            let log = self.model.read(cx).log();
+            let Some((_, event)) = log.entries().find(|(g, e)| (*g, e.seq) == key) else {
+                return;
+            };
+            expanded.insert(key, pretty(event));
         }
         self.rows.remeasure_items(shown_ix..shown_ix + 1);
         cx.notify();
-    }
-
-    // Appends to an unfiltered log grow the list in place, keeping its scroll; a search, a
-    // Clear or rows evicted from the front reset it.
-    fn sync_rows(&mut self, count: usize, cx: &App) {
-        let first = self
-            .model
-            .read(cx)
-            .log()
-            .entries()
-            .next()
-            .map(|(g, e)| (g, e.seq));
-        let now = Listed {
-            count,
-            first,
-            filtered: self.matches.is_some(),
-        };
-        match self.listed {
-            Some(was) if was == now => {}
-            Some(was)
-                if !was.filtered && !now.filtered && was.first == first && count > was.count =>
-            {
-                self.rows.splice(was.count..was.count, count - was.count);
-            }
-            _ => self.rows.reset(count),
-        }
-        self.listed = Some(now);
     }
 
     fn row(
@@ -146,13 +194,13 @@ impl WsLogView {
         model: &Entity<WsModel>,
         shown_ix: usize,
         log_ix: usize,
-        open: &HashSet<(u64, u64)>,
+        open: &HashMap<(u64, u64), Pretty>,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let (generation, event) = model.read(cx).log().entries().nth(log_ix)?;
+        let (generation, event) = model.read(cx).log().entry(log_ix)?;
         let key = (generation, event.seq);
         let row = ws_row(event);
-        let body = open.contains(&key).then(|| expanded(event));
+        let body = open.get(&key).cloned();
         let direction = event.direction;
         let theme = cx.theme();
         let (muted, border, mono) = (
@@ -219,17 +267,30 @@ impl WsLogView {
             .border_b_1()
             .border_color(border)
             .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
-            .children(body.map(|text| {
-                div()
-                    .id(("ws-row-body", shown_ix))
-                    .test_support()
+            .children(body.map(|pretty| {
+                v_flex()
                     .w_full()
                     .px_2()
                     .pb_2()
+                    .gap_1()
                     .text_size(style::TEXT_SMALL)
-                    .font_family(mono)
-                    .aria_label(text.clone())
-                    .child(text)
+                    .child(
+                        div()
+                            .id(("ws-row-body", shown_ix))
+                            .test_support()
+                            .w_full()
+                            .font_family(mono)
+                            .aria_label(pretty.text.clone())
+                            .child(pretty.text),
+                    )
+                    .children(pretty.cap.map(|note| {
+                        div()
+                            .id(("ws-row-cap", shown_ix))
+                            .test_support()
+                            .text_color(muted)
+                            .aria_label(note.clone())
+                            .child(note)
+                    }))
             }));
         Some(element.into_any_element())
     }
@@ -237,14 +298,20 @@ impl WsLogView {
 
 impl Render for WsLogView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame can come before the model's observer runs, so take in the log here too.
+        self.follow_log(cx);
         let model = self.model.read(cx);
         let phase = badge(model.phase());
         let total = model.log().events().len();
         let dropped = usize::try_from(model.log().dropped()).unwrap_or(usize::MAX);
         let send_error = model.send_error().map(str::to_owned);
+        let evicted = model.log().evicted();
+        let count = self.shown_count(model.log());
+        // A safety net: follow_log keeps the list in step, so this reset should never run.
+        if self.rows.item_count() != count {
+            self.rows.reset(count);
+        }
         let matches = self.matches.clone();
-        let count = matches.as_ref().map_or(total, |m| m.len());
-        self.sync_rows(count, cx);
 
         let theme = cx.theme();
         let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
@@ -252,7 +319,12 @@ impl Render for WsLogView {
         let model = self.model.clone();
         let open = self.expanded.clone();
         let rows = list(self.rows.clone(), move |k, _, cx| {
-            let log_ix = matches.as_ref().map_or(Some(k), |m| m.get(k).copied());
+            let log_ix = match &matches {
+                None => Some(k),
+                Some(m) => m
+                    .get(k)
+                    .and_then(|n| usize::try_from(n.checked_sub(evicted)?).ok()),
+            };
             log_ix
                 .and_then(|ix| Self::row(&view, &model, k, ix, &open, cx))
                 .unwrap_or_else(|| div().into_any_element())
@@ -306,7 +378,6 @@ impl Render for WsLogView {
                     .solid_ring(cx)
                     .label("Clear")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded.clear();
                         this.model.update(cx, |m, cx| m.clear_log(cx));
                     })),
             );
@@ -356,6 +427,8 @@ impl Render for WsLogView {
             })
             .child(
                 div()
+                    .id("ws-log-rows")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -373,5 +446,27 @@ impl Render for WsLogView {
                     .aria_label(error.clone())
                     .child(error)
             }))
+    }
+}
+
+/// The expanded text of `event`, cut to [`EXPANDED_CAP`] characters with a note saying so.
+fn pretty(event: &WsEvent) -> Pretty {
+    let full = expanded(event);
+    match full.char_indices().nth(EXPANDED_CAP) {
+        None => Pretty {
+            text: full.into(),
+            cap: None,
+        },
+        Some((end, _)) => Pretty {
+            cap: Some(
+                format!(
+                    "Showing the first {} of {}.",
+                    format_size(end as u64),
+                    format_size(full.len() as u64)
+                )
+                .into(),
+            ),
+            text: full[..end].to_owned().into(),
+        },
     }
 }
