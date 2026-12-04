@@ -159,3 +159,32 @@ fn open_in_browser_writes_an_inert_copy_without_the_secret(cx: &mut TestAppConte
     assert!(!written.contains(SECRET), "{written}");
     assert!(!written.contains("<script"), "{written}");
 }
+
+#[gpui_kit::test]
+fn the_page_is_prepared_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (_col, s, _server) = app(cx, "bru.visualize('<p>later</p>');");
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    finished(cx, &model);
+    let (win, pane) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(model.clone(), w, cx))
+            })
+        })
+        .unwrap();
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Visualize, cx));
+    // Until the background job lands, the tab says it is preparing and has no page.
+    assert!(pane.read_with(cx, |p, cx| p.visualization_markdown(cx).is_none()));
+    let preparing = cx
+        .update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find("response-visualize-preparing").is_some()
+        })
+        .unwrap();
+    assert!(preparing);
+    frame(cx, win);
+    let page = pane.read_with(cx, |p, cx| p.visualization_markdown(cx));
+    assert!(page.is_some_and(|m| m.contains("later")));
+    assert!(!present(cx, win, "response-visualize-preparing"));
+}

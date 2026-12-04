@@ -1,7 +1,6 @@
 //! The Visualize tab's page: the HTML a script handed `bru.visualize`, laid out by the HTML
 //! preview from a redacted copy, as the body's Preview is.
 
-use std::cell::OnceCell;
 use std::sync::Arc;
 
 use apinata_core::RequestResult;
@@ -10,7 +9,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{ClickEvent, Context, SharedString, TestSupportExt, Window, div};
+use gpui_kit::{ClickEvent, Context, SharedString, Task, TestSupportExt, Window, div};
 
 use crate::body_view::{
     OPEN_PAGE_TIP, OPEN_PREVIEW_TIP, PREVIEW_CUT_NOTE, browser_html, opened_note,
@@ -23,13 +22,36 @@ pub const VISUALIZE_SCRIPTS_NOTE: &str = "Scripts and charts don't run here.";
 /// What the tab says when the parser fails on the HTML.
 pub const VISUALIZE_FAILED_NOTE: &str = "This visualization could not be laid out";
 
+/// What the tab says while the page is still being masked and laid out.
+pub const VISUALIZE_PREPARING_NOTE: &str = "Preparing the visualization";
+
+// One result's page as the tab shows it, built once off the UI thread.
+struct Prepared {
+    // The Markdown and whether it was cut; `None` when the parser failed on the HTML.
+    page: Option<(SharedString, bool)>,
+    scripts: bool,
+}
+
+impl Prepared {
+    // The values the send hid, those the scripts read among them, are masked before the layout
+    // and again in each piece as shown, exactly as the body's Preview does.
+    fn build(result: &RequestResult) -> Prepared {
+        let html = result.visualization().unwrap_or_default();
+        let redact = result.redactor_shown_as(html_preview::shown_forms);
+        let page = html_preview::prepare(&result.redact(html), &redact)
+            .map(|page| (SharedString::from(page.markdown), page.cut));
+        let scripts = html.to_ascii_lowercase().contains("<script");
+        Prepared { page, scripts }
+    }
+}
+
 /// What the Visualize tab shows for one result.
 #[derive(Default)]
 pub struct VisualizeView {
     result: Option<Arc<RequestResult>>,
-    // The prepared page and whether it was cut, made once per result; `None` inside when the
-    // parser failed on it.
-    page: OnceCell<Option<(SharedString, bool)>>,
+    // `None` until the background build for `result` lands.
+    prepared: Option<Prepared>,
+    job: Option<Task<()>>,
 }
 
 impl VisualizeView {
@@ -46,30 +68,31 @@ impl VisualizeView {
             (None, None) => true,
             _ => false,
         };
-        if !same {
-            self.result = result;
-            self.page = OnceCell::new();
-            cx.notify();
+        if same {
+            return;
         }
-    }
-
-    /// The page as Markdown, made from the redacted copy; `None` without a visualization or
-    /// when the parser failed on it.
-    pub fn markdown(&self) -> Option<SharedString> {
-        self.page().map(|(markdown, _)| markdown.clone())
-    }
-
-    fn page(&self) -> Option<&(SharedString, bool)> {
-        let result = self.result.as_ref()?;
-        let html = result.visualization()?;
-        // The values the send hid, those the scripts read among them, are masked before the
-        // layout and again in each piece as shown, exactly as the body's Preview does.
-        let page = self.page.get_or_init(|| {
-            let redact = result.redactor_shown_as(html_preview::shown_forms);
-            let page = html_preview::prepare(&result.redact(html), &redact)?;
-            Some((SharedString::from(page.markdown), page.cut))
+        self.prepared = None;
+        // A newer result drops the older job with its task, so a stale page never lands.
+        self.job = result.clone().map(|result| {
+            cx.spawn(async move |this, cx| {
+                let prepared = cx
+                    .background_spawn(async move { Prepared::build(&result) })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.prepared = Some(prepared);
+                    cx.notify();
+                });
+            })
         });
-        page.as_ref()
+        self.result = result;
+        cx.notify();
+    }
+
+    /// The page as Markdown, made from the redacted copy; `None` without a visualization,
+    /// while it is being prepared, or when the parser failed on it.
+    pub fn markdown(&self) -> Option<SharedString> {
+        let page = self.prepared.as_ref()?.page.as_ref();
+        page.map(|(markdown, _)| markdown.clone())
     }
 
     // Hands the browser the same inert copy the body's Open in browser writes for a page, and
@@ -95,13 +118,6 @@ impl VisualizeView {
         })
         .detach();
     }
-
-    // Whether the HTML asks for a script, which neither the preview nor the browser copy runs.
-    fn has_script(&self) -> bool {
-        (self.result.as_ref())
-            .and_then(|r| r.visualization())
-            .is_some_and(|html| html.to_ascii_lowercase().contains("<script"))
-    }
 }
 
 impl Render for VisualizeView {
@@ -116,23 +132,27 @@ impl Render for VisualizeView {
                 .text_color(muted)
                 .child(text)
         };
-        let page = self.page().cloned();
-        let note = match &page {
-            Some((_, true)) => Some(PREVIEW_CUT_NOTE),
-            None => Some(VISUALIZE_FAILED_NOTE),
-            Some((_, false)) => None,
+        let prepared = self.prepared.as_ref();
+        let page = prepared.and_then(|p| p.page.clone());
+        let (note, note_id) = match (prepared, &page) {
+            (None, _) => (
+                Some(VISUALIZE_PREPARING_NOTE),
+                "response-visualize-preparing",
+            ),
+            (Some(_), Some((_, true))) => (Some(PREVIEW_CUT_NOTE), "response-visualize-note"),
+            (Some(_), None) => (Some(VISUALIZE_FAILED_NOTE), "response-visualize-note"),
+            (Some(_), Some((_, false))) => (None, "response-visualize-note"),
         };
+        let scripts = prepared.is_some_and(|p| p.scripts);
         let notes = h_flex()
             .w_full()
             .items_center()
             .px(style::SPACE_2)
             .gap(style::SPACE_2)
-            .when(self.has_script(), |row| {
+            .when(scripts, |row| {
                 row.child(line("response-visualize-scripts", VISUALIZE_SCRIPTS_NOTE))
             })
-            .when_some(note, |row, text| {
-                row.child(line("response-visualize-note", text))
-            })
+            .when_some(note, |row, text| row.child(line(note_id, text)))
             .when(open_external::installed(cx), |row| {
                 let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
                 let tip = if secrets {
