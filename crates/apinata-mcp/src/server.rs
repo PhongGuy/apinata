@@ -1614,7 +1614,7 @@ impl ApinataServer {
 
     #[tool(
         description = "Import a collection or API description (Postman, OpenAPI or Swagger, \
-                       Insomnia, Hoppscotch, HAR) from `url` (http or https) or from `text`; \
+                       Insomnia, Thunder Client, Hoppscotch, HAR) from `url` (http or https) or from `text`; \
                        give exactly one. Its requests and folders are added to this collection \
                        as a new folder named after the imported collection, inside `into` \
                        (default `imports`, relative to the root, no `..`, no symlinks). \

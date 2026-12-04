@@ -1709,8 +1709,8 @@ so. Remove the secrets or fix what it names, save, then choose Retry.
 ## Importing and exporting
 
 Collections come in from Postman v2.0 and v2.1, OpenAPI 3 and Swagger 2.0,
-Insomnia v4 and v5, Hoppscotch and HAR 1.2 captures. The format is detected,
-or name it with `--from`:
+Insomnia v4 and v5, Thunder Client, Hoppscotch and HAR 1.2 captures. The format
+is detected, or name it with `--from`:
 
 ```sh
 apinata import collection postman.json --into ./collections
@@ -1777,6 +1777,22 @@ first or run the folder in order, since it is never sent again on its own. Any
 other tag becomes a variable named after the tag, and the import report says
 why and asks for a value, so sending stops instead of sending the tag as text.
 
+A Thunder Client collection export, or the single `tc_col_*.json` file its git
+sync writes, imports with its folders, bodies and auth. Its test rows become
+assertions: status, response time, JSON query, header and "is JSON" checks with
+equal, not equal, contains, count, the comparisons and the type checks.
+Collection and folder tests are copied onto each request below them, and a
+`set-env-var` row that reads the body or a header becomes a post-response
+variable, which sets a runtime value rather than the environment. A collection
+base URL becomes the `baseUrl` collection variable that relative URLs start
+with (or that variable itself, when the base URL is a single `{{variable}}`).
+System variables such as `{{#guid}}`, `{{#email}}` and `{{#dateISO}}` become the
+matching dynamic values; any other is kept, listed in the report and never sent
+as text. Scripts use Thunder Client's own API and are left out with a note, as is
+request chaining. File paths in multipart and binary bodies are kept and listed
+for you to check. The old `thunder-tests/` database files are refused; export
+the collection from Thunder Client instead.
+
 To keep several descriptions in one collection, import each into its own folder
 with `--folder`. The folder is created when missing and must not hold requests
 yet. The imported collection's own auth, headers, variables, scripts and docs go
@@ -1789,7 +1805,11 @@ apinata import collection openapi.yaml --into ./my-api --folder Shop
 apinata import collection openapi.yaml --into ./my-api --folder Shop --update
 ```
 
-Environments from Postman and Hoppscotch go into an existing collection:
+Environments from Postman, Thunder Client and Hoppscotch go into an existing
+collection. A Thunder Client secret goes to the keychain like any other; an
+encrypted value cannot be read, so it comes in empty with a note to enter it,
+and a global or local Thunder Client environment is better imported with
+`--global`:
 
 ```sh
 apinata import environment staging.json --collection ./my-api
@@ -1942,7 +1962,7 @@ Changing requests and folders:
 - `update_request` and `update_folder`: change only the fields sent.
 - `create_request` and `create_folder`: add a new request or folder.
 - `import_request`: create a request from a curl command, without sending it.
-- `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.
+- `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Thunder Client, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.
 - `clone_request` and `clone_folder`: copy an item beside itself under a new name.
 - `rename_item` and `move_item`: rename an item, or move it into a folder or next to a sibling.
 - `delete_item`: move an item to the trash.
