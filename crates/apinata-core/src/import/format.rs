@@ -226,14 +226,15 @@ impl EnvironmentFormat {
     fn matches(self, root: &Value) -> bool {
         match self {
             EnvironmentFormat::Postman => {
-                // Postman globals share the environment shape but carry a different scope, and
-                // a `v` key marks a Hoppscotch file.
+                // Globals share the environment shape and may come without a name; another
+                // scope is not an environment, and a `v` key marks a Hoppscotch file.
+                let globals = super::postman::is_globals_scope(root);
                 let scoped = match root.get("_postman_variable_scope") {
                     None => true,
-                    Some(scope) => scope.as_str() == Some("environment"),
+                    Some(scope) => globals || scope.as_str() == Some("environment"),
                 };
-                let shaped = is_array_at(root, "values") && root.get("name").is_some();
-                shaped && scoped && root.get("v").is_none()
+                let named = globals || root.get("name").is_some();
+                is_array_at(root, "values") && named && scoped && root.get("v").is_none()
             }
             EnvironmentFormat::Hoppscotch => every_object(root, is_hoppscotch_environment),
         }

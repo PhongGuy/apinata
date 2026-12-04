@@ -140,7 +140,7 @@ fn a_named_format_reports_its_own_errors() {
 }
 
 #[test]
-fn a_postman_environment_is_detected_and_globals_are_not() {
+fn a_postman_environment_and_globals_are_detected() {
     assert_eq!(
         EnvironmentFormat::detect(ENV.as_bytes()),
         Some(EnvironmentFormat::Postman)
@@ -151,7 +151,10 @@ fn a_postman_environment_is_detected_and_globals_are_not() {
         Some(EnvironmentFormat::Postman)
     );
     let globals = r#"{"name":"g","values":[],"_postman_variable_scope":"globals"}"#;
-    assert_eq!(EnvironmentFormat::detect(globals.as_bytes()), None);
+    assert_eq!(
+        EnvironmentFormat::detect(globals.as_bytes()),
+        Some(EnvironmentFormat::Postman)
+    );
     assert_eq!(EnvironmentFormat::detect(postman("c").as_bytes()), None);
     assert_eq!(
         parse_environment(None, ENV.as_bytes())

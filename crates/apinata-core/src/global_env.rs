@@ -255,6 +255,11 @@ impl EnvHost for GlobalEnvironments {
     fn env_secret_key(&self, env: &str, var: &str) -> SecretKey {
         self.secret_key(env, var)
     }
+
+    // Outside any collection, so the note names the file in full.
+    fn env_file_label(&self, env: &str) -> String {
+        self.dir.join(format!("{env}.yml")).display().to_string()
+    }
 }
 
 /// The global environment directory under a profile override or the config directory; an

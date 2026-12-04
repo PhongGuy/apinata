@@ -288,13 +288,14 @@ fn a_hoppscotch_export_is_refused_as_unsupported() {
 }
 
 #[test]
-fn postman_globals_are_not_an_environment_file() {
+fn postman_globals_load_like_a_postman_environment() {
     let (_f, path) = outside(
         "globals.json",
-        r#"{"name": "G", "values": [{"key": "a", "value": "b"}], "_postman_variable_scope": "globals"}"#,
+        r#"{"values": [{"key": "a", "value": "b"}], "_postman_variable_scope": "globals"}"#,
     );
-    let err = EnvironmentFile::load(&path).expect_err("fails");
-    assert!(matches!(err, EnvFileError::Unrecognized { .. }), "{err:?}");
+    let file = EnvironmentFile::load(&path).expect("loads");
+    assert_eq!(file.kind(), EnvFileKind::Postman);
+    assert_eq!(file.name(), "Globals");
 }
 
 #[test]

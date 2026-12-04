@@ -15,6 +15,7 @@ use super::{
 use crate::edit::{AuthSpec, BodySpec, FileEntry, KeyValue, MultipartField, Param, ParamKind};
 use crate::request::RequestKind;
 use crate::{js, multipart};
+pub(crate) use env::is_globals_scope;
 pub use env::parse_postman_environment;
 use model::{Body, Collection, Item, Request, Url};
 use regress::Regex;

@@ -1,0 +1,11 @@
+{
+  "name": "dev",
+  "values": [
+    {
+      "key": "host",
+      "value": "127.0.0.1:9000",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "environment"
+}
