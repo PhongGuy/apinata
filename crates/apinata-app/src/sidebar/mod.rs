@@ -471,13 +471,17 @@ impl Sidebar {
     }
 
     /// The selected row's collection root and item path; collection rows have the root path.
-    /// An invalid row or the Unsaved group, which shares the root path, gives `None`.
+    /// A failed file's row or the Unsaved group, which shares the root path, gives `None`.
     pub fn selected(&self, cx: &App) -> Option<(PathBuf, ItemPath)> {
         let item = self.tree.read(cx).selected_item()?;
         let node = self.rows.get(&item.id)?;
         (!matches!(
             node.kind,
-            NodeKind::Invalid | NodeKind::UnsavedGroup | NodeKind::Empty
+            NodeKind::Invalid
+                | NodeKind::Broken
+                | NodeKind::BrokenFile
+                | NodeKind::UnsavedGroup
+                | NodeKind::Empty
         ))
         .then(|| (node.root.clone(), node.path.clone()))
     }
@@ -1217,14 +1221,18 @@ impl Sidebar {
     // alone, and the scratch pad keeps its own.
     fn begin_rename(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) {
         let renames = match node.kind {
-            NodeKind::Folder | NodeKind::Request | NodeKind::Example => true,
+            NodeKind::Folder | NodeKind::Request | NodeKind::Example | NodeKind::Broken => true,
             NodeKind::Collection => !self.workspace.read(cx).is_scratch(&node.root),
             _ => false,
         };
         if !renames {
             return;
         }
-        let old = node.name.clone();
+        // A failed file's row shows its error, so its rename starts from the file's own name.
+        let old = match node.kind {
+            NodeKind::Broken => broken_stem(&node.path).to_owned(),
+            _ => node.name.clone(),
+        };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(old.clone()));
         input.update(cx, |i, cx| {
             i.focus(window, cx);
@@ -1402,13 +1410,20 @@ impl Sidebar {
         self.send_rename(root, item, name, cx);
     }
 
-    // Sends the rename of a request or folder as an undoable gesture.
+    // Sends the rename of a request or folder as an undoable gesture. A failed file's rename
+    // only moves the file, which no undo step records.
     fn send_rename(&mut self, root: &Path, item: ItemPath, name: String, cx: &mut Context<Self>) {
+        let broken = self.find(root, &item).map(|n| n.kind) == Some(NodeKind::Broken);
         let op = TreeOp::Rename {
             item: item.clone(),
             name,
             rename_file: true,
         };
+        if broken {
+            self.workspace
+                .update(cx, |w, cx| w.send(root, Command::Tree(op), cx));
+            return;
+        }
         self.send_placing(root, vec![(item, op)], Step::Forward, cx);
     }
 
@@ -1834,6 +1849,13 @@ impl Sidebar {
                     crate::terminal::open_in(&dir, cx).err()
                 };
                 if let Some(message) = failure {
+                    window.push_notification(Notification::error(message), cx);
+                }
+            }
+            MenuEntry::OpenWithSystemApp => {
+                let file = menu::entry_path(&root, &path);
+                if !crate::open_external::open_path(&file, cx) {
+                    let message = "No app opened this file. Try Show in file manager instead.";
                     window.push_notification(Notification::error(message), cx);
                 }
             }
@@ -2271,6 +2293,9 @@ impl Sidebar {
         }
         let ask = match example {
             Some(_) => crate::confirm::delete_ask(format!("Delete \"{}\"?", node.name), None),
+            None if node.kind == NodeKind::Broken => {
+                single_delete_ask(node.path.file_name(), false, !trash)
+            }
             None => single_delete_ask(&node.name, folder, !trash),
         };
         let answer = crate::confirm::ask(ask, window, cx);
@@ -3405,7 +3430,7 @@ impl Render for Sidebar {
                                         },
                                     )
                                 }
-                                NodeKind::Invalid => {
+                                NodeKind::Invalid | NodeKind::Broken | NodeKind::BrokenFile => {
                                     // One line inside the fixed row height; the tooltip keeps
                                     // the whole message readable.
                                     let label = entry.item().label.clone();
@@ -3423,6 +3448,16 @@ impl Render for Sidebar {
                                                     Tooltip::new(tip.clone()).build(window, cx)
                                                 }),
                                         ),
+                                    )
+                                    // A failed file never joins a selection, so a modified
+                                    // click leaves the selection as it was.
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        |e, _, cx| {
+                                            if click_kind(&e.modifiers).is_some() {
+                                                cx.stop_propagation()
+                                            }
+                                        },
                                     )
                                 }
                                 NodeKind::Request => {
@@ -3990,7 +4025,12 @@ fn drag_and_drop(
 ) -> ListItem {
     if matches!(
         n.kind,
-        NodeKind::Invalid | NodeKind::Example | NodeKind::UnsavedGroup | NodeKind::Draft
+        NodeKind::Invalid
+            | NodeKind::Broken
+            | NodeKind::BrokenFile
+            | NodeKind::Example
+            | NodeKind::UnsavedGroup
+            | NodeKind::Draft
     ) {
         return item;
     }
@@ -4510,4 +4550,10 @@ fn tab_row(kind: &TabKind) -> Option<ItemPath> {
         TabKind::Collection => Some(ItemPath::root()),
         _ => None,
     }
+}
+
+/// A failed request file's name without its `.yml`, as its rename starts.
+fn broken_stem(path: &ItemPath) -> &str {
+    let name = path.file_name();
+    name.strip_suffix(".yml").unwrap_or(name)
 }

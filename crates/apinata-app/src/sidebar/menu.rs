@@ -70,6 +70,8 @@ pub enum MenuEntry {
     ShowInFileManager,
     /// Open a terminal in the row's directory.
     OpenInTerminal,
+    /// Open the row's file in the app the system picks for it.
+    OpenWithSystemApp,
     /// Copy the row's absolute path.
     CopyPath,
     /// Copy the row's path from the collection root, with the platform's separator.
@@ -118,6 +120,7 @@ impl MenuEntry {
             MenuEntry::ExportHtml => label("collection.export_html"),
             MenuEntry::ShowInFileManager => label("request.show_in_file_manager"),
             MenuEntry::OpenInTerminal => label("request.open_in_terminal"),
+            MenuEntry::OpenWithSystemApp => "Open with system app",
             MenuEntry::CopyPath => label("request.copy_path"),
             MenuEntry::CopyRelativePath => label("request.copy_relative_path"),
             MenuEntry::CollapseAll => label("collection.collapse_all"),
@@ -154,7 +157,7 @@ impl MenuEntry {
             E::MockServer | E::CheckCollection => 2,
             E::CopyAsCurl | E::GenerateCode | E::ConvertToGraphql | E::ConvertToHttp => 3,
             E::ExportPostman | E::ExportPostmanKeepScripts | E::ExportOpenApi | E::ExportHtml => 4,
-            E::ShowInFileManager | E::OpenInTerminal | E::ShowChanges => 5,
+            E::ShowInFileManager | E::OpenInTerminal | E::OpenWithSystemApp | E::ShowChanges => 5,
             E::CopyPath | E::CopyRelativePath => 5,
             E::CollapseAll | E::ExpandAll => 6,
             E::Rename | E::Delete | E::Close => 7,
@@ -211,7 +214,7 @@ pub fn scratch_blocked(entry: MenuEntry) -> bool {
     )
 }
 
-/// The entries a row of this kind offers, in menu order; invalid rows and the Unsaved group offer none.
+/// The entries a row of this kind offers, in menu order; the Unsaved group offers none.
 pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
     use MenuEntry as E;
     match kind {
@@ -280,7 +283,18 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
         ],
         NodeKind::Example => &[E::Rename, E::Delete],
         NodeKind::Draft => &[E::SaveDraft, E::CloseDraft],
-        NodeKind::Invalid | NodeKind::UnsavedGroup | NodeKind::Empty => &[],
+        // A file that failed to load is renamed or deleted on its own; a broken folder.yml,
+        // environment or collection file is not, since that would change more than the file.
+        NodeKind::Broken => &[
+            E::ShowInFileManager,
+            E::OpenWithSystemApp,
+            E::CopyPath,
+            E::Rename,
+            E::Delete,
+        ],
+        NodeKind::BrokenFile => &[E::ShowInFileManager, E::CopyPath],
+        NodeKind::Invalid => &[E::ShowInFileManager],
+        NodeKind::UnsavedGroup | NodeKind::Empty => &[],
     }
 }
 
@@ -298,12 +312,15 @@ pub fn for_request_kind(entry: MenuEntry, kind: RequestKind) -> Option<MenuEntry
     }
 }
 
-/// The directory the file manager and terminal entries act on: a collection or folder row's
-/// own directory, a request or opaque file's containing directory. `None` for other kinds.
+/// The directory the file manager and terminal entries act on: a collection, folder or
+/// unreadable directory row's own directory, a file's containing directory. `None` for other
+/// kinds.
 pub fn entry_dir(kind: NodeKind, root: &Path, path: &ItemPath) -> Option<PathBuf> {
     let dir = match kind {
-        NodeKind::Collection | NodeKind::Folder => path.clone(),
-        NodeKind::Request | NodeKind::Opaque => path.parent()?,
+        NodeKind::Collection | NodeKind::Folder | NodeKind::Invalid => path.clone(),
+        NodeKind::Request | NodeKind::Opaque | NodeKind::Broken | NodeKind::BrokenFile => {
+            path.parent()?
+        }
         _ => return None,
     };
     Some(if dir.is_root() {

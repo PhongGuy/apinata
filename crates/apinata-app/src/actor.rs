@@ -1097,7 +1097,12 @@ impl Actor {
                 rename_file,
             } => {
                 let from = self.item_target(&item);
-                let to = self.collection.rename(&item, &name, rename_file);
+                // A file that failed to load has no name inside it, so only the file moves.
+                let to = if self.collection.is_broken_item(&item) {
+                    self.collection.rename_broken_item(&item, &name)
+                } else {
+                    self.collection.rename(&item, &name, rename_file)
+                };
                 self.moved_to(from, to)
             }
             TreeOp::RenameCollection { name } => c

@@ -157,6 +157,7 @@ mod branch_shell;
 mod breadcrumb;
 mod breadcrumb_rename;
 mod bridge;
+mod broken_rows;
 mod busy;
 mod button_focus_ring;
 mod changes_dialog;

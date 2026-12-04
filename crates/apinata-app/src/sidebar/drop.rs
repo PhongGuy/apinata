@@ -36,7 +36,8 @@ pub fn drop_zone(y: Pixels, bounds: Bounds<Pixels>) -> DropZone {
 }
 
 /// The move that dropping `dragged` on the `target` row of kind `kind` in `zone` means.
-/// None for the item itself, its own subtree, a no-op into its own parent, an invalid row, or a draft row or its group.
+/// None for the item itself, its own subtree, a no-op into its own parent, a failed file's row,
+/// or a draft row or its group.
 pub fn drop_target(
     dragged: &ItemPath,
     target: &ItemPath,
@@ -46,7 +47,14 @@ pub fn drop_target(
     // Only a folder takes all three zones; a leaf row has no inside, and a collection row
     // has nothing above or below it within the collection. An Empty row stands for its folder.
     let to = match (kind, zone) {
-        (NodeKind::Invalid | NodeKind::Draft | NodeKind::UnsavedGroup, _) => return None,
+        (
+            NodeKind::Invalid
+            | NodeKind::Broken
+            | NodeKind::BrokenFile
+            | NodeKind::Draft
+            | NodeKind::UnsavedGroup,
+            _,
+        ) => return None,
         (NodeKind::Collection, _) => DropTarget::Inside(ItemPath::root()),
         (NodeKind::Empty, _) => DropTarget::Inside(target.clone()),
         (NodeKind::Folder, DropZone::Inside) => DropTarget::Inside(target.clone()),
