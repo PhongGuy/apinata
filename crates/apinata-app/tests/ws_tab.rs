@@ -3,7 +3,9 @@
 use crate::support::ws_script::{Script, Then};
 use crate::support::*;
 
+use apinata_app::app::AppState;
 use apinata_app::command::{Command, TreeOp};
+use apinata_app::settings::{Orientation, Settings};
 use apinata_app::tab_area::{SendActive, StopActive, TabArea};
 use apinata_app::tabs::TabId;
 use apinata_app::ws_model::{WsModel, WsPhase};
@@ -186,20 +188,31 @@ fn the_status_bar_shows_the_active_tabs_connection(cx: &mut TestAppContext) {
     assert_eq!(status(cx, &s), None, "another tab is active");
 }
 
+// Resizes the window to `w` by `h` and draws twice so the layout settles.
+fn resized(cx: &mut TestAppContext, s: &Started, w: f32, h: f32) {
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(w), gpui_kit::px(h)));
+    frame(cx, s.win);
+    frame(cx, s.win);
+}
+
+fn bounds_of(
+    cx: &mut TestAppContext,
+    s: &Started,
+    id: &'static str,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.find(id).bounds()
+    })
+    .unwrap()
+}
+
 #[gpui_kit::test]
 fn send_and_send_all_show_without_scrolling_at_1280_by_800(cx: &mut TestAppContext) {
     let (_peer, _col, s, _tab) = setup(cx);
-    gpui_kit::VisualTestContext::from_window(s.win, cx)
-        .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)));
-    frame(cx, s.win);
-    frame(cx, s.win);
-    let bounds = |cx: &mut TestAppContext, id: &'static str| {
-        cx.update_window(s.win, |_, w, cx| {
-            w.render_frame(cx);
-            w.find(id).bounds()
-        })
-        .unwrap()
-    };
+    resized(cx, &s, 1280., 800.);
+    let bounds = |cx: &mut TestAppContext, id: &'static str| bounds_of(cx, &s, id);
     let pane = bounds(cx, "section-body");
     let title = bounds(cx, "ws-message-title-row");
     for id in ["ws-send", "ws-send-all"] {
@@ -212,5 +225,30 @@ fn send_and_send_all_show_without_scrolling_at_1280_by_800(cx: &mut TestAppConte
             b.top() >= title.top() && b.bottom() <= title.bottom(),
             "{id} {b:?} on the title row {title:?}"
         );
+    }
+}
+
+#[gpui_kit::test]
+fn a_narrow_request_column_keeps_send_and_send_all_inside_the_pane(cx: &mut TestAppContext) {
+    let (_peer, _col, s, _tab) = setup(cx);
+    // Side by side, the response takes half the room, so the request column is narrowest.
+    cx.update(|cx| {
+        let p = cx.global::<AppState>().settings.clone();
+        p.update(cx, |p, cx| {
+            p.update(cx, |s: &mut Settings| {
+                s.response_orientation = Orientation::Horizontal
+            })
+        });
+    });
+    for width in [1280., 1000., 800., 640.] {
+        resized(cx, &s, width, 800.);
+        let pane = bounds_of(cx, &s, "section-body");
+        for id in ["ws-send", "ws-send-all"] {
+            let b = bounds_of(cx, &s, id);
+            assert!(
+                b.left() >= pane.left() && b.right() <= pane.right(),
+                "{width}: {id} {b:?} inside the pane {pane:?}"
+            );
+        }
     }
 }

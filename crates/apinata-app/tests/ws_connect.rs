@@ -94,11 +94,7 @@ fn a_refused_handshake_or_undefined_variable_fails_without_opening(cx: &mut Test
     let l = live(cx, Then::Echo, "/nope");
     connect(cx, &l);
     wait_phase(cx, &l, |p| matches!(p, WsPhase::Failed(_)));
-    assert!(
-        badge(&phase(cx, &l)).contains("404"),
-        "{}",
-        badge(&phase(cx, &l))
-    );
+    assert_eq!(badge(&phase(cx, &l)), "Failed: 404 Not Found");
     let opened = l.model.read_with(cx, |m, _| {
         m.log()
             .events()
@@ -161,6 +157,19 @@ fn a_long_failure_reason_is_cut_in_the_badge() {
     assert!(shown.starts_with("Failed: xxx"), "{shown}");
     assert!(shown.ends_with('…'), "{shown}");
     assert!(shown.chars().count() <= 48, "{shown}");
+    // A cut across multi-byte characters lands on a character boundary.
+    let accented = "é".repeat(60);
+    assert_eq!(
+        badge(&WsPhase::Failed(accented)),
+        format!("Failed: {}…", "é".repeat(36))
+    );
+    // A long close reason is cut the same way, so it never squeezes the log's search either.
+    let closed = badge(&WsPhase::Closed {
+        code: Some(4000),
+        reason: "y".repeat(123),
+        by: ClosedBy::Server,
+    });
+    assert_eq!(closed, format!("Closed 4000 {}…", "y".repeat(36)));
 }
 
 #[gpui_kit::test]

@@ -43,7 +43,7 @@ pub enum WsPhase {
     Failed(String),
 }
 
-/// Characters of a failure reason the badge shows before cutting it.
+/// Characters of a failure or close reason the badge shows before cutting it.
 const BADGE_REASON_CHARS: usize = 36;
 
 /// Why a connect attempt failed: a short reason for the badge, the whole text for the log, and
@@ -391,12 +391,17 @@ pub fn badge(phase: &WsPhase) -> String {
             code: Some(code),
             reason,
             ..
-        } => format!("Closed {code} {reason}"),
+        } => format!("Closed {code} {}", badge_reason(reason)),
         WsPhase::Closed { code: None, .. } => "Closed".into(),
-        WsPhase::Failed(reason) => match reason.char_indices().nth(BADGE_REASON_CHARS) {
-            Some((end, _)) => format!("Failed: {}…", &reason[..end]),
-            None => format!("Failed: {reason}"),
-        },
+        WsPhase::Failed(reason) => format!("Failed: {}", badge_reason(reason)),
+    }
+}
+
+// A reason cut to `BADGE_REASON_CHARS` with an ellipsis, so the badge never squeezes the search.
+fn badge_reason(reason: &str) -> String {
+    match reason.char_indices().nth(BADGE_REASON_CHARS) {
+        Some((end, _)) => format!("{}…", &reason[..end]),
+        None => reason.to_owned(),
     }
 }
 
