@@ -756,6 +756,7 @@ mod variables_dock;
 mod variables_overview;
 mod version;
 mod vim_state;
+mod visualize_tab;
 mod watch_dirs;
 mod watch_events;
 mod watch_requests;

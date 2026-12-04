@@ -1,0 +1,121 @@
+//! The Visualize tab's page: the HTML a script handed `bru.visualize`, laid out by the HTML
+//! preview from a redacted copy, as the body's Preview is.
+
+use std::cell::OnceCell;
+use std::sync::Arc;
+
+use apinata_core::RequestResult;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, SharedString, TestSupportExt, Window, div};
+
+use crate::body_view::PREVIEW_CUT_NOTE;
+use crate::{html_preview, style};
+
+/// The line over a visualization whose HTML holds a script, which the preview never runs.
+pub const VISUALIZE_SCRIPTS_NOTE: &str = "Scripts and charts don't run here.";
+
+/// What the tab says when the parser fails on the HTML.
+pub const VISUALIZE_FAILED_NOTE: &str = "This visualization could not be laid out";
+
+/// What the Visualize tab shows for one result.
+#[derive(Default)]
+pub struct VisualizeView {
+    result: Option<Arc<RequestResult>>,
+    // The prepared page and whether it was cut, made once per result; `None` inside when the
+    // parser failed on it.
+    page: OnceCell<Option<(SharedString, bool)>>,
+}
+
+impl VisualizeView {
+    /// An empty view, showing nothing until a result with a visualization arrives.
+    pub fn new() -> VisualizeView {
+        VisualizeView::default()
+    }
+
+    /// Shows `result`'s visualization; a result without one leaves the view empty.
+    pub fn show(&mut self, result: Option<Arc<RequestResult>>, cx: &mut Context<Self>) {
+        let result = result.filter(|r| r.visualization().is_some());
+        let same = match (&self.result, &result) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.result = result;
+            self.page = OnceCell::new();
+            cx.notify();
+        }
+    }
+
+    /// The page as Markdown, made from the redacted copy; `None` without a visualization or
+    /// when the parser failed on it.
+    pub fn markdown(&self) -> Option<SharedString> {
+        self.page().map(|(markdown, _)| markdown.clone())
+    }
+
+    fn page(&self) -> Option<&(SharedString, bool)> {
+        let result = self.result.as_ref()?;
+        let html = result.visualization()?;
+        // The values the send hid, those the scripts read among them, are masked before the
+        // layout and again in each piece as shown, exactly as the body's Preview does.
+        let page = self.page.get_or_init(|| {
+            let redact = result.redactor_shown_as(html_preview::shown_forms);
+            let page = html_preview::prepare(&result.redact(html), &redact)?;
+            Some((SharedString::from(page.markdown), page.cut))
+        });
+        page.as_ref()
+    }
+
+    // Whether the HTML asks for a script, which neither the preview nor the browser copy runs.
+    fn has_script(&self) -> bool {
+        (self.result.as_ref())
+            .and_then(|r| r.visualization())
+            .is_some_and(|html| html.to_ascii_lowercase().contains("<script"))
+    }
+}
+
+impl Render for VisualizeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let line = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(text)
+                .text_size(style::TEXT_SMALL)
+                .text_color(muted)
+                .child(text)
+        };
+        let page = self.page().cloned();
+        let note = match &page {
+            Some((_, true)) => Some(PREVIEW_CUT_NOTE),
+            None => Some(VISUALIZE_FAILED_NOTE),
+            Some((_, false)) => None,
+        };
+        let notes = h_flex()
+            .px(style::SPACE_2)
+            .gap(style::SPACE_2)
+            .when(self.has_script(), |row| {
+                row.child(line("response-visualize-scripts", VISUALIZE_SCRIPTS_NOTE))
+            })
+            .when_some(note, |row, text| {
+                row.child(line("response-visualize-note", text))
+            });
+        let body = page.map(|(markdown, _)| {
+            let images = html_preview::images("response-visualize-images", window, cx);
+            div().flex_1().min_h_0().w_full().child(
+                html_preview::view("response-visualize-page", markdown, &images, window, cx)
+                    .size_full(),
+            )
+        });
+        v_flex()
+            .id("response-visualize")
+            .test_support()
+            .size_full()
+            .gap(style::SPACE_1)
+            .child(notes)
+            .children(body)
+    }
+}
