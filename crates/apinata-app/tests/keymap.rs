@@ -583,3 +583,134 @@ fn f2_in_the_rename_input_keeps_the_typed_name(cx: &mut TestAppContext) {
     assert!(s.root.join("Zed.yml").exists());
     assert!(!s.root.join("a.yml").exists());
 }
+
+// Lets a stray send reach the mock server before a test asserts that nothing arrived.
+fn settle(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+}
+
+// A plain Enter, not the send chord, in the URL field sends the request once.
+#[gpui_kit::test]
+fn plain_enter_in_the_url_input_sends_once(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("url", cx))
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "enter");
+    wait_real(cx, |cx| !served(cx, &server).is_empty());
+    settle(cx);
+    assert_eq!(served(cx, &server), ["/ok"]);
+}
+
+// Other single-line inputs keep their own Enter: the filter, a rename and a header value.
+#[gpui_kit::test]
+fn plain_enter_outside_the_url_input_sends_nothing(cx: &mut TestAppContext) {
+    use apinata_app::request_editor::Section;
+    http_ready(cx);
+    let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let header = "  headers:\n    - name: X-A\n      value: \"\"\n";
+    let col = collection_for(&server.uri(), header);
+    let s = started(cx, &col);
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    keys(cx, &s, "f");
+    cx.simulate_keystrokes(s.win, "enter");
+    settle(cx);
+    assert!(served(cx, &server).is_empty(), "the filter");
+
+    let (view, root) = (sidebar(cx, &s), s.root.clone());
+    cx.update_window(s.win, |_, w, cx| {
+        view.update(cx, |v, cx| v.start_rename(&root, &ip("a.yml"), w, cx))
+    })
+    .unwrap();
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    settle(cx);
+    assert!(served(cx, &server).is_empty(), "the rename input");
+
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click(("section", Section::Headers as usize), cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    let table = editor_of(cx, &s, tab)
+        .read_with(cx, |e, _| e.table(Section::Headers).cloned())
+        .unwrap();
+    let value = table.read_with(cx, |t, _| t.value_input(0).cloned().expect("a row"));
+    cx.update_window(s.win, |_, w, cx| value.update(cx, |v, cx| v.focus(w, cx)))
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "enter");
+    settle(cx);
+    assert!(served(cx, &server).is_empty(), "a header value");
+}
+
+// With the variable list open, Enter picks the variable; the next Enter sends.
+#[gpui_kit::test]
+fn plain_enter_in_the_url_input_accepts_an_open_completion_first(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let root = "opencollection: 1.0.0\ninfo:\n  name: c\nrequest:\n  variables:\n    - name: leaf\n      value: ok\n";
+    let a = request("a", &format!("{}/", server.uri()));
+    let col = support::write_tree(&[("opencollection.yml", root), ("a.yml", &a)]);
+    let s = started(cx, &col);
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    let ed = editor_of(cx, &s, tab);
+    wait_for(cx, "variables", |cx| {
+        ed.read_with(cx, |e, _| e.variables().is_some())
+    });
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.render_frame(cx);
+        w.press("end", cx);
+        w.input("{{le", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    settle(cx);
+    assert!(served(cx, &server).is_empty(), "Enter took the variable");
+    assert_eq!(
+        ed.read_with(cx, |e, cx| e.url(cx)),
+        format!("{}/{{{{leaf}}}}", server.uri())
+    );
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    wait_real(cx, |cx| !served(cx, &server).is_empty());
+    assert_eq!(served(cx, &server), ["/ok"]);
+}
+
+// Enter while the request runs leaves it running; only the send chord or Cancel stops it.
+#[gpui_kit::test]
+fn plain_enter_while_sending_keeps_the_request_running(cx: &mut TestAppContext) {
+    use apinata_app::send_model::SendState;
+    http_ready(cx);
+    let slow = wiremock::ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2));
+    let server = mock_server(cx, slow);
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    let model = editor_of(cx, &s, tab).read_with(cx, |e, _| e.send_model().clone());
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("url", cx))
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "enter");
+    wait_real(cx, |cx| !served(cx, &server).is_empty());
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert!(
+        model.read_with(cx, |m, _| m.is_sending()),
+        "the second Enter left the request running"
+    );
+    wait_real(cx, |cx| model.read_with(cx, |m, _| !m.is_sending()));
+    assert!(model.read_with(cx, |m, _| matches!(m.state(), SendState::Done(_))));
+    assert_eq!(served(cx, &server), ["/ok"]);
+}

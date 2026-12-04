@@ -587,11 +587,15 @@ impl RequestEditor {
             cx.subscribe_in(
                 &url,
                 window,
-                |this, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
+                |this, state, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
                         let text = state.read(cx).value().to_string();
                         this.edit_url(&text, window, cx);
                     }
+                    InputEvent::PressEnter {
+                        secondary: false, ..
+                    } => this.send_on_enter(cx),
+                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -1029,6 +1033,24 @@ impl RequestEditor {
             m.sign_in_returns_to(opener);
             m.send_keyed(&root, item, key, cx)
         });
+    }
+
+    // A plain Enter in the URL field starts what Send would start, but never stops a running
+    // request or sends a message on an open socket: those stay with the button and Ctrl+Enter.
+    fn send_on_enter(&mut self, cx: &mut Context<Self>) {
+        if self.kind(cx) == RequestKind::Websocket {
+            let idle = !matches!(
+                self.ws_model.read(cx).phase(),
+                WsPhase::Open | WsPhase::Connecting | WsPhase::Closing
+            );
+            if idle && let Some((root, item)) = self.target(cx) {
+                self.ws_model.update(cx, |m, cx| m.connect(&root, item, cx));
+            }
+            return;
+        }
+        if !self.send_model.read(cx).is_sending() {
+            self.send_from(None, cx);
+        }
     }
 
     /// Does what the slot's button shows: Stop ends a streaming body and keeps what arrived,

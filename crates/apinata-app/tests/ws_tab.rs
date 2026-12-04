@@ -271,3 +271,32 @@ fn a_narrow_request_column_keeps_send_and_send_all_inside_the_pane(cx: &mut Test
         }
     }
 }
+
+// A plain Enter in the URL field connects a closed tab and sends nothing on an open one.
+#[gpui_kit::test]
+fn plain_enter_in_the_url_connects_but_never_sends_a_message(cx: &mut TestAppContext) {
+    let (peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    let url = cx.read(|cx| {
+        let area = s.shell.read(cx).tab_area().read(cx);
+        area.editor(tab)
+            .expect("the tab's editor")
+            .read(cx)
+            .url_input()
+            .clone()
+    });
+    cx.update_window(s.win, |_, w, cx| url.update(cx, |u, cx| u.focus(w, cx)))
+        .unwrap();
+    frame(cx, s.win);
+    cx.simulate_keystrokes(s.win, "enter");
+    wait_real(cx, |cx| is_open(cx, &m));
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(is_open(cx, &m));
+    assert!(
+        peer.seen.with_prefix("recv: ").is_empty(),
+        "no message sent"
+    );
+}

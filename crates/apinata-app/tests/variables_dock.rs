@@ -504,6 +504,8 @@ fn switching_tabs_commits_an_edit_in_progress(cx: &mut TestAppContext) {
 // same name, so a later blur there cannot write it.
 #[gpui_kit::test]
 fn a_failed_save_on_leaving_leaves_no_text_in_the_next_request(cx: &mut TestAppContext) {
+    // The switch focuses q's URL, where Enter sends; q's undefined name stops it before the network.
+    http_ready(cx);
     let col = write_tree(&[
         ("opencollection.yml", ROOT),
         ("environments/dev.yml", DEV),
