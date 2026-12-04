@@ -26,8 +26,9 @@ pub fn init_repository(
         .spawn(cx, async move |cx| {
             let done = task.await;
             cx.update(|window, cx| match done {
+                // The reason is a sentence of its own, so it keeps its capital.
                 GitWriteDone::Failed(text) => window.push_notification(
-                    Notification::error(format!("No git repository was created: {text}")),
+                    Notification::error(format!("No git repository was created. {text}")),
                     cx,
                 ),
                 _ => window.push_notification(ui::info_toast("Initialised a git repository"), cx),

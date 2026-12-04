@@ -186,3 +186,28 @@ fn the_menu_entry_makes_a_repository(cx: &mut TestAppContext) {
     });
     assert!(root.join(".git").is_dir());
 }
+
+#[gpui_kit::test]
+fn a_team_collection_is_not_offered_init(cx: &mut TestAppContext) {
+    use apinata_core::team::{Identity, Role, TeamAuth, TeamConfig};
+    let sb = Sandbox::new();
+    let col = collection();
+    let s = with_git(cx, &sb, &col, None);
+    assert!(offered(cx, &s));
+    let copies = tempfile::tempdir().unwrap();
+    let config = TeamConfig::new(
+        s.root.clone(),
+        copies.path().to_path_buf(),
+        TeamAuth::new("http://127.0.0.1:9", "plk_test"),
+        Identity::new("Ada", "ada@example.com"),
+        Role::Write,
+    )
+    .base_options(sb.options());
+    let root = s.root.clone();
+    // Read in the same update as the start, before the loop can report anything.
+    let after = s.ws.update(cx, |w, cx| {
+        w.start_team(&root, config, None, cx);
+        w.git_init_offered(&root)
+    });
+    assert!(!after);
+}

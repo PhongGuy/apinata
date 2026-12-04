@@ -2706,9 +2706,11 @@ impl Workspace {
     }
 
     /// Whether the open collection at `root` may become a new git repository: the last status
-    /// found git, no repository and no `.git` there. False while git is off.
+    /// found git, no repository and no `.git` there, and it is no team collection, whose
+    /// repository the team sync owns. False while git is off.
     pub fn git_init_offered(&self, root: &Path) -> bool {
-        self.entry(root).is_some_and(|e| e.init_offered)
+        self.entry(root)
+            .is_some_and(|e| e.init_offered && e.team.is_none())
     }
 
     /// Re-reads the git status of the collection at `root` off the UI thread; nothing while
