@@ -212,6 +212,7 @@ mod git_clone;
 mod git_clone_env;
 mod git_commit;
 mod git_create_branch;
+mod git_delete_branch;
 mod git_diff;
 mod git_discard;
 mod git_dotenv;

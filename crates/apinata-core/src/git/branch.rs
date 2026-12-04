@@ -391,6 +391,225 @@ pub fn create_branch(root: &Path, name: &str, opts: &GitOptions) -> Result<Switc
     run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
 }
 
+/// A local branch [`delete_branch`] removed: enough to put it back with [`restore_branch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Deleted {
+    /// The branch name.
+    pub branch: String,
+    /// The full commit id the branch pointed at.
+    pub tip: String,
+    /// The branch it tracked, such as `origin/main`, if any.
+    pub upstream: Option<String>,
+    // The `branch.<name>.remote` and `.merge` keys, written back as they were on a restore.
+    tracking: Option<(String, String)>,
+}
+
+/// Why [`delete_branch`] or [`restore_branch`] did not do it.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeleteError {
+    /// The branch is the one HEAD is on.
+    #[error("You are on this branch; switch to another branch before deleting it")]
+    Current,
+    /// The branch is checked out in another worktree at `path`.
+    #[error("The branch is checked out in the worktree at {}", path.display())]
+    Worktree {
+        /// The other worktree's folder.
+        path: PathBuf,
+    },
+    /// The branch holds commits on no other branch; `tip` is where it points now, which a
+    /// forced delete must name.
+    #[error("The branch has commits that are on no other branch")]
+    NotMerged {
+        /// The branch's full commit id.
+        tip: String,
+    },
+    /// Another git process holds the repository's lock file at `lock`.
+    #[error("{}", busy_message(lock))]
+    Busy {
+        /// The lock file, such as `.git/config.lock`.
+        lock: PathBuf,
+    },
+    /// Git refused or failed; this is its text.
+    #[error("{stderr}")]
+    Failed {
+        /// Git's error output.
+        stderr: String,
+    },
+    /// Git could not be started or read.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Delete local branch `name`. The branch HEAD is on, one checked out in another worktree, a
+/// name starting with `-`, a missing branch and a held lock are refused before git writes. A
+/// branch with commits on no other branch is refused as [`DeleteError::NotMerged`] unless
+/// `force` names its current tip, so a branch that moved after that warning is never forced.
+pub fn delete_branch(
+    root: &Path,
+    name: &str,
+    force: Option<&str>,
+    opts: &GitOptions,
+) -> Result<Deleted, DeleteError> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(DeleteError::Failed {
+            stderr: format!("\"{name}\" is not a valid branch name"),
+        });
+    }
+    check_root(root).map_err(delete_from_git)?;
+    let full = format!("refs/heads/{name}");
+    let format = "--format=%(refname)%00%(objectname)%00%(upstream:short)";
+    let text = lines(root, &["for-each-ref", format, &full], opts).map_err(delete_from_git)?;
+    let Some((tip, upstream)) = text.lines().find_map(|l| {
+        let mut fields = l.split('\0');
+        (fields.next() == Some(full.as_str())).then(|| {
+            let tip = fields.next().unwrap_or("").to_owned();
+            let upstream = fields.next().filter(|u| !u.is_empty()).map(str::to_owned);
+            (tip, upstream)
+        })
+    }) else {
+        return Err(DeleteError::Failed {
+            stderr: format!("no local branch named {name}"),
+        });
+    };
+    if current_head(root, opts).as_deref() == Some(full.as_str()) {
+        return Err(DeleteError::Current);
+    }
+    if let Some(path) = worktree_of(root, opts, &full) {
+        return Err(DeleteError::Worktree { path });
+    }
+    let names = [format!("{full}.lock"), "config.lock".to_owned()];
+    if let Some(lock) = first_held(root, opts, &names) {
+        return Err(DeleteError::Busy { lock });
+    }
+    let tracking = tracking_keys(root, opts, name);
+    let deleted = Deleted {
+        branch: name.to_owned(),
+        tip: tip.clone(),
+        upstream,
+        tracking,
+    };
+    // The safe delete runs first; only a refused one whose tip is the confirmed one is forced.
+    match branch_delete(root, opts, "-d", name) {
+        Ok(()) => return Ok(deleted),
+        Err(DeleteError::NotMerged { .. }) if force == Some(tip.as_str()) => {}
+        Err(DeleteError::NotMerged { .. }) => return Err(DeleteError::NotMerged { tip }),
+        Err(e) => return Err(e),
+    }
+    branch_delete(root, opts, "-D", name).map(|()| deleted)
+}
+
+/// Put back a branch [`delete_branch`] removed, at the same commit and with the same upstream.
+/// A name taken since is refused.
+pub fn restore_branch(
+    root: &Path,
+    deleted: &Deleted,
+    opts: &GitOptions,
+) -> Result<(), DeleteError> {
+    let name = deleted.branch.as_str();
+    check_root(root).map_err(delete_from_git)?;
+    // An empty old value makes the ref update fail when the name was taken meanwhile.
+    let full = format!("refs/heads/{name}");
+    let message = "branch: restored after delete";
+    let args = ["update-ref", "-m", message, &full, &deleted.tip, ""];
+    git_write(root, opts, &args).map_err(|e| match e {
+        DeleteError::Failed { .. } if branch_exists(root, opts, &full) => DeleteError::Failed {
+            stderr: format!("A branch named {name} already exists"),
+        },
+        e => e,
+    })?;
+    if let Some((remote, merge)) = &deleted.tracking {
+        for (key, value) in [("remote", remote), ("merge", merge)] {
+            let key = format!("branch.{name}.{key}");
+            git_write(root, opts, &["config", "--local", &key, value])?;
+        }
+    }
+    Ok(())
+}
+
+fn branch_exists(root: &Path, opts: &GitOptions, full: &str) -> bool {
+    lines(root, &["for-each-ref", "--format=%(refname)", full], opts)
+        .is_ok_and(|text| text.lines().any(|l| l == full))
+}
+
+/// The folder of a worktree other than this one that has `full` checked out.
+fn worktree_of(root: &Path, opts: &GitOptions, full: &str) -> Option<PathBuf> {
+    let text = lines(root, &["worktree", "list", "--porcelain"], opts).ok()?;
+    let mut path = None;
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+        } else if line.strip_prefix("branch ") == Some(full) {
+            return path;
+        }
+    }
+    None
+}
+
+/// The branch's `remote` and `merge` config keys, when both are set.
+fn tracking_keys(root: &Path, opts: &GitOptions, name: &str) -> Option<(String, String)> {
+    let get = |key: &str| {
+        let key = format!("branch.{name}.{key}");
+        lines(root, &["config", "--local", "--get", &key], opts)
+            .ok()
+            .map(|v| v.trim_end_matches('\n').to_owned())
+    };
+    Some((get("remote")?, get("merge")?))
+}
+
+/// Run `git branch <flag> -- name`, reading git's refusal into its kind.
+fn branch_delete(
+    root: &Path,
+    opts: &GitOptions,
+    flag: &str,
+    name: &str,
+) -> Result<(), DeleteError> {
+    git_write(root, opts, &["branch", flag, "--", name])
+}
+
+/// Run one short git write. Every git call runs under `LC_ALL=C`, so its refusals read the
+/// same everywhere: an unmerged branch, a branch another worktree holds, or a held lock.
+fn git_write(root: &Path, opts: &GitOptions, args: &[&str]) -> Result<(), DeleteError> {
+    let out = run::git(args, root, opts).map_err(delete_from_git)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("is not fully merged") {
+        return Err(DeleteError::NotMerged { tip: String::new() });
+    }
+    if let Some(path) = worktree_in(&stderr) {
+        return Err(DeleteError::Worktree { path });
+    }
+    Err(match run::refused_lock(&stderr, root) {
+        Some(lock) => DeleteError::Busy { lock },
+        None => DeleteError::Failed {
+            stderr: redact_url(stderr.trim()),
+        },
+    })
+}
+
+/// The worktree folder in git's refusal to delete a branch checked out there.
+fn worktree_in(stderr: &str) -> Option<PathBuf> {
+    let (_, rest) = stderr
+        .split_once("used by worktree at '")
+        .or_else(|| stderr.split_once("checked out at '"))?;
+    let (path, _) = rest.split_once('\'')?;
+    Some(PathBuf::from(path))
+}
+
+/// A [`GitError`] as a delete error: I/O and a held lock keep their kind.
+fn delete_from_git(e: GitError) -> DeleteError {
+    match e {
+        GitError::Io(e) => DeleteError::Io(e),
+        GitError::Busy { lock } => DeleteError::Busy { lock },
+        other => DeleteError::Failed {
+            stderr: redact_url(&other.to_string()),
+        },
+    }
+}
+
 /// Whether [`ready`] lets untracked files through. A switch does, since git carries them over
 /// and refuses one it would overwrite; a pull, rebase or squash does not.
 #[derive(Clone, Copy, PartialEq, Eq)]
