@@ -112,6 +112,39 @@ pub struct WsBatch {
     pub dropped: u64,
 }
 
+// Both types are non-exhaustive, so other crates build them through these.
+impl WsEvent {
+    /// An event with every field given.
+    #[must_use]
+    pub fn new(
+        seq: u64,
+        at: SystemTime,
+        direction: WsDirection,
+        kind: WsEventKind,
+        data: String,
+        size: u64,
+        truncated: bool,
+    ) -> WsEvent {
+        WsEvent {
+            seq,
+            at,
+            direction,
+            kind,
+            data,
+            size,
+            truncated,
+        }
+    }
+}
+
+impl WsBatch {
+    /// A batch of `events` with `dropped` evicted ones before them.
+    #[must_use]
+    pub fn new(events: Vec<WsEvent>, dropped: u64) -> WsBatch {
+        WsBatch { events, dropped }
+    }
+}
+
 pub(crate) const DISPLAY_CAP: usize = 1 << 20;
 pub(crate) const RING_EVENTS: usize = 10_000;
 pub(crate) const RING_BYTES: usize = 32 << 20;
@@ -241,6 +274,26 @@ pub(crate) fn hex_preview(bytes: &[u8], mask: &Redactor) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructors_fill_every_field() {
+        let at = SystemTime::UNIX_EPOCH;
+        let e = WsEvent::new(
+            4,
+            at,
+            WsDirection::Incoming,
+            WsEventKind::Received { binary: false },
+            "x".into(),
+            9,
+            true,
+        );
+        assert_eq!(
+            (e.seq, e.at, e.size, e.truncated, e.data.as_str()),
+            (4, at, 9, true, "x")
+        );
+        let b = WsBatch::new(vec![e.clone()], 2);
+        assert_eq!((b.events, b.dropped), (vec![e], 2));
+    }
 
     fn push(ring: &mut EventRing, data: &str) -> Option<u64> {
         let kind = WsEventKind::Received { binary: false };

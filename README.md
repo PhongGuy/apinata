@@ -18,12 +18,14 @@ source under MIT or Apache-2.0.
 
   ![A collection open in the sidebar with a request and its response](assets/screenshots/collection.png)
 
-- **HTTP, GraphQL and server-sent events.** GraphQL requests fetch the schema
+- **HTTP, GraphQL, WebSocket and server-sent events.** GraphQL requests fetch the schema
   by introspection, build queries from it in a builder panel, check queries
   against it as you type and run subscriptions over WebSocket. From the command
-  line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. WebSocket
-  and gRPC request files appear in the sidebar but cannot be opened or sent
-  yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
+  line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. A WebSocket
+  request connects and disconnects from its tab, sends a saved message, all of them or
+  typed text, and keeps a searchable log of what was sent and received, with a
+  connection badge; `apinata ws` does the same from the command line. gRPC request files appear in the
+  sidebar but cannot be opened or sent yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
   sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
   key maps.

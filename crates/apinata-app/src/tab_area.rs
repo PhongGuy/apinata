@@ -15,8 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, Anchor, AnyElement, AnyView, App, Bounds, DragMoveEvent, Empty, Entity, FocusHandle,
-    Focusable, MouseButton, Pixels, Role, ScrollHandle, SharedString, StyleRefinement,
+    Action, Anchor, AnyElement, AnyView, App, Bounds, DragMoveEvent, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, MouseButton, Pixels, Role, ScrollHandle, SharedString, StyleRefinement,
     Subscription, TestSupportExt, Window, actions, div, relative, rems,
 };
 
@@ -374,6 +374,9 @@ impl Render for TabDragPreview {
     }
 }
 
+/// A request tab's WebSocket session moved to another phase.
+pub struct WsPhaseChanged;
+
 /// The workspace's tabs and one cached editor per tab that has been shown, with the kind
 /// it was built for.
 pub struct TabArea {
@@ -407,6 +410,8 @@ pub struct TabArea {
     _focus_lost: Subscription,
     _drafts: Subscription,
 }
+
+impl EventEmitter<WsPhaseChanged> for TabArea {}
 
 impl TabArea {
     /// A tab area over the tabs of `workspace`.
@@ -1151,7 +1156,7 @@ impl TabArea {
             close_others: active
                 .is_some_and(|a| tabs.entries().iter().any(|e| e.id != a.id && !e.pinned)),
             reopen_closed: tabs.has_closed(),
-            stop: editor.is_some_and(|e| e.read(cx).is_streaming(cx)),
+            stop: editor.is_some_and(|e| e.read(cx).is_streaming(cx) || e.read(cx).ws_live(cx)),
             cancel: editor.is_some_and(|e| e.read(cx).send_model().read(cx).is_sending()),
             discard: active.is_some_and(|a| self.discardable(a, cx)),
             save_all: tabs.entries().iter().any(|e| self.is_dirty(e, cx)),
@@ -1180,7 +1185,14 @@ impl TabArea {
         }
     }
 
-    /// Stops the active tab's open response; with none open it does nothing.
+    // Whether tab `id` shows a WebSocket request.
+    fn is_websocket(&self, id: TabId, cx: &App) -> bool {
+        self.editor(id)
+            .is_some_and(|e| e.read(cx).kind(cx) == RequestKind::Websocket)
+    }
+
+    /// Stops the active tab's open response or disconnects its live WebSocket session; with
+    /// neither it does nothing.
     pub fn stop_active(&mut self, _: &StopActive, _: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.read(cx).tabs().active().map(|e| e.id) else {
             return;
@@ -1188,6 +1200,11 @@ impl TabArea {
         let Some(editor) = self.editor(id).cloned() else {
             return;
         };
+        let ws = editor.read(cx).ws_model().clone();
+        if ws.read(cx).is_live() {
+            ws.update(cx, |m, cx| m.disconnect(cx));
+            return;
+        }
         let model = editor.read(cx).send_model().clone();
         if model.read(cx).is_streaming() {
             model.update(cx, |m, cx| m.stop(cx));
@@ -1205,7 +1222,8 @@ impl TabArea {
         }
     }
 
-    /// Copies the active tab's request as curl; without an active request tab it does nothing.
+    /// Copies the active tab's request as curl; without an active HTTP or GraphQL request tab
+    /// it does nothing.
     pub fn copy_active_as_curl(
         &mut self,
         _: &CopyAsCurl,
@@ -1215,6 +1233,9 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
+        if self.is_websocket(entry.id, cx) {
+            return;
+        }
         if let Some(item) = entry.item().cloned() {
             crate::copy_curl::copy_as_curl(&self.workspace, &entry.root, item, window, cx);
         }
@@ -1379,8 +1400,8 @@ impl TabArea {
         }
     }
 
-    /// Opens the Generate Code dialog on the active tab's request; without an active request
-    /// tab it does nothing.
+    /// Opens the Generate Code dialog on the active tab's request; without an active HTTP or
+    /// GraphQL request tab it does nothing.
     pub fn generate_active_code(
         &mut self,
         _: &GenerateCode,
@@ -1390,6 +1411,10 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
+        // A WebSocket request has no code, so it is refused here rather than with an error.
+        if self.is_websocket(entry.id, cx) {
+            return;
+        }
         if let Some(item) = entry.item().cloned() {
             let ws = &self.workspace;
             crate::generate_code::open_generate_code(ws, &entry.root, item, window, cx);
@@ -2251,7 +2276,19 @@ impl TabArea {
         let (ws, root, id) = (self.workspace.clone(), entry.root.clone(), entry.id);
         match &entry.kind {
             TabKind::Request(_) => {
-                TabView::Request(cx.new(|cx| RequestEditor::new(ws, id, window, cx)))
+                let editor = cx.new(|cx| RequestEditor::new(ws, id, window, cx));
+                // The model notifies on every log batch; only a phase change is passed on.
+                let model = editor.read(cx).ws_model().clone();
+                let mut last = model.read(cx).phase().clone();
+                cx.observe(&model, move |_, model, cx| {
+                    let phase = model.read(cx).phase();
+                    if *phase != last {
+                        last = phase.clone();
+                        cx.emit(WsPhaseChanged);
+                    }
+                })
+                .detach();
+                TabView::Request(editor)
             }
             TabKind::Folder(path) => {
                 let target = ConfigTarget::Folder(path.clone());

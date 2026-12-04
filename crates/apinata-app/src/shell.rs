@@ -79,7 +79,7 @@ use crate::settings::{LinuxTitleBar, Orientation, ThemeChoice};
 use crate::sidebar::{FocusFilter, Sidebar, SidebarEvent, UndoDelete};
 use crate::stand_in::StandIn;
 use crate::style;
-use crate::tab_area::{ActivateTab, GoBack, GoForward, TabArea};
+use crate::tab_area::{ActivateTab, GoBack, GoForward, TabArea, WsPhaseChanged};
 use crate::tabs::{TabId, TabKind};
 use crate::team_sync_dialog;
 use crate::team_text::{self, SyncKind};
@@ -91,6 +91,7 @@ use crate::updates::{
 use crate::variables_overview::VariablesOverview;
 use crate::window_drop::{Dropped, classify};
 use crate::workspace::{Workspace, WorkspaceEvent, collection_label, display_name};
+use crate::ws_model::{self, WsPhase};
 use crate::zoom::{ZoomStep, ZoomTarget};
 
 actions!(
@@ -392,6 +393,8 @@ impl Shell {
                 this.workspace.update(cx, |w, cx| w.refresh_all_git(cx));
             }),
             cx.subscribe_in(&workspace, window, Self::workspace_event),
+            // The status bar shows the active tab's WebSocket phase.
+            cx.subscribe(&tab_area, |_, _, _: &WsPhaseChanged, cx| cx.notify()),
             cx.subscribe_in(&session, window, |_, _, e: &SaveFailed, window, cx| {
                 let text = format!("Could not save the session: {}", e.0);
                 window.push_notification(Notification::error(text), cx);
@@ -2616,6 +2619,7 @@ impl Shell {
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mock = self.mock_controls(cx);
         let team = self.team_statuses(cx);
+        let ws = self.ws_status(cx);
         let workspace = self.workspace.read(cx);
         let unwatched: Vec<_> = workspace
             .listed_collections(cx)
@@ -2695,6 +2699,16 @@ impl Shell {
                     )
                     .children(markers)
                     .children(statuses)
+                    .when_some(ws, |bar, text| {
+                        let label = SharedString::from(text);
+                        bar.right(
+                            div()
+                                .id("status-ws")
+                                .test_support()
+                                .aria_label(label.clone())
+                                .child(label),
+                        )
+                    })
                     .when_some(mock, |bar, mock| bar.right(mock))
                     .right(
                         icon_button(
@@ -2734,6 +2748,18 @@ impl Shell {
         self.status.view()
     }
 
+    // Whether the active tab is a WebSocket request, which has no code to generate.
+    fn websocket_active(&self, cx: &App) -> bool {
+        let workspace = self.workspace.read(cx);
+        let Some(entry) = workspace.tabs().active() else {
+            return false;
+        };
+        let view = entry
+            .item()
+            .and_then(|item| workspace.request(&entry.root, item, cx));
+        view.is_some_and(|v| v.kind == apinata_core::RequestKind::Websocket)
+    }
+
     // Everything the title bar reads that does not notify it. The env selects are views of
     // their own that notify; theme, focus, key bindings and resizes refresh the window.
     fn title_inputs(&self, window: &Window, cx: &App) -> TitleInputs {
@@ -2751,6 +2777,7 @@ impl Shell {
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
             scratch_only: workspace.user_collections().is_empty(),
+            websocket: self.websocket_active(cx),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
                 .map(|root| (workspace.collection_name(&root, cx), root))
@@ -2784,7 +2811,24 @@ impl Shell {
         let examples = (current.as_ref()).and_then(|(root, _)| workspace.mock_examples(root));
         let narrow = self.too_narrow_for_side_by_side(window, cx);
         let team = self.team_statuses(cx);
-        StatusInputs(unwatched, (orientation, narrow), current, examples, team)
+        let ws = self.ws_status(cx);
+        StatusInputs(
+            unwatched,
+            (orientation, narrow),
+            current,
+            examples,
+            team,
+            ws,
+        )
+    }
+
+    // The active tab's WebSocket phase, unless the active tab is not a request or its socket
+    // is idle.
+    fn ws_status(&self, cx: &App) -> Option<String> {
+        let active = self.workspace.read(cx).tabs().active()?.id;
+        let editor = self.tab_area.read(cx).editor(active)?;
+        let phase = editor.read(cx).ws_model().read(cx).phase();
+        (*phase != WsPhase::Idle).then(|| format!("WebSocket: {}", ws_model::badge(phase)))
     }
 
     // Each listed collection with a team sync loop, by its listed index, with what its status
@@ -3019,6 +3063,7 @@ impl Shell {
         let viewport = window.viewport_size().width;
         // With no user collection open the collection-only menu entries have nothing to act on.
         let scratch_only = self.workspace.read(cx).user_collections().is_empty();
+        let websocket = self.websocket_active(cx);
         // Below this width even the selects' minimum overflows the bar, so they give way too.
         let cramped = viewport < style::resolve(style::TITLE_BAR_CRAMPED_BELOW, window);
         let narrow = viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window);
@@ -3104,6 +3149,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
+                                    !websocket,
                                     &self.hinted_recents(cx),
                                     cx,
                                 ),
@@ -3146,6 +3192,7 @@ struct TitleInputs {
     // global select.
     widths: (bool, bool, bool),
     scratch_only: bool,
+    websocket: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
     recent: Vec<(PathBuf, SharedString)>,
@@ -3163,6 +3210,7 @@ struct StatusInputs(
     Option<(PathBuf, MockState)>,
     Option<usize>,
     Vec<(usize, PathBuf, SyncKind, String)>,
+    Option<String>,
 );
 
 impl Render for Shell {
