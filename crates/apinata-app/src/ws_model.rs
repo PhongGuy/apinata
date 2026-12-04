@@ -3,10 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use apinata_core::{
-    ClosedBy, ItemPath, VarContext, WsBatch, WsError, WsEventKind, WsOptions, WsOutgoing,
-    WsSession, WsState,
+    ClosedBy, ExecError, ItemPath, VarContext, WsBatch, WsDirection, WsError, WsEvent, WsEventKind,
+    WsOptions, WsOutgoing, WsSession, WsState,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -38,8 +39,58 @@ pub enum WsPhase {
         /// Who ended it.
         by: ClosedBy,
     },
-    /// The connection could not be opened.
+    /// The connection could not be opened, for this short reason.
     Failed(String),
+}
+
+/// Characters of a failure reason the badge shows before cutting it.
+const BADGE_REASON_CHARS: usize = 36;
+
+/// Why a connect attempt failed: a short reason for the badge, the whole text for the log, and
+/// the URL it tried once one was resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectFailure {
+    url: Option<String>,
+    reason: String,
+    detail: String,
+}
+
+impl From<String> for ConnectFailure {
+    fn from(message: String) -> ConnectFailure {
+        ConnectFailure {
+            url: None,
+            reason: message.clone(),
+            detail: message,
+        }
+    }
+}
+
+impl From<&str> for ConnectFailure {
+    fn from(message: &str) -> ConnectFailure {
+        message.to_owned().into()
+    }
+}
+
+impl ConnectFailure {
+    /// A handshake to `url` that ended in `error`. A connect failure reads as the HTTP send's
+    /// hint does, and a refused handshake by its status alone.
+    fn handshake(url: &str, error: &ExecError) -> ConnectFailure {
+        let text = error.to_string();
+        let reason = match error {
+            ExecError::Handshake { message, .. } => message
+                .split_once(" failed: ")
+                .map_or_else(|| message.clone(), |(_, why)| why.to_owned()),
+            _ => match error.send_failure() {
+                Some((_, title)) => title.to_owned(),
+                None => text.clone(),
+            },
+        };
+        ConnectFailure {
+            url: Some(url.to_owned()),
+            reason,
+            detail: error.hinted_line().unwrap_or(text),
+        }
+    }
 }
 
 /// One tab's connection and its log. Dropping the model drops its session, which closes politely.
@@ -98,7 +149,8 @@ impl WsModel {
         cx.notify();
         let exec = executor::shared(cx).filter(|_| tokio_bridge::is_running(cx));
         let Some(exec) = exec else {
-            self.finish_connect(attempt, Err("the HTTP client is not ready".into()), cx);
+            let failure = "the HTTP client is not ready".into();
+            self.finish_connect(attempt, Err(failure), cx);
             return true;
         };
         let (reply, answer) = async_channel::bounded(1);
@@ -106,7 +158,8 @@ impl WsModel {
             w.send(root, Command::WsPrepare { item, reply }, cx)
         });
         if sent.is_none() {
-            self.finish_connect(attempt, Err("the collection is not open".into()), cx);
+            let failure = "the collection is not open".into();
+            self.finish_connect(attempt, Err(failure), cx);
             return true;
         }
         self.connecting = Some(cx.spawn(async move |this, cx| {
@@ -147,7 +200,7 @@ impl WsModel {
     pub fn finish_connect(
         &mut self,
         attempt: u64,
-        result: Result<WsSession, String>,
+        result: Result<WsSession, ConnectFailure>,
         cx: &mut Context<Self>,
     ) {
         if attempt != self.attempt || self.phase != WsPhase::Connecting {
@@ -161,7 +214,24 @@ impl WsModel {
             task.detach();
         }
         match result {
-            Err(message) => self.phase = WsPhase::Failed(message),
+            // No session ever logged, so the attempt and its whole error become the log's rows.
+            Err(failure) => {
+                let at = SystemTime::now();
+                let info = |seq, kind, data| {
+                    WsEvent::new(seq, at, WsDirection::Info, kind, data, 0, false)
+                };
+                let mut events: Vec<_> = (failure.url)
+                    .map(|url| info(0, WsEventKind::Connecting, url))
+                    .into_iter()
+                    .collect();
+                events.push(info(
+                    events.len() as u64,
+                    WsEventKind::Error,
+                    failure.detail,
+                ));
+                self.log.absorb(&WsBatch::new(events, 0));
+                self.phase = WsPhase::Failed(failure.reason);
+            }
             Ok(session) => {
                 let session = Arc::new(session);
                 self.session = Some(Arc::clone(&session));
@@ -323,7 +393,10 @@ pub fn badge(phase: &WsPhase) -> String {
             ..
         } => format!("Closed {code} {reason}"),
         WsPhase::Closed { code: None, .. } => "Closed".into(),
-        WsPhase::Failed(message) => format!("Failed: {message}"),
+        WsPhase::Failed(reason) => match reason.char_indices().nth(BADGE_REASON_CHARS) {
+            Some((end, _)) => format!("Failed: {}…", &reason[..end]),
+            None => format!("Failed: {reason}"),
+        },
     }
 }
 
@@ -335,10 +408,10 @@ async fn open_session(
     answer: async_channel::Receiver<Result<WsPrepared, String>>,
     exec: Arc<apinata_core::Executor>,
     cx: &mut AsyncApp,
-) -> Option<Result<WsSession, String>> {
+) -> Option<Result<WsSession, ConnectFailure>> {
     let prepared = match answer.recv().await {
         Ok(Ok(prepared)) => prepared,
-        Ok(Err(message)) => return Some(Err(message)),
+        Ok(Err(message)) => return Some(Err(message.into())),
         Err(_) => return Some(Err("the collection was closed".into())),
     };
     // Typed text is resolved later in this same context, so the model keeps it for the queue.
@@ -353,8 +426,9 @@ async fn open_session(
         .ok()?;
     let target = match apinata_core::prepare_ws(&prepared.file, &context) {
         Ok(target) => target,
-        Err(e) => return Some(Err(e.to_string())),
+        Err(e) => return Some(Err(e.to_string().into())),
     };
+    let url = target.url().to_owned();
     let handshake = cx.update(|cx| {
         tokio_bridge::spawn(cx, async move {
             exec.connect_ws(&target, WsOptions::new()).await
@@ -362,8 +436,8 @@ async fn open_session(
     });
     Some(match handshake.await {
         Ok(Ok(session)) => Ok(session),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(e) => Err(e.to_string()),
+        Ok(Err(e)) => Err(ConnectFailure::handshake(&url, &e)),
+        Err(e) => Err(e.to_string().into()),
     })
 }
 

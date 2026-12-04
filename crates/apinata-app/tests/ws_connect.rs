@@ -5,7 +5,7 @@ use crate::support::*;
 
 use apinata_app::command::Command;
 use apinata_app::ws_model::{WsModel, WsPhase, badge};
-use apinata_core::{ClosedBy, WsDirection};
+use apinata_core::{ClosedBy, WsDirection, WsEventKind};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
 pub struct Live {
@@ -118,6 +118,49 @@ fn a_refused_handshake_or_undefined_variable_fails_without_opening(cx: &mut Test
             .read_with(cx, |m, _| badge(m.phase()))
             .contains("nowhere")
     );
+}
+
+#[gpui_kit::test]
+fn a_refused_connect_keeps_the_badge_short_and_logs_the_whole_error(cx: &mut TestAppContext) {
+    http_ready(cx);
+    // Nothing listens on port 9, so the attempt ends refused.
+    let col = ws_collection("ws://127.0.0.1:9/nope");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let model = cx.new(|_| WsModel::new(ws.clone()));
+    model.update(cx, |m, cx| m.connect(&root, ip("echo.yml"), cx));
+    wait_real(cx, |cx| {
+        model.read_with(cx, |m, _| matches!(m.phase(), WsPhase::Failed(_)))
+    });
+    assert_eq!(
+        model.read_with(cx, |m, _| badge(m.phase())),
+        "Failed: Connection refused"
+    );
+    let rows: Vec<_> = model.read_with(cx, |m, _| {
+        (m.log().events())
+            .map(|e| (e.kind.clone(), e.data.clone()))
+            .collect()
+    });
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        rows[0],
+        (WsEventKind::Connecting, "ws://127.0.0.1:9/nope".to_owned())
+    );
+    assert_eq!(rows[1].0, WsEventKind::Error);
+    for part in [
+        "ws://127.0.0.1:9/nope",
+        "Nothing is listening at 127.0.0.1:9",
+    ] {
+        assert!(rows[1].1.contains(part), "{part}: {}", rows[1].1);
+    }
+}
+
+#[test]
+fn a_long_failure_reason_is_cut_in_the_badge() {
+    let long = "x".repeat(200);
+    let shown = badge(&WsPhase::Failed(long));
+    assert!(shown.starts_with("Failed: xxx"), "{shown}");
+    assert!(shown.ends_with('…'), "{shown}");
+    assert!(shown.chars().count() <= 48, "{shown}");
 }
 
 #[gpui_kit::test]
