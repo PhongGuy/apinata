@@ -261,7 +261,7 @@ impl WsModel {
     }
 
     /// Why the last send sent nothing: "Connect first" when not Open, "Select a message first",
-    /// or the resolution error. Cleared when a send goes out.
+    /// "No message has data", or the resolution error. Cleared when a send goes out.
     pub fn send_error(&self) -> Option<&str> {
         self.send_error.as_deref()
     }
@@ -543,10 +543,14 @@ async fn resolve_saved(
         .ok()?;
     let list = prepared.file.ws_messages();
     let indices: Vec<usize> = if all {
-        (list.iter().enumerate())
+        let filled: Vec<usize> = (list.iter().enumerate())
             .filter(|(_, m)| !m.data.trim().is_empty())
             .map(|(i, _)| i)
-            .collect()
+            .collect();
+        if filled.is_empty() {
+            return Some(Err("No message has data".into()));
+        }
+        filled
     } else {
         match ws_messages::selected(&list) {
             Some(index) => vec![index],

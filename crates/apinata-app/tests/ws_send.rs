@@ -115,6 +115,20 @@ fn a_send_with_no_selected_message_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn send_all_with_only_blank_messages_says_so(cx: &mut TestAppContext) {
+    let l = open_live(cx);
+    set_messages(cx, &l, |mut list| {
+        list.iter_mut().for_each(|m| m.data = " ".into());
+        list
+    });
+    l.model
+        .update(cx, |m, cx| m.send_all(&l.root, ip("echo.yml"), cx));
+    wait_real(cx, |cx| error(cx, &l).is_some());
+    assert_eq!(error(cx, &l).as_deref(), Some("No message has data"));
+    assert!(l.peer.seen.with_prefix("recv: ").is_empty());
+}
+
+#[gpui_kit::test]
 fn sending_while_closed_says_so(cx: &mut TestAppContext) {
     let l = live(cx, Then::Echo, "/ws");
     l.model
