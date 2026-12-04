@@ -1142,8 +1142,8 @@ fn an_idle_watched_global_directory_reloads_nothing(cx: &mut TestAppContext) {
     assert_eq!(ws_snap(cx, &ws, &root).seq, before);
 }
 
-// The empty dialog arranges its message and action as the collection editor's empty state
-// does: the action below the message, both centred in the pane.
+// The empty dialog arranges its message and actions as the collection editor's empty state
+// does: the actions below the message, both centred in the pane.
 #[gpui_kit::test]
 fn the_empty_dialog_stacks_its_action_under_its_message_like_the_editor(cx: &mut TestAppContext) {
     use gpui_kit::px;
@@ -1155,7 +1155,7 @@ fn the_empty_dialog_stacks_its_action_under_its_message_like_the_editor(cx: &mut
         w.render_frame(cx);
         let pane = w.find("global-env-empty-pane").bounds();
         let label = w.find("global-env-empty-label").bounds();
-        let button = w.find("global-env-empty-create").bounds();
+        let button = w.find("global-env-empty-actions").bounds();
         assert!(button.top() >= label.bottom(), "{button:?} below {label:?}");
         for part in [label, button] {
             assert!(
@@ -1709,6 +1709,99 @@ fn import_in_the_menu_adds_a_globals_file_to_the_list(cx: &mut TestAppContext) {
     assert_eq!(names(cx, &ws), ["g", "Globals"]);
     let text = std::fs::read_to_string(g.path().join("Globals.yml")).unwrap();
     assert!(!text.contains("globals-s3cret"), "{text}");
+}
+
+fn globals_fixture() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../apinata-core/tests/fixtures/postman/environments/postman-globals.json")
+}
+
+// Clicks the empty pane's Import… and answers the file prompt with `files`.
+fn import_from_empty_pane(
+    cx: &mut TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    files: Vec<std::path::PathBuf>,
+) {
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("global-env-empty-import").label(), Some("Import…"));
+        w.click("global-env-empty-import", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "the import asks for files");
+    cx.simulate_path_prompt_response(move |_| Some(files));
+    cx.run_until_parked();
+}
+
+// Opens the "…" menu, chooses Import… and answers the file prompt with `files`.
+fn import_from_menu(
+    cx: &mut TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    files: Vec<std::path::PathBuf>,
+) {
+    use apinata_app::global_env_editor::GLOBAL_ENV_MENU_IMPORT;
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("global-env-more", cx);
+    })
+    .unwrap();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.within("popup-menu").click(GLOBAL_ENV_MENU_IMPORT, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "the import asks for files");
+    cx.simulate_path_prompt_response(move |_| Some(files));
+    cx.run_until_parked();
+}
+
+// The first import is the one with nothing listed yet, so the empty pane offers it, and the
+// new environment is selected once it lands.
+#[gpui_kit::test]
+fn import_works_with_no_global_environment_and_selects_the_new_one(cx: &mut TestAppContext) {
+    support::init(cx);
+    let (_c, _g, _s, ws) = start(cx, &[]);
+    let (win, editor) = open_editor_unselected(cx, &ws);
+    import_from_empty_pane(cx, win, vec![globals_fixture()]);
+    assert_eq!(names(cx, &ws), ["Globals"]);
+    assert_eq!(
+        editor
+            .read_with(cx, |e, _| e.selected().map(str::to_owned))
+            .as_deref(),
+        Some("Globals")
+    );
+    let shown = editor
+        .read_with(cx, |e, _| e.last_import().map(str::to_owned))
+        .unwrap();
+    assert!(shown.starts_with("Imported Globals ("), "{shown}");
+}
+
+// A taken name and a secret without a value are both named in what the import shows, and the
+// new environment is selected.
+#[gpui_kit::test]
+fn an_import_shows_the_renamed_and_needs_input_notes(cx: &mut TestAppContext) {
+    support::init(cx);
+    let (_c, _g, _s, ws) = start(cx, &[("Globals.yml", "name: Globals\n")]);
+    let src = tempfile::tempdir().unwrap();
+    let blank = src.path().join("blank.postman_globals.json");
+    std::fs::write(
+        &blank,
+        r#"{"name":"Blank","values":[{"key":"s","value":"","type":"secret"}],"_postman_variable_scope":"globals"}"#,
+    )
+    .unwrap();
+    let (win, editor) = open_editor(cx, &ws, "Globals");
+    import_from_menu(cx, win, vec![globals_fixture(), blank]);
+    let listed = names(cx, &ws);
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    let shown = editor
+        .read_with(cx, |e, _| e.last_import().map(str::to_owned))
+        .unwrap();
+    assert!(shown.contains("already exists"), "{shown}");
+    assert!(shown.contains("has no value"), "{shown}");
 }
 
 // With no secret, and so no eye, the Value input runs to the lock and Remove follows it

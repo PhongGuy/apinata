@@ -8,11 +8,13 @@ use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
 use apinata_core::EnvVariable;
+use apinata_core::import::{ImportReport, NoteKind};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -108,6 +110,8 @@ pub struct GlobalEnvEditor {
     guard: Option<GuardRef>,
     // The active global as last drawn, so a workspace change redraws only when it moves.
     active: Option<String>,
+    // The text the last import's toast showed.
+    last_import: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -181,12 +185,18 @@ impl GlobalEnvEditor {
             follow,
             guard: None,
             active: None,
+            last_import: None,
             _subs: subs,
         };
         editor.active = editor.active(cx);
         editor.refresh(window, cx);
         editor.list_orphans(cx);
         editor
+    }
+
+    /// The text the last import's toast showed.
+    pub fn last_import(&self) -> Option<&str> {
+        self.last_import.as_deref()
     }
 
     /// The selected global environment.
@@ -893,7 +903,8 @@ impl GlobalEnvEditor {
     }
 
     /// Asks for environment files, such as Postman globals, and adds each as a new global
-    /// environment; a file that does not parse imports nothing, and a failed write stops the rest.
+    /// environment, then selects the first and says what landed in a toast. A file that does
+    /// not parse imports nothing, and a failed write stops the rest.
     pub fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -918,16 +929,42 @@ impl GlobalEnvEditor {
                     return;
                 }
             };
-            // A failed write shows as the editor's error, so the rest wait for none.
+            let variables = envs.iter().flat_map(|e| &e.variables);
+            let counts = (
+                variables.clone().count(),
+                variables.filter(|v| v.secret).count(),
+            );
+            // One at a time, so a failed write, shown as the editor's error, stops the rest.
+            let mut merged = ImportReport::default();
             for env in envs {
-                let op = GlobalOp::Import(Box::new(env));
+                let (reply, report) = async_channel::bounded(1);
+                let op = GlobalOp::Import {
+                    env: Box::new(env),
+                    reply,
+                };
                 let Ok(outcome) = this.update(cx, |e, cx| e.send(op, cx)) else {
                     return;
                 };
                 if !matches!(outcome.recv().await, Ok(Ok(()))) {
-                    return;
+                    break;
+                }
+                if let Ok(report) = report.try_recv() {
+                    merged.merge(report);
                 }
             }
+            let Some(first) = merged.environments.first().cloned() else {
+                return;
+            };
+            let _ = this.update_in(cx, |e, window, cx| {
+                // Unsaved edits keep their environment selected rather than being asked about.
+                if !e.has_edits(cx) {
+                    e.choose(&first, window, cx);
+                }
+                let text = imported_text(&merged, counts.0, counts.1);
+                e.last_import = Some(text.clone());
+                let toast = Notification::new().message(text).autohide(true);
+                window.push_notification(toast, cx);
+            });
         })
         .detach();
     }
@@ -1531,12 +1568,25 @@ impl Render for GlobalEnvEditor {
                 )
                 .when(!naming, |d| {
                     d.child(
-                        Button::new("global-env-empty-create")
-                            .solid_ring(cx)
-                            .label("New global environment")
-                            .on_click(cx.listener(|e, _, window, cx| {
-                                e.start_naming(Naming::Create, window, cx)
-                            })),
+                        h_flex()
+                            .id("global-env-empty-actions")
+                            .test_support()
+                            .gap_2()
+                            .child(
+                                Button::new("global-env-empty-create")
+                                    .solid_ring(cx)
+                                    .label("New global environment")
+                                    .on_click(cx.listener(|e, _, window, cx| {
+                                        e.start_naming(Naming::Create, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("global-env-empty-import")
+                                    .solid_ring(cx)
+                                    .ghost()
+                                    .label("Import…")
+                                    .on_click(cx.listener(|e, _, window, cx| e.import(window, cx))),
+                            ),
                     )
                 })
                 .children(field.map(|f| div().w(list_width(window)).child(f)));
@@ -1648,6 +1698,21 @@ impl GlobalEnvEditor {
             self.start_naming(Naming::Rename, window, cx);
         }
     }
+}
+
+/// The toast after a global import: the names and counts as a collection's import says them,
+/// then each renamed environment and each secret still needing a value, one per line.
+pub fn imported_text(report: &ImportReport, variables: usize, secrets: usize) -> String {
+    let mut text = crate::env_picker::imported_text(&report.environments, variables, secrets);
+    let shown = report
+        .notes
+        .iter()
+        .filter(|n| matches!(n.kind, NoteKind::Renamed | NoteKind::NeedsInput));
+    for note in shown {
+        text.push('\n');
+        text.push_str(&failure_text(&ui::plain_quotes(&note.shown_detail())));
+    }
+    text
 }
 
 // Two panes need more room than the default width, but never more than the window.
