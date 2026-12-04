@@ -11,7 +11,9 @@ use gpui_kit::component::tree::TreeItem;
 
 use super::terms::FilterTerms;
 use crate::name_hints::{Shown, hints};
-use crate::snapshot::{Content, DiskState, Row, RowKind, Unsupported};
+use crate::snapshot::{
+    Content, DiskState, LoadErrorKind, LoadErrorView, Row, RowKind, Unsupported,
+};
 
 /// The expanded folders of each collection, by root; the root path stands for the collection row.
 pub type Expanded = HashMap<PathBuf, HashSet<ItemPath>>;
@@ -27,8 +29,12 @@ pub enum NodeKind {
     Request,
     /// A request file of a type Apinata does not model.
     Opaque,
-    /// A file that failed to load.
+    /// A directory that could not be read, or a failed file whose name no item path can hold.
     Invalid,
+    /// A request file that failed to load.
+    Broken,
+    /// A `folder.yml`, environment or collection file that failed to load.
+    BrokenFile,
     /// A saved example of the request it is nested under.
     Example,
     /// The group heading a collection's open drafts.
@@ -114,9 +120,10 @@ pub fn example_id(collection: usize, path: &ItemPath, index: usize) -> SharedStr
     format!("{collection}:{}:{index}", path.as_str()).into()
 }
 
-/// The tree id of a collection's `k`-th invalid row; item paths never contain `:`.
-pub fn invalid_id(collection: usize, k: usize) -> SharedString {
-    format!("{collection}::{k}").into()
+/// The tree id of a collection's row for the failure at `path`, keyed by the path so it keeps
+/// its id while other failures come and go; item paths never contain `:`, so no row id clashes.
+pub fn invalid_id(collection: usize, path: &Path) -> SharedString {
+    format!("{collection}::{}", path.display()).into()
 }
 
 /// One root node per (root, display name, content); `None` content is a collection still opening.
@@ -465,7 +472,9 @@ impl Ctx<'_> {
     }
 }
 
-/// Load errors as disabled rows, minus the opaque files core also reports as errors.
+/// Load errors as rows, minus the opaque files core also reports as errors. A failed file
+/// with an item path is its own row; a directory, or a name no item path holds, is a disabled
+/// row on the directory that holds it.
 fn invalid_rows(ctx: &Ctx, content: &Content) -> Vec<Node> {
     let opaque: HashSet<&Path> = content
         .rows
@@ -477,13 +486,13 @@ fn invalid_rows(ctx: &Ctx, content: &Content) -> Vec<Node> {
         .load_errors
         .iter()
         .filter(|e| !opaque.contains(e.path.as_path()))
-        .enumerate()
-        .map(|(k, e)| Node {
-            id: invalid_id(ctx.ix, k),
+        .map(|e| (e, error_row(e)))
+        .map(|(e, (kind, path))| Node {
+            id: invalid_id(ctx.ix, &e.path),
             collection: ctx.ix,
             root: ctx.root.to_path_buf(),
-            path: ItemPath::root(),
-            kind: NodeKind::Invalid,
+            path,
+            kind,
             name: format!("{}: {}", e.path.display(), e.message),
             method: None,
             dirty: false,
@@ -495,4 +504,30 @@ fn invalid_rows(ctx: &Ctx, content: &Content) -> Vec<Node> {
             unsupported: None,
         })
         .collect()
+}
+
+/// The kind and item path of a failure's row.
+fn error_row(e: &LoadErrorView) -> (NodeKind, ItemPath) {
+    match (e.kind, item_of(&e.path)) {
+        (LoadErrorKind::Item, Some(item)) => (NodeKind::Broken, item),
+        (LoadErrorKind::File, Some(item)) => (NodeKind::BrokenFile, item),
+        (LoadErrorKind::Directory, Some(item)) => (NodeKind::Invalid, item),
+        (_, None) => {
+            let dir = e.path.parent().and_then(item_of);
+            (NodeKind::Invalid, dir.unwrap_or_else(ItemPath::root))
+        }
+    }
+}
+
+/// The item path of a path relative to the root, whatever the platform's separator; `None`
+/// for an absolute path or a name an item path cannot hold.
+fn item_of(rel: &Path) -> Option<ItemPath> {
+    let parts: Option<Vec<&str>> = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    ItemPath::new(&parts?.join("/"))
 }

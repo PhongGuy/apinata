@@ -333,7 +333,9 @@ a refusal lists; if any of them clashes with what is there now, nothing is resto
 and, with `--write`, removes them from those URLs; the requests' own URLs stay as they are.
 A name already taken in the folder
 gets a number, as `Find 1.yml`. Each prints the item's new path; `--format json` prints
-it as data.
+it as data. A request file that fails to load can still be renamed and removed:
+`rename` renames only its file, since the name inside a file that does not parse
+cannot be rewritten, and neither changes the `seq` of the requests beside it.
 
 `rename-example <path> <example> <name>` renames a request's saved example, and
 `rm-example <path> <example>` removes one, so `apinata mock` stops serving it. Both find
@@ -1562,6 +1564,17 @@ name, and a notice offers Review (a team collection lists them in its Team sync
 dialog). Check for renamed secrets in the command palette looks again. The Renamed secrets dialog lists each one: Move carries
 the value to the new name, Enter again lets you type it afresh, and Dismiss
 drops a row whose new name already holds a different value.
+
+A file that fails to load is listed last in its collection, in red with the
+reason. Clicking it opens a read-only tab with the reason and the file's text (the
+first 256 KiB of a longer file), and Open with system app, Show in file manager and
+Copy path. A request file also offers Rename, which renames the file only, and
+Delete, which moves it to the trash with the usual Undo; a broken `folder.yml`,
+environment or collection file does not, since that would change more than the
+file. Once the file loads again, for example after you fix it in another editor,
+the tab turns into the request's own tab, and a request tab whose file breaks on
+disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
+its banner. A folder that cannot be read is listed too, with Show in file manager.
 
 Check collection, in a collection's sidebar menu or the command palette, runs
 the same checks as [`apinata check`](#check) and lists the findings, errors

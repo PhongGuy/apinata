@@ -16,9 +16,9 @@ use apinata_core::import::{
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
     AuthSpec, Change, ChangeKind, Collection, DiskState, DropTarget, EnvError, EnvOverlay,
-    EnvWarning, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, RuntimeVars, SaveError,
-    SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash, Trashed, TreeError,
-    VarContext, VariableSet,
+    EnvWarning, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, RuntimeVars,
+    SaveError, SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash, Trashed,
+    TreeError, VarContext, VariableSet,
 };
 use async_channel::{Receiver, Sender};
 
@@ -549,6 +549,12 @@ impl Actor {
                 let _ = reply.try_send(values);
                 Ok(())
             }
+            Command::ReadRaw { item, reply } => {
+                let file = item.to_path(self.collection.root());
+                let read = self.collection.read_file(&file, FileAccess::Collection);
+                let _ = reply.try_send(read.map_err(|e| e.to_string()));
+                Ok(())
+            }
             Command::ConvertPreview { item, kind, reply } => {
                 let preview = self.collection.conversion_preview(&item, kind);
                 let _ = reply.try_send(preview.map_err(|e| e.to_string()));
@@ -967,6 +973,10 @@ impl Actor {
                 item: p(item),
                 reply,
             },
+            Command::ReadRaw { item, reply } => Command::ReadRaw {
+                item: p(item),
+                reply,
+            },
             Command::ConvertPreview { item, kind, reply } => Command::ConvertPreview {
                 item: p(item),
                 kind,
@@ -1097,7 +1107,12 @@ impl Actor {
                 rename_file,
             } => {
                 let from = self.item_target(&item);
-                let to = self.collection.rename(&item, &name, rename_file);
+                // A file that failed to load has no name inside it, so only the file moves.
+                let to = if self.collection.is_broken_item(&item) {
+                    self.collection.rename_broken_item(&item, &name)
+                } else {
+                    self.collection.rename(&item, &name, rename_file)
+                };
                 self.moved_to(from, to)
             }
             TreeOp::RenameCollection { name } => c

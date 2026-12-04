@@ -85,7 +85,7 @@ fn nodes_nest_the_rows_under_their_collection() {
             s("0:users/list.yml", NodeKind::Request, false),
             s("0:health.yml", NodeKind::Request, false),
             s("0:ws.yml", NodeKind::Request, false),
-            s("0::0", NodeKind::Invalid, false),
+            s("0::broken.yml", NodeKind::Broken, false),
         ]
     );
     assert_eq!(nodes[0].name, "c");
@@ -94,7 +94,8 @@ fn nodes_nest_the_rows_under_their_collection() {
     assert_eq!(find(&nodes, "0:health.yml").method.as_deref(), Some("GET"));
     assert_eq!(find(&nodes, "0:health.yml").path, ip("health.yml"));
     assert_eq!(find(&nodes, "0:ws.yml").method.as_deref(), Some("WS"));
-    assert!(find(&nodes, "0::0").name.starts_with("broken.yml"));
+    assert!(find(&nodes, "0::broken.yml").name.starts_with("broken.yml"));
+    assert_eq!(find(&nodes, "0::broken.yml").path, ip("broken.yml"));
 }
 
 #[test]
@@ -121,10 +122,10 @@ fn an_opaque_item_yields_no_invalid_row() {
     let invalid: Vec<&Node> = nodes[0]
         .children
         .iter()
-        .filter(|n| n.kind == NodeKind::Invalid)
+        .filter(|n| n.kind == NodeKind::Broken)
         .collect();
     assert_eq!(invalid.len(), 2);
-    assert_eq!(invalid[0].id, invalid_id(0, 0));
+    assert_eq!(invalid[0].id, invalid_id(0, Path::new("a/x.yml")));
     assert!(invalid[0].name.contains("x.yml"));
     assert!(invalid[1].name.starts_with("b.yml"));
     assert!(!invalid.iter().any(|n| n.name.contains("rpc.yml")));
@@ -227,7 +228,7 @@ fn a_second_collection_and_an_opening_one_get_their_own_ids() {
         node_id(1, &ip("users/list.yml")).as_ref(),
         "1:users/list.yml"
     );
-    assert_eq!(invalid_id(1, 0).as_ref(), "1::0");
+    assert_eq!(invalid_id(1, Path::new("a/x.yml")).as_ref(), "1::a/x.yml");
 }
 
 #[test]
@@ -248,7 +249,8 @@ fn tree_items_mirror_the_nodes() {
     assert_eq!(items[0].children[0].label.as_ref(), "Users");
     assert!(!items[0].children[0].is_expanded());
     assert_eq!(items[0].children[0].children.len(), 2);
-    assert!(items[0].children.last().unwrap().is_disabled());
+    // The broken request's row opens like any file row, so it is not disabled.
+    assert!(!items[0].children.last().unwrap().is_disabled());
 }
 
 #[test]

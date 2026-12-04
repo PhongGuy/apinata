@@ -294,6 +294,15 @@ impl Shell {
                             crate::focus_redraw::after_draw_move(window, cx);
                         }
                     }
+                    SidebarEvent::OpenBroken {
+                        root,
+                        path,
+                        permanent,
+                    } => {
+                        this.workspace.update(cx, |w, cx| {
+                            w.open_broken(root, path.clone(), !permanent, cx)
+                        });
+                    }
                     SidebarEvent::OpenSettings { root, folder } => {
                         if folder.is_none()
                             && crate::scratch::refuse(&this.workspace, root, window, cx)
@@ -1684,6 +1693,11 @@ impl Shell {
                 let (root, item, name) = (root.clone(), item.clone(), name.clone());
                 self.sidebar
                     .update(cx, |s, cx| s.rename_item(&root, item, name, cx));
+            }
+            WorkspaceEvent::DeleteItem { root, item } => {
+                let (root, item) = (root.clone(), item.clone());
+                self.sidebar
+                    .update(cx, |s, cx| s.delete_item(&root, &item, window, cx));
             }
             WorkspaceEvent::RevealFolder { root, folder } => {
                 self.sidebar_auto_hidden = false;

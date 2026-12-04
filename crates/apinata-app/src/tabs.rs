@@ -37,6 +37,8 @@ pub enum TabKind {
     Runner(ItemPath),
     /// A run over a multi-selection: sorted, deduplicated, never kept for reopening a closed tab.
     RunSelection(Vec<ItemPath>),
+    /// A file that failed to load, shown read-only with why.
+    Broken(ItemPath),
     /// Saved example `index` of the request `item`, shown read-only.
     Example {
         /// The request holding the example.
@@ -102,9 +104,10 @@ pub fn tab_place(entry: &TabEntry, tag: &str, content: Option<&Content>) -> Vec<
     match &entry.kind {
         // A draft lives in no folder until it is saved, whichever folder it was started from.
         TabKind::Request(path) if path.is_draft() => vec![tag.to_owned()],
-        TabKind::Request(path) | TabKind::Folder(path) | TabKind::Runner(path) => {
-            item_place(tag, content, path)
-        }
+        TabKind::Request(path)
+        | TabKind::Broken(path)
+        | TabKind::Folder(path)
+        | TabKind::Runner(path) => item_place(tag, content, path),
         TabKind::Example { item, .. } => {
             let mut place = item_place(tag, content, item);
             let request = content.and_then(|c| c.requests.get(item));
@@ -594,6 +597,7 @@ impl Tabs {
                 continue;
             }
             let (TabKind::Request(path)
+            | TabKind::Broken(path)
             | TabKind::Folder(path)
             | TabKind::Runner(path)
             | TabKind::Example { item: path, .. }) = kind
@@ -603,6 +607,40 @@ impl Tabs {
             if let Some(moved) = rebase(path, from, to) {
                 *path = moved;
             }
+        }
+    }
+
+    /// Turn each tab of `root` into what its file is now, keeping its id, pin and preview: a
+    /// broken-file tab whose file `request` names becomes that request's tab, and a saved request
+    /// tab whose file `broken` names becomes a broken-file tab. A tab that turns into one
+    /// already open closes, unremembered.
+    pub fn morph_broken(
+        &mut self,
+        root: &Path,
+        request: impl Fn(&ItemPath) -> bool,
+        broken: impl Fn(&ItemPath) -> bool,
+    ) {
+        let mut turned = Vec::new();
+        for e in self.entries.iter_mut().filter(|e| e.root == root) {
+            let next = match &e.kind {
+                TabKind::Broken(p) if request(p) => TabKind::Request(p.clone()),
+                TabKind::Request(p) if !p.is_draft() && broken(p) => TabKind::Broken(p.clone()),
+                _ => continue,
+            };
+            e.kind = next;
+            turned.push(e.id);
+        }
+        let entries = &self.entries;
+        let doubled: Vec<TabId> = (turned.into_iter())
+            .filter(|id| {
+                let Some(me) = entries.iter().find(|e| e.id == *id) else {
+                    return false;
+                };
+                (entries.iter()).any(|e| e.id != *id && e.root == me.root && e.kind == me.kind)
+            })
+            .collect();
+        if !doubled.is_empty() {
+            self.retain(|e| !doubled.contains(&e.id));
         }
     }
 

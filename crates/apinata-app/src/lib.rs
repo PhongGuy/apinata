@@ -22,6 +22,7 @@ pub mod body_text;
 pub mod body_view;
 pub mod branch_dialog;
 pub mod branch_picker;
+pub mod broken_view;
 pub mod busy;
 pub mod cached_part;
 pub mod changes_dialog;
