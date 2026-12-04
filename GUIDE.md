@@ -1499,6 +1499,9 @@ A route with path parameters fills them into the example: for `/users/:id`, each
 used. Other names stay as written, and environment variables are never filled
 in, so secrets cannot leak into a response. Binary bodies are served unchanged.
 
+Random values such as `{{$guid}}`, `{{$randomEmail}}` or `{{$timestamp}}` in an
+example's header values or text body get fresh values on every hit.
+
 Examples are read once at start, so restart the server to pick up edits. Press
 Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see
 [Desktop app](#desktop-app)).

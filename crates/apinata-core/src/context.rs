@@ -622,6 +622,11 @@ impl VarContext {
             .unwrap_or_else(|| self.root.clone())
     }
 
+    /// The seed and clock [`ContextOptions::dynamic_values`] fixed, if any.
+    pub(crate) fn dynamic_seed(&self) -> Option<(u64, SystemTime)> {
+        self.dynamic_values
+    }
+
     /// A generator for one resolve: seeded as the options asked, else OS-seeded.
     pub(crate) fn generator(&self) -> Generator {
         match self.dynamic_values {
