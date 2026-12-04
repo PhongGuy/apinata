@@ -352,6 +352,22 @@ async fn rename_matches_rename_item() {
 }
 
 #[tokio::test]
+async fn rename_of_a_broken_request_renames_only_its_file() {
+    let broken = "info: [\n";
+    let (out, result, tree) = parity_with(
+        &[("users/bad.yml", broken)],
+        &["rename", "users/bad.yml", "Fixed"],
+        "rename_item",
+        json!({"path": "users/bad.yml", "name": "Fixed"}),
+    )
+    .await;
+    assert_eq!(result, json!({"path": "users/Fixed.yml"}));
+    assert_eq!(out, "renamed users/bad.yml to users/Fixed.yml\n");
+    assert_eq!(tree["users/Fixed.yml"], broken);
+    assert!(!tree.contains_key("users/bad.yml"));
+}
+
+#[tokio::test]
 async fn mv_into_matches_move_item_inside() {
     let (out, result, tree) = parity(
         &["mv", "a.yml", "--into", "users"],

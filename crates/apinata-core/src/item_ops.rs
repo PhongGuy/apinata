@@ -399,9 +399,13 @@ pub fn clone_item(c: &mut Collection, path: &str, name: &str) -> Result<ItemPath
     clone_request(c, path, name)
 }
 
-/// Rename a request or folder and its file or directory; an opaque item is refused by kind.
+/// Rename a request or folder and its file or directory; an opaque item is refused by kind,
+/// and a request file that failed to load has only its file renamed.
 pub fn rename_item(c: &mut Collection, path: &str, name: &str) -> Result<ItemPath, ItemError> {
     let item = parse_path(path)?;
+    if c.is_broken_item(&item) {
+        return Ok(c.rename_broken_item(&item, name)?);
+    }
     if let Some(other) = c.opaque_item(&item) {
         return Err(ItemError::Opaque {
             path: path.to_owned(),
