@@ -1210,6 +1210,8 @@ impl Shell {
             PickerEvent::Synced { message } => {
                 window.push_notification(ui::info_toast(message.clone()), cx);
             }
+            // The dialog asks about an unmerged branch itself.
+            PickerEvent::Unmerged { .. } => {}
         }
     }
 

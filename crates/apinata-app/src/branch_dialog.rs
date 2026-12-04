@@ -12,12 +12,14 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Entity, Global, Subscription, TestSupportExt, WeakEntity, Window, div,
+    AnyElement, App, Entity, Global, KeyDownEvent, Subscription, TestSupportExt, WeakEntity,
+    Window, div,
 };
 
 use crate::branch_picker::{Activity, BranchPicker, Notice, PickerEvent, matches_filter};
 use crate::changes_dialog;
-use crate::style::{SPACE_1, SPACE_2};
+use crate::confirm::{self, Ask, Choice};
+use crate::style::{ROW_HEIGHT, SPACE_1, SPACE_2};
 use crate::ui::{self, RingRoom as _, RingSides};
 use crate::workspace::Workspace;
 
@@ -32,6 +34,30 @@ pub const NO_MATCH: &str = "No branch matches the filter";
 /// A list longer than this many branches gets a filter field.
 pub const FILTER_AFTER: usize = 8;
 
+/// What the delete prompt says under its question.
+pub const DELETE_DETAIL: &str = "You can restore it from this dialog right after.";
+
+// Which rows the All / Local / Remote choice shows: a local row has a local branch, a remote
+// row a remote branch, tracked or not, so a tracking branch is both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    All,
+    Local,
+    Remote,
+}
+
+impl Kind {
+    const ALL: [Kind; 3] = [Kind::All, Kind::Local, Kind::Remote];
+
+    fn shows(self, b: &apinata_core::Branch) -> bool {
+        match self {
+            Kind::All => true,
+            Kind::Local => b.local.is_some(),
+            Kind::Remote => b.upstream.is_some(),
+        }
+    }
+}
+
 // The dialog's body: it owns the model, so closing the dialog drops the model and cancels a fetch.
 struct BranchView {
     picker: Entity<BranchPicker>,
@@ -40,6 +66,8 @@ struct BranchView {
     new_name: Entity<InputState>,
     // Whether the new-branch name field is showing.
     naming: bool,
+    // The All / Local / Remote choice.
+    kind: Kind,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,10 +93,18 @@ pub fn open(
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter branches"));
         let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
         let subscriptions = vec![
-            // A switch that landed, or closed the collection, ends the dialog's job.
-            cx.subscribe_in(&picker, window, |_, _, _: &PickerEvent, window, cx| {
-                window.close_dialog(cx)
-            }),
+            // A switch that landed, or closed the collection, ends the dialog's job; an unmerged
+            // branch asks once more before it is forced.
+            cx.subscribe_in(
+                &picker,
+                window,
+                |this: &mut BranchView, _, e: &PickerEvent, window, cx| match e {
+                    PickerEvent::Unmerged { branch, tip } => {
+                        this.ask_force(branch.clone(), tip.clone(), window, cx)
+                    }
+                    _ => window.close_dialog(cx),
+                },
+            ),
             cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(
                 &new_name,
@@ -84,6 +120,7 @@ pub fn open(
             filter,
             new_name,
             naming: false,
+            kind: Kind::All,
             _subscriptions: subscriptions,
         }
     });
@@ -120,6 +157,41 @@ impl BranchView {
         (!name.is_empty()).then_some(name)
     }
 
+    // Asks before deleting local branch `name`; Delete runs the safe delete.
+    fn ask_delete(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = confirm::delete_ask(format!("Delete branch {name}?"), Some(DELETE_DETAIL));
+        let answer = confirm::ask(ask, window, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                let _ = this.update(cx, |this, cx| {
+                    this.picker.update(cx, |p, cx| p.delete(name, None, cx))
+                });
+            }
+        })
+        .detach();
+    }
+
+    // The branch holds commits on no other branch: losing them needs a second yes, given for
+    // the commit `tip` git reported, with Cancel the default.
+    fn ask_force(
+        &mut self,
+        name: String,
+        tip: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = confirm::ask(force_ask(&name), window, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                let _ = this.update(cx, |this, cx| {
+                    this.picker
+                        .update(cx, |p, cx| p.delete(name, Some(tip), cx))
+                });
+            }
+        })
+        .detach();
+    }
+
     // The field stays open, so a refused name can be fixed in place.
     fn create(&mut self, cx: &mut Context<Self>) {
         if let Some(name) = self.typed_name(cx) {
@@ -139,19 +211,30 @@ impl Render for BranchView {
         // Hidden rows keep their index, so a row's id names the same branch filtered or not.
         let filtering = picker.branches().len() > FILTER_AFTER;
         let query = self.filter.read(cx).value().to_string();
-        let rows: Vec<AnyElement> = picker
-            .branches()
+        // The kind choice only means something when the list holds both kinds; both it and the
+        // text filter apply.
+        let branches = picker.branches();
+        let mixed = branches.iter().any(|b| b.local.is_some())
+            && branches.iter().any(|b| b.upstream.is_some());
+        let kind = if mixed { self.kind } else { Kind::All };
+        let rows: Vec<AnyElement> = branches
             .iter()
             .enumerate()
-            .filter(|(_, b)| !filtering || matches_filter(b, &query))
+            .filter(|(_, b)| kind.shows(b) && (!filtering || matches_filter(b, &query)))
             .map(|(ix, b)| {
                 // A local row shows its name, and its upstream only when that is named
-                // differently; a remote-only row shows `remote/name`.
+                // differently; a remote-only row, and every row under Remote, shows
+                // `remote/name`.
                 let remote = b.upstream.as_ref();
                 let shown = |u: &apinata_core::RemoteBranch| format!("{}/{}", u.remote, u.name);
-                let name = b.local.clone().or_else(|| remote.map(shown));
+                let name = match kind {
+                    Kind::Remote => remote.map(shown),
+                    _ => b.local.clone().or_else(|| remote.map(shown)),
+                };
                 let upstream = remote
-                    .filter(|u| b.local.as_deref().is_some_and(|l| l != u.name))
+                    .filter(|u| {
+                        kind != Kind::Remote && b.local.as_deref().is_some_and(|l| l != u.name)
+                    })
                     .map(shown);
                 let label = name.unwrap_or_default();
                 let branch = b.clone();
@@ -190,20 +273,64 @@ impl Render for BranchView {
                             })),
                     )
                     .children(check);
-                Button::new(("branch-row", ix))
+                let row = Button::new(("branch-row", ix))
                     .solid_ring(cx)
                     .ghost()
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .accessibility_label(label)
                     .child(content)
                     .lock(!idle || b.head, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let branch = branch.clone();
                         this.picker.update(cx, |p, cx| p.switch(branch, cx));
-                    }))
+                    }));
+                // Every local branch but the checked-out one can be deleted, from its button or
+                // with Delete or Backspace on its focused row. Under Remote the row reads as the
+                // remote branch, so it offers no delete of the local one.
+                let deletable = b.local.clone().filter(|_| !b.head && kind != Kind::Remote);
+                let delete = deletable.clone().map(|name| {
+                    let tip = format!("Delete branch {name}");
+                    ui::icon_button(("branch-delete", ix), IconName::Trash, &tip, None, cx)
+                        .lock(!idle, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_delete(name.clone(), window, cx)
+                        }))
+                });
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_1)
+                    .when_some(deletable.filter(|_| idle), |el, name| {
+                        el.on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                            if matches!(e.keystroke.key.as_str(), "delete" | "backspace") {
+                                cx.stop_propagation();
+                                this.ask_delete(name.clone(), window, cx);
+                            }
+                        }))
+                    })
+                    .child(row)
+                    // A square slot on every row keeps the rows one width, button or not.
+                    .child(div().flex_none().w(ROW_HEIGHT).children(delete))
                     .into_any_element()
             })
             .collect();
+        let view = cx.entity().downgrade();
+        let kinds = mixed.then(|| {
+            let selected = Kind::ALL.iter().position(|k| *k == kind).unwrap_or(0);
+            let choice = ui::segmented(
+                "branch-kind",
+                ["All", "Local", "Remote"],
+                selected,
+                move |ix, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.kind = Kind::ALL[*ix];
+                        cx.notify();
+                    });
+                },
+            )
+            .ids(["branch-kind-all", "branch-kind-local", "branch-kind-remote"]);
+            div().ring_room(RingSides::ALL).child(choice)
+        });
         let filter = filtering.then(|| {
             div().ring_room(RingSides::ALL).child(ui::padded_input(
                 Input::new(&self.filter)
@@ -258,15 +385,41 @@ impl Render for BranchView {
                 ),
                 _ => None,
             };
-            v_flex()
+            // A delete is news, not a refusal, and offers to undo itself while the dialog is open.
+            let deleted = matches!(n, Notice::Deleted { .. });
+            let restore = deleted.then(|| {
+                Button::new("branch-restore")
+                    .solid_ring(cx)
+                    .small()
+                    .key_context(ui::DIALOG_FOOTER_CONTEXT)
+                    .label("Restore")
+                    .lock(!idle, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.picker.update(cx, |p, cx| p.restore(cx));
+                    }))
+            });
+            let color = match deleted {
+                true => cx.theme().foreground,
+                false => cx.theme().danger,
+            };
+            // Restore rides at the right end of the notice's own line.
+            let line = h_flex()
+                .w_full()
                 .gap(SPACE_2)
+                .justify_between()
                 .child(
                     div()
                         .id("branch-notice")
                         .test_support()
-                        .text_color(cx.theme().danger)
+                        .min_w_0()
+                        .aria_label(n.text().to_owned())
+                        .text_color(color)
                         .child(n.text().to_owned()),
                 )
+                .children(restore);
+            v_flex()
+                .gap(SPACE_2)
+                .child(line)
                 .children(changes)
                 .children(publish)
         });
@@ -335,6 +488,7 @@ impl Render for BranchView {
             .id("branch-dialog")
             .test_support()
             .gap(SPACE_2)
+            .children(kinds)
             .children(filter)
             .child(list)
             .child(new_branch)
@@ -344,6 +498,29 @@ impl Render for BranchView {
                 pull.into_iter().chain(push).chain(stop),
                 close,
             ))
+    }
+}
+
+/// The second prompt for a branch whose commits are on no other branch: `[Cancel, Delete
+/// anyway]`, with Cancel answering both Enter and Escape.
+pub fn force_ask(name: &str) -> Ask {
+    Ask {
+        title: format!("{name} has commits that are on no other branch. Delete anyway?").into(),
+        detail: Some("Those commits will be lost.".into()),
+        choices: vec![
+            Choice {
+                id: "confirm-cancel",
+                label: "Cancel".into(),
+                danger: false,
+            },
+            Choice {
+                id: "confirm-delete-anyway",
+                label: "Delete anyway".into(),
+                danger: true,
+            },
+        ],
+        default: 0,
+        cancel: 0,
     }
 }
 

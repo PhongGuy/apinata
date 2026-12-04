@@ -195,6 +195,7 @@ enum Command {
     /// Show what changed in a collection since the last commit.
     #[command(after_help = "Exit codes:\n    \
         0  printed, or no git or no repository (a note on stderr; commit, pull and push exit 3 instead)\n    \
+        1  delete-branch refused the branch or git failed to delete it\n    \
         3  git failed, the file is not a request file or is outside the collection, or usage or collection error (clone: bad URL or folder name, or the folder exists)\n  \
         130  a clone, fetch, pull or push was cancelled with Ctrl+C")]
     Git(GitArgs),
@@ -1100,6 +1101,17 @@ pub enum GitAction {
     Switch {
         /// The branch to switch to.
         branch: String,
+        /// The collection directory or a directory inside it; defaults to the working directory.
+        #[arg(long)]
+        collection: Option<PathBuf>,
+    },
+    /// Delete a local branch; one with commits on no other branch needs --force.
+    DeleteBranch {
+        /// The local branch to delete.
+        name: String,
+        /// Delete it even though its commits are on no other branch.
+        #[arg(long)]
+        force: bool,
         /// The collection directory or a directory inside it; defaults to the working directory.
         #[arg(long)]
         collection: Option<PathBuf>,

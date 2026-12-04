@@ -732,3 +732,268 @@ fn a_filter_that_matches_nothing_says_so(cx: &mut TestAppContext) {
     frame(cx, r.win);
     assert_eq!(label_of(cx, &r, "branch-no-match"), branch_dialog::NO_MATCH);
 }
+
+fn has_branch(sb: &Sandbox, r: &Rig, name: &str) -> bool {
+    !sb.git(r.dir.path(), &["branch", "--list", name])
+        .trim()
+        .is_empty()
+}
+
+/// Gives `topic` a commit of its own, so it is on no other branch, and goes back to `main`.
+fn unmerged_topic(sb: &Sandbox, r: &Rig) {
+    let dir = r.dir.path();
+    sb.git(dir, &["switch", "-q", "-c", "topic"]);
+    write(dir, "t.txt", "t\n");
+    sb.commit_all(dir, "topic");
+    sb.git(dir, &["switch", "-q", "main"]);
+}
+
+fn picker_idle(cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| branch_dialog::current(cx))
+        .is_some_and(|p| p.read_with(cx, |p, _| p.activity() == Activity::Idle))
+}
+
+#[gpui_kit::test]
+fn deleting_a_branch_asks_first_then_offers_a_restore(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(
+        r.dir.path(),
+        &["branch", "-q", "--track", "topic", "origin/feature"],
+    );
+    let tip = sb.git(r.dir.path(), &["rev-parse", "topic"]);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    assert_eq!(
+        label_of(cx, &r, ("branch-delete", ix)),
+        "Delete branch topic"
+    );
+    click(cx, &r, ("branch-delete", ix));
+    assert_eq!(label_of(cx, &r, "confirm-dialog"), "Delete branch topic?");
+    answer_confirm(cx, "confirm-delete");
+    wait_for(cx, "the branch to go", |cx| {
+        picker_idle(cx) && !has_branch(&sb, &r, "topic")
+    });
+    frame(cx, r.win);
+    assert!(dialog_open(cx, &r), "the dialog stays open after a delete");
+    assert_eq!(
+        label_of(cx, &r, "branch-notice"),
+        format!("Deleted topic (was {})", &tip[..7])
+    );
+    click(cx, &r, "branch-restore");
+    wait_for(cx, "the branch to come back", |cx| {
+        picker_idle(cx) && has_branch(&sb, &r, "topic")
+    });
+    assert_eq!(sb.git(r.dir.path(), &["rev-parse", "topic"]), tip);
+    assert_eq!(
+        sb.git(
+            r.dir.path(),
+            &["rev-parse", "--abbrev-ref", "topic@{upstream}"]
+        )
+        .trim(),
+        "origin/feature"
+    );
+}
+
+#[gpui_kit::test]
+fn the_current_and_remote_only_rows_have_no_delete_button(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    open_dialog(cx, &r);
+    let (main, feature) = (row_of(cx, "main"), row_of(cx, "feature"));
+    assert!(!present(cx, r.win, ("branch-delete", main)));
+    assert!(!present(cx, r.win, ("branch-delete", feature)));
+}
+
+#[gpui_kit::test]
+fn an_unmerged_branch_asks_again_and_cancel_keeps_it(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    unmerged_topic(&sb, &r);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, ("branch-delete", ix));
+    answer_confirm(cx, "confirm-delete");
+    wait_for(cx, "the second prompt", |cx| {
+        confirm_window(cx).is_some_and(|win| {
+            cx.update_window(win, |_, w, _| {
+                w.try_find("confirm-dialog")
+                    .and_then(|e| e.label().map(str::to_owned))
+            })
+            .unwrap()
+            .as_deref()
+                == Some("topic has commits that are on no other branch. Delete anyway?")
+        })
+    });
+    assert_eq!(
+        label_of(cx, &r, "confirm-detail"),
+        "Those commits will be lost."
+    );
+    answer_confirm(cx, "confirm-cancel");
+    wait_for(cx, "the picker to settle", picker_idle);
+    assert!(has_branch(&sb, &r, "topic"), "Cancel keeps the branch");
+    assert!(dialog_open(cx, &r));
+    click(cx, &r, ("branch-delete", ix));
+    answer_confirm(cx, "confirm-delete");
+    wait_for(cx, "the second prompt", |cx| {
+        confirm_window(cx).is_some_and(|win| {
+            cx.update_window(win, |_, w, _| w.try_find("confirm-delete-anyway").is_some())
+                .unwrap()
+        })
+    });
+    answer_confirm(cx, "confirm-delete-anyway");
+    wait_for(cx, "the branch to go", |cx| {
+        picker_idle(cx) && !has_branch(&sb, &r, "topic")
+    });
+}
+
+#[gpui_kit::test]
+fn delete_on_a_focused_row_asks_to_delete_that_branch(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    cx.update(apinata_app::keymap::init);
+    sb.git(r.dir.path(), &["branch", "topic"]);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    key_on(cx, r.win, ("branch-row", ix), "delete");
+    assert!(confirm_open(cx));
+    assert_eq!(label_of(cx, &r, "confirm-dialog"), "Delete branch topic?");
+    answer_confirm(cx, "confirm-cancel");
+    assert!(has_branch(&sb, &r, "topic"));
+}
+
+#[gpui_kit::test]
+fn the_kind_choice_shows_local_or_remote_rows(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(r.dir.path(), &["branch", "topic"]);
+    open_dialog(cx, &r);
+    let (main, topic, feature) = (
+        row_of(cx, "main"),
+        row_of(cx, "topic"),
+        row_of(cx, "feature"),
+    );
+    assert!(present(cx, r.win, "branch-kind"));
+    click(cx, &r, "branch-kind-local");
+    assert!(present(cx, r.win, ("branch-row", main)));
+    assert!(present(cx, r.win, ("branch-row", topic)));
+    assert!(!present(cx, r.win, ("branch-row", feature)));
+    click(cx, &r, "branch-kind-remote");
+    assert!(!present(cx, r.win, ("branch-row", topic)));
+    assert!(present(cx, r.win, ("branch-row", feature)));
+    assert_eq!(label_of(cx, &r, ("branch-row", main)), "origin/main");
+    click(cx, &r, ("branch-row", feature));
+    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    assert_eq!(
+        sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),
+        "feature",
+        "a remote row still switches"
+    );
+}
+
+#[gpui_kit::test]
+fn the_kind_choice_and_the_text_filter_apply_together(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    for i in 0..8 {
+        sb.git(r.dir.path(), &["branch", &format!("topic-{i}")]);
+    }
+    open_dialog(cx, &r);
+    let (topic, other) = (row_of(cx, "topic-3"), row_of(cx, "topic-4"));
+    type_at_end(cx, r.win, None, "branch-filter", "topic-3");
+    frame(cx, r.win);
+    click(cx, &r, "branch-kind-local");
+    assert!(present(cx, r.win, ("branch-row", topic)));
+    assert!(!present(cx, r.win, ("branch-row", other)));
+    click(cx, &r, "branch-kind-remote");
+    assert_eq!(label_of(cx, &r, "branch-no-match"), branch_dialog::NO_MATCH);
+}
+
+#[gpui_kit::test]
+fn a_repository_with_one_kind_has_no_kind_choice(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(r.dir.path(), &["remote", "remove", "origin"]);
+    open_dialog(cx, &r);
+    assert!(!present(cx, r.win, "branch-kind"));
+}
+
+// Under Remote a tracking branch is labelled by its remote name, so a delete there would read
+// as deleting the remote branch; only rows labelled with the local name offer it.
+#[gpui_kit::test]
+fn the_remote_view_offers_no_delete(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    cx.update(apinata_app::keymap::init);
+    sb.git(
+        r.dir.path(),
+        &["branch", "-q", "--track", "topic", "origin/feature"],
+    );
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, "branch-kind-local");
+    assert!(present(cx, r.win, ("branch-delete", ix)), "Local offers it");
+    click(cx, &r, "branch-kind-remote");
+    assert!(present(cx, r.win, ("branch-row", ix)));
+    assert!(!present(cx, r.win, ("branch-delete", ix)));
+    key_on(cx, r.win, ("branch-row", ix), "delete");
+    assert!(
+        !confirm_open(cx),
+        "Delete on a remote-labelled row asks nothing"
+    );
+    assert!(has_branch(&sb, &r, "topic"));
+}
+
+#[gpui_kit::test]
+fn the_first_delete_prompt_says_the_branch_can_be_restored(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    unmerged_topic(&sb, &r);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, ("branch-delete", ix));
+    assert_eq!(
+        label_of(cx, &r, "confirm-detail"),
+        "You can restore it from this dialog right after."
+    );
+    answer_confirm(cx, "confirm-cancel");
+}
+
+// Restore is a small button at the right end of the notice's own line.
+#[gpui_kit::test]
+fn restore_sits_at_the_end_of_the_deleted_notice_line(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(r.dir.path(), &["branch", "topic"]);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, ("branch-delete", ix));
+    answer_confirm(cx, "confirm-delete");
+    wait_for(cx, "the branch to go", |cx| {
+        picker_idle(cx) && !has_branch(&sb, &r, "topic")
+    });
+    frame(cx, r.win);
+    cx.update_window(r.win, |_, w, cx| {
+        w.render_frame(cx);
+        let notice = w.find("branch-notice").bounds();
+        let button = w.find("branch-restore").bounds();
+        let body = w.find("branch-dialog").bounds();
+        assert!(
+            button.top() < notice.bottom() && notice.top() < button.bottom(),
+            "{button:?} shares a line with {notice:?}"
+        );
+        assert!(
+            button.left() >= notice.right(),
+            "{button:?} after {notice:?}"
+        );
+        assert!(
+            button.size.width * 2. < body.size.width,
+            "{button:?} is a small button in {body:?}"
+        );
+        assert!(
+            body.right() - button.right() <= gpui_kit::px(16.),
+            "{button:?} is right-aligned in {body:?}"
+        );
+    })
+    .unwrap();
+}
