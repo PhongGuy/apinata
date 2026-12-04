@@ -180,6 +180,16 @@ pub enum SidebarEvent {
         /// Whether the keyboard moves on to the opened request's URL, as Enter on a row does.
         focus_url: bool,
     },
+    /// Open the read-only tab of a file that failed to load: a single click previews it, a
+    /// double click keeps it open.
+    OpenBroken {
+        /// The collection's root.
+        root: PathBuf,
+        /// The file within it.
+        path: ItemPath,
+        /// Whether the tab stays open rather than previewing.
+        permanent: bool,
+    },
     /// Open the settings tab of a folder, or of the collection when `folder` is `None`.
     OpenSettings {
         /// The collection's root.
@@ -471,13 +481,17 @@ impl Sidebar {
     }
 
     /// The selected row's collection root and item path; collection rows have the root path.
-    /// An invalid row or the Unsaved group, which shares the root path, gives `None`.
+    /// A failed file's row or the Unsaved group, which shares the root path, gives `None`.
     pub fn selected(&self, cx: &App) -> Option<(PathBuf, ItemPath)> {
         let item = self.tree.read(cx).selected_item()?;
         let node = self.rows.get(&item.id)?;
         (!matches!(
             node.kind,
-            NodeKind::Invalid | NodeKind::UnsavedGroup | NodeKind::Empty
+            NodeKind::Invalid
+                | NodeKind::Broken
+                | NodeKind::BrokenFile
+                | NodeKind::UnsavedGroup
+                | NodeKind::Empty
         ))
         .then(|| (node.root.clone(), node.path.clone()))
     }
@@ -1217,14 +1231,18 @@ impl Sidebar {
     // alone, and the scratch pad keeps its own.
     fn begin_rename(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) {
         let renames = match node.kind {
-            NodeKind::Folder | NodeKind::Request | NodeKind::Example => true,
+            NodeKind::Folder | NodeKind::Request | NodeKind::Example | NodeKind::Broken => true,
             NodeKind::Collection => !self.workspace.read(cx).is_scratch(&node.root),
             _ => false,
         };
         if !renames {
             return;
         }
-        let old = node.name.clone();
+        // A failed file's row shows its error, so its rename starts from the file's own name.
+        let old = match node.kind {
+            NodeKind::Broken => broken_stem(&node.path).to_owned(),
+            _ => node.name.clone(),
+        };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(old.clone()));
         input.update(cx, |i, cx| {
             i.focus(window, cx);
@@ -1402,13 +1420,37 @@ impl Sidebar {
         self.send_rename(root, item, name, cx);
     }
 
-    // Sends the rename of a request or folder as an undoable gesture.
+    /// Deletes the row at `path` of `root` as its menu's Delete does: into the trash with an
+    /// Undo where there is one, after asking where there is not. Nothing happens without a
+    /// row there whose menu offers Delete.
+    pub fn delete_item(
+        &mut self,
+        root: &Path,
+        path: &ItemPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(node) = self.find(root, path).cloned()
+            && menu_entries(node.kind).contains(&MenuEntry::Delete)
+        {
+            self.confirm_delete(&node, window, cx);
+        }
+    }
+
+    // Sends the rename of a request or folder as an undoable gesture. A failed file's rename
+    // only moves the file, which no undo step records.
     fn send_rename(&mut self, root: &Path, item: ItemPath, name: String, cx: &mut Context<Self>) {
+        let broken = self.find(root, &item).map(|n| n.kind) == Some(NodeKind::Broken);
         let op = TreeOp::Rename {
             item: item.clone(),
             name,
             rename_file: true,
         };
+        if broken {
+            self.workspace
+                .update(cx, |w, cx| w.send(root, Command::Tree(op), cx));
+            return;
+        }
         self.send_placing(root, vec![(item, op)], Step::Forward, cx);
     }
 
@@ -1836,6 +1878,13 @@ impl Sidebar {
                     window.push_notification(Notification::error(message), cx);
                 }
             }
+            MenuEntry::OpenWithSystemApp => {
+                let file = menu::entry_path(&root, &path);
+                if !crate::open_external::open_path(&file, cx) {
+                    let message = "No app opened this file. Try Show in file manager instead.";
+                    window.push_notification(Notification::error(message), cx);
+                }
+            }
             MenuEntry::CopyPath => {
                 let text = menu::entry_path(&root, &path).display().to_string();
                 crate::response_pane::copy_with_toast(text, "Copied the path", window, cx);
@@ -1845,6 +1894,9 @@ impl Sidebar {
                     let toast = "Copied the relative path";
                     crate::response_pane::copy_with_toast(text, toast, window, cx);
                 }
+            }
+            MenuEntry::InitGitRepository => {
+                crate::git_init::init_repository(&self.workspace, root, window, cx);
             }
             MenuEntry::ShowChanges => {
                 let file = PathBuf::from(git_status::item_file(&path, false));
@@ -2270,6 +2322,9 @@ impl Sidebar {
         }
         let ask = match example {
             Some(_) => crate::confirm::delete_ask(format!("Delete \"{}\"?", node.name), None),
+            None if node.kind == NodeKind::Broken => {
+                single_delete_ask(node.path.file_name(), false, !trash)
+            }
             None => single_delete_ask(&node.name, folder, !trash),
         };
         let answer = crate::confirm::ask(ask, window, cx);
@@ -2675,6 +2730,14 @@ impl Sidebar {
                 Some(kind) => show_unsupported(kind, window, cx),
                 None => cx.propagate(),
             },
+            NodeKind::Broken | NodeKind::BrokenFile => {
+                let event = SidebarEvent::OpenBroken {
+                    root: n.root.clone(),
+                    path: n.path.clone(),
+                    permanent: true,
+                };
+                cx.emit(event);
+            }
             NodeKind::Folder | NodeKind::Collection if !self.filter_text.trim().is_empty() => {
                 let (root, path) = (n.root.clone(), n.path.clone());
                 self.reveal_folder(root, path, window, cx);
@@ -2770,6 +2833,14 @@ impl Sidebar {
                 unsupported: Some(kind),
                 ..
             }) => show_unsupported(*kind, window, cx),
+            Some(n) if matches!(n.kind, NodeKind::Broken | NodeKind::BrokenFile) => {
+                let event = SidebarEvent::OpenBroken {
+                    root: n.root.clone(),
+                    path: n.path.clone(),
+                    permanent: false,
+                };
+                cx.emit(event);
+            }
             _ => cx.propagate(),
         }
     }
@@ -3404,7 +3475,7 @@ impl Render for Sidebar {
                                         },
                                     )
                                 }
-                                NodeKind::Invalid => {
+                                NodeKind::Invalid | NodeKind::Broken | NodeKind::BrokenFile => {
                                     // One line inside the fixed row height; the tooltip keeps
                                     // the whole message readable.
                                     let label = entry.item().label.clone();
@@ -3422,6 +3493,32 @@ impl Render for Sidebar {
                                                     Tooltip::new(tip.clone()).build(window, cx)
                                                 }),
                                         ),
+                                    )
+                                    // A failed file never joins a selection, so a modified
+                                    // click leaves the selection as it was. A plain click opens
+                                    // its tab as a request row's does.
+                                    .on_mouse_down(MouseButton::Left, |e, _, cx| {
+                                        if click_kind(&e.modifiers).is_some() {
+                                            cx.stop_propagation()
+                                        }
+                                    })
+                                    .when(
+                                        n.kind != NodeKind::Invalid,
+                                        |item| {
+                                            let view = view.clone();
+                                            let (root, path) = (n.root.clone(), n.path.clone());
+                                            item.on_click(move |e: &ClickEvent, _, cx| {
+                                                if click_kind(&e.modifiers()).is_some() {
+                                                    return;
+                                                }
+                                                let event = SidebarEvent::OpenBroken {
+                                                    root: root.clone(),
+                                                    path: path.clone(),
+                                                    permanent: e.click_count() >= 2,
+                                                };
+                                                view.update(cx, |_, cx| cx.emit(event)).ok();
+                                            })
+                                        },
                                     )
                                 }
                                 NodeKind::Request => {
@@ -3838,8 +3935,12 @@ fn fill_row_menu(
             .flatten();
         let scratch = s.workspace.read(cx).scratch_dir();
         let mock_on = s.workspace.read(cx).mock_state(&node.root) != MockState::Off;
+        let init = node.kind == NodeKind::Collection
+            && scratch.as_deref() != Some(node.root.as_path())
+            && s.workspace.read(cx).git_init_offered(&node.root);
         (
             changed,
+            init,
             request_kind,
             scratch,
             s.paste_blocked(node),
@@ -3852,14 +3953,22 @@ fn fill_row_menu(
             view.update(cx, |s, cx| s.clear_multi(cx)).ok();
         });
     }
-    let (Some(node), Some((changed, request_kind, scratch, paste_blocked, mock_on))) =
+    let (Some(node), Some((changed, init, request_kind, scratch, paste_blocked, mock_on))) =
         (node, facts)
     else {
         return menu;
     };
-    let extra = changed.then_some(MenuEntry::ShowChanges);
+    // The git entries join only rows they can act on: a changed request, a collection that may
+    // become a repository, which sits with the other folder actions.
+    let mut entries = menu_entries(node.kind).to_vec();
+    entries.extend(changed.then_some(MenuEntry::ShowChanges));
+    if init {
+        let at = (entries.iter().position(|&e| e == MenuEntry::OpenInTerminal))
+            .map_or(entries.len(), |ix| ix + 1);
+        entries.insert(at, MenuEntry::InitGitRepository);
+    }
     let mut prev = None;
-    for &choice in menu_entries(node.kind).iter().chain(&extra) {
+    for &choice in &entries {
         let Some(choice) = request_kind.map_or(Some(choice), |k| menu::for_request_kind(choice, k))
         else {
             continue;
@@ -3989,7 +4098,12 @@ fn drag_and_drop(
 ) -> ListItem {
     if matches!(
         n.kind,
-        NodeKind::Invalid | NodeKind::Example | NodeKind::UnsavedGroup | NodeKind::Draft
+        NodeKind::Invalid
+            | NodeKind::Broken
+            | NodeKind::BrokenFile
+            | NodeKind::Example
+            | NodeKind::UnsavedGroup
+            | NodeKind::Draft
     ) {
         return item;
     }
@@ -4509,4 +4623,10 @@ fn tab_row(kind: &TabKind) -> Option<ItemPath> {
         TabKind::Collection => Some(ItemPath::root()),
         _ => None,
     }
+}
+
+/// A failed request file's name without its `.yml`, as its rename starts.
+fn broken_stem(path: &ItemPath) -> &str {
+    let name = path.file_name();
+    name.strip_suffix(".yml").unwrap_or(name)
 }

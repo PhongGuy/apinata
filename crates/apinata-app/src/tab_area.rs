@@ -20,6 +20,7 @@ use gpui_kit::{
     Subscription, TestSupportExt, Window, actions, div, relative, rems,
 };
 
+use crate::broken_view::BrokenView;
 use crate::cached_part::{Part, PartOwner, Slot};
 use crate::changes_dialog::open_changes;
 use crate::closing;
@@ -192,7 +193,9 @@ pub fn tab_menu_labels() -> [&'static str; 8] {
 /// or runner its folder, the collection (or a root runner) its root row.
 fn reveal_path(kind: &TabKind) -> Option<ItemPath> {
     match kind {
-        TabKind::Request(item) | TabKind::Example { item, .. } => Some(item.clone()),
+        TabKind::Request(item) | TabKind::Example { item, .. } | TabKind::Broken(item) => {
+            Some(item.clone())
+        }
         TabKind::Folder(path) | TabKind::Runner(path) => Some(path.clone()),
         TabKind::Collection => Some(ItemPath::root()),
         TabKind::Environments | TabKind::RunSelection(_) => None,
@@ -303,6 +306,7 @@ enum TabView {
     Env(Entity<EnvEditor>),
     Runner(Entity<RunnerView>),
     Example(Entity<ExampleView>),
+    Broken(Entity<BrokenView>),
 }
 
 impl TabView {
@@ -322,6 +326,7 @@ impl TabView {
             TabView::Env(e) => e.clone().into(),
             TabView::Runner(e) => e.clone().into(),
             TabView::Example(e) => e.clone().into(),
+            TabView::Broken(e) => e.clone().into(),
         }
     }
 
@@ -333,6 +338,7 @@ impl TabView {
             TabView::Env(e) => e.focus_handle(cx),
             TabView::Runner(e) => e.focus_handle(cx),
             TabView::Example(e) => e.focus_handle(cx),
+            TabView::Broken(e) => e.focus_handle(cx),
         }
     }
 }
@@ -589,6 +595,14 @@ impl TabArea {
     pub fn example_view(&self, id: TabId) -> Option<&Entity<ExampleView>> {
         match self.editors.get(&id).map(|(_, v)| v)? {
             TabView::Example(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The view of broken-file tab `id`, once it has been shown.
+    pub fn broken_view(&self, id: TabId) -> Option<&Entity<BrokenView>> {
+        match self.editors.get(&id).map(|(_, v)| v)? {
+            TabView::Broken(e) => Some(e),
             _ => None,
         }
     }
@@ -895,9 +909,13 @@ impl TabArea {
             }
             !acked
         });
+        // A tab that turned between a request and a broken file gets the other view.
         self.editors.retain(|id, (kind, view)| {
             ws.tabs().get(*id).is_some_and(|e| {
-                !matches!(view, TabView::Config(_) | TabView::Runner(_)) || e.kind == *kind
+                let same_view =
+                    matches!(view, TabView::Broken(_)) == matches!(e.kind, TabKind::Broken(_));
+                same_view
+                    && (!matches!(view, TabView::Config(_) | TabView::Runner(_)) || e.kind == *kind)
             })
         });
         let runners: Vec<TabEntry> = ws
@@ -2268,6 +2286,8 @@ impl TabArea {
                 .and_then(|v| v.examples.get(*index))
                 .map(|e| e.name.clone())
                 .unwrap_or_else(|| "Example".into()),
+            // A file that does not parse has no name inside it, so the tab shows its file name.
+            TabKind::Broken(item) => item.file_name().to_owned(),
         }
     }
 
@@ -2311,6 +2331,7 @@ impl TabArea {
             TabKind::Example { .. } => {
                 TabView::Example(cx.new(|cx| ExampleView::new(ws, id, window, cx)))
             }
+            TabKind::Broken(_) => TabView::Broken(cx.new(|cx| BrokenView::new(ws, id, window, cx))),
         }
     }
 
@@ -3060,7 +3081,10 @@ fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
             Target::Folder(path.clone()),
         ),
         TabKind::Collection => one(content.collection.dirty, Target::Collection),
-        TabKind::Runner(_) | TabKind::RunSelection(_) | TabKind::Example { .. } => Vec::new(),
+        TabKind::Runner(_)
+        | TabKind::RunSelection(_)
+        | TabKind::Example { .. }
+        | TabKind::Broken(_) => Vec::new(),
         TabKind::Environments => content
             .environments
             .iter()

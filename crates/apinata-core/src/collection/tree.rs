@@ -2,7 +2,8 @@
 //! to disk at once with Bruno's file names, layout and `seq` values.
 
 use super::{
-    Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, sort_lists, sort_load_errors, walk,
+    Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, WORKSPACE_FILE, is_item_file, sort_lists,
+    sort_load_errors, walk,
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
@@ -670,6 +671,61 @@ impl Collection {
         child(&parent, &target)
     }
 
+    /// Whether `item` is a request file in a known folder that failed to load: a load error
+    /// at that path, and neither a request, an opaque item nor a draft.
+    pub fn is_broken_item(&self, item: &ItemPath) -> bool {
+        let Some(parent) = item.parent() else {
+            return false;
+        };
+        let name = item.file_name();
+        if item.is_draft()
+            || !is_item_file(name)
+            || (parent.is_root() && name == WORKSPACE_FILE)
+            || self.folder(&parent).is_none()
+            || self.request(item).is_some()
+            || self.opaque_item(item).is_some()
+        {
+            return false;
+        }
+        let full = item.to_path(&self.root);
+        self.load_errors.iter().any(|e| e.path() == full)
+    }
+
+    /// Rename the file of the broken item at `item` (see [`Collection::is_broken_item`]) to the
+    /// sanitised `name`, with Bruno's numeric suffix when that is taken. Its bytes stay as they
+    /// are, since a file that does not parse has no name inside it to rewrite. Returns the new
+    /// path.
+    ///
+    /// Fails with `NotFound` when `item` is not a broken item, `InvalidName` as
+    /// [`Collection::rename`] does, and `Io` when the rename fails.
+    pub fn rename_broken_item(
+        &mut self,
+        item: &ItemPath,
+        name: &str,
+    ) -> Result<ItemPath, TreeError> {
+        if !self.is_broken_item(item) {
+            return Err(TreeError::NotFound { item: item.clone() });
+        }
+        let parent = item
+            .parent()
+            .ok_or_else(|| TreeError::InvalidMove { item: item.clone() })?;
+        let target_name = format!("{}.yml", request_stem(js_trim(name))?);
+        let old = item.to_path(&self.root);
+        self.refuse_hidden(&old.with_file_name(&target_name), name)?;
+        let target = unique_rename_target(&old, &old.with_file_name(target_name))
+            .map_err(|e| io_error(&old, e))?;
+        if target != old {
+            fs::rename(&old, &target).map_err(|e| io_error(&old, e))?;
+            for error in &mut self.load_errors {
+                if error.path() == old {
+                    error.relocate(&old, &target);
+                }
+            }
+            sort_load_errors(&mut self.load_errors);
+        }
+        child(&parent, &target)
+    }
+
     /// Delete the request, opaque item or folder (with everything in it) at `item`, then
     /// renumber the remaining folders and request-type siblings as Bruno does.
     ///
@@ -773,6 +829,10 @@ impl Collection {
     /// in the bin: a restore never overwrites. Fails with `Trash` when the bin cannot restore.
     pub fn restore_trashed(&mut self, trashed: &Trashed, bin: &dyn Trash) -> Result<(), TreeError> {
         self.restore_file(trashed, bin)?;
+        // A file that still fails to load takes no number, so its siblings keep theirs.
+        if self.is_broken_item(&trashed.item) {
+            return Ok(());
+        }
         match trashed.item.parent() {
             Some(parent) => self.renumber_restored(&parent, &[trashed]),
             None => Ok(()),
@@ -903,21 +963,28 @@ impl Collection {
             return Err(not_found());
         }
         let is_folder = self.folder(item).is_some();
-        if !is_folder && self.request(item).is_none() && self.opaque_item(item).is_none() {
+        let broken = self.is_broken_item(item);
+        if !is_folder && !broken && self.request(item).is_none() && self.opaque_item(item).is_none()
+        {
             return Err(not_found());
         }
         let dir = self.folder(&parent).ok_or_else(not_found)?;
-        // Bruno renumbers folders and request types only; a broken folder.yml is left alone.
+        // Bruno renumbers folders and request types only; a broken folder.yml is left alone, and
+        // a file that failed to load was never a sibling, so removing it renumbers nothing.
         let list: Vec<Numbered> = numbered(&parent, dir)
             .into_iter()
             .filter(|n| n.class != Class::App && !n.file_broken)
             .collect();
         let rest: Vec<&Numbered> = list.iter().filter(|n| n.path != *item).collect();
         let items: Vec<SeqItem> = rest.iter().map(|n| n.item.clone()).collect();
-        let changes: Vec<(ItemPath, u64)> = reorder_source(&items)
-            .into_iter()
-            .map(|(i, seq)| (rest[i].path.clone(), seq))
-            .collect();
+        let changes: Vec<(ItemPath, u64)> = if broken {
+            Vec::new()
+        } else {
+            reorder_source(&items)
+                .into_iter()
+                .map(|(i, seq)| (rest[i].path.clone(), seq))
+                .collect()
+        };
         self.check_targets(&changes)?;
         let renumbered = tail_of(&list, item, &changes);
         let ahead = ahead_of(&list, &renumbered, &changes);

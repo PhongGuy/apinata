@@ -119,6 +119,8 @@ actions!(
         PushBranch,
         /// Opens the Changes dialog, where the current collection's files are staged and committed.
         ShowChanges,
+        /// Makes the current collection, outside any repository, a new git repository.
+        InitGitRepository,
         /// Prompts for a file and exports the current collection there as Postman JSON.
         ExportCollection,
         /// Prompts for a file and exports the current collection there as Postman JSON with its
@@ -291,6 +293,15 @@ impl Shell {
                             (this.tab_area).update(cx, |t, cx| t.focus_tab(id, window, cx));
                             crate::focus_redraw::after_draw_move(window, cx);
                         }
+                    }
+                    SidebarEvent::OpenBroken {
+                        root,
+                        path,
+                        permanent,
+                    } => {
+                        this.workspace.update(cx, |w, cx| {
+                            w.open_broken(root, path.clone(), !permanent, cx)
+                        });
                     }
                     SidebarEvent::OpenSettings { root, folder } => {
                         if folder.is_none()
@@ -1125,6 +1136,26 @@ impl Shell {
         open_changes(&self.workspace, &root, None, window, cx);
     }
 
+    // Offered only where a repository may be made; elsewhere a notice says why nothing ran.
+    fn init_git_repository(
+        &mut self,
+        _: &InitGitRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws = self.workspace.read(cx);
+        let Some(root) = ws.current_root().filter(|r| !ws.is_scratch(r)) else {
+            window.push_notification(ui::info_toast("Open a collection first"), cx);
+            return;
+        };
+        if !ws.git_init_offered(&root) {
+            let text = "This collection is already in a git repository, or git is not available";
+            window.push_notification(ui::info_toast(text), cx);
+            return;
+        }
+        crate::git_init::init_repository(&self.workspace, root, window, cx);
+    }
+
     // The picker needs a repository; its events refresh the label, since a switch keeps the root
     // and `refresh_branch` would otherwise leave the old name up.
     fn open_branch_picker(
@@ -1664,6 +1695,11 @@ impl Shell {
                 let (root, item, name) = (root.clone(), item.clone(), name.clone());
                 self.sidebar
                     .update(cx, |s, cx| s.rename_item(&root, item, name, cx));
+            }
+            WorkspaceEvent::DeleteItem { root, item } => {
+                let (root, item) = (root.clone(), item.clone());
+                self.sidebar
+                    .update(cx, |s, cx| s.delete_item(&root, &item, window, cx));
             }
             WorkspaceEvent::RevealFolder { root, folder } => {
                 self.sidebar_auto_hidden = false;
@@ -3352,6 +3388,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &PushBranch, window, cx| this.sync_branch(false, window, cx)),
             )
             .on_action(cx.listener(Self::show_changes))
+            .on_action(cx.listener(Self::init_git_repository))
             .on_action(cx.listener(Self::toggle_mock_server))
             .on_action(
                 cx.listener(|this, _: &NewCollection, window, cx| this.prompt_new(window, cx)),

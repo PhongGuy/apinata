@@ -81,7 +81,7 @@ no collection is found, the error says which forms that command takes.
 | Command | Positional form | Flag form |
 | --- | --- | --- |
 | `run`, `mock` | `<PATH>` (required) | `--collection <DIR>` |
-| `check`, `mcp`, `git status`, `git branches` | `[COLLECTION]` | `--collection <DIR>` |
+| `check`, `mcp`, `git status`, `git init`, `git branches` | `[COLLECTION]` | `--collection <DIR>` |
 | `export` | `<COLLECTION>` (required) | `--collection <DIR>` |
 | `ls` | `[COLLECTION] [PATH]` | `--collection <DIR>` |
 | `search` | `[COLLECTION] <QUERY>` | `--collection <DIR>` |
@@ -141,6 +141,21 @@ repository's git hooks run, and nothing is pushed.
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
 apinata git commit -m "Update everything" --all
+```
+
+`apinata git init` makes a collection that is in no repository a new one. The
+branch is your `init.defaultBranch`, or `main` when that is unset, and nothing
+is committed, so the first commit is yours. A `.env` line goes into the
+collection's `.gitignore` first (an existing file keeps its line endings), so a
+`.env` holding secrets never lands in that commit. A collection already inside a
+repository, one with a `.git` of its own, or a machine without git is refused
+with the reason, and nothing is written. In the app the same action is
+Initialise git repository, in the collection's sidebar menu and the command
+palette; it shows only where it can run, and the change markers and Show
+changes appear once it has.
+
+```sh
+apinata git init ./my-api
 ```
 
 The desktop app marks changed requests in
@@ -327,7 +342,9 @@ a refusal lists; if any of them clashes with what is there now, nothing is resto
 and, with `--write`, removes them from those URLs; the requests' own URLs stay as they are.
 A name already taken in the folder
 gets a number, as `Find 1.yml`. Each prints the item's new path; `--format json` prints
-it as data.
+it as data. A request file that fails to load can still be renamed and removed:
+`rename` renames only its file, since the name inside a file that does not parse
+cannot be rewritten, and neither changes the `seq` of the requests beside it.
 
 `rename-example <path> <example> <name>` renames a request's saved example, and
 `rm-example <path> <example>` removes one, so `apinata mock` stops serving it. Both find
@@ -539,7 +556,7 @@ the command never exits with that code.
 | `trust` | done | - | - | any failure |
 | `gen` | printed | - | - | usage, collection or resolve error |
 | `graphql` | printed or written | the server answered without a schema (an error status, not JSON, GraphQL errors), a syntax error, a validation error, or `fmt --check` found a change | the request or its token fetch errored (no response) | usage, collection or resolve error, not a GraphQL request, the file could not be written, or an unreadable query or schema file |
-| `git` | printed, or no git or no repository (a note on stderr; `commit`, `pull` and `push` fail instead) | `delete-branch` refused or git failed to delete | - | git failed (for `commit`, also a hook refusing or nothing staged; for `commit`, `pull` and `push`, also no git or repository), the file is not a request file or is outside the collection, or a usage or collection error; for `clone`, a bad URL or folder name, or the folder exists |
+| `git` | printed, or no git or no repository (a note on stderr; `commit`, `pull` and `push` fail instead) | `delete-branch` refused or git failed to delete | - | git failed (for `commit`, also a hook refusing or nothing staged; for `commit`, `pull` and `push`, also no git or repository), the file is not a request file or is outside the collection, or a usage or collection error; for `clone`, a bad URL or folder name, or the folder exists; for `init`, the collection is already in a repository, has a `.git`, or git is missing |
 | `import` | imported (notes go to stderr) | - | - | the import failed |
 | `export` | exported (notes go to stderr) | - | - | the export failed |
 | `convert` | converted, planned (`--dry-run`) or declined | - | - | the conversion failed |
@@ -1564,6 +1581,17 @@ name, and a notice offers Review (a team collection lists them in its Team sync
 dialog). Check for renamed secrets in the command palette looks again. The Renamed secrets dialog lists each one: Move carries
 the value to the new name, Enter again lets you type it afresh, and Dismiss
 drops a row whose new name already holds a different value.
+
+A file that fails to load is listed last in its collection, in red with the
+reason. Clicking it opens a read-only tab with the reason and the file's text (the
+first 256 KiB of a longer file), and Open with system app, Show in file manager and
+Copy path. A request file also offers Rename, which renames the file only, and
+Delete, which moves it to the trash with the usual Undo; a broken `folder.yml`,
+environment or collection file does not, since that would change more than the
+file. Once the file loads again, for example after you fix it in another editor,
+the tab turns into the request's own tab, and a request tab whose file breaks on
+disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
+its banner. A folder that cannot be read is listed too, with Show in file manager.
 
 Check collection, in a collection's sidebar menu or the command palette, runs
 the same checks as [`apinata check`](#check) and lists the findings, errors

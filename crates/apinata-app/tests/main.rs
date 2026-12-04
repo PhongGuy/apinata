@@ -157,6 +157,9 @@ mod branch_shell;
 mod breadcrumb;
 mod breadcrumb_rename;
 mod bridge;
+mod broken_morph;
+mod broken_rows;
+mod broken_tab;
 mod busy;
 mod button_focus_ring;
 mod changes_dialog;
@@ -299,6 +302,7 @@ mod fonts;
 mod form_label_align;
 mod generate_code;
 mod git_head;
+mod git_init;
 mod git_status_model;
 #[cfg(unix)]
 mod git_sync;

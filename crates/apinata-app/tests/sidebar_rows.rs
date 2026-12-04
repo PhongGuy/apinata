@@ -47,13 +47,26 @@ fn clicking_a_request_opens_it_and_a_double_click_keeps_it(cx: &mut TestAppConte
     files.push(("broken.yml", "info: [\n".to_string()));
     let h = open_sidebar_with(cx, files);
     let events = sidebar_events(cx, &h.view);
-    for id in [row("users"), invalid_id(0, 0)] {
-        cx.update_window(h.win, |_, w, cx| w.click(id, cx)).unwrap();
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(1));
-    }
+    cx.update_window(h.win, |_, w, cx| w.click(row("users"), cx))
+        .unwrap();
     cx.run_until_parked();
     assert!(events.borrow().is_empty());
+    // A file that failed to load opens its read-only tab, previewed as a request is.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    let broken = invalid_id(0, std::path::Path::new("broken.yml"));
+    cx.update_window(h.win, |_, w, cx| w.click(broken, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let opened_broken = SidebarEvent::OpenBroken {
+        root: h.root.clone(),
+        path: ip("broken.yml"),
+        permanent: false,
+    };
+    assert_eq!(events.borrow().as_slice(), [opened_broken]);
+    events.borrow_mut().clear();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     cx.update_window(h.win, |_, w, cx| w.click(row("health.yml"), cx))
         .unwrap();
     cx.run_until_parked();

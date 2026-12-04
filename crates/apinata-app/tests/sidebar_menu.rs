@@ -122,7 +122,7 @@ fn entries_follow_the_row_kind() {
         ]
     );
     assert_eq!(menu_entries(NodeKind::Example), [E::Rename, E::Delete]);
-    assert!(menu_entries(NodeKind::Invalid).is_empty());
+    assert_eq!(menu_entries(NodeKind::Invalid), [E::ShowInFileManager]);
     assert_eq!(
         (
             E::CloneItem.label(),

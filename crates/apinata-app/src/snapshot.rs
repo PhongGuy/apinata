@@ -2,7 +2,7 @@
 //! only the views a command touched.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apinata_core::{
@@ -325,6 +325,19 @@ pub struct LoadErrorView {
     pub path: PathBuf,
     /// The error, for display.
     pub message: String,
+    /// What failed, which decides what the sidebar offers for it.
+    pub kind: LoadErrorKind,
+}
+
+/// What kind of file or directory failed to load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadErrorKind {
+    /// A request file in a known folder, which can be renamed or deleted on its own.
+    Item,
+    /// A `folder.yml`, environment or collection file: changing it would change more than it.
+    File,
+    /// A directory whose entries could not be read.
+    Directory,
 }
 
 /// One published state of a collection.
@@ -533,6 +546,7 @@ impl SnapshotCache {
                     .unwrap_or(e.path())
                     .to_path_buf(),
                 message: e.message().to_owned(),
+                kind: load_error_kind(c, e.path()),
             })
             .collect();
         load_errors.sort_by(|a, b| a.path.cmp(&b.path));
@@ -812,5 +826,18 @@ fn env_view(e: &Environment) -> EnvView {
         dirty: e.is_dirty(),
         disk: e.disk_state().into(),
         reloaded: 0,
+    }
+}
+
+/// Whether the failure at `path` is a request file, a directory or another collection file.
+fn load_error_kind(c: &Collection, path: &Path) -> LoadErrorKind {
+    if c.item_path(path)
+        .is_some_and(|item| c.is_broken_item(&item))
+    {
+        LoadErrorKind::Item
+    } else if path.is_dir() {
+        LoadErrorKind::Directory
+    } else {
+        LoadErrorKind::File
     }
 }

@@ -45,6 +45,7 @@ const IDS: &[&str] = &[
     "collection.pull",
     "collection.push",
     "collection.show_changes",
+    "collection.git_init",
     "collection.toggle_mock",
     "collection.settings",
     "collection.folder_settings",

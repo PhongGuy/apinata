@@ -189,7 +189,7 @@ fn modifier_clicks_on_an_invalid_row_change_nothing(cx: &mut TestAppContext) {
     let h = open_sidebar_with(cx, files);
     plain(cx, &h, "a.yml");
     secondary_click(cx, h.win, row("b.yml"));
-    let bad = apinata_app::sidebar::model::invalid_id(0, 0);
+    let bad = apinata_app::sidebar::model::invalid_id(0, std::path::Path::new("bad.yml"));
     assert!(shown(cx, h.win, bad.clone()), "the invalid row is listed");
     secondary_click(cx, h.win, bad.clone());
     shift_click(cx, h.win, bad);

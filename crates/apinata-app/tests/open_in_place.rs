@@ -150,9 +150,15 @@ fn the_menu_offers_both_entries_on_item_rows_only() {
         assert!(e.contains(&MenuEntry::ShowInFileManager), "{kind:?}");
         assert!(e.contains(&MenuEntry::OpenInTerminal), "{kind:?}");
     }
-    for kind in [NodeKind::Example, NodeKind::Draft, NodeKind::Invalid] {
+    for kind in [NodeKind::Example, NodeKind::Draft] {
         let e = menu_entries(kind);
         assert!(!e.contains(&MenuEntry::ShowInFileManager), "{kind:?}");
+        assert!(!e.contains(&MenuEntry::OpenInTerminal), "{kind:?}");
+    }
+    // A failed file or unreadable directory is shown in the file manager, never a terminal.
+    for kind in [NodeKind::Broken, NodeKind::BrokenFile, NodeKind::Invalid] {
+        let e = menu_entries(kind);
+        assert!(e.contains(&MenuEntry::ShowInFileManager), "{kind:?}");
         assert!(!e.contains(&MenuEntry::OpenInTerminal), "{kind:?}");
     }
     assert_eq!(MenuEntry::ShowInFileManager.label(), "Show in file manager");

@@ -26,9 +26,14 @@ fn invalid_file_rows_stay_one_line_inside_their_row(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, _| {
         let sidebar = w.find("sidebar").bounds();
         let mut above = None;
-        for k in 0..2 {
-            let row = w.find(invalid_id(0, k)).bounds();
-            let label = w.find(marker_id("invalid", &invalid_id(0, k))).bounds();
+        let names = [
+            "a broken file whose name alone is longer than the sidebar.yml",
+            "another broken file with a long name.yml",
+        ];
+        for (k, name) in names.into_iter().enumerate() {
+            let id = invalid_id(0, std::path::Path::new(name));
+            let row = w.find(id.clone()).bounds();
+            let label = w.find(marker_id("invalid", &id)).bounds();
             assert_eq!(row.size.height, at_zoom(ROW_HEIGHT, 1.0), "row {k}");
             assert!(
                 label.top() >= row.top() && label.bottom() <= row.bottom(),

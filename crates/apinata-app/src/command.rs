@@ -502,6 +502,14 @@ pub enum Command {
         /// Where the result goes.
         reply: async_channel::Sender<Result<Planned, PlanError>>,
     },
+    /// Read the bytes of the file at `item`, inside the collection only; they, or why the
+    /// read failed, go on `reply`. Changes nothing.
+    ReadRaw {
+        /// The file, which may be one that failed to load.
+        item: ItemPath,
+        /// Where the bytes, or why they could not be read, go.
+        reply: async_channel::Sender<Result<Vec<u8>, String>>,
+    },
     /// Work out what converting `item` to `kind` would drop, changing nothing; the preview,
     /// or why the conversion would be refused, goes on `reply`.
     ConvertPreview {
