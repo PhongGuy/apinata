@@ -933,7 +933,7 @@ fn rewrite_args(src: &str, kind: ArgsRule, open: usize, cx: &mut Ctx) -> Option<
     let inner = &src[open + 1..close];
     let args: Vec<String> = split_top_level(inner, b',')
         .into_iter()
-        .map(|a| translate_code(a, cx))
+        .map(|a| closable(translate_code(a, cx)))
         .collect();
     let joined = args.join(", ");
     let done = |t: String| Some((t, close + 1));
@@ -991,6 +991,29 @@ fn rewrite_args(src: &str, kind: ArgsRule, open: usize, cx: &mut Ctx) -> Option<
         }
         ArgsRule::VisualizerClear => done("bru.visualize(undefined)".to_string()),
     }
+}
+
+/// `arg` with a line break added when it ends inside a line comment, so whatever the rewrite
+/// writes after it is not commented out.
+fn closable(mut arg: String) -> String {
+    let mut i = 0;
+    let mut commented = false;
+    while i < arg.len() {
+        match skip_opaque(&arg, i) {
+            Some(end) => {
+                commented = arg[i..].starts_with("//") && end == arg.len();
+                i = end.max(i + 1);
+            }
+            None => {
+                commented = false;
+                i += 1;
+            }
+        }
+    }
+    if commented {
+        arg.push('\n');
+    }
+    arg
 }
 
 /// The `key` and `value` expressions of an object literal like `{ key: a, value: b }`.
@@ -1923,6 +1946,15 @@ mod tests {
                 "bru.visualize(require(\"handlebars\").compile(`<table>\n  {{#each rows}}<tr><td>{{a}}, {{b}}</td></tr>{{/each}}\n</table>`)({\n  rows: data\n}));",
             ),
             ("pm.visualizer.clear();", "bru.visualize(undefined);"),
+            (
+                "pm.visualizer.set(\"<p>)</p>\", d);",
+                "bru.visualize(require(\"handlebars\").compile(\"<p>)</p>\")(d));",
+            ),
+            // A line comment ending an argument keeps the closers on the next line.
+            (
+                "pm.visualizer.set(t, d // rows\n);",
+                "bru.visualize(require(\"handlebars\").compile(t)(d // rows\n));",
+            ),
         ] {
             let r = translate(src);
             assert_eq!(r.code, want, "{src}");

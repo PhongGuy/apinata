@@ -92,3 +92,22 @@ fn third_party_lists_handlebars_with_its_hash() {
     );
     assert!(row.contains("licenses/handlebars-MIT.txt"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_keeps_each_requests_visualization() {
+    let s = MockServer::start().await;
+    Mock::given(path("/r"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let text = scripted(
+        "R",
+        &format!("{}/r", s.uri()),
+        &script("tests", r#"bru.visualize("<p>run</p>");"#),
+        "",
+    );
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &text)]);
+    let report = run_dir(dir.path(), on()).await;
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].visualization(), Some("<p>run</p>"));
+}
