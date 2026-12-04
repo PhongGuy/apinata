@@ -764,6 +764,13 @@ impl Render for SettingsSection {
                 ),
             )))
             .child(followed(ui::form_row(
+                "set-row-disable-cookies",
+                "Don't use the cookie jar",
+                ui::checkbox("set-disable-cookies", s.disable_cookies).on_click(
+                    cx.listener(|t, on: &bool, _, cx| t.toggle(|s| s.disable_cookies = *on, cx)),
+                ),
+            )))
+            .child(followed(ui::form_row(
                 "set-row-max-redirects",
                 "Max redirects",
                 // Unfollowed redirects make the limit moot, so the field is disabled but keeps its number.

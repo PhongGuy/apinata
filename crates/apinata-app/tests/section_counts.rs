@@ -313,6 +313,10 @@ fn each_custom_setting_marks_the_settings_tab(cx: &mut TestAppContext) {
         ("timeout: inherit", "timeout: 2500"),
         ("followRedirects: true", "followRedirects: false"),
         ("maxRedirects: 5", "maxRedirects: 9"),
+        (
+            "forwardAuthorizationHeader: false",
+            "forwardAuthorizationHeader: false\n  disableCookies: true",
+        ),
     ];
     for kind in ["http", "graphql"] {
         for (from, to) in custom {

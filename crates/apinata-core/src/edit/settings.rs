@@ -56,7 +56,18 @@ pub(crate) fn read_http_version(node: Option<&Value>) -> (Option<HttpVersionPoli
     }
 }
 
-/// The settings Bruno stores per request, plus Apinata's own certificate and version keys.
+/// How `settings.disableCookies` reads, and whether its value was not understood. Only the
+/// YAML boolean `false` keeps the jar; any other value leaves it out.
+pub(crate) fn read_disable_cookies(node: Option<&Value>) -> (bool, bool) {
+    match node {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => (false, false),
+        Some(Value::Bool(true)) => (true, false),
+        Some(_) => (true, true),
+    }
+}
+
+/// The settings Bruno stores per request, plus Apinata's own certificate, version and cookie
+/// keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RequestSettings {
@@ -74,6 +85,8 @@ pub struct RequestSettings {
     pub verify_tls: TlsVerify,
     /// The HTTP version (`httpVersion`); `None` follows the app or command-line default.
     pub http_version: Option<HttpVersionPolicy>,
+    /// Whether this request leaves the cookie jar alone (`disableCookies`).
+    pub disable_cookies: bool,
 }
 
 impl RequestSettings {
@@ -89,6 +102,7 @@ impl RequestSettings {
             forward_authorization_header: true,
             verify_tls: TlsVerify::Inherit,
             http_version: None,
+            disable_cookies: false,
         }
     }
 
@@ -127,6 +141,7 @@ impl RequestSettings {
             forward_authorization_header: to_bool(get("forwardAuthorizationHeader")),
             verify_tls: read_verify(get("verifySsl")).0,
             http_version: read_http_version(get("httpVersion")).0,
+            disable_cookies: read_disable_cookies(get("disableCookies")).0,
         }
     }
 
@@ -174,6 +189,10 @@ impl RequestSettings {
             let version = self.http_version.map(|v| Value::from(v.to_string()));
             changes.push(("httpVersion", version));
         }
+        if self.disable_cookies != before.disable_cookies {
+            let off = self.disable_cookies.then_some(Value::Bool(true));
+            changes.push(("disableCookies", off));
+        }
         changes
     }
 }
@@ -192,10 +211,17 @@ pub(crate) fn well_typed(key: &str, node: &Value) -> bool {
         }
         "encodeUrl" | "followRedirects" | "forwardAuthorizationHeader" => boolean(),
         "maxRedirects" => node.as_f64().is_some_and(|n| n >= 0.0),
-        "verifySsl" => matches!(node, Value::Bool(_)),
-        "httpVersion" => node
-            .as_str()
-            .is_some_and(|s| s.parse::<HttpVersionPolicy>().is_ok()),
+        // Null and `inherit` are how a hand-written file says "follow the default".
+        "verifySsl" => {
+            matches!(node, Value::Bool(_) | Value::Null) || node.as_str() == Some("inherit")
+        }
+        "disableCookies" => matches!(node, Value::Bool(_) | Value::Null),
+        "httpVersion" => {
+            matches!(node, Value::Null)
+                || node
+                    .as_str()
+                    .is_some_and(|s| s == "inherit" || s.parse::<HttpVersionPolicy>().is_ok())
+        }
         _ => false,
     }
 }

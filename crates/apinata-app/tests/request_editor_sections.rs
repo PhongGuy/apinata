@@ -369,3 +369,28 @@ fn tab_from_the_section_tabs_reaches_the_bulk_toggle_then_its_editor(cx: &mut Te
         std::mem::forget(col);
     }
 }
+
+#[gpui_kit::test]
+fn the_cookie_jar_checkbox_edits_the_request_and_back_leaves_it_clean(cx: &mut TestAppContext) {
+    let col = tree();
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, ed) = editor_for(cx, &ws, &root, "a.yml", true);
+    open_section(cx, win, Section::Settings);
+    let click = |cx: &mut TestAppContext| {
+        cx.update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            w.within("settings").click("set-disable-cookies", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx);
+    let view = view_of(cx, &ws, &root, "a.yml");
+    assert!(view.settings.disable_cookies);
+    assert!(view.dirty);
+    assert!(ed.read_with(cx, |e, cx| e.section_marked(Section::Settings, cx)));
+    click(cx);
+    let view = view_of(cx, &ws, &root, "a.yml");
+    assert!(!view.settings.disable_cookies);
+    assert!(!view.dirty, "the file is as it was");
+}

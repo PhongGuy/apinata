@@ -371,3 +371,45 @@ async fn a_jar_file_with_public_suffix_cookies_warns_once_and_still_sends() {
     let saved = std::fs::read_to_string(&jar).unwrap();
     assert!(!saved.contains("suffixa"), "{saved}");
 }
+
+/// Runs login then echo, each with its settings text appended, and returns the Cookie header
+/// the redirect hop `/home` and `/echo` saw.
+async fn cookies_seen_with(login_settings: &str, echo_settings: &str) -> Vec<Option<String>> {
+    let s = login_server().await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &(request("login", 1, &format!("{u}/login")) + login_settings),
+        ),
+        (
+            "b.yml",
+            &(request("echo", 2, &format!("{u}/echo")) + echo_settings),
+        ),
+    ]);
+    let (code, report) = run_json(dir.path(), &[]);
+    assert_eq!(code, 0, "{report}");
+    let got = s.received_requests().await.expect("recorded");
+    got[1..]
+        .iter()
+        .map(|r| {
+            r.headers
+                .get("cookie")
+                .map(|v| v.to_str().expect("ascii").to_owned())
+        })
+        .collect()
+}
+
+const JAR_OFF: &str = "settings:\n  disableCookies: true\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_off_the_jar_stores_nothing_for_the_next_one() {
+    assert_eq!(cookies_seen_with(JAR_OFF, "").await, [None, None]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_off_the_jar_is_sent_without_the_stored_cookie() {
+    let sid = Some("sid=abc".to_owned());
+    assert_eq!(cookies_seen_with("", JAR_OFF).await, [sid, None]);
+}
