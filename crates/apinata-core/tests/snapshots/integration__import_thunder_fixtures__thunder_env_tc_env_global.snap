@@ -1,0 +1,19 @@
+---
+source: crates/apinata-core/tests/import_thunder_fixtures.rs
+expression: text
+---
+== (Global Env).yml
+name: (Global Env)
+variables:
+  - name: host
+    value: http://192.168.1.4:80
+  - name: api
+    value: "{{host}}/api"
+  - secret: true
+    name: color
+== report
+Converted global: Thunder Client applies it to every collection; import it as a global environment to do the same (environments/(Global Env).yml)
+Dropped envFile: the linked .env file is not read; add its values yourself (environments/(Global Env).yml)
+NeedsInput data[2]: the value is encrypted by Thunder Client; enter its value (environments/(Global Env).yml)
+NeedsInput data[2]: the secret `color` has no value; enter it before sending (environments/(Global Env).yml)
+secret to enter: (Global Env) / color

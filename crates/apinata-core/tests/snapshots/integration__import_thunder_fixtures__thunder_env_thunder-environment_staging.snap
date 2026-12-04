@@ -1,0 +1,17 @@
+---
+source: crates/apinata-core/tests/import_thunder_fixtures.rs
+expression: text
+---
+== Staging.yml
+name: Staging
+variables:
+  - name: host
+    value: https://staging.example.test
+  - secret: true
+    name: client_id
+  - name: requestId
+    value: "{{$guid}}"
+  - name: stamp
+    value: "{{#date, 'YYYY-MM-DD'}}"
+== report
+NeedsInput variables[3]: uses {{#date, 'YYYY-MM-DD'}}, which has no counterpart; give it a value (environments/Staging.yml)

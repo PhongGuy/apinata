@@ -1,7 +1,7 @@
 //! Thunder Client environment exports and git-sync environment files.
 
 use super::model::{Text, text};
-use super::template::rewrite;
+use super::template::{rewrite, unmapped_detail};
 use crate::import::budget::Budget;
 use crate::import::{DocumentError, ImportNote, ImportedEnvironment, NoteKind};
 use crate::{EnvVariable, VarValue};
@@ -158,10 +158,7 @@ pub(super) fn environment(
         } else {
             let (value, unmapped) = rewrite(&text(entry.value));
             if !unmapped.is_empty() {
-                let detail = format!(
-                    "uses {}, which have no counterpart; give each a value",
-                    unmapped.join(", ")
-                );
+                let detail = unmapped_detail(&unmapped);
                 push(
                     &mut notes,
                     budget,

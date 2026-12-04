@@ -1,0 +1,14 @@
+---
+source: crates/apinata-core/tests/import_thunder_fixtures.rs
+expression: text
+---
+== ITRK-Plugin-SDK.yml
+name: ITRK-Plugin-SDK
+variables:
+  - name: url
+    value: https://www.example.com/ITRK-plugin-sdk/example.php
+  - name: user_auth_token
+    value: "12345678"
+  - name: user_account_id
+    value: "1"
+== report

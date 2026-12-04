@@ -1,0 +1,556 @@
+---
+source: crates/apinata-core/tests/import_thunder_fixtures.rs
+expression: text
+---
+### collection: rollagon
+== contestants/add.yml
+info:
+  name: add
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/tra_8i08r-fmciZIm1qvx/contestants
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "playerId": "iy7k1OkY4iuO9POGm5YIB"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contestants/delete.yml
+info:
+  name: delete
+  type: http
+  seq: 5
+
+http:
+  method: DELETE
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/S-aJXWQu9ZWh6osnf_9L3/contestants/iy7k1OkY4iuO9POGm5YIB
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contestants/folder.yml
+info:
+  name: contestants
+  type: folder
+  seq: 5
+
+request:
+  auth: inherit
+== contestants/getMany.yml
+info:
+  name: getMany
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/S-aJXWQu9ZWh6osnf_9L3/contestants
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contestants/getOne.yml
+info:
+  name: getOne
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/S-aJXWQu9ZWh6osnf_9L3/contestants/WQH6Tj2owcK8wXDmEUOMI
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contestants/update.yml
+info:
+  name: update
+  type: http
+  seq: 4
+
+http:
+  method: PUT
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/tra_8i08r-fmciZIm1qvx/contestants/iy7k1OkY4iuO9POGm5YIB
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "ready": true,
+          "dicePool": {
+              "dice": [{
+                  "type": "d6"
+              },{
+                  "type": "d8"
+              }]
+          }
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contests/add.yml
+info:
+  name: add
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: "{}"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contests/delete.yml
+info:
+  name: delete
+  type: http
+  seq: 5
+
+http:
+  method: DELETE
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/C6XdPjlaLWnu6aRScVTew
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contests/folder.yml
+info:
+  name: contests
+  type: folder
+  seq: 2
+
+request:
+  auth: inherit
+== contests/getMany.yml
+info:
+  name: getMany
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contests/getOne.yml
+info:
+  name: getOne
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/tra_8i08r-fmciZIm1qvx
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== contests/update.yml
+info:
+  name: update
+  type: http
+  seq: 4
+
+http:
+  method: PUT
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/tra_8i08r-fmciZIm1qvx
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "status": "targetSet"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== games/add.yml
+info:
+  name: add
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: http://localhost:8080/api/games
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "name": "First Agon game!"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== games/delete.yml
+info:
+  name: delete
+  type: http
+  seq: 3
+
+http:
+  method: DELETE
+  url: http://localhost:8080/api/games/mo3WB_zHIyRphi4nZgSWx
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== games/folder.yml
+info:
+  name: games
+  type: folder
+  seq: 1
+
+request:
+  auth: inherit
+== games/getOne.yml
+info:
+  name: getOne
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== opencollection.yml
+opencollection: 1.0.0
+
+info:
+  name: rollagon
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git
+== players/add.yml
+info:
+  name: add
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/players
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "name": "Player 3 (she/her)"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== players/delete.yml
+info:
+  name: delete
+  type: http
+  seq: 5
+
+http:
+  method: DELETE
+  url: http://localhost:8080/api/games/mo3WB_zHIyRphi4nZgSWx/players/cdBt0bzyXhaPcV57Q9kSd
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== players/folder.yml
+info:
+  name: players
+  type: folder
+  seq: 3
+
+request:
+  auth: inherit
+== players/getMany.yml
+info:
+  name: getMany
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/players
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== players/getOne.yml
+info:
+  name: getOne
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/players/WQH6Tj2owcK8wXDmEUOMI
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== players/update.yml
+info:
+  name: update
+  type: http
+  seq: 4
+
+http:
+  method: PUT
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/players/WQH6Tj2owcK8wXDmEUOMI
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "name": "Someone edited (they/them)"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== strife/folder.yml
+info:
+  name: strife
+  type: folder
+  seq: 4
+
+request:
+  auth: inherit
+== strife/getOne.yml
+info:
+  name: getOne
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/S-aJXWQu9ZWh6osnf_9L3/strife
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== strife/update.yml
+info:
+  name: update
+  type: http
+  seq: 2
+
+http:
+  method: PUT
+  url: http://localhost:8080/api/games/vNx9ZcpHPHwiyIj38G5yB/contests/tra_8i08r-fmciZIm1qvx/strife
+  headers:
+    - name: Accept
+      value: "*/*"
+    - name: User-Agent
+      value: Thunder Client (https://www.thunderclient.com)
+  body:
+    type: json
+    data: |-
+      {
+          "strifeLevel": 4,
+          "dicePool": {
+              "dice": [{
+                  "type": "d6"
+              }, {
+                  "type": "d6"
+              }]
+          }
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== report

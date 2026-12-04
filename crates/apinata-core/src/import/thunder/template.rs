@@ -35,6 +35,17 @@ pub(super) fn rewrite(text: &str) -> (String, Vec<String>) {
     (out, unmapped)
 }
 
+/// The note detail for templates `rewrite` found no counterpart for.
+pub(super) fn unmapped_detail(unmapped: &[String]) -> String {
+    match unmapped {
+        [one] => format!("uses {one}, which has no counterpart; give it a value"),
+        many => format!(
+            "uses {}, which have no counterpart; give each a value",
+            many.join(", ")
+        ),
+    }
+}
+
 /// The dynamic variable a system variable maps to; `None` for any other template.
 fn system(inner: &str) -> Option<&'static str> {
     let (head, args) = match inner.split_once(',') {

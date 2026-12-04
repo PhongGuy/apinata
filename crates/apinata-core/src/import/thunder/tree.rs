@@ -1,7 +1,7 @@
 //! The flat folder and request lists to the import tree, and each level's own members.
 
 use super::model::{self, Folder, Param, PostReq, PreReq, Request, Root, Settings, Text, text};
-use super::template::rewrite;
+use super::template::{rewrite, unmapped_detail};
 use super::{auth, body, tests};
 use crate::edit::{AuthSpec, BodySpec, KeyValue, ParamKind, VarValue, Variable};
 use crate::import::budget::Budget;
@@ -758,10 +758,7 @@ impl<'a> Scope<'a> {
     ) -> Result<String, DocumentError> {
         let (text, unmapped) = rewrite(&text);
         if !unmapped.is_empty() {
-            let detail = format!(
-                "uses {}, which have no counterpart; give each a value",
-                unmapped.join(", ")
-            );
+            let detail = unmapped_detail(&unmapped);
             self.note(&at(), NoteKind::NeedsInput, detail)?;
         }
         Ok(text)

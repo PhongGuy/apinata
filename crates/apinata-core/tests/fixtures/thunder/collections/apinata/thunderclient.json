@@ -1,0 +1,16 @@
+[
+  {
+    "_id": "r1",
+    "colId": "c1",
+    "containerId": "",
+    "name": "ping",
+    "url": "http://localhost:8080/ping",
+    "method": "GET",
+    "sortNum": 10000,
+    "created": "2022-01-01T00:00:00.000Z",
+    "modified": "2022-01-01T00:00:00.000Z",
+    "headers": [],
+    "params": [],
+    "tests": []
+  }
+]

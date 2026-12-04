@@ -1,0 +1,141 @@
+---
+source: crates/apinata-core/tests/import_thunder_fixtures.rs
+expression: text
+---
+### collection: Auth
+== environments/Environment.yml
+name: Environment
+variables:
+  - secret: true
+    name: whoami_secret_access_key
+  - secret: true
+    name: legacy_sso_password
+== opencollection.yml
+opencollection: 1.0.0
+
+info:
+  name: Auth
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git
+    presets:
+      defaultEnvironment: Environment
+== session/folder.yml
+info:
+  name: session
+  type: folder
+  seq: 1
+
+request:
+  auth: inherit
+== session/login.yml
+info:
+  name: login
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{login}}"
+  headers:
+    - name: Accept
+      value: application/json
+  body:
+    type: form-urlencoded
+    data:
+      - name: email
+        value: "{{$randomEmail}}"
+      - name: password
+        value: "{{password}}"
+  auth: inherit
+
+runtime:
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.data.token
+        method: jsonq
+      variable:
+        name: token
+        scope: runtime
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== session/whoami.yml
+info:
+  name: whoami
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{host}}/me"
+  auth:
+    type: awsv4
+    accessKeyId: AKIDEXAMPLE
+    secretAccessKey: "{{whoami_secret_access_key}}"
+    sessionToken: ""
+    service: execute-api
+    region: eu-west-1
+    profileName: ""
+
+runtime:
+  assertions:
+    - expression: res.status
+      operator: eq
+      value: "200"
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== stray/folder.yml
+info:
+  name: stray
+  type: folder
+  seq: 2
+
+request:
+  auth: inherit
+== stray/legacy sso.yml
+info:
+  name: legacy sso
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{host}}/sso"
+  auth:
+    type: ntlm
+    username: corp\me
+    password: "{{legacy_sso_password}}"
+    domain: CORP
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== report
+Dropped session / whoami / tests[1]: the test `json-query json.roles | filter(name=admin) count 1` has no counterpart; not imported (session/whoami.yml)
+Converted session / whoami / request.auth.secret_access_key: the value is kept as the secret variable `whoami_secret_access_key`, not in the file (session/whoami.yml)
+Converted session / login / tests[0]: imported as the post-response variable `token`: it sets a runtime value, not the environment (session/login.yml)
+Dropped session / login / tests[1]: the test `set-env-var cookie.session setto {{session, local}}` has no counterpart; not imported (session/login.yml)
+Converted stray / containerId: the parent folder `f-deleted` is missing; placed at the collection root (stray/folder.yml)
+Dropped stray / legacy sso / auth.ntlm.workstation: NTLM here sends no workstation name (stray/legacy sso.yml)
+Converted stray / legacy sso / request.auth.password: the value is kept as the secret variable `legacy_sso_password`, not in the file (stray/legacy sso.yml)
+Converted collection: `Environment` is the default environment because it holds the imported credentials (opencollection.yml)
+Converted imported credentials: the imported credentials are the secret variables `whoami_secret_access_key`, `legacy_sso_password`; their values are kept in the secret store, not in the file (environments/Environment.yml)
+NeedsInput collection: needs a value: `host`, `login`, `password`; nothing imported defines them, so add them to the collection's variables or an environment before sending (-)

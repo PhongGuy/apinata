@@ -1,0 +1,156 @@
+{
+  "clientName": "Thunder Client",
+  "collectionName": "Shop API",
+  "collectionId": "11111111-1111-4111-8111-111111111111",
+  "dateExported": "2025-03-02T10:15:30.000Z",
+  "version": "1.2",
+  "folders": [
+    {
+      "_id": "f-admin",
+      "name": "admin",
+      "containerId": "",
+      "created": "2025-03-01T09:00:00.000Z",
+      "sortNum": 10000,
+      "settings": {
+        "auth": { "type": "bearer", "bearer": "{{adminToken}}" },
+        "headers": [ { "name": "X-Scope", "value": "admin" } ],
+        "tests": [ { "type": "res-time", "custom": "", "action": "<", "value": "2000" } ]
+      }
+    },
+    {
+      "_id": "f-orders",
+      "name": "orders",
+      "containerId": "f-admin",
+      "created": "2025-03-01T09:01:00.000Z",
+      "sortNum": 10000
+    }
+  ],
+  "requests": [
+    {
+      "_id": "r-create",
+      "colId": "11111111-1111-4111-8111-111111111111",
+      "containerId": "f-orders",
+      "name": "Create order item",
+      "url": "/orders/{orderId}/items",
+      "method": "POST",
+      "sortNum": 10000,
+      "created": "2025-03-01T09:05:00.000Z",
+      "modified": "2025-03-01T09:06:00.000Z",
+      "headers": [
+        { "name": "Accept", "value": "application/json" },
+        { "name": "X-Request-Id", "value": "{{#guid}}" },
+        { "name": "X-Debug", "value": "1", "isDisabled": true }
+      ],
+      "params": [
+        { "name": "orderId", "value": "42", "isPath": true },
+        { "name": "dryRun", "value": "true", "isPath": false, "isDisabled": true }
+      ],
+      "body": {
+        "type": "json",
+        "raw": [ "{", "  \"sku\": \"{{#string}}\",", "  \"qty\": 2", "}", "" ],
+        "form": []
+      },
+      "tests": [
+        { "type": "res-code", "custom": "", "action": "equal", "value": "201" },
+        { "type": "json-query", "custom": "json.id", "action": "istype", "value": "string" },
+        { "type": "Content-Type", "custom": "", "action": "contains", "value": "json" },
+        { "type": "set-env-var", "custom": "json.id", "action": "setto", "value": "{{lastItemId}}" }
+      ],
+      "docs": [ "Adds one item to an order.", "", "The SKU is generated." ]
+    },
+    {
+      "_id": "r-upload",
+      "colId": "11111111-1111-4111-8111-111111111111",
+      "containerId": "",
+      "name": "Upload picture",
+      "url": "/products/{{productId}}/picture",
+      "method": "POST",
+      "sortNum": 20000,
+      "created": "2025-03-01T09:10:00.000Z",
+      "modified": "2025-03-01T09:10:00.000Z",
+      "headers": [],
+      "body": {
+        "type": "formdata",
+        "raw": "",
+        "form": [ { "name": "caption", "value": "front view" } ],
+        "files": [ { "name": "picture", "value": "../assets/front.webp" } ]
+      },
+      "auth": { "type": "basic", "basic": { "username": "svc", "password": "hunter2" } }
+    },
+    {
+      "_id": "r-gql",
+      "colId": "11111111-1111-4111-8111-111111111111",
+      "containerId": "",
+      "name": "Product by id",
+      "url": "/graphql",
+      "method": "POST",
+      "sortNum": 30000,
+      "created": "2025-03-01T09:15:00.000Z",
+      "modified": "2025-03-01T09:15:00.000Z",
+      "headers": [],
+      "body": {
+        "type": "graphql",
+        "raw": "",
+        "form": [],
+        "graphql": {
+          "query": "query($id: ID!) { product(id: $id) { name } }",
+          "variables": "{ \"id\": \"{{productId}}\" }"
+        }
+      },
+      "postReq": {
+        "inlineScripts": [ { "script": [ "var json = tc.response.json;", "tc.setVar(\"name\", json.data.product.name);" ] } ]
+      },
+      "preReq": {
+        "runRequests": [ { "reqId": "r-create", "colId": "11111111-1111-4111-8111-111111111111", "triggerCondition": "run-once", "triggerValue": "" } ]
+      }
+    },
+    {
+      "_id": "r-export",
+      "colId": "11111111-1111-4111-8111-111111111111",
+      "containerId": "",
+      "name": "Import catalogue",
+      "url": "/catalogue?format=zip",
+      "method": "PUT",
+      "sortNum": 40000,
+      "created": "2025-03-01T09:20:00.000Z",
+      "modified": "2025-03-01T09:20:00.000Z",
+      "headers": [],
+      "params": [ { "name": "format", "value": "zip", "isPath": false } ],
+      "body": { "type": "binary", "raw": "", "form": [], "binary": "../../Downloads/catalogue.zip" },
+      "auth": { "type": "bearer", "bearer": "abc.def", "bearerPrefix": "Sanctum" }
+    },
+    {
+      "_id": "r-socket",
+      "colId": "11111111-1111-4111-8111-111111111111",
+      "containerId": "",
+      "name": "Live prices",
+      "url": "wss://shop.example.test/prices",
+      "method": "GET",
+      "reqType": "ws",
+      "sortNum": 50000,
+      "created": "2025-03-01T09:25:00.000Z",
+      "modified": "2025-03-01T09:25:00.000Z",
+      "headers": []
+    }
+  ],
+  "settings": {
+    "headers": [ { "name": "User-Agent", "value": "shop-tests" } ],
+    "auth": {
+      "type": "oauth2",
+      "oauth2": {
+        "grantType": "client_credentials",
+        "tokenUrl": "https://auth.example.test/token",
+        "clientId": "shop",
+        "clientSecret": "s3cr3t",
+        "clientAuth": "in-header",
+        "scope": "orders",
+        "accessToken": "cached-token"
+      }
+    },
+    "tests": [ { "type": "res-body", "custom": "", "action": "isjson", "value": "" } ],
+    "options": { "baseUrl": "https://shop.example.test/api" },
+    "envId": "env-dev-0001",
+    "docs": "The shop's public API."
+  },
+  "ref": "REPLACE_WITH_REAL_HASH_IGNORED_ON_READ"
+}

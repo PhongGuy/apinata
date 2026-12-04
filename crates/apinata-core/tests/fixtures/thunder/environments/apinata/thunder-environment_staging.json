@@ -1,0 +1,12 @@
+{
+  "client": "Thunder Client",
+  "environmentName": "Staging",
+  "dateExported": "2024-04-10T04:57:54.728Z",
+  "version": "1.0",
+  "variables": [
+    { "name": "host", "value": "https://staging.example.test" },
+    { "name": "client_id", "value": "05e5-staging", "secret": true },
+    { "name": "requestId", "value": "{{#guid}}" },
+    { "name": "stamp", "value": "{{#date, 'YYYY-MM-DD'}}" }
+  ]
+}
