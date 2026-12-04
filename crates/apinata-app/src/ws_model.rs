@@ -153,17 +153,9 @@ impl WsModel {
             self.finish_connect(attempt, Err(failure), cx);
             return true;
         };
-        let (reply, answer) = async_channel::bounded(1);
-        let sent = self.workspace.update(cx, |w, cx| {
-            w.send(root, Command::WsPrepare { item, reply }, cx)
-        });
-        if sent.is_none() {
-            let failure = "the collection is not open".into();
-            self.finish_connect(attempt, Err(failure), cx);
-            return true;
-        }
+        let root = root.to_path_buf();
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let Some(result) = open_session(&this, attempt, answer, exec, cx).await else {
+            let Some(result) = open_session(&this, attempt, &root, item, exec, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_connect(attempt, result, cx));
@@ -410,14 +402,14 @@ fn badge_reason(reason: &str) -> String {
 async fn open_session(
     this: &WeakEntity<WsModel>,
     attempt: u64,
-    answer: async_channel::Receiver<Result<WsPrepared, String>>,
+    root: &Path,
+    item: ItemPath,
     exec: Arc<apinata_core::Executor>,
     cx: &mut AsyncApp,
 ) -> Option<Result<WsSession, ConnectFailure>> {
-    let prepared = match answer.recv().await {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(message)) => return Some(Err(message.into())),
-        Err(_) => return Some(Err("the collection was closed".into())),
+    let prepared = match prepare(this, root, item, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return Some(Err(message.into())),
     };
     // Typed text is resolved later in this same context, so the model keeps it for the queue.
     let context = this
@@ -511,15 +503,14 @@ fn report(
     .ok()
 }
 
-/// Resolves the selected saved message, or every non-blank one, from `item`'s current draft.
-/// The outer `None` means the model went away.
-async fn resolve_saved(
+/// Asks the collection's actor for `item`'s current draft and its variables. The outer `None`
+/// means the model went away.
+async fn prepare(
     this: &WeakEntity<WsModel>,
     root: &Path,
     item: ItemPath,
-    all: bool,
     cx: &mut AsyncApp,
-) -> Option<Result<Vec<WsOutgoing>, String>> {
+) -> Option<Result<WsPrepared, String>> {
     let (reply, answer) = async_channel::bounded(1);
     let sent = this
         .update(cx, |m, cx| {
@@ -531,10 +522,24 @@ async fn resolve_saved(
     if sent.is_none() {
         return Some(Err("the collection is not open".into()));
     }
-    let prepared = match answer.recv().await {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(message)) => return Some(Err(message)),
-        Err(_) => return Some(Err("the collection was closed".into())),
+    Some(match answer.recv().await {
+        Ok(result) => result,
+        Err(_) => Err("the collection was closed".into()),
+    })
+}
+
+/// Resolves the selected saved message, or every non-blank one, from `item`'s current draft.
+/// The outer `None` means the model went away.
+async fn resolve_saved(
+    this: &WeakEntity<WsModel>,
+    root: &Path,
+    item: ItemPath,
+    all: bool,
+    cx: &mut AsyncApp,
+) -> Option<Result<Vec<WsOutgoing>, String>> {
+    let prepared = match prepare(this, root, item, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return Some(Err(message)),
     };
     let context = this
         .update(cx, |_, cx| {

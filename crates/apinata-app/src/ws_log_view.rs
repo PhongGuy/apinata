@@ -112,9 +112,7 @@ impl WsLogView {
         let log = self.model.read(cx).log();
         self.matches = (!self.needle.is_empty()).then(|| {
             let base = log.evicted();
-            let found = (0..log.events().len())
-                .filter(|&i| log.matches(i, &self.needle))
-                .map(|i| base + i as u64);
+            let found = (log.find(&self.needle).into_iter()).map(|i| base + i as u64);
             Rc::new(found.collect())
         });
         self.synced = (log.appended(), log.evicted());
