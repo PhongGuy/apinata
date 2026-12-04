@@ -1778,6 +1778,36 @@ fn import_works_with_no_global_environment_and_selects_the_new_one(cx: &mut Test
         .read_with(cx, |e, _| e.last_import().map(str::to_owned))
         .unwrap();
     assert!(shown.starts_with("Imported Globals ("), "{shown}");
+    let (store, globals) =
+        ws.read_with(cx, |w, _| (w.store().clone(), w.globals().expect("loaded")));
+    assert_eq!(
+        store.get(&globals.secret_key("Globals", "token")).unwrap(),
+        Some("globals-s3cret".to_owned())
+    );
+}
+
+// A file whose write fails stops the import, and the toast counts only what was written.
+#[gpui_kit::test]
+fn a_failed_import_write_leaves_its_variables_out_of_the_count(cx: &mut TestAppContext) {
+    support::init(cx);
+    let (_c, _g, _s, ws) = start(cx, &[]);
+    let src = tempfile::tempdir().unwrap();
+    let reserved = src.path().join("reserved.postman_globals.json");
+    std::fs::write(
+        &reserved,
+        r#"{"name":"CON","values":[{"key":"a","value":"1"},{"key":"s","value":"x","type":"secret"}],"_postman_variable_scope":"globals"}"#,
+    )
+    .unwrap();
+    let (win, editor) = open_editor_unselected(cx, &ws);
+    import_from_empty_pane(cx, win, vec![globals_fixture(), reserved]);
+    assert_eq!(names(cx, &ws), ["Globals"]);
+    let shown = editor
+        .read_with(cx, |e, _| e.last_import().map(str::to_owned))
+        .unwrap();
+    assert_eq!(
+        shown,
+        "Imported Globals (3 variables, 1 secret kept out of the file)"
+    );
 }
 
 // A taken name and a secret without a value are both named in what the import shows, and the

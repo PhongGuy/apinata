@@ -929,14 +929,15 @@ impl GlobalEnvEditor {
                     return;
                 }
             };
-            let variables = envs.iter().flat_map(|e| &e.variables);
-            let counts = (
-                variables.clone().count(),
-                variables.filter(|v| v.secret).count(),
-            );
-            // One at a time, so a failed write, shown as the editor's error, stops the rest.
+            // One at a time, so a failed write, shown as the editor's error, stops the rest and
+            // leaves its variables out of the counts.
             let mut merged = ImportReport::default();
+            let mut counts = (0, 0);
             for env in envs {
+                let written = (
+                    env.variables.len(),
+                    env.variables.iter().filter(|v| v.secret).count(),
+                );
                 let (reply, report) = async_channel::bounded(1);
                 let op = GlobalOp::Import {
                     env: Box::new(env),
@@ -948,6 +949,7 @@ impl GlobalEnvEditor {
                 if !matches!(outcome.recv().await, Ok(Ok(()))) {
                     break;
                 }
+                counts = (counts.0 + written.0, counts.1 + written.1);
                 if let Ok(report) = report.try_recv() {
                     merged.merge(report);
                 }

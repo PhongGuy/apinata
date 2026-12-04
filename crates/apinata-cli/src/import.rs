@@ -471,23 +471,26 @@ fn import_postman_export(args: &PostmanExportArgs) -> anyhow::Result<()> {
     let dir = args.into.as_deref().unwrap_or(Path::new("."));
     let written = write_bundles(&export.bundles, &[], dir, args.no_keychain);
     let printed = written.and_then(|all| all.iter().try_for_each(|one| print(args.format, one)));
-    // The globals go to the profile only once the collections are in; without a profile
-    // directory they are listed with the entries left out.
+    // The globals go to the profile only once the collections are in; after a failed
+    // collection, or without a profile directory, they are listed with the entries left out.
     let mut globals = Ok(());
     let mut globals_left = Vec::new();
-    if printed.is_ok() && !args.no_globals && !export.globals.is_empty() {
-        match globals_dir() {
-            Ok(_) => {
+    if !args.no_globals && !export.globals.is_empty() {
+        let left = match (&printed, globals_dir()) {
+            (Err(_), _) => Some("the collections were not all imported".to_owned()),
+            (Ok(()), Ok(_)) => {
                 globals = add_globals(&export.globals, args.no_keychain)
                     .and_then(|one| print(args.format, &one));
+                None
             }
-            Err(e) => {
-                globals_left = export
-                    .globals
-                    .iter()
-                    .map(|g| (global_line(&g.name), e.to_string()))
-                    .collect();
-            }
+            (Ok(()), Err(e)) => Some(e.to_string()),
+        };
+        if let Some(why) = left {
+            globals_left = export
+                .globals
+                .iter()
+                .map(|g| (global_line(&g.name), why.clone()))
+                .collect();
         }
     }
     not_imported(&export.skipped);
