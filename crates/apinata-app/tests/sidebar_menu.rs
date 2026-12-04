@@ -64,6 +64,7 @@ fn entries_follow_the_row_kind() {
             E::ExportHtml,
             E::ShowInFileManager,
             E::OpenInTerminal,
+            E::CopyPath,
             E::CollapseAll,
             E::ExpandAll,
             E::Rename,
@@ -85,6 +86,8 @@ fn entries_follow_the_row_kind() {
             E::Settings,
             E::ShowInFileManager,
             E::OpenInTerminal,
+            E::CopyPath,
+            E::CopyRelativePath,
             E::Rename,
             E::Delete
         ]
@@ -101,6 +104,8 @@ fn entries_follow_the_row_kind() {
             E::ConvertToGraphql,
             E::ShowInFileManager,
             E::OpenInTerminal,
+            E::CopyPath,
+            E::CopyRelativePath,
             E::Rename,
             E::Delete
         ]

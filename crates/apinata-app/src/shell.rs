@@ -3528,6 +3528,8 @@ impl Render for Shell {
             .on_action(cx.listener(to_sidebar(Sidebar::clone_selected)))
             .on_action(cx.listener(to_sidebar(Sidebar::show_in_file_manager)))
             .on_action(cx.listener(to_sidebar(Sidebar::open_in_terminal)))
+            .on_action(cx.listener(to_sidebar(Sidebar::copy_path)))
+            .on_action(cx.listener(to_sidebar(Sidebar::copy_relative_path)))
             .on_action(cx.listener(to_sidebar(Sidebar::folder_settings)))
             .on_action(cx.listener(to_sidebar(Sidebar::save_selected_draft)))
             .on_action(cx.listener(to_sidebar(Sidebar::close_selected_draft)))

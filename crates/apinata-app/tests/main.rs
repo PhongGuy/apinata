@@ -216,6 +216,7 @@ mod cookie_jar_search;
 mod cookie_prefs;
 mod cookie_views_shared;
 mod copy_curl;
+mod copy_path;
 mod current_collection;
 mod cut_body;
 mod default_headers_section;

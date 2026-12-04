@@ -88,6 +88,8 @@ const IDS: &[&str] = &[
     "request.paste",
     "request.show_in_file_manager",
     "request.open_in_terminal",
+    "request.copy_path",
+    "request.copy_relative_path",
     "request.delete",
     "request.delete_in_sidebar",
     "request.save_draft",
