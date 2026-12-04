@@ -268,6 +268,7 @@ impl Gathered {
             .map(|(_, collection)| ImportBundle {
                 collection,
                 environments: environments.clone(),
+                globals: Vec::new(),
             })
             .collect();
         Ok(PostmanExport {

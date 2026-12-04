@@ -656,7 +656,7 @@ impl Render for EnvPicker {
 }
 
 // Every environment of every file in file order, or the first failure's text naming its file.
-fn parse_all(files: &[PathBuf]) -> Result<Vec<ImportedEnvironment>, String> {
+pub(crate) fn parse_all(files: &[PathBuf]) -> Result<Vec<ImportedEnvironment>, String> {
     let mut envs = Vec::new();
     for file in files {
         let input = std::fs::read(file).map_err(|e| {
@@ -670,7 +670,7 @@ fn parse_all(files: &[PathBuf]) -> Result<Vec<ImportedEnvironment>, String> {
     Ok(envs)
 }
 
-fn failed(message: String, window: &mut Window, cx: &mut App) {
+pub(crate) fn failed(message: String, window: &mut Window, cx: &mut App) {
     let text: SharedString = crate::import_report::failure_text(&message).into();
     crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
         dialog

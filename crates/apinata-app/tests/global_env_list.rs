@@ -130,6 +130,7 @@ fn the_menus_duplicate_copies_the_selected_environment(cx: &mut TestAppContext) 
         Some("Rename"),
         Some("Duplicate"),
         Some("Export all to Postman…"),
+        Some("Import…"),
         None,
         Some("Delete"),
     ];

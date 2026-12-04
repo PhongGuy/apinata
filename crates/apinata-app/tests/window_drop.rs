@@ -164,6 +164,32 @@ fn a_dropped_postman_export_folder_imports_each_collection(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_dropped_postman_exports_globals_become_a_global_environment(cx: &mut TestAppContext) {
+    let (files, win, view) = shell(cx);
+    let globals = tempfile::tempdir().unwrap();
+    let ws = view.read_with(cx, |v, _| v.workspace().clone());
+    let dir = globals.path().to_path_buf();
+    ws.update(cx, |w, cx| w.set_global_dir(dir, cx));
+    cx.run_until_parked();
+    let into = tempfile::tempdir().unwrap();
+    let mut entries = export_entries();
+    entries.push((
+        "export/globals.json",
+        r#"{"values":[{"key":"g","value":"1"}],"_postman_variable_scope":"globals"}"#.to_owned(),
+    ));
+    for (name, text) in entries {
+        let path = files.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    drop_on(cx, win, &[files.path().join("export")]);
+    answer_into(cx, into.path());
+    assert!(globals.path().join("Globals.yml").is_file());
+    assert!(!into.path().join("Shop/environments/Globals.yml").exists());
+    assert!(!into.path().join("Admin/environments/Globals.yml").exists());
+}
+
+#[gpui_kit::test]
 fn a_dropped_postman_export_zip_imports_each_collection(cx: &mut TestAppContext) {
     use std::io::Write as _;
     let (files, win, view) = shell(cx);

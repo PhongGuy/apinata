@@ -211,6 +211,7 @@ fn bundle(
             spec_from: None,
         },
         environments: Vec::new(),
+        globals: Vec::new(),
     }
 }
 

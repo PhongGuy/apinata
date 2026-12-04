@@ -358,6 +358,9 @@ pub struct ImportBundle {
     pub collection: ImportedCollection,
     /// Its environments, in input order.
     pub environments: Vec<ImportedEnvironment>,
+    /// Global environments that came with it, meant for the user's profile and never the
+    /// collection; empty unless a caller moves a data export's globals here to carry them along.
+    pub globals: Vec<ImportedEnvironment>,
 }
 
 /// How an OpenAPI import groups operations into folders.
@@ -471,6 +474,7 @@ pub fn parse_collections(
         CollectionFormat::Postman => Ok(vec![ImportBundle {
             collection: postman_with_bom(input, parse_postman)?,
             environments: Vec::new(),
+            globals: Vec::new(),
         }]),
         CollectionFormat::OpenApi => {
             run(loaded, FormatError::OpenApi, |l| parse_openapi(l, options))
@@ -590,6 +594,7 @@ mod tests {
         ImportBundle {
             collection: parse_postman(json.as_bytes()).expect("collection"),
             environments: vec![env; environments],
+            globals: Vec::new(),
         }
     }
 

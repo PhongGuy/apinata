@@ -16,8 +16,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Entity, FocusHandle, Pixels, Result, ScrollHandle, Subscription,
-    TestSupportExt, Window, div, px, relative,
+    AnyElement, App, Entity, FocusHandle, PathPromptOptions, Pixels, Result, ScrollHandle,
+    Subscription, TestSupportExt, Window, div, px, relative,
 };
 
 use crate::banner::{self, Banner, Choice};
@@ -42,8 +42,10 @@ pub const GLOBAL_ENV_MENU_RENAME: usize = 0;
 pub const GLOBAL_ENV_MENU_DUPLICATE: usize = 1;
 /// The "…" menu's entry exporting every global environment to a folder.
 pub const GLOBAL_ENV_MENU_EXPORT_ALL: usize = 2;
-/// The "…" menu's Delete entry, after the separator at 3.
-pub const GLOBAL_ENV_MENU_DELETE: usize = 4;
+/// The "…" menu's entry importing environment files as new global environments.
+pub const GLOBAL_ENV_MENU_IMPORT: usize = 3;
+/// The "…" menu's Delete entry, after the separator at 4.
+pub const GLOBAL_ENV_MENU_DELETE: usize = 5;
 
 /// The empty pane's line on what a global environment is for.
 pub const GLOBAL_ENV_ABOUT: &str = "Global variables apply to every collection.";
@@ -890,6 +892,46 @@ impl GlobalEnvEditor {
         crate::export::export_environments(source, count, dirty, window, cx);
     }
 
+    /// Asks for environment files, such as Postman globals, and adds each as a new global
+    /// environment; a file that does not parse imports nothing, and a failed write stops the rest.
+    pub fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import environment".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(files) = crate::file_dialog::picked(reply, "import an environment", cx).await
+            else {
+                return;
+            };
+            let parsed = cx
+                .background_spawn(async move { crate::env_picker::parse_all(&files) })
+                .await;
+            let envs = match parsed {
+                Ok(envs) => envs,
+                Err(message) => {
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        crate::env_picker::failed(message, window, cx)
+                    });
+                    return;
+                }
+            };
+            // A failed write shows as the editor's error, so the rest wait for none.
+            for env in envs {
+                let op = GlobalOp::Import(Box::new(env));
+                let Ok(outcome) = this.update(cx, |e, cx| e.send(op, cx)) else {
+                    return;
+                };
+                if !matches!(outcome.recv().await, Ok(Ok(()))) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     // Deleting removes the file and its stored secrets, so it asks first.
     fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.selected.clone() else {
@@ -1554,11 +1596,16 @@ fn global_menu(menu: PopupMenu, editor: Entity<GlobalEnvEditor>, edits: bool) ->
         }
     };
     let export_all = editor.clone();
+    let import = editor.clone();
     env_editor::rename_and_duplicate(menu, edits, run)
         .item(
             PopupMenuItem::new("Export all to Postman…").on_click(move |_, window, cx| {
                 export_all.update(cx, |e, cx| e.export_all(window, cx))
             }),
+        )
+        .item(
+            PopupMenuItem::new("Import…")
+                .on_click(move |_, window, cx| import.update(cx, |e, cx| e.import(window, cx))),
         )
         .separator()
         .item(

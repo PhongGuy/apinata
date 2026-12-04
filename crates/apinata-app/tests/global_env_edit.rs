@@ -1676,6 +1676,41 @@ fn the_header_is_the_name_then_the_menu_and_save_on_one_line(cx: &mut TestAppCon
     assert!(!g.path().join("g.yml").exists());
 }
 
+// Import… in the "…" menu asks for files and adds each as a new global environment, a
+// Postman globals file named Globals when it carries no name.
+#[gpui_kit::test]
+fn import_in_the_menu_adds_a_globals_file_to_the_list(cx: &mut TestAppContext) {
+    use apinata_app::global_env_editor::GLOBAL_ENV_MENU_IMPORT;
+    support::init(cx);
+    let (_c, g, _s, ws) = start(cx, &[("g.yml", ONE_VAR)]);
+    let (win, _editor) = open_editor(cx, &ws, "g");
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("global-env-more", cx);
+    })
+    .unwrap();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        let mut menu = w.within("popup-menu");
+        assert_eq!(menu.find(GLOBAL_ENV_MENU_IMPORT).label(), Some("Import…"));
+        menu.click(GLOBAL_ENV_MENU_IMPORT, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "the import asks for files");
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../apinata-core/tests/fixtures/postman/environments/postman-globals.json");
+    cx.simulate_path_prompt_response(move |o| {
+        assert!(o.files && o.multiple && !o.directories);
+        Some(vec![file])
+    });
+    cx.run_until_parked();
+    assert_eq!(names(cx, &ws), ["g", "Globals"]);
+    let text = std::fs::read_to_string(g.path().join("Globals.yml")).unwrap();
+    assert!(!text.contains("globals-s3cret"), "{text}");
+}
+
 // With no secret, and so no eye, the Value input runs to the lock and Remove follows it
 // with no empty slot between them.
 #[gpui_kit::test]
