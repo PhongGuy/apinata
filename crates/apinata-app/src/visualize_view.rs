@@ -5,13 +5,17 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use apinata_core::RequestResult;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, SharedString, TestSupportExt, Window, div};
+use gpui_kit::{ClickEvent, Context, SharedString, TestSupportExt, Window, div};
 
-use crate::body_view::PREVIEW_CUT_NOTE;
-use crate::{html_preview, style};
+use crate::body_view::{
+    OPEN_PAGE_TIP, OPEN_PREVIEW_TIP, PREVIEW_CUT_NOTE, browser_html, opened_note,
+};
+use crate::{html_preview, open_external, style, ui};
 
 /// The line over a visualization whose HTML holds a script, which the preview never runs.
 pub const VISUALIZE_SCRIPTS_NOTE: &str = "Scripts and charts don't run here.";
@@ -68,6 +72,30 @@ impl VisualizeView {
         page.as_ref()
     }
 
+    // Hands the browser the same inert copy the body's Open in browser writes for a page, and
+    // toasts a write failure or that the copy was handed over.
+    fn open_in_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.result.clone() else {
+            return;
+        };
+        let open = open_external::open_page(
+            move || browser_html(&result, result.visualization().unwrap_or_default()),
+            cx,
+        );
+        cx.spawn_in(window, async move |_, cx| {
+            let note = match open.await {
+                Err(e) => Notification::error(format!("Could not open the visualization: {e}")),
+                Ok(()) => match opened_note(true) {
+                    Some(note) => ui::info_toast(note),
+                    None => return,
+                },
+            };
+            cx.update(|window, cx| window.push_notification(note, cx))
+                .ok();
+        })
+        .detach();
+    }
+
     // Whether the HTML asks for a script, which neither the preview nor the browser copy runs.
     fn has_script(&self) -> bool {
         (self.result.as_ref())
@@ -95,6 +123,8 @@ impl Render for VisualizeView {
             Some((_, false)) => None,
         };
         let notes = h_flex()
+            .w_full()
+            .items_center()
             .px(style::SPACE_2)
             .gap(style::SPACE_2)
             .when(self.has_script(), |row| {
@@ -102,6 +132,27 @@ impl Render for VisualizeView {
             })
             .when_some(note, |row, text| {
                 row.child(line("response-visualize-note", text))
+            })
+            .when(open_external::installed(cx), |row| {
+                let secrets = self.result.as_ref().is_some_and(|r| !r.hides_nothing());
+                let tip = if secrets {
+                    OPEN_PREVIEW_TIP
+                } else {
+                    OPEN_PAGE_TIP
+                };
+                let open =
+                    ui::icon_button(
+                        "response-visualize-open",
+                        IconName::ExternalLink,
+                        "Open in browser",
+                        None,
+                        cx,
+                    )
+                    .tooltip(tip)
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.open_in_browser(window, cx),
+                    ));
+                row.child(div().flex_1()).child(open)
             });
         let body = page.map(|(markdown, _)| {
             let images = html_preview::images("response-visualize-images", window, cx);

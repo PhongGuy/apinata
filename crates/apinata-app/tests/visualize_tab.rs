@@ -3,8 +3,10 @@
 
 use crate::support;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
+use apinata_app::open_external::{self, FileOpener, INERT_CSP};
 use apinata_app::response_pane::{ResponsePane, ResponseTab, VISUALIZE_SCRIPTS_NOTE};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
@@ -16,6 +18,7 @@ const SECRET: &str = "Vis-S3cret-58";
 // A collection whose `a.yml` runs `code` after the response, trusted, with the environment
 // `dev` selected and its secret `token` set to SECRET.
 fn app(cx: &mut TestAppContext, code: &str) -> (tempfile::TempDir, Started, impl Sized + use<>) {
+    support::init(cx);
     http_ready(cx);
     let server = mock_server(cx, ResponseTemplate::new(200));
     let a = format!(
@@ -119,4 +122,40 @@ fn a_page_with_a_script_says_scripts_do_not_run(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(note.as_deref(), Some(VISUALIZE_SCRIPTS_NOTE));
     assert_eq!(VISUALIZE_SCRIPTS_NOTE, "Scripts and charts don't run here.");
+}
+
+#[gpui_kit::test]
+fn open_in_browser_writes_an_inert_copy_without_the_secret(cx: &mut TestAppContext) {
+    let code = "bru.visualize('<p>tok ' + bru.getEnvVar('token') + '</p><script>send()</script>');";
+    let (_col, s, _server) = app(cx, code);
+    // A recorder stands in for the browser, so nothing is launched.
+    let base = tempfile::tempdir().unwrap();
+    let seen: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let log = seen.clone();
+    let opener: FileOpener = Arc::new(move |path, _| log.lock().unwrap().push(path.to_path_buf()));
+    cx.update(|cx| open_external::install(opener, base.path().to_path_buf(), cx));
+    cx.run_until_parked();
+    let (_model, win, pane) = send_and_pane(cx, &s);
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Visualize, cx));
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("response-visualize-open", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].extension().and_then(|e| e.to_str()), Some("html"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&seen[0]).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let written = std::fs::read_to_string(&seen[0]).unwrap();
+    assert!(written.contains(INERT_CSP), "{written}");
+    assert!(written.contains("tok"), "{written}");
+    assert!(!written.contains(SECRET), "{written}");
+    assert!(!written.contains("<script"), "{written}");
 }
