@@ -211,7 +211,11 @@ fn an_existing_folder_blocks_create_with_an_inline_error(cx: &mut TestAppContext
     let view = open(cx, &s, &location);
     name(cx, &s, &view, "shop");
     let problem = view.read_with(cx, |v, cx| v.problem(cx)).unwrap();
-    assert!(problem.contains("already exists"), "{problem}");
+    // The folder is named, not its full path, so the line stays short in the dialog.
+    assert!(
+        problem.starts_with("A folder named shop already exists here."),
+        "{problem}"
+    );
     let shown = cx
         .update_window(s.win, |_, w, _| {
             w.try_find("new-collection-error").is_some()

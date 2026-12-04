@@ -165,8 +165,7 @@ impl NewCollectionView {
         let target = location.join(name);
         std::fs::symlink_metadata(&target).is_ok().then(|| {
             format!(
-                "{} already exists. To fill an empty folder, use Open collection.",
-                target.display()
+                "A folder named {name} already exists here. To fill an empty folder, use Open collection."
             )
         })
     }
