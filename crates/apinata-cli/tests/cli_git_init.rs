@@ -77,3 +77,47 @@ fn init_with_a_git_of_its_own_is_refused() {
         .stderr(contains("already has a .git"));
     assert!(!root.join(".gitignore").exists());
 }
+
+#[test]
+fn init_with_git_creates_the_collection_as_a_repository() {
+    let sb = Sandbox::new();
+    let root = sb.path().join("shop");
+    cli(&sb, sb.path())
+        .args(["init", "--git"])
+        .arg(&root)
+        .assert()
+        .code(0)
+        .stdout(contains("Created collection \"shop\""))
+        .stdout(contains("Initialised a git repository in"));
+    assert!(root.join("opencollection.yml").is_file());
+    assert!(root.join(".git").is_dir());
+    assert_eq!(
+        fs::read_to_string(root.join(".gitignore")).unwrap(),
+        ".env\n"
+    );
+}
+
+#[test]
+fn init_without_git_makes_no_repository() {
+    let sb = Sandbox::new();
+    let root = sb.path().join("shop");
+    cli(&sb, sb.path()).arg("init").arg(&root).assert().code(0);
+    assert!(!root.join(".git").exists());
+}
+
+#[test]
+fn init_with_git_inside_a_repository_keeps_the_collection_and_exits_1() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("r");
+    let root = repo.join("shop");
+    cli(&sb, sb.path())
+        .args(["init", "--git"])
+        .arg(&root)
+        .assert()
+        .code(1)
+        .stdout(contains("Created collection \"shop\""))
+        .stderr(contains("No git repository was created"))
+        .stderr(contains("already inside a git repository"));
+    assert!(root.join("opencollection.yml").is_file());
+    assert!(!root.join(".git").exists());
+}
