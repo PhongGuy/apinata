@@ -16,6 +16,7 @@
 #![recursion_limit = "256"]
 
 mod asap_auth;
+mod capture_support;
 mod check_files;
 mod check_load;
 mod check_shapes;
@@ -62,6 +63,7 @@ mod assertions;
 mod auth_json;
 mod auth_modes_edit;
 mod body_filter;
+mod capture_proxy;
 mod codegen;
 mod codegen_masked;
 mod collection_create;
