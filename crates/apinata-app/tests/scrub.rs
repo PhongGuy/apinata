@@ -704,3 +704,16 @@ fn an_html_entity_echo_of_a_secret_is_scrubbed() {
         );
     }
 }
+
+#[test]
+fn a_websocket_snapshot_is_scrubbed_like_an_http_one() {
+    let json = r#"{"info":{"type":"websocket"},"websocket":{"url":"ws://user:secret@127.0.0.1/ws","headers":[{"name":"Authorization","value":"Bearer abc"}]}}"#;
+    let mut snap = DraftSnapshot::from_json(json).unwrap();
+    scrub_snapshot(&mut snap, &[]);
+    let kept: serde_json::Value = serde_json::from_str(&snap.to_json()).unwrap();
+    assert_eq!(kept["websocket"]["url"], "ws://user@127.0.0.1/ws");
+    assert_eq!(
+        kept["websocket"]["headers"][0]["value"],
+        "Bearer [redacted]"
+    );
+}

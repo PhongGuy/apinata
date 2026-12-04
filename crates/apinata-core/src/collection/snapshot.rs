@@ -45,16 +45,19 @@ impl DraftSnapshot {
     }
 
     /// Read a snapshot written by [`DraftSnapshot::to_json`]; `Parse` unless it is a JSON object
-    /// holding the `http` or `graphql` mapping its `info.type` names (absent means `http`).
+    /// holding the `http`, `graphql` or `websocket` mapping its `info.type` names (absent means
+    /// `http`).
     pub fn from_json(json: &str) -> Result<DraftSnapshot, SnapshotError> {
         let root: Mapping =
             serde_json::from_str(json).map_err(|e| SnapshotError::Parse(e.to_string()))?;
         let key = match root.get("info").and_then(|i| i.get("type")) {
             None => "http",
-            Some(Value::String(k)) if k == "http" || k == "graphql" => k.as_str(),
+            Some(Value::String(k)) if matches!(k.as_str(), "http" | "graphql" | "websocket") => {
+                k.as_str()
+            }
             Some(_) => {
                 return Err(SnapshotError::Parse(
-                    "not an http or graphql request".into(),
+                    "not an http, graphql or websocket request".into(),
                 ));
             }
         };
@@ -102,11 +105,17 @@ impl DraftSnapshot {
         &mut self.root
     }
 
-    /// The key of the request mapping, `http` or `graphql`, as `info.type` names it.
+    /// The key of the request mapping: `graphql` or `websocket` when `info.type` names one and
+    /// its mapping is present, else `http`, as the request is dispatched.
     pub(crate) fn request_key(&self) -> &'static str {
-        match self.root.get("info").and_then(|i| i.get("type")) {
+        let key = match self.root.get("info").and_then(|i| i.get("type")) {
             Some(Value::String(k)) if k == "graphql" => "graphql",
-            _ => "http",
+            Some(Value::String(k)) if k == "websocket" => "websocket",
+            _ => return "http",
+        };
+        match self.root.get(key).is_some_and(Value::is_mapping) {
+            true => key,
+            false => "http",
         }
     }
 }
@@ -207,5 +216,29 @@ fn blank(value: &mut Value) {
     };
     if !keep {
         *value = Value::String(String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A type the request is not dispatched on, such as a top-level key's name, is sent as http,
+    // so the http mapping is the one masked.
+    #[test]
+    fn an_unknown_type_still_masks_the_http_mapping() {
+        for kind in ["info", "runtime"] {
+            let json = format!(
+                r#"{{"info":{{"type":"{kind}"}},"runtime":{{}},"http":{{"url":"http://user:secret@127.0.0.1/x","headers":[{{"name":"Authorization","value":"Bearer abc"}}]}}}}"#
+            );
+            let mut snap = DraftSnapshot {
+                root: serde_json::from_str(&json).expect("json"),
+            };
+            snap.drop_url_passwords();
+            snap.mask_credentials_by_name();
+            let out = snap.to_json();
+            assert!(!out.contains("secret"), "{kind}: {out}");
+            assert!(!out.contains("abc"), "{kind}: {out}");
+        }
     }
 }
