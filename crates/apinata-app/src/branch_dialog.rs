@@ -12,12 +12,14 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Entity, Global, Subscription, TestSupportExt, WeakEntity, Window, div,
+    AnyElement, App, Entity, Global, KeyDownEvent, Subscription, TestSupportExt, WeakEntity,
+    Window, div,
 };
 
 use crate::branch_picker::{Activity, BranchPicker, Notice, PickerEvent, matches_filter};
 use crate::changes_dialog;
-use crate::style::{SPACE_1, SPACE_2};
+use crate::confirm::{self, Ask, Choice};
+use crate::style::{ROW_HEIGHT, SPACE_1, SPACE_2};
 use crate::ui::{self, RingRoom as _, RingSides};
 use crate::workspace::Workspace;
 
@@ -31,6 +33,9 @@ pub const NO_MATCH: &str = "No branch matches the filter";
 
 /// A list longer than this many branches gets a filter field.
 pub const FILTER_AFTER: usize = 8;
+
+/// What the delete prompt says under its question.
+pub const DELETE_DETAIL: &str = "The commits stay on the remote or in other branches.";
 
 // The dialog's body: it owns the model, so closing the dialog drops the model and cancels a fetch.
 struct BranchView {
@@ -65,10 +70,18 @@ pub fn open(
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter branches"));
         let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
         let subscriptions = vec![
-            // A switch that landed, or closed the collection, ends the dialog's job.
-            cx.subscribe_in(&picker, window, |_, _, _: &PickerEvent, window, cx| {
-                window.close_dialog(cx)
-            }),
+            // A switch that landed, or closed the collection, ends the dialog's job; an unmerged
+            // branch asks once more before it is forced.
+            cx.subscribe_in(
+                &picker,
+                window,
+                |this: &mut BranchView, _, e: &PickerEvent, window, cx| match e {
+                    PickerEvent::Unmerged { branch, tip } => {
+                        this.ask_force(branch.clone(), tip.clone(), window, cx)
+                    }
+                    _ => window.close_dialog(cx),
+                },
+            ),
             cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(
                 &new_name,
@@ -118,6 +131,41 @@ impl BranchView {
     fn typed_name(&self, cx: &App) -> Option<String> {
         let name = self.new_name.read(cx).value().trim().to_owned();
         (!name.is_empty()).then_some(name)
+    }
+
+    // Asks before deleting local branch `name`; Delete runs the safe delete.
+    fn ask_delete(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = confirm::delete_ask(format!("Delete branch {name}?"), Some(DELETE_DETAIL));
+        let answer = confirm::ask(ask, window, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                let _ = this.update(cx, |this, cx| {
+                    this.picker.update(cx, |p, cx| p.delete(name, None, cx))
+                });
+            }
+        })
+        .detach();
+    }
+
+    // The branch holds commits on no other branch: losing them needs a second yes, given for
+    // the commit `tip` git reported, with Cancel the default.
+    fn ask_force(
+        &mut self,
+        name: String,
+        tip: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = confirm::ask(force_ask(&name), window, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                let _ = this.update(cx, |this, cx| {
+                    this.picker
+                        .update(cx, |p, cx| p.delete(name, Some(tip), cx))
+                });
+            }
+        })
+        .detach();
     }
 
     // The field stays open, so a refused name can be fixed in place.
@@ -190,17 +238,43 @@ impl Render for BranchView {
                             })),
                     )
                     .children(check);
-                Button::new(("branch-row", ix))
+                let row = Button::new(("branch-row", ix))
                     .solid_ring(cx)
                     .ghost()
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .accessibility_label(label)
                     .child(content)
                     .lock(!idle || b.head, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let branch = branch.clone();
                         this.picker.update(cx, |p, cx| p.switch(branch, cx));
-                    }))
+                    }));
+                // Every local branch but the checked-out one can be deleted, from its button or
+                // with Delete or Backspace on its focused row.
+                let deletable = b.local.clone().filter(|_| !b.head);
+                let delete = deletable.clone().map(|name| {
+                    let tip = format!("Delete branch {name}");
+                    ui::icon_button(("branch-delete", ix), IconName::Trash, &tip, None, cx)
+                        .lock(!idle, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_delete(name.clone(), window, cx)
+                        }))
+                });
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_1)
+                    .when_some(deletable.filter(|_| idle), |el, name| {
+                        el.on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                            if matches!(e.keystroke.key.as_str(), "delete" | "backspace") {
+                                cx.stop_propagation();
+                                this.ask_delete(name.clone(), window, cx);
+                            }
+                        }))
+                    })
+                    .child(row)
+                    // A square slot on every row keeps the rows one width, button or not.
+                    .child(div().flex_none().w(ROW_HEIGHT).children(delete))
                     .into_any_element()
             })
             .collect();
@@ -258,17 +332,35 @@ impl Render for BranchView {
                 ),
                 _ => None,
             };
+            // A delete is news, not a refusal, and offers to undo itself while the dialog is open.
+            let deleted = matches!(n, Notice::Deleted { .. });
+            let restore = deleted.then(|| {
+                Button::new("branch-restore")
+                    .solid_ring(cx)
+                    .key_context(ui::DIALOG_FOOTER_CONTEXT)
+                    .label("Restore")
+                    .lock(!idle, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.picker.update(cx, |p, cx| p.restore(cx));
+                    }))
+            });
+            let color = match deleted {
+                true => cx.theme().foreground,
+                false => cx.theme().danger,
+            };
             v_flex()
                 .gap(SPACE_2)
                 .child(
                     div()
                         .id("branch-notice")
                         .test_support()
-                        .text_color(cx.theme().danger)
+                        .aria_label(n.text().to_owned())
+                        .text_color(color)
                         .child(n.text().to_owned()),
                 )
                 .children(changes)
                 .children(publish)
+                .children(restore)
         });
         // Without a remote there is nothing to sync with, and the buttons say so up front.
         let no_remote = picker.lacks_remote();
@@ -344,6 +436,29 @@ impl Render for BranchView {
                 pull.into_iter().chain(push).chain(stop),
                 close,
             ))
+    }
+}
+
+/// The second prompt for a branch whose commits are on no other branch: `[Cancel, Delete
+/// anyway]`, with Cancel answering both Enter and Escape.
+pub fn force_ask(name: &str) -> Ask {
+    Ask {
+        title: format!("{name} has commits that are on no other branch. Delete anyway?").into(),
+        detail: Some("Those commits will be lost.".into()),
+        choices: vec![
+            Choice {
+                id: "confirm-cancel",
+                label: "Cancel".into(),
+                danger: false,
+            },
+            Choice {
+                id: "confirm-delete-anyway",
+                label: "Delete anyway".into(),
+                danger: true,
+            },
+        ],
+        default: 0,
+        cancel: 0,
     }
 }
 

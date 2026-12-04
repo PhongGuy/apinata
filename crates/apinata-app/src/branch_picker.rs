@@ -8,8 +8,8 @@ use crate::blocking::{off_thread, off_thread_events};
 use crate::command::Command;
 use crate::sync_text::{self, Direction};
 use apinata_core::{
-    Branch, CancelFlag, FetchError, GitOptions, Pulled, Pushed, REPO_LOCK_WAIT, SwitchError,
-    Switched, SyncError, Upstream,
+    Branch, CancelFlag, DeleteError, Deleted, FetchError, GitOptions, Pulled, Pushed,
+    REPO_LOCK_WAIT, RepoBusy, SwitchError, Switched, SyncError, Upstream,
 };
 use gpui_kit::{Context, Entity, EventEmitter, Subscription};
 
@@ -34,6 +34,8 @@ pub enum Activity {
     Pulling,
     /// Pushing the current branch.
     Pushing,
+    /// Deleting a branch or putting one back.
+    Deleting,
 }
 
 /// Why the last request did not do what was asked.
@@ -51,6 +53,13 @@ pub enum Notice {
     Failed(String),
     /// The switch landed on a branch that tracks another branch, left as is; the full text.
     OtherUpstream(String),
+    /// A branch was deleted; the text names it and its old commit, and Restore puts it back.
+    Deleted {
+        /// The notice text.
+        text: String,
+        /// What the delete removed.
+        deleted: Deleted,
+    },
     /// The branch has no upstream and the repository one remote, which a publish would use.
     Publish {
         /// The local branch.
@@ -71,6 +80,7 @@ impl Notice {
                 "The branch switched, but the open tabs were not reloaded because of unsaved edits"
             }
             Notice::Failed(text) | Notice::OtherUpstream(text) => text,
+            Notice::Deleted { text, .. } => text,
             Notice::Publish { .. } => "This branch is not on the remote yet",
         }
     }
@@ -95,6 +105,14 @@ pub enum PickerEvent {
     Synced {
         /// The notification text.
         message: String,
+    },
+    /// A delete was refused because the branch holds commits on no other branch; forcing it
+    /// needs the user's word, given for this `tip` only.
+    Unmerged {
+        /// The branch name.
+        branch: String,
+        /// The commit the branch points at.
+        tip: String,
     },
 }
 
@@ -492,6 +510,89 @@ impl BranchPicker {
         .detach();
     }
 
+    /// Deletes local branch `name` under the repository lock. `force` is the tip the user agreed
+    /// to lose; without it a branch with commits on no other branch emits
+    /// [`PickerEvent::Unmerged`] instead.
+    pub fn delete(&mut self, name: String, force: Option<String>, cx: &mut Context<Self>) {
+        if self.activity != Activity::Idle {
+            return;
+        }
+        let (root, options) = (self.root.clone(), self.options(cx));
+        let branch = name.clone();
+        let rx = off_thread(move || {
+            apinata_core::repo_lock(&root, REPO_LOCK_WAIT, &options).map(|_repo| {
+                apinata_core::delete_branch(&root, &branch, force.as_deref(), &options)
+            })
+        });
+        self.run_delete(
+            rx,
+            move |this, done, cx| match done {
+                Ok(deleted) => {
+                    let text = format!("Deleted {} (was {})", deleted.branch, short(&deleted.tip));
+                    this.notice = Some(Notice::Deleted { text, deleted });
+                }
+                Err(DeleteError::NotMerged { tip }) => {
+                    cx.emit(PickerEvent::Unmerged { branch: name, tip })
+                }
+                Err(e) => this.notice = Some(delete_notice(e)),
+            },
+            cx,
+        );
+    }
+
+    /// Puts back the branch the last delete removed, at its old commit and with its upstream.
+    pub fn restore(&mut self, cx: &mut Context<Self>) {
+        let Some(Notice::Deleted { deleted, .. }) = &self.notice else {
+            return;
+        };
+        if self.activity != Activity::Idle {
+            return;
+        }
+        let deleted = deleted.clone();
+        let (root, options) = (self.root.clone(), self.options(cx));
+        let rx = off_thread(move || {
+            apinata_core::repo_lock(&root, REPO_LOCK_WAIT, &options)
+                .map(|_repo| apinata_core::restore_branch(&root, &deleted, &options))
+        });
+        self.run_delete(
+            rx,
+            |this, done, _| {
+                if let Err(e) = done {
+                    this.notice = Some(delete_notice(e));
+                }
+            },
+            cx,
+        );
+    }
+
+    // Runs a delete or restore off the UI thread, then lands it with `land` and relists, since
+    // the branch list changed either way. A held repository lock is the busy notice.
+    fn run_delete<T: Send + 'static>(
+        &mut self,
+        rx: async_channel::Receiver<Result<Result<T, DeleteError>, RepoBusy>>,
+        land: impl FnOnce(&mut Self, Result<T, DeleteError>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        self.activity = Activity::Deleting;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.recv().await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.activity = Activity::Idle;
+                match result {
+                    Ok(done) => land(this, done, cx),
+                    Err(_) => this.notice = Some(Notice::Busy),
+                }
+                this.relist(cx);
+                let root = this.root.clone();
+                this.workspace.update(cx, |w, cx| w.refresh_git(&root, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Makes branch `name` at HEAD and switches to it. The files stay as they are, uncommitted
     /// changes and unsaved edits included, so the collection needs no reload.
     pub fn create(&mut self, name: String, cx: &mut Context<Self>) {
@@ -684,6 +785,19 @@ pub fn matches_filter(branch: &Branch, query: &str) -> bool {
         .iter()
         .chain(remote.iter())
         .any(|name| name.to_lowercase().contains(&query))
+}
+
+// A refused delete or restore as the dialog's notice; a held lock reads as another tool's work.
+fn delete_notice(e: DeleteError) -> Notice {
+    match e {
+        DeleteError::Busy { .. } => Notice::Busy,
+        e => Notice::Failed(e.to_string()),
+    }
+}
+
+// A commit id cut to the 7 characters shown to people.
+fn short(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
 }
 
 /// The notification shown when a switch closed the collection.
