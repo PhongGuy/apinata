@@ -141,6 +141,7 @@ fn resources_ship_every_licence_text() {
             "fast-deep-equal-MIT.txt",
             "fast-uri-BSD-3-Clause.txt",
             "graphql-js-MIT.txt",
+            "handlebars-MIT.txt",
             "htmlparser2-MIT.txt",
             "ieee754-BSD-3-Clause.txt",
             "json-schema-traverse-MIT.txt",

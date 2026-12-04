@@ -312,7 +312,7 @@ fn events_at_every_level_become_scripts_with_converted_notes() {
         {"name": "f", "event": [{"listen": "prerequest", "script": {"exec": ["pm.variables.set('f', 1);", "go();"]}}],
          "item": [
             {"name": "r",
-             "event": [{"listen": "test", "script": {"exec": ["pm.visualizer.set('u');"]}},
+             "event": [{"listen": "test", "script": {"exec": ["pm.vault.get('u');"]}},
                        {"listen": "prerequest", "script": {"exec": [" "]}},
                        {"listen": "other", "script": {"exec": ["ignored();"]}}],
              "request": {"method": "GET", "url": "u"}}]}]"#,
@@ -343,12 +343,12 @@ fn events_at_every_level_become_scripts_with_converted_notes() {
     let ImportedItem::Request(r) = &f.items[0] else {
         panic!("request")
     };
-    assert_eq!(r.request.scripts.post_response, "pm.visualizer.set('u');");
+    assert_eq!(r.request.scripts.post_response, "pm.vault.get('u');");
     assert_eq!(r.request.scripts.pre_request, "");
     let unsupported = r
         .notes
         .iter()
-        .find(|n| n.detail.contains("pm.visualizer.set"))
+        .find(|n| n.detail.contains("pm.vault.get"))
         .expect("an unsupported note");
     assert_eq!(unsupported.kind, NoteKind::Converted);
     assert_eq!(unsupported.source, "f / r / event[0]");
@@ -507,4 +507,28 @@ fn list_members_that_are_not_lists_are_reported() {
     let empty =
         request_sources(r#"{"method": "GET", "header": {}, "url": {"raw": "u", "query": null}}"#);
     assert!(empty.is_empty(), "empty members lose nothing: {empty:?}");
+}
+
+#[test]
+fn a_visualizer_template_renders_with_handlebars_and_is_not_noted_unsupported() {
+    let c = parse(
+        "",
+        r#"[{"name": "r",
+             "event": [{"listen": "test", "script": {"exec": [
+                "pm.visualizer.set(`<p>{{n}}</p>`, { n: 1 });",
+                "pm.visualizer.clear();"]}}],
+             "request": {"method": "GET", "url": "u"}}]"#,
+    );
+    let ImportedItem::Request(r) = &c.items[0] else {
+        panic!("request")
+    };
+    assert_eq!(
+        r.request.scripts.post_response,
+        "bru.visualize(require(\"handlebars\").compile(`<p>{{n}}</p>`)({ n: 1 }));\nbru.visualize(undefined);"
+    );
+    assert!(
+        !r.notes.iter().any(|n| n.detail.contains("pm.visualizer")),
+        "{:?}",
+        r.notes
+    );
 }

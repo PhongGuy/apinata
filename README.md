@@ -63,7 +63,9 @@ source under MIT or Apache-2.0.
   in the app and from `apinata run`, with JSON, JUnit and HTML reports for CI.
   Scripts run before and after each request and can hold tests, with chai,
   crypto and JWT helpers, and a collection can let them load its own
-  `node_modules` packages and read and write its files. Data-driven runs
+  `node_modules` packages and read and write its files. A script can lay a
+  response out as HTML for the app's Visualize tab, from a handlebars template
+  if it likes. Data-driven runs
   repeat a collection once per row of a CSV or JSON file (`--csv-file-path`,
   `--json-file-path`), and `--parallel` sends the requests of an iteration at
   once. The app's runner can use the shared cookie jar, an

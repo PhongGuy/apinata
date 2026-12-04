@@ -1682,6 +1682,16 @@ For the full page, Open in browser hands your browser a copy that blocks
 scripts, network loads and forms, with secrets redacted. The copy is a private
 temporary file that a later start of the app removes.
 
+A script can lay the response out its own way with `bru.visualize(html)`. The
+response then gets a Visualize tab right after Body, which shows that HTML with
+the same layout and redaction as Preview, values the scripts read included. The
+last call wins, `bru.visualize(undefined)` clears it, HTML over 2 MiB is refused,
+and a send whose scripts make none has no Visualize tab. Scripts can render a
+template with `require("handlebars")` (handlebars.js 4.7.8) first. Neither the tab
+nor its Open in browser copy runs scripts, so tables work but charts drawn by
+JavaScript do not; when the HTML holds a script, the tab says so. The
+visualization belongs to that one response and is not kept in history.
+
 Editor key map in Preferences sets the keys of the body, script and docs
 editors: Default, Vim, Emacs or Sublime. Vim has Normal and Insert modes, with
 the mode shown under the editor. Emacs moves with Ctrl+A, E, F, B, N and P and
@@ -1732,6 +1742,12 @@ is detected, or name it with `--from`:
 ```sh
 apinata import collection postman.json --into ./collections
 ```
+
+Postman scripts are translated to Apinata's script API, and a call with no
+translation is kept as written and listed in the import report.
+`pm.visualizer.set(template, data, options)` renders its template with the
+bundled handlebars.js and hands the result to `bru.visualize`, and
+`pm.visualizer.clear()` clears it.
 
 Bring environments along with `--env`, and for OpenAPI choose folders by path
 segment instead of by tag with `--group-by path`:

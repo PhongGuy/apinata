@@ -1,6 +1,6 @@
 // `moment`, `_` (lodash), `tv4`, `Buffer`, `Ajv`, `addFormats`, `cheerio` and `xml2Json` are globals and their modules answer
 // `require`, all evaluated on first use so a phase that never uses them never pays. `CryptoJS` is not a
-// global (use `require('crypto-js')`); `Ajv` and `addFormats` come from one bundle, evaluated once for both.
+// global (use `require('crypto-js')`), nor is `handlebars`; `Ajv` and `addFormats` come from one bundle, evaluated once for both.
 (() => {
   const load = globalThis.__loadLib;
   const proxyTarget = globalThis.__proxyTarget;
@@ -11,7 +11,7 @@
   const modules = {
     moment: () => get("moment"), lodash: () => get("lodash"), "crypto-js": () => get("crypto-js"), tv4: () => get("tv4"),
     buffer: () => get("buffer"), "node:buffer": () => get("buffer"), ajv: () => get("ajv").Ajv, "ajv-formats": () => get("ajv").addFormats,
-    cheerio: () => get("cheerio"), xml2js: () => get("xml2js"),
+    cheerio: () => get("cheerio"), xml2js: () => get("xml2js"), handlebars: () => get("handlebars"),
   };
   // Postman's xml2Json: one synchronous parse with its options, answering xml2js's result as is,
   // so text that is not XML gives `undefined` and empty text `null`.

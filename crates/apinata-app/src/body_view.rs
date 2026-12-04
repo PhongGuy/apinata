@@ -144,6 +144,25 @@ pub fn opened_note(page: bool) -> Option<&'static str> {
     page.then_some(OPENED_PAGE_NOTE)
 }
 
+/// The inert browser copy of `html`, a page from `result`'s send: whole when the send hid
+/// nothing, else the preview's masked layout of it, and an error when the values it hid are
+/// unknown or the page cannot be simplified.
+pub fn browser_html(result: &RequestResult, html: &str) -> Result<String, String> {
+    if !result.secrets_known() {
+        return Err("the secrets this response may hold are unknown".into());
+    }
+    if result.hides_nothing() {
+        return Ok(open_external::inert_html(html));
+    }
+    // Markup, references and the page's own styling can put a split secret back together in
+    // a browser, so a send with secrets opens as the preview's masked text instead, or not at all.
+    let redact = result.redactor_shown_as(html_preview::shown_forms);
+    html_preview::prepare_for_browser(&result.redact(html), &redact)
+        .and_then(|page| open_external::simplified_html(&page.markdown, page.cut))
+        .map(|body| open_external::inert_html(&body))
+        .ok_or_else(|| "the page could not be simplified to hide its secrets".into())
+}
+
 /// The banner a whole body over the editor's limits shows under its bar.
 pub const LARGE_BODY_NOTE: &str = "Large body: shown as plain text, folding and editing are off";
 
@@ -2741,25 +2760,7 @@ impl BodyView {
         let page = self.browser_page().is_some();
         let open = match self.browser_page() {
             Some(BrowserPage::Html) => open_external::open_page(
-                move || {
-                    let text = result.response.as_ref().map_or("", |r| r.text());
-                    if !result.secrets_known() {
-                        return Err("the secrets this response may hold are unknown".into());
-                    }
-                    if result.hides_nothing() {
-                        return Ok(open_external::inert_html(text));
-                    }
-                    // Markup, references and the page's own styling can put a split secret
-                    // back together in a browser, so a send with secrets opens as the
-                    // preview's masked text instead, or not at all.
-                    let redact = result.redactor_shown_as(html_preview::shown_forms);
-                    html_preview::prepare_for_browser(&result.redact(text), &redact)
-                        .and_then(|page| open_external::simplified_html(&page.markdown, page.cut))
-                        .map(|body| open_external::inert_html(&body))
-                        .ok_or_else(|| {
-                            "the page could not be simplified to hide its secrets".into()
-                        })
-                },
+                move || browser_html(&result, result.response.as_ref().map_or("", |r| r.text())),
                 cx,
             ),
             Some(BrowserPage::Svg) => open_external::open_page(

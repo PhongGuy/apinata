@@ -427,9 +427,9 @@ async fn pre_request_error(code: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_untranslated_pm_call_errors_naming_the_call() {
-    let text = pre_request_error("var a = 1;\npm.visualizer.set(\"x\");").await;
+    let text = pre_request_error("var a = 1;\npm.vault.get(\"x\");").await;
     assert!(
-        text.contains("pm.visualizer.set is not available; see the import report"),
+        text.contains("pm.vault.get is not available; see the import report"),
         "{text}"
     );
     assert!(!text.contains("not defined"), "{text}");
@@ -437,7 +437,7 @@ async fn an_untranslated_pm_call_errors_naming_the_call() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_error_names_the_untranslated_call_that_ran() {
-    let code = "function later() {\n  pm.visualizer.set('x');\n}\nif (false) { pm.iterationData.get('a'); }\nvar n = pm.info.iteration;";
+    let code = "function later() {\n  pm.vault.get('x');\n}\nif (false) { pm.iterationData.get('a'); }\nvar n = pm.info.iteration;";
     let text = pre_request_error(code).await;
     assert!(
         text.contains("pm.info.iteration is not available; see the import report"),

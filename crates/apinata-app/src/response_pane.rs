@@ -70,6 +70,8 @@ use crate::send_model::{SendModel, SendState};
 use crate::tab_area::{ExportHar, SaveAsExample};
 use crate::timing_bar::{self, PhaseKind, Phases};
 use crate::ui::{KvCell, KvView, RingRoom as _, RingSides, Tone};
+pub use crate::visualize_view::VISUALIZE_SCRIPTS_NOTE;
+use crate::visualize_view::VisualizeView;
 use crate::{style, ui};
 use gpui_kit::assets::IconName as AssetIcon;
 
@@ -524,10 +526,13 @@ pub enum ResponseTab {
     Compare,
     /// The parsed events of an event-stream; listed right after Body for one.
     Events,
+    /// The HTML a script handed `bru.visualize`; listed right after Body while the shown
+    /// send has one.
+    Visualize,
 }
 
 impl ResponseTab {
-    const ALL: [ResponseTab; 8] = [
+    const ALL: [ResponseTab; 9] = [
         ResponseTab::Body,
         ResponseTab::Headers,
         ResponseTab::Cookies,
@@ -536,6 +541,7 @@ impl ResponseTab {
         ResponseTab::Console,
         ResponseTab::Compare,
         ResponseTab::Events,
+        ResponseTab::Visualize,
     ];
     // The tabs always on offer; Compare joins them while a comparison is open.
     const BASE: [ResponseTab; 6] = [
@@ -557,6 +563,7 @@ impl ResponseTab {
             ResponseTab::Console => "Console",
             ResponseTab::Compare => "Compare",
             ResponseTab::Events => "Events",
+            ResponseTab::Visualize => "Visualize",
         }
     }
 }
@@ -733,6 +740,9 @@ pub struct ResponsePane {
     streaming: bool,
     // Whether the Events tab is on offer: the live or shown response is an event-stream.
     events_tab: bool,
+    // Whether the Visualize tab is on offer: the shown result has a visualization.
+    visualize_tab: bool,
+    visualize: Entity<VisualizeView>,
     // The shown result's events, parsed off-thread once per result.
     done_events: Option<(Weak<RequestResult>, Rc<Vec<SseEvent>>)>,
     // The stream index of `done_events`' first event, and when each arrived, for a stream
@@ -845,6 +855,7 @@ impl ResponsePane {
     /// A pane on the Body tab showing `send`'s current state, then following it.
     pub fn new(send: Entity<SendModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let body = cx.new(|cx| BodyView::new(window, cx));
+        let visualize = cx.new(|_| VisualizeView::new());
         let current = done(send.read(cx));
         let download = {
             let workspace = send.read(cx).workspace().clone();
@@ -971,6 +982,8 @@ impl ResponsePane {
             timeline_follow: FocusFollow::default(),
             streaming: false,
             events_tab: false,
+            visualize_tab: false,
+            visualize,
             done_events: None,
             done_first: 0,
             done_times: Rc::default(),
@@ -1577,7 +1590,10 @@ impl ResponsePane {
             ResponseTab::Tests => Some(result.assertions.len() + result.tests.len()),
             ResponseTab::Console => Some(result.console.len()),
             ResponseTab::Compare => self.comparison().and_then(|c| compare_view::badge(&c)),
-            ResponseTab::Body | ResponseTab::Timeline | ResponseTab::Events => None,
+            ResponseTab::Body
+            | ResponseTab::Timeline
+            | ResponseTab::Events
+            | ResponseTab::Visualize => None,
         }
     }
 
@@ -1706,6 +1722,7 @@ impl ResponsePane {
         match self.tab {
             ResponseTab::Body => true,
             ResponseTab::Events => !self.events_tab,
+            ResponseTab::Visualize => !self.visualize_tab,
             _ => false,
         }
     }
@@ -1998,6 +2015,13 @@ impl ResponsePane {
             (events, tabs.iter().position(|t| *t == ResponseTab::Body))
         {
             tabs.insert(at + 1, events);
+        }
+        // Visualize comes first after Body: the script made it to be read in place of the body.
+        if let (true, Some(at)) = (
+            self.visualize_tab,
+            tabs.iter().position(|t| *t == ResponseTab::Body),
+        ) {
+            tabs.insert(at + 1, ResponseTab::Visualize);
         }
         tabs.into()
     }
@@ -3423,9 +3447,11 @@ impl ResponsePane {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A tab the strip no longer lists (Events on a plain response) reads as Body.
+        // A tab the strip no longer lists (Events on a plain response, Visualize after a send
+        // that made none) reads as Body.
         let tab = match self.tab {
             ResponseTab::Events if !self.events_tab => ResponseTab::Body,
+            ResponseTab::Visualize if !self.visualize_tab => ResponseTab::Body,
             tab => tab,
         };
         match tab {
@@ -3840,6 +3866,7 @@ impl ResponsePane {
             }
             ResponseTab::Compare => self.compare_body(window, cx),
             ResponseTab::Events => self.events_body(cx),
+            ResponseTab::Visualize => self.visualize.clone().into_any_element(),
         }
     }
 
@@ -5278,8 +5305,9 @@ impl ResponsePane {
         }
     }
 
-    // Whether the live or the shown response is an event-stream, which offers the Events tab.
-    fn refresh_events_tab(&mut self, cx: &App) {
+    // Whether the live or the shown response is an event-stream, which offers the Events tab,
+    // and whether the shown result has a visualization, which offers the Visualize tab.
+    fn refresh_events_tab(&mut self, cx: &mut App) {
         let send = self.send.read(cx);
         self.events_tab = match send.live() {
             Some(live) => live.is_event_stream(),
@@ -5287,6 +5315,9 @@ impl ResponsePane {
                 .and_then(|r| r.response.as_ref().map(is_event_stream_response))
                 .unwrap_or(false),
         };
+        let shown = done(send);
+        self.visualize_tab = shown.as_ref().is_some_and(|r| r.visualization().is_some());
+        self.visualize.update(cx, |v, cx| v.show(shown, cx));
     }
 
     // Parses the shown event-stream's body off the UI thread, once per result.
@@ -5345,6 +5376,14 @@ impl ResponsePane {
         let (weak, events) = self.done_events.as_ref()?;
         let shown = done(self.send.read(cx))?;
         Weak::ptr_eq(weak, &Arc::downgrade(&shown)).then(|| Rc::clone(events))
+    }
+
+    /// The visualization as the Visualize tab lays it out, masked; `None` when the shown send
+    /// has none.
+    pub fn visualization_markdown(&self, cx: &App) -> Option<SharedString> {
+        self.visualize_tab
+            .then(|| self.visualize.read(cx).markdown())
+            .flatten()
     }
 
     /// The tabs the strip lists, in order.

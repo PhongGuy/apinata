@@ -56,7 +56,7 @@
               "listen": "prerequest",
               "script": {
                 "type": "text/javascript",
-                "exec": ["pm.visualizer.set(\"<p>hi</p>\", {});"]
+                "exec": ["pm.vault.get(\"k\");"]
               }
             }
           ],

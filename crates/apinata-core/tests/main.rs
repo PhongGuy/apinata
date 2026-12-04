@@ -491,6 +491,7 @@ mod script_snippets;
 mod script_timeouts;
 mod script_timers;
 mod script_trust;
+mod script_visualize;
 mod script_web_globals;
 mod search;
 mod secret_escapes;

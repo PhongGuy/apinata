@@ -51,6 +51,8 @@ pub(crate) struct HostState {
     parallel_refused: Mutex<Option<String>>,
     /// Each distinct capability refusal the scripts met, in the order first met.
     pub(crate) capability_refused: Mutex<Vec<CapabilityRefusal>>,
+    /// The HTML a script last handed `bru.visualize`.
+    pub(crate) visualization: Mutex<Option<String>>,
 }
 
 impl HostState {
@@ -83,6 +85,7 @@ impl HostState {
             cookies: Mutex::new(Vec::new()),
             parallel_refused: Mutex::new(None),
             capability_refused: Mutex::new(Vec::new()),
+            visualization: Mutex::new(None),
         }
     }
 

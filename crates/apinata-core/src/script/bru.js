@@ -109,6 +109,11 @@
       const results = __apinata.testResults();
       return { summary: summarize(results), results };
     },
+    // `undefined` clears the visualization; anything else becomes its HTML text.
+    visualize: (html) => {
+      if (html === undefined) call("visualize");
+      else call("visualize", String(html));
+    },
     getAssertionResults: async () => {
       const results = call("assertions");
       return { summary: summarize(results), results };
