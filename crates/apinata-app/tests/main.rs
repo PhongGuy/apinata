@@ -157,6 +157,7 @@ mod branch_shell;
 mod breadcrumb;
 mod breadcrumb_rename;
 mod bridge;
+mod broken_morph;
 mod broken_rows;
 mod broken_tab;
 mod busy;

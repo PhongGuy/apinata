@@ -4520,6 +4520,13 @@ impl Workspace {
         if let Some(set) = self.run_unchecked.get_mut(root) {
             set.retain(|item| content.requests.contains_key(item));
         }
+        // A clean request whose file broke on disk keeps its tab as a broken-file tab, and one
+        // that loads again turns back; an edited request stays, with its banner.
+        self.tabs.morph_broken(
+            root,
+            |p| content.requests.contains_key(p),
+            |p| !content.requests.contains_key(p) && broken_request(content, p),
+        );
         let before: Vec<TabId> = self.tabs.entries().iter().map(|e| e.id).collect();
         let active = self.tabs.active().map(|e| e.id);
         let gone = self
@@ -5173,6 +5180,12 @@ fn shows(content: &Content, kind: &TabKind) -> bool {
             .is_some_and(|r| *index < r.examples.len()),
         TabKind::Collection | TabKind::Environments => true,
     }
+}
+
+/// Whether `item` names a request file that failed to load.
+fn broken_request(content: &Content, item: &ItemPath) -> bool {
+    (content.load_errors.iter())
+        .any(|e| e.kind == LoadErrorKind::Item && e.path.as_path() == Path::new(item.as_str()))
 }
 
 /// Whether `item` names a file that failed to load, other than a directory.

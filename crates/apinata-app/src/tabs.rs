@@ -610,6 +610,40 @@ impl Tabs {
         }
     }
 
+    /// Turn each tab of `root` into what its file is now, keeping its id, pin and preview: a
+    /// broken-file tab whose file `request` names becomes that request's tab, and a saved request
+    /// tab whose file `broken` names becomes a broken-file tab. A tab that turns into one
+    /// already open closes, unremembered.
+    pub fn morph_broken(
+        &mut self,
+        root: &Path,
+        request: impl Fn(&ItemPath) -> bool,
+        broken: impl Fn(&ItemPath) -> bool,
+    ) {
+        let mut turned = Vec::new();
+        for e in self.entries.iter_mut().filter(|e| e.root == root) {
+            let next = match &e.kind {
+                TabKind::Broken(p) if request(p) => TabKind::Request(p.clone()),
+                TabKind::Request(p) if !p.is_draft() && broken(p) => TabKind::Broken(p.clone()),
+                _ => continue,
+            };
+            e.kind = next;
+            turned.push(e.id);
+        }
+        let entries = &self.entries;
+        let doubled: Vec<TabId> = (turned.into_iter())
+            .filter(|id| {
+                let Some(me) = entries.iter().find(|e| e.id == *id) else {
+                    return false;
+                };
+                (entries.iter()).any(|e| e.id != *id && e.root == me.root && e.kind == me.kind)
+            })
+            .collect();
+        if !doubled.is_empty() {
+            self.retain(|e| !doubled.contains(&e.id));
+        }
+    }
+
     /// Keep only the tabs `keep` accepts and return the rest, without remembering them for
     /// reopening. A removed active tab hands over to its nearest kept right neighbour, else left.
     pub fn retain(&mut self, mut keep: impl FnMut(&TabEntry) -> bool) -> Vec<TabEntry> {
