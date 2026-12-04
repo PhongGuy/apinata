@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use apinata_core::{
     GitOptions, GitState, InitCheck, InitError, collection_status_with, init_check, init_repo,
 };
-use git_support::{Sandbox, write};
+use git_support::{Sandbox, path_with, real_git, write};
 
 /// The sandbox options with the system config switched off as well.
 fn options(sb: &Sandbox) -> GitOptions {
@@ -166,8 +166,27 @@ fn a_bare_repository_is_refused_and_untouched() {
     sb.git(sb.path(), &["init", "-q", "--bare", "b.git"]);
     let root = sb.path().join("b.git");
     let before = listing(&root);
-    assert!(init_repo(&root, &options(&sb)).is_err());
+    assert_eq!(
+        refused(init_repo(&root, &options(&sb))),
+        InitCheck::InsideRepo
+    );
     assert_eq!(listing(&root), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_default_branch_setting_writes_nothing() {
+    let sb = Sandbox::new();
+    let root = plain(&sb, "col");
+    // Every config lookup fails as a broken config file would; other calls reach the real git.
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *\" config \"*) echo 'bad config line 1' >&2; exit 3 ;; esac\nexec '{}' \"$@\"\n",
+        real_git().display()
+    );
+    let bin = sb.fake_git("fake", &body);
+    let opts = options(&sb).env("PATH", path_with(&bin));
+    assert!(matches!(init_repo(&root, &opts), Err(InitError::Git(_))));
+    assert!(listing(&root).is_empty());
 }
 
 #[test]

@@ -52,7 +52,9 @@ fn refused_text(check: InitCheck) -> &'static str {
 
 /// Whether `dir` may become a new repository. A `.git` of its own, even a broken one, is
 /// `HasGitDir`; otherwise git is asked at `dir`, or at its nearest existing parent when `dir`
-/// is not made yet. Git refusing for another reason (an unsafe owner, say) is an error.
+/// is not made yet. Git refusing for another reason (an unsafe owner, say) is an error. Git's
+/// search stops at a filesystem boundary, so a folder on another mount inside a repository reads
+/// as `Ready`.
 pub fn init_check(dir: &Path, options: &GitOptions) -> Result<InitCheck, GitError> {
     match std::fs::symlink_metadata(dir.join(".git")) {
         Ok(_) => return Ok(InitCheck::HasGitDir),
@@ -82,16 +84,15 @@ pub fn init_check(dir: &Path, options: &GitOptions) -> Result<InitCheck, GitErro
 
 /// Make the existing folder `root` a repository: `.env` goes into its `.gitignore` first, then
 /// `git init` runs on the configured `init.defaultBranch`, or `main` when none is set. Nothing
-/// is committed. Anything but [`InitCheck::Ready`] is `Refused` with nothing written; a git
-/// that fails partway leaves what it made, since whose files those are cannot be proven.
+/// is committed. Anything but [`InitCheck::Ready`] is `Refused`, and a setting git cannot read
+/// is an error, both with nothing written; a git that fails partway leaves what it made, since
+/// whose files those are cannot be proven.
 pub fn init_repo(root: &Path, options: &GitOptions) -> Result<Initialized, InitError> {
     check_root(root)?;
     match init_check(root, options)? {
         InitCheck::Ready => {}
         other => return Err(InitError::Refused(other)),
     }
-    let gitignore_added =
-        crate::collection::add_dotenv_rule(&root.join(".gitignore")).map_err(GitError::Io)?;
     let args = ["config", "--get", "init.defaultBranch"];
     let lookup = run::git(&args, root, options)?;
     // Exit 1 means unset; anything else that is not success is a config git cannot read.
@@ -100,6 +101,8 @@ pub fn init_repo(root: &Path, options: &GitOptions) -> Result<Initialized, InitE
         Some(1) => &["init.defaultBranch=main"],
         _ => return Err(lookup.failed(&args).into()),
     };
+    let gitignore_added =
+        crate::collection::add_dotenv_rule(&root.join(".gitignore")).map_err(GitError::Io)?;
     let args = ["init", "-q"];
     let out = run::git_write(&args, config, root, options)?;
     if !out.status.success() {
