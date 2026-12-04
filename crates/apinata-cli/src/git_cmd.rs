@@ -1,14 +1,16 @@
-//! `apinata git status`, `diff`, `clone`, `branches`, `switch`, `commit`, `pull` and `push`: print
-//! what core reports about a collection's changes and branches, clone repositories with progress,
-//! commit, and fast-forward or push the current branch. Nothing here runs git itself.
+//! `apinata git status`, `diff`, `clone`, `branches`, `switch`, `delete-branch`, `commit`, `pull`
+//! and `push`: print what core reports about a collection's changes and branches, clone
+//! repositories with progress, delete a local branch, commit, and fast-forward or push the
+//! current branch. Nothing here runs git itself.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 use apinata_core::{
-    CancelFlag, CloneError, CloneProgress, CloneRequest, FetchError, FileDiff, FileStatus,
-    GitOptions, GitState, LineKind, RemoteBranch, RepoStatus, SwitchError, SyncError, Upstream,
+    CancelFlag, CloneError, CloneProgress, CloneRequest, DeleteError, FetchError, FileDiff,
+    FileStatus, GitOptions, GitState, LineKind, RemoteBranch, RepoStatus, SwitchError, SyncError,
+    Upstream,
 };
 use serde::Serialize;
 
@@ -32,6 +34,11 @@ pub fn run(args: &GitArgs) -> ExitCode {
             json,
         } => branches(path.as_deref(), collection.as_deref(), *fetch, *json),
         GitAction::Switch { branch, collection } => switch(branch, collection.as_deref()),
+        GitAction::DeleteBranch {
+            name,
+            force,
+            collection,
+        } => delete_branch(name, *force, collection.as_deref()),
         GitAction::Commit {
             message,
             all,
@@ -154,6 +161,9 @@ fn with_interrupt<T: Send + 'static>(
 
 /// Exit code of a run ended by Ctrl+C.
 const EXIT_CANCELLED: u8 = 130;
+
+/// The exit code of a delete-branch that git or core refused.
+const EXIT_REFUSED: u8 = 1;
 
 fn clone(url: &str, dir: Option<&Path>) -> ExitCode {
     let (parent, name) = match clone_target(url, dir) {
@@ -378,6 +388,40 @@ fn switch(wanted: &str, collection: Option<&Path>) -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+/// Delete local branch `name`. Core refuses an unmerged branch with its tip; `--force` confirms
+/// exactly that tip, so a branch that moves in between is still refused.
+fn delete_branch(name: &str, force: bool, collection: Option<&Path>) -> ExitCode {
+    let root = match collection_arg::with_hint(
+        trust::collection_root(collection),
+        "pass the collection with --collection <DIR>",
+    ) {
+        Ok(root) => root,
+        Err(e) => return usage(&e),
+    };
+    let opts = GitOptions::new();
+    let mut result = apinata_core::delete_branch(&root, name, None, &opts);
+    if force && let Err(DeleteError::NotMerged { tip }) = &result {
+        let tip = tip.clone();
+        result = apinata_core::delete_branch(&root, name, Some(&tip), &opts);
+    }
+    match result {
+        Ok(done) => {
+            outln!("Deleted branch {} (was {})", done.branch, short(&done.tip));
+            ExitCode::SUCCESS
+        }
+        Err(DeleteError::NotMerged { .. }) => {
+            eprintln!(
+                "error: {name} has commits that are on no other branch; pass --force to delete it anyway"
+            );
+            ExitCode::from(EXIT_REFUSED)
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(EXIT_REFUSED)
         }
     }
 }
