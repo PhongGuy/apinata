@@ -4282,6 +4282,7 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || matches!(s.timeout, Timeout::Millis(_))
         || s.verify_tls != d.verify_tls
         || s.http_version != d.http_version
+        || s.disable_cookies
 }
 
 // The method slot of a WebSocket request: a fixed tag, since it has no method to pick.

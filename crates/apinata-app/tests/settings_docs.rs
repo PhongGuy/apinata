@@ -621,3 +621,20 @@ fn a_custom_timeout_is_typed_in_seconds(cx: &mut TestAppContext) {
         Some(TIMEOUT_ZERO_NOTE)
     );
 }
+
+#[gpui_kit::test]
+fn the_cookie_jar_checkbox_is_labelled_and_sends_the_setting(cx: &mut TestAppContext) {
+    let (win, host, _s) = settings(cx, RequestSettings::new());
+    let label = cx
+        .update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.within("set-row-disable-cookies").find("form-label");
+            row.label().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(label.as_deref(), Some("Don't use the cookie jar"));
+    click(cx, win, "set-disable-cookies");
+    let mut want = RequestSettings::new();
+    want.disable_cookies = true;
+    assert_eq!(last(cx, &host), want);
+}
