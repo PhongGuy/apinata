@@ -364,8 +364,8 @@ impl RequestFile {
         if url == self.url() {
             return;
         }
-        // A WebSocket request keeps no params of its own, so only the URL is written.
-        if self.kind() == RequestKind::Websocket {
+        // A socket request keeps no params of its own, so only the URL is written.
+        if self.kind().is_socket() {
             return self.write_url(url);
         }
         let params = derive_params(&url, &self.params());
@@ -381,7 +381,7 @@ impl RequestFile {
             return;
         }
         let has_params = self.document().get(&[self.root_key(), "params"]).is_some();
-        if has_params && self.kind() != RequestKind::Websocket {
+        if has_params && !self.kind().is_socket() {
             let current = self.params();
             let derived = derive_params(&url, &current);
             if derived != derive_params(self.url(), &current) {
@@ -440,8 +440,8 @@ impl RequestFile {
     /// Set the root's `url` and `params` exactly as given, deriving neither from the other, so
     /// an import keeps its source's URL and params byte for byte.
     pub(crate) fn set_url_and_params(&mut self, url: String, params: &[Param]) {
-        // A WebSocket request keeps its URL edit; only params it cannot hold are refused.
-        if self.kind() == RequestKind::Websocket {
+        // A socket request keeps its URL edit; only params it cannot hold are refused.
+        if self.kind().is_socket() {
             if !params.is_empty() {
                 self.refuse_ws("params");
             }
@@ -451,22 +451,24 @@ impl RequestFile {
         self.write_url(url);
     }
 
-    /// `Ok` for HTTP and GraphQL requests; `WrongKind` naming `field` for a WebSocket one.
-    /// The early check a shell makes before an HTTP-only edit; it records nothing.
+    /// `Ok` for HTTP and GraphQL requests; `WrongKind` naming `field` for a WebSocket or
+    /// Socket.IO one. The early check a shell makes before an HTTP-only edit; it records nothing.
     pub fn http_only(&self, field: &str) -> Result<(), EditError> {
-        match self.kind() {
-            RequestKind::Websocket => Err(EditError::WrongKind {
+        let kind = self.kind();
+        if kind.is_socket() {
+            return Err(EditError::WrongKind {
                 field: field.to_owned(),
-                kind: RequestKind::Websocket,
-            }),
-            _ => Ok(()),
+                kind,
+            });
         }
+        Ok(())
     }
 
-    /// On a WebSocket request, record `field` as refused so the next save fails, and say so.
+    /// On a WebSocket or Socket.IO request, record `field` as refused so the next save fails,
+    /// and say so.
     pub(crate) fn refuse_ws(&mut self, field: &'static str) -> bool {
         let kind = self.kind();
-        let refused = kind == RequestKind::Websocket;
+        let refused = kind.is_socket();
         if refused {
             self.document_mut().refuse(field, kind);
         }

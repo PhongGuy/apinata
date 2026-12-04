@@ -9,7 +9,6 @@ mod text;
 
 use super::{ExportNote, HtmlExport, HtmlOptions};
 use crate::collection::{Collection, Folder};
-use crate::request::RequestKind;
 use crate::resolve::is_pass_through;
 use crate::sequence::sort_by_name_then_seq;
 use parts::{auth_line, credential_notes, kv_table, method_badge};
@@ -118,10 +117,7 @@ impl Walk<'_> {
                 credential_notes(&headers, &path.join(" / "), &mut self.notes);
             }
             // Only rendered children open a nested list; a folder of opaque items has none.
-            let rendered = sub
-                .requests()
-                .iter()
-                .any(|r| r.kind() != RequestKind::Websocket);
+            let rendered = sub.requests().iter().any(|r| !r.kind().is_socket());
             if sub.folders().is_empty() && !rendered {
                 self.folder(sub, &trail, &path);
                 self.nav.push_str("</li>\n");
@@ -133,9 +129,9 @@ impl Walk<'_> {
             self.main.push_str("</section>\n");
         }
         for req in folder.requests() {
-            if req.kind() == RequestKind::Websocket {
+            if req.kind().is_socket() {
                 self.notes
-                    .push(super::skipped_item_note(path, req.name(), "websocket"));
+                    .push(super::skipped_item_note(path, req.name(), req.root_key()));
                 continue;
             }
             position += 1;
