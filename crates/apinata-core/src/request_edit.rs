@@ -171,13 +171,23 @@ impl RequestFile {
             .map(|(key, _)| key)
             .collect();
         for (key, value) in settings.changes_from(&self.settings()) {
+            let saved_node = saved_block.as_ref().and_then(|block| block.get(key));
+            // A key back at its saved meaning gets its saved node back, so a hand-written
+            // default survives being toggled away and back.
+            if value.is_none()
+                && !differs_from_saved.contains(&key)
+                && let Some(node) = saved_node
+            {
+                self.document_mut()
+                    .set(&["settings", key], node.clone(), edit_settings::ORDER);
+                continue;
+            }
             // An inherited value has no key, and a block it leaves empty goes with it.
             let Some(value) = value else {
                 self.document_mut().remove(&["settings", key]);
                 self.document_mut().remove_if_empty(&["settings"]);
                 continue;
             };
-            let saved_node = saved_block.as_ref().and_then(|block| block.get(key));
             let value = match saved_node {
                 _ if differs_from_saved.contains(&key) => value,
                 None => {

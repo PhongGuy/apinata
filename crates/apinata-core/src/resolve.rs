@@ -19,7 +19,7 @@ use crate::dynamic::{Generator, mock};
 use crate::edgegrid;
 use crate::edit::KeyValue;
 use crate::edit::omitted_names;
-use crate::edit::settings::{read_http_version, read_verify};
+use crate::edit::settings::{read_disable_cookies, read_http_version, read_verify};
 use crate::edit::{
     AsapSpec, AuthSpec, EdgeGridSpec, HawkSpec, JwtAlgorithm, JwtPlacement, JwtSpec, OAuth1KeyKind,
     OAuth1Placement, OAuth1SignatureMethod, OAuth1Spec, OAuth2Spec, TokenPlacement, TokenSource,
@@ -145,6 +145,8 @@ struct Settings {
     verify_tls: Option<bool>,
     /// The request's own HTTP version; `None` follows the executor's default.
     http_version: Option<HttpVersionPolicy>,
+    /// The request keeps the cookie jar out of every hop.
+    disable_cookies: bool,
 }
 
 /// Something in the request that Apinata does not honour.
@@ -191,6 +193,7 @@ impl fmt::Display for Warning {
             Warning::SettingIgnored(key) => {
                 let fallback = match *key {
                     "verifySsl" => "certificates are verified",
+                    "disableCookies" => "the cookie jar is not used",
                     _ => "the default is used",
                 };
                 return write!(
@@ -367,6 +370,11 @@ impl ResolvedRequest {
     /// The request's own HTTP version; `None` follows the executor's default.
     pub fn http_version(&self) -> Option<HttpVersionPolicy> {
         self.settings.http_version
+    }
+
+    /// Whether this request neither sends the jar's cookies nor stores its own.
+    pub fn cookies_disabled(&self) -> bool {
+        self.settings.disable_cookies
     }
 
     /// The default headers this request switches off, from `settings.omitHeaders`, trimmed.
@@ -1106,6 +1114,7 @@ pub(crate) fn token_request(
             omit_headers: Vec::new(),
             verify_tls: own.verify_tls,
             http_version: None,
+            disable_cookies: false,
         },
         warnings: Vec::new(),
         sensitive_values,
@@ -1204,6 +1213,7 @@ pub(crate) fn script_request(
             omit_headers: Vec::new(),
             verify_tls: None,
             http_version: None,
+            disable_cookies: false,
         },
         warnings: Vec::new(),
         sensitive_values,
@@ -2611,6 +2621,7 @@ fn settings(block: Option<&Value>, default: Option<Duration>) -> Settings {
             TlsVerify::Off => Some(false),
         },
         http_version: read_http_version(get("httpVersion")).0,
+        disable_cookies: read_disable_cookies(get("disableCookies")).0,
     }
 }
 
@@ -2666,6 +2677,9 @@ fn warnings(req: &RequestFile, defaults: &Defaults<'_>, settings: &Settings) -> 
     }
     if read_http_version(key("httpVersion")).1 {
         warnings.push(Warning::SettingIgnored("httpVersion"));
+    }
+    if read_disable_cookies(key("disableCookies")).1 {
+        warnings.push(Warning::SettingIgnored("disableCookies"));
     }
     warnings
 }
