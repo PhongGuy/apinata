@@ -119,6 +119,15 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         let message = error.map_or("not a request file", |e| e.message());
         return Err((EXIT_USAGE, format!("{}: {message}", args.path.display())));
     };
+    if file.kind() == RequestKind::SocketIo {
+        return Err((
+            EXIT_USAGE,
+            format!(
+                "{} is a Socket.IO request, not a WebSocket request; Socket.IO requests cannot be sent yet",
+                args.path.display()
+            ),
+        ));
+    }
     if file.kind() != RequestKind::Websocket {
         let word = apinata_core::shell_word(&args.path.to_string_lossy());
         return Err((
