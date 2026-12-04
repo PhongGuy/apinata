@@ -1513,6 +1513,10 @@ New collection, Import collection and Import environment. Secret values you
 enter are kept in the system keychain, never in the collection files. Check for
 updates looks for a newer release.
 
+Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
+it runs. Enter in the URL field sends it too, but leaves a running request alone;
+when the variable list is open, Enter picks the variable instead.
+
 New collection fills the folder you choose when it is empty, or holds only
 `.git`, `.gitignore`, `.gitattributes` or `.DS_Store` (what a fresh repository or a
 file manager leaves behind). A folder with any other entry is refused.
@@ -1566,14 +1570,15 @@ before anything is sent and names the request; Delay is locked while Parallel
 is above 1, and a row whose cookie changes the requests sent alongside it could
 not see says so.
 
-A WebSocket request opens in its own tab. Connect, or Ctrl+Enter, opens the
-connection, and Disconnect, or Escape, closes it. While it is open, Send sends the
+A WebSocket request opens in its own tab. Connect, Ctrl+Enter, or Enter in the
+URL field opens the connection, and Disconnect, or Escape, closes it. While it is open, Send sends the
 selected saved message, Send all sends every message in order, and the box under
 the log sends the text you type. The log keeps the most recent messages, with a
 search field above it. A row expands to the message, pretty-printed when it is
 JSON, and a binary message shows as hex. A badge beside the search shows the
 connection's state, and the status bar repeats it as "WebSocket: <state>". While
-it is open, Ctrl+Enter sends the selected message again.
+it is open, Ctrl+Enter sends the selected message again; Enter in the URL field does
+not.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
