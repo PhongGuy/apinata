@@ -38,7 +38,7 @@ impl DraftSnapshot {
         };
         for (name, value) in self.root_mut().iter_mut() {
             match value {
-                Value::Mapping(request) if name.as_str() == Some(key.as_str()) => {
+                Value::Mapping(request) if name.as_str() == Some(key) => {
                     for (field, v) in request.iter_mut() {
                         match (field.as_str(), v) {
                             (Some("url"), Value::String(url)) => apply(url, Reading::Request),

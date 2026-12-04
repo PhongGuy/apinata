@@ -105,14 +105,17 @@ impl DraftSnapshot {
         &mut self.root
     }
 
-    /// The key of the request mapping: the type `info.type` names when a mapping sits under
-    /// it, so `graphql`, `websocket` and any later type are found, else `http`.
-    pub(crate) fn request_key(&self) -> String {
-        match self.root.get("info").and_then(|i| i.get("type")) {
-            Some(Value::String(k)) if self.root.get(k.as_str()).is_some_and(Value::is_mapping) => {
-                k.clone()
-            }
-            _ => "http".to_owned(),
+    /// The key of the request mapping: `graphql` or `websocket` when `info.type` names one and
+    /// its mapping is present, else `http`, as the request is dispatched.
+    pub(crate) fn request_key(&self) -> &'static str {
+        let key = match self.root.get("info").and_then(|i| i.get("type")) {
+            Some(Value::String(k)) if k == "graphql" => "graphql",
+            Some(Value::String(k)) if k == "websocket" => "websocket",
+            _ => return "http",
+        };
+        match self.root.get(key).is_some_and(Value::is_mapping) {
+            true => key,
+            false => "http",
         }
     }
 }
@@ -213,5 +216,29 @@ fn blank(value: &mut Value) {
     };
     if !keep {
         *value = Value::String(String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A type the request is not dispatched on, such as a top-level key's name, is sent as http,
+    // so the http mapping is the one masked.
+    #[test]
+    fn an_unknown_type_still_masks_the_http_mapping() {
+        for kind in ["info", "runtime"] {
+            let json = format!(
+                r#"{{"info":{{"type":"{kind}"}},"runtime":{{}},"http":{{"url":"http://user:secret@127.0.0.1/x","headers":[{{"name":"Authorization","value":"Bearer abc"}}]}}}}"#
+            );
+            let mut snap = DraftSnapshot {
+                root: serde_json::from_str(&json).expect("json"),
+            };
+            snap.drop_url_passwords();
+            snap.mask_credentials_by_name();
+            let out = snap.to_json();
+            assert!(!out.contains("secret"), "{kind}: {out}");
+            assert!(!out.contains("abc"), "{kind}: {out}");
+        }
     }
 }
