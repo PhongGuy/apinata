@@ -3,6 +3,7 @@
 
 mod auth;
 mod body;
+mod env;
 mod model;
 mod template;
 mod tests;
@@ -37,8 +38,12 @@ pub(crate) fn parse_thunder_environments(
 ) -> Result<Vec<ImportedEnvironment>, DocumentError> {
     match loaded.value {
         Value::Array(_) => Err(database("environment")),
-        _ => Err(DocumentError::Unsupported {
-            found: "Thunder Client environment; it is not imported yet".to_owned(),
+        env @ Value::Object(_) => Ok(vec![env::environment(
+            env,
+            &mut Budget::new(NOTE_BYTES, ENTRIES),
+        )?]),
+        _ => Err(DocumentError::Invalid {
+            message: "not a Thunder Client environment export".to_owned(),
         }),
     }
 }

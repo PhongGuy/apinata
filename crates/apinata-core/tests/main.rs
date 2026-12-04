@@ -324,6 +324,7 @@ mod import_scripts_write;
 mod import_secrets;
 mod import_secrets_edges;
 mod import_thunder;
+mod import_thunder_env;
 mod import_unstored;
 mod import_update_apply;
 mod import_update_baseline;
