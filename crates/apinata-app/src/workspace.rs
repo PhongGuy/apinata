@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use apinata_core::import::ImportedRequest;
+use apinata_core::import::{
+    ImportReport, ImportedEnvironment, ImportedRequest, add_global_environment,
+};
 use apinata_core::team::{
     Block, ConflictCopies, EventsConfig, EventsEnd, Identity, Role, TeamAuth, TeamConfig,
     TeamNotice, TeamState, TeamStatus, TeamSync, follow_events,
@@ -250,6 +252,13 @@ pub enum GlobalOp {
         /// The variables to remove.
         names: Vec<String>,
     },
+    /// Add an imported environment as a new global one, its secret values stored.
+    Import {
+        /// The parsed environment.
+        env: Box<ImportedEnvironment>,
+        /// Receives the import's report once it is written.
+        reply: async_channel::Sender<ImportReport>,
+    },
 }
 
 // Save's secret values are plaintext, so only their variable names are printed.
@@ -296,6 +305,9 @@ impl std::fmt::Debug for GlobalOp {
                 .field("name", name)
                 .field("names", names)
                 .finish(),
+            GlobalOp::Import { env, .. } => (f.debug_struct("Import"))
+                .field("name", &env.name)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -369,6 +381,10 @@ impl GlobalOp {
                     let warnings: Vec<String> = warnings.iter().map(text).collect();
                     return Err(warnings.join("; "));
                 }
+            }
+            GlobalOp::Import { env, reply } => {
+                let (_, report) = add_global_environment(&mut globals, env, store).map_err(text)?;
+                let _ = reply.try_send(report);
             }
         }
         GlobalEnvironments::open(dir).map_err(text)

@@ -27,7 +27,7 @@ mod write;
 pub(crate) mod yaml_prepass;
 
 pub use curl::{CurlError, CurlSyntax, ParsedCurl, parse_curl};
-pub use environment::add_environment;
+pub use environment::{add_environment, add_global_environment};
 pub use fetch::{FetchError, SourceFetch, default_import_name, fetch_source};
 pub use format::{
     CollectionFormat, CollectionOptions, EnvironmentFormat, FormatError, GroupBy, ImportBundle,

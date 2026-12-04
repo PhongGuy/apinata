@@ -1729,14 +1729,25 @@ Environments from Postman and Hoppscotch go into an existing collection:
 apinata import environment staging.json --collection ./my-api
 ```
 
+With `--global` each file becomes a new global environment instead. A Postman
+globals file is named after its `name`, or `Globals` when it has none; a name
+that is taken gets a suffix and a note, and nothing is merged into an existing
+environment. Secret values go to the keychain, and disabled variables stay
+disabled. In the app, use Import… in the global environments dialog's "…" menu:
+
+```sh
+apinata import environment workspace.postman_globals.json --global
+```
+
 A Postman data export (Settings, Export data) comes in whole. Give the zip, the
 folder it unzips to, or that folder's `archive.json`; in the app, choose it in
 Import collection or drop it on the window. Each Postman collection becomes its
 own collection, and each gets a copy of every exported environment, with secret
-values kept in the keychain. Postman exports globals separately, and a globals
-file found in the export is listed as not imported. The zip is read in memory
-and never unpacked; one over 256 MiB, with more than 10,000 files or 512 MiB of
-content, is refused. An entry that cannot be read is skipped, the rest is still
+values kept in the keychain. The export's globals become a new global
+environment, as `import environment --global` adds one, and `--no-globals`
+leaves them out; without a profile directory they are listed as not imported.
+The zip is read in memory and never unpacked; one over 256 MiB, with more than
+10,000 files or 512 MiB of content, is refused. An entry that cannot be read is skipped, the rest is still
 written, and each skipped entry is listed on stderr as `not imported:` with its
 reason; the command then exits 3:
 

@@ -10,6 +10,17 @@ use crate::js;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// The name of imported globals whose file names none.
+const GLOBALS_NAME: &str = "Globals";
+
+/// Whether `root` declares Postman's globals scope, in its plural or singular spelling.
+pub(crate) fn is_globals_scope(root: &Value) -> bool {
+    matches!(
+        root.get("_postman_variable_scope").and_then(Value::as_str),
+        Some("globals" | "global")
+    )
+}
+
 /// One kept `values` entry before secret deduplication.
 struct Row {
     index: usize,
@@ -19,14 +30,19 @@ struct Row {
     has_value: bool,
 }
 
-/// Read a Postman environment export. Entries whose key and value are both null are skipped;
-/// of secrets sharing a name only one is kept, preferring the first with a value. Fails on
-/// invalid JSON, a blank or missing name, or `values` (or an entry's key) of the wrong type.
+/// Read a Postman environment or globals export; unnamed globals are named `Globals`. Entries
+/// whose key and value are both null are skipped; of secrets sharing a name only one is kept,
+/// preferring the first with a value. Fails on invalid JSON, an environment's blank or missing
+/// name, or `values` (or an entry's key) of the wrong type.
 pub fn parse_postman_environment(json: &[u8]) -> Result<ImportedEnvironment, PostmanError> {
     let root: Value =
         serde_json::from_slice(json).map_err(|e| super::json_parse_error(json, &e))?;
-    let name = coerce_env_name(root.get("name"))
-        .ok_or_else(|| invalid("the environment has no valid name"))?;
+    // Postman's globals carry no name of their own in some exports.
+    let name = match coerce_env_name(root.get("name")) {
+        Some(name) => name,
+        None if is_globals_scope(&root) => GLOBALS_NAME.to_owned(),
+        None => return Err(invalid("the environment has no valid name")),
+    };
     let entries = match root.get("values") {
         None => &[][..],
         Some(Value::Array(entries)) => entries.as_slice(),

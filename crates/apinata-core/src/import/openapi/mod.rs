@@ -199,6 +199,7 @@ pub(crate) fn parse_openapi_with(
     Ok(vec![ImportBundle {
         collection,
         environments,
+        globals: Vec::new(),
     }])
 }
 

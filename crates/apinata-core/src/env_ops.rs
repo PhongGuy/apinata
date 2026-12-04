@@ -415,6 +415,10 @@ impl EnvHost for Collection {
     fn env_secret_key(&self, env: &str, var: &str) -> SecretKey {
         self.secret_key(env, var)
     }
+
+    fn env_file_label(&self, env: &str) -> String {
+        format!("{ENVIRONMENTS_DIR}/{env}.yml")
+    }
 }
 
 /// The owner of a directory of environment files: a collection's `environments/` or the
@@ -428,6 +432,8 @@ pub(crate) trait EnvHost {
     fn envs_mut(&mut self) -> &mut Vec<Environment>;
     /// Where the secret value of `var` in environment `env` is stored.
     fn env_secret_key(&self, env: &str, var: &str) -> SecretKey;
+    /// How an import note names environment `env`'s file.
+    fn env_file_label(&self, env: &str) -> String;
 
     /// Whether this host holds the global environments rather than a collection's.
     fn is_global(&self) -> bool {

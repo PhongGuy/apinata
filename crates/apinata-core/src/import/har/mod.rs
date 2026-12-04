@@ -115,6 +115,7 @@ fn parse_with_limits(
     Ok(vec![ImportBundle {
         collection,
         environments: creds.environment().into_iter().collect(),
+        globals: Vec::new(),
     }])
 }
 

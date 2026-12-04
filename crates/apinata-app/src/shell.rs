@@ -4008,20 +4008,24 @@ async fn place_bundles(
     store: Arc<dyn apinata_core::SecretStore>,
     cx: &mut AsyncWindowContext,
 ) {
-    let Ok(reply) = this.update(cx, |_, cx| {
-        cx.prompt_for_paths(PathPromptOptions {
+    let Ok((reply, globals)) = this.update(cx, |this, cx| {
+        let globals = this.workspace.read(cx).global_dir().map(Path::to_path_buf);
+        let reply = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Import into".into()),
-        })
+        });
+        (reply, globals)
     }) else {
         return;
     };
     let Some(parent) = crate::file_dialog::picked_one(reply, "import collections", cx).await else {
         return;
     };
-    let job = cx.background_spawn(async move { write_bundles(&bundles, &parent, &*store) });
+    let job = cx.background_spawn(async move {
+        write_bundles(&bundles, &parent, globals.as_deref(), &*store)
+    });
     let (roots, report, error) = job.await;
     let _ = this.update_in(cx, |this, window, cx| {
         this.landed(roots, report, error, window, cx)
@@ -4050,8 +4054,8 @@ pub fn parse_bundles_grouped(
 }
 
 /// Reads the Postman data export at `path` into one bundle per collection. Entries left out ride
-/// on the first collection's notes, so the import report lists them; an export with no
-/// collection to import is a failure naming what was left out.
+/// on the first collection's notes, so the import report lists them, and the globals on its
+/// `globals`; an export with no collection to import is a failure naming what was left out.
 pub fn parse_export(path: &Path) -> Result<Vec<ImportBundle>, String> {
     let export = apinata_core::import::parse_postman_export(path)
         .map_err(|e| crate::ui::plain_quotes(&e.to_string()))?;
@@ -4059,6 +4063,7 @@ pub fn parse_export(path: &Path) -> Result<Vec<ImportBundle>, String> {
     match bundles.first_mut() {
         Some(first) => {
             first.collection.unwritten.extend(export.skipped);
+            first.globals = export.globals;
             Ok(bundles)
         }
         None => {
@@ -4116,12 +4121,13 @@ const ENVIRONMENT_FILE: &str = "This is an environment file, not a collection. T
 // Each written root, in order.
 pub(crate) type Written = Vec<PathBuf>;
 
-// Writes `bundles` in order into `parent`, stopping at the first failure. Answers the roots
-// written, their merged report (none if nothing landed), and the failure naming what was not
-// written.
+// Writes `bundles` in order into `parent`, stopping at the first failure, then their globals
+// into the `globals` directory. Answers the roots written, their merged report (none if nothing
+// landed), and the failure naming what was not written.
 pub(crate) fn write_bundles(
     bundles: &[ImportBundle],
     parent: &Path,
+    globals: Option<&Path>,
     store: &dyn apinata_core::SecretStore,
 ) -> (Written, Option<ImportReport>, Option<String>) {
     let mut roots = Vec::new();
@@ -4146,7 +4152,37 @@ pub(crate) fn write_bundles(
             }
         }
     }
-    (roots, Some(merged), None)
+    let error = write_globals(bundles, globals, store, &mut merged);
+    (roots, Some(merged), error)
+}
+
+// Each global environment the bundles carry becomes a new one in `dir`; the failure, if any,
+// names what was not written.
+fn write_globals(
+    bundles: &[ImportBundle],
+    dir: Option<&Path>,
+    store: &dyn apinata_core::SecretStore,
+    merged: &mut ImportReport,
+) -> Option<String> {
+    let envs: Vec<_> = bundles.iter().flat_map(|b| &b.globals).collect();
+    let first = envs.first()?;
+    let Some(dir) = dir else {
+        return Some(
+            "Global environments are unavailable here, so the globals were not imported."
+                .to_owned(),
+        );
+    };
+    let mut globals = match apinata_core::GlobalEnvironments::open(dir) {
+        Ok(globals) => globals,
+        Err(e) => return Some(format!("{}: {e}", first.name)),
+    };
+    for env in envs {
+        match apinata_core::import::add_global_environment(&mut globals, env, store) {
+            Ok((_, report)) => merged.merge(report),
+            Err(e) => return Some(format!("{}: {e}", env.name)),
+        }
+    }
+    None
 }
 
 /// Closes the collection at `root` through the confirm flow shared by the sidebar menu's
