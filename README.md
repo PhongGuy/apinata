@@ -231,7 +231,9 @@ Because the files live in git, the app and the CLI show what changed since the
 last commit (`apinata git status`, `apinata git diff`). The CLI also commits,
 pulls and pushes (`apinata git commit`, `apinata git pull`, `apinata git
 push`), an AI assistant can commit through the MCP server, and the app can
-clone a repository, switch its branches, and pull and push.
+clone a repository, switch its branches, and pull and push. A collection not
+yet in git becomes a repository in one step (`apinata git init`, or Initialise
+git repository in the app), with `.env` already ignored.
 
 ### One core, three thin shells
 
