@@ -123,6 +123,15 @@ remote and tracks it from then on:
 apinata git push --set-upstream origin --collection ./my-api
 ```
 
+`apinata git delete-branch NAME` deletes a local branch. It refuses the branch
+you are on, a branch checked out in another worktree, and a branch with commits
+that are on no other branch; `--force` deletes that last kind anyway, as long as
+the branch has not moved since the refusal. Refusals exit 1:
+
+```sh
+apinata git delete-branch old-topic --collection ./my-api
+```
+
 `apinata git commit -m <MESSAGE>` commits locally and prints the new short id
 and subject (`--json` prints `{"short_id", "subject"}`). Name files or folders
 relative to the working directory to stage them first, or pass `--all` for the
@@ -530,7 +539,7 @@ the command never exits with that code.
 | `trust` | done | - | - | any failure |
 | `gen` | printed | - | - | usage, collection or resolve error |
 | `graphql` | printed or written | the server answered without a schema (an error status, not JSON, GraphQL errors), a syntax error, a validation error, or `fmt --check` found a change | the request or its token fetch errored (no response) | usage, collection or resolve error, not a GraphQL request, the file could not be written, or an unreadable query or schema file |
-| `git` | printed, or no git or no repository (a note on stderr; `commit`, `pull` and `push` fail instead) | - | - | git failed (for `commit`, also a hook refusing or nothing staged; for `commit`, `pull` and `push`, also no git or repository), the file is not a request file or is outside the collection, or a usage or collection error; for `clone`, a bad URL or folder name, or the folder exists |
+| `git` | printed, or no git or no repository (a note on stderr; `commit`, `pull` and `push` fail instead) | `delete-branch` refused or git failed to delete | - | git failed (for `commit`, also a hook refusing or nothing staged; for `commit`, `pull` and `push`, also no git or repository), the file is not a request file or is outside the collection, or a usage or collection error; for `clone`, a bad URL or folder name, or the folder exists |
 | `import` | imported (notes go to stderr) | - | - | the import failed |
 | `export` | exported (notes go to stderr) | - | - | the export failed |
 | `convert` | converted, planned (`--dry-run`) or declined | - | - | the conversion failed |
@@ -1541,6 +1550,14 @@ The same dialog has Pull, which fetches and fast-forwards the current branch,
 and Push, which pushes it to its upstream; the command palette has them as Pull
 from remote and Push to remote. A branch that is not on the remote yet offers
 Publish to followed by the remote's name instead.
+
+Each local branch in Switch branch, except the current one, has a delete
+button, and Delete or Backspace on a focused row does the same. It asks first;
+a branch with commits that are on no other branch asks again, since those
+commits would be lost, with Cancel as the default. After a delete the dialog
+shows the branch's old commit with a Restore button, which puts it back with its
+upstream. When the list has both local and remote branches, All, Local and
+Remote above it narrow the list, together with the text filter.
 
 When a pull renames a secret variable, its stored value stays under the old
 name, and a notice offers Review (a team collection lists them in its Team sync
