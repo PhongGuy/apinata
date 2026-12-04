@@ -312,9 +312,9 @@ impl WsModel {
         self.attempt
     }
 
-    /// Whether the model holds a session.
+    /// Whether the model holds a session, directly or through its send queue.
     pub fn has_session(&self) -> bool {
-        self.session.is_some()
+        self.session.is_some() || self.queue.is_some()
     }
 
     /// Adds a batch of the current session's events to the log and follows its opening and close.
@@ -580,8 +580,10 @@ async fn pump(this: WeakEntity<WsModel>, session: Arc<WsSession>, attempt: u64, 
         let batch = session.events_since(next);
         if this.update(cx, |m, cx| m.absorb(&batch, cx)).is_err() || closed {
             let _ = this.update(cx, |m, _| {
+                // The send queue holds the session too, so both go for its ring to be freed.
                 if m.attempt == attempt {
                     m.session = None;
+                    m.drop_queue();
                 }
             });
             return;
