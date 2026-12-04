@@ -279,7 +279,10 @@ impl Render for BrokenView {
                 .test_support()
                 .w(gpui_kit::rems(16.))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.end_rename(window, cx)))
-                .child(Input::new(input).xsmall())
+                .child(ui::padded_input(
+                    Input::new(input).xsmall().bg(ui::field_fill(false, cx)),
+                    input,
+                ))
                 .into_any_element(),
             None => div()
                 .text_size(style::TEXT_TITLE)
