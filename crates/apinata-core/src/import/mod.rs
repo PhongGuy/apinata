@@ -202,6 +202,8 @@ pub struct ImportedRequest {
     pub vars: Vec<Variable>,
     /// Variables set from the response after it arrives; empty leaves the file's own.
     pub post_response_vars: Vec<crate::PostResponseVar>,
+    /// Declarative assertions on the response; empty leaves the file's own.
+    pub assertions: Vec<crate::Assertion>,
     /// Tags, in order; empty leaves the file's own.
     pub tags: Vec<String>,
     /// Scripts; blank ones leave the file's own.

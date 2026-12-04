@@ -151,6 +151,7 @@ pub(super) fn map(
         tags: Vec::new(),
         post_response_vars: Vec::new(),
         secrets: Vec::new(),
+        assertions: Vec::new(),
         examples: Vec::new(),
     };
     let item = ImportedRequestItem {

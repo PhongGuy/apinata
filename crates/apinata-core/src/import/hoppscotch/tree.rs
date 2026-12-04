@@ -382,6 +382,7 @@ fn request_members(
         vars: vars.into_iter().map(to_variable).collect(),
         tags: Vec::new(),
         post_response_vars: Vec::new(),
+        assertions: Vec::new(),
         secrets: Vec::new(),
         examples: Vec::new(),
     })

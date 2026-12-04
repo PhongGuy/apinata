@@ -148,3 +148,35 @@ fn omitted_headers_are_written_and_an_empty_list_keeps_the_files_own() {
         .expect("applies");
     assert_eq!(file.omitted_headers(), ["user-agent"]);
 }
+
+#[test]
+fn assertions_are_written_and_none_leave_the_file_own() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut collection = Collection::create(&dir.path().join("c"), "c").expect("create");
+    let path = collection
+        .create_request(&ItemPath::root(), "r")
+        .expect("request");
+    let file = collection.request_mut(&path).expect("loaded");
+    let mut r = ImportedRequest::new("GET", "https://x");
+    r.assertions = vec![
+        apinata_core::Assertion::new("res.status", "eq", Some("200".into())),
+        apinata_core::Assertion::new("res.body", "isJson", None),
+    ];
+    r.apply_to(file).expect("applies");
+    let written: Vec<(String, String)> = file
+        .assertions()
+        .iter()
+        .map(|a| (a.expression().to_owned(), a.operator().to_owned()))
+        .collect();
+    assert_eq!(
+        written,
+        [
+            ("res.status".to_owned(), "eq".to_owned()),
+            ("res.body".to_owned(), "isJson".to_owned())
+        ]
+    );
+    ImportedRequest::new("GET", "https://x")
+        .apply_to(file)
+        .expect("applies");
+    assert_eq!(file.assertions().len(), 2);
+}
