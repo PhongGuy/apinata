@@ -35,7 +35,7 @@ pub const NO_MATCH: &str = "No branch matches the filter";
 pub const FILTER_AFTER: usize = 8;
 
 /// What the delete prompt says under its question.
-pub const DELETE_DETAIL: &str = "The commits stay on the remote or in other branches.";
+pub const DELETE_DETAIL: &str = "You can restore it from this dialog right after.";
 
 // Which rows the All / Local / Remote choice shows: a local row has a local branch, a remote
 // row a remote branch, tracked or not, so a tracking branch is both.
@@ -286,8 +286,9 @@ impl Render for BranchView {
                         this.picker.update(cx, |p, cx| p.switch(branch, cx));
                     }));
                 // Every local branch but the checked-out one can be deleted, from its button or
-                // with Delete or Backspace on its focused row.
-                let deletable = b.local.clone().filter(|_| !b.head);
+                // with Delete or Backspace on its focused row. Under Remote the row reads as the
+                // remote branch, so it offers no delete of the local one.
+                let deletable = b.local.clone().filter(|_| !b.head && kind != Kind::Remote);
                 let delete = deletable.clone().map(|name| {
                     let tip = format!("Delete branch {name}");
                     ui::icon_button(("branch-delete", ix), IconName::Trash, &tip, None, cx)
@@ -389,6 +390,7 @@ impl Render for BranchView {
             let restore = deleted.then(|| {
                 Button::new("branch-restore")
                     .solid_ring(cx)
+                    .small()
                     .key_context(ui::DIALOG_FOOTER_CONTEXT)
                     .label("Restore")
                     .lock(!idle, cx)
@@ -400,19 +402,26 @@ impl Render for BranchView {
                 true => cx.theme().foreground,
                 false => cx.theme().danger,
             };
-            v_flex()
+            // Restore rides at the right end of the notice's own line.
+            let line = h_flex()
+                .w_full()
                 .gap(SPACE_2)
+                .justify_between()
                 .child(
                     div()
                         .id("branch-notice")
                         .test_support()
+                        .min_w_0()
                         .aria_label(n.text().to_owned())
                         .text_color(color)
                         .child(n.text().to_owned()),
                 )
+                .children(restore);
+            v_flex()
+                .gap(SPACE_2)
+                .child(line)
                 .children(changes)
                 .children(publish)
-                .children(restore)
         });
         // Without a remote there is nothing to sync with, and the buttons say so up front.
         let no_remote = picker.lacks_remote();

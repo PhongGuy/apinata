@@ -917,3 +917,83 @@ fn a_repository_with_one_kind_has_no_kind_choice(cx: &mut TestAppContext) {
     open_dialog(cx, &r);
     assert!(!present(cx, r.win, "branch-kind"));
 }
+
+// Under Remote a tracking branch is labelled by its remote name, so a delete there would read
+// as deleting the remote branch; only rows labelled with the local name offer it.
+#[gpui_kit::test]
+fn the_remote_view_offers_no_delete(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    cx.update(apinata_app::keymap::init);
+    sb.git(
+        r.dir.path(),
+        &["branch", "-q", "--track", "topic", "origin/feature"],
+    );
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, "branch-kind-local");
+    assert!(present(cx, r.win, ("branch-delete", ix)), "Local offers it");
+    click(cx, &r, "branch-kind-remote");
+    assert!(present(cx, r.win, ("branch-row", ix)));
+    assert!(!present(cx, r.win, ("branch-delete", ix)));
+    key_on(cx, r.win, ("branch-row", ix), "delete");
+    assert!(
+        !confirm_open(cx),
+        "Delete on a remote-labelled row asks nothing"
+    );
+    assert!(has_branch(&sb, &r, "topic"));
+}
+
+#[gpui_kit::test]
+fn the_first_delete_prompt_says_the_branch_can_be_restored(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    unmerged_topic(&sb, &r);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, ("branch-delete", ix));
+    assert_eq!(
+        label_of(cx, &r, "confirm-detail"),
+        "You can restore it from this dialog right after."
+    );
+    answer_confirm(cx, "confirm-cancel");
+}
+
+// Restore is a small button at the right end of the notice's own line.
+#[gpui_kit::test]
+fn restore_sits_at_the_end_of_the_deleted_notice_line(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(r.dir.path(), &["branch", "topic"]);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "topic");
+    click(cx, &r, ("branch-delete", ix));
+    answer_confirm(cx, "confirm-delete");
+    wait_for(cx, "the branch to go", |cx| {
+        picker_idle(cx) && !has_branch(&sb, &r, "topic")
+    });
+    frame(cx, r.win);
+    cx.update_window(r.win, |_, w, cx| {
+        w.render_frame(cx);
+        let notice = w.find("branch-notice").bounds();
+        let button = w.find("branch-restore").bounds();
+        let body = w.find("branch-dialog").bounds();
+        assert!(
+            button.top() < notice.bottom() && notice.top() < button.bottom(),
+            "{button:?} shares a line with {notice:?}"
+        );
+        assert!(
+            button.left() >= notice.right(),
+            "{button:?} after {notice:?}"
+        );
+        assert!(
+            button.size.width * 2. < body.size.width,
+            "{button:?} is a small button in {body:?}"
+        );
+        assert!(
+            body.right() - button.right() <= gpui_kit::px(16.),
+            "{button:?} is right-aligned in {body:?}"
+        );
+    })
+    .unwrap();
+}
