@@ -285,8 +285,20 @@ pub(crate) fn create_collection(
     let parent = tempfile::tempdir().unwrap();
     let fresh = parent.path().join("Fresh");
     switcher_click(cx, s.win, "switcher-new-collection");
-    let answer = fresh.clone();
-    cx.simulate_new_path_selection(move |_| Some(answer));
+    let view = cx
+        .update(|cx| apinata_app::new_collection_dialog::current(cx))
+        .expect("the dialog is open");
+    let location = parent.path().to_path_buf();
+    cx.update_window(s.win, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_location(&location, w, cx);
+            v.set_name("Fresh", w, cx);
+        })
+    })
+    .unwrap();
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("new-collection-create", cx))
+        .unwrap();
     wait_real(cx, |cx| {
         s.ws.read_with(cx, |w, _| {
             w.collections().iter().any(|c| c.root() == fresh.as_path())

@@ -434,6 +434,7 @@ mod network_secrets_git_env;
 mod network_section;
 mod network_settings;
 mod new_collection_and_env_import;
+mod new_collection_dialog;
 mod oauth1_editor;
 mod oauth2_editor;
 mod oauth2_form;

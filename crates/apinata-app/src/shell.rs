@@ -1353,8 +1353,8 @@ impl Shell {
             .update(cx, |w, cx| w.new_draft_from_import(&root, request, cx));
     }
 
-    // Asks where the new collection goes, beside the current one or else in the home directory;
-    // the chosen directory's name is the collection's. A cancelled prompt does nothing.
+    // Opens the New collection dialog with its location beside the current collection, or else
+    // in the home directory.
     fn prompt_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = self
             .workspace
@@ -1363,28 +1363,7 @@ impl Shell {
             .and_then(|root| root.parent().map(Path::to_path_buf))
             .or_else(dirs::home_dir)
             .unwrap_or_default();
-        let reply = cx.prompt_for_new_path(&start, Some("New Collection"));
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(dir) = crate::file_dialog::picked(reply, "create a collection", cx).await
-            else {
-                return;
-            };
-            let job =
-                cx.background_spawn(async move { crate::save_draft::create_collection(&dir) });
-            let result = job.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(root) => this.open(root, window, cx),
-                Err(message) => {
-                    let text: SharedString = message.into();
-                    crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-                        dialog
-                            .title("Could not create collection")
-                            .description(text.clone())
-                    });
-                }
-            });
-        })
-        .detach();
+        crate::new_collection_dialog::open(&self.workspace, &start, window, cx);
     }
 
     /// `menu` in a div `app-menu-slot` that carries the menu's accessibility label, and its

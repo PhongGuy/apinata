@@ -108,13 +108,15 @@ fn switcher_import_prompts_for_a_file(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn switcher_new_prompts_for_a_new_directory(cx: &mut TestAppContext) {
+fn switcher_new_opens_the_new_collection_dialog(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     switcher_click(cx, s.win, "switcher-new-collection");
-    assert!(cx.did_prompt_for_new_path());
-    cx.simulate_new_path_selection(|_| None);
-    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    assert!(
+        cx.update(|cx| apinata_app::new_collection_dialog::current(cx))
+            .is_some()
+    );
 }
 
 #[gpui_kit::test]
