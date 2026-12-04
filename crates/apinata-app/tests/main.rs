@@ -299,6 +299,7 @@ mod fonts;
 mod form_label_align;
 mod generate_code;
 mod git_head;
+mod git_init;
 mod git_status_model;
 #[cfg(unix)]
 mod git_sync;

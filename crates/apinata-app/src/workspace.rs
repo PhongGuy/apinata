@@ -17,8 +17,8 @@ use apinata_core::{
     CommitError, DotenvGit, DraftSnapshot, EnvOverlay, EnvVariable, GIT_TIMEOUT, GitError,
     GitOptions, GitState, GlobalEnvironments, IdentityScope, ItemPath, OpenError, PullRange,
     RequestKind, RuntimeVars, ScriptPhase, SecretName, SecretRenames, SecretStore, StageState,
-    WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv, is_workspace_dir,
-    set_identity, stage, undo_discard, unstage,
+    WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv, init_repo,
+    is_workspace_dir, set_identity, stage, undo_discard, unstage,
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
@@ -417,6 +417,9 @@ pub struct CollectionEntry {
     git_gate: RefreshGate,
     git_runs: u64,
     git_write: Option<u64>,
+    // Whether the last status found no repository and no `.git` at the root, so a new one may
+    // be made there.
+    init_offered: bool,
     // Whether this open has made sure git ignores `.env`; checked once, so a rule taken out by
     // hand stays out.
     dotenv_checked: bool,
@@ -608,6 +611,8 @@ pub enum GitWrite {
         /// The commit message.
         message: String,
     },
+    /// Make the collection, outside any repository, a new repository with `.env` ignored.
+    Init,
 }
 
 /// How a git write ended.
@@ -1134,6 +1139,7 @@ impl Workspace {
             git_gate: RefreshGate::default(),
             git_runs: 0,
             git_write: None,
+            init_offered: false,
             dotenv_checked: false,
             generation,
             team: None,
@@ -2682,6 +2688,7 @@ impl Workspace {
         } else {
             for entry in &mut self.collections {
                 entry.git = None;
+                entry.init_offered = false;
             }
             cx.notify();
         }
@@ -2696,6 +2703,14 @@ impl Workspace {
     /// first run, without git or a repository, or when `root` is not open.
     pub fn git_changes(&self, root: &Path) -> Option<Arc<GitChanges>> {
         self.entry(root)?.git.clone()
+    }
+
+    /// Whether the open collection at `root` may become a new git repository: the last status
+    /// found git, no repository and no `.git` there, and it is no team collection, whose
+    /// repository the team sync owns. False while git is off.
+    pub fn git_init_offered(&self, root: &Path) -> bool {
+        self.entry(root)
+            .is_some_and(|e| e.init_offered && e.team.is_none())
     }
 
     /// Re-reads the git status of the collection at `root` off the UI thread; nothing while
@@ -2749,6 +2764,11 @@ impl Workspace {
                     .map(|()| GitWriteDone::Done)
                     .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
                 GitWrite::Commit(message) => commit_done(&dir, &message, &options),
+                GitWrite::Init => init_repo(&dir, &options)
+                    .map(|_| GitWriteDone::Done)
+                    .unwrap_or_else(|e| {
+                        GitWriteDone::Failed(crate::sync_text::capitalized(&e.to_string()))
+                    }),
                 GitWrite::CommitAs {
                     name,
                     email,
@@ -2976,10 +2996,15 @@ impl Workspace {
             let dotenv = (guard && dir.join(".env").is_file())
                 .then(|| ignore_dotenv(&dir, &options).ok())
                 .flatten();
-            (dotenv, collection_status_with(&dir, &options))
+            let result = collection_status_with(&dir, &options);
+            // Even a broken `.git` file reads as no repository; init refuses it, so it is not
+            // offered.
+            let fresh = matches!(result, Ok(GitState::NotARepo))
+                && std::fs::symlink_metadata(dir.join(".git")).is_err();
+            (dotenv, result, fresh)
         });
         cx.spawn(async move |this, cx| {
-            let (dotenv, result) = status.await;
+            let (dotenv, result, fresh) = status.await;
             this.update(cx, |w, cx| {
                 if let Some(message) = dotenv.and_then(dotenv_notice) {
                     cx.emit(WorkspaceEvent::DotenvNotice {
@@ -2987,7 +3012,7 @@ impl Workspace {
                         message,
                     });
                 }
-                w.finish_git(root, epoch, result, cx)
+                w.finish_git(root, epoch, result, fresh, cx)
             })
         })
         .detach();
@@ -2998,6 +3023,7 @@ impl Workspace {
         root: PathBuf,
         epoch: u64,
         result: Result<GitState, GitError>,
+        fresh: bool,
         cx: &mut Context<Self>,
     ) {
         let on = self.git_options.is_some();
@@ -3009,6 +3035,10 @@ impl Workspace {
         if !on {
             entry.git_gate = RefreshGate::default();
             return;
+        }
+        // A timeout keeps the last answer, as it keeps the last changes.
+        if !matches!(result, Err(GitError::Timeout)) {
+            entry.init_offered = fresh;
         }
         let short = match &result {
             Ok(GitState::Repo(repo)) => repo.head.clone(),

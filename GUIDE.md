@@ -81,7 +81,7 @@ no collection is found, the error says which forms that command takes.
 | Command | Positional form | Flag form |
 | --- | --- | --- |
 | `run`, `mock` | `<PATH>` (required) | `--collection <DIR>` |
-| `check`, `mcp`, `git status`, `git branches` | `[COLLECTION]` | `--collection <DIR>` |
+| `check`, `mcp`, `git status`, `git init`, `git branches` | `[COLLECTION]` | `--collection <DIR>` |
 | `export` | `<COLLECTION>` (required) | `--collection <DIR>` |
 | `ls` | `[COLLECTION] [PATH]` | `--collection <DIR>` |
 | `search` | `[COLLECTION] <QUERY>` | `--collection <DIR>` |
@@ -132,6 +132,21 @@ repository's git hooks run, and nothing is pushed.
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
 apinata git commit -m "Update everything" --all
+```
+
+`apinata git init` makes a collection that is in no repository a new one. The
+branch is your `init.defaultBranch`, or `main` when that is unset, and nothing
+is committed, so the first commit is yours. A `.env` line goes into the
+collection's `.gitignore` first (an existing file keeps its line endings), so a
+`.env` holding secrets never lands in that commit. A collection already inside a
+repository, one with a `.git` of its own, or a machine without git is refused
+with the reason, and nothing is written. In the app the same action is
+Initialise git repository, in the collection's sidebar menu and the command
+palette; it shows only where it can run, and the change markers and Show
+changes appear once it has.
+
+```sh
+apinata git init ./my-api
 ```
 
 The desktop app marks changed requests in
@@ -530,7 +545,7 @@ the command never exits with that code.
 | `trust` | done | - | - | any failure |
 | `gen` | printed | - | - | usage, collection or resolve error |
 | `graphql` | printed or written | the server answered without a schema (an error status, not JSON, GraphQL errors), a syntax error, a validation error, or `fmt --check` found a change | the request or its token fetch errored (no response) | usage, collection or resolve error, not a GraphQL request, the file could not be written, or an unreadable query or schema file |
-| `git` | printed, or no git or no repository (a note on stderr; `commit`, `pull` and `push` fail instead) | - | - | git failed (for `commit`, also a hook refusing or nothing staged; for `commit`, `pull` and `push`, also no git or repository), the file is not a request file or is outside the collection, or a usage or collection error; for `clone`, a bad URL or folder name, or the folder exists |
+| `git` | printed, or no git or no repository (a note on stderr; `commit`, `pull` and `push` fail instead) | - | - | git failed (for `commit`, also a hook refusing or nothing staged; for `commit`, `pull` and `push`, also no git or repository), the file is not a request file or is outside the collection, or a usage or collection error; for `clone`, a bad URL or folder name, or the folder exists; for `init`, the collection is already in a repository, has a `.git`, or git is missing |
 | `import` | imported (notes go to stderr) | - | - | the import failed |
 | `export` | exported (notes go to stderr) | - | - | the export failed |
 | `convert` | converted, planned (`--dry-run`) or declined | - | - | the conversion failed |
