@@ -211,6 +211,8 @@ fn open_palette_lists_run_selected(cx: &mut TestAppContext, s: &Started) -> bool
         rename,
         duplicate,
         show_in_file_manager: show,
+        copy_path: offers(cx, MenuEntry::CopyPath),
+        copy_relative_path: offers(cx, MenuEntry::CopyRelativePath),
         folder_settings: offers(cx, MenuEntry::Settings),
         save_draft: offers(cx, MenuEntry::SaveDraft),
         close_draft: offers(cx, MenuEntry::CloseDraft),

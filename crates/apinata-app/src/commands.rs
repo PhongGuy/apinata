@@ -44,10 +44,10 @@ use crate::shell::{
     ShowVariableAtCaret, SwitchBranch, TeamWorkspaces, ToggleMockServer,
 };
 use crate::sidebar::{
-    CloneSelected, CloseSelectedDraft, CollapseAll, CopySelected, CutSelected, DeleteSelected,
-    ExpandAll, FocusFilter, FolderSettings, KEY_CONTEXT as SIDEBAR, NewFolder, OpenInTerminal,
-    PasteSelected, RedoInTree, RenameSelected, RunSelected, SaveSelectedDraft, ShowInFileManager,
-    SortByName, UndoDelete,
+    CloneSelected, CloseSelectedDraft, CollapseAll, CopyPath, CopyRelativePath, CopySelected,
+    CutSelected, DeleteSelected, ExpandAll, FocusFilter, FolderSettings, KEY_CONTEXT as SIDEBAR,
+    NewFolder, OpenInTerminal, PasteSelected, RedoInTree, RenameSelected, RunSelected,
+    SaveSelectedDraft, ShowInFileManager, SortByName, UndoDelete,
 };
 use crate::tab_area::{
     ActivateLastTab, ActivateNextTab, ActivatePrevTab, ActivateTab, BeautifyBody, BeautifyQuery,
@@ -850,6 +850,20 @@ pub fn registry() -> Vec<Command> {
             "Open in terminal",
             Request,
             shell(OpenInTerminal),
+            &[],
+        ),
+        command(
+            "request.copy_path",
+            "Copy path",
+            Request,
+            shell(CopyPath),
+            &[],
+        ),
+        command(
+            "request.copy_relative_path",
+            "Copy relative path",
+            Request,
+            shell(CopyRelativePath),
             &[],
         ),
         command(

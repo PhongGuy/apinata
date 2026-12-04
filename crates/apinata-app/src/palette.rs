@@ -39,8 +39,8 @@ use crate::shell::{
 };
 use crate::sidebar::menu::MenuEntry;
 use crate::sidebar::{
-    CloneSelected, CloseSelectedDraft, FolderSettings, RedoInTree, RenameSelected, RunSelected,
-    SaveSelectedDraft, ShowInFileManager, Sidebar, UndoDelete,
+    CloneSelected, CloseSelectedDraft, CopyPath, CopyRelativePath, FolderSettings, RedoInTree,
+    RenameSelected, RunSelected, SaveSelectedDraft, ShowInFileManager, Sidebar, UndoDelete,
 };
 use crate::snapshot::{RowKind, Unsupported};
 use crate::style;
@@ -364,6 +364,10 @@ pub struct Availability {
     pub duplicate: bool,
     /// "Show in file manager": one row is selected and its menu offers it.
     pub show_in_file_manager: bool,
+    /// "Copy path": one row is selected and its menu offers it.
+    pub copy_path: bool,
+    /// "Copy relative path": one row is selected and its menu offers it.
+    pub copy_relative_path: bool,
     /// "Close saved tabs": an unpinned tab without unsaved edits is open.
     pub close_saved: bool,
     /// "Next tab" and "Previous tab": at least two tabs are open.
@@ -433,6 +437,8 @@ impl Availability {
             rename: true,
             duplicate: true,
             show_in_file_manager: true,
+            copy_path: true,
+            copy_relative_path: true,
             close_saved: true,
             multi_tab: true,
             not_last: true,
@@ -475,6 +481,8 @@ pub fn collection_scoped_ids() -> Vec<&'static str> {
             "request.rename",
             "request.duplicate",
             "request.show_in_file_manager",
+            "request.copy_path",
+            "request.copy_relative_path",
         ])
         .copied()
         .collect()
@@ -540,6 +548,8 @@ pub fn palette_items_for(available: Availability) -> Vec<PaletteEntry> {
         ),
         (available.duplicate, CloneSelected.name()),
         (available.show_in_file_manager, ShowInFileManager.name()),
+        (available.copy_path, CopyPath.name()),
+        (available.copy_relative_path, CopyRelativePath.name()),
         (available.folder_settings, FolderSettings.name()),
         (available.save_draft, SaveSelectedDraft.name()),
         (available.close_draft, CloseSelectedDraft.name()),
@@ -1074,6 +1084,8 @@ fn availability_now(
         rename: offers(MenuEntry::Rename),
         duplicate: offers(MenuEntry::CloneItem),
         show_in_file_manager: offers(MenuEntry::ShowInFileManager),
+        copy_path: offers(MenuEntry::CopyPath),
+        copy_relative_path: offers(MenuEntry::CopyRelativePath),
         close_saved: tabs.is_none_or(|t| t.close_saved),
         multi_tab: tabs.is_none_or(|t| t.multi_tab),
         not_last: tabs.is_none_or(|t| t.not_last),

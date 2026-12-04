@@ -79,7 +79,7 @@ use crate::settings::{LinuxTitleBar, Orientation, ThemeChoice};
 use crate::sidebar::{FocusFilter, Sidebar, SidebarEvent, UndoDelete};
 use crate::stand_in::StandIn;
 use crate::style;
-use crate::tab_area::{ActivateTab, GoBack, GoForward, TabArea};
+use crate::tab_area::{ActivateTab, GoBack, GoForward, TabArea, WsPhaseChanged};
 use crate::tabs::{TabId, TabKind};
 use crate::team_sync_dialog;
 use crate::team_text::{self, SyncKind};
@@ -91,6 +91,7 @@ use crate::updates::{
 use crate::variables_overview::VariablesOverview;
 use crate::window_drop::{Dropped, classify};
 use crate::workspace::{Workspace, WorkspaceEvent, collection_label, display_name};
+use crate::ws_model::{self, WsPhase};
 use crate::zoom::{ZoomStep, ZoomTarget};
 
 actions!(
@@ -392,6 +393,8 @@ impl Shell {
                 this.workspace.update(cx, |w, cx| w.refresh_all_git(cx));
             }),
             cx.subscribe_in(&workspace, window, Self::workspace_event),
+            // The status bar shows the active tab's WebSocket phase.
+            cx.subscribe(&tab_area, |_, _, _: &WsPhaseChanged, cx| cx.notify()),
             cx.subscribe_in(&session, window, |_, _, e: &SaveFailed, window, cx| {
                 let text = format!("Could not save the session: {}", e.0);
                 window.push_notification(Notification::error(text), cx);
@@ -2616,6 +2619,7 @@ impl Shell {
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mock = self.mock_controls(cx);
         let team = self.team_statuses(cx);
+        let ws = self.ws_status(cx);
         let workspace = self.workspace.read(cx);
         let unwatched: Vec<_> = workspace
             .listed_collections(cx)
@@ -2695,6 +2699,16 @@ impl Shell {
                     )
                     .children(markers)
                     .children(statuses)
+                    .when_some(ws, |bar, text| {
+                        let label = SharedString::from(text);
+                        bar.right(
+                            div()
+                                .id("status-ws")
+                                .test_support()
+                                .aria_label(label.clone())
+                                .child(label),
+                        )
+                    })
                     .when_some(mock, |bar, mock| bar.right(mock))
                     .right(
                         icon_button(
@@ -2734,6 +2748,18 @@ impl Shell {
         self.status.view()
     }
 
+    // Whether the active tab is a WebSocket request, which has no code to generate.
+    fn websocket_active(&self, cx: &App) -> bool {
+        let workspace = self.workspace.read(cx);
+        let Some(entry) = workspace.tabs().active() else {
+            return false;
+        };
+        let view = entry
+            .item()
+            .and_then(|item| workspace.request(&entry.root, item, cx));
+        view.is_some_and(|v| v.kind == apinata_core::RequestKind::Websocket)
+    }
+
     // Everything the title bar reads that does not notify it. The env selects are views of
     // their own that notify; theme, focus, key bindings and resizes refresh the window.
     fn title_inputs(&self, window: &Window, cx: &App) -> TitleInputs {
@@ -2751,6 +2777,7 @@ impl Shell {
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
             scratch_only: workspace.user_collections().is_empty(),
+            websocket: self.websocket_active(cx),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
                 .map(|root| (workspace.collection_name(&root, cx), root))
@@ -2784,7 +2811,24 @@ impl Shell {
         let examples = (current.as_ref()).and_then(|(root, _)| workspace.mock_examples(root));
         let narrow = self.too_narrow_for_side_by_side(window, cx);
         let team = self.team_statuses(cx);
-        StatusInputs(unwatched, (orientation, narrow), current, examples, team)
+        let ws = self.ws_status(cx);
+        StatusInputs(
+            unwatched,
+            (orientation, narrow),
+            current,
+            examples,
+            team,
+            ws,
+        )
+    }
+
+    // The active tab's WebSocket phase, unless the active tab is not a request or its socket
+    // is idle.
+    fn ws_status(&self, cx: &App) -> Option<String> {
+        let active = self.workspace.read(cx).tabs().active()?.id;
+        let editor = self.tab_area.read(cx).editor(active)?;
+        let phase = editor.read(cx).ws_model().read(cx).phase();
+        (*phase != WsPhase::Idle).then(|| format!("WebSocket: {}", ws_model::badge(phase)))
     }
 
     // Each listed collection with a team sync loop, by its listed index, with what its status
@@ -3019,6 +3063,7 @@ impl Shell {
         let viewport = window.viewport_size().width;
         // With no user collection open the collection-only menu entries have nothing to act on.
         let scratch_only = self.workspace.read(cx).user_collections().is_empty();
+        let websocket = self.websocket_active(cx);
         // Below this width even the selects' minimum overflows the bar, so they give way too.
         let cramped = viewport < style::resolve(style::TITLE_BAR_CRAMPED_BELOW, window);
         let narrow = viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window);
@@ -3104,6 +3149,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
+                                    !websocket,
                                     &self.hinted_recents(cx),
                                     cx,
                                 ),
@@ -3146,6 +3192,7 @@ struct TitleInputs {
     // global select.
     widths: (bool, bool, bool),
     scratch_only: bool,
+    websocket: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
     recent: Vec<(PathBuf, SharedString)>,
@@ -3163,6 +3210,7 @@ struct StatusInputs(
     Option<(PathBuf, MockState)>,
     Option<usize>,
     Vec<(usize, PathBuf, SyncKind, String)>,
+    Option<String>,
 );
 
 impl Render for Shell {
@@ -3528,6 +3576,8 @@ impl Render for Shell {
             .on_action(cx.listener(to_sidebar(Sidebar::clone_selected)))
             .on_action(cx.listener(to_sidebar(Sidebar::show_in_file_manager)))
             .on_action(cx.listener(to_sidebar(Sidebar::open_in_terminal)))
+            .on_action(cx.listener(to_sidebar(Sidebar::copy_path)))
+            .on_action(cx.listener(to_sidebar(Sidebar::copy_relative_path)))
             .on_action(cx.listener(to_sidebar(Sidebar::folder_settings)))
             .on_action(cx.listener(to_sidebar(Sidebar::save_selected_draft)))
             .on_action(cx.listener(to_sidebar(Sidebar::close_selected_draft)))
@@ -4008,20 +4058,24 @@ async fn place_bundles(
     store: Arc<dyn apinata_core::SecretStore>,
     cx: &mut AsyncWindowContext,
 ) {
-    let Ok(reply) = this.update(cx, |_, cx| {
-        cx.prompt_for_paths(PathPromptOptions {
+    let Ok((reply, globals)) = this.update(cx, |this, cx| {
+        let globals = this.workspace.read(cx).global_dir().map(Path::to_path_buf);
+        let reply = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Import into".into()),
-        })
+        });
+        (reply, globals)
     }) else {
         return;
     };
     let Some(parent) = crate::file_dialog::picked_one(reply, "import collections", cx).await else {
         return;
     };
-    let job = cx.background_spawn(async move { write_bundles(&bundles, &parent, &*store) });
+    let job = cx.background_spawn(async move {
+        write_bundles(&bundles, &parent, globals.as_deref(), &*store)
+    });
     let (roots, report, error) = job.await;
     let _ = this.update_in(cx, |this, window, cx| {
         this.landed(roots, report, error, window, cx)
@@ -4050,8 +4104,8 @@ pub fn parse_bundles_grouped(
 }
 
 /// Reads the Postman data export at `path` into one bundle per collection. Entries left out ride
-/// on the first collection's notes, so the import report lists them; an export with no
-/// collection to import is a failure naming what was left out.
+/// on the first collection's notes, so the import report lists them, and the globals on its
+/// `globals`; an export with no collection to import is a failure naming what was left out.
 pub fn parse_export(path: &Path) -> Result<Vec<ImportBundle>, String> {
     let export = apinata_core::import::parse_postman_export(path)
         .map_err(|e| crate::ui::plain_quotes(&e.to_string()))?;
@@ -4059,6 +4113,7 @@ pub fn parse_export(path: &Path) -> Result<Vec<ImportBundle>, String> {
     match bundles.first_mut() {
         Some(first) => {
             first.collection.unwritten.extend(export.skipped);
+            first.globals = export.globals;
             Ok(bundles)
         }
         None => {
@@ -4113,15 +4168,16 @@ pub fn parse_bundles_with(
 
 const ENVIRONMENT_FILE: &str = "This is an environment file, not a collection. To add it, open a collection and choose Import environment.";
 
-// Each written root, in order.
-pub(crate) type Written = Vec<PathBuf>;
+/// Each written root, in order.
+pub type Written = Vec<PathBuf>;
 
-// Writes `bundles` in order into `parent`, stopping at the first failure. Answers the roots
-// written, their merged report (none if nothing landed), and the failure naming what was not
-// written.
-pub(crate) fn write_bundles(
+/// Writes `bundles` in order into `parent`, stopping at the first failure, then their globals
+/// into the `globals` directory. Answers the roots written, their merged report (none if nothing
+/// landed), and the failure naming what was not written.
+pub fn write_bundles(
     bundles: &[ImportBundle],
     parent: &Path,
+    globals: Option<&Path>,
     store: &dyn apinata_core::SecretStore,
 ) -> (Written, Option<ImportReport>, Option<String>) {
     let mut roots = Vec::new();
@@ -4133,9 +4189,15 @@ pub(crate) fn write_bundles(
                 merged.merge(report);
             }
             Err(e) => {
+                // The globals are written only after every collection, so all of them are left.
+                let globals = bundles
+                    .iter()
+                    .flat_map(|b| &b.globals)
+                    .map(|g| format!("global environment \"{}\"", g.name));
                 let rest: Vec<_> = bundles[i + 1..]
                     .iter()
-                    .map(|b| b.collection.name.as_str())
+                    .map(|b| b.collection.name.clone())
+                    .chain(globals)
                     .collect();
                 let mut message = format!("{}: {e}", bundle.collection.name);
                 if !rest.is_empty() {
@@ -4146,7 +4208,37 @@ pub(crate) fn write_bundles(
             }
         }
     }
-    (roots, Some(merged), None)
+    let error = write_globals(bundles, globals, store, &mut merged);
+    (roots, Some(merged), error)
+}
+
+// Each global environment the bundles carry becomes a new one in `dir`; the failure, if any,
+// names what was not written.
+fn write_globals(
+    bundles: &[ImportBundle],
+    dir: Option<&Path>,
+    store: &dyn apinata_core::SecretStore,
+    merged: &mut ImportReport,
+) -> Option<String> {
+    let envs: Vec<_> = bundles.iter().flat_map(|b| &b.globals).collect();
+    let first = envs.first()?;
+    let Some(dir) = dir else {
+        return Some(
+            "Global environments are unavailable here, so the globals were not imported."
+                .to_owned(),
+        );
+    };
+    let mut globals = match apinata_core::GlobalEnvironments::open(dir) {
+        Ok(globals) => globals,
+        Err(e) => return Some(format!("{}: {e}", first.name)),
+    };
+    for env in envs {
+        match apinata_core::import::add_global_environment(&mut globals, env, store) {
+            Ok((_, report)) => merged.merge(report),
+            Err(e) => return Some(format!("{}: {e}", env.name)),
+        }
+    }
+    None
 }
 
 /// Closes the collection at `root` through the confirm flow shared by the sidebar menu's

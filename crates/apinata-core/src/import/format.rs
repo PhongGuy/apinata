@@ -226,14 +226,15 @@ impl EnvironmentFormat {
     fn matches(self, root: &Value) -> bool {
         match self {
             EnvironmentFormat::Postman => {
-                // Postman globals share the environment shape but carry a different scope, and
-                // a `v` key marks a Hoppscotch file.
+                // Globals share the environment shape and may come without a name; another
+                // scope is not an environment, and a `v` key marks a Hoppscotch file.
+                let globals = super::postman::is_globals_scope(root);
                 let scoped = match root.get("_postman_variable_scope") {
                     None => true,
-                    Some(scope) => scope.as_str() == Some("environment"),
+                    Some(scope) => globals || scope.as_str() == Some("environment"),
                 };
-                let shaped = is_array_at(root, "values") && root.get("name").is_some();
-                shaped && scoped && root.get("v").is_none()
+                let named = globals || root.get("name").is_some();
+                is_array_at(root, "values") && named && scoped && root.get("v").is_none()
             }
             EnvironmentFormat::Hoppscotch => every_object(root, is_hoppscotch_environment),
         }
@@ -357,6 +358,9 @@ pub struct ImportBundle {
     pub collection: ImportedCollection,
     /// Its environments, in input order.
     pub environments: Vec<ImportedEnvironment>,
+    /// Global environments that came with it, meant for the user's profile and never the
+    /// collection; empty unless a caller moves a data export's globals here to carry them along.
+    pub globals: Vec<ImportedEnvironment>,
 }
 
 /// How an OpenAPI import groups operations into folders.
@@ -470,6 +474,7 @@ pub fn parse_collections(
         CollectionFormat::Postman => Ok(vec![ImportBundle {
             collection: postman_with_bom(input, parse_postman)?,
             environments: Vec::new(),
+            globals: Vec::new(),
         }]),
         CollectionFormat::OpenApi => {
             run(loaded, FormatError::OpenApi, |l| parse_openapi(l, options))
@@ -589,6 +594,7 @@ mod tests {
         ImportBundle {
             collection: parse_postman(json.as_bytes()).expect("collection"),
             environments: vec![env; environments],
+            globals: Vec::new(),
         }
     }
 

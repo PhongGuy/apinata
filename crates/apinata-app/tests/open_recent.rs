@@ -295,9 +295,9 @@ fn without_recents_the_open_recent_entry_is_greyed_with_a_reason(cx: &mut TestAp
         })
         .unwrap();
     assert_eq!(reason.as_deref(), Some(NO_RECENTS));
-    let off = app_menu_disabled_reasons(false, true, true, false);
+    let off = app_menu_disabled_reasons(false, true, true, false, true);
     assert!(off.contains(&(RECENT_MENU, NO_RECENTS)), "{off:?}");
-    let on = app_menu_disabled_reasons(false, true, true, true);
+    let on = app_menu_disabled_reasons(false, true, true, true, true);
     assert!(!on.iter().any(|(l, _)| *l == RECENT_MENU), "{on:?}");
 }
 

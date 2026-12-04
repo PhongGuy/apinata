@@ -12,14 +12,15 @@ use anyhow::{Context, anyhow};
 use apinata_core::import::{
     CollectionFormat, CollectionOptions, EnvironmentFormat, FetchError, GroupBy, ImportBundle,
     ImportError, ImportNote, ImportReport, ImportSource, RequestFormat, SourceError, SourceFetch,
-    SpecLocation, TakeSpec, UpdateOptions, UpdateSummary, add_environment, add_request,
-    apply_update, claim_secret_names, classify_source, default_import_name, ensure_folder,
-    fetch_source, parse_collections, parse_environments, parse_postman_export, parse_request,
-    place_items, plan_update, read_reason, recorded_spec, store_request_secrets, write_collection,
+    SpecLocation, TakeSpec, UpdateOptions, UpdateSummary, add_environment, add_global_environment,
+    add_request, apply_update, claim_secret_names, classify_source, default_import_name,
+    ensure_folder, fetch_source, parse_collections, parse_environments, parse_postman_export,
+    parse_request, place_items, plan_update, read_reason, recorded_spec, store_request_secrets,
+    write_collection,
 };
 use apinata_core::{
-    Collection, FileAccess, FileReadError, Folder, ItemPath, PacSource, SecretError, SecretKey,
-    SecretStore, SystemTrash, TrashLog,
+    Collection, FileAccess, FileReadError, Folder, GlobalEnvironments, ItemPath, PacSource,
+    SecretError, SecretKey, SecretStore, SystemTrash, TrashLog,
 };
 use clap::Subcommand;
 use serde_json::json;
@@ -43,10 +44,12 @@ pub enum ImportKind {
     /// Import a collection file or link, with its environments, as a new collection directory,
     /// or with `--folder` into a folder of an existing collection.
     Collection(CollectionArgs),
-    /// Import environment files into an existing collection.
+    /// Import environment files into an existing collection, or with `--global` as new global
+    /// environments.
     Environment(EnvironmentArgs),
     /// Import a Postman data export (the zip, its unzipped folder or its archive.json): one new
-    /// collection per Postman collection, each with every exported environment.
+    /// collection per Postman collection, each with every exported environment, and the
+    /// export's globals as new global environments.
     PostmanExport(PostmanExportArgs),
 }
 
@@ -59,6 +62,9 @@ pub struct PostmanExportArgs {
     /// collection gets a new folder named after it (a number is added if the name is taken).
     #[arg(long, value_name = "DIR")]
     pub into: Option<PathBuf>,
+    /// Leave the export's globals out instead of adding them as new global environments.
+    #[arg(long)]
+    pub no_globals: bool,
     /// The report format written to stdout.
     #[arg(long, value_enum, default_value_t = Format::Text)]
     pub format: Format,
@@ -166,6 +172,9 @@ pub struct EnvironmentArgs {
     /// The collection directory or a directory inside it; defaults to the working directory.
     #[arg(long)]
     pub collection: Option<PathBuf>,
+    /// Add each environment as a new global environment instead of to a collection.
+    #[arg(long, conflicts_with = "collection")]
+    pub global: bool,
     /// The report format written to stdout.
     #[arg(long, value_enum, default_value_t = Format::Text)]
     pub format: Format,
@@ -232,10 +241,11 @@ fn environment_format(s: &str) -> Result<Choice<EnvironmentFormat>, String> {
     choice(s, EnvironmentFormat::ALL, EnvironmentFormat::id)
 }
 
-/// What an import wrote: the collection root for the report, the lines text output lists on
-/// stdout, and core's report.
+/// What an import wrote: the collection root (or with `global` the global environment
+/// directory) for the report, the lines text output lists on stdout, and core's report.
 struct Imported {
     root: PathBuf,
+    global: bool,
     listed: Vec<String>,
     report: ImportReport,
 }
@@ -351,6 +361,7 @@ fn import_request(args: &RequestArgs) -> anyhow::Result<Imported> {
     }
     report.items.push(item.clone());
     Ok(Imported {
+        global: false,
         root,
         listed: vec![item.as_str().to_owned()],
         report,
@@ -409,6 +420,7 @@ fn write_bundles(
             Ok((collection, report)) => {
                 let root = collection.root().to_path_buf();
                 done.push(Imported {
+                    global: false,
                     listed: vec![root.display().to_string()],
                     root,
                     report,
@@ -459,9 +471,35 @@ fn import_postman_export(args: &PostmanExportArgs) -> anyhow::Result<()> {
     let dir = args.into.as_deref().unwrap_or(Path::new("."));
     let written = write_bundles(&export.bundles, &[], dir, args.no_keychain);
     let printed = written.and_then(|all| all.iter().try_for_each(|one| print(args.format, one)));
+    // The globals go to the profile only once the collections are in; after a failed
+    // collection, or without a profile directory, they are listed with the entries left out.
+    let mut globals = Ok(());
+    let mut globals_left = Vec::new();
+    if !args.no_globals && !export.globals.is_empty() {
+        let left = match (&printed, globals_dir()) {
+            (Err(_), _) => Some("the collections were not all imported".to_owned()),
+            (Ok(()), Ok(_)) => {
+                globals = add_globals(&export.globals, args.no_keychain)
+                    .and_then(|one| print(args.format, &one));
+                None
+            }
+            (Ok(()), Err(e)) => Some(e.to_string()),
+        };
+        if let Some(why) = left {
+            globals_left = export
+                .globals
+                .iter()
+                .map(|g| (global_line(&g.name), why.clone()))
+                .collect();
+        }
+    }
     not_imported(&export.skipped);
+    for (what, why) in &globals_left {
+        eprintln!("not imported: {}: {why}", printable(what));
+    }
     printed?;
-    match export.skipped.len() {
+    globals?;
+    match export.skipped.len() + globals_left.len() {
         0 => Ok(()),
         n => Err(anyhow!("{n} entries of the export were not imported")),
     }
@@ -544,6 +582,7 @@ fn import_into_folder(args: &CollectionArgs) -> anyhow::Result<Imported> {
         })
         .collect();
     Ok(Imported {
+        global: false,
         listed: report.items.iter().map(|i| i.as_str().to_owned()).collect(),
         root,
         report,
@@ -1005,6 +1044,9 @@ fn import_environments(args: &EnvironmentArgs) -> anyhow::Result<Imported> {
             .with_context(|| format!("cannot import {}", path.display()))?;
         envs.extend(parsed);
     }
+    if args.global {
+        return add_globals(&envs, args.no_keychain);
+    }
     let root = collection_root(args.collection.as_deref())?;
     let mut collection = Collection::open(&root)?;
     let secrets = secret_store(args.no_keychain);
@@ -1024,10 +1066,52 @@ fn import_environments(args: &EnvironmentArgs) -> anyhow::Result<Imported> {
         }
     }
     Ok(Imported {
+        global: false,
         listed: report.environments.clone(),
         root,
         report,
     })
+}
+
+/// The profile's global environment directory, or why there is none.
+fn globals_dir() -> anyhow::Result<PathBuf> {
+    GlobalEnvironments::default_dir()
+        .ok_or_else(|| anyhow!("no profile directory for global environments"))
+}
+
+// Each environment becomes a new global environment; a write failure keeps those already
+// written and names both sets, as a collection's environment import does.
+fn add_globals(
+    envs: &[apinata_core::import::ImportedEnvironment],
+    no_keychain: bool,
+) -> anyhow::Result<Imported> {
+    let mut globals = GlobalEnvironments::open(globals_dir()?)?;
+    let secrets = secret_store(no_keychain);
+    let mut report = ImportReport::default();
+    for (i, env) in envs.iter().enumerate() {
+        match add_global_environment(&mut globals, env, secrets.as_ref()) {
+            Ok((_, one)) => report.merge(one),
+            Err(error) if report.environments.is_empty() => return Err(error.into()),
+            Err(error) => {
+                return Err(Partial {
+                    error,
+                    written: report.environments,
+                    not_written: envs[i..].iter().map(|e| e.name.clone()).collect(),
+                }
+                .into());
+            }
+        }
+    }
+    Ok(Imported {
+        listed: report.environments.iter().map(|n| global_line(n)).collect(),
+        root: globals.dir().to_path_buf(),
+        global: true,
+        report,
+    })
+}
+
+fn global_line(name: &str) -> String {
+    format!("global environment `{name}`")
 }
 
 /// The required input of a plain import; clap already insists on it without `--update`.
@@ -1260,6 +1344,7 @@ fn collection_root(dir: Option<&Path>) -> anyhow::Result<PathBuf> {
 fn print(format: Format, imported: &Imported) -> anyhow::Result<()> {
     let Imported {
         root,
+        global,
         listed,
         report,
     } = imported;
@@ -1277,13 +1362,23 @@ fn print(format: Format, imported: &Imported) -> anyhow::Result<()> {
                 .map(|(env, var)| json!({"environment": env, "variable": var}))
                 .collect();
             let items: Vec<_> = report.items.iter().map(ItemPath::as_str).collect();
-            let value = json!({
-                "collection": root.display().to_string(),
-                "items": items,
-                "environments": report.environments,
-                "notes": notes_json(&report.notes),
-                "secrets_to_enter": secrets,
-            });
+            let notes = notes_json(&report.notes);
+            let value = if *global {
+                json!({
+                    "global_dir": root.display().to_string(),
+                    "environments": report.environments,
+                    "notes": notes,
+                    "secrets_to_enter": secrets,
+                })
+            } else {
+                json!({
+                    "collection": root.display().to_string(),
+                    "items": items,
+                    "environments": report.environments,
+                    "notes": notes,
+                    "secrets_to_enter": secrets,
+                })
+            };
             outln!("{}", serde_json::to_string_pretty(&value)?);
         }
     }

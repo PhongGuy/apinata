@@ -18,12 +18,14 @@ source under MIT or Apache-2.0.
 
   ![A collection open in the sidebar with a request and its response](assets/screenshots/collection.png)
 
-- **HTTP, GraphQL and server-sent events.** GraphQL requests fetch the schema
+- **HTTP, GraphQL, WebSocket and server-sent events.** GraphQL requests fetch the schema
   by introspection, build queries from it in a builder panel, check queries
   against it as you type and run subscriptions over WebSocket. From the command
-  line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. WebSocket
-  and gRPC request files appear in the sidebar but cannot be opened or sent
-  yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
+  line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. A WebSocket
+  request connects and disconnects from its tab, sends a saved message, all of them or
+  typed text, and keeps a searchable log of what was sent and received, with a
+  connection badge; `apinata ws` does the same from the command line. gRPC request files appear in the
+  sidebar but cannot be opened or sent yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
   sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
   key maps.
@@ -76,7 +78,8 @@ source under MIT or Apache-2.0.
 - **Import and export.** Bring in collections from Postman (v2.0 and v2.1, or
   a whole Postman data export at once),
   OpenAPI 3 and Swagger 2.0, Insomnia (v4 and v5), Hoppscotch and HAR 1.2,
-  environments from Postman and Hoppscotch, and single requests from curl.
+  environments from Postman and Hoppscotch, Postman globals as global
+  environments, and single requests from curl.
   Export to Postman v2.1, OpenAPI 3.1 (JSON or YAML) or one HTML page, and
   record a run as HAR (`apinata run --har`). Details are in
   [Importing and exporting](GUIDE.md#importing-and-exporting).

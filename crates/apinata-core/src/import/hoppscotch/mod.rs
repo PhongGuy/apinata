@@ -58,6 +58,7 @@ fn parse_with(
             Ok(ImportBundle {
                 collection: tree::root(root, &mut budget)?,
                 environments: Vec::new(),
+                globals: Vec::new(),
             })
         })
         .collect()

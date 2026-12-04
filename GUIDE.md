@@ -1566,6 +1566,15 @@ before anything is sent and names the request; Delay is locked while Parallel
 is above 1, and a row whose cookie changes the requests sent alongside it could
 not see says so.
 
+A WebSocket request opens in its own tab. Connect, or Ctrl+Enter, opens the
+connection, and Disconnect, or Escape, closes it. While it is open, Send sends the
+selected saved message, Send all sends every message in order, and the box under
+the log sends the text you type. The log keeps the most recent messages, with a
+search field above it. A row expands to the message, pretty-printed when it is
+JSON, and a binary message shows as hex. A badge beside the search shows the
+connection's state, and the status bar repeats it as "WebSocket: <state>". While
+it is open, Ctrl+Enter sends the selected message again.
+
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
 the names a send would refuse as undefined. A value a higher scope overrides is
@@ -1729,14 +1738,25 @@ Environments from Postman and Hoppscotch go into an existing collection:
 apinata import environment staging.json --collection ./my-api
 ```
 
+With `--global` each file becomes a new global environment instead. A Postman
+globals file is named after its `name`, or `Globals` when it has none; a name
+that is taken gets a suffix and a note, and nothing is merged into an existing
+environment. Secret values go to the keychain, and disabled variables stay
+disabled. In the app, use Import… in the global environments dialog's "…" menu:
+
+```sh
+apinata import environment workspace.postman_globals.json --global
+```
+
 A Postman data export (Settings, Export data) comes in whole. Give the zip, the
 folder it unzips to, or that folder's `archive.json`; in the app, choose it in
 Import collection or drop it on the window. Each Postman collection becomes its
 own collection, and each gets a copy of every exported environment, with secret
-values kept in the keychain. Postman exports globals separately, and a globals
-file found in the export is listed as not imported. The zip is read in memory
-and never unpacked; one over 256 MiB, with more than 10,000 files or 512 MiB of
-content, is refused. An entry that cannot be read is skipped, the rest is still
+values kept in the keychain. The export's globals become a new global
+environment, as `import environment --global` adds one, and `--no-globals`
+leaves them out; without a profile directory they are listed as not imported.
+The zip is read in memory and never unpacked; one over 256 MiB, with more than
+10,000 files or 512 MiB of content, is refused. An entry that cannot be read is skipped, the rest is still
 written, and each skipped entry is listed on stderr as `not imported:` with its
 reason; the command then exits 3:
 

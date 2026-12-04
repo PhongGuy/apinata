@@ -13,7 +13,7 @@ Source: https://github.com/usebruno/bruno at commit `1301ea17`. Files are copied
 | `environments/postman-collection-env.json` | `tests/environments/import-environment/fixtures/collection-env.json` |
 | `environments/postman-global-env.json` | `tests/environments/import-environment/fixtures/global-env.json` |
 
-`collections/apinata-edge-cases.json` and `environments/apinata-env-edge-cases.json` are Apinata-authored and not from Bruno. So is `own/scripts-subset.json`.
+`collections/apinata-edge-cases.json`, `environments/apinata-env-edge-cases.json` and `environments/postman-globals.json` are Apinata-authored and not from Bruno. So are `own/scripts-subset.json` and `own/export-with-globals/`.
 
 Bruno's license (`license.md`) follows.
 

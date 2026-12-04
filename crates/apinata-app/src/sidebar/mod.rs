@@ -113,6 +113,10 @@ actions!(
         ShowInFileManager,
         /// Opens a terminal in the selected row's directory.
         OpenInTerminal,
+        /// Copies the selected row's absolute path.
+        CopyPath,
+        /// Copies the selected row's path from its collection root.
+        CopyRelativePath,
         /// Deletes the selected folder, request or other item, after asking.
         DeleteSelected,
         /// Copies the selected items onto the sidebar clipboard.
@@ -743,6 +747,21 @@ impl Sidebar {
         self.choose_selected(MenuEntry::OpenInTerminal, window, cx);
     }
 
+    /// Runs the Copy path entry on the selected row.
+    pub fn copy_path(&mut self, _: &CopyPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_selected(MenuEntry::CopyPath, window, cx);
+    }
+
+    /// Runs the Copy relative path entry on the selected row.
+    pub fn copy_relative_path(
+        &mut self,
+        _: &CopyRelativePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_selected(MenuEntry::CopyRelativePath, window, cx);
+    }
+
     /// Opens the selected row's context menu below the row, its first entry highlighted, the
     /// keyboard's way to the menu a right click opens. Escape closes it and the tree takes
     /// focus back.
@@ -889,10 +908,12 @@ impl Sidebar {
         let Some(node) = self.selected_node(cx).cloned() else {
             return cx.propagate();
         };
-        // A conversion to the kind the request already has does nothing.
+        // A conversion to the kind the request already has does nothing, and a WebSocket
+        // request has no curl or code, so those are refused without an error.
         let converts = match entry {
             MenuEntry::ConvertToGraphql => kind == RequestKind::Http,
             MenuEntry::ConvertToHttp => kind == RequestKind::Graphql,
+            MenuEntry::CopyAsCurl | MenuEntry::GenerateCode => kind != RequestKind::Websocket,
             _ => true,
         };
         if !converts {
@@ -1813,6 +1834,16 @@ impl Sidebar {
                 };
                 if let Err(message) = crate::terminal::open_in(&dir, cx) {
                     window.push_notification(Notification::error(message), cx);
+                }
+            }
+            MenuEntry::CopyPath => {
+                let text = menu::entry_path(&root, &path).display().to_string();
+                crate::response_pane::copy_with_toast(text, "Copied the path", window, cx);
+            }
+            MenuEntry::CopyRelativePath => {
+                if let Some(text) = menu::entry_relative_path(&path) {
+                    let toast = "Copied the relative path";
+                    crate::response_pane::copy_with_toast(text, toast, window, cx);
                 }
             }
             MenuEntry::ShowChanges => {
@@ -2936,6 +2967,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::clone_selected))
             .on_action(cx.listener(Self::show_in_file_manager))
             .on_action(cx.listener(Self::open_in_terminal))
+            .on_action(cx.listener(Self::copy_path))
+            .on_action(cx.listener(Self::copy_relative_path))
             .on_action(cx.listener(Self::copy_action))
             .on_action(cx.listener(Self::cut_action))
             .on_action(cx.listener(Self::paste_action))

@@ -183,6 +183,8 @@ pub fn tab_content_inset(window: &Window) -> Pixels {
 pub const EVENT_ROW_HEIGHT: Rems = ROW_HEIGHT;
 /// The Events row's leading slot, kept for the event's arrival time.
 pub const EVENT_TIME_WIDTH: Rems = ui(64.);
+/// How far past the visible rows a WebSocket log lays rows out, so a scroll shows no gap.
+pub const WS_LOG_OVERDRAW: Pixels = px(200.);
 /// The kit editor's fold chevron button, at the fixed size the kit draws it.
 pub const FOLD_ICON: Pixels = px(14.);
 /// Right padding that keeps scrolled rows clear of the kit's vertical scrollbar, which is

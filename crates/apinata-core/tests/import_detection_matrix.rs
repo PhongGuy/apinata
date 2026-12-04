@@ -22,7 +22,6 @@ const UNDETECTED: &[&str] = &[
     "openapi/bruno/openapi-multifile-endpoint.yaml",
     "postman/collections/postman-invalid-missing-info.json",
     "postman/collections/postman-malformed.json",
-    "postman/environments/postman-global-env.json",
 ];
 
 type Detected = (Option<CollectionFormat>, Option<EnvironmentFormat>);
@@ -98,7 +97,7 @@ fn every_fixture_is_detected_as_its_own_format_only() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!(
-        seen, 155,
+        seen, 156,
         "fixture count changed; update this test and the NOTICE files"
     );
 }

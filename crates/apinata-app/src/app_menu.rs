@@ -187,8 +187,9 @@ pub fn app_menu_index(action: &dyn Action) -> Option<usize> {
 /// `#app-menu`: a ghost Menu-icon button whose dropdown lists `app_menu_groups`, split by
 /// separators, and dispatches from `shell` (the PopupMenu's action_context). `stand_in` keeps
 /// what held focus before the menu opened while it is open, and `open` follows the popup.
-/// `recent` lists the recent collections not open, by root, name and the folder hint that
-/// tells each from a namesake, for the Open recent submenu.
+/// `code_target` is false on a tab with no code to generate. `recent` lists the recent
+/// collections not open, by root, name and the folder hint that tells each from a namesake, for
+/// the Open recent submenu.
 // Each input is a plain fact the shell already holds; bundling them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub fn app_menu(
@@ -198,12 +199,19 @@ pub fn app_menu(
     scratch_only: bool,
     in_repo: bool,
     updates: bool,
+    code_target: bool,
     recent: &[(PathBuf, SharedString, Option<String>)],
     cx: &App,
 ) -> impl IntoElement {
     // The open popup holds focus, so entries dispatch from the shell's handle to reach
     // the same handlers as the shell's key bindings.
-    let disabled = app_menu_disabled_reasons(scratch_only, in_repo, updates, !recent.is_empty());
+    let disabled = app_menu_disabled_reasons(
+        scratch_only,
+        in_repo,
+        updates,
+        !recent.is_empty(),
+        code_target,
+    );
     let recent = recent_entries(recent);
     Button::new("app-menu")
         .solid_ring(cx)
@@ -288,30 +296,36 @@ pub(crate) const COLLECTION_ONLY: [&str; 7] = [
     "collection.settings",
 ];
 
+/// Why Generate code is greyed out while a WebSocket tab is active.
+pub const NO_CODE: &str = "A WebSocket request has no code to generate";
+
 /// Command ids of the entries that act on the current collection's git repository.
 const REPOSITORY_ONLY: [&str; 2] = ["collection.switch_branch", "collection.show_changes"];
 
 /// The labels of the entries to grey out: those that act on a collection while only the
 /// scratch pad is open, those that act on a repository while the collection is in none,
-/// Check for updates on a build without an update source, and Open recent without `recents`.
+/// Check for updates on a build without an update source and Open recent with no `recents`;
+/// the active tab is taken to have code to generate.
 pub fn app_menu_disabled(
     scratch_only: bool,
     in_repo: bool,
     updates: bool,
     recents: bool,
 ) -> Vec<&'static str> {
-    app_menu_disabled_reasons(scratch_only, in_repo, updates, recents)
+    app_menu_disabled_reasons(scratch_only, in_repo, updates, recents, true)
         .into_iter()
         .map(|(label, _)| label)
         .collect()
 }
 
-/// The entries `app_menu_disabled` greys out, each with the reason its tooltip gives.
+/// The entries `app_menu_disabled` greys out, each with the reason its tooltip gives; without a
+/// `code_target` (a WebSocket tab is active) Generate code greys out too.
 pub fn app_menu_disabled_reasons(
     scratch_only: bool,
     in_repo: bool,
     updates: bool,
     recents: bool,
+    code_target: bool,
 ) -> Vec<(&'static str, &'static str)> {
     let mut off = registry()
         .into_iter()
@@ -322,6 +336,8 @@ pub fn app_menu_disabled_reasons(
                 "Open a collection in a git repository"
             } else if !updates && c.id == "view.check_for_updates" {
                 crate::updates::NOT_CONFIGURED
+            } else if !code_target && c.id == "request.generate_code" {
+                NO_CODE
             } else {
                 return None;
             };

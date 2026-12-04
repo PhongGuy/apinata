@@ -1079,6 +1079,12 @@ impl ImportLinkDialog {
             return;
         };
         let store = Arc::clone(shell.read(cx).workspace().read(cx).store());
+        let globals = shell
+            .read(cx)
+            .workspace()
+            .read(cx)
+            .global_dir()
+            .map(Path::to_path_buf);
         let make = self.default_parent.as_ref() == Some(&parent);
         // The write is local and quick, so Cancel and Escape wait for it rather than leave
         // files the user never sees.
@@ -1098,7 +1104,9 @@ impl ImportLinkDialog {
                 ))
             };
             match ready {
-                Ok(()) => crate::shell::write_bundles(&bundles, &target, &*store),
+                Ok(()) => {
+                    crate::shell::write_bundles(&bundles, &target, globals.as_deref(), &*store)
+                }
                 Err(message) => (Vec::new(), None, Some(message)),
             }
         });

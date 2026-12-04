@@ -6,8 +6,6 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use super::load::load;
 use super::{
     CollectionFormat, CollectionOptions, EnvironmentFormat, FormatError, ImportBundle, ImportNote,
@@ -54,6 +52,9 @@ pub struct PostmanExport {
     pub bundles: Vec<ImportBundle>,
     /// One `Skipped` note per entry not imported, its `source` the entry's path in the export.
     pub skipped: Vec<ImportNote>,
+    /// The export's globals, sorted by name, each meant to become a new global environment and
+    /// never one of a collection's.
+    pub globals: Vec<ImportedEnvironment>,
 }
 
 /// Why a Postman data export could not be read at all.
@@ -155,6 +156,7 @@ struct Gathered {
     bytes: u64,
     collections: Vec<(String, ImportedCollection)>,
     environments: Vec<(String, ImportedEnvironment)>,
+    globals: Vec<(String, ImportedEnvironment)>,
     skipped: Vec<ImportNote>,
 }
 
@@ -222,6 +224,15 @@ impl Gathered {
                 ),
                 Err(e) => self.skip(label, parse_failure(&e)),
             }
+        } else if is_globals(bytes) {
+            // Globals also detect as an environment, so they are told apart first or every
+            // collection would get a copy.
+            match parse_environments(Some(EnvironmentFormat::Postman), bytes) {
+                Ok(envs) => self
+                    .globals
+                    .extend(envs.into_iter().map(|e| (label.to_owned(), e))),
+                Err(e) => self.skip(label, parse_failure(&e)),
+            }
         } else if EnvironmentFormat::detect(bytes) == Some(EnvironmentFormat::Postman) {
             match parse_environments(Some(EnvironmentFormat::Postman), bytes) {
                 Ok(envs) => self
@@ -229,11 +240,6 @@ impl Gathered {
                     .extend(envs.into_iter().map(|e| (label.to_owned(), e))),
                 Err(e) => self.skip(label, parse_failure(&e)),
             }
-        } else if is_globals(bytes) {
-            self.skip(
-                label,
-                "Postman globals are not imported; add them to a global environment",
-            );
         } else {
             self.skip(label, "not a Postman collection or environment");
         }
@@ -251,6 +257,8 @@ impl Gathered {
             .sort_by(|a, b| (&a.1.name, &a.0).cmp(&(&b.1.name, &b.0)));
         self.environments
             .sort_by(|a, b| (&a.1.name, &a.0).cmp(&(&b.1.name, &b.0)));
+        self.globals
+            .sort_by(|a, b| (&a.1.name, &a.0).cmp(&(&b.1.name, &b.0)));
         self.skipped.sort_by(|a, b| a.source.cmp(&b.source));
         let environments: Vec<ImportedEnvironment> =
             self.environments.into_iter().map(|(_, e)| e).collect();
@@ -260,11 +268,13 @@ impl Gathered {
             .map(|(_, collection)| ImportBundle {
                 collection,
                 environments: environments.clone(),
+                globals: Vec::new(),
             })
             .collect();
         Ok(PostmanExport {
             bundles,
             skipped: self.skipped,
+            globals: self.globals.into_iter().map(|(_, e)| e).collect(),
         })
     }
 }
@@ -288,12 +298,7 @@ fn is_marker(label: &str) -> bool {
 }
 
 fn is_globals(bytes: &[u8]) -> bool {
-    load(bytes).is_ok_and(|l| {
-        l.value
-            .get("_postman_variable_scope")
-            .and_then(Value::as_str)
-            == Some("globals")
-    })
+    load(bytes).is_ok_and(|l| super::postman::is_globals_scope(&l.value))
 }
 
 // Symbolic links are never followed, so a folder export cannot reach files outside itself.

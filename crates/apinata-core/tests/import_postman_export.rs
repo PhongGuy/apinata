@@ -116,7 +116,7 @@ fn the_folder_and_its_archive_json_read_like_the_zip() {
 }
 
 #[test]
-fn unreadable_entries_and_globals_are_skipped_and_the_rest_still_import() {
+fn unreadable_entries_are_skipped_and_globals_and_the_rest_still_import() {
     let dir = tempfile::tempdir().unwrap();
     let zip = dir.path().join("export.zip");
     let mut all = entries();
@@ -125,21 +125,12 @@ fn unreadable_entries_and_globals_are_skipped_and_the_rest_still_import() {
     all.push(("export/notes.txt".into(), "hello".into()));
     zip_of(&zip, &all);
     let export = parse_postman_export(&zip).expect("parsed");
-    let (names, _, skipped) = summary(&export);
+    let (names, envs, skipped) = summary(&export);
     assert_eq!(names, ["Alpha", "Zeta"]);
-    assert_eq!(
-        skipped,
-        [
-            "export/collection/bad.json",
-            "export/globals.json",
-            "export/notes.txt"
-        ]
-    );
-    assert!(
-        export.skipped[1].detail.contains("globals"),
-        "{}",
-        export.skipped[1].detail
-    );
+    assert_eq!(envs, [vec!["dev".to_owned()], vec!["dev".to_owned()]]);
+    assert_eq!(skipped, ["export/collection/bad.json", "export/notes.txt"]);
+    let globals: Vec<&str> = export.globals.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(globals, ["Globals"]);
 }
 
 #[test]

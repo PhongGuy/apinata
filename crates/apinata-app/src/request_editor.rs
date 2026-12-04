@@ -75,7 +75,9 @@ use crate::ui::{self, IdItem, IdSelect, RingRoom as _, RingSides};
 use crate::url_unit::{Side, UrlParamsUnit};
 use crate::var_tokens::VarField;
 use crate::workspace::{Workspace, WorkspaceEvent};
-use crate::ws_messages_section::WsMessagesSection;
+use crate::ws_log_view::WsLogView;
+use crate::ws_messages_section::{WsMessagesSection, WsSendRequest};
+use crate::ws_model::{WsModel, WsPhase};
 use crate::ws_settings_section::WsSettingsSection;
 
 actions!(
@@ -277,6 +279,11 @@ pub struct RequestEditor {
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
+    // A WebSocket tab's session and its log pane; dropping the editor closes the session.
+    ws_model: Entity<WsModel>,
+    ws_log: Entity<WsLogView>,
+    // The session's (live, open) as last drawn, so a flood of log rows never redraws the editor.
+    ws_shown: (bool, bool),
     // The Send, Cancel and Stop buttons swap inside this focus scope, and the last one drawn.
     slot_focus: FocusHandle,
     // Tracks the section body so a switch can tell the focused control is about to unmount.
@@ -547,6 +554,8 @@ impl RequestEditor {
             script.update(cx, |s, cx| s.show(side, cx));
         }
         let send_model = cx.new(|_| SendModel::new(workspace.clone()));
+        let ws_model = cx.new(|_| WsModel::new(workspace.clone()));
+        let ws_log = cx.new(|cx| WsLogView::new(ws_model.clone(), window, cx));
         let history_target: HistoryTarget = {
             let ws = workspace.clone();
             Rc::new(move |cx| target_of(&ws, tab, cx))
@@ -568,6 +577,9 @@ impl RequestEditor {
                 this.clear_notice_after_send(cx);
                 this.mark_script_errors(cx);
                 cx.notify()
+            }),
+            cx.observe(&ws_model, |this, model, cx| {
+                this.follow_ws_phase(&model, cx)
             }),
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
@@ -762,9 +774,16 @@ impl RequestEditor {
                 let lags = section.read(cx).lags(&e.edit, cx);
                 on_edit(this, e, lags, cx)
             }),
-            cx.subscribe_in(&ws_messages, window, move |this, section, e, _, cx| {
-                let lags = section.read(cx).lags(&e.edit);
-                on_edit(this, e, lags, cx)
+            cx.subscribe_in(
+                &ws_messages,
+                window,
+                move |this, section, e: &SectionEdit, _, cx| {
+                    let lags = section.read(cx).lags(&e.edit);
+                    on_edit(this, e, lags, cx)
+                },
+            ),
+            cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
+                this.ws_send(*e, cx)
             }),
             cx.subscribe_in(&ws_settings, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
@@ -835,6 +854,9 @@ impl RequestEditor {
             docs,
             script,
             send_model,
+            ws_model,
+            ws_log,
+            ws_shown: (false, false),
             slot_focus: cx.focus_handle(),
             section_body_focus: cx.focus_handle(),
             slot_kind: Cell::new(0),
@@ -990,6 +1012,7 @@ impl RequestEditor {
     // Sends as `send` does; a sign-in dialog the send opens hands focus to `opener` on closing.
     fn send_from(&mut self, opener: Option<WeakFocusHandle>, cx: &mut Context<Self>) {
         if self.kind(cx) == RequestKind::Websocket {
+            self.ws_send_from(cx);
             return;
         }
         // A hover card left open would sit over the response that is about to arrive.
@@ -1011,6 +1034,10 @@ impl RequestEditor {
     /// Does what the slot's button shows: Stop ends a streaming body and keeps what arrived,
     /// Cancel drops a send in flight. Returns false when nothing runs.
     pub fn cancel_running(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ws_model.read(cx).is_live() {
+            self.ws_model.update(cx, |m, cx| m.disconnect(cx));
+            return true;
+        }
         let model = self.send_model.read(cx);
         if model.is_streaming() {
             self.send_model.update(cx, |m, cx| m.stop(cx));
@@ -1020,6 +1047,56 @@ impl RequestEditor {
             return false;
         }
         true
+    }
+
+    /// The tab's WebSocket session.
+    pub fn ws_model(&self) -> &Entity<WsModel> {
+        &self.ws_model
+    }
+
+    // Send on a WebSocket tab: a closed tab connects, an open one sends the selected message,
+    // and one connecting or closing waits.
+    fn ws_send_from(&mut self, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        match self.ws_model.read(cx).phase() {
+            WsPhase::Open => self
+                .ws_model
+                .update(cx, |m, cx| m.send_selected(&root, item, cx)),
+            WsPhase::Connecting | WsPhase::Closing => {}
+            _ => {
+                self.ws_model.update(cx, |m, cx| m.connect(&root, item, cx));
+            }
+        }
+    }
+
+    // Send and Send all from the Messages section, read against the tab's path at click time.
+    fn ws_send(&mut self, request: WsSendRequest, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        self.ws_model.update(cx, |m, cx| match request {
+            WsSendRequest::Selected => m.send_selected(&root, item, cx),
+            WsSendRequest::All => m.send_all(&root, item, cx),
+        });
+    }
+
+    // Redraws the URL bar's Connect slot and the section's Send buttons only when the phase
+    // moves between idle, live and open.
+    fn follow_ws_phase(&mut self, model: &Entity<WsModel>, cx: &mut Context<Self>) {
+        let m = model.read(cx);
+        let shown = (m.is_live(), *m.phase() == WsPhase::Open);
+        if self.ws_shown != shown {
+            self.ws_shown = shown;
+            (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+            cx.notify();
+        }
+    }
+
+    /// Whether the tab's WebSocket session is connecting, open or closing.
+    pub fn ws_live(&self, cx: &App) -> bool {
+        self.ws_model.read(cx).is_live()
     }
 
     /// The variables the request reads, once the actor has answered.
@@ -2628,11 +2705,13 @@ impl Render for RequestEditor {
             .px(style::PANE_INSET)
             .pt(style::PANE_INSET)
             // Cancel's Escape binds only while a request runs, so idle Escape stays free.
-            .key_context(if self.send_model.read(cx).is_sending() {
-                RUNNING_KEY_CONTEXT
-            } else {
-                KEY_CONTEXT
-            })
+            .key_context(
+                if self.send_model.read(cx).is_sending() || self.ws_shown.0 {
+                    RUNNING_KEY_CONTEXT
+                } else {
+                    KEY_CONTEXT
+                },
+            )
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SaveRequest, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &UndoEdit, window, cx| this.undo_edit(window, cx)))
@@ -2887,7 +2966,8 @@ impl Render for RequestEditor {
         };
         // Until the tab first sends or restores a result, the response is a strip beside a
         // full request column, with no resizable group.
-        if !self.send_model.read(cx).ever_shown() {
+        let websocket = self.kind(cx) == RequestKind::Websocket;
+        if !websocket && !self.send_model.read(cx).ever_shown() {
             self.applied_ratio = None;
             // Side by side the strip takes the request column's top ring room, so both panes
             // start on one line.
@@ -2896,10 +2976,7 @@ impl Render for RequestEditor {
                 .test_support()
                 .when(horizontal, |d| d.ring_room(RingSides::TOP))
                 .when(horizontal, |d| d.h_full())
-                .child(match self.kind(cx) {
-                    RequestKind::Websocket => ws_log(horizontal, cx).into_any_element(),
-                    _ => response_strip(horizontal, window, cx).into_any_element(),
-                });
+                .child(response_strip(horizontal, window, cx));
             let (column, strip_pane) = match horizontal {
                 true => (h_flex(), response_pane.w_auto()),
                 false => (v_flex(), response_pane.h_auto()),
@@ -2928,7 +3005,10 @@ impl Render for RequestEditor {
             .test_support()
             .size_full()
             .ring_room(RingSides::TOP)
-            .child(ui::cached(&self.response));
+            .map(|d| match websocket {
+                true => d.child(ui::cached(&self.ws_log)),
+                false => d.child(ui::cached(&self.response)),
+            });
         root.child(
             div().flex_1().min_h_0().min_w_0().child(
                 group
@@ -3059,10 +3139,12 @@ impl RequestEditor {
                     .children(unverified)
                     .children(badge)
                     .children(lead)
-                    // Neither sending nor code generation applies to a WebSocket request.
-                    .when(self.kind(cx) != RequestKind::Websocket, |d| {
-                        d.child(self.send_button(window, cx))
-                            .child(self.generate_code_button(cx))
+                    // A WebSocket request connects instead of sending and has no code to generate.
+                    .map(|d| match self.kind(cx) {
+                        RequestKind::Websocket => d.child(self.ws_connect_button(window, cx)),
+                        _ => d
+                            .child(self.send_button(window, cx))
+                            .child(self.generate_code_button(cx)),
                     })
                     .children(trail)
                     .into_any_element()
@@ -3653,10 +3735,40 @@ impl RequestEditor {
         }
     }
 
-    // Which button the send slot holds: 0 Send, 1 Cancel, 2 Stop.
+    // Connect while the session is idle or ended, Disconnect while it is live, in Send's slot.
+    fn ws_connect_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.carry_focus(window, cx);
+        let slot = h_flex()
+            .id("send-slot")
+            .test_support()
+            .track_focus(&self.slot_focus)
+            .flex_none()
+            .w(style::SEND_SLOT_WIDTH)
+            .justify_end();
+        let button = match self.ws_shown.0 {
+            true => Button::new("ws-disconnect")
+                .solid_ring(cx)
+                .label("Disconnect")
+                .tooltip_with_action("Disconnect", &CancelRequest, Some(RUNNING_KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ws_model.update(cx, |m, cx| m.disconnect(cx));
+                })),
+            false => Button::new("ws-connect")
+                .solid_ring(cx)
+                .primary()
+                .label("Connect")
+                .tooltip_with_action("Connect", &SendRequest, Some(KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| this.ws_send_from(cx))),
+        };
+        slot.child(button.w_full()).into_any_element()
+    }
+
+    // Which button the send slot holds: 0 Send, 1 Cancel, 2 Stop, 3 Disconnect.
     fn slot_now(&self, cx: &App) -> u8 {
         let send = self.send_model.read(cx);
-        if send.is_streaming() {
+        if self.ws_shown.0 {
+            3
+        } else if send.is_streaming() {
             2
         } else {
             u8::from(send.is_sending())
@@ -4130,7 +4242,7 @@ impl RequestEditor {
     pub fn focus_response(&self, window: &mut Window, cx: &mut App) {
         // Before the first send the pane is a bare strip with nothing to focus, so focus stays
         // where it was.
-        if !self.send_model.read(cx).ever_shown() {
+        if self.kind(cx) == RequestKind::Websocket || !self.send_model.read(cx).ever_shown() {
             return;
         }
         self.response
@@ -4298,22 +4410,6 @@ fn ws_tag(cx: &App) -> AnyElement {
         .text_color(ui::method_class("WS").color(cx))
         .child("WS")
         .into_any_element()
-}
-
-// The response area of a WebSocket request until it can connect: a quiet strip saying so.
-fn ws_log(horizontal: bool, cx: &App) -> impl IntoElement {
-    let strip = match horizontal {
-        true => v_flex().w(style::RESPONSE_STRIP_WIDTH).h_full(),
-        false => h_flex().w_full().h(style::ROW_HEIGHT).items_center(),
-    };
-    strip
-        .id("ws-log")
-        .test_support()
-        .flex_none()
-        .px(style::SPACE_2)
-        .text_size(style::TEXT_SMALL)
-        .text_color(cx.theme().muted_foreground)
-        .child("Not connected")
 }
 
 const SECTION_TAB_IDS: ui::SectionTabIds = ui::SectionTabIds {

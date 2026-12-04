@@ -16,6 +16,7 @@ use gpui_kit::{
 use crate::body_text::{beautify_json, beautify_xml};
 use crate::command::Edit;
 use crate::editor_keys::EditorKeys;
+use crate::request_editor::{KEY_CONTEXT, SendRequest};
 use crate::section::SectionEdit;
 use crate::style::{self, FORM_INPUT_WIDTH, SPACE_1, SPACE_2};
 use crate::ui::{self, IdItem, IdSelect, LockButton as _, SolidRing as _};
@@ -38,7 +39,18 @@ pub struct WsMessagesSection {
     // Why the last Beautify refused the data; cleared by the next data edit or by a load
     // that shows another message or other data.
     beautify_error: Option<String>,
+    // Whether the tab's session is open, so Send and Send all can go out.
+    open: bool,
     _subs: Vec<Subscription>,
+}
+
+/// Asks the editor to send over the tab's open session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsSendRequest {
+    /// The selected saved message.
+    Selected,
+    /// Every saved message with data, in order.
+    All,
 }
 
 // The column of the data cell in an edit's typing key, so a run of keystrokes in one
@@ -46,6 +58,7 @@ pub struct WsMessagesSection {
 const DATA_COLUMN: u8 = 1;
 
 impl EventEmitter<SectionEdit> for WsMessagesSection {}
+impl EventEmitter<WsSendRequest> for WsMessagesSection {}
 
 impl WsMessagesSection {
     /// An empty section; `load` fills it.
@@ -106,7 +119,16 @@ impl WsMessagesSection {
             data_shown: None,
             keys,
             beautify_error: None,
+            open: false,
             _subs: subs,
+        }
+    }
+
+    /// Offers Send and Send all only while the tab's session is open.
+    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.open != open {
+            self.open = open;
+            cx.notify();
         }
     }
 
@@ -321,6 +343,44 @@ impl WsMessagesSection {
     }
 }
 
+impl WsMessagesSection {
+    // Send and Send all at the Title row's end, so a short pane never scrolls them away;
+    // locked until the session is open.
+    fn send_row(&self, cx: &mut Context<Self>) -> Div {
+        let closed = !self.open;
+        let why = closed.then_some("Connect first");
+        let send = Button::new("ws-send")
+            .solid_ring(cx)
+            .primary()
+            .small()
+            .label("Send");
+        let send = match why {
+            Some(why) => send.tooltip(why),
+            None => send.tooltip_with_action(
+                "Send the selected message",
+                &SendRequest,
+                Some(KEY_CONTEXT),
+            ),
+        };
+        h_flex()
+            .flex_none()
+            .gap(SPACE_2)
+            .child(
+                send.lock_filled(closed, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WsSendRequest::Selected))),
+            )
+            .child(
+                Button::new("ws-send-all")
+                    .solid_ring(cx)
+                    .small()
+                    .label("Send all")
+                    .tooltip(why.unwrap_or("Send every message with data, in order"))
+                    .lock(closed, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WsSendRequest::All))),
+            )
+    }
+}
+
 // The grammar a message's data is highlighted with, as the body editor picks it: XML borrows
 // the HTML grammar and any other type stays plain.
 fn data_language(message_type: &str) -> &'static str {
@@ -429,13 +489,18 @@ impl Render for WsMessagesSection {
             .child(ui::form_row(
                 "ws-message-title-row",
                 "Title",
-                ui::padded_input(
-                    Input::new(&self.title)
-                        .id("ws-message-title")
-                        .w(style::WIDE_INPUT_WIDTH)
-                        .bg(ui::field_fill(false, cx)),
-                    &self.title,
-                ),
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_2)
+                    .child(ui::padded_input(
+                        Input::new(&self.title)
+                            .id("ws-message-title")
+                            .w(style::WIDE_INPUT_WIDTH)
+                            .bg(ui::field_fill(false, cx)),
+                        &self.title,
+                    ))
+                    .child(div().flex_1())
+                    .child(self.send_row(cx)),
             ))
             .child(ui::form_row(
                 "ws-message-type-row",

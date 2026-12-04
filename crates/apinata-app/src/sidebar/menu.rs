@@ -9,9 +9,9 @@ use gpui_kit::Action;
 use super::model::NodeKind;
 use super::multi::Tally;
 use super::{
-    CloneSelected, CloseSelectedDraft, CopySelected, CutSelected, DeleteSelected, FolderSettings,
-    NewFolder, OpenInTerminal, PasteSelected, RenameSelected, RunSelected, SaveSelectedDraft,
-    ShowInFileManager, SortByName,
+    CloneSelected, CloseSelectedDraft, CopyPath, CopyRelativePath, CopySelected, CutSelected,
+    DeleteSelected, FolderSettings, NewFolder, OpenInTerminal, PasteSelected, RenameSelected,
+    RunSelected, SaveSelectedDraft, ShowInFileManager, SortByName,
 };
 use crate::commands::label;
 
@@ -70,6 +70,10 @@ pub enum MenuEntry {
     ShowInFileManager,
     /// Open a terminal in the row's directory.
     OpenInTerminal,
+    /// Copy the row's absolute path.
+    CopyPath,
+    /// Copy the row's path from the collection root, with the platform's separator.
+    CopyRelativePath,
     /// Close every folder of the collection.
     CollapseAll,
     /// Open every folder of the collection.
@@ -114,6 +118,8 @@ impl MenuEntry {
             MenuEntry::ExportHtml => label("collection.export_html"),
             MenuEntry::ShowInFileManager => label("request.show_in_file_manager"),
             MenuEntry::OpenInTerminal => label("request.open_in_terminal"),
+            MenuEntry::CopyPath => label("request.copy_path"),
+            MenuEntry::CopyRelativePath => label("request.copy_relative_path"),
             MenuEntry::CollapseAll => label("collection.collapse_all"),
             MenuEntry::ExpandAll => label("collection.expand_all"),
             MenuEntry::Close => label("collection.close"),
@@ -149,6 +155,7 @@ impl MenuEntry {
             E::CopyAsCurl | E::GenerateCode | E::ConvertToGraphql | E::ConvertToHttp => 3,
             E::ExportPostman | E::ExportPostmanKeepScripts | E::ExportOpenApi | E::ExportHtml => 4,
             E::ShowInFileManager | E::OpenInTerminal | E::ShowChanges => 5,
+            E::CopyPath | E::CopyRelativePath => 5,
             E::CollapseAll | E::ExpandAll => 6,
             E::Rename | E::Delete | E::Close => 7,
             E::SaveDraft | E::CloseDraft => 8,
@@ -174,6 +181,8 @@ impl MenuEntry {
             E::Delete => Box::new(DeleteSelected),
             E::ShowInFileManager => Box::new(ShowInFileManager),
             E::OpenInTerminal => Box::new(OpenInTerminal),
+            E::CopyPath => Box::new(CopyPath),
+            E::CopyRelativePath => Box::new(CopyRelativePath),
             E::Settings => Box::new(FolderSettings),
             E::SaveDraft => Box::new(SaveSelectedDraft),
             E::CloseDraft => Box::new(CloseSelectedDraft),
@@ -222,6 +231,7 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
             E::ExportHtml,
             E::ShowInFileManager,
             E::OpenInTerminal,
+            E::CopyPath,
             E::CollapseAll,
             E::ExpandAll,
             E::Rename,
@@ -240,6 +250,8 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
             E::Settings,
             E::ShowInFileManager,
             E::OpenInTerminal,
+            E::CopyPath,
+            E::CopyRelativePath,
             E::Rename,
             E::Delete,
         ],
@@ -253,6 +265,8 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
             E::ConvertToGraphql,
             E::ShowInFileManager,
             E::OpenInTerminal,
+            E::CopyPath,
+            E::CopyRelativePath,
             E::Rename,
             E::Delete,
         ],
@@ -296,6 +310,22 @@ pub fn entry_dir(kind: NodeKind, root: &Path, path: &ItemPath) -> Option<PathBuf
         root.to_path_buf()
     } else {
         root.join(dir.as_str())
+    })
+}
+
+/// The path Copy path puts on the clipboard: the row's file or directory under `root`.
+pub fn entry_path(root: &Path, path: &ItemPath) -> PathBuf {
+    let mut abs = root.to_path_buf();
+    abs.extend(path.as_str().split('/').filter(|p| !p.is_empty()));
+    abs
+}
+
+/// The path Copy relative path puts on the clipboard: `path` from the collection root, joined
+/// with the platform's separator; `None` for the root itself, which has no relative path.
+pub fn entry_relative_path(path: &ItemPath) -> Option<String> {
+    (!path.is_root()).then(|| {
+        let parts: Vec<&str> = path.as_str().split('/').collect();
+        parts.join(std::path::MAIN_SEPARATOR_STR)
     })
 }
 

@@ -164,6 +164,32 @@ fn a_dropped_postman_export_folder_imports_each_collection(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_dropped_postman_exports_globals_become_a_global_environment(cx: &mut TestAppContext) {
+    let (files, win, view) = shell(cx);
+    let globals = tempfile::tempdir().unwrap();
+    let ws = view.read_with(cx, |v, _| v.workspace().clone());
+    let dir = globals.path().to_path_buf();
+    ws.update(cx, |w, cx| w.set_global_dir(dir, cx));
+    cx.run_until_parked();
+    let into = tempfile::tempdir().unwrap();
+    let mut entries = export_entries();
+    entries.push((
+        "export/globals.json",
+        r#"{"values":[{"key":"g","value":"1"}],"_postman_variable_scope":"globals"}"#.to_owned(),
+    ));
+    for (name, text) in entries {
+        let path = files.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    drop_on(cx, win, &[files.path().join("export")]);
+    answer_into(cx, into.path());
+    assert!(globals.path().join("Globals.yml").is_file());
+    assert!(!into.path().join("Shop/environments/Globals.yml").exists());
+    assert!(!into.path().join("Admin/environments/Globals.yml").exists());
+}
+
+#[gpui_kit::test]
 fn a_dropped_postman_export_zip_imports_each_collection(cx: &mut TestAppContext) {
     use std::io::Write as _;
     let (files, win, view) = shell(cx);
@@ -276,4 +302,34 @@ fn the_overlay_shows_while_files_hover_and_goes_when_they_leave(cx: &mut TestApp
     })
     .unwrap();
     assert!(!shown(cx));
+}
+
+// A collection that cannot be written stops the import before the globals, so they are named
+// with the collections left unwritten.
+#[test]
+fn a_failed_collection_write_names_the_globals_not_written() {
+    let files = tempfile::tempdir().unwrap();
+    let mut entries = export_entries();
+    entries.push(("export/collection/c.json", postman().replace("Shop", "CON")));
+    entries.push((
+        "export/globals.json",
+        r#"{"values":[{"key":"g","value":"1"}],"_postman_variable_scope":"globals"}"#.to_owned(),
+    ));
+    for (name, text) in entries {
+        let path = files.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let bundles = apinata_app::shell::parse_bundles(&files.path().join("export"), false).unwrap();
+    let (into, globals) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let store = apinata_core::MemoryStore::new();
+    let (_, _, error) =
+        apinata_app::shell::write_bundles(&bundles, into.path(), Some(globals.path()), &store);
+    let error = error.expect("CON cannot be written");
+    let not_written = error
+        .lines()
+        .find_map(|l| l.strip_prefix("Not written: "))
+        .unwrap_or_else(|| panic!("{error}"));
+    assert!(not_written.contains("Globals"), "{error}");
+    assert!(!globals.path().join("Globals.yml").exists());
 }

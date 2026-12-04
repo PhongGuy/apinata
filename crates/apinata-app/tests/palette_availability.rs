@@ -25,7 +25,7 @@ fn listed(a: Availability, id: &str) -> bool {
 
 // One row per flag: how to clear it in an Availability, and the commands it governs.
 type Clear = fn(&mut Availability);
-const FLAGS: [(&str, Clear, &[&str]); 34] = [
+const FLAGS: [(&str, Clear, &[&str]); 36] = [
     (
         "selection_codec",
         |a| a.selection_codec = false,
@@ -109,6 +109,12 @@ const FLAGS: [(&str, Clear, &[&str]); 34] = [
         "show_in_file_manager",
         |a| a.show_in_file_manager = false,
         &["request.show_in_file_manager"],
+    ),
+    ("copy_path", |a| a.copy_path = false, &["request.copy_path"]),
+    (
+        "copy_relative_path",
+        |a| a.copy_relative_path = false,
+        &["request.copy_relative_path"],
     ),
     (
         "close_saved",
@@ -356,6 +362,8 @@ fn the_collection_flag_hides_environment_and_sidebar_commands_that_need_one() {
         "request.rename",
         "request.duplicate",
         "request.show_in_file_manager",
+        "request.copy_path",
+        "request.copy_relative_path",
     ] {
         assert!(!listed(a, id), "{id} is hidden without a collection");
     }
@@ -935,4 +943,129 @@ fn a_websocket_tab_offers_no_curl_or_code(cx: &mut TestAppContext) {
     open_tab(cx, &s.ws, &s.root, "a.yml");
     frame(cx, s.win);
     assert!(palette_lists(cx, &s, curl) && palette_lists(cx, &s, code));
+}
+
+// The app menu's reason tooltip on Generate code, or None when the entry is not greyed out.
+fn generate_code_reason(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    use apinata_app::app_menu::APP_MENU_REASON_TIP;
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("title-bar").click("app-menu", cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    // Only a greyed entry is drawn with its label as an id, so an enabled one is not found.
+    let code = label("request.generate_code");
+    let greyed = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let greyed = w.within("popup-menu").try_find(code).is_some();
+            if greyed {
+                w.within("popup-menu").hover(code, cx);
+            }
+            greyed
+        })
+        .unwrap();
+    if !greyed {
+        cx.simulate_keystrokes(s.win, "escape");
+        cx.run_until_parked();
+        return None;
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    frame(cx, s.win);
+    let tip = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find(APP_MENU_REASON_TIP)
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    tip
+}
+
+#[gpui_kit::test]
+fn the_app_menu_greys_out_generate_code_for_a_websocket_tab(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "w.yml");
+    frame(cx, s.win);
+    assert_eq!(
+        generate_code_reason(cx, &s).as_deref(),
+        Some("A WebSocket request has no code to generate")
+    );
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    assert_eq!(generate_code_reason(cx, &s), None, "an HTTP tab has code");
+}
+
+#[gpui_kit::test]
+fn curl_and_code_refuse_a_websocket_tab_quietly(cx: &mut TestAppContext) {
+    use apinata_app::tab_area::{CopyAsCurl, GenerateCode};
+    use gpui_kit::component::WindowExt as _;
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "w.yml");
+    frame(cx, s.win);
+    let area = cx.read(|cx| s.shell.read(cx).tab_area().clone());
+    let toasts = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+            .unwrap()
+    };
+    cx.update_window(s.win, |_, w, cx| {
+        area.update(cx, |a, cx| {
+            a.copy_active_as_curl(&CopyAsCurl, w, cx);
+            a.generate_active_code(&GenerateCode, w, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(toasts(cx), 0, "no error toast");
+    assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
+}
+
+#[gpui_kit::test]
+fn curl_and_code_refuse_a_focused_websocket_row_quietly(cx: &mut TestAppContext) {
+    use apinata_app::tab_area::{CopyAsCurl, GenerateCode};
+    use gpui_kit::component::WindowExt as _;
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("w.yml", SOCKET),
+    ]);
+    let s = started(cx, &col);
+    frame(cx, s.win);
+    // A click selects the row and leaves the tree focused, so the sidebar takes the commands.
+    cx.update_window(s.win, |_, w, cx| w.click(row("w.yml"), cx))
+        .unwrap();
+    frame(cx, s.win);
+    let focused = cx
+        .update_window(s.win, |_, w, cx| {
+            let sidebar = s.shell.read(cx).sidebar().clone();
+            sidebar.read(cx).tree_request_kind(w, cx)
+        })
+        .unwrap();
+    assert_eq!(focused, Some(apinata_core::RequestKind::Websocket));
+    cx.update_window(s.win, |_, w, cx| {
+        w.dispatch_action(Box::new(CopyAsCurl), cx);
+        w.dispatch_action(Box::new(GenerateCode), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let toasts = cx
+        .update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap();
+    assert_eq!(toasts, 0, "no error toast");
+    assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
 }
