@@ -149,8 +149,9 @@ The macOS and Windows packages have not yet been tested on those systems.
 
 Start `apinata-app`, or pass it a collection folder: `apinata-app ./my-api`.
 From its menu or command palette, choose Open collection for an existing one,
-New collection to start in an empty folder, Import collection to bring one in
-from another tool, or Clone repository to fetch one from git. To open your
+New collection to create one (with its own git repository if you like), Import
+collection to bring one in from another tool, or Clone repository to fetch one
+from git. To open your
 team's workspaces, choose Join team server in the command palette. Pick an
 environment in the title bar, open a request in the sidebar and send it.
 
