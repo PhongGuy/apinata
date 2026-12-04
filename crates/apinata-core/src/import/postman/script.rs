@@ -296,6 +296,8 @@ enum ArgsRule {
     HeaderProperty { negated: bool },
     SetHeader,
     HeaderAddFirst,
+    Visualize,
+    VisualizerClear,
 }
 
 fn rule_for(key: &str) -> Option<Rule> {
@@ -303,6 +305,8 @@ fn rule_for(key: &str) -> Option<Rule> {
     let call = |s: &str| Some(Rule::ReplaceCall(s.to_string()));
     match key {
         "pm.environment.has" => return Some(Rule::Args(EnvHas)),
+        "pm.visualizer.set" => return Some(Rule::Args(Visualize)),
+        "pm.visualizer.clear" => return Some(Rule::Args(VisualizerClear)),
         "pm.sendRequest" => return Some(Rule::Args(SendRequest)),
         "pm.response.text" => return Some(Rule::Args(ResponseText)),
         "pm.setNextRequest" | "pm.execution.setNextRequest" => {
@@ -975,6 +979,17 @@ fn rewrite_args(src: &str, kind: ArgsRule, open: usize, cx: &mut Ctx) -> Option<
             let first = args.first().cloned().unwrap_or_default();
             done(format!("req.headerList.add({first})"))
         }
+        // Postman renders the template with handlebars, so the script does the same in the
+        // sandbox and hands the HTML over; the options go to compile, the data to the template.
+        ArgsRule::Visualize => {
+            let template = args.first()?;
+            let options = args.get(2).map(|o| format!(", {o}")).unwrap_or_default();
+            let data = args.get(1).map_or("", String::as_str);
+            done(format!(
+                "bru.visualize(require(\"handlebars\").compile({template}{options})({data}))"
+            ))
+        }
+        ArgsRule::VisualizerClear => done("bru.visualize(undefined)".to_string()),
     }
 }
 
@@ -1881,11 +1896,38 @@ mod tests {
     #[test]
     fn unsupported_chains_are_listed_in_first_seen_order() {
         let r = translate(
-            "pm.require('x'); pm.visualizer.set(t, d); pm.require(y);\npm.environment.set('a', 1); postman.setNextRequest('x'); log('pm.nope'); pm.sendRequest(x);",
+            "pm.require('x'); pm.vault.get(t); pm.require(y);\npm.environment.set('a', 1); postman.setNextRequest('x'); log('pm.nope'); pm.sendRequest(x);",
         );
-        assert_eq!(r.unsupported, ["pm.require", "pm.visualizer.set"]);
+        assert_eq!(r.unsupported, ["pm.require", "pm.vault.get"]);
         assert!(r.code.contains("bru.setEnvVar"));
         assert!(r.replaced >= 2);
+    }
+
+    #[test]
+    fn visualizer_set_renders_its_template_with_handlebars() {
+        for (src, want) in [
+            (
+                "pm.visualizer.set(t, d);",
+                "bru.visualize(require(\"handlebars\").compile(t)(d));",
+            ),
+            (
+                "pm.visualizer.set(t, { rows: pm.response.json() }, { noEscape: true });",
+                "bru.visualize(require(\"handlebars\").compile(t, { noEscape: true })({ rows: res.getBody() }));",
+            ),
+            (
+                "pm.visualizer.set(t);",
+                "bru.visualize(require(\"handlebars\").compile(t)());",
+            ),
+            (
+                "pm.visualizer.set(`<table>\n  {{#each rows}}<tr><td>{{a}}, {{b}}</td></tr>{{/each}}\n</table>`, {\n  rows: data\n});",
+                "bru.visualize(require(\"handlebars\").compile(`<table>\n  {{#each rows}}<tr><td>{{a}}, {{b}}</td></tr>{{/each}}\n</table>`)({\n  rows: data\n}));",
+            ),
+            ("pm.visualizer.clear();", "bru.visualize(undefined);"),
+        ] {
+            let r = translate(src);
+            assert_eq!(r.code, want, "{src}");
+            assert!(r.unsupported.is_empty(), "{src}: {:?}", r.unsupported);
+        }
     }
 
     /// Run `f` on a thread with a small stack so unbounded recursion fails here.

@@ -55,10 +55,10 @@ fn imported_scripts_are_translated_placed_and_carry_no_approval_marker() {
     assert!(!checked.contains("pm."), "{checked}");
 
     let unsupported = read(&root, "Group/Unsupported.yml");
-    assert!(unsupported.contains("pm.visualizer.set("), "{unsupported}");
+    assert!(unsupported.contains("pm.vault.get("), "{unsupported}");
     assert!(
         report.notes.iter().any(|n| n.kind == NoteKind::Converted
-            && n.detail.contains("pm.visualizer.set")
+            && n.detail.contains("pm.vault.get")
             && n.file.as_deref() == Some("Group/Unsupported.yml")),
         "{:?}",
         report.notes
