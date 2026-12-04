@@ -82,6 +82,8 @@ pub enum MenuEntry {
     Close,
     /// Open the Changes dialog on the row's file; offered only while it has a git status.
     ShowChanges,
+    /// Make the collection a new git repository; offered only outside any repository.
+    InitGitRepository,
     /// Save the open draft through the save dialog.
     SaveDraft,
     /// Close the open draft's tab.
@@ -124,6 +126,7 @@ impl MenuEntry {
             MenuEntry::ExpandAll => label("collection.expand_all"),
             MenuEntry::Close => label("collection.close"),
             MenuEntry::ShowChanges => label("collection.show_changes"),
+            MenuEntry::InitGitRepository => label("collection.git_init"),
             // A row's menu names the row's own actions in a word; saving a draft asks where.
             MenuEntry::SaveDraft => "Save…",
             MenuEntry::CloseDraft => "Close",
@@ -155,6 +158,7 @@ impl MenuEntry {
             E::CopyAsCurl | E::GenerateCode | E::ConvertToGraphql | E::ConvertToHttp => 3,
             E::ExportPostman | E::ExportPostmanKeepScripts | E::ExportOpenApi | E::ExportHtml => 4,
             E::ShowInFileManager | E::OpenInTerminal | E::ShowChanges => 5,
+            E::InitGitRepository => 5,
             E::CopyPath | E::CopyRelativePath => 5,
             E::CollapseAll | E::ExpandAll => 6,
             E::Rename | E::Delete | E::Close => 7,

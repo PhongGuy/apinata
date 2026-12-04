@@ -38,10 +38,10 @@ use crate::search_dialog::OpenCollectionSearch;
 use crate::shell::{
     CloneRepository, CloseCollection, ExportCollection, ExportCollectionHtml,
     ExportCollectionOpenApi, ExportCollectionPostmanKeepScripts, ExportEnvironment,
-    ExportEnvironments, ImportCollection, ImportCurl, ImportEnvironment, JoinTeamServer,
-    NewCollection, OpenCollection, OpenCookies, OpenDemoCollection, OpenGlobalEnvironments,
-    OpenRuntimeVariables, OpenVariablesOverview, PullBranch, PushBranch, ShowChanges, ShowTeamSync,
-    ShowVariableAtCaret, SwitchBranch, TeamWorkspaces, ToggleMockServer,
+    ExportEnvironments, ImportCollection, ImportCurl, ImportEnvironment, InitGitRepository,
+    JoinTeamServer, NewCollection, OpenCollection, OpenCookies, OpenDemoCollection,
+    OpenGlobalEnvironments, OpenRuntimeVariables, OpenVariablesOverview, PullBranch, PushBranch,
+    ShowChanges, ShowTeamSync, ShowVariableAtCaret, SwitchBranch, TeamWorkspaces, ToggleMockServer,
 };
 use crate::sidebar::{
     CloneSelected, CloseSelectedDraft, CollapseAll, CopyPath, CopyRelativePath, CopySelected,
@@ -473,6 +473,16 @@ pub fn registry() -> Vec<Command> {
                 shell(ShowChanges),
                 &[],
             )),
+        ),
+        found_by(
+            &["git", "init", "repository", "create"],
+            command(
+                "collection.git_init",
+                "Initialise git repository",
+                Collection,
+                shell(InitGitRepository),
+                &[],
+            ),
         ),
         // The registry's labels are fixed, so one label covers starting and stopping.
         found_by(
