@@ -210,7 +210,7 @@ fn refuse(item: &ItemPath, r: &RequestFile, to: RequestKind) -> Result<(), Conve
     if from == to {
         return Err(ConvertError::SameKind { item, kind: to });
     }
-    if from == RequestKind::Websocket || to == RequestKind::Websocket {
+    if from.is_socket() || to.is_socket() {
         return Err(ConvertError::Unsupported { item, from, to });
     }
     if r.is_dirty() {
@@ -227,7 +227,7 @@ fn rewrite(r: &mut RequestFile, to: RequestKind) -> (Vec<String>, Vec<String>) {
     let from_key = r.root_key();
     let to_key = match to {
         RequestKind::Graphql => "graphql",
-        RequestKind::Http | RequestKind::Websocket => "http",
+        RequestKind::Http | RequestKind::Websocket | RequestKind::SocketIo => "http",
     };
     let doc = r.document_mut();
     let mut root = doc
@@ -278,7 +278,7 @@ fn rewrite(r: &mut RequestFile, to: RequestKind) -> (Vec<String>, Vec<String>) {
                 });
             }
         }
-        RequestKind::Http | RequestKind::Websocket => {
+        RequestKind::Http | RequestKind::Websocket | RequestKind::SocketIo => {
             if let BodySpec::Graphql { query, variables } = body
                 && !(query.is_empty() && variables.is_empty())
             {

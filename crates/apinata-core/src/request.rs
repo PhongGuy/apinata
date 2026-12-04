@@ -18,16 +18,24 @@ pub enum RequestKind {
     Graphql,
     /// A WebSocket request under the `websocket` key.
     Websocket,
+    /// A Socket.IO request under the `socketio` key.
+    SocketIo,
 }
 
 impl RequestKind {
-    /// The kind's display name: `HTTP`, `GraphQL` or `WebSocket`.
+    /// The kind's display name: `HTTP`, `GraphQL`, `WebSocket` or `Socket.IO`.
     pub fn label(self) -> &'static str {
         match self {
             RequestKind::Http => "HTTP",
             RequestKind::Graphql => "GraphQL",
             RequestKind::Websocket => "WebSocket",
+            RequestKind::SocketIo => "Socket.IO",
         }
+    }
+
+    /// WebSocket or Socket.IO: a kind that is never sent as a plain HTTP request.
+    pub fn is_socket(self) -> bool {
+        matches!(self, RequestKind::Websocket | RequestKind::SocketIo)
     }
 }
 
@@ -41,8 +49,8 @@ pub struct RequestFile {
 
 impl RequestFile {
     /// Load one request file: an absent or `http` `info.type` needs an `http` mapping, `graphql`
-    /// needs a `graphql` mapping, `websocket` takes an absent or mapping `websocket` key, and
-    /// any other type is refused by name.
+    /// needs a `graphql` mapping, `websocket` and `socketio` take an absent or mapping key of
+    /// their own name, and any other type is refused by name.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -58,6 +66,7 @@ impl RequestFile {
                 Some("http") => "http",
                 Some("graphql") => "graphql",
                 Some("websocket") => "websocket",
+                Some("socketio") => "socketio",
                 Some(other) => return Err(unsupported(path, other)),
                 None => {
                     let shown = yaml_serde::to_string(kind)
@@ -66,8 +75,8 @@ impl RequestFile {
                 }
             },
         };
-        // The reference parse reads a WebSocket file without its key as an empty request.
-        let absent_ok = key == "websocket" && doc.get(&[key]).is_none();
+        // A socket file without its key loads as an empty request.
+        let absent_ok = matches!(key, "websocket" | "socketio") && doc.get(&[key]).is_none();
         if !absent_ok && !doc.get(&[key]).is_some_and(|v| v.is_mapping()) {
             return Err(FileError::new(
                 path,
@@ -78,7 +87,7 @@ impl RequestFile {
         Ok(RequestFile::from_document(doc))
     }
 
-    /// Wrap a document already known to be an `http`, `graphql` or `websocket` request.
+    /// Wrap a document already known to be an `http`, `graphql`, `websocket` or `socketio` request.
     pub(crate) fn from_document(doc: Document) -> RequestFile {
         let file_name = doc
             .path()
@@ -93,16 +102,18 @@ impl RequestFile {
         match self.doc.get(&["info", "type"]).and_then(Value::as_str) {
             Some("graphql") => RequestKind::Graphql,
             Some("websocket") => RequestKind::Websocket,
+            Some("socketio") => RequestKind::SocketIo,
             _ => RequestKind::Http,
         }
     }
 
-    /// The top-level key holding the request: `http`, `graphql` or `websocket`, following
+    /// The top-level key holding the request: `http`, `graphql`, `websocket` or `socketio`, following
     /// `kind()`.
     pub(crate) fn root_key(&self) -> &'static str {
         match self.kind() {
             RequestKind::Graphql => "graphql",
             RequestKind::Websocket => "websocket",
+            RequestKind::SocketIo => "socketio",
             RequestKind::Http => "http",
         }
     }
@@ -171,12 +182,13 @@ impl RequestFile {
     }
 
     /// The root's `method`, else `GET` for HTTP and `POST` for GraphQL; always `WS` for a
-    /// WebSocket request, which has no method.
+    /// WebSocket request and `SIO` for a Socket.IO one, which have no method.
     pub fn method(&self) -> &str {
         let default = match self.kind() {
             RequestKind::Graphql => "POST",
             RequestKind::Http => "GET",
             RequestKind::Websocket => return "WS",
+            RequestKind::SocketIo => return "SIO",
         };
         self.doc
             .get(&[self.root_key(), "method"])
@@ -244,7 +256,7 @@ fn unsupported(path: &Path, shown: &str) -> FileError {
     FileError::new(
         path,
         format!(
-            "unsupported request type `{shown}`, only `http`, `graphql` and `websocket` are supported"
+            "unsupported request type `{shown}`, only `http`, `graphql`, `websocket` and `socketio` are supported"
         ),
     )
 }
