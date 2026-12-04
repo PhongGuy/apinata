@@ -1,0 +1,261 @@
+---
+source: crates/apinata-core/tests/import_thunder_fixtures.rs
+expression: text
+---
+### collection: Shop API
+== Import catalogue.yml
+info:
+  name: Import catalogue
+  type: http
+  seq: 4
+
+http:
+  method: PUT
+  url: "{{baseUrl}}/catalogue?format=zip"
+  headers:
+    - name: Authorization
+      value: "{{import_catalogue_authorization}}"
+  params:
+    - name: format
+      value: zip
+      type: query
+  body:
+    type: file
+    data:
+      - filePath: ../../Downloads/catalogue.zip
+        contentType: ""
+        selected: true
+
+runtime:
+  assertions:
+    - expression: res.body
+      operator: isJson
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== Product by id.yml
+info:
+  name: Product by id
+  type: graphql
+  seq: 3
+
+graphql:
+  method: POST
+  url: "{{baseUrl}}/graphql"
+  body:
+    query: "query($id: ID!) { product(id: $id) { name } }"
+    variables: '{ "id": "{{productId}}" }'
+  auth: inherit
+
+runtime:
+  assertions:
+    - expression: res.body
+      operator: isJson
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== Upload picture.yml
+info:
+  name: Upload picture
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/products/{{productId}}/picture"
+  body:
+    type: multipart-form
+    data:
+      - name: caption
+        type: text
+        value: front view
+      - name: picture
+        type: file
+        value:
+          - ../assets/front.webp
+  auth:
+    type: basic
+    username: svc
+    password: "{{upload_picture_password}}"
+
+runtime:
+  assertions:
+    - expression: res.body
+      operator: isJson
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+== admin/folder.yml
+info:
+  name: admin
+  type: folder
+  seq: 1
+
+request:
+  headers:
+    - name: X-Scope
+      value: admin
+  auth:
+    type: bearer
+    token: "{{adminToken}}"
+== admin/orders/Create order item.yml
+info:
+  name: Create order item
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/orders/:orderId/items"
+  headers:
+    - name: Accept
+      value: application/json
+    - name: X-Request-Id
+      value: "{{$guid}}"
+    - name: X-Debug
+      value: "1"
+      disabled: true
+  params:
+    - name: orderId
+      value: "42"
+      type: path
+    - name: dryRun
+      value: "true"
+      type: query
+      disabled: true
+  body:
+    type: json
+    data: |
+      {
+        "sku": "{{#string}}",
+        "qty": 2
+      }
+  auth: inherit
+
+runtime:
+  assertions:
+    - expression: res.body
+      operator: isJson
+    - expression: res.responseTime
+      operator: lt
+      value: "2000"
+    - expression: res.status
+      operator: eq
+      value: "201"
+    - expression: res.body.id
+      operator: isString
+    - expression: res.headers["content-type"]
+      operator: contains
+      value: '"json"'
+  actions:
+    - type: set-variable
+      phase: after-response
+      selector:
+        expression: res.body.id
+        method: jsonq
+      variable:
+        name: lastItemId
+        scope: runtime
+
+settings:
+  encodeUrl: true
+  timeout: inherit
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: false
+
+docs: |-
+  Adds one item to an order.
+
+  The SKU is generated.
+== admin/orders/folder.yml
+info:
+  name: orders
+  type: folder
+  seq: 1
+
+request:
+  auth: inherit
+== environments/Environment.yml
+name: Environment
+variables:
+  - secret: true
+    name: shop_api_client_secret
+  - secret: true
+    name: upload_picture_password
+  - secret: true
+    name: import_catalogue_authorization
+== opencollection.yml
+opencollection: 1.0.0
+
+info:
+  name: Shop API
+
+request:
+  headers:
+    - name: User-Agent
+      value: shop-tests
+  auth:
+    type: oauth2
+    flow: client_credentials
+    accessTokenUrl: https://auth.example.test/token
+    credentials:
+      clientId: shop
+      clientSecret: "{{shop_api_client_secret}}"
+      placement: basic_auth_header
+    scope: orders
+    tokenConfig:
+      id: credentials
+      placement:
+        header: Bearer
+      source: access_token
+    settings:
+      autoFetchToken: true
+      autoRefreshToken: false
+  variables:
+    - name: baseUrl
+      value: https://shop.example.test/api
+
+docs:
+  content: The shop's public API.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git
+    presets:
+      defaultEnvironment: Environment
+== report
+Dropped collection / settings.envId: the environment attached to the collection is not imported (opencollection.yml)
+Dropped collection / settings.auth.oauth2.accessToken: a cached token is not imported; fetch a new one (opencollection.yml)
+Converted collection / settings.tests: copied as assertions onto each request below (opencollection.yml)
+Converted collection / settings.options.baseUrl: kept as the collection variable `baseUrl`; relative request URLs are prefixed with it (opencollection.yml)
+Converted collection / auth.client_secret: the value is kept as the secret variable `shop_api_client_secret`, not in the file (opencollection.yml)
+Converted admin / settings.tests: copied as assertions onto each request below (admin/folder.yml)
+NeedsInput admin / orders / Create order item / body.raw: uses {{#string}}, which has no counterpart; give it a value (admin/orders/Create order item.yml)
+Converted admin / orders / Create order item / tests[3]: imported as the post-response variable `lastItemId`: it sets a runtime value, not the environment (admin/orders/Create order item.yml)
+NeedsInput Upload picture / body.files[0]: a file path from the exporting machine; check that it exists here (Upload picture.yml)
+Converted Upload picture / request.auth.password: the value is kept as the secret variable `upload_picture_password`, not in the file (Upload picture.yml)
+Dropped Product by id / preReq.runRequests: requests run before this one are not imported (Product by id.yml)
+Dropped Product by id / postReq.inlineScripts: Thunder Client script not imported: it uses the tc API (Product by id.yml)
+NeedsInput Import catalogue / body.binary: a file path from the exporting machine; check that it exists here (Import catalogue.yml)
+Converted Import catalogue / auth.bearerPrefix: the token prefix `Sanctum` is sent as an Authorization header instead (Import catalogue.yml)
+Converted Import catalogue / request.headers[0]: the value is kept as the secret variable `import_catalogue_authorization`, not in the file (Import catalogue.yml)
+Skipped Live prices: a `ws` request is not imported; only HTTP requests are (-)
+Converted collection: `Environment` is the default environment because it holds the imported credentials (opencollection.yml)
+Converted imported credentials: the imported credentials are the secret variables `shop_api_client_secret`, `upload_picture_password`, `import_catalogue_authorization`; their values are kept in the secret store, not in the file (environments/Environment.yml)
+NeedsInput collection: needs a value: `#string`, `adminToken`, `productId`; nothing imported defines them, so add them to the collection's variables or an environment before sending (-)

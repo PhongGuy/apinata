@@ -48,7 +48,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn every_fixture_is_detected_as_its_own_format_only() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let sets: [(&str, Detected); 7] = [
+    let sets: [(&str, Detected); 9] = [
         (
             "postman/collections",
             (Some(CollectionFormat::Postman), None),
@@ -68,6 +68,14 @@ fn every_fixture_is_detected_as_its_own_format_only() {
             (None, Some(EnvironmentFormat::Hoppscotch)),
         ),
         ("har", (Some(CollectionFormat::Har), None)),
+        (
+            "thunder/collections",
+            (Some(CollectionFormat::Thunder), None),
+        ),
+        (
+            "thunder/environments",
+            (None, Some(EnvironmentFormat::Thunder)),
+        ),
     ];
     let (mut seen, mut wrong) = (0, Vec::new());
     for (dir, expected) in sets {
@@ -97,7 +105,7 @@ fn every_fixture_is_detected_as_its_own_format_only() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!(
-        seen, 156,
+        seen, 166,
         "fixture count changed; update this test and the NOTICE files"
     );
 }

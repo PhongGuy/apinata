@@ -53,3 +53,13 @@ for kind in collections environments; do
     | python3 -c 'import json,sys; print("\n".join(x["name"] for x in json.load(sys.stdin) if not x["name"].endswith(".csv")))' \
     | while read -r f; do get hoppscotch/hoppscotch $HOP "$H/$kind/$f" "hoppscotch/$kind/$f"; done
 done
+ITRK=6ff651579c63c51d6df85ec42819e2494fa1f377  # it-recht-kanzlei/itrk-plugin-sdk
+ROLL=a16b066133b2d4d95ebdad62ae27e0f0e33025c9  # gareththegeek/rollagon
+get it-recht-kanzlei/itrk-plugin-sdk $ITRK LICENSE thunder/collections/itrk/LICENSE
+get it-recht-kanzlei/itrk-plugin-sdk $ITRK "Thunder%20Client/thunder-collection_ITRK-Plugin-SDK.json" \
+  thunder/collections/itrk/thunder-collection_ITRK-Plugin-SDK.json
+get it-recht-kanzlei/itrk-plugin-sdk $ITRK "Thunder%20Client/thunder-environment_ITRK-Plugin-SDK.json" \
+  thunder/environments/itrk/thunder-environment_ITRK-Plugin-SDK.json
+cp "$out/thunder/collections/itrk/LICENSE" "$out/thunder/environments/itrk/LICENSE"
+get gareththegeek/rollagon $ROLL LICENSE thunder/collections/rollagon/LICENSE
+get gareththegeek/rollagon $ROLL server/thunder-collection_rollagon.json thunder/collections/rollagon/thunder-collection_rollagon.json

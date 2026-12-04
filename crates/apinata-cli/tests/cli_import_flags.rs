@@ -173,6 +173,6 @@ fn help_lists_the_flags_and_from_lists_every_format() {
     )
     .code(3)
     .stderr(contains(
-        "expected auto, postman, openapi, insomnia, hoppscotch, har",
+        "expected auto, postman, openapi, insomnia, thunder, hoppscotch, har",
     ));
 }

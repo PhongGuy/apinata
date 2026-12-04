@@ -38,7 +38,7 @@ pub(crate) struct ImportCollectionArgs {
     #[serde(default)]
     pub text: Option<String>,
     /// `auto` (the default) detects the format; otherwise `postman`, `openapi`, `insomnia`,
-    /// `hoppscotch` or `har`.
+    /// `thunder`, `hoppscotch` or `har`.
     #[serde(default)]
     pub format: Option<String>,
     /// For OpenAPI only: `tags` (the default) or `path`, how operations become folders.
