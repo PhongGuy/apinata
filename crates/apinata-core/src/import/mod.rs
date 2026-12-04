@@ -21,6 +21,7 @@ mod read;
 pub(crate) use postman::pm_chain_at;
 mod request;
 mod source;
+mod thunder;
 mod unstored;
 mod update;
 mod write;

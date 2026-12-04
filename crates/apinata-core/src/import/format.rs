@@ -7,6 +7,7 @@ use super::hoppscotch::{parse_hoppscotch, parse_hoppscotch_environments};
 use super::insomnia::parse_insomnia;
 use super::load::{Loaded, load, strip_bom};
 use super::openapi::parse_openapi;
+use super::thunder::{parse_thunder, parse_thunder_environments};
 use super::{
     CurlError, DocumentError, ImportNote, ImportedCollection, ImportedEnvironment, ImportedRequest,
     NoteKind, PostmanError, parse_curl, parse_postman, parse_postman_environment,
@@ -23,6 +24,8 @@ pub enum CollectionFormat {
     OpenApi,
     /// An Insomnia export, v4 or v5.
     Insomnia,
+    /// A Thunder Client collection export or git-sync collection file.
+    Thunder,
     /// A Hoppscotch collection export.
     Hoppscotch,
     /// A HAR 1.2 capture.
@@ -35,6 +38,8 @@ pub enum CollectionFormat {
 pub enum EnvironmentFormat {
     /// A Postman environment export.
     Postman,
+    /// A Thunder Client environment export or git-sync environment file.
+    Thunder,
     /// A Hoppscotch environment export.
     Hoppscotch,
 }
@@ -53,6 +58,7 @@ impl CollectionFormat {
         CollectionFormat::Postman,
         CollectionFormat::OpenApi,
         CollectionFormat::Insomnia,
+        CollectionFormat::Thunder,
         CollectionFormat::Hoppscotch,
         CollectionFormat::Har,
     ];
@@ -63,6 +69,7 @@ impl CollectionFormat {
             CollectionFormat::Postman => "postman",
             CollectionFormat::OpenApi => "openapi",
             CollectionFormat::Insomnia => "insomnia",
+            CollectionFormat::Thunder => "thunder",
             CollectionFormat::Hoppscotch => "hoppscotch",
             CollectionFormat::Har => "har",
         }
@@ -74,6 +81,7 @@ impl CollectionFormat {
             CollectionFormat::Postman => "Postman collection v2.0 or v2.1",
             CollectionFormat::OpenApi => "OpenAPI 3 or Swagger 2.0 description",
             CollectionFormat::Insomnia => "Insomnia export v4 or v5",
+            CollectionFormat::Thunder => "Thunder Client collection export",
             CollectionFormat::Hoppscotch => "Hoppscotch collection export",
             CollectionFormat::Har => "HAR 1.2 capture",
         }
@@ -104,6 +112,7 @@ impl CollectionFormat {
             CollectionFormat::Postman => is_postman_collection(root),
             CollectionFormat::OpenApi => has("openapi") || has("swagger"),
             CollectionFormat::Insomnia => is_insomnia(root),
+            CollectionFormat::Thunder => is_thunder_collection(root),
             CollectionFormat::Hoppscotch => every_object(root, is_hoppscotch_collection),
             CollectionFormat::Har => root
                 .get("log")
@@ -153,6 +162,74 @@ fn is_insomnia(root: &Value) -> bool {
     v4 || v5
 }
 
+/// A Thunder Client export names its client in `clientName`, or in `client` before 1.2.
+fn thunder_marked(o: &Map<String, Value>) -> bool {
+    ["clientName", "client"]
+        .iter()
+        .any(|k| o.get(*k).and_then(Value::as_str) == Some("Thunder Client"))
+}
+
+/// A marked collection export, a git-sync collection file, or a workspace database array of
+/// collections or requests. Checked before Hoppscotch, whose shape the unmarked files share.
+fn is_thunder_collection(root: &Value) -> bool {
+    match root {
+        Value::Object(o) => {
+            (thunder_marked(o) && o.get("collectionName").is_some_and(Value::is_string))
+                || is_thunder_stored_collection(o)
+        }
+        Value::Array(items) => {
+            !items.is_empty()
+                && items.iter().all(|i| {
+                    i.as_object().is_some_and(|o| {
+                        is_thunder_stored_collection(o) || is_thunder_stored_request(o)
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+/// A collection as Thunder Client stores it: `_id`, `colName` and its folders inline.
+fn is_thunder_stored_collection(o: &Map<String, Value>) -> bool {
+    o.contains_key("_id")
+        && o.get("colName").is_some_and(Value::is_string)
+        && o.get("folders").is_some_and(Value::is_array)
+        && o.get("requests").is_none_or(Value::is_array)
+}
+
+/// A request of the workspace database, which points at its collection and container.
+fn is_thunder_stored_request(o: &Map<String, Value>) -> bool {
+    ["_id", "colId", "containerId", "method", "url"]
+        .iter()
+        .all(|k| o.contains_key(*k))
+}
+
+/// A marked environment export, a git-sync environment file, or an array of the latter.
+fn is_thunder_environment(root: &Value) -> bool {
+    match root {
+        Value::Object(o) => {
+            (thunder_marked(o)
+                && o.get("environmentName").is_some_and(Value::is_string)
+                && o.get("variables").is_some_and(Value::is_array))
+                || is_thunder_stored_environment(o)
+        }
+        Value::Array(items) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|i| i.as_object().is_some_and(is_thunder_stored_environment))
+        }
+        _ => false,
+    }
+}
+
+/// An environment as Thunder Client stores it: `_id`, `name` and its variables in `data`.
+fn is_thunder_stored_environment(o: &Map<String, Value>) -> bool {
+    o.contains_key("_id")
+        && o.get("name").is_some_and(Value::is_string)
+        && o.get("data").is_some_and(Value::is_array)
+}
+
 fn is_hoppscotch_collection(o: &Map<String, Value>) -> bool {
     let arrays = ["requests", "folders"]
         .iter()
@@ -188,13 +265,17 @@ fn is_integer(v: &Value) -> bool {
 
 impl EnvironmentFormat {
     /// Every format, in the order detection tries them.
-    pub const ALL: &'static [EnvironmentFormat] =
-        &[EnvironmentFormat::Postman, EnvironmentFormat::Hoppscotch];
+    pub const ALL: &'static [EnvironmentFormat] = &[
+        EnvironmentFormat::Postman,
+        EnvironmentFormat::Thunder,
+        EnvironmentFormat::Hoppscotch,
+    ];
 
     /// The stable id used on the command line and in tool arguments.
     pub fn id(self) -> &'static str {
         match self {
             EnvironmentFormat::Postman => "postman",
+            EnvironmentFormat::Thunder => "thunder",
             EnvironmentFormat::Hoppscotch => "hoppscotch",
         }
     }
@@ -203,6 +284,7 @@ impl EnvironmentFormat {
     pub fn label(self) -> &'static str {
         match self {
             EnvironmentFormat::Postman => "Postman environment",
+            EnvironmentFormat::Thunder => "Thunder Client environment export",
             EnvironmentFormat::Hoppscotch => "Hoppscotch environment export",
         }
     }
@@ -236,6 +318,7 @@ impl EnvironmentFormat {
                 let named = globals || root.get("name").is_some();
                 is_array_at(root, "values") && named && scoped && root.get("v").is_none()
             }
+            EnvironmentFormat::Thunder => is_thunder_environment(root),
             EnvironmentFormat::Hoppscotch => every_object(root, is_hoppscotch_environment),
         }
     }
@@ -324,6 +407,9 @@ pub enum FormatError {
     /// An Insomnia input is malformed or unsupported.
     #[error("Insomnia: {0}")]
     Insomnia(DocumentError),
+    /// A Thunder Client input is malformed or unsupported.
+    #[error("Thunder Client: {0}")]
+    Thunder(DocumentError),
     /// A Hoppscotch input is malformed or unsupported.
     #[error("Hoppscotch: {0}")]
     Hoppscotch(DocumentError),
@@ -482,6 +568,9 @@ pub fn parse_collections(
         CollectionFormat::Insomnia => run(loaded, FormatError::Insomnia, |l| {
             parse_insomnia(l, options)
         }),
+        CollectionFormat::Thunder => {
+            run(loaded, FormatError::Thunder, |l| parse_thunder(l, options))
+        }
         CollectionFormat::Hoppscotch => run(loaded, FormatError::Hoppscotch, |l| {
             parse_hoppscotch(l, options)
         }),
@@ -508,6 +597,7 @@ pub fn parse_environments(
     };
     match format {
         EnvironmentFormat::Postman => Ok(vec![postman_with_bom(input, parse_postman_environment)?]),
+        EnvironmentFormat::Thunder => run(loaded, FormatError::Thunder, parse_thunder_environments),
         EnvironmentFormat::Hoppscotch => run(
             loaded,
             FormatError::Hoppscotch,

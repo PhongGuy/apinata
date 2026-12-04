@@ -16,10 +16,20 @@ fn env(input: &str) -> Option<E> {
 #[test]
 fn ids_labels_and_order_cover_every_format() {
     let ids: Vec<&str> = C::ALL.iter().map(|f| f.id()).collect();
-    assert_eq!(ids, ["postman", "openapi", "insomnia", "hoppscotch", "har"]);
+    assert_eq!(
+        ids,
+        [
+            "postman",
+            "openapi",
+            "insomnia",
+            "thunder",
+            "hoppscotch",
+            "har"
+        ]
+    );
     assert_eq!(
         E::ALL.iter().map(|f| f.id()).collect::<Vec<_>>(),
-        ["postman", "hoppscotch"]
+        ["postman", "thunder", "hoppscotch"]
     );
     for f in C::ALL {
         assert_eq!(C::from_id(f.id()), Some(*f));
@@ -166,5 +176,77 @@ fn a_named_format_wraps_loader_errors_in_its_own_variant() {
             FormatError::Har(DocumentError::TooLarge { unit: "bytes", .. })
         ),
         "{e:?}"
+    );
+}
+
+/// The id of the collection and environment format each input is detected as.
+fn ids(input: &str) -> (Option<&'static str>, Option<&'static str>) {
+    (coll(input).map(C::id), env(input).map(E::id))
+}
+
+#[test]
+fn thunder_client_files_are_detected_before_hoppscotch() {
+    let collections = [
+        r#"{"client":"Thunder Client","collectionName":"c","version":"1.1","folders":[],"requests":[]}"#,
+        r#"{"clientName":"Thunder Client","collectionName":"c","version":"1.2","folders":[],"requests":[],"ref":"r"}"#,
+        r#"{"_id":"i","colName":"c","created":"x","sortNum":1,"folders":[],"requests":[]}"#,
+        r#"[{"_id":"r","colId":"c","containerId":"","name":"n","url":"u","method":"GET"}]"#,
+        r#"[{"_id":"c","colName":"c","created":"x","sortNum":1,"folders":[]}]"#,
+    ];
+    for input in collections {
+        assert_eq!(ids(input), (Some("thunder"), None), "{input}");
+    }
+    let environments = [
+        r#"{"client":"Thunder Client","environmentName":"e","version":"1.0","variables":[]}"#,
+        r#"{"clientName":"Thunder Client","environmentName":"e","version":"1.2","variables":[]}"#,
+        r#"{"_id":"i","name":"e","default":false,"sortNum":1,"data":[]}"#,
+        r#"[{"_id":"i","name":"e","default":false,"sortNum":1,"data":[]}]"#,
+    ];
+    for input in environments {
+        assert_eq!(ids(input), (None, Some("thunder")), "{input}");
+    }
+    // Hoppscotch files keep their own format.
+    assert_eq!(
+        ids(r#"{"v":12,"name":"c","folders":[],"requests":[]}"#),
+        (Some("hoppscotch"), None)
+    );
+    assert_eq!(
+        ids(r#"{"name":"dev","variables":[]}"#),
+        (None, Some("hoppscotch"))
+    );
+    for input in [
+        r#"{"client":"Other","collectionName":"c","folders":[],"requests":[]}"#,
+        r#"{"clientName":"Thunder Client","variables":[]}"#,
+        r#"{"_id":"i","colName":"c"}"#,
+        r#"{"_id":"i","name":"e"}"#,
+        r#"[{"colId":"c","url":"u"}]"#,
+    ] {
+        assert_ne!(ids(input).0, Some("thunder"), "{input}");
+        assert_ne!(ids(input).1, Some("thunder"), "{input}");
+    }
+}
+
+#[test]
+fn a_thunder_client_workspace_database_is_refused_with_a_hint() {
+    for input in [
+        r#"[{"_id":"r","colId":"c","containerId":"","name":"n","url":"u","method":"GET"}]"#,
+        r#"[{"_id":"c","colName":"c","created":"x","sortNum":1,"folders":[]}]"#,
+    ] {
+        let text = parse_collection(None, input.as_bytes())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.starts_with("Thunder Client: unsupported")
+                && text.contains("export the collection from Thunder Client instead"),
+            "{text}"
+        );
+    }
+    let input = r#"[{"_id":"i","name":"e","default":false,"sortNum":1,"data":[]}]"#;
+    let text = parse_environment(None, input.as_bytes())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        text.contains("export the environment from Thunder Client instead"),
+        "{text}"
     );
 }
