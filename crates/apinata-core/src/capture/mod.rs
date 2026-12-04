@@ -3,3 +3,6 @@
 
 #[allow(dead_code)]
 mod upstream;
+
+#[allow(dead_code)]
+mod redact;
