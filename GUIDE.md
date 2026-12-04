@@ -643,7 +643,8 @@ Cookies:
 
 A single request can leave the jar out with `disableCookies: true` under its `settings`: it
 sends none of the jar's cookies and stores none it receives, redirect hops included, while a
-`Cookie` header written on the request still goes out. It can only turn the jar off, never back
+`Cookie` header written on the request still goes out. Its OAuth 2.0 token request and any
+requests its scripts send still use the jar. It can only turn the jar off, never back
 on over `--disable-cookies`, and a value other than `true` or `false` also keeps the jar out,
 with a warning. In the app, the request's Settings tab has a Don't use the cookie jar
 checkbox for it, and Postman's `protocolProfileBehavior.disableCookies` imports and exports as
