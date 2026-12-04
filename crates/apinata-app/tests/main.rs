@@ -277,6 +277,7 @@ mod env_picker;
 mod env_picker_global;
 mod env_picker_look;
 mod env_rename;
+mod env_reveal;
 mod env_table;
 mod environment_selection;
 mod error_block;

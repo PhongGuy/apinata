@@ -1802,17 +1802,16 @@ impl Sidebar {
             MenuEntry::Close => {
                 crate::shell::close_collection_at(&self.workspace, root, window, cx);
             }
-            MenuEntry::ShowInFileManager | MenuEntry::OpenInTerminal => {
+            MenuEntry::ShowInFileManager => {
+                if let Some(dir) = menu::entry_dir(node.kind, &root, &path) {
+                    crate::open_external::show_in_file_manager(&dir, window, cx);
+                }
+            }
+            MenuEntry::OpenInTerminal => {
                 let Some(dir) = menu::entry_dir(node.kind, &root, &path) else {
                     return;
                 };
-                let failure = if entry == MenuEntry::ShowInFileManager {
-                    (!crate::open_external::open_path(&dir, cx))
-                        .then(|| "Could not open the file manager".to_string())
-                } else {
-                    crate::terminal::open_in(&dir, cx).err()
-                };
-                if let Some(message) = failure {
+                if let Err(message) = crate::terminal::open_in(&dir, cx) {
                     window.push_notification(Notification::error(message), cx);
                 }
             }
