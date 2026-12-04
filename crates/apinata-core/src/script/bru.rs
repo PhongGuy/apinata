@@ -21,6 +21,9 @@ const PROCESS_ENV_JS: &str = include_str!("process_env.js");
 /// The environment layer's selected-name key, which scripts may read but never delete.
 const ENV_NAME_KEY: &str = "__name__";
 
+/// The largest HTML `bru.visualize` keeps; the renderer truncates far smaller pages anyway.
+const MAX_VISUALIZATION_BYTES: usize = 2 * 1024 * 1024;
+
 /// Installs `globalThis.bru` for one phase over `state`.
 pub(crate) fn installer(state: Arc<HostState>) -> Installer {
     Box::new(move |ctx| {
@@ -103,12 +106,23 @@ fn dispatch(state: &HostState, op: &str, args: &str) -> String {
             json!({})
         }
         "assertions" => some(assertion_results(state)),
+        "visualize" => visualize(state, args.first().and_then(Value::as_str)),
         _ => match scope(text(0)) {
             Some(scope) => scoped(state, op, scope, text(1), args.get(2)),
             None => json!({ "e": format!("unknown bru operation {op}") }),
         },
     };
     answer.to_string()
+}
+
+/// Replaces the send's visualization with `html`, or clears it for `None`; the last call wins.
+fn visualize(state: &HostState, html: Option<&str>) -> Value {
+    if html.is_some_and(|h| h.len() > MAX_VISUALIZATION_BYTES) {
+        return json!({ "e": "bru.visualize: the HTML is larger than 2 MiB" });
+    }
+    let mut kept = (state.visualization.lock()).unwrap_or_else(PoisonError::into_inner);
+    *kept = html.map(str::to_owned);
+    json!({})
 }
 
 /// The request's assertions as `getAssertionResults` lists them; empty before they have run.

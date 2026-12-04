@@ -1,4 +1,4 @@
-//! The vendored moment, lodash, crypto-js, tv4, buffer, ajv, cheerio and xml2js behind lazy globals and `require`, evaluated on first use.
+//! The vendored moment, lodash, crypto-js, tv4, buffer, ajv, cheerio, xml2js and handlebars behind lazy globals and `require`, evaluated on first use.
 
 use rquickjs::{Ctx, Function, Value};
 
@@ -73,6 +73,10 @@ fn load<'js>(ctx: Ctx<'js>, name: String) -> rquickjs::Result<Value<'js>> {
         "xml2js" => (
             include_str!("vendor/xml2js-0.6.2.min.js"),
             "xml2js-0.6.2.min.js",
+        ),
+        "handlebars" => (
+            include_str!("vendor/handlebars-4.7.8.min.js"),
+            "handlebars-4.7.8.min.js",
         ),
         _ => return Err(rquickjs::Error::new_from_js("string", "library")),
     };

@@ -959,6 +959,8 @@ pub struct RequestResult {
     // Whether `log_values` is the whole set this send hid; a result rebuilt from kept parts
     // never knows it.
     secrets_known: bool,
+    /// The HTML the scripts last handed `bru.visualize`; never kept in history.
+    visualization: Option<String>,
 }
 
 // The sensitive values a script read are secrets, so Debug shows their count only.
@@ -2021,6 +2023,9 @@ async fn send_at(
         result.script_refusals = refused.clone();
         let capability = (state.capability_refused.lock()).unwrap_or_else(PoisonError::into_inner);
         result.capability_refusals = capability.clone();
+        // The visualization belongs to the send in every mode, unlike runner control below.
+        let visualization = (state.visualization.lock()).unwrap_or_else(PoisonError::into_inner);
+        result.visualization = visualization.clone();
         // The scripts' cookies join the response they were set around; with no response
         // the result keeps them itself.
         let mut cookies = state.cookies.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2574,6 +2579,7 @@ impl RequestResult {
             body_dropped: false,
             saved_unmarked: false,
             secrets_known: false,
+            visualization: None,
         }
     }
 
@@ -2634,6 +2640,7 @@ impl RequestResult {
             body_dropped: false,
             saved_unmarked: false,
             secrets_known: true,
+            visualization: None,
         }
     }
 
@@ -2646,6 +2653,12 @@ impl RequestResult {
             .iter()
             .map(|(phase, c)| (CookieOrigin::Script(*phase), c));
         (self.response.iter().flat_map(Response::set_cookies)).chain(own)
+    }
+
+    /// The HTML the send's scripts last passed to `bru.visualize`, unredacted; `None` when no
+    /// script did, or the result was rebuilt from kept parts.
+    pub fn visualization(&self) -> Option<&str> {
+        self.visualization.as_deref()
     }
 
     /// The sensitive values the scripts read or substituted, for redacting reports and logs.
