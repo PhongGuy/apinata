@@ -159,7 +159,8 @@ impl RequestFile {
     /// Write the settings that differ from [`RequestFile::settings`]; other keys are left alone,
     /// so a file without a `settings` block gains only what changed. A key set back to its saved
     /// value gets the saved node back (or is removed if the saved file lacked it, with an emptied
-    /// block it lacked too); an ill-typed saved node is written canonically instead.
+    /// block it lacked too); an ill-typed saved node is written canonically, or removed when
+    /// the value is the default, instead.
     pub fn set_settings(&mut self, settings: RequestSettings) {
         if self.refuse_ws("settings") {
             return;
@@ -173,10 +174,11 @@ impl RequestFile {
         for (key, value) in settings.changes_from(&self.settings()) {
             let saved_node = saved_block.as_ref().and_then(|block| block.get(key));
             // A key back at its saved meaning gets its saved node back, so a hand-written
-            // default survives being toggled away and back.
+            // default survives being toggled away and back; an ill-typed one is dropped.
             if value.is_none()
                 && !differs_from_saved.contains(&key)
                 && let Some(node) = saved_node
+                && edit_settings::well_typed(key, node)
             {
                 self.document_mut()
                     .set(&["settings", key], node.clone(), edit_settings::ORDER);

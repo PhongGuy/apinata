@@ -211,10 +211,17 @@ pub(crate) fn well_typed(key: &str, node: &Value) -> bool {
         }
         "encodeUrl" | "followRedirects" | "forwardAuthorizationHeader" => boolean(),
         "maxRedirects" => node.as_f64().is_some_and(|n| n >= 0.0),
-        "verifySsl" | "disableCookies" => matches!(node, Value::Bool(_)),
-        "httpVersion" => node
-            .as_str()
-            .is_some_and(|s| s.parse::<HttpVersionPolicy>().is_ok()),
+        // Null and `inherit` are how a hand-written file says "follow the default".
+        "verifySsl" => {
+            matches!(node, Value::Bool(_) | Value::Null) || node.as_str() == Some("inherit")
+        }
+        "disableCookies" => matches!(node, Value::Bool(_) | Value::Null),
+        "httpVersion" => {
+            matches!(node, Value::Null)
+                || node
+                    .as_str()
+                    .is_some_and(|s| s == "inherit" || s.parse::<HttpVersionPolicy>().is_ok())
+        }
         _ => false,
     }
 }
