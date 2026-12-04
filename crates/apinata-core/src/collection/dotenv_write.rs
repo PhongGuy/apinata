@@ -131,13 +131,20 @@ impl Collection {
             Ok(DotenvGit::Ignored | DotenvGit::Tracked) => return Ok(false),
             Ok(DotenvGit::Outside) | Err(_) => {}
         }
-        let text = read_optional(&path)?;
-        if text.lines().any(|l| matches!(l.trim(), ".env" | "/.env")) {
-            return Ok(false);
-        }
-        append_dotenv_rule(&path)?;
-        Ok(true)
+        add_dotenv_rule(&path)
     }
+}
+
+/// Make the ignore file at `path` name `.env`, unless a line already does; true when a line
+/// was appended. A pipe, socket or device there is `InvalidInput`.
+pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
+    refuse_special(path)?;
+    let text = read_optional(path)?;
+    if text.lines().any(|l| matches!(l.trim(), ".env" | "/.env")) {
+        return Ok(false);
+    }
+    append_dotenv_rule(path)?;
+    Ok(true)
 }
 
 /// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style.

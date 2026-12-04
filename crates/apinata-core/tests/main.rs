@@ -217,6 +217,7 @@ mod git_discard;
 mod git_dotenv;
 mod git_edges;
 mod git_identity;
+mod git_init;
 mod git_lock;
 mod git_repo_lock;
 mod git_runner;
