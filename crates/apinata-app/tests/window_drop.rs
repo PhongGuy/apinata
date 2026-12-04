@@ -303,3 +303,33 @@ fn the_overlay_shows_while_files_hover_and_goes_when_they_leave(cx: &mut TestApp
     .unwrap();
     assert!(!shown(cx));
 }
+
+// A collection that cannot be written stops the import before the globals, so they are named
+// with the collections left unwritten.
+#[test]
+fn a_failed_collection_write_names_the_globals_not_written() {
+    let files = tempfile::tempdir().unwrap();
+    let mut entries = export_entries();
+    entries.push(("export/collection/c.json", postman().replace("Shop", "CON")));
+    entries.push((
+        "export/globals.json",
+        r#"{"values":[{"key":"g","value":"1"}],"_postman_variable_scope":"globals"}"#.to_owned(),
+    ));
+    for (name, text) in entries {
+        let path = files.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let bundles = apinata_app::shell::parse_bundles(&files.path().join("export"), false).unwrap();
+    let (into, globals) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let store = apinata_core::MemoryStore::new();
+    let (_, _, error) =
+        apinata_app::shell::write_bundles(&bundles, into.path(), Some(globals.path()), &store);
+    let error = error.expect("CON cannot be written");
+    let not_written = error
+        .lines()
+        .find_map(|l| l.strip_prefix("Not written: "))
+        .unwrap_or_else(|| panic!("{error}"));
+    assert!(not_written.contains("Globals"), "{error}");
+    assert!(!globals.path().join("Globals.yml").exists());
+}

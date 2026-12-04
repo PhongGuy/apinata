@@ -4118,13 +4118,13 @@ pub fn parse_bundles_with(
 
 const ENVIRONMENT_FILE: &str = "This is an environment file, not a collection. To add it, open a collection and choose Import environment.";
 
-// Each written root, in order.
-pub(crate) type Written = Vec<PathBuf>;
+/// Each written root, in order.
+pub type Written = Vec<PathBuf>;
 
-// Writes `bundles` in order into `parent`, stopping at the first failure, then their globals
-// into the `globals` directory. Answers the roots written, their merged report (none if nothing
-// landed), and the failure naming what was not written.
-pub(crate) fn write_bundles(
+/// Writes `bundles` in order into `parent`, stopping at the first failure, then their globals
+/// into the `globals` directory. Answers the roots written, their merged report (none if nothing
+/// landed), and the failure naming what was not written.
+pub fn write_bundles(
     bundles: &[ImportBundle],
     parent: &Path,
     globals: Option<&Path>,
@@ -4139,9 +4139,15 @@ pub(crate) fn write_bundles(
                 merged.merge(report);
             }
             Err(e) => {
+                // The globals are written only after every collection, so all of them are left.
+                let globals = bundles
+                    .iter()
+                    .flat_map(|b| &b.globals)
+                    .map(|g| format!("global environment \"{}\"", g.name));
                 let rest: Vec<_> = bundles[i + 1..]
                     .iter()
-                    .map(|b| b.collection.name.as_str())
+                    .map(|b| b.collection.name.clone())
+                    .chain(globals)
                     .collect();
                 let mut message = format!("{}: {e}", bundle.collection.name);
                 if !rest.is_empty() {
