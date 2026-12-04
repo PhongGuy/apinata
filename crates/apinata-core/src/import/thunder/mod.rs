@@ -1,6 +1,14 @@
 //! Importing Thunder Client collection and environment exports, and the single collection and
 //! environment files its git sync writes.
 
+mod auth;
+mod body;
+mod model;
+mod template;
+mod tests;
+mod tree;
+
+use super::budget::{Budget, ENTRIES, NOTE_BYTES};
 use super::load::Loaded;
 use super::{CollectionOptions, DocumentError, ImportBundle, ImportedEnvironment};
 use serde_json::Value;
@@ -12,8 +20,13 @@ pub(crate) fn parse_thunder(
 ) -> Result<Vec<ImportBundle>, DocumentError> {
     match loaded.value {
         Value::Array(_) => Err(database("collection")),
-        _ => Err(DocumentError::Unsupported {
-            found: "Thunder Client collection; it is not imported yet".to_owned(),
+        root @ Value::Object(_) => Ok(vec![ImportBundle {
+            collection: tree::root(root, &mut Budget::new(NOTE_BYTES, ENTRIES))?,
+            environments: Vec::new(),
+            globals: Vec::new(),
+        }]),
+        _ => Err(DocumentError::Invalid {
+            message: "not a Thunder Client collection export".to_owned(),
         }),
     }
 }
