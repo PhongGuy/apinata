@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::anyhow;
-use apinata_core::{Collection, CreateError};
+use apinata_core::{Collection, CreateError, GitOptions};
 
 use crate::EXIT_USAGE;
 
@@ -17,9 +17,15 @@ pub struct InitArgs {
     /// The collection's name; defaults to the directory's name.
     #[arg(long)]
     pub name: Option<String>,
+    /// Also make the new collection a git repository with `.env` ignored, as `apinata git
+    /// init` does.
+    #[arg(long)]
+    pub git: bool,
 }
 
-/// Create the collection and print one line naming it; every failure exits 3.
+/// Create the collection and print one line naming it; every failure to create exits 3. With
+/// `--git`, a repository that could not be made leaves the collection in place and exits 1, so
+/// a script still notices.
 pub fn run(args: &InitArgs) -> ExitCode {
     match create(args) {
         Ok(collection) => {
@@ -28,6 +34,9 @@ pub fn run(args: &InitArgs) -> ExitCode {
                 collection.name(),
                 collection.root().display()
             );
+            if args.git {
+                return init_git(collection.root());
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -56,6 +65,34 @@ fn create(args: &InitArgs) -> anyhow::Result<Collection> {
             path.display()
         ),
         e => anyhow!(e),
+    })
+}
+
+// The same words as `apinata git init`, with a refusal or git failure reported after the fact.
+fn init_git(root: &Path) -> ExitCode {
+    match apinata_core::init_repo(root, &GitOptions::new()) {
+        Ok(done) => {
+            outln!("Initialised a git repository in {}", root.display());
+            if done.gitignore_added {
+                outln!("Added .env to .gitignore");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!(
+                "error: No git repository was created. {}",
+                sentence(&e.to_string())
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `text` with its first letter raised, so a reason reads as a sentence of its own.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
     })
 }
 

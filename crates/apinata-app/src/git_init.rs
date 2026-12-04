@@ -26,14 +26,17 @@ pub fn init_repository(
         .spawn(cx, async move |cx| {
             let done = task.await;
             cx.update(|window, cx| match done {
-                // The reason is a sentence of its own, so it keeps its capital.
-                GitWriteDone::Failed(text) => window.push_notification(
-                    Notification::error(format!("No git repository was created. {text}")),
-                    cx,
-                ),
+                GitWriteDone::Failed(text) => {
+                    window.push_notification(Notification::error(not_created_text(&text)), cx)
+                }
                 _ => window.push_notification(ui::info_toast("Initialised a git repository"), cx),
             })
             .ok();
         })
         .detach();
+}
+
+/// The toast for an init that made no repository, `reason` being a capitalized sentence.
+pub fn not_created_text(reason: &str) -> String {
+    format!("No git repository was created. {reason}")
 }

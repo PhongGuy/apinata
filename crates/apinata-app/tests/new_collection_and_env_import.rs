@@ -1,4 +1,4 @@
-//! New collection through a save prompt, and environment files imported into the open collection.
+//! New collection through its dialog, and environment files imported into the open collection.
 
 use crate::support;
 
@@ -57,6 +57,29 @@ fn dialog(cx: &mut TestAppContext, win: AnyWindowHandle) -> bool {
         .unwrap()
 }
 
+/// Fills the open New collection dialog with `dir`'s parent and name, then presses Create.
+fn create_in(cx: &mut TestAppContext, win: AnyWindowHandle, dir: &std::path::Path) {
+    let view = cx
+        .update(|cx| apinata_app::new_collection_dialog::current(cx))
+        .expect("the dialog is open");
+    let (location, name) = (
+        dir.parent().unwrap().to_path_buf(),
+        dir.file_name().unwrap(),
+    );
+    let name = name.to_string_lossy().into_owned();
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_location(&location, w, cx);
+            v.set_name(&name, w, cx);
+        })
+    })
+    .unwrap();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.click("new-collection-create", cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
 /// Chooses the environment dropdown's import entry, as a click on it does.
 fn import_env(cx: &mut TestAppContext, win: AnyWindowHandle, view: &Entity<Shell>) {
     let sel = view.read_with(cx, |v, _| v.env_picker().clone());
@@ -82,10 +105,8 @@ fn new_collection_creates_and_opens_it(cx: &mut TestAppContext) {
     let parent = tempfile::tempdir().unwrap();
     let chosen = parent.path().join("Fresh");
     switcher_click(cx, win, "switcher-new-collection");
-    assert!(cx.did_prompt_for_new_path());
-    let answer = chosen.clone();
-    cx.simulate_new_path_selection(move |_| Some(answer));
-    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path(), "no system prompt");
+    create_in(cx, win, &chosen);
     assert_eq!(opened(cx, &view), std::slice::from_ref(&chosen));
     let root = fs::read_to_string(chosen.join("opencollection.yml")).unwrap();
     assert!(root.contains("name: Fresh"), "{root}");
@@ -94,29 +115,14 @@ fn new_collection_creates_and_opens_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn new_collection_over_an_existing_directory_is_refused(cx: &mut TestAppContext) {
     let (_files, win, view) = shell(cx, None);
-    let existing = tempfile::tempdir().unwrap();
-    fs::write(existing.path().join("keep.txt"), "x").unwrap();
-    let answer = existing.path().to_path_buf();
+    let parent = tempfile::tempdir().unwrap();
+    let existing = parent.path().join("Taken");
+    fs::create_dir(&existing).unwrap();
     switcher_click(cx, win, "switcher-new-collection");
-    cx.simulate_new_path_selection(move |_| Some(answer));
-    cx.run_until_parked();
+    create_in(cx, win, &existing);
     assert!(opened(cx, &view).is_empty());
     assert!(dialog(cx, win));
-}
-
-#[gpui_kit::test]
-fn new_collection_into_an_empty_folder_opens_it(cx: &mut TestAppContext) {
-    let (_files, win, view) = shell(cx, None);
-    let parent = tempfile::tempdir().unwrap();
-    let chosen = parent.path().join("Empty");
-    fs::create_dir(&chosen).unwrap();
-    let answer = chosen.clone();
-    switcher_click(cx, win, "switcher-new-collection");
-    cx.simulate_new_path_selection(move |_| Some(answer));
-    cx.run_until_parked();
-    assert_eq!(opened(cx, &view), std::slice::from_ref(&chosen));
-    assert!(chosen.join("opencollection.yml").is_file());
-    assert!(!dialog(cx, win));
+    assert!(!existing.join("opencollection.yml").exists());
 }
 
 #[gpui_kit::test]
@@ -129,7 +135,10 @@ fn the_key_starts_a_new_collection(cx: &mut TestAppContext) {
         v.simulate_keystrokes(&key("shift-n"));
         v.run_until_parked();
     }
-    assert!(cx.did_prompt_for_new_path());
+    assert!(
+        cx.update(|cx| apinata_app::new_collection_dialog::current(cx))
+            .is_some()
+    );
 }
 
 #[gpui_kit::test]
@@ -444,8 +453,8 @@ fn dropdown_rows_are_observed_and_a_click_chooses_one(cx: &mut TestAppContext) {
     assert_eq!(chosen.as_deref(), Some("prod"));
 }
 
-// The first-launch screen offers New collection beside Open and Import; it asks for a new
-// directory and opens the collection made there.
+// The first-launch screen offers New collection beside Open and Import; its dialog opens the
+// collection made there.
 #[gpui_kit::test]
 fn the_empty_window_offers_new_collection(cx: &mut TestAppContext) {
     let (_files, win, view) = shell(cx, None);
@@ -467,12 +476,11 @@ fn the_empty_window_offers_new_collection(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(
-        cx.did_prompt_for_new_path(),
+        cx.update(|cx| apinata_app::new_collection_dialog::current(cx))
+            .is_some(),
         "the second action is New collection"
     );
-    let answer = chosen.clone();
-    cx.simulate_new_path_selection(move |_| Some(answer));
-    cx.run_until_parked();
+    create_in(cx, win, &chosen);
     assert_eq!(opened(cx, &view), std::slice::from_ref(&chosen));
 }
 

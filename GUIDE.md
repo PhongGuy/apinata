@@ -58,16 +58,22 @@ root. It is meant to live in git next to your code.
 
 ### Creating a collection
 
-`apinata init [DIR] [--name NAME]` creates an empty collection in `DIR`, the
-working directory by default, and creates `DIR` when it is missing. The name
-defaults to the directory's name. It writes the same `opencollection.yml` the
-desktop app's New collection does, and like it fills only an empty directory
-(see [Desktop app](#desktop-app)). A directory that already holds
-`opencollection.yml` is refused.
+`apinata init [DIR] [--name NAME] [--git]` creates an empty collection in
+`DIR`, the working directory by default, and creates `DIR` when it is missing.
+The name defaults to the directory's name. It writes the same
+`opencollection.yml` the desktop app's New collection does, and fills only an
+empty directory (see [Desktop app](#desktop-app)). A directory that already
+holds `opencollection.yml` is refused.
+
+`--git` also makes the new collection a git repository, as `apinata git init`
+does below. It is off by default. When no repository can be made (the
+directory is already inside one, or git is missing), the collection is still
+created, the reason is printed, and the command exits 1.
 
 ```sh
 apinata init ./my-api
 apinata init --name "My API"
+apinata init --git ./my-api
 ```
 
 ### Naming the collection
@@ -1543,10 +1549,19 @@ Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
 it runs. Enter in the URL field sends it too, but leaves a running request alone;
 when the variable list is open, Enter picks the variable instead.
 
-New collection fills the folder you choose when it is empty, or holds only
-`.git`, `.gitignore`, `.gitattributes` or `.DS_Store` (what a fresh repository or a
-file manager leaves behind). A folder with any other entry is refused.
-`apinata init` follows the same rule and writes the same files. Otherwise the
+New collection opens a dialog with a Name and a Location (type it or use
+Browse…). The collection goes into a new folder named after it inside the
+location; a folder of that name that already exists is refused in the dialog.
+"Create a git repository", ticked by default, makes the new collection a git
+repository with `.env` ignored, as Initialise git repository does. It shows only
+when git is turned on and found and the location is in no repository. If git
+fails, the collection is still created and opened, and a message says why.
+
+To start a collection in a folder that already exists, use Open collection: it
+offers to create one there when the folder is empty, or holds only `.git`, `.gitignore`,
+`.gitattributes` or `.DS_Store` (what a fresh repository or a file manager leaves
+behind). A folder with any other entry is refused. `apinata init` follows the
+same rule and writes the same files. Otherwise the
 CLI never fills an existing folder: `import collection` makes a new folder named
 after the collection inside `--into`, and `convert --out` and `git clone` need a
 folder that does not exist yet.
