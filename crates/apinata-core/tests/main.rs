@@ -514,6 +514,7 @@ mod session_log_send;
 mod siblings;
 mod socketio_edit;
 mod socketio_load;
+mod socketio_snapshot;
 mod socketio_walkers;
 mod sparql_body;
 mod sse;
