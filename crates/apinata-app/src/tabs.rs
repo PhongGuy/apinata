@@ -37,6 +37,8 @@ pub enum TabKind {
     Runner(ItemPath),
     /// A run over a multi-selection: sorted, deduplicated, never kept for reopening a closed tab.
     RunSelection(Vec<ItemPath>),
+    /// A file that failed to load, shown read-only with why.
+    Broken(ItemPath),
     /// Saved example `index` of the request `item`, shown read-only.
     Example {
         /// The request holding the example.
@@ -102,9 +104,10 @@ pub fn tab_place(entry: &TabEntry, tag: &str, content: Option<&Content>) -> Vec<
     match &entry.kind {
         // A draft lives in no folder until it is saved, whichever folder it was started from.
         TabKind::Request(path) if path.is_draft() => vec![tag.to_owned()],
-        TabKind::Request(path) | TabKind::Folder(path) | TabKind::Runner(path) => {
-            item_place(tag, content, path)
-        }
+        TabKind::Request(path)
+        | TabKind::Broken(path)
+        | TabKind::Folder(path)
+        | TabKind::Runner(path) => item_place(tag, content, path),
         TabKind::Example { item, .. } => {
             let mut place = item_place(tag, content, item);
             let request = content.and_then(|c| c.requests.get(item));
@@ -594,6 +597,7 @@ impl Tabs {
                 continue;
             }
             let (TabKind::Request(path)
+            | TabKind::Broken(path)
             | TabKind::Folder(path)
             | TabKind::Runner(path)
             | TabKind::Example { item: path, .. }) = kind

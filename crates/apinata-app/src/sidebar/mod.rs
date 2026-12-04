@@ -180,6 +180,16 @@ pub enum SidebarEvent {
         /// Whether the keyboard moves on to the opened request's URL, as Enter on a row does.
         focus_url: bool,
     },
+    /// Open the read-only tab of a file that failed to load: a single click previews it, a
+    /// double click keeps it open.
+    OpenBroken {
+        /// The collection's root.
+        root: PathBuf,
+        /// The file within it.
+        path: ItemPath,
+        /// Whether the tab stays open rather than previewing.
+        permanent: bool,
+    },
     /// Open the settings tab of a folder, or of the collection when `folder` is `None`.
     OpenSettings {
         /// The collection's root.
@@ -1408,6 +1418,23 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.send_rename(root, item, name, cx);
+    }
+
+    /// Deletes the row at `path` of `root` as its menu's Delete does: into the trash with an
+    /// Undo where there is one, after asking where there is not. Nothing happens without a
+    /// row there whose menu offers Delete.
+    pub fn delete_item(
+        &mut self,
+        root: &Path,
+        path: &ItemPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(node) = self.find(root, path).cloned()
+            && menu_entries(node.kind).contains(&MenuEntry::Delete)
+        {
+            self.confirm_delete(&node, window, cx);
+        }
     }
 
     // Sends the rename of a request or folder as an undoable gesture. A failed file's rename
@@ -2701,6 +2728,14 @@ impl Sidebar {
                 Some(kind) => show_unsupported(kind, window, cx),
                 None => cx.propagate(),
             },
+            NodeKind::Broken | NodeKind::BrokenFile => {
+                let event = SidebarEvent::OpenBroken {
+                    root: n.root.clone(),
+                    path: n.path.clone(),
+                    permanent: true,
+                };
+                cx.emit(event);
+            }
             NodeKind::Folder | NodeKind::Collection if !self.filter_text.trim().is_empty() => {
                 let (root, path) = (n.root.clone(), n.path.clone());
                 self.reveal_folder(root, path, window, cx);
@@ -2796,6 +2831,14 @@ impl Sidebar {
                 unsupported: Some(kind),
                 ..
             }) => show_unsupported(*kind, window, cx),
+            Some(n) if matches!(n.kind, NodeKind::Broken | NodeKind::BrokenFile) => {
+                let event = SidebarEvent::OpenBroken {
+                    root: n.root.clone(),
+                    path: n.path.clone(),
+                    permanent: false,
+                };
+                cx.emit(event);
+            }
             _ => cx.propagate(),
         }
     }
@@ -3450,13 +3493,29 @@ impl Render for Sidebar {
                                         ),
                                     )
                                     // A failed file never joins a selection, so a modified
-                                    // click leaves the selection as it was.
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        |e, _, cx| {
-                                            if click_kind(&e.modifiers).is_some() {
-                                                cx.stop_propagation()
-                                            }
+                                    // click leaves the selection as it was. A plain click opens
+                                    // its tab as a request row's does.
+                                    .on_mouse_down(MouseButton::Left, |e, _, cx| {
+                                        if click_kind(&e.modifiers).is_some() {
+                                            cx.stop_propagation()
+                                        }
+                                    })
+                                    .when(
+                                        n.kind != NodeKind::Invalid,
+                                        |item| {
+                                            let view = view.clone();
+                                            let (root, path) = (n.root.clone(), n.path.clone());
+                                            item.on_click(move |e: &ClickEvent, _, cx| {
+                                                if click_kind(&e.modifiers()).is_some() {
+                                                    return;
+                                                }
+                                                let event = SidebarEvent::OpenBroken {
+                                                    root: root.clone(),
+                                                    path: path.clone(),
+                                                    permanent: e.click_count() >= 2,
+                                                };
+                                                view.update(cx, |_, cx| cx.emit(event)).ok();
+                                            })
                                         },
                                     )
                                 }

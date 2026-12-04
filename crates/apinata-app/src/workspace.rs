@@ -39,7 +39,9 @@ use crate::prompt_vars::PromptMemory;
 use crate::session::{
     SavedExample, SavedExampleTab, SavedPanel, SavedPanelKind, SavedTab, Session,
 };
-use crate::snapshot::{CollectionSnapshot, ConfigView, Content, DiskState, RequestView, RowKind};
+use crate::snapshot::{
+    CollectionSnapshot, ConfigView, Content, DiskState, LoadErrorKind, RequestView, RowKind,
+};
 use crate::tabs::{TabEntry, TabId, TabKind, Tabs};
 use crate::team_renames::RenameRows;
 use crate::watch::rules::{WatchMsg, translate};
@@ -111,6 +113,14 @@ pub enum WorkspaceEvent {
         item: ItemPath,
         /// The typed name, trimmed and checked against its siblings.
         name: String,
+    },
+    /// A broken file's tab asked for this file of `root` to be deleted, through the sidebar's
+    /// delete so it goes to the trash with the usual Undo.
+    DeleteItem {
+        /// The collection's root.
+        root: PathBuf,
+        /// The file to delete.
+        item: ItemPath,
     },
     /// The breadcrumb asked to show this folder of `root` in the sidebar.
     RevealFolder {
@@ -2190,6 +2200,28 @@ impl Workspace {
         Some(self.update_tabs(cx, |t| t.open(&root, TabKind::Request(item), preview)))
     }
 
+    /// Opens a read-only tab on the file `item` of the collection at `root`, which failed to
+    /// load, and returns it. A file that loads by now opens as its request instead; `None`
+    /// with nothing changed when the root is not open or the file is neither.
+    pub fn open_broken(
+        &mut self,
+        root: &Path,
+        item: ItemPath,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let root = absolute(root);
+        if self.request(&root, &item, cx).is_some() {
+            return self.open_item(&root, item, preview, cx);
+        }
+        let kind = TabKind::Broken(item);
+        if !self.has_tab_target(&root, &kind, cx) {
+            return None;
+        }
+        let preview = preview && crate::settings::preview_tabs(cx);
+        Some(self.update_tabs(cx, |t| t.open(&root, kind, preview)))
+    }
+
     /// Opens (preview) or activates example `index` of the request `item`; `None` with nothing
     /// changed when the root is not open or there is no such example.
     pub fn open_example(
@@ -2636,6 +2668,12 @@ impl Workspace {
     ) {
         let root = root.to_path_buf();
         cx.emit(WorkspaceEvent::RenameItem { root, item, name });
+    }
+
+    /// Asks the shell to delete `item` of the collection at `root` as the sidebar does.
+    pub fn delete_item(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        cx.emit(WorkspaceEvent::DeleteItem { root, item });
     }
 
     /// Asks the shell to reveal `folder` of the collection at `root` in the sidebar.
@@ -4500,6 +4538,7 @@ impl Workspace {
         let gone: Vec<_> = (gone.into_iter())
             .filter(|e| match &e.kind {
                 TabKind::Request(p)
+                | TabKind::Broken(p)
                 | TabKind::Folder(p)
                 | TabKind::Runner(p)
                 | TabKind::Example { item: p, .. } => !covered(p),
@@ -5124,6 +5163,7 @@ fn follow_team(
 fn shows(content: &Content, kind: &TabKind) -> bool {
     match kind {
         TabKind::Request(item) => content.requests.contains_key(item),
+        TabKind::Broken(item) => broken_file(content, item),
         TabKind::Folder(path) => content.folders.contains_key(path),
         TabKind::Runner(path) => path.is_root() || content.folders.contains_key(path),
         TabKind::RunSelection(items) => items.iter().any(|i| shows_member(content, i)),
@@ -5133,6 +5173,12 @@ fn shows(content: &Content, kind: &TabKind) -> bool {
             .is_some_and(|r| *index < r.examples.len()),
         TabKind::Collection | TabKind::Environments => true,
     }
+}
+
+/// Whether `item` names a file that failed to load, other than a directory.
+fn broken_file(content: &Content, item: &ItemPath) -> bool {
+    (content.load_errors.iter())
+        .any(|e| e.kind != LoadErrorKind::Directory && e.path.as_path() == Path::new(item.as_str()))
 }
 
 /// What a runner tab's plan depends on: per planned request the name and method its body
@@ -5221,6 +5267,7 @@ pub(crate) fn collection_label(root: &Path) -> SharedString {
 fn trashed_path(kind: &TabKind) -> Option<&ItemPath> {
     match kind {
         TabKind::Request(p)
+        | TabKind::Broken(p)
         | TabKind::Folder(p)
         | TabKind::Runner(p)
         | TabKind::Example { item: p, .. } => Some(p),
