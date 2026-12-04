@@ -915,3 +915,24 @@ fn strict_ssl_and_protocol_version_become_the_request_transport() {
         ]
     );
 }
+
+#[test]
+fn disable_cookies_becomes_the_request_setting_and_anything_else_is_dropped() {
+    let read = |behavior: &str| {
+        let c = request("", &format!(r#", "protocolProfileBehavior": {behavior}"#));
+        let r = only_request(&c).clone();
+        (r.request.settings.expect("set").disable_cookies, r.notes)
+    };
+    for (value, disabled) in [("true", true), ("false", false)] {
+        let (got, notes) = read(&format!(r#"{{"disableCookies": {value}}}"#));
+        assert_eq!(got, disabled, "{value}");
+        assert!(notes.is_empty(), "{value}: {notes:?}");
+    }
+    let (got, notes) = read(r#"{"disableCookies": "yes"}"#);
+    assert!(!got);
+    let dropped: Vec<_> = (notes.iter())
+        .filter(|n| n.kind == NoteKind::Dropped)
+        .map(|n| n.source.as_str())
+        .collect();
+    assert_eq!(dropped, ["r / protocolProfileBehavior.disableCookies"]);
+}
