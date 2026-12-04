@@ -203,6 +203,7 @@ pub fn events(
 }
 
 pub const SOCKET: &str = "info:\n  name: Socket\n  type: websocket\n  seq: 2\n";
+
 /// A WebSocket item at `url`: `hello` (text `hi`, selected), `blank` (no data), `ping`
 /// (json `{"op":1}`), so a blank message sits between two with content.
 pub fn ws_item(url: &str) -> String {
@@ -230,6 +231,7 @@ pub fn ws_collection(url: &str) -> TempDir {
         ("a.yml", &request("a", "http://x/0")),
     ])
 }
+
 /// A gRPC request file, a kind the app keeps as an opaque row.
 pub const GREETER: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 

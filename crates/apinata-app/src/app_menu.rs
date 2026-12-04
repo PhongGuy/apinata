@@ -187,8 +187,9 @@ pub fn app_menu_index(action: &dyn Action) -> Option<usize> {
 /// `#app-menu`: a ghost Menu-icon button whose dropdown lists `app_menu_groups`, split by
 /// separators, and dispatches from `shell` (the PopupMenu's action_context). `stand_in` keeps
 /// what held focus before the menu opened while it is open, and `open` follows the popup.
-/// `code_target` is false on a tab with no code to generate. `recent` lists the recent collections not open, by root, name and the folder hint that
-/// tells each from a namesake, for the Open recent submenu.
+/// `code_target` is false on a tab with no code to generate. `recent` lists the recent
+/// collections not open, by root, name and the folder hint that tells each from a namesake, for
+/// the Open recent submenu.
 // Each input is a plain fact the shell already holds; bundling them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub fn app_menu(
@@ -303,7 +304,8 @@ const REPOSITORY_ONLY: [&str; 2] = ["collection.switch_branch", "collection.show
 
 /// The labels of the entries to grey out: those that act on a collection while only the
 /// scratch pad is open, those that act on a repository while the collection is in none,
-/// Check for updates on a build without an update source, Open recent without `recents`, all for a tab with code to generate.
+/// Check for updates on a build without an update source and Open recent with no `recents`;
+/// the active tab is taken to have code to generate.
 pub fn app_menu_disabled(
     scratch_only: bool,
     in_repo: bool,

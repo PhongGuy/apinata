@@ -2822,7 +2822,8 @@ impl Shell {
         )
     }
 
-    // The active tab's WebSocket phase, unless it is a tab with no session.
+    // The active tab's WebSocket phase, unless the active tab is not a request or its socket
+    // is idle.
     fn ws_status(&self, cx: &App) -> Option<String> {
         let active = self.workspace.read(cx).tabs().active()?.id;
         let editor = self.tab_area.read(cx).editor(active)?;

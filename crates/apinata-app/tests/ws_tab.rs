@@ -1,6 +1,6 @@
 //! The WebSocket tab end to end: buttons, Ctrl+Enter, Escape, Stop, closing, preview, rename.
 
-use crate::support::ws_script::{Script, Then};
+use crate::support::ws_script::{Frame, Script, Then};
 use crate::support::*;
 
 use apinata_app::app::AppState;
@@ -15,8 +15,13 @@ use tempfile::TempDir;
 
 // The collection directory is returned so it outlives the test body.
 fn setup(cx: &mut TestAppContext) -> (ws_script::Peer, TempDir, Started, TabId) {
+    setup_then(cx, Then::Echo)
+}
+
+// As `setup`, with the peer running `then` once the socket opens.
+fn setup_then(cx: &mut TestAppContext, then: Then) -> (ws_script::Peer, TempDir, Started, TabId) {
     http_ready(cx);
-    let peer = ws_scripted(cx, Script::open(Then::Echo));
+    let peer = ws_scripted(cx, Script::open(then));
     let col = ws_collection(&peer.ws("/ws"));
     let s = started(cx, &col);
     let tab =
@@ -186,6 +191,20 @@ fn the_status_bar_shows_the_active_tabs_connection(cx: &mut TestAppContext) {
     s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("a.yml"), false, cx));
     frame(cx, s.win);
     assert_eq!(status(cx, &s), None, "another tab is active");
+}
+
+#[gpui_kit::test]
+fn the_status_bar_shows_a_close_by_the_peer(cx: &mut TestAppContext) {
+    let (_peer, _col, s, tab) = setup_then(cx, Then::Say(vec![Frame::Close(4001, "bye")]));
+    let m = model(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.phase(), WsPhase::Closed { .. }))
+    });
+    assert_eq!(
+        status(cx, &s).as_deref(),
+        Some("WebSocket: Closed 4001 bye")
+    );
 }
 
 // Resizes the window to `w` by `h` and draws twice so the layout settles.
