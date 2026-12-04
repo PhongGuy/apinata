@@ -45,16 +45,19 @@ impl DraftSnapshot {
     }
 
     /// Read a snapshot written by [`DraftSnapshot::to_json`]; `Parse` unless it is a JSON object
-    /// holding the `http` or `graphql` mapping its `info.type` names (absent means `http`).
+    /// holding the `http`, `graphql` or `websocket` mapping its `info.type` names (absent means
+    /// `http`).
     pub fn from_json(json: &str) -> Result<DraftSnapshot, SnapshotError> {
         let root: Mapping =
             serde_json::from_str(json).map_err(|e| SnapshotError::Parse(e.to_string()))?;
         let key = match root.get("info").and_then(|i| i.get("type")) {
             None => "http",
-            Some(Value::String(k)) if k == "http" || k == "graphql" => k.as_str(),
+            Some(Value::String(k)) if matches!(k.as_str(), "http" | "graphql" | "websocket") => {
+                k.as_str()
+            }
             Some(_) => {
                 return Err(SnapshotError::Parse(
-                    "not an http or graphql request".into(),
+                    "not an http, graphql or websocket request".into(),
                 ));
             }
         };
@@ -102,11 +105,14 @@ impl DraftSnapshot {
         &mut self.root
     }
 
-    /// The key of the request mapping, `http` or `graphql`, as `info.type` names it.
-    pub(crate) fn request_key(&self) -> &'static str {
+    /// The key of the request mapping: the type `info.type` names when a mapping sits under
+    /// it, so `graphql`, `websocket` and any later type are found, else `http`.
+    pub(crate) fn request_key(&self) -> String {
         match self.root.get("info").and_then(|i| i.get("type")) {
-            Some(Value::String(k)) if k == "graphql" => "graphql",
-            _ => "http",
+            Some(Value::String(k)) if self.root.get(k.as_str()).is_some_and(Value::is_mapping) => {
+                k.clone()
+            }
+            _ => "http".to_owned(),
         }
     }
 }

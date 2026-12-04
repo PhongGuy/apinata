@@ -152,7 +152,7 @@ impl DraftSnapshot {
     /// credential in any of those values. Whether anything changed.
     pub fn mask_credentials_by_name(&mut self) -> bool {
         let key = self.request_key();
-        let Some(Value::Mapping(request)) = self.root_mut().get_mut(key) else {
+        let Some(Value::Mapping(request)) = self.root_mut().get_mut(key.as_str()) else {
             return false;
         };
         let mut changed = false;

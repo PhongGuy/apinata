@@ -393,3 +393,35 @@ fn an_at_sign_past_the_authority_is_not_userinfo() {
         assert_eq!(url_after(url), (url.to_owned(), false), "{url}");
     }
 }
+
+// A WebSocket item keeps its request under `websocket`, so its snapshot must read back and its
+// url password and credential headers must be masked as an http request's are.
+#[test]
+fn a_websocket_snapshot_reads_back_and_masks_its_credentials() {
+    let ws = "info:\n  name: w\n  type: websocket\n  seq: 1\nwebsocket:\n  url: \"ws://user:secret@127.0.0.1/ws\"\n  headers:\n    - name: Authorization\n      value: Bearer abc\n";
+    let (_dir, c) = open(&[("opencollection.yml", ROOT), ("w.yml", ws)]);
+    let snap = c.request_snapshot(&ip("w.yml")).expect("a request");
+    assert!(!snap.to_json().contains("secret"), "{}", snap.to_json());
+    let mut masked = snap.clone();
+    assert!(masked.mask_credentials_by_name());
+    assert!(!masked.to_json().contains("abc"), "{}", masked.to_json());
+    let back = DraftSnapshot::from_json(&snap.to_json()).expect("a websocket snapshot parses");
+    assert!(back == snap, "{}", snap.to_json());
+
+    let json = r#"{"info":{"type":"websocket"},"websocket":{"url":"ws://user:secret@127.0.0.1/ws","headers":[{"name":"Authorization","value":"Bearer abc"}]}}"#;
+    let mut snap = DraftSnapshot::from_json(json).expect("parses");
+    assert!(snap.drop_url_passwords());
+    assert!(snap.mask_credentials_by_name());
+    let json = snap.to_json();
+    assert!(!json.contains("secret"), "{json}");
+    assert!(!json.contains("abc"), "{json}");
+    assert!(json.contains("ws://user@127.0.0.1/ws"), "{json}");
+    assert!(json.contains("Bearer [redacted]"), "{json}");
+}
+
+// A snapshot names its request mapping by `info.type`; an unknown type is still refused.
+#[test]
+fn from_json_takes_a_websocket_mapping_and_refuses_unknown_types() {
+    assert!(DraftSnapshot::from_json(r#"{"info":{"type":"websocket"},"websocket":{}}"#).is_ok());
+    assert!(DraftSnapshot::from_json(r#"{"info":{"type":"grpc"},"grpc":{}}"#).is_err());
+}
