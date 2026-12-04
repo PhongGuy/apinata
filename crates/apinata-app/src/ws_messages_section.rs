@@ -16,6 +16,7 @@ use gpui_kit::{
 use crate::body_text::{beautify_json, beautify_xml};
 use crate::command::Edit;
 use crate::editor_keys::EditorKeys;
+use crate::request_editor::{KEY_CONTEXT, SendRequest};
 use crate::section::SectionEdit;
 use crate::style::{self, FORM_INPUT_WIDTH, SPACE_1, SPACE_2};
 use crate::ui::{self, IdItem, IdSelect, LockButton as _, SolidRing as _};
@@ -343,20 +344,29 @@ impl WsMessagesSection {
 }
 
 impl WsMessagesSection {
-    // Send and Send all at the editor's foot, locked until the session is open.
+    // Send and Send all at the Title row's end, so a short pane never scrolls them away;
+    // locked until the session is open.
     fn send_row(&self, cx: &mut Context<Self>) -> Div {
         let closed = !self.open;
         let why = closed.then_some("Connect first");
+        let send = Button::new("ws-send")
+            .solid_ring(cx)
+            .primary()
+            .small()
+            .label("Send");
+        let send = match why {
+            Some(why) => send.tooltip(why),
+            None => send.tooltip_with_action(
+                "Send the selected message",
+                &SendRequest,
+                Some(KEY_CONTEXT),
+            ),
+        };
         h_flex()
+            .flex_none()
             .gap(SPACE_2)
             .child(
-                Button::new("ws-send")
-                    .solid_ring(cx)
-                    .primary()
-                    .small()
-                    .label("Send")
-                    .tooltip(why.unwrap_or("Send the selected message"))
-                    .lock_filled(closed, cx)
+                send.lock_filled(closed, cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(WsSendRequest::Selected))),
             )
             .child(
@@ -479,13 +489,18 @@ impl Render for WsMessagesSection {
             .child(ui::form_row(
                 "ws-message-title-row",
                 "Title",
-                ui::padded_input(
-                    Input::new(&self.title)
-                        .id("ws-message-title")
-                        .w(style::WIDE_INPUT_WIDTH)
-                        .bg(ui::field_fill(false, cx)),
-                    &self.title,
-                ),
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_2)
+                    .child(ui::padded_input(
+                        Input::new(&self.title)
+                            .id("ws-message-title")
+                            .w(style::WIDE_INPUT_WIDTH)
+                            .bg(ui::field_fill(false, cx)),
+                        &self.title,
+                    ))
+                    .child(div().flex_1())
+                    .child(self.send_row(cx)),
             ))
             .child(ui::form_row(
                 "ws-message-type-row",
@@ -531,8 +546,7 @@ impl Render for WsMessagesSection {
                             .text_color(cx.theme().danger)
                             .child(message)
                     })),
-            )
-            .child(self.send_row(cx));
+            );
         h_flex()
             .id("ws-messages-list")
             .items_stretch()

@@ -185,3 +185,32 @@ fn the_status_bar_shows_the_active_tabs_connection(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert_eq!(status(cx, &s), None, "another tab is active");
 }
+
+#[gpui_kit::test]
+fn send_and_send_all_show_without_scrolling_at_1280_by_800(cx: &mut TestAppContext) {
+    let (_peer, _col, s, _tab) = setup(cx);
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    let bounds = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.find(id).bounds()
+        })
+        .unwrap()
+    };
+    let pane = bounds(cx, "section-body");
+    let title = bounds(cx, "ws-message-title-row");
+    for id in ["ws-send", "ws-send-all"] {
+        let b = bounds(cx, id);
+        assert!(
+            b.top() >= pane.top() && b.bottom() <= pane.bottom(),
+            "{id} {b:?} inside the pane {pane:?}"
+        );
+        assert!(
+            b.top() >= title.top() && b.bottom() <= title.bottom(),
+            "{id} {b:?} on the title row {title:?}"
+        );
+    }
+}
