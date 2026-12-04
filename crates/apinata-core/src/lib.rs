@@ -12,6 +12,7 @@ mod assertion;
 mod aws_profile;
 mod body_filter;
 mod cancel;
+pub mod capture;
 pub mod check;
 mod codegen;
 mod collection;
