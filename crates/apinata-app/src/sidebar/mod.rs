@@ -113,6 +113,10 @@ actions!(
         ShowInFileManager,
         /// Opens a terminal in the selected row's directory.
         OpenInTerminal,
+        /// Copies the selected row's absolute path.
+        CopyPath,
+        /// Copies the selected row's path from its collection root.
+        CopyRelativePath,
         /// Deletes the selected folder, request or other item, after asking.
         DeleteSelected,
         /// Copies the selected items onto the sidebar clipboard.
@@ -741,6 +745,21 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.choose_selected(MenuEntry::OpenInTerminal, window, cx);
+    }
+
+    /// Runs the Copy path entry on the selected row.
+    pub fn copy_path(&mut self, _: &CopyPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_selected(MenuEntry::CopyPath, window, cx);
+    }
+
+    /// Runs the Copy relative path entry on the selected row.
+    pub fn copy_relative_path(
+        &mut self,
+        _: &CopyRelativePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_selected(MenuEntry::CopyRelativePath, window, cx);
     }
 
     /// Opens the selected row's context menu below the row, its first entry highlighted, the
@@ -1816,6 +1835,16 @@ impl Sidebar {
                 };
                 if let Some(message) = failure {
                     window.push_notification(Notification::error(message), cx);
+                }
+            }
+            MenuEntry::CopyPath => {
+                let text = menu::entry_path(&root, &path).display().to_string();
+                crate::response_pane::copy_with_toast(text, "Copied the path", window, cx);
+            }
+            MenuEntry::CopyRelativePath => {
+                if let Some(text) = menu::entry_relative_path(&path) {
+                    let toast = "Copied the relative path";
+                    crate::response_pane::copy_with_toast(text, toast, window, cx);
                 }
             }
             MenuEntry::ShowChanges => {
@@ -2939,6 +2968,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::clone_selected))
             .on_action(cx.listener(Self::show_in_file_manager))
             .on_action(cx.listener(Self::open_in_terminal))
+            .on_action(cx.listener(Self::copy_path))
+            .on_action(cx.listener(Self::copy_relative_path))
             .on_action(cx.listener(Self::copy_action))
             .on_action(cx.listener(Self::cut_action))
             .on_action(cx.listener(Self::paste_action))

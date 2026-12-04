@@ -4809,7 +4809,12 @@ fn no_match(id: &'static str, what: &'static str) -> impl IntoElement {
 }
 
 // The row copy button and the Copy button both confirm with a toast.
-fn copy_with_toast(text: String, toast: &'static str, window: &mut Window, cx: &mut App) {
+pub(crate) fn copy_with_toast(
+    text: String,
+    toast: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     window.push_notification(ui::info_toast(toast), cx);
 }

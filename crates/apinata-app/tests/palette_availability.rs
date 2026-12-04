@@ -25,7 +25,7 @@ fn listed(a: Availability, id: &str) -> bool {
 
 // One row per flag: how to clear it in an Availability, and the commands it governs.
 type Clear = fn(&mut Availability);
-const FLAGS: [(&str, Clear, &[&str]); 34] = [
+const FLAGS: [(&str, Clear, &[&str]); 36] = [
     (
         "selection_codec",
         |a| a.selection_codec = false,
@@ -109,6 +109,12 @@ const FLAGS: [(&str, Clear, &[&str]); 34] = [
         "show_in_file_manager",
         |a| a.show_in_file_manager = false,
         &["request.show_in_file_manager"],
+    ),
+    ("copy_path", |a| a.copy_path = false, &["request.copy_path"]),
+    (
+        "copy_relative_path",
+        |a| a.copy_relative_path = false,
+        &["request.copy_relative_path"],
     ),
     (
         "close_saved",
@@ -356,6 +362,8 @@ fn the_collection_flag_hides_environment_and_sidebar_commands_that_need_one() {
         "request.rename",
         "request.duplicate",
         "request.show_in_file_manager",
+        "request.copy_path",
+        "request.copy_relative_path",
     ] {
         assert!(!listed(a, id), "{id} is hidden without a collection");
     }
