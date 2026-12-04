@@ -60,7 +60,13 @@ pub(super) fn rows(
         scope.rest(row.rest, || format!("{at}."))?;
         let [kind, custom, action] = [row.kind, row.custom, row.action].map(text);
         let value = scope.value(text(row.value), || format!("{at}.value"))?;
-        match convert(&kind, &custom, &action, &value) {
+        let (row, as_number) = convert(&kind, &custom, &action, &value);
+        if as_number {
+            let detail =
+                format!("compared as the number {value}; a JSON string \"{value}\" will not match");
+            scope.note(&at, NoteKind::Converted, detail)?;
+        }
+        match row {
             Row::Assert(a) => out.assertions.push(a),
             Row::Var(v) => {
                 let detail = format!(
@@ -88,17 +94,20 @@ pub(super) fn rows(
     Ok(out)
 }
 
-fn convert(kind: &str, custom: &str, action: &str, value: &str) -> Row {
+/// The row's counterpart, and whether a JSON query compares its value as a number.
+fn convert(kind: &str, custom: &str, action: &str, value: &str) -> (Row, bool) {
     let setto = action == "setto";
     if kind == "set-env-var" || (kind == "json-query" && setto) {
-        return match (source(custom), target(value)) {
+        let row = match (source(custom), target(value)) {
             (Some(expression), Some(name)) => Row::Var(PostResponseVar::new(name, expression)),
             _ => Row::Drop,
         };
+        return (row, false);
     }
     let Some(left) = left_side(kind, custom) else {
-        return Row::Drop;
+        return (Row::Drop, false);
     };
+    let mut as_number = false;
     let (operator, right) = match action {
         "isjson" => ("isJson", None),
         "istype" => match value.trim().to_ascii_lowercase().as_str() {
@@ -107,7 +116,7 @@ fn convert(kind: &str, custom: &str, action: &str, value: &str) -> Row {
             "boolean" => ("isBoolean", None),
             "array" => ("isArray", None),
             "null" => ("isNull", None),
-            _ => return Row::Drop,
+            _ => return (Row::Drop, false),
         },
         _ => {
             let operator = match action {
@@ -120,12 +129,23 @@ fn convert(kind: &str, custom: &str, action: &str, value: &str) -> Row {
                 "<=" => "lte",
                 ">" => "gt",
                 ">=" => "gte",
-                _ => return Row::Drop,
+                _ => return (Row::Drop, false),
             };
-            (operator, Some(literal(value)))
+            // Header values are always strings and the containment checks compare text, so
+            // those right sides are quoted even when they read as numbers.
+            let as_text =
+                left.starts_with("res.headers") || matches!(operator, "contains" | "notContains");
+            as_number = kind == "json-query"
+                && matches!(operator, "eq" | "neq")
+                && is_number(value)
+                && !as_text;
+            (operator, Some(literal(value, as_text)))
         }
     };
-    Row::Assert(Assertion::new(left, operator, right))
+    (
+        Row::Assert(Assertion::new(left, operator, right)),
+        as_number,
+    )
 }
 
 /// The response expression a test row's type and query read.
@@ -188,24 +208,25 @@ fn target(value: &str) -> Option<String> {
     valid.then(|| name.to_owned())
 }
 
-/// A right side: numbers and the `true`, `false` and `null` keywords as they are, any other
-/// text quoted so it compares as a string.
-fn literal(value: &str) -> String {
-    let number = {
-        let digits = value.strip_prefix('-').unwrap_or(value);
-        let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
-        !int.is_empty()
-            && !frac.is_empty()
-            && int.bytes().all(|b| b.is_ascii_digit())
-            && frac.bytes().all(|b| b.is_ascii_digit())
-    };
-    if number || matches!(value, "true" | "false" | "null") {
+/// A right side: unless `as_text`, numbers and the `true`, `false` and `null` keywords as
+/// they are; anything else in double quotes. The evaluator strips exactly one outer pair, so
+/// quotes inside need no escaping, and a backslash escape would make it need JavaScript.
+fn literal(value: &str, as_text: bool) -> String {
+    if !as_text && (is_number(value) || matches!(value, "true" | "false" | "null")) {
         value.to_owned()
-    } else if value.contains('"') && !value.contains('\'') {
-        format!("'{value}'")
     } else {
         format!("\"{value}\"")
     }
+}
+
+/// Whether `value` is a plain decimal number, such as `200` or `-1.5`.
+fn is_number(value: &str) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    !int.is_empty()
+        && !frac.is_empty()
+        && int.bytes().all(|b| b.is_ascii_digit())
+        && frac.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -214,17 +235,22 @@ mod unit {
 
     #[test]
     fn literals_keep_numbers_and_keywords_and_quote_text() {
-        for (input, want) in [
-            ("200", "200"),
-            ("-1.5", "-1.5"),
-            ("true", "true"),
-            ("null", "null"),
-            ("abc", "\"abc\""),
-            ("1.", "\"1.\""),
-            ("say \"hi\"", "'say \"hi\"'"),
-            ("", "\"\""),
+        // The evaluator strips exactly one outer pair of quotes, so inner quotes need no
+        // escaping; a backslash would make the value need JavaScript.
+        for (input, text, want) in [
+            ("200", false, "200"),
+            ("200", true, "\"200\""),
+            ("-1.5", false, "-1.5"),
+            ("true", false, "true"),
+            ("null", false, "null"),
+            ("abc", false, "\"abc\""),
+            ("1.", false, "\"1.\""),
+            ("say \"hi\"", false, "\"say \"hi\"\""),
+            ("it's \"x\"", false, "\"it's \"x\"\""),
+            ("\"x\"", false, "\"\"x\"\""),
+            ("", false, "\"\""),
         ] {
-            assert_eq!(literal(input), want, "{input}");
+            assert_eq!(literal(input, text), want, "{input}");
         }
     }
 

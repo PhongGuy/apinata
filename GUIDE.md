@@ -1781,7 +1781,9 @@ A Thunder Client collection export, or the single `tc_col_*.json` file its git
 sync writes, imports with its folders, bodies and auth. Its test rows become
 assertions: status, response time, JSON query, header and "is JSON" checks with
 equal, not equal, contains, count, the comparisons and the type checks.
-Collection and folder tests are copied onto each request below them, and a
+A JSON query compared with a number, such as `json.code` equal `11`, keeps the
+number, so a JSON string `"11"` does not match it; the report notes each such
+row. Collection and folder tests are copied onto each request below them, and a
 `set-env-var` row that reads the body or a header becomes a post-response
 variable, which sets a runtime value rather than the environment. A collection
 base URL becomes the `baseUrl` collection variable that relative URLs start

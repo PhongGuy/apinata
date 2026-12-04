@@ -207,14 +207,14 @@ fn detection_reaches_this_importer() {
     }
 }
 
+/// The local server's JSON response.
+const BODY: &str = r#"{"id":"abc","list":[1,2],"ok":true,"q":"it's \"x\""}"#;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn imported_tests_pass_against_a_local_server() {
     let server = MockServer::start().await;
     Mock::given(path("/api/items/7"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(r#"{"id":"abc","list":[1,2],"ok":true}"#, "application/json"),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_raw(BODY, "application/json"))
         .expect(1)
         .mount(&server)
         .await;
@@ -233,7 +233,9 @@ async fn imported_tests_pass_against_a_local_server() {
                 row("json-query", "json.ok", "equal", "true"),
                 row("json-query", "json.id", "istype", "string"),
                 row("Content-Type", "", "contains", "json"),
-                row("res-time", "", "<", "60000")
+                row("res-time", "", "<", "60000"),
+                row("Content-Length", "", "equal", &BODY.len().to_string()),
+                row("json-query", "json.q", "equal", "it's \"x\"")
             ]
         }],
         "settings": {
@@ -272,6 +274,6 @@ async fn imported_tests_pass_against_a_local_server() {
             (format!("{text}: {:?}", o.verdict()), pass)
         })
         .collect();
-    assert_eq!(verdicts.len(), 8, "{:?} {verdicts:?}", result.error);
+    assert_eq!(verdicts.len(), 10, "{:?} {verdicts:?}", result.error);
     assert!(verdicts.iter().all(|(_, pass)| *pass), "{verdicts:#?}");
 }

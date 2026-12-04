@@ -285,6 +285,7 @@ enum Chain {
     Walking,
     Rooted,
     Loop,
+    IntoLoop,
 }
 
 impl Tree {
@@ -329,15 +330,25 @@ impl Tree {
             )
             .collect();
 
-        // Walk each parent chain once, marking every folder on it rooted or looping.
+        // Walk each parent chain once, marking every folder on it rooted, in a loop, or leading
+        // into one.
         let mut chain = vec![Chain::Unknown; read.len()];
         for start in 0..read.len() {
             let mut path = Vec::new();
             let mut at = start;
             let end = loop {
                 match chain[at] {
-                    Chain::Rooted | Chain::Loop => break chain[at],
-                    Chain::Walking => break Chain::Loop,
+                    Chain::Rooted => break Chain::Rooted,
+                    Chain::Loop | Chain::IntoLoop => break Chain::IntoLoop,
+                    Chain::Walking => {
+                        // The loop is the walked path from `at` on; the folders before lead in.
+                        let start = path.iter().position(|&p| p == at).unwrap_or(0);
+                        for &i in &path[start..] {
+                            chain[i] = Chain::Loop;
+                        }
+                        path.truncate(start);
+                        break Chain::IntoLoop;
+                    }
                     Chain::Unknown => {}
                 }
                 chain[at] = Chain::Walking;
@@ -358,6 +369,9 @@ impl Tree {
                 (_, Chain::Loop) => {
                     Some("its parent folders form a loop; placed at the collection root".to_owned())
                 }
+                (_, Chain::IntoLoop) => Some(
+                    "its parent folders lead into a loop; placed at the collection root".to_owned(),
+                ),
                 (Err(missing), _) => Some(format!(
                     "the parent folder `{missing}` is missing; placed at the collection root"
                 )),
@@ -692,7 +706,8 @@ pub(super) fn pairs(
         scope.entry()?;
         scope.rest(p.rest, || format!("{member}[{i}]."))?;
         let value = scope.value(text(p.value), || format!("{member}[{i}].value"))?;
-        let mut entry = KeyValue::new(text(p.name), value);
+        let name = scope.value(text(p.name), || format!("{member}[{i}].name"))?;
+        let mut entry = KeyValue::new(name, value);
         entry.enabled = p.is_disabled != Some(true);
         out.push(entry);
     }

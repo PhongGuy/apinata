@@ -123,7 +123,8 @@ fn folders_nest_by_container_and_sort_by_sort_number_folders_first() {
         {"_id": "inner", "name": "Inner", "containerId": "a", "sortNum": 5},
         {"_id": "lost", "name": "Lost", "containerId": "gone", "sortNum": 1},
         {"_id": "x", "name": "X", "containerId": "y", "sortNum": 30000},
-        {"_id": "y", "name": "Y", "containerId": "x", "sortNum": 40000}
+        {"_id": "y", "name": "Y", "containerId": "x", "sortNum": 40000},
+        {"_id": "z", "name": "Z", "containerId": "x", "sortNum": 50000}
     ]);
     let requests = json!([
         request("r2", "second", "", 2.0, json!({})),
@@ -138,10 +139,28 @@ fn folders_nest_by_container_and_sort_by_sort_number_folders_first() {
     outline(&c.items, 0, &mut text);
     assert_eq!(
         text,
-        "Lost/\nA/\n  Inner/\n    deep\n  in a\nB/\nX/\nY/\norphan\nfirst\nsecond\n"
+        "Lost/\nA/\n  Inner/\n    deep\n  in a\nB/\nX/\nY/\nZ/\norphan\nfirst\nsecond\n"
     );
     let n = notes(&c);
-    for source in ["Lost / containerId", "X / containerId", "Y / containerId"] {
+    assert!(
+        has(&n, NoteKind::Converted, "X / containerId", "form a loop"),
+        "{n:#?}"
+    );
+    assert!(
+        has(
+            &n,
+            NoteKind::Converted,
+            "Z / containerId",
+            "lead into a loop"
+        ),
+        "{n:#?}"
+    );
+    for source in [
+        "Lost / containerId",
+        "X / containerId",
+        "Y / containerId",
+        "Z / containerId",
+    ] {
         assert!(
             has(&n, NoteKind::Converted, source, "collection root"),
             "{n:#?}"
@@ -213,8 +232,27 @@ fn urls_take_path_params_and_disabled_entries() {
 fn system_variables_map_and_others_need_input() {
     let (r, n) = single(json!({
         "url": "https://api.test/{{#guid}}/{{ #email }}/{{#bool}}/{{#name}}/{{#dateISO}}/{{#date, 'X'}}",
-        "headers": [{"name": "X", "value": "{{#string}}-{{token | urlDecode}}-{{#number, 1, 5}}"}]
+        "headers": [
+            {"name": "X", "value": "{{#string}}-{{token | urlDecode}}-{{#number, 1, 5}}"},
+            {"name": "X-{{#guid}}", "value": "1"},
+            {"name": "{{#string}}", "value": "2"}
+        ],
+        "body": {"type": "formencoded", "form": [{"name": "{{#bool}}", "value": "3"}]}
     }));
+    assert_eq!(r.headers[1].name, "X-{{$guid}}");
+    assert!(
+        has(
+            &n,
+            NoteKind::NeedsInput,
+            "r / headers[2].name",
+            "{{#string}}"
+        ),
+        "{n:#?}"
+    );
+    match &r.body {
+        BodySpec::FormUrlEncoded(f) => assert_eq!(f[0].name, "{{$randomBoolean}}"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(
         r.url,
         "https://api.test/{{$guid}}/{{$randomEmail}}/{{$randomBoolean}}/{{$randomFullName}}/{{$isoTimestamp}}/{{$timestamp}}"
@@ -551,7 +589,12 @@ fn tests_become_assertions() {
         {"type": "res-time", "custom": "", "action": ">", "value": "1"},
         {"type": "json-query", "custom": "json.n", "action": "notequal", "value": "null"},
         {"type": "json-query", "custom": "json.items | filter(id>5)", "action": "count", "value": "1"},
-        {"type": "res-cookie", "custom": "", "action": "equal", "value": "x"}
+        {"type": "res-cookie", "custom": "", "action": "equal", "value": "x"},
+        {"type": "Content-Length", "custom": "", "action": "equal", "value": "348"},
+        {"type": "res-body", "custom": "", "action": "contains", "value": "42"},
+        {"type": "json-query", "custom": "json.code", "action": "notcontains", "value": "5"},
+        {"type": "json-query", "custom": "json.code", "action": "equal", "value": "11"},
+        {"type": "json-query", "custom": "json.q", "action": "equal", "value": "it's \"x\""}
     ]}));
     assert_eq!(
         assertions(&r),
@@ -567,8 +610,24 @@ fn tests_become_assertions() {
             "res.body notContains \"error\"",
             "res.responseTime gt 1",
             "res.body.n neq null",
+            "res.headers[\"content-length\"] eq \"348\"",
+            "res.body contains \"42\"",
+            "res.body.code notContains \"5\"",
+            "res.body.code eq 11",
+            "res.body.q eq \"it's \"x\"\"",
         ]
     );
+    assert!(
+        has(&n, NoteKind::Converted, "r / tests[16]", "JSON string"),
+        "{n:#?}"
+    );
+    for i in [0, 3, 4, 10, 13, 14, 15, 17] {
+        let at = format!("r / tests[{i}]");
+        assert!(
+            !has(&n, NoteKind::Converted, &at, "JSON string"),
+            "{i}: {n:#?}"
+        );
+    }
     assert!(
         has(
             &n,
