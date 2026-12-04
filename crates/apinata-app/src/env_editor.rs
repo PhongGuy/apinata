@@ -52,7 +52,7 @@ actions!(
     ]
 );
 
-/// The "…" menu's entries by index; the separator sits at 4. Rename is first.
+/// The "…" menu's entries by index; the separator sits at 5. Rename is first.
 pub const ENV_MENU_RENAME: usize = 0;
 /// The "…" menu's Duplicate entry.
 pub const ENV_MENU_DUPLICATE: usize = 1;
@@ -60,8 +60,10 @@ pub const ENV_MENU_DUPLICATE: usize = 1;
 pub const ENV_MENU_EXPORT: usize = 2;
 /// The "…" menu's entry exporting every environment to a folder.
 pub const ENV_MENU_EXPORT_ALL: usize = 3;
+/// The "…" menu's entry showing the environments folder in the system file manager.
+pub const ENV_MENU_SHOW_IN_FILE_MANAGER: usize = 4;
 /// The "…" menu's Delete entry, after the separator.
-pub const ENV_MENU_DELETE: usize = 5;
+pub const ENV_MENU_DELETE: usize = 6;
 
 /// Tooltip and accessibility label of `env-more`; one const, so they agree.
 pub const MORE_ACTIONS: &str = "More actions";
@@ -1908,10 +1910,11 @@ impl EnvEditor {
         let name = self.selected.clone().unwrap_or_default();
         let dirty = self.view(cx).is_some_and(|v| v.dirty);
         let this = cx.entity();
+        let dir = environment_dir(&self.root, self.selected.as_deref());
         let followed = |id: &'static str, button: Button| Followed::new(id, &self.follow, button);
         let more = more_button(
             "env-more",
-            move |menu| env_menu(menu, this.clone(), locked),
+            move |menu| env_menu(menu, this.clone(), locked, dir.clone()),
             cx,
         );
         // Only an environment other than the one requests are sent with can be made active.
@@ -2124,6 +2127,24 @@ fn locked_label(
         .child(label)
 }
 
+/// The folder holding the environment file `selected` names in the collection at `root`;
+/// `None` with nothing selected, which leaves Show in file manager disabled.
+pub fn environment_dir(root: &Path, selected: Option<&str>) -> Option<PathBuf> {
+    selected.map(|_| root.join("environments"))
+}
+
+/// The "…" menu's Show in file manager entry over `dir`, disabled when there is none.
+pub(crate) fn reveal_entry(dir: Option<PathBuf>) -> PopupMenuItem {
+    let label = crate::commands::label("request.show_in_file_manager");
+    PopupMenuItem::new(label)
+        .disabled(dir.is_none())
+        .on_click(move |_, window, cx| {
+            if let Some(dir) = &dir {
+                crate::open_external::show_in_file_manager(dir, window, cx);
+            }
+        })
+}
+
 // Rename and Duplicate, shared by both editors' "…" menus and list entry menus. Each runs
 // through `run`, which picks the environment it acts on. Locked, both are disabled entries
 // whose content names why, since a kit tooltip has no test hook of its own.
@@ -2161,8 +2182,13 @@ pub(crate) enum Act {
 }
 
 // The "…" menu's entries, in the order of the `ENV_MENU_*` indices; they act on the
-// selected environment.
-fn env_menu(menu: PopupMenu, editor: Entity<EnvEditor>, locked: bool) -> PopupMenu {
+// selected environment, whose file sits in `dir`.
+fn env_menu(
+    menu: PopupMenu,
+    editor: Entity<EnvEditor>,
+    locked: bool,
+    dir: Option<PathBuf>,
+) -> PopupMenu {
     let run = {
         let editor = editor.clone();
         move |act, window: &mut Window, cx: &mut App| {
@@ -2183,6 +2209,7 @@ fn env_menu(menu: PopupMenu, editor: Entity<EnvEditor>, locked: bool) -> PopupMe
                 export_all.update(cx, |e, cx| e.export_all(window, cx))
             }),
         )
+        .item(reveal_entry(dir))
         .separator()
         .item(delete)
 }

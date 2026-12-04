@@ -1343,9 +1343,10 @@ impl Executor {
         preloaded: Option<&Preloaded>,
         raw: Option<&RawUpgrade>,
     ) -> Result<Response, ExecError> {
-        // Read the cookie switches once, so every hop of this send follows one policy.
-        let store_cookies = self.store_cookies_enabled();
-        let send_cookies = self.send_cookies_enabled();
+        // Read the cookie switches once, so every hop of this send follows one policy. A request
+        // can only turn the jar off for itself, never back on.
+        let store_cookies = self.store_cookies_enabled() && !req.cookies_disabled();
+        let send_cookies = self.send_cookies_enabled() && !req.cookies_disabled();
         // A secret in the host is refused before the policy is asked, so it never reaches a lookup.
         let guarded = self.guarded();
         if guarded && let Some(host) = req.secret_in_host() {

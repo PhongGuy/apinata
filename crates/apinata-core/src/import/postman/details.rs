@@ -17,7 +17,7 @@ use serde_json::Value;
 const VARIABLE_KEYS: [&str; 4] = ["key", "value", "disabled", "type"];
 
 /// The `protocolProfileBehavior` keys that have a request setting.
-const SETTING_KEYS: [&str; 7] = [
+const SETTING_KEYS: [&str; 8] = [
     "disabledSystemHeaders",
     "disableUrlEncoding",
     "followAuthorizationHeader",
@@ -25,6 +25,7 @@ const SETTING_KEYS: [&str; 7] = [
     "maxRedirects",
     "strictSSL",
     "protocolVersion",
+    "disableCookies",
 ];
 
 /// An `auth` member: falsy gives `absent` (none on the collection, inherit below it). A type
@@ -663,6 +664,11 @@ pub(super) fn settings(
         Some(Value::Bool(false)) => settings.verify_tls = TlsVerify::Off,
         None | Some(Value::Null) => {}
         Some(_) => drop("strictSSL", "the value is not true or false"),
+    }
+    match behavior.get("disableCookies") {
+        Some(Value::Bool(off)) => settings.disable_cookies = *off,
+        None | Some(Value::Null) => {}
+        Some(_) => drop("disableCookies", "the value is not true or false"),
     }
     let mut version_note = None;
     match behavior.get("protocolVersion").map(|v| (v, v.as_str())) {

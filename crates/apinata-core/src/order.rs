@@ -45,6 +45,7 @@ pub(crate) const SETTINGS: &[&str] = &[
     "omitHeaders",
     "verifySsl",
     "httpVersion",
+    "disableCookies",
 ];
 
 /// Keys of one entry of `examples`.

@@ -35,7 +35,8 @@ use crate::path_display;
 use crate::percent_codec::{PercentDecode, PercentEncode};
 use crate::request_editor::CancelRequest;
 use crate::shell::{
-    PullBranch, PushBranch, ShowChanges, ShowTeamSync, SwitchBranch, ToggleMockServer,
+    InitGitRepository, PullBranch, PushBranch, ShowChanges, ShowTeamSync, SwitchBranch,
+    ToggleMockServer,
 };
 use crate::sidebar::menu::MenuEntry;
 use crate::sidebar::{
@@ -384,6 +385,9 @@ pub struct Availability {
     pub redo_in_sidebar: bool,
     /// "Switch branch" and "Show changes": the current collection sits in a git repository.
     pub git_repo: bool,
+    /// "Initialise git repository": the current collection is outside any repository, git is
+    /// installed and no `.git` sits at its root.
+    pub git_init: bool,
     /// "Pull from remote" and "Push to remote": in a git repository, and not a team collection,
     /// which syncs on its own.
     pub git_sync: bool,
@@ -445,6 +449,7 @@ impl Availability {
             undo_delete: true,
             redo_in_sidebar: true,
             git_repo: true,
+            git_init: true,
             git_sync: true,
             updates: true,
             side_by_side: true,
@@ -561,6 +566,7 @@ pub fn palette_items_for(available: Availability) -> Vec<PaletteEntry> {
         (available.redo_in_sidebar, RedoInTree.name()),
         (available.git_repo, SwitchBranch.name()),
         (available.git_repo, ShowChanges.name()),
+        (available.git_init, InitGitRepository.name()),
         (available.git_sync, PullBranch.name()),
         (available.git_sync, PushBranch.name()),
         (available.updates, CheckForUpdates.name()),
@@ -1093,6 +1099,10 @@ fn availability_now(
         redo_in_sidebar: sidebar.is_none_or(|s| s.read(cx).can_redo_in_tree(cx)),
         collection_open: workspace.is_none_or(|w| !w.read(cx).shows_empty_state(cx)),
         git_repo,
+        git_init: workspace.is_none_or(|w| {
+            let w = w.read(cx);
+            (w.current_root()).is_some_and(|r| !w.is_scratch(&r) && w.git_init_offered(&r))
+        }),
         git_sync: git_repo
             && workspace.is_none_or(|w| {
                 let w = w.read(cx);

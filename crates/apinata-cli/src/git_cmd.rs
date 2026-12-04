@@ -1,6 +1,7 @@
-//! `apinata git status`, `diff`, `clone`, `branches`, `switch`, `commit`, `pull` and `push`: print
-//! what core reports about a collection's changes and branches, clone repositories with progress,
-//! commit, and fast-forward or push the current branch. Nothing here runs git itself.
+//! `apinata git status`, `diff`, `clone`, `init`, `branches`, `switch`, `commit`, `pull` and
+//! `push`: print what core reports about a collection's changes and branches, clone or create
+//! repositories, commit, and fast-forward or push the current branch. Nothing here runs git
+//! itself.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -8,7 +9,8 @@ use std::process::ExitCode;
 use anyhow::Context;
 use apinata_core::{
     CancelFlag, CloneError, CloneProgress, CloneRequest, FetchError, FileDiff, FileStatus,
-    GitOptions, GitState, LineKind, RemoteBranch, RepoStatus, SwitchError, SyncError, Upstream,
+    GitOptions, GitState, InitError, LineKind, RemoteBranch, RepoStatus, SwitchError, SyncError,
+    Upstream,
 };
 use serde::Serialize;
 
@@ -25,6 +27,7 @@ pub fn run(args: &GitArgs) -> ExitCode {
         } => status(path.as_deref(), collection.as_deref(), *json),
         GitAction::Diff { file, json } => diff(file, *json),
         GitAction::Clone { url, dir } => clone(url, dir.as_deref()),
+        GitAction::Init { path, collection } => init(path.as_deref(), collection.as_deref()),
         GitAction::Branches {
             path,
             collection,
@@ -121,6 +124,30 @@ fn diff(file: &Path, json: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => failed(&e),
+    }
+}
+
+// A refusal (already in a repository, no git, a `.git` already there) is a usage error that
+// names the reason; nothing was written then.
+fn init(path: Option<&Path>, flag: Option<&Path>) -> ExitCode {
+    let form = collection_arg::optional_hint("apinata git init [COLLECTION]");
+    let root = match named_root(path, flag, &form) {
+        Ok(root) => root,
+        Err(e) => return usage(&e),
+    };
+    match apinata_core::init_repo(&root, &GitOptions::new()) {
+        Ok(done) => {
+            outln!("Initialised a git repository in {}", root.display());
+            if done.gitignore_added {
+                outln!("Added .env to .gitignore");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(InitError::Git(e)) => failed(&e),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(EXIT_USAGE)
+        }
     }
 }
 

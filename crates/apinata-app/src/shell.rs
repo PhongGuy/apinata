@@ -119,6 +119,8 @@ actions!(
         PushBranch,
         /// Opens the Changes dialog, where the current collection's files are staged and committed.
         ShowChanges,
+        /// Makes the current collection, outside any repository, a new git repository.
+        InitGitRepository,
         /// Prompts for a file and exports the current collection there as Postman JSON.
         ExportCollection,
         /// Prompts for a file and exports the current collection there as Postman JSON with its
@@ -1132,6 +1134,26 @@ impl Shell {
             return;
         }
         open_changes(&self.workspace, &root, None, window, cx);
+    }
+
+    // Offered only where a repository may be made; elsewhere a notice says why nothing ran.
+    fn init_git_repository(
+        &mut self,
+        _: &InitGitRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws = self.workspace.read(cx);
+        let Some(root) = ws.current_root().filter(|r| !ws.is_scratch(r)) else {
+            window.push_notification(ui::info_toast("Open a collection first"), cx);
+            return;
+        };
+        if !ws.git_init_offered(&root) {
+            let text = "This collection is already in a git repository, or git is not available";
+            window.push_notification(ui::info_toast(text), cx);
+            return;
+        }
+        crate::git_init::init_repository(&self.workspace, root, window, cx);
     }
 
     // The picker needs a repository; its events refresh the label, since a switch keeps the root
@@ -3364,6 +3386,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &PushBranch, window, cx| this.sync_branch(false, window, cx)),
             )
             .on_action(cx.listener(Self::show_changes))
+            .on_action(cx.listener(Self::init_git_repository))
             .on_action(cx.listener(Self::toggle_mock_server))
             .on_action(
                 cx.listener(|this, _: &NewCollection, window, cx| this.prompt_new(window, cx)),

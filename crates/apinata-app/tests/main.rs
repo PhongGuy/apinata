@@ -281,6 +281,7 @@ mod env_picker;
 mod env_picker_global;
 mod env_picker_look;
 mod env_rename;
+mod env_reveal;
 mod env_table;
 mod environment_selection;
 mod error_block;
@@ -301,6 +302,7 @@ mod fonts;
 mod form_label_align;
 mod generate_code;
 mod git_head;
+mod git_init;
 mod git_status_model;
 #[cfg(unix)]
 mod git_sync;

@@ -146,3 +146,48 @@ fn default_on_a_block_holding_only_the_key_drops_the_block() {
     r.save().expect("saves");
     assert!(saved(&path).get("settings").is_none(), "{:?}", saved(&path));
 }
+
+/// A request laid out as the writer does, so a save can give back the same bytes.
+fn laid_out(settings: &str) -> String {
+    format!(
+        "info:\n  name: r\n  type: http\n\nhttp:\n  method: GET\n  url: https://x.test/\n\nsettings:\n{settings}"
+    )
+}
+
+#[test]
+fn a_hand_written_inherit_comes_back_after_a_toggle_away_and_back() {
+    for original in [
+        laid_out("  verifySsl: inherit\n  encodeUrl: true\n"),
+        laid_out("  httpVersion: inherit\n  encodeUrl: true\n"),
+    ] {
+        let (_dir, path) = file_with(&original);
+        let mut r = RequestFile::load(&path).expect("loads");
+        let mut s = r.settings();
+        s.verify_tls = TlsVerify::On;
+        s.http_version = Some(HttpVersionPolicy::Auto);
+        r.set_settings(s);
+        s.verify_tls = TlsVerify::Inherit;
+        s.http_version = None;
+        r.set_settings(s);
+        r.save().expect("saves");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("reads"),
+            original,
+            "{original}"
+        );
+    }
+}
+
+#[test]
+fn an_ill_typed_value_is_not_put_back_after_a_toggle_away_and_back() {
+    let (_dir, path) = file_with(&laid_out("  httpVersion: h9\n  encodeUrl: true\n"));
+    let mut r = RequestFile::load(&path).expect("loads");
+    let mut s = r.settings();
+    assert_eq!(s.http_version, None);
+    s.http_version = Some(HttpVersionPolicy::Auto);
+    r.set_settings(s);
+    s.http_version = None;
+    r.set_settings(s);
+    r.save().expect("saves");
+    assert_eq!(keys(&saved(&path)["settings"]), ["encodeUrl"]);
+}

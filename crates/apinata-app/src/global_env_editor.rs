@@ -46,8 +46,10 @@ pub const GLOBAL_ENV_MENU_DUPLICATE: usize = 1;
 pub const GLOBAL_ENV_MENU_EXPORT_ALL: usize = 2;
 /// The "…" menu's entry importing environment files as new global environments.
 pub const GLOBAL_ENV_MENU_IMPORT: usize = 3;
-/// The "…" menu's Delete entry, after the separator at 4.
-pub const GLOBAL_ENV_MENU_DELETE: usize = 5;
+/// The "…" menu's entry showing the global environments folder in the system file manager.
+pub const GLOBAL_ENV_MENU_SHOW_IN_FILE_MANAGER: usize = 4;
+/// The "…" menu's Delete entry, after the separator at 5.
+pub const GLOBAL_ENV_MENU_DELETE: usize = 6;
 
 /// The empty pane's line on what a global environment is for.
 pub const GLOBAL_ENV_ABOUT: &str = "Global variables apply to every collection.";
@@ -1460,9 +1462,11 @@ impl Render for GlobalEnvEditor {
         );
         let edits = self.has_edits(cx);
         let this = cx.entity();
+        let global_dir = self.workspace.read(cx).global_dir().map(Path::to_path_buf);
+        let dir = self.selected.as_ref().and(global_dir);
         let more = env_editor::more_button(
             "global-env-more",
-            move |menu| global_menu(menu, this.clone(), edits),
+            move |menu| global_menu(menu, this.clone(), edits, dir.clone()),
             cx,
         );
         // The collection editor's header: the name, the "…" menu, then Discard changes and
@@ -1639,8 +1643,13 @@ impl Render for GlobalEnvEditor {
 }
 
 // The "…" menu's entries, in the order of the `GLOBAL_ENV_MENU_*` indices; Rename and
-// Duplicate are off while the selected environment has unsaved `edits`.
-fn global_menu(menu: PopupMenu, editor: Entity<GlobalEnvEditor>, edits: bool) -> PopupMenu {
+// Duplicate are off while the selected environment has unsaved `edits`. Its file sits in `dir`.
+fn global_menu(
+    menu: PopupMenu,
+    editor: Entity<GlobalEnvEditor>,
+    edits: bool,
+    dir: Option<PathBuf>,
+) -> PopupMenu {
     let run = {
         let editor = editor.clone();
         move |act, window: &mut Window, cx: &mut App| {
@@ -1659,6 +1668,7 @@ fn global_menu(menu: PopupMenu, editor: Entity<GlobalEnvEditor>, edits: bool) ->
             PopupMenuItem::new("Import…")
                 .on_click(move |_, window, cx| import.update(cx, |e, cx| e.import(window, cx))),
         )
+        .item(env_editor::reveal_entry(dir))
         .separator()
         .item(
             env_editor::delete_entry("global-env-menu-delete")

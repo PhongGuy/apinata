@@ -1865,17 +1865,16 @@ impl Sidebar {
             MenuEntry::Close => {
                 crate::shell::close_collection_at(&self.workspace, root, window, cx);
             }
-            MenuEntry::ShowInFileManager | MenuEntry::OpenInTerminal => {
+            MenuEntry::ShowInFileManager => {
+                if let Some(dir) = menu::entry_dir(node.kind, &root, &path) {
+                    crate::open_external::show_in_file_manager(&dir, window, cx);
+                }
+            }
+            MenuEntry::OpenInTerminal => {
                 let Some(dir) = menu::entry_dir(node.kind, &root, &path) else {
                     return;
                 };
-                let failure = if entry == MenuEntry::ShowInFileManager {
-                    (!crate::open_external::open_path(&dir, cx))
-                        .then(|| "Could not open the file manager".to_string())
-                } else {
-                    crate::terminal::open_in(&dir, cx).err()
-                };
-                if let Some(message) = failure {
+                if let Err(message) = crate::terminal::open_in(&dir, cx) {
                     window.push_notification(Notification::error(message), cx);
                 }
             }
@@ -1895,6 +1894,9 @@ impl Sidebar {
                     let toast = "Copied the relative path";
                     crate::response_pane::copy_with_toast(text, toast, window, cx);
                 }
+            }
+            MenuEntry::InitGitRepository => {
+                crate::git_init::init_repository(&self.workspace, root, window, cx);
             }
             MenuEntry::ShowChanges => {
                 let file = PathBuf::from(git_status::item_file(&path, false));
@@ -3933,8 +3935,12 @@ fn fill_row_menu(
             .flatten();
         let scratch = s.workspace.read(cx).scratch_dir();
         let mock_on = s.workspace.read(cx).mock_state(&node.root) != MockState::Off;
+        let init = node.kind == NodeKind::Collection
+            && scratch.as_deref() != Some(node.root.as_path())
+            && s.workspace.read(cx).git_init_offered(&node.root);
         (
             changed,
+            init,
             request_kind,
             scratch,
             s.paste_blocked(node),
@@ -3947,14 +3953,22 @@ fn fill_row_menu(
             view.update(cx, |s, cx| s.clear_multi(cx)).ok();
         });
     }
-    let (Some(node), Some((changed, request_kind, scratch, paste_blocked, mock_on))) =
+    let (Some(node), Some((changed, init, request_kind, scratch, paste_blocked, mock_on))) =
         (node, facts)
     else {
         return menu;
     };
-    let extra = changed.then_some(MenuEntry::ShowChanges);
+    // The git entries join only rows they can act on: a changed request, a collection that may
+    // become a repository, which sits with the other folder actions.
+    let mut entries = menu_entries(node.kind).to_vec();
+    entries.extend(changed.then_some(MenuEntry::ShowChanges));
+    if init {
+        let at = (entries.iter().position(|&e| e == MenuEntry::OpenInTerminal))
+            .map_or(entries.len(), |ix| ix + 1);
+        entries.insert(at, MenuEntry::InitGitRepository);
+    }
     let mut prev = None;
-    for &choice in menu_entries(node.kind).iter().chain(&extra) {
+    for &choice in &entries {
         let Some(choice) = request_kind.map_or(Some(choice), |k| menu::for_request_kind(choice, k))
         else {
             continue;

@@ -73,6 +73,7 @@ pub mod follow_url;
 pub mod form_drafts;
 pub mod generate_code;
 pub mod git_head;
+pub mod git_init;
 pub mod git_status;
 pub mod global_env_editor;
 pub mod graphql_builder;

@@ -246,3 +246,21 @@ fn the_certificate_check_and_version_survive_a_round_trip() {
         out.notes
     );
 }
+
+#[test]
+fn a_request_off_the_cookie_jar_survives_a_round_trip() {
+    let (_d, c) = with("settings:\n  forwardAuthorizationHeader: false\n  disableCookies: true\n");
+    assert_eq!(
+        exported(&c)["item"][0]["protocolProfileBehavior"],
+        json!({"disableCookies": true})
+    );
+    assert!(reimported(&c).disable_cookies);
+    // The default jar use writes nothing.
+    let (_d, c) = with("settings:\n  forwardAuthorizationHeader: false\n");
+    assert!(
+        exported(&c)["item"][0]
+            .get("protocolProfileBehavior")
+            .is_none()
+    );
+    assert!(!reimported(&c).disable_cookies);
+}

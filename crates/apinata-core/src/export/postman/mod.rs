@@ -265,6 +265,9 @@ fn settings_behavior(
     if s.verify_tls != TlsVerify::Inherit {
         behavior.insert("strictSSL".into(), (s.verify_tls == TlsVerify::On).into());
     }
+    if s.disable_cookies {
+        behavior.insert("disableCookies".into(), true.into());
+    }
     match s.http_version {
         Some(HttpVersionPolicy::Http1Only) => {
             behavior.insert("protocolVersion".into(), "http1".into());

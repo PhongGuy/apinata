@@ -1072,6 +1072,15 @@ pub enum GitAction {
         /// must not exist yet.
         dir: Option<PathBuf>,
     },
+    /// Make a collection outside any repository a new git repository, with `.env` ignored.
+    Init {
+        /// The collection directory or a directory inside it; defaults to the working directory.
+        #[arg(value_name = "COLLECTION")]
+        path: Option<PathBuf>,
+        /// The same as the positional COLLECTION.
+        #[arg(long)]
+        collection: Option<PathBuf>,
+    },
     /// List the remote branches of the collection's repository.
     Branches {
         /// The collection directory or a directory inside it; defaults to the working directory.
