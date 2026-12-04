@@ -1,0 +1,240 @@
+//! The Socket.IO-only parts of a request file: its connection settings, namespace and messages.
+
+use crate::document::as_seq;
+use crate::error::EditError;
+use crate::order;
+use crate::request::{RequestFile, RequestKind};
+use yaml_serde::Value;
+
+const DEFAULT_PATH: &str = "/socket.io/";
+const DEFAULT_NAMESPACE: &str = "/";
+const DEFAULT_ACK_TIMEOUT: u64 = 10_000;
+
+/// A Socket.IO request's `settings`, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SioSettings {
+    /// `settings.timeout`.
+    pub timeout: u64,
+    /// `settings.ackTimeout`.
+    pub ack_timeout: u64,
+}
+
+impl SioSettings {
+    /// Settings with these values.
+    pub fn new(timeout: u64, ack_timeout: u64) -> SioSettings {
+        SioSettings {
+            timeout,
+            ack_timeout,
+        }
+    }
+}
+
+/// One Socket.IO message as the editor shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SioMessage {
+    /// The title.
+    pub title: String,
+    /// Whether this is the message the editor has selected.
+    pub selected: bool,
+    /// The event name.
+    pub event: String,
+    /// The arguments as written, a JSON array in text.
+    pub args: String,
+    /// Whether the server's acknowledgement is requested.
+    pub ack: bool,
+}
+
+impl SioMessage {
+    /// Unselected, no ack requested.
+    pub fn new(
+        title: impl Into<String>,
+        event: impl Into<String>,
+        args: impl Into<String>,
+    ) -> SioMessage {
+        SioMessage {
+            title: title.into(),
+            selected: false,
+            event: event.into(),
+            args: args.into(),
+            ack: false,
+        }
+    }
+}
+
+impl RequestFile {
+    /// `socketio.path`; `/socket.io/` when absent or not a string.
+    pub fn sio_path(&self) -> String {
+        self.sio_text("path")
+            .unwrap_or_else(|| DEFAULT_PATH.to_owned())
+    }
+
+    /// `socketio.namespace`; `/` when absent or not a string.
+    pub fn sio_namespace(&self) -> String {
+        self.sio_text("namespace")
+            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned())
+    }
+
+    /// `socketio.connectAuth` when it is a string.
+    pub fn sio_connect_auth(&self) -> Option<String> {
+        self.sio_text("connectAuth")
+    }
+
+    /// `settings.timeout` (0 when absent) and `settings.ackTimeout` (10000 when absent); a value
+    /// that is not a non-negative whole number reads as the default.
+    pub fn sio_settings(&self) -> SioSettings {
+        let read = |key, default| {
+            self.document()
+                .get(&["settings", key])
+                .and_then(as_seq)
+                .unwrap_or(default)
+        };
+        SioSettings::new(read("timeout", 0), read("ackTimeout", DEFAULT_ACK_TIMEOUT))
+    }
+
+    /// The entries of `socketio.message`, a missing key reading as empty text or false. Empty
+    /// for other kinds and when `message` is not a list.
+    pub fn sio_messages(&self) -> Vec<SioMessage> {
+        if self.kind() != RequestKind::SocketIo {
+            return Vec::new();
+        }
+        let Some(Value::Sequence(entries)) = self.document().get(&["socketio", "message"]) else {
+            return Vec::new();
+        };
+        let text = |entry: &Value, key| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let flag = |entry: &Value, key| entry.get(key) == Some(&Value::Bool(true));
+        entries
+            .iter()
+            .map(|entry| {
+                let mut message = SioMessage::new(
+                    text(entry, "title"),
+                    text(entry, "event"),
+                    text(entry, "args"),
+                );
+                message.selected = flag(entry, "selected");
+                message.ack = flag(entry, "ack");
+                message
+            })
+            .collect()
+    }
+
+    /// Set `socketio.path` unless it already reads as `path`. Anything but a Socket.IO request
+    /// is `WrongKind`.
+    pub fn set_sio_path(&mut self, path: &str) -> Result<(), EditError> {
+        self.require_sio("socketio path")?;
+        self.set_sio_text("path", path, self.sio_path() == path);
+        Ok(())
+    }
+
+    /// Set `socketio.namespace` unless it already reads as `namespace`. The text is not
+    /// validated here.
+    pub fn set_sio_namespace(&mut self, namespace: &str) -> Result<(), EditError> {
+        self.require_sio("namespace")?;
+        self.set_sio_text("namespace", namespace, self.sio_namespace() == namespace);
+        Ok(())
+    }
+
+    /// Set `socketio.connectAuth`, or remove it for `None`; nothing is written when it already
+    /// reads as `text`.
+    pub fn set_sio_connect_auth(&mut self, text: Option<&str>) -> Result<(), EditError> {
+        self.require_sio("connectAuth")?;
+        match text {
+            Some(text) => {
+                let same = self.sio_connect_auth().as_deref() == Some(text);
+                self.set_sio_text("connectAuth", text, same);
+            }
+            None if self.sio_connect_auth().is_some() => {
+                self.document_mut().remove(&["socketio", "connectAuth"]);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Write both settings keys in the reference order unless they already read as `settings`,
+    /// so a file without a block never gains one by accident; other keys are kept.
+    pub fn set_sio_settings(&mut self, settings: SioSettings) -> Result<(), EditError> {
+        self.require_sio("socketio settings")?;
+        if settings == self.sio_settings() {
+            return Ok(());
+        }
+        let pairs = [
+            ("timeout", settings.timeout),
+            ("ackTimeout", settings.ack_timeout),
+        ];
+        for (key, value) in pairs {
+            self.document_mut().set(
+                &["settings", key],
+                Value::Number(value.into()),
+                &[order::TOP, order::SIO_SETTINGS],
+            );
+        }
+        Ok(())
+    }
+
+    /// Replace `socketio.message` with `messages`, each entry written from its five fields in
+    /// the reference order; an empty slice removes the key, and an equal list writes nothing.
+    pub fn set_sio_messages(&mut self, messages: &[SioMessage]) -> Result<(), EditError> {
+        self.require_sio("message")?;
+        if messages == self.sio_messages() {
+            return Ok(());
+        }
+        let keys = ["socketio", "message"];
+        if messages.is_empty() {
+            self.document_mut().remove(&keys);
+            return Ok(());
+        }
+        let entries = messages
+            .iter()
+            .map(|m| {
+                let values = [
+                    Value::from(m.title.as_str()),
+                    Value::Bool(m.selected),
+                    Value::from(m.event.as_str()),
+                    Value::from(m.args.as_str()),
+                    Value::Bool(m.ack),
+                ];
+                let keys = order::SIO_MESSAGE_ENTRY.iter().map(|k| Value::from(*k));
+                Value::Mapping(keys.zip(values).collect())
+            })
+            .collect();
+        self.document_mut().set(
+            &keys,
+            Value::Sequence(entries),
+            &[order::TOP, order::SOCKETIO],
+        );
+        Ok(())
+    }
+
+    fn require_sio(&self, field: &str) -> Result<(), EditError> {
+        match self.kind() {
+            RequestKind::SocketIo => Ok(()),
+            kind => Err(EditError::WrongKind {
+                field: field.to_owned(),
+                kind,
+            }),
+        }
+    }
+
+    fn sio_text(&self, key: &str) -> Option<String> {
+        let value = self.document().get(&["socketio", key])?;
+        value.as_str().map(str::to_owned)
+    }
+
+    fn set_sio_text(&mut self, key: &str, text: &str, unchanged: bool) {
+        if !unchanged {
+            self.document_mut().set(
+                &["socketio", key],
+                Value::from(text),
+                &[order::TOP, order::SOCKETIO],
+            );
+        }
+    }
+}

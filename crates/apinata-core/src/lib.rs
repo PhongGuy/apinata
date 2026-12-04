@@ -126,6 +126,7 @@ mod session_log;
 mod shell_word;
 mod shown;
 mod sigv4;
+mod sio_edit;
 pub mod sse;
 mod stream;
 mod subscription;
@@ -353,6 +354,7 @@ pub use session_log::{
 };
 pub use shell_word::shell_word;
 pub use shown::shown_text;
+pub use sio_edit::{SioMessage, SioSettings};
 pub use stream::{HiddenValues, StreamBound, StreamEnd, StreamEvent, StreamLimits, StreamOptions};
 pub use system_trash::SystemTrash;
 pub use tags::{TagFilter, normalize_tags};

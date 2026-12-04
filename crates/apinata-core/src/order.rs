@@ -36,12 +36,9 @@ pub(crate) const SOCKETIO: &[&str] = &[
 ];
 
 /// Keys of `settings` in a Socket.IO request.
-// Read by the Socket.IO setters that follow.
-#[allow(dead_code)]
 pub(crate) const SIO_SETTINGS: &[&str] = &["timeout", "ackTimeout"];
 
 /// Keys of one entry of a Socket.IO `message` list.
-#[allow(dead_code)]
 pub(crate) const SIO_MESSAGE_ENTRY: &[&str] = &["title", "selected", "event", "args", "ack"];
 
 /// Keys of `settings` in a WebSocket request.
