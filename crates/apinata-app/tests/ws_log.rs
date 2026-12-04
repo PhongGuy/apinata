@@ -125,12 +125,15 @@ fn rows_show_direction_time_size_and_kind() {
                 reason: reason.into(),
                 by,
             },
-            "",
+            reason,
         )
     };
+    // Core stores the close reason as the event's data too; the label already shows it,
+    // so the row's preview stays empty rather than repeating it.
+    let row = ws_row(&closed(Some(4001), "bye", ClosedBy::Server));
     assert_eq!(
-        ws_row(&closed(Some(4001), "bye", ClosedBy::Server)).label,
-        "Closed 4001 bye, by the server"
+        (row.label.as_str(), row.preview.as_str()),
+        ("Closed 4001 bye, by the server", "")
     );
     assert_eq!(
         ws_row(&closed(Some(1000), "", ClosedBy::Client)).label,

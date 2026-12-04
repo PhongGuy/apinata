@@ -183,7 +183,11 @@ pub fn ws_row(event: &WsEvent) -> WsRow {
         marker,
         time: clock_label(event.at),
         label: label(&event.kind),
-        preview: preview(&event.data),
+        // A close row's label already carries the reason that core also stores as its data.
+        preview: match event.kind {
+            WsEventKind::Closed { .. } => String::new(),
+            _ => preview(&event.data),
+        },
         size,
         truncated: event.truncated,
     }
