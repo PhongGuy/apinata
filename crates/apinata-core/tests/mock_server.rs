@@ -316,3 +316,151 @@ async fn clearing_the_hits_empties_the_log_and_later_hits_are_kept() {
     assert_eq!(hits[0].path, "/users/x");
     h.stop().await;
 }
+
+/// A collection whose `GET /u/:id` serves one example, and a server over it.
+async fn serve_example(
+    example: &str,
+    options: ContextOptions,
+) -> (tempfile::TempDir, apinata_core::mock::MockHandle) {
+    let (d, c, _) = open(&[("u.yml", &req("u", 1, "GET", "/u/:id", example))]);
+    let ctx = VarContext::new(&c, options).unwrap();
+    let h = start(&c, &ctx, MockOptions::new().port(0)).await.unwrap();
+    (d, h)
+}
+
+async fn get_body(h: &apinata_core::mock::MockHandle, path: &str) -> String {
+    let r = client()
+        .get(format!("http://{}{path}", h.addr()))
+        .send()
+        .await
+        .unwrap();
+    r.text().await.unwrap()
+}
+
+fn text_example(data: &str) -> String {
+    format!(
+        "examples:\n  - name: ok\n    response:\n      status: 200\n      body:\n        type: text\n        data: '{data}'\n"
+    )
+}
+
+fn seed_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_millis(1_791_705_600_123)
+}
+
+#[tokio::test]
+async fn each_unseeded_hit_draws_new_random_values() {
+    let (_d, h) = serve_example(&text_example("{{$randomUUID}}"), ContextOptions::new()).await;
+    let first = get_body(&h, "/u/1").await;
+    let second = get_body(&h, "/u/1").await;
+    assert_eq!(first.len(), 36, "{first}");
+    assert_ne!(first, second);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_seeded_hit_repeats_the_values_the_seed_generates() {
+    let seeded = || ContextOptions::new().dynamic_values(9, seed_time());
+    let (_d, h) = serve_example(&text_example("{{$randomUUID}}"), seeded()).await;
+    let first = get_body(&h, "/u/1").await;
+    assert_eq!(first, get_body(&h, "/u/1").await);
+
+    // A resolve with the same seed draws its first value from the same generator.
+    let (_r, c, _) = open(&[(
+        "r.yml",
+        "info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: \"http://x.test/{{$randomUUID}}\"\n",
+    )]);
+    let ctx = VarContext::new(&c, seeded()).unwrap();
+    let item = crate::common::request(&c, "r.yml");
+    let url = apinata_core::resolve(item, &ctx).unwrap().url().to_owned();
+    assert_eq!(first, url["http://x.test/".len()..]);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn ordinary_and_unknown_names_stay_as_written() {
+    let opts = ContextOptions::new().env_var("secretVar", "SECRET");
+    let (_d, h) = serve_example(&text_example("{{secretVar}} {{$nope}} {{$guid}}"), opts).await;
+    let body = get_body(&h, "/u/1").await;
+    let (kept, guid) = body.rsplit_once(' ').unwrap();
+    assert_eq!(kept, "{{secretVar}} {{$nope}}");
+    assert_eq!(guid.len(), 36, "{body}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_path_param_holding_a_placeholder_is_not_expanded() {
+    let (_d, h) = serve_example(
+        &text_example("id={{id}} g={{$guid}}"),
+        ContextOptions::new(),
+    )
+    .await;
+    let body = get_body(&h, "/u/%7B%7B%24guid%7D%7D").await;
+    let (id, g) = body.split_once(' ').unwrap();
+    assert_eq!(id, "id={{$guid}}");
+    assert_eq!(g.len(), "g=".len() + 36, "{body}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_binary_body_keeps_its_placeholders() {
+    let ex = "examples:\n  - name: ok\n    response:\n      status: 200\n      body:\n        type: binary\n        data: e3skZ3VpZH19\n";
+    let (_d, h) = serve_example(ex, ContextOptions::new()).await;
+    assert_eq!(get_body(&h, "/u/1").await, "{{$guid}}");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn the_content_length_follows_the_expanded_body() {
+    let ex = "examples:\n  - name: ok\n    response:\n      status: 200\n      headers:\n        - name: Content-Length\n          value: \"3\"\n      body:\n        type: text\n        data: '{{$randomLoremSentence}}'\n";
+    let (_d, h) = serve_example(ex, ContextOptions::new()).await;
+    let r = client()
+        .get(format!("http://{}/u/1", h.addr()))
+        .send()
+        .await
+        .unwrap();
+    let len = r.content_length();
+    let body = r.text().await.unwrap();
+    assert!(!body.contains("{{"), "{body}");
+    assert_eq!(len, Some(body.len() as u64));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn one_hit_shares_its_clock_between_headers_and_body() {
+    let ex = "examples:\n  - name: ok\n    response:\n      status: 200\n      headers:\n        - name: X-At\n          value: '{{$timestamp}}'\n      body:\n        type: text\n        data: '{{$timestamp}}'\n";
+    let (_d, h) = serve_example(ex, ContextOptions::new()).await;
+    let r = client()
+        .get(format!("http://{}/u/1", h.addr()))
+        .send()
+        .await
+        .unwrap();
+    let header = r.headers()["x-at"].to_str().unwrap().to_owned();
+    assert!(header.parse::<u64>().is_ok(), "{header}");
+    assert_eq!(r.text().await.unwrap(), header);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn every_dynamic_value_keeps_a_json_string_valid() {
+    let names = apinata_core::dynamic_variables();
+    let slots: Vec<String> = names.iter().map(|n| format!("\"{{{{${n}}}}}\"")).collect();
+    let ex = format!(
+        "examples:\n  - name: ok\n    response:\n      status: 200\n      body:\n        type: json\n        data: '{{\"v\": [{}]}}'\n",
+        slots.join(", ")
+    );
+    for seed in 0..40 {
+        let opts = ContextOptions::new().dynamic_values(seed, seed_time());
+        let (_d, h) = serve_example(&ex, opts).await;
+        let body = get_body(&h, "/u/1").await;
+        let v: serde_json::Value = serde_json::from_str(&body).expect(&body);
+        for (name, value) in names.iter().zip(v["v"].as_array().unwrap()) {
+            let s = value.as_str().unwrap();
+            assert!(!s.contains("{{"), "{name} was not expanded: {s}");
+            assert!(
+                !s.chars().any(|c| c == '"' || c == '\\' || c.is_control()),
+                "seed {seed}: {name} gave {s:?}"
+            );
+        }
+        h.stop().await;
+    }
+}

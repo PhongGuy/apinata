@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -15,6 +15,7 @@ use super::pick::{Candidate, Overrides, Pick, parse_query, pick};
 use super::respond::{HitLog, fill_params, miss_body};
 use super::routes::{RouteTable, path_segments};
 use super::{HitHook, MockHit};
+use crate::dynamic::{self, Generator};
 
 /// Largest request body read before answering 413.
 const MAX_BODY: usize = 1024 * 1024;
@@ -25,6 +26,16 @@ pub(super) struct Shared {
     pub log: Arc<HitLog>,
     pub delay: Duration,
     pub hook: Option<HitHook>,
+    /// The context's fixed seed and clock for `{{$name}}` values, so a seeded run repeats.
+    pub dynamic: std::sync::RwLock<Option<(u64, SystemTime)>>,
+}
+
+/// One generator per hit, so every `{{$name}}` in its headers and body shares one clock.
+fn hit_generator(shared: &Shared) -> Generator {
+    match *shared.dynamic.read().unwrap_or_else(|e| e.into_inner()) {
+        Some((seed, now)) => Generator::seeded(seed, now),
+        None => Generator::system(),
+    }
 }
 
 /// Accepts connections until the task is aborted; each one runs in a `JoinSet` owned here, so
@@ -136,7 +147,8 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
     match picked {
         Pick::Hit { entry, fallback } => {
             let p = &entry.prepared;
-            // Path params fill `{{name}}` in the example; no other variable is ever resolved.
+            // Path params fill `{{name}}` and known `{{$name}}` get random values; no other
+            // variable is ever resolved.
             let decoded = path_segments(&path);
             let params: Vec<(&str, &str)> = route
                 .iter()
@@ -145,10 +157,14 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
                 .filter(|(t, _)| t.len() > 1 && t.starts_with(':'))
                 .map(|(t, v)| (&t[1..], v.as_str()))
                 .collect();
+            // Random values are drawn before path params go in, so a value sent in the path
+            // is never expanded.
+            let mut generator = hit_generator(shared);
+            let mut fill = |raw: &str| fill_params(&dynamic::mock(raw, &mut generator), &params);
             let mut builder = Response::builder().status(p.status);
             for (name, raw) in &p.headers {
                 // A substituted value that is not a valid header keeps the recorded text.
-                let filled = fill_params(raw, &params);
+                let filled = fill(raw);
                 let value = if http::HeaderValue::from_bytes(filled.as_bytes()).is_ok() {
                     filled
                 } else {
@@ -157,9 +173,7 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
                 builder = builder.header(name.as_str(), value);
             }
             let body = match std::str::from_utf8(&p.body) {
-                Ok(text) if !p.binary && !params.is_empty() => {
-                    fill_params(text, &params).into_bytes()
-                }
+                Ok(text) if !p.binary => fill(text).into_bytes(),
                 _ => p.body.clone(),
             };
             let mut response = builder
