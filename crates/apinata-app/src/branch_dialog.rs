@@ -37,6 +37,27 @@ pub const FILTER_AFTER: usize = 8;
 /// What the delete prompt says under its question.
 pub const DELETE_DETAIL: &str = "The commits stay on the remote or in other branches.";
 
+// Which rows the All / Local / Remote choice shows: a local row has a local branch, a remote
+// row a remote branch, tracked or not, so a tracking branch is both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    All,
+    Local,
+    Remote,
+}
+
+impl Kind {
+    const ALL: [Kind; 3] = [Kind::All, Kind::Local, Kind::Remote];
+
+    fn shows(self, b: &apinata_core::Branch) -> bool {
+        match self {
+            Kind::All => true,
+            Kind::Local => b.local.is_some(),
+            Kind::Remote => b.upstream.is_some(),
+        }
+    }
+}
+
 // The dialog's body: it owns the model, so closing the dialog drops the model and cancels a fetch.
 struct BranchView {
     picker: Entity<BranchPicker>,
@@ -45,6 +66,8 @@ struct BranchView {
     new_name: Entity<InputState>,
     // Whether the new-branch name field is showing.
     naming: bool,
+    // The All / Local / Remote choice.
+    kind: Kind,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,6 +120,7 @@ pub fn open(
             filter,
             new_name,
             naming: false,
+            kind: Kind::All,
             _subscriptions: subscriptions,
         }
     });
@@ -187,19 +211,30 @@ impl Render for BranchView {
         // Hidden rows keep their index, so a row's id names the same branch filtered or not.
         let filtering = picker.branches().len() > FILTER_AFTER;
         let query = self.filter.read(cx).value().to_string();
-        let rows: Vec<AnyElement> = picker
-            .branches()
+        // The kind choice only means something when the list holds both kinds; both it and the
+        // text filter apply.
+        let branches = picker.branches();
+        let mixed = branches.iter().any(|b| b.local.is_some())
+            && branches.iter().any(|b| b.upstream.is_some());
+        let kind = if mixed { self.kind } else { Kind::All };
+        let rows: Vec<AnyElement> = branches
             .iter()
             .enumerate()
-            .filter(|(_, b)| !filtering || matches_filter(b, &query))
+            .filter(|(_, b)| kind.shows(b) && (!filtering || matches_filter(b, &query)))
             .map(|(ix, b)| {
                 // A local row shows its name, and its upstream only when that is named
-                // differently; a remote-only row shows `remote/name`.
+                // differently; a remote-only row, and every row under Remote, shows
+                // `remote/name`.
                 let remote = b.upstream.as_ref();
                 let shown = |u: &apinata_core::RemoteBranch| format!("{}/{}", u.remote, u.name);
-                let name = b.local.clone().or_else(|| remote.map(shown));
+                let name = match kind {
+                    Kind::Remote => remote.map(shown),
+                    _ => b.local.clone().or_else(|| remote.map(shown)),
+                };
                 let upstream = remote
-                    .filter(|u| b.local.as_deref().is_some_and(|l| l != u.name))
+                    .filter(|u| {
+                        kind != Kind::Remote && b.local.as_deref().is_some_and(|l| l != u.name)
+                    })
                     .map(shown);
                 let label = name.unwrap_or_default();
                 let branch = b.clone();
@@ -278,6 +313,23 @@ impl Render for BranchView {
                     .into_any_element()
             })
             .collect();
+        let view = cx.entity().downgrade();
+        let kinds = mixed.then(|| {
+            let selected = Kind::ALL.iter().position(|k| *k == kind).unwrap_or(0);
+            let choice = ui::segmented(
+                "branch-kind",
+                ["All", "Local", "Remote"],
+                selected,
+                move |ix, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.kind = Kind::ALL[*ix];
+                        cx.notify();
+                    });
+                },
+            )
+            .ids(["branch-kind-all", "branch-kind-local", "branch-kind-remote"]);
+            div().ring_room(RingSides::ALL).child(choice)
+        });
         let filter = filtering.then(|| {
             div().ring_room(RingSides::ALL).child(ui::padded_input(
                 Input::new(&self.filter)
@@ -427,6 +479,7 @@ impl Render for BranchView {
             .id("branch-dialog")
             .test_support()
             .gap(SPACE_2)
+            .children(kinds)
             .children(filter)
             .child(list)
             .child(new_branch)

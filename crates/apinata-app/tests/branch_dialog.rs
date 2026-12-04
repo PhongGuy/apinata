@@ -861,3 +861,59 @@ fn delete_on_a_focused_row_asks_to_delete_that_branch(cx: &mut TestAppContext) {
     answer_confirm(cx, "confirm-cancel");
     assert!(has_branch(&sb, &r, "topic"));
 }
+
+#[gpui_kit::test]
+fn the_kind_choice_shows_local_or_remote_rows(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(r.dir.path(), &["branch", "topic"]);
+    open_dialog(cx, &r);
+    let (main, topic, feature) = (
+        row_of(cx, "main"),
+        row_of(cx, "topic"),
+        row_of(cx, "feature"),
+    );
+    assert!(present(cx, r.win, "branch-kind"));
+    click(cx, &r, "branch-kind-local");
+    assert!(present(cx, r.win, ("branch-row", main)));
+    assert!(present(cx, r.win, ("branch-row", topic)));
+    assert!(!present(cx, r.win, ("branch-row", feature)));
+    click(cx, &r, "branch-kind-remote");
+    assert!(!present(cx, r.win, ("branch-row", topic)));
+    assert!(present(cx, r.win, ("branch-row", feature)));
+    assert_eq!(label_of(cx, &r, ("branch-row", main)), "origin/main");
+    click(cx, &r, ("branch-row", feature));
+    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &r));
+    assert_eq!(
+        sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),
+        "feature",
+        "a remote row still switches"
+    );
+}
+
+#[gpui_kit::test]
+fn the_kind_choice_and_the_text_filter_apply_together(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    for i in 0..8 {
+        sb.git(r.dir.path(), &["branch", &format!("topic-{i}")]);
+    }
+    open_dialog(cx, &r);
+    let (topic, other) = (row_of(cx, "topic-3"), row_of(cx, "topic-4"));
+    type_at_end(cx, r.win, None, "branch-filter", "topic-3");
+    frame(cx, r.win);
+    click(cx, &r, "branch-kind-local");
+    assert!(present(cx, r.win, ("branch-row", topic)));
+    assert!(!present(cx, r.win, ("branch-row", other)));
+    click(cx, &r, "branch-kind-remote");
+    assert_eq!(label_of(cx, &r, "branch-no-match"), branch_dialog::NO_MATCH);
+}
+
+#[gpui_kit::test]
+fn a_repository_with_one_kind_has_no_kind_choice(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    sb.git(r.dir.path(), &["remote", "remove", "origin"]);
+    open_dialog(cx, &r);
+    assert!(!present(cx, r.win, "branch-kind"));
+}
