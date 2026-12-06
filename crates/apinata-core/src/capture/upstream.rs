@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{Empty, Full};
@@ -68,21 +69,29 @@ impl Upstream {
         })
     }
 
-    /// Connects to the first of `addrs` that accepts; with `tls_name`, wraps it in TLS for that name.
+    /// Connects to the first of `addrs` that accepts within [`CONNECT_TIMEOUT`]; with `tls_name`,
+    /// wraps it in TLS for that name.
     pub(crate) async fn connect(
         &self,
         addrs: &[SocketAddr],
         tls_name: Option<&str>,
     ) -> Result<UpstreamConn, UpstreamError> {
-        let tcp = connect_any(addrs).await?;
-        let io: Box<dyn Io> = match tls_name {
-            None => Box::new(tcp),
+        // TLS settings are checked before dialling, so a request that cannot be sent opens nothing.
+        let tls = match tls_name {
+            None => None,
             Some(name) => {
                 let Some(connector) = &self.tls else {
                     return Err(UpstreamError::Tls("no TLS client configured".into()));
                 };
                 let server = ServerName::try_from(name.to_owned())
                     .map_err(|e| UpstreamError::Tls(e.to_string()))?;
+                Some((connector, server))
+            }
+        };
+        let tcp = connect_any(addrs).await?;
+        let io: Box<dyn Io> = match tls {
+            None => Box::new(tcp),
+            Some((connector, server)) => {
                 let stream = connector
                     .connect(server, tcp)
                     .await
@@ -102,14 +111,32 @@ impl Upstream {
 
 // Tries each address in order and keeps the first error to report when none accepts.
 async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream, UpstreamError> {
+    connect_any_with(addrs, CONNECT_TIMEOUT, TcpStream::connect).await
+}
+
+/// How long one upstream address may take to accept before the next is tried.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+// `connect_any` with the dialler and per-address deadline passed in, so a test can stand
+// in an address that never answers.
+async fn connect_any_with<F, Fut>(
+    addrs: &[SocketAddr],
+    per_address: Duration,
+    dial: F,
+) -> Result<TcpStream, UpstreamError>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<TcpStream>>,
+{
     let mut last = None;
-    for addr in addrs {
-        match TcpStream::connect(addr).await {
-            Ok(tcp) => {
+    for &addr in addrs {
+        match tokio::time::timeout(per_address, dial(addr)).await {
+            Ok(Ok(tcp)) => {
                 let _ = tcp.set_nodelay(true);
                 return Ok(tcp);
             }
-            Err(e) => last = Some(format!("{addr}: {e}")),
+            Ok(Err(e)) => last = Some(format!("{addr}: {e}")),
+            Err(_) => last = Some(format!("{addr}: connect timed out")),
         }
     }
     Err(UpstreamError::Connect(
@@ -215,6 +242,7 @@ mod tests {
     use std::io::Write as _;
     use std::net::SocketAddr;
     use std::sync::Arc;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -353,6 +381,48 @@ mod tests {
             .err()
             .expect("nothing accepts");
         assert!(matches!(none, UpstreamError::Connect(_)), "{none:?}");
+    }
+
+    #[tokio::test]
+    async fn a_silent_address_is_given_up_after_the_per_address_timeout() {
+        let server = MockServer::start().await;
+        let live = *server.address();
+        let silent = SocketAddr::from(([127, 0, 0, 1], closed_port()));
+        // The silent address never completes; the live one is dialled for real.
+        let dial = move |addr: SocketAddr| async move {
+            if addr == silent {
+                std::future::pending().await
+            } else {
+                TcpStream::connect(addr).await
+            }
+        };
+        let deadline = Duration::from_millis(100);
+        let outer = Duration::from_secs(5);
+        let tcp = tokio::time::timeout(outer, connect_any_with(&[silent, live], deadline, dial))
+            .await
+            .expect("moved past the silent address")
+            .unwrap();
+        assert_eq!(tcp.peer_addr().unwrap(), live, "the live address answered");
+        let err = tokio::time::timeout(outer, connect_any_with(&[silent], deadline, dial))
+            .await
+            .expect("gave up on the silent address")
+            .err()
+            .expect("nothing accepts");
+        assert!(
+            matches!(&err, UpstreamError::Connect(m) if m.contains("timed out")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_upstream_refuses_tls_before_dialling() {
+        let dead = SocketAddr::from(([127, 0, 0, 1], closed_port()));
+        let err = Upstream::plain()
+            .connect(&[dead], Some("localhost"))
+            .await
+            .err()
+            .expect("no TLS configured");
+        assert!(matches!(err, UpstreamError::Tls(_)), "{err:?}");
     }
 
     #[tokio::test]

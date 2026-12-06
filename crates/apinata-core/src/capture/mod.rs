@@ -13,6 +13,9 @@ mod guard;
 #[allow(dead_code)]
 mod server;
 
+#[allow(dead_code)]
+mod forward;
+
 #[cfg(test)]
 mod testkit;
 

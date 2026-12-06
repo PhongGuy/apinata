@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -20,11 +21,28 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use url::{Host, Url};
 
+use super::forward::{self, Target};
 use super::guard::is_local_client;
 use super::upstream::{Body, Upstream, full};
 use super::{CaptureError, CaptureEvent, CaptureOptions};
 
 pub(crate) type Events = Arc<dyn Fn(CaptureEvent) + Send + Sync>;
+
+/// Resolves a host name and port to the addresses the forwarder may dial.
+pub(crate) type Resolve =
+    Arc<dyn Fn(String, u16) -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> + Send + Sync>;
+
+fn system_resolver() -> Resolve {
+    Arc::new(
+        |host: String, port: u16| -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> {
+            Box::pin(async move {
+                Ok(tokio::net::lookup_host((host.as_str(), port))
+                    .await?
+                    .collect())
+            })
+        },
+    )
+}
 
 /// How many connections, how long a silence and how large a request head the proxy allows.
 pub(crate) struct Limits {
@@ -64,6 +82,7 @@ pub(crate) struct Shared {
     pub(crate) client: Upstream,
     pub(crate) limits: Limits,
     pub(crate) events: Events,
+    pub(crate) resolve: Resolve,
     /// Upgraded connections, which outlive their accept-loop task; `stop` aborts them.
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
 }
@@ -91,6 +110,7 @@ impl Shared {
             client,
             limits: Limits::default(),
             events,
+            resolve: system_resolver(),
             tunnels: std::sync::Mutex::new(JoinSet::new()),
         })
     }
@@ -204,7 +224,7 @@ where
             req.extensions_mut().insert(slot.clone());
         }
         let shared = Arc::clone(&shared);
-        async move { Ok::<_, Infallible>(route(&shared, req).await) }
+        async move { Ok::<_, Infallible>(route(shared, req, peer).await) }
     });
     // `max_buf_size` alone only bounds a head still arriving; `max_header_size` also
     // refuses one that came whole in a single read.
@@ -222,16 +242,23 @@ where
 
 // Forward mode takes absolute-form `http://` and CONNECT, reverse mode origin-form only;
 // anything else learns how this proxy is meant to be used.
-async fn route(shared: &Shared, req: Request<Incoming>) -> Response<Body> {
+async fn route(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
     let connect = req.method() == Method::CONNECT;
     let absolute = req.uri().scheme().is_some();
     let origin_form = !connect && !absolute && req.uri().path().starts_with('/');
+    let forward_target = match &shared.reverse {
+        None if absolute => Target::absolute(req.uri()),
+        Some(reverse) if origin_form => {
+            let pq = req.uri().path_and_query().map_or("/", |p| p.as_str());
+            Some(Target::reverse(reverse, pq))
+        }
+        _ => None,
+    };
+    if let Some(target) = forward_target {
+        return forward::forward(req, target, peer, shared).await;
+    }
     match &shared.reverse {
-        None if connect || (absolute && req.uri().scheme_str() == Some("http")) => text(
-            StatusCode::NOT_IMPLEMENTED,
-            "forwarding is not available yet\n".into(),
-        ),
-        Some(_) if origin_form => text(
+        None if connect => text(
             StatusCode::NOT_IMPLEMENTED,
             "forwarding is not available yet\n".into(),
         ),
@@ -254,7 +281,7 @@ async fn route(shared: &Shared, req: Request<Incoming>) -> Response<Body> {
     }
 }
 
-fn text(status: StatusCode, body: String) -> Response<Body> {
+pub(crate) fn text(status: StatusCode, body: String) -> Response<Body> {
     let mut response = Response::new(full(body));
     *response.status_mut() = status;
     response.headers_mut().insert(

@@ -1,0 +1,350 @@
+//! Plain forwarding: where a request goes, which addresses it may reach, and the relay that
+//! sends it there with only its end-to-end headers.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use http_body_util::BodyExt as _;
+use hyper::body::Incoming;
+use hyper::header::{CONNECTION, HOST, HeaderName, HeaderValue};
+use hyper::{Request, Response, StatusCode};
+
+use super::CaptureEvent;
+use super::guard::{is_proxy_itself, upstream_allowed};
+use super::server::{Reverse, Shared, text};
+use super::upstream::Body;
+
+/// Where one request is forwarded and how it is recorded.
+pub(crate) struct Target {
+    pub(crate) https: bool,
+    /// The host to resolve or connect to, without IPv6 brackets.
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) path_and_query: String,
+    /// The `Host` value to send instead of the client's (reverse mode).
+    pub(crate) host_header: Option<String>,
+    /// The URL as recorded.
+    pub(crate) url: String,
+}
+
+impl Target {
+    /// The target of an absolute-form `http://` request; `None` for any other scheme.
+    pub(crate) fn absolute(uri: &http::Uri) -> Option<Target> {
+        if uri.scheme_str() != Some("http") {
+            return None;
+        }
+        let host = uri.host()?.trim_start_matches('[').trim_end_matches(']');
+        if host.is_empty() {
+            return None;
+        }
+        Some(Target {
+            https: false,
+            host: host.to_string(),
+            port: uri.port_u16().unwrap_or(80),
+            path_and_query: uri.path_and_query().map_or("/", |p| p.as_str()).to_string(),
+            host_header: None,
+            url: uri.to_string(),
+        })
+    }
+
+    /// The reverse upstream's target for an origin-form request, its base path joined before.
+    pub(crate) fn reverse(rev: &Reverse, path_and_query: &str) -> Target {
+        let path_and_query = format!("{}{path_and_query}", rev.base_path);
+        Target {
+            https: rev.https,
+            host: rev.host.clone(),
+            port: rev.port,
+            url: format!("{}{path_and_query}", rev.origin),
+            path_and_query,
+            host_header: Some(rev.authority.clone()),
+        }
+    }
+
+    // `host[:port]` as a `Host` header, for a client that sent none.
+    fn authority(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let default = if self.https { 443 } else { 80 };
+        if self.port == default {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+}
+
+/// Why a target was not dialled.
+#[derive(Debug)]
+pub(crate) enum Denied {
+    /// The guard ruled every address out.
+    Refused(String),
+    /// The name did not resolve.
+    Unreachable(String),
+}
+
+/// The addresses to dial: an IP literal as is, else one resolver call; for a non-loopback peer only
+/// `upstream_allowed` ones; never the proxy itself. Empty after filtering is `Refused`.
+pub(crate) async fn addresses(
+    host: &str,
+    port: u16,
+    peer: SocketAddr,
+    shared: &Shared,
+) -> Result<Vec<SocketAddr>, Denied> {
+    // Resolved once here; the connect gets exactly these addresses, so a second lookup
+    // cannot swap in one the guard never saw.
+    let resolved = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => (shared.resolve)(host.to_string(), port)
+            .await
+            .map_err(|e| Denied::Unreachable(format!("cannot resolve {host}: {e}")))?,
+    };
+    if resolved.is_empty() {
+        return Err(Denied::Unreachable(format!("{host} has no address")));
+    }
+    let local_peer = peer.ip().to_canonical().is_loopback();
+    let allowed: Vec<SocketAddr> = resolved
+        .into_iter()
+        .filter(|a| local_peer || upstream_allowed(a.ip()))
+        .filter(|a| !is_proxy_itself(*a, shared.local))
+        .collect();
+    if allowed.is_empty() {
+        return Err(Denied::Refused(format!(
+            "{host} resolves only to addresses this client may not reach through the proxy"
+        )));
+    }
+    Ok(allowed)
+}
+
+// Hop-by-hop headers (RFC 9110 7.6.1) plus the proxy-only ones that clients still send.
+const HOP_BY_HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// Removes every header named in `Connection`, then the fixed hop-by-hop set.
+pub(crate) fn strip_hop_by_hop(headers: &mut http::HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|n| HeaderName::from_bytes(n.trim().as_bytes()).ok())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+    for name in HOP_BY_HOP {
+        headers.remove(name);
+    }
+}
+
+/// Relays `req` to `target` over a fresh upstream connection: 403 with a `Refused` event when
+/// the guard rules every address out, 502 when the upstream cannot be reached or fails.
+pub(crate) async fn forward(
+    req: Request<Incoming>,
+    target: Target,
+    peer: SocketAddr,
+    shared: Arc<Shared>,
+) -> Response<Body> {
+    let addrs = match addresses(&target.host, target.port, peer, &shared).await {
+        Ok(addrs) => addrs,
+        Err(Denied::Refused(reason)) => {
+            (shared.events)(CaptureEvent::Refused {
+                peer,
+                reason: reason.clone(),
+            });
+            return text(StatusCode::FORBIDDEN, format!("{reason}\n"));
+        }
+        Err(Denied::Unreachable(reason)) => {
+            return text(StatusCode::BAD_GATEWAY, format!("{reason}\n"));
+        }
+    };
+
+    let (mut parts, body) = req.into_parts();
+    strip_hop_by_hop(&mut parts.headers);
+    match &target.host_header {
+        Some(host) => {
+            if let Ok(value) = HeaderValue::from_str(host) {
+                parts.headers.insert(HOST, value);
+            }
+        }
+        // The upstream client adds nothing, so an HTTP/1.0 request without Host gets one.
+        None if !parts.headers.contains_key(HOST) => {
+            if let Ok(value) = HeaderValue::from_str(&target.authority()) {
+                parts.headers.insert(HOST, value);
+            }
+        }
+        None => {}
+    }
+    let mut out = Request::new(body.map_err(Into::into).boxed_unsync());
+    *out.method_mut() = parts.method;
+    *out.headers_mut() = parts.headers;
+    *out.uri_mut() = match target.path_and_query.parse() {
+        Ok(uri) => uri,
+        Err(e) => {
+            return text(
+                StatusCode::BAD_REQUEST,
+                format!("bad request target: {e}\n"),
+            );
+        }
+    };
+
+    let tls_name = target.https.then_some(target.host.as_str());
+    let sent = match shared.client.connect(&addrs, tls_name).await {
+        Ok(conn) => conn.send(out).await,
+        Err(e) => Err(e),
+    };
+    match sent {
+        Ok(resp) => {
+            let (mut parts, body) = resp.into_parts();
+            strip_hop_by_hop(&mut parts.headers);
+            Response::from_parts(parts, body.map_err(Into::into).boxed_unsync())
+        }
+        Err(e) => text(StatusCode::BAD_GATEWAY, format!("{e}\n")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::server::Resolve;
+    use crate::capture::testkit::kit;
+    use crate::capture::{CaptureEvent, CaptureOptions};
+    use futures_util::future::BoxFuture;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // A resolver that answers `addrs` for every name and counts its calls.
+    fn fixed(addrs: Vec<SocketAddr>, calls: Arc<AtomicUsize>) -> Resolve {
+        Arc::new(
+            move |_: String, _: u16| -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let addrs = addrs.clone();
+                Box::pin(async move { Ok(addrs) })
+            },
+        )
+    }
+
+    fn get(target: &str, host: &str) -> String {
+        format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+    }
+
+    #[test]
+    fn an_ipv6_literal_target_loses_its_brackets() {
+        let t = Target::absolute(&"http://[::1]:8080/a?b=1".parse().unwrap()).unwrap();
+        assert_eq!(
+            (t.host.as_str(), t.port, t.path_and_query.as_str()),
+            ("::1", 8080, "/a?b=1"),
+            "target"
+        );
+        let t = Target::absolute(&"http://a.test".parse().unwrap()).unwrap();
+        assert_eq!((t.port, t.path_and_query.as_str()), (80, "/"), "defaults");
+        assert!(
+            Target::absolute(&"https://a.test/".parse().unwrap()).is_none(),
+            "https needs CONNECT"
+        );
+    }
+
+    #[test]
+    fn hop_by_hop_headers_and_those_connection_names_are_stripped() {
+        let mut h = http::HeaderMap::new();
+        for (k, v) in [
+            ("connection", "close, x-hop"),
+            ("x-hop", "1"),
+            ("keep-alive", "5"),
+            ("te", "trailers"),
+            ("trailer", "x"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
+            ("proxy-connection", "keep-alive"),
+            ("proxy-authenticate", "Basic"),
+            ("proxy-authorization", "Basic eDp5"),
+            ("x-keep", "1"),
+        ] {
+            h.insert(
+                http::HeaderName::from_static(k),
+                http::HeaderValue::from_static(v),
+            );
+        }
+        strip_hop_by_hop(&mut h);
+        let names: Vec<&str> = h.keys().map(|k| k.as_str()).collect();
+        assert_eq!(names, ["x-keep"], "only end-to-end headers stay");
+    }
+
+    #[tokio::test]
+    async fn a_lan_client_cannot_reach_a_loopback_upstream() {
+        let server = MockServer::start().await;
+        let kit = kit(CaptureOptions::new(), |_| {});
+        let a = server.address().to_string();
+        let reply = kit
+            .raw("192.168.1.20:5000", &get(&format!("http://{a}/"), &a))
+            .await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(
+            kit.events()
+                .iter()
+                .any(|e| matches!(e, CaptureEvent::Refused { .. })),
+            "{:?}",
+            kit.events()
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "nothing reached the upstream"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_resolving_to_mapped_loopback_is_refused_for_a_lan_client() {
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        let mapped = SocketAddr::new("::ffff:127.0.0.1".parse().unwrap(), port);
+        let kit = kit(CaptureOptions::new(), |s| {
+            s.resolve = fixed(vec![mapped], Arc::new(AtomicUsize::new(0)));
+        });
+        let host = format!("rebind.test:{port}");
+        let reply = kit
+            .raw("10.0.0.7:5000", &get(&format!("http://{host}/"), &host))
+            .await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "nothing reached the upstream"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_reaches_a_name_through_one_resolution() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let addr = *server.address();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let kit = kit(CaptureOptions::new(), move |s| {
+            s.resolve = fixed(vec![addr], counted)
+        });
+        let host = format!("api.test:{}", addr.port());
+        let reply = kit
+            .raw("127.0.0.1:5000", &get(&format!("http://{host}/"), &host))
+            .await;
+        assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "resolved once, dialled what passed"
+        );
+    }
+}
