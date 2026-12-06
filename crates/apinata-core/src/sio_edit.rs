@@ -84,6 +84,9 @@ impl RequestFile {
     /// `settings.timeout` (0 when absent) and `settings.ackTimeout` (10000 when absent); a value
     /// that is not a non-negative whole number reads as the default.
     pub fn sio_settings(&self) -> SioSettings {
+        if self.kind() != RequestKind::SocketIo {
+            return SioSettings::new(0, DEFAULT_ACK_TIMEOUT);
+        }
         let read = |key, default| {
             self.document()
                 .get(&["settings", key])
@@ -224,6 +227,9 @@ impl RequestFile {
     }
 
     fn sio_text(&self, key: &str) -> Option<String> {
+        if self.kind() != RequestKind::SocketIo {
+            return None;
+        }
         let value = self.document().get(&["socketio", key])?;
         value.as_str().map(str::to_owned)
     }

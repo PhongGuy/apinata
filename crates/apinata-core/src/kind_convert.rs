@@ -202,8 +202,8 @@ impl Collection {
     }
 }
 
-// A conversion to the kind the request already is, to or from WebSocket, or over unsaved
-// edits, is refused; the same kind is named first, since it holds for WebSocket too.
+// A conversion to the kind the request already is, to or from a socket kind (WebSocket or
+// Socket.IO), or over unsaved edits, is refused; the same kind is named first.
 fn refuse(item: &ItemPath, r: &RequestFile, to: RequestKind) -> Result<(), ConvertError> {
     let item = item.clone();
     let from = r.kind();

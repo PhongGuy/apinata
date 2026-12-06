@@ -208,3 +208,14 @@ fn every_setter_refuses_other_kinds_and_writes_nothing() {
     assert!(!r.is_dirty());
     assert!(r.sio_messages().is_empty());
 }
+
+#[test]
+fn the_getters_report_nothing_on_a_websocket_file() {
+    let text = "info:\n  name: w\n  type: websocket\n  seq: 1\n\nwebsocket:\n  url: ws://localhost:3000\n  auth: inherit\n\nsettings:\n  timeout: 5000\n  ackTimeout: 7\n";
+    let (_d, r) = loaded(text);
+    assert_eq!(r.sio_path(), "/socket.io/");
+    assert_eq!(r.sio_namespace(), "/");
+    assert_eq!(r.sio_connect_auth(), None);
+    assert_eq!(r.sio_settings(), SioSettings::new(0, 10000));
+    assert!(r.sio_messages().is_empty());
+}

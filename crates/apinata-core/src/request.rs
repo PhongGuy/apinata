@@ -107,8 +107,8 @@ impl RequestFile {
         }
     }
 
-    /// The top-level key holding the request: `http`, `graphql`, `websocket` or `socketio`, following
-    /// `kind()`.
+    /// The top-level key holding the request: `http`, `graphql`, `websocket` or `socketio`,
+    /// following `kind()`.
     pub(crate) fn root_key(&self) -> &'static str {
         match self.kind() {
             RequestKind::Graphql => "graphql",
@@ -176,7 +176,8 @@ impl RequestFile {
             })
     }
 
-    /// The request's `runtime.actions` post-response variables in file order, disabled ones included.
+    /// The request's `runtime.actions` post-response variables in file order, disabled ones
+    /// included.
     pub fn post_response_vars(&self) -> Vec<PostResponseVar> {
         post_response_vars_in(self.doc.get(&["runtime", "actions"]))
     }
