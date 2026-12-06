@@ -406,8 +406,7 @@ mod tests {
         let err = tokio::time::timeout(outer, connect_any_with(&[silent], deadline, dial))
             .await
             .expect("gave up on the silent address")
-            .err()
-            .expect("nothing accepts");
+            .expect_err("nothing accepts");
         assert!(
             matches!(&err, UpstreamError::Connect(m) if m.contains("timed out")),
             "{err:?}"

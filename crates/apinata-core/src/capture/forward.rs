@@ -21,7 +21,7 @@ pub(crate) struct Target {
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) path_and_query: String,
-    /// The `Host` value to send instead of the client's (reverse mode).
+    /// The `Host` value to send instead of the client's.
     pub(crate) host_header: Option<String>,
     /// The URL as recorded.
     pub(crate) url: String,
@@ -37,14 +37,17 @@ impl Target {
         if host.is_empty() {
             return None;
         }
-        Some(Target {
+        let mut target = Target {
             https: false,
             host: host.to_string(),
             port: uri.port_u16().unwrap_or(80),
             path_and_query: uri.path_and_query().map_or("/", |p| p.as_str()).to_string(),
             host_header: None,
             url: uri.to_string(),
-        })
+        };
+        // The request target's authority wins over the client's Host, as a proxy must send.
+        target.host_header = Some(target.authority());
+        Some(target)
     }
 
     /// The reverse upstream's target for an origin-form request, its base path joined before.
@@ -60,7 +63,7 @@ impl Target {
         }
     }
 
-    // `host[:port]` as a `Host` header, for a client that sent none.
+    // `host[:port]` without userinfo, the default port left out.
     fn authority(&self) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
@@ -172,19 +175,12 @@ pub(crate) async fn forward(
 
     let (mut parts, body) = req.into_parts();
     strip_hop_by_hop(&mut parts.headers);
-    match &target.host_header {
-        Some(host) => {
-            if let Ok(value) = HeaderValue::from_str(host) {
-                parts.headers.insert(HOST, value);
-            }
-        }
-        // The upstream client adds nothing, so an HTTP/1.0 request without Host gets one.
-        None if !parts.headers.contains_key(HOST) => {
-            if let Ok(value) = HeaderValue::from_str(&target.authority()) {
-                parts.headers.insert(HOST, value);
-            }
-        }
-        None => {}
+    if let Some(value) = target
+        .host_header
+        .as_deref()
+        .and_then(|h| HeaderValue::from_str(h).ok())
+    {
+        parts.headers.insert(HOST, value);
     }
     let mut out = Request::new(body.map_err(Into::into).boxed_unsync());
     *out.method_mut() = parts.method;
@@ -280,6 +276,66 @@ mod tests {
         strip_hop_by_hop(&mut h);
         let names: Vec<&str> = h.keys().map(|k| k.as_str()).collect();
         assert_eq!(names, ["x-keep"], "only end-to-end headers stay");
+    }
+
+    // A resolver that fails for every name.
+    fn failing() -> Resolve {
+        Arc::new(
+            |_: String, _: u16| -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+                Box::pin(async { Err(std::io::Error::other("no such host")) })
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn forward_mode_sends_the_target_authority_as_host() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let kit = kit(CaptureOptions::new(), |_| {});
+        let a = server.address().to_string();
+        let reply = kit
+            .raw(
+                "127.0.0.1:5000",
+                &get(&format!("http://{a}/"), "elsewhere.test"),
+            )
+            .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let seen = server.received_requests().await.unwrap();
+        assert_eq!(seen[0].headers["host"], a.as_str(), "host replaced");
+    }
+
+    #[tokio::test]
+    async fn a_resolver_error_answers_502_and_dials_nothing() {
+        let server = MockServer::start().await;
+        let kit = kit(CaptureOptions::new(), |s| s.resolve = failing());
+        let host = format!("gone.test:{}", server.address().port());
+        let reply = kit
+            .raw("127.0.0.1:5000", &get(&format!("http://{host}/"), &host))
+            .await;
+        assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+        assert!(kit.events().is_empty(), "{:?}", kit.events());
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "nothing was dialled"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mixed_address_list_keeps_only_the_allowed_addresses() {
+        let loopback: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let lan: SocketAddr = "10.0.0.1:8080".parse().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let kit = kit(CaptureOptions::new(), |s| {
+            s.resolve = fixed(vec![loopback, lan], calls)
+        });
+        let peer: SocketAddr = "192.168.1.20:5000".parse().unwrap();
+        let addrs = addresses("mixed.test", 8080, peer, &kit.shared)
+            .await
+            .unwrap();
+        assert_eq!(addrs, [lan], "loopback dropped for a LAN client");
     }
 
     #[tokio::test]
