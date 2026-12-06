@@ -194,6 +194,31 @@ fn requests_of_a_type_the_app_cannot_send_are_named_as_skipped(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn a_socketio_request_is_named_as_skipped(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri(), "");
+    std::fs::write(
+        col.path().join("api/chat.yml"),
+        format!(
+            "info:\n  name: Chat\n  type: socketio\n  seq: 3\n\nsocketio:\n  url: \"{}/chat\"\n  auth: inherit\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = runner(cx, &ws, &root, "");
+    run_to_end(cx, &m);
+    let (errors, skipped) =
+        m.read_with(cx, |m, _| (m.load_errors().to_vec(), m.skipped().to_vec()));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        skipped,
+        ["Chat (Socket.IO) was skipped: Socket.IO requests cannot be sent yet"]
+    );
+}
+
+#[gpui_kit::test]
 fn load_errors_come_first_and_a_missing_target_fails(cx: &mut TestAppContext) {
     http_ready(cx);
     let server = mock_server(cx, ResponseTemplate::new(200));

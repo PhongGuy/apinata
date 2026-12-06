@@ -131,3 +131,78 @@ fn a_websocket_row_opens_a_tab_without_a_note(cx: &mut TestAppContext) {
         "the row opens its item"
     );
 }
+
+// A Socket.IO file loads as a request, but its row stays closed until Socket.IO can be sent.
+const SIO: &str = "info:\n  name: Chat\n  type: socketio\n  seq: 6\n\nsocketio:\n  url: http://localhost:3000\n  namespace: /chat\n  auth: inherit\n";
+const SIO_NOTE: &str = "Socket.IO requests cannot be sent yet. The file is kept as it is.";
+
+fn with_sio(cx: &mut TestAppContext) -> SidebarHarness {
+    let mut files = sidebar_files();
+    files.push(("chat.yml", SIO.to_string()));
+    open_sidebar_with(cx, files)
+}
+
+#[gpui_kit::test]
+fn a_socketio_row_shows_its_tag_and_tooltip(cx: &mut TestAppContext) {
+    let h = with_sio(cx);
+    assert_eq!(
+        label(cx, h.win, marker_id("method", &row("chat.yml"))),
+        "SIO"
+    );
+    assert_eq!(tooltip(cx, h.win, "chat.yml").as_deref(), Some(SIO_NOTE));
+}
+
+#[gpui_kit::test]
+fn clicking_a_socketio_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+    let h = with_sio(cx);
+    let events = sidebar_events(cx, &h.view);
+    cx.update_window(h.win, |_, w, cx| w.click(row("chat.yml"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(note(cx, h.win).as_deref(), Some(SIO_NOTE));
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, apinata_app::sidebar::SidebarEvent::OpenItem { .. })),
+        "no tab opens"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("chat.yml")).unwrap(),
+        SIO
+    );
+}
+
+#[test]
+fn socketio_names_its_kind_and_its_skip() {
+    let kind = apinata_app::snapshot::Unsupported::from_type("socketio").expect("a known kind");
+    assert_eq!(
+        (kind.tag(), kind.kind_name(), kind.notice()),
+        ("SIO", "Socket.IO", SIO_NOTE)
+    );
+    assert_eq!(
+        kind.skip_note("Chat"),
+        "Chat (Socket.IO) was skipped: Socket.IO requests cannot be sent yet"
+    );
+}
+
+#[test]
+fn a_socketio_request_offers_no_curl_code_or_conversion() {
+    use apinata_app::sidebar::menu::{MenuEntry, for_request_kind};
+    use apinata_core::RequestKind;
+    for entry in [
+        MenuEntry::ConvertToGraphql,
+        MenuEntry::CopyAsCurl,
+        MenuEntry::GenerateCode,
+    ] {
+        assert_eq!(
+            for_request_kind(entry, RequestKind::SocketIo),
+            None,
+            "{entry:?}"
+        );
+    }
+    assert_eq!(
+        for_request_kind(MenuEntry::CloneItem, RequestKind::SocketIo),
+        Some(MenuEntry::CloneItem)
+    );
+}
