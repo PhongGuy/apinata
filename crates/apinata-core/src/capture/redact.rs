@@ -46,10 +46,15 @@ pub(crate) fn size_only(x: &mut HarExchange, side: Side, reason: &str) {
 }
 
 fn redact_url(url: &str) -> String {
-    let url = crate::redact_url_userinfo(url);
+    redact_url_pairs(&crate::redact_url_userinfo(url))
+}
+
+// The fragment gets the query's pass too, since an implicit-flow redirect carries its
+// tokens there (`#access_token=...`); a plain anchor has no pairs and is kept.
+fn redact_url_pairs(url: &str) -> String {
     let (rest, fragment) = match url.split_once('#') {
         Some((rest, fragment)) => (rest, Some(fragment)),
-        None => (url.as_str(), None),
+        None => (url, None),
     };
     let mut out = match rest.split_once('?') {
         Some((base, query)) => format!("{base}?{}", redact_pairs(query, is_query)),
@@ -57,7 +62,7 @@ fn redact_url(url: &str) -> String {
     };
     if let Some(fragment) = fragment {
         out.push('#');
-        out.push_str(fragment);
+        out.push_str(&redact_pairs(fragment, is_query));
     }
     out
 }
@@ -102,7 +107,7 @@ fn redact_header(name: &str, value: &str) -> String {
     } else if is("referer") {
         redact_url(value)
     } else if is("set-cookie") || is("location") || is("content-location") || is("refresh") {
-        crate::mask_response_header(name, value)
+        redact_url_pairs(&crate::mask_response_header(name, value))
     } else if is_header(name) || crate::is_credential_header(name) {
         REDACTED.to_owned()
     } else {
@@ -118,14 +123,23 @@ fn redact_body(x: &mut HarExchange, side: Side) {
     if body.is_empty() {
         return;
     }
-    let mime = headers
+    // Fail closed: a content type that is sent but cannot be read may still name JSON or a
+    // form, so the body is not kept. With none at all, a body that parses as JSON is treated
+    // as JSON.
+    let content_type = headers
         .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
-        .and_then(|(_, v)| v.parse::<Mime>().ok());
-    let Some(mime) = mime else { return };
-    let is_json = mime.subtype() == mime::JSON || mime.suffix() == Some(mime::JSON);
-    let is_form = mime.type_() == mime::APPLICATION && mime.subtype() == mime::WWW_FORM_URLENCODED;
-    let redacted = if mime.type_() == mime::MULTIPART {
+        .find(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+    let (is_json, is_form, is_multipart) = match content_type.map(|(_, v)| v.parse::<Mime>()) {
+        Some(Ok(mime)) => (
+            mime.subtype() == mime::JSON || mime.suffix() == Some(mime::JSON),
+            mime.type_() == mime::APPLICATION && mime.subtype() == mime::WWW_FORM_URLENCODED,
+            mime.type_() == mime::MULTIPART,
+        ),
+        Some(Err(_)) => return size_only(x, side, "its content type could not be read"),
+        None if serde_json::from_slice::<Value>(body).is_ok() => (true, false, false),
+        None => return,
+    };
+    let redacted = if is_multipart {
         return size_only(x, side, "it is a multipart body");
     } else if is_json {
         serde_json::from_slice::<Value>(body).ok().map(|mut v| {
@@ -331,6 +345,117 @@ mod tests {
     fn other_text_bodies_are_kept_as_they_are() {
         let x = redact(with_body("text/plain", "password=hunter2"));
         assert_eq!(x.request_body, b"password=hunter2", "text kept");
+    }
+
+    #[test]
+    fn redirect_and_referer_urls_lose_credential_query_and_fragment_values() {
+        let mut x = HarExchange::new("GET", "http://api.test/");
+        x.request_headers = vec![(
+            "Referer".into(),
+            format!("https://app.test/cb#id_token={T}&state=s"),
+        )];
+        x.response_headers = vec![
+            (
+                "Location".into(),
+                format!("https://app.test/cb?access_token={T}&state=s"),
+            ),
+            (
+                "Content-Location".into(),
+                format!("https://app.test/cb#access_token={T}&token_type=bearer"),
+            ),
+            (
+                "Refresh".into(),
+                format!("0; url=https://app.test/?token={T}"),
+            ),
+        ];
+        let x = redact(x);
+        let res = |n: &str| header(&x.response_headers, n);
+        assert_eq!(
+            header(&x.request_headers, "Referer"),
+            "https://app.test/cb#id_token=[redacted]&state=s",
+            "referer fragment"
+        );
+        assert_eq!(
+            res("Location"),
+            "https://app.test/cb?access_token=[redacted]&state=s",
+            "location query"
+        );
+        assert_eq!(
+            res("Content-Location"),
+            "https://app.test/cb#access_token=[redacted]&token_type=bearer",
+            "content-location fragment"
+        );
+        assert!(!res("Refresh").contains(T), "refresh: {}", res("Refresh"));
+
+        let mut implicit = HarExchange::new("GET", "http://api.test/");
+        implicit.status = 302;
+        implicit.response_headers = vec![(
+            "Location".into(),
+            format!("https://app.test/cb#access_token={T}"),
+        )];
+        let text = har_log(&[redact(implicit)]);
+        assert!(!text.contains(T), "redirectURL: {text}");
+    }
+
+    #[test]
+    fn a_content_type_that_does_not_parse_records_the_body_as_its_size() {
+        let body = format!(r#"{{"password":"{T}"}}"#);
+        for kind in [
+            "application/json ; charset=UTF-8",
+            "application/json; charset",
+            "",
+        ] {
+            let x = redact(with_body(kind, &body));
+            assert!(x.request_body.is_empty(), "{kind:?}");
+            assert_eq!(x.request_size, Some(body.len() as u64), "{kind:?}");
+            assert!(
+                x.notes.iter().any(|n| n.contains("not recorded")),
+                "{kind:?}: {:?}",
+                x.notes
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_without_a_content_type_is_redacted_as_json_when_it_parses() {
+        let mut x = HarExchange::new("POST", "http://api.test/");
+        x.request_body = format!(r#"{{"password":"{T}","id":7}}"#).into_bytes();
+        x.response_body = b"password=hunter2".to_vec();
+        let x = redact(x);
+        let body: Value = serde_json::from_slice(&x.request_body).unwrap();
+        assert_eq!(body, json!({"password":"[redacted]","id":7}), "json");
+        assert_eq!(x.response_body, b"password=hunter2", "other text kept");
+    }
+
+    #[test]
+    fn every_repeated_credential_header_is_redacted() {
+        let mut x = HarExchange::new("GET", "http://api.test/");
+        x.request_headers = vec![
+            ("Authorization".into(), format!("Bearer {T}")),
+            ("authorization".into(), format!("Basic {T}")),
+            ("X-Api-Key".into(), T.into()),
+            ("x-api-key".into(), T.into()),
+        ];
+        x.response_headers = vec![
+            ("Set-Cookie".into(), format!("a={T}; Path=/")),
+            ("set-cookie".into(), format!("b={T}")),
+        ];
+        let text = har_log(&[redact(x)]);
+        assert!(!text.contains(T), "{text}");
+    }
+
+    #[test]
+    fn a_nameless_set_cookie_is_hidden_whole() {
+        for value in [format!("{T}; Path=/"), format!("={T}; HttpOnly")] {
+            let mut x = HarExchange::new("GET", "http://api.test/");
+            x.response_headers = vec![("Set-Cookie".into(), value.clone())];
+            let x = redact(x);
+            assert_eq!(
+                header(&x.response_headers, "Set-Cookie"),
+                REDACTED,
+                "{value}"
+            );
+        }
     }
 
     #[test]
