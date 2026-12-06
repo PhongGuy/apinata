@@ -143,7 +143,7 @@ fn ill_typed_settings_read_as_the_defaults() {
     assert_eq!(r.sio_settings(), SioSettings::new(0, 10000));
 }
 
-// Pins the Decision: a message edit rewrites each entry from its five fields.
+// A message edit rewrites each entry from its five fields, dropping unknown keys.
 #[test]
 fn a_message_edit_drops_unknown_keys_inside_an_entry() {
     let text = BASE.to_owned()

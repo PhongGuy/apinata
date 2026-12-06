@@ -1,5 +1,5 @@
-//! WebSocket and gRPC request files carry a kind tag. A WebSocket row opens its item; a gRPC row
-//! has a tooltip, and opening one says it cannot be sent yet. The file itself is never touched.
+//! WebSocket, Socket.IO and gRPC request files carry a kind tag. A WebSocket row opens its item;
+//! Socket.IO and gRPC rows have a tooltip and cannot be sent yet. The file itself is never touched.
 
 use crate::support;
 

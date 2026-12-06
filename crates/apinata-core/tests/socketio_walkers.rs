@@ -157,7 +157,7 @@ fn http_only_edits_are_refused_naming_socketio() {
     assert_eq!(fs::read_to_string(&path).unwrap(), SIO, "nothing written");
 }
 
-// Already green before this task: it pins the exact checks the audit must not widen.
+// The raw WebSocket entry point stays exact, so a Socket.IO item never reaches it.
 #[test]
 fn the_raw_websocket_path_refuses_a_socketio_item() {
     let (_d, c) = open(&[("opencollection.yml", ROOT), ("sio.yml", SIO)]);
