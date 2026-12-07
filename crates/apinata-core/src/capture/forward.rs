@@ -94,7 +94,8 @@ pub(crate) enum Denied {
 }
 
 /// The addresses to dial: an IP literal as is, else one resolver call; for a non-loopback peer only
-/// `upstream_allowed` ones; never the proxy itself. Empty after filtering is `Refused`.
+/// `upstream_allowed` ones; never an unspecified address or the proxy itself. Empty after
+/// filtering is `Refused`.
 pub(crate) async fn addresses(
     host: &str,
     port: u16,
@@ -116,6 +117,9 @@ pub(crate) async fn addresses(
     let allowed: Vec<SocketAddr> = resolved
         .into_iter()
         .filter(|a| local_peer || upstream_allowed(a.ip()))
+        // A dial to 0.0.0.0 or :: lands on this host, possibly the proxy, and nothing
+        // legitimate targets it.
+        .filter(|a| !a.ip().to_canonical().is_unspecified())
         .filter(|a| !is_proxy_itself(*a, shared.local))
         .collect();
     if allowed.is_empty() {
@@ -621,6 +625,20 @@ mod tests {
             server.received_requests().await.unwrap().is_empty(),
             "nothing reached the upstream"
         );
+    }
+
+    #[tokio::test]
+    async fn unspecified_destinations_are_refused_without_dialling() {
+        // The proxy listens on loopback, where a dial to 0.0.0.0 or :: would reach itself.
+        let unspecified: SocketAddr = "0.0.0.0:9".parse().unwrap();
+        let kit = kit(CaptureOptions::new(), |s| {
+            s.resolve = fixed(vec![unspecified], Arc::new(AtomicUsize::new(0)))
+        });
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for host in ["0.0.0.0", "::", "::ffff:0.0.0.0", "loop.test"] {
+            let got = addresses(host, 9, peer, &kit.shared).await;
+            assert!(matches!(got, Err(Denied::Refused(_))), "{host}: {got:?}");
+        }
     }
 
     #[tokio::test]
