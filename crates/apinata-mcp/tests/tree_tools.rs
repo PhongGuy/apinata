@@ -205,7 +205,7 @@ async fn tree_tools_refuse_bad_targets_by_name() {
     let server = TestServer::start(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("a", 1, "GET", "https://x.test/a")),
-        ("q.yml", &item("grpc", "q", 2)),
+        ("q.yml", &item("soap", "q", 2)),
     ])
     .await;
     let err = server
@@ -218,7 +218,7 @@ async fn tree_tools_refuse_bad_targets_by_name() {
     let err = server
         .err("rename_item", json!({"path": "q.yml", "name": "Q2"}))
         .await;
-    assert!(err.contains("q.yml") && err.contains("grpc"), "{err}");
+    assert!(err.contains("q.yml") && err.contains("soap"), "{err}");
     assert!(
         !server
             .err("delete_item", json!({"path": ""}))

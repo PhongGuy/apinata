@@ -269,8 +269,8 @@ fn ls_json_carries_a_folders_load_error() {
 
 #[test]
 fn ls_does_not_list_an_ignored_or_opaque_file_as_broken() {
-    let grpc = "info:\n  name: Query\n  type: grpc\n  seq: 3\n";
-    let dir = write_tree(&[("opencollection.yml", ROOT), ("q.yml", grpc)]);
+    let other = "info:\n  name: Query\n  type: soap\n  seq: 3\n";
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("q.yml", other)]);
     let text = stdout(&["ls"], dir.path());
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(text.starts_with("other  "), "{text}");

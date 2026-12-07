@@ -7,7 +7,7 @@ use common::{ROOT, TestServer, patch, request, research};
 use serde_json::{Value, json};
 use std::fs;
 
-const GRPC: &str = "info:\n  name: Q\n  type: grpc\n  seq: 2\ngrpc:\n  url: http://localhost/q\n";
+const OTHER: &str = "info:\n  name: Q\n  type: soap\n  seq: 2\nsoap:\n  url: http://localhost/q\n";
 
 #[tokio::test]
 async fn replaces_only_the_sections_given_and_returns_the_saved_doc() {
@@ -62,14 +62,14 @@ async fn params_sent_with_a_url_win_over_its_query() {
 
 #[tokio::test]
 async fn refuses_opaque_and_missing_items_by_path() {
-    let server = TestServer::start(&[("opencollection.yml", ROOT), ("q.yml", GRPC)]).await;
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("q.yml", OTHER)]).await;
     let err = server
         .err(
             "update_request",
             json!({"path": "q.yml", "url": "http://x"}),
         )
         .await;
-    assert!(err.contains("q.yml") && err.contains("grpc"), "{err}");
+    assert!(err.contains("q.yml") && err.contains("soap"), "{err}");
     let err = server
         .err(
             "update_request",
@@ -79,7 +79,7 @@ async fn refuses_opaque_and_missing_items_by_path() {
     assert!(err.contains("nope.yml"), "{err}");
     assert_eq!(
         fs::read_to_string(server.root().join("q.yml")).expect("read"),
-        GRPC
+        OTHER
     );
 }
 
