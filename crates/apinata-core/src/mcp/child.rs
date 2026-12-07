@@ -1,9 +1,12 @@
 //! A stdio MCP server's child process: its environment, the spawn into its own process group,
-//! the guard that kills that group, and the transport that reads its stdout line by line.
+//! the guard that kills that group and bounds its teardown, the transport that reads its
+//! stdout line by line, and the pump that turns its stderr into capped log rows.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::process::Stdio;
-use std::sync::Arc;
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use rmcp::RoleClient;
@@ -12,6 +15,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::mcp::event::{McpDirection, McpEventKind, McpLog};
 use crate::mcp::launch::McpLaunch;
@@ -19,6 +23,32 @@ use crate::mcp::types::McpError;
 
 /// The longest stdout line kept; a longer one is dropped with a log row.
 pub(crate) const MAX_LINE: usize = 16 << 20;
+
+/// The longest stderr line kept as a row; the rest of a longer line is cut.
+pub(crate) const STDERR_LINE: usize = 4 << 10;
+/// How many stderr lines one session records before it only drains the pipe.
+pub(crate) const STDERR_LINES: usize = 1000;
+/// How many stderr bytes one session records before it only drains the pipe.
+pub(crate) const STDERR_BYTES: usize = 256 << 10;
+/// How many of the last stderr lines an early-exit error quotes.
+pub(crate) const STDERR_TAIL: usize = 20;
+/// How long a child gets to exit on its own, and then to die after the kill.
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
+/// What to do when `npx` cannot be found on Windows, where it is a `.cmd` script.
+pub(crate) const NPX_HINT: &str =
+    "on Windows, set the command to `cmd` and put `/c` and `npx` first in the args";
+
+/// The hint for a failed spawn: `NPX_HINT` when `windows`, the error is NotFound and the
+/// program's file name (split on `/` and `\`) is `npx` in any case.
+pub(crate) fn spawn_hint(
+    program: &str,
+    kind: std::io::ErrorKind,
+    windows: bool,
+) -> Option<&'static str> {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    (windows && kind == std::io::ErrorKind::NotFound && name.eq_ignore_ascii_case("npx"))
+        .then_some(NPX_HINT)
+}
 
 /// Parent variables a child inherits everywhere: enough to find programs and a home.
 pub(crate) const BASE_ENV: [&str; 10] = [
@@ -65,31 +95,66 @@ pub(crate) fn child_env(
     env
 }
 
+/// The last stderr lines, unmasked, kept for an early-exit error.
+type StderrTail = Arc<std::sync::Mutex<VecDeque<String>>>;
+
 /// Owns a running child; dropping it kills the child's whole process group (job object on
-/// Windows) and stops the tasks pumping its output.
+/// Windows) and stops the task pumping its stderr.
 pub(crate) struct ChildGuard {
-    child: Arc<std::sync::Mutex<Option<Box<dyn ChildWrapper>>>>,
-    pumps: Vec<JoinHandle<()>>,
+    child: Box<dyn ChildWrapper>,
+    stderr: Option<JoinHandle<()>>,
+    tail: StderrTail,
+}
+
+impl ChildGuard {
+    /// The child's exit status if it has ended or ends within `within`, polled every 20 ms.
+    pub(crate) async fn exit_status(&mut self, within: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + within;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Ok(None) | Err(_) => return None,
+            }
+        }
+    }
+
+    /// The last stderr lines, after giving the pump up to 1 s to read to the pipe's end.
+    pub(crate) async fn stderr_tail(&mut self) -> Vec<String> {
+        if let Some(mut pump) = self.stderr.take()
+            && tokio::time::timeout(Duration::from_secs(1), &mut pump)
+                .await
+                .is_err()
+        {
+            pump.abort();
+        }
+        let tail = self.tail.lock().unwrap_or_else(PoisonError::into_inner);
+        tail.iter().cloned().collect()
+    }
+
+    /// Gives the child `GRACE` to exit on its own, then kills its group whatever happened, so
+    /// helpers it left behind die too, and waits up to `GRACE` more for it to go.
+    pub(crate) async fn shutdown(mut self) {
+        let _ = self.exit_status(GRACE).await;
+        let _ = self.child.start_kill();
+        let _ = self.exit_status(GRACE).await;
+    }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        // A poisoned lock still holds the child, and the kill matters more than the panic.
-        let mut child = self
-            .child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(child) = child.as_mut() {
-            let _ = child.start_kill();
-        }
-        for pump in &self.pumps {
+        let _ = self.child.start_kill();
+        if let Some(pump) = &self.stderr {
             pump.abort();
         }
     }
 }
 
 /// Spawns `launch` with only the allowlisted env, in a process group of its own, and returns
-/// the transport over its stdin and stdout with the guard that kills it.
+/// the transport over its stdin and stdout with the guard that kills it. Its stderr is pumped
+/// into capped `Stderr` rows.
 pub(crate) fn spawn(
     launch: &McpLaunch,
     log: Arc<McpLog>,
@@ -102,81 +167,143 @@ pub(crate) fn spawn(
             .envs(child_env(launch, cfg!(windows), |n| std::env::var_os(n)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
     });
     #[cfg(unix)]
     command.wrap(process_wrap::tokio::ProcessGroup::leader());
     #[cfg(windows)]
     command.wrap(process_wrap::tokio::JobObject);
     command.wrap(KillOnDrop);
-    let spawn_error = |message: String| McpError::Spawn {
+    let mut child = command.spawn().map_err(|e| McpError::Spawn {
         program: program.to_owned(),
-        message,
-        hint: None,
-    };
-    let mut child = command.spawn().map_err(|e| spawn_error(e.to_string()))?;
-    // Both pipes were asked for, so they are there; the guard still kills the child if not.
-    let (stdin, stdout) = (child.stdin().take(), child.stdout().take());
+        message: e.to_string(),
+        hint: spawn_hint(program, e.kind(), cfg!(windows)).map(str::to_owned),
+    })?;
+    let (stdin, stdout, stderr) = (
+        child.stdin().take(),
+        child.stdout().take(),
+        child.stderr().take(),
+    );
+    let tail = StderrTail::default();
+    let pump = stderr.map(|e| tokio::spawn(pump_stderr(e, Arc::clone(&log), Arc::clone(&tail))));
     let guard = ChildGuard {
-        child: Arc::new(std::sync::Mutex::new(Some(child))),
-        pumps: Vec::new(),
+        child,
+        stderr: pump,
+        tail,
     };
+    // All three pipes were asked for, so they are there; the guard still kills the child if not.
     let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
-        return Err(spawn_error("its stdin or stdout was not piped".to_owned()));
+        return Err(McpError::Spawn {
+            program: program.to_owned(),
+            message: "its stdin or stdout was not piped".to_owned(),
+            hint: None,
+        });
     };
     let transport = ChildTransport::with_max_line(stdout, stdin, log, MAX_LINE);
     Ok((transport, guard))
 }
 
+/// Records each stderr line, cut to `STDERR_LINE`, as a `Stderr` row and keeps the last
+/// `STDERR_TAIL`. Past `STDERR_LINES` or `STDERR_BYTES` it records one `Error` row and then
+/// only drains the pipe, so the child never blocks on a full one.
+async fn pump_stderr<R: AsyncRead + Unpin + Send>(read: R, log: Arc<McpLog>, tail: StderrTail) {
+    let mut reader = LineReader::new(read, STDERR_LINE);
+    let (mut lines, mut bytes, mut full) = (0usize, 0usize, false);
+    loop {
+        match reader.read_line().await {
+            Ok(LineRead::Eof) | Err(_) => return,
+            Ok(LineRead::Line | LineRead::Oversized | LineRead::Tail) => {}
+        }
+        let size = reader.line.len() as u64;
+        let text = String::from_utf8_lossy(trim_line(&reader.line)).into_owned();
+        reader.line.clear();
+        if text.is_empty() {
+            continue;
+        }
+        {
+            let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+            if tail.len() == STDERR_TAIL {
+                tail.pop_front();
+            }
+            tail.push_back(text.clone());
+        }
+        if full {
+            continue;
+        }
+        lines += 1;
+        bytes += text.len();
+        if lines > STDERR_LINES || bytes > STDERR_BYTES {
+            full = true;
+            let note = format!(
+                "stderr passed {STDERR_LINES} lines or {} KiB; later lines are dropped",
+                STDERR_BYTES >> 10
+            );
+            log.record(McpDirection::Info, McpEventKind::Error, note, 0);
+            continue;
+        }
+        log.record(McpDirection::Incoming, McpEventKind::Stderr, text, size);
+    }
+}
+
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// An rmcp client transport over a child's stdin and stdout that, unlike rmcp's own, turns
-/// every stdout line that is not a JSON-RPC message into a `Stdout` log row.
-pub(crate) struct ChildTransport<R, W> {
+/// `line` without its line ending and a leading byte order mark.
+fn trim_line(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    line.strip_prefix(UTF8_BOM).unwrap_or(line)
+}
+
+/// A newline-delimited reader whose line never grows past a cap. The partial line and the
+/// discard flag live here so a cancelled read resumes; the caller clears `line` after each
+/// outcome.
+struct LineReader<R> {
     read: BufReader<R>,
-    /// The partial line and the discard flag live here so a cancelled `receive` resumes it.
     line: Vec<u8>,
     discarding: bool,
-    max_line: usize,
-    write: Arc<Mutex<Option<W>>>,
-    log: Arc<McpLog>,
+    max: usize,
 }
 
 /// What one bounded line read produced.
 enum LineRead {
+    /// `line` holds a whole line with its newline.
     Line,
+    /// The line passed the cap: `line` holds its first `max` bytes and the rest is skipped.
     Oversized,
+    /// The stream ended after a last line with no newline, which `line` holds.
+    Tail,
     Eof,
 }
 
-impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> ChildTransport<R, W> {
-    /// A transport reading `read` and writing `write`, keeping lines up to `max` bytes.
-    pub(crate) fn with_max_line(read: R, write: W, log: Arc<McpLog>, max: usize) -> Self {
-        ChildTransport {
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    fn new(read: R, max: usize) -> Self {
+        LineReader {
             read: BufReader::new(read),
             line: Vec::new(),
             discarding: false,
-            max_line: max,
-            write: Arc::new(Mutex::new(Some(write))),
-            log,
+            max,
         }
     }
 
-    /// Reads one newline-terminated line into `self.line` without letting it grow past the
-    /// cap. Each copy and its `consume` happen with no await between, so cancelling is safe.
+    /// Reads one line into `self.line`. Each copy and its `consume` happen with no await
+    /// between, so cancelling is safe.
     async fn read_line(&mut self) -> std::io::Result<LineRead> {
         loop {
             let available = self.read.fill_buf().await?;
             if available.is_empty() {
-                return Ok(LineRead::Eof);
+                return Ok(match self.line.is_empty() {
+                    true => LineRead::Eof,
+                    false => LineRead::Tail,
+                });
             }
             let newline = available.iter().position(|b| *b == b'\n');
             let take = newline.map_or(available.len(), |at| at + 1);
             let outcome = if self.discarding {
                 self.discarding = newline.is_none();
                 None
-            } else if self.line.len().saturating_add(take) > self.max_line {
-                self.line.clear();
+            } else if self.line.len().saturating_add(take) > self.max {
+                let room = self.max.saturating_sub(self.line.len());
+                self.line.extend_from_slice(&available[..room]);
                 self.discarding = newline.is_none();
                 Some(LineRead::Oversized)
             } else {
@@ -187,6 +314,25 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> ChildT
             if let Some(outcome) = outcome {
                 return Ok(outcome);
             }
+        }
+    }
+}
+
+/// An rmcp client transport over a child's stdin and stdout that, unlike rmcp's own, turns
+/// every stdout line that is not a JSON-RPC message into a `Stdout` log row.
+pub(crate) struct ChildTransport<R, W> {
+    read: LineReader<R>,
+    write: Arc<Mutex<Option<W>>>,
+    log: Arc<McpLog>,
+}
+
+impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> ChildTransport<R, W> {
+    /// A transport reading `read` and writing `write`, keeping lines up to `max` bytes.
+    pub(crate) fn with_max_line(read: R, write: W, log: Arc<McpLog>, max: usize) -> Self {
+        ChildTransport {
+            read: LineReader::new(read, max),
+            write: Arc::new(Mutex::new(Some(write))),
+            log,
         }
     }
 }
@@ -220,15 +366,16 @@ where
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
         loop {
-            match self.read_line().await {
-                Ok(LineRead::Line) => {}
+            let tail = match self.read.read_line().await {
+                Ok(LineRead::Line) => false,
+                Ok(LineRead::Tail) => true,
                 Ok(LineRead::Oversized) => {
-                    let note = format!("a stdout line over {} bytes was dropped", self.max_line);
+                    self.read.line.clear();
+                    let note = format!("a stdout line over {} bytes was dropped", self.read.max);
                     self.log
                         .record(McpDirection::Incoming, McpEventKind::Stdout, note, 0);
                     continue;
                 }
-                // A final line with no newline is incomplete and dropped, as rmcp does.
                 Ok(LineRead::Eof) => return None,
                 Err(e) => {
                     self.log.record(
@@ -239,22 +386,21 @@ where
                     );
                     return None;
                 }
-            }
+            };
             // Parse, then clear the buffer keeping its capacity; what does not parse as a
-            // message is server output worth showing, so it becomes a row.
-            let size = self.line.len() as u64;
-            let line = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let line = line.strip_prefix(UTF8_BOM).unwrap_or(line);
-            let parsed = if line.is_empty() {
-                None
-            } else {
-                Some(
+            // message is server output worth showing, so it becomes a row. A last line with
+            // no newline is incomplete, so it is only shown.
+            let size = self.read.line.len() as u64;
+            let line = trim_line(&self.read.line);
+            let parsed = match (line.is_empty(), tail) {
+                (true, _) => None,
+                (false, true) => Some(Err(String::from_utf8_lossy(line).into_owned())),
+                (false, false) => Some(
                     serde_json::from_slice::<RxJsonRpcMessage<RoleClient>>(line)
                         .map_err(|_| String::from_utf8_lossy(line).into_owned()),
-                )
+                ),
             };
-            self.line.clear();
+            self.read.line.clear();
             match parsed {
                 None => {}
                 Some(Ok(message)) => return Some(message),
@@ -306,6 +452,71 @@ mod tests {
                 .any(|e| e.kind == McpEventKind::Stdout && e.data.contains("64")),
             "{rows:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_line_longer_than_the_read_buffer_is_dropped_once_across_chunks() {
+        let log = Arc::new(McpLog::new(100, 1 << 20));
+        let (mut server_end, client_out) = tokio::io::duplex(1 << 16);
+        let (client_in, _sink) = tokio::io::duplex(1 << 16);
+        let mut transport =
+            ChildTransport::with_max_line(client_out, client_in, Arc::clone(&log), 100);
+        let text = format!(
+            "{}\nafter the long line\n{}\n",
+            "y".repeat(20_000),
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
+        );
+        server_end.write_all(text.as_bytes()).await.unwrap();
+        drop(server_end);
+        assert!(transport.receive().await.is_some());
+        assert!(transport.receive().await.is_none());
+        let rows: Vec<String> = log
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|e| e.kind == McpEventKind::Stdout)
+            .map(|e| e.data)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "a stdout line over 100 bytes was dropped",
+                "after the long line"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_final_line_without_a_newline_becomes_a_stdout_row() {
+        let log = Arc::new(McpLog::new(100, 1 << 20));
+        let (mut server_end, client_out) = tokio::io::duplex(1 << 16);
+        let (client_in, _sink) = tokio::io::duplex(1 << 16);
+        let mut transport =
+            ChildTransport::with_max_line(client_out, client_in, Arc::clone(&log), 64);
+        server_end
+            .write_all(b"first\nlast words, no newline")
+            .await
+            .unwrap();
+        drop(server_end);
+        assert!(transport.receive().await.is_none());
+        let rows: Vec<String> = log
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|e| e.kind == McpEventKind::Stdout)
+            .map(|e| e.data)
+            .collect();
+        assert_eq!(rows, ["first", "last words, no newline"]);
+    }
+
+    #[test]
+    fn only_a_missing_npx_on_windows_gets_the_cmd_hint() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        assert_eq!(spawn_hint("npx", NotFound, true), Some(NPX_HINT));
+        assert_eq!(spawn_hint("C:\\tools\\NPX", NotFound, true), Some(NPX_HINT));
+        assert_eq!(spawn_hint("npx", NotFound, false), None);
+        assert_eq!(spawn_hint("npx", PermissionDenied, true), None);
+        assert_eq!(spawn_hint("node", NotFound, true), None);
     }
 
     #[tokio::test]

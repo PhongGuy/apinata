@@ -13,7 +13,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{RoleClient, ServiceExt as _};
 use tokio::time::Instant;
 
-use super::child::{ChildGuard, spawn};
+use super::child::{ChildGuard, GRACE, spawn};
 use super::client::{
     Logged, Probe, Refuser, Startup, classify_connect, legacy_sse, map_service_error,
 };
@@ -122,8 +122,8 @@ impl McpSession {
         Ok(call_result_from(result))
     }
 
-    /// Ends the session, waiting at most the call timeout for it to wind down; a second call
-    /// does nothing.
+    /// Ends the session, waiting at most the call timeout for it to wind down; a stdio child
+    /// then gets 2 s to exit before its group is killed. A second call does nothing.
     pub async fn close(&self) {
         let mut service = self.service.lock().await;
         if let Some(mut running) = service.take() {
@@ -133,13 +133,16 @@ impl McpSession {
             self.log
                 .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
             let _ = running.close_with_timeout(self.call_timeout).await;
-            // A stdio child is not trusted to exit on its own once its input ends.
+            // A stdio child gets a bounded chance to exit once its input ends; the guard is
+            // taken out first so no lock is held while it winds down.
             let guard = self
                 .child
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
-            drop(guard);
+            if let Some(guard) = guard {
+                guard.shutdown().await;
+            }
         }
     }
 
@@ -272,7 +275,7 @@ impl Executor {
 
 /// Opens a session to a stdio server. The consent gate comes before anything else, so a
 /// command line nobody approved never runs; a failed or late initialize drops the guard,
-/// which kills the child.
+/// which kills the child, and a child that exited first is reported with its stderr.
 async fn connect_stdio(
     target: &McpTarget,
     launch: &McpLaunch,
@@ -292,16 +295,24 @@ async fn connect_stdio(
         launch.program().to_owned(),
         0,
     );
-    let (transport, guard) = spawn(launch, Arc::clone(&log))?;
+    let (transport, mut guard) = spawn(launch, Arc::clone(&log))?;
     let logged = Logged::new(transport, Arc::clone(&log));
     let refuser = Refuser::new(Arc::clone(&log));
     let service = match tokio::time::timeout(target.connect_timeout(), refuser.serve(logged)).await
     {
         Ok(Ok(service)) => service,
+        // A server that died explains itself better through its status and stderr than
+        // through the closed pipe rmcp saw.
         Ok(Err(e)) => {
-            return Err(McpError::Connect {
-                url: launch.program().to_owned(),
-                message: log.mask().redact(&e.to_string()),
+            return Err(match guard.exit_status(GRACE).await {
+                Some(status) => McpError::Exited {
+                    status: status.to_string(),
+                    stderr: log.mask().redact(&guard.stderr_tail().await.join("\n")),
+                },
+                None => McpError::Connect {
+                    url: launch.program().to_owned(),
+                    message: log.mask().redact(&e.to_string()),
+                },
             });
         }
         Err(_) => {

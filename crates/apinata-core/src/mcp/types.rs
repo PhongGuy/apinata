@@ -309,6 +309,17 @@ pub enum McpError {
         /// What may fix it, when something is known.
         hint: Option<String>,
     },
+    /// The server process ended before initialize finished.
+    #[error(
+        "the MCP server exited before it answered ({status}){}",
+        stderr_tail(stderr)
+    )]
+    Exited {
+        /// How it ended, as the platform words it.
+        status: String,
+        /// Its last 20 stderr lines, masked, joined by newlines.
+        stderr: String,
+    },
     /// The session could not be opened.
     #[error("could not connect to the MCP server at {url}: {message}")]
     Connect {
@@ -369,6 +380,14 @@ pub enum McpError {
         /// What did not fit.
         message: String,
     },
+}
+
+/// The end of the early-exit message: the server's last stderr lines, or that it wrote none.
+fn stderr_tail(stderr: &str) -> String {
+    match stderr.is_empty() {
+        true => " and wrote nothing to stderr".to_owned(),
+        false => format!(": {stderr}"),
+    }
 }
 
 /// `value` as compact JSON; a value serde cannot write (never for parsed JSON) gives `null`.
