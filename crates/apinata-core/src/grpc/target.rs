@@ -16,6 +16,7 @@ use crate::resolve::{
     AuthPlacement, PreparedRequest, ResolvedRequest, expand_text, prepare_unchecked,
     resolve_prepared,
 };
+use crate::secret_names::MIN_CHARS;
 use crate::session_log::Redactor;
 use crate::ws::target::hidden_values;
 
@@ -92,12 +93,13 @@ impl GrpcTarget {
     /// derived from them, for a shell that masks its own text as the session does.
     pub fn hidden_values(&self) -> Vec<String> {
         let mut hidden = hidden_values(&self.request);
-        // A `-bin` value goes on the wire as base64 without padding, so a padded secret is
-        // also hidden in that form.
+        // A `-bin` value goes on the wire as base64 without padding, so a padded base64 secret
+        // is also hidden in that form, unless it is too short to mask without hitting other text.
         let unpadded: Vec<String> = hidden
             .iter()
+            .filter(|value| value.ends_with('=') && BIN.decode(value.as_str()).is_ok())
             .map(|value| value.trim_end_matches('='))
-            .filter(|bare| !bare.is_empty())
+            .filter(|bare| bare.chars().count() >= MIN_CHARS)
             .filter(|bare| !hidden.iter().any(|value| value == bare))
             .map(str::to_owned)
             .collect();
@@ -420,6 +422,36 @@ fn shown_url(request: &ResolvedRequest) -> String {
 mod tests {
     use super::*;
     use crate::{Collection, ContextOptions};
+
+    /// The hidden values of a target whose `tok-bin` metadata is the sensitive `pw`.
+    fn hidden_with(pw: &str) -> Vec<String> {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: g\n  type: grpc\ngrpc:\n  url: grpc://127.0.0.1:1\n  method: /p.S/M\n  metadata:\n    - name: x-key\n      value: \"{{pw}}\"\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        std::fs::write(dir.path().join("g.yml"), item).expect("write");
+        let c = Collection::open(dir.path()).expect("opens");
+        let options = ContextOptions::new().sensitive_env_var("pw", pw);
+        let vars = VarContext::new(&c, options).expect("context");
+        let file = RequestFile::load(dir.path().join("g.yml")).expect("loads");
+        prepare_grpc(&file, &vars).expect("target").hidden_values()
+    }
+
+    #[test]
+    fn a_padded_base64_secret_is_also_hidden_without_its_padding() {
+        assert_eq!(hidden_with("c2VjcmV0IQ=="), ["c2VjcmV0IQ==", "c2VjcmV0IQ"]);
+    }
+
+    #[test]
+    fn an_unpadded_form_under_four_characters_is_not_hidden() {
+        assert_eq!(hidden_with("QQ=="), ["QQ=="]);
+    }
+
+    #[test]
+    fn a_value_that_is_not_base64_keeps_its_trailing_equals() {
+        assert_eq!(hidden_with("key="), ["key="]);
+        assert_eq!(hidden_with("password=="), ["password=="]);
+    }
 
     #[test]
     fn a_sensitive_value_in_a_message_is_kept_for_masking() {
