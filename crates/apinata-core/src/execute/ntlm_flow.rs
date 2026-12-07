@@ -253,7 +253,7 @@ impl Executor {
         let lost = |server: &'static str| if absolute { PROXY_NOT_KEPT } else { server };
         let base = buf.hops.len();
         let client = self.build_handshake_client(key)?;
-        let transport = |e: reqwest::Error| classify(url, proxy, followed, e);
+        let transport = |e: reqwest::Error| classify(url, proxy, followed, e, false);
         // A later leg that needed a new connection means the pinned one was lost.
         let later = |e: reqwest::Error| {
             if is_second_connect(&e) {
@@ -263,7 +263,7 @@ impl Executor {
                     lost("the server did not keep the connection"),
                 )
             } else {
-                classify(url, proxy, followed, e)
+                classify(url, proxy, followed, e, false)
             }
         };
         let unclonable = || {

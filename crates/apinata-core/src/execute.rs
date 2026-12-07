@@ -1638,8 +1638,9 @@ impl Executor {
                     headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-length"));
                 }
             }
-            let transport =
-                |e: reqwest::Error| classify(&url, proxy.as_ref(), followed as usize, e);
+            let transport = |e: reqwest::Error| {
+                classify(&url, proxy.as_ref(), followed as usize, e, grpc.is_some())
+            };
             // A connection lost mid-body keeps the head that arrived; a body that does not
             // decode, or a failure classified as something else, stays as it was.
             let body_fail = |fail: BodyFail, status: StatusCode, head: &HeaderMap| match fail.error
@@ -2850,12 +2851,14 @@ fn run_wide_note(cap: Option<Duration>) -> String {
 }
 
 /// Sorts a reqwest failure on hop `hop` to `url` into a resolver refusal, a timeout, a
-/// connect failure (a proxy failure when the hop went through `proxy`) or the rest.
+/// connect failure (a proxy failure when the hop went through `proxy`) or the rest. Only a
+/// gRPC call (`grpc`) has a missing HTTP/2 named, so other requests keep their own text.
 fn classify(
     url: &Url,
     proxy: Option<&ResolvedProxy>,
     hop: usize,
     error: reqwest::Error,
+    grpc: bool,
 ) -> ExecError {
     // Through local-DNS SOCKS the guard resolver refuses the target on the dial, so the
     // refusal names the proxy it went through, as a pre-check refusal of the proxy does.
@@ -2877,7 +2880,7 @@ fn classify(
     let url = redact_url(url.as_str());
     if error.is_timeout() {
         ExecError::timeout(url)
-    } else if refused_h2(&error) {
+    } else if grpc && refused_h2(&error) {
         ExecError::Transport {
             url,
             message: NOT_H2.to_owned(),
@@ -3229,7 +3232,8 @@ mod tests {
         let proxy = ResolvedProxy::new("http", "127.0.0.1", "9")
             .expect("proxy")
             .with_credentials("user", "s3cret");
-        let ExecError::Transport { message, .. } = classify(&url, Some(&proxy), 0, error) else {
+        let ExecError::Transport { message, .. } = classify(&url, Some(&proxy), 0, error, false)
+        else {
             panic!("not a transport error");
         };
         assert!(!message.contains("s3cret"), "{message}");

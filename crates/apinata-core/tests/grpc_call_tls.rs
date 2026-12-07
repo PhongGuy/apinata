@@ -128,3 +128,26 @@ async fn grpcs_tunnels_through_an_http_proxy_with_connect() {
         vec![format!("CONNECT 127.0.0.1:{} HTTP/1.1", server.port)]
     );
 }
+
+#[tokio::test]
+async fn an_http1_request_to_an_h2_only_server_keeps_its_own_error() {
+    let server = grpcs_server(&[b"h2"]).await;
+    let network = NetworkSettings::new()
+        .proxy(GlobalProxy::Off)
+        .ca_file(Some(pki("ca.pem")));
+    let exec = Executor::new(
+        ExecOptions::new()
+            .network(network)
+            .http_version(apinata_core::HttpVersionPolicy::Http1Only),
+    )
+    .expect("executor");
+    let url = format!("https://127.0.0.1:{}/", server.port);
+    let req = crate::common::resolved_one("GET", &url, "", "");
+    let error = exec
+        .send(&req)
+        .await
+        .expect_err("no shared protocol")
+        .to_string();
+    assert!(!error.contains(NOT_H2), "{error}");
+    assert!(!error.contains("gRPC"), "{error}");
+}
