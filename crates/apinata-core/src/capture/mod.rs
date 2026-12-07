@@ -19,6 +19,9 @@ mod forward;
 #[allow(dead_code)]
 mod tunnel;
 
+#[allow(dead_code)]
+mod record;
+
 #[cfg(test)]
 mod testkit;
 
@@ -37,12 +40,8 @@ pub struct CaptureOptions {
     allow_non_loopback: bool,
     upstream: Option<String>,
     insecure: bool,
-    // The recording caps are set here and read once the recorder is wired in.
-    #[allow(dead_code)]
     body_bytes: usize,
-    #[allow(dead_code)]
     max_entries: usize,
-    #[allow(dead_code)]
     max_bytes: usize,
 }
 

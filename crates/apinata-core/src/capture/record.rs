@@ -1,0 +1,506 @@
+//! Recording: a tee that keeps a capped copy of each body under a shared byte budget, and
+//! the finisher that decodes, redacts and stores each exchange.
+
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, ready};
+
+use bytes::Bytes;
+use hyper::body::{Body, Frame, SizeHint};
+use tokio::sync::oneshot;
+
+use super::redact::{Side, redact, size_only};
+use super::server::Events;
+use super::upstream::BoxError;
+use super::{CaptureEvent, CaptureLimit, CapturedExchange};
+use crate::export::HarExchange;
+
+/// The shared record: its caps, the bytes held against `max_bytes`, and the stored exchanges.
+pub(crate) struct Recorder {
+    body_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+    taken: AtomicUsize,
+    used: AtomicUsize,
+    entries_warned: AtomicBool,
+    bytes_warned: AtomicBool,
+    stored: Mutex<Vec<HarExchange>>,
+    events: Events,
+}
+
+impl Recorder {
+    pub(crate) fn new(
+        body_bytes: usize,
+        max_entries: usize,
+        max_bytes: usize,
+        events: Events,
+    ) -> Recorder {
+        Recorder {
+            body_bytes,
+            max_entries,
+            max_bytes,
+            taken: AtomicUsize::new(0),
+            used: AtomicUsize::new(0),
+            entries_warned: AtomicBool::new(false),
+            bytes_warned: AtomicBool::new(false),
+            stored: Mutex::new(Vec::new()),
+            events,
+        }
+    }
+
+    /// Claims an entry and reserves `head` bytes. `None`, with a once-only `Limit(Entries)`
+    /// or `Limit(Bytes)` event, when either cap is reached.
+    pub(crate) fn begin(self: &Arc<Self>, head: usize) -> Option<Slot> {
+        let claimed = self
+            .taken
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < self.max_entries).then_some(n + 1)
+            });
+        if claimed.is_err() {
+            self.warn(CaptureLimit::Entries);
+            return None;
+        }
+        if !self.reserve(head) {
+            // The exchange is not recorded, so its entry goes back.
+            self.taken.fetch_sub(1, Ordering::SeqCst);
+            self.warn(CaptureLimit::Bytes);
+            return None;
+        }
+        Some(Slot {
+            recorder: Arc::clone(self),
+        })
+    }
+
+    /// The recorded exchanges, redacted, in the order they finished.
+    pub(crate) fn entries(&self) -> Vec<HarExchange> {
+        self.stored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    // Holds `n` more bytes against the budget, all or nothing.
+    fn reserve(&self, n: usize) -> bool {
+        self.used
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                used.checked_add(n).filter(|&total| total <= self.max_bytes)
+            })
+            .is_ok()
+    }
+
+    fn release(&self, n: usize) {
+        let _ = self
+            .used
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                Some(used.saturating_sub(n))
+            });
+    }
+
+    // Each cap is announced once, however often it stops an exchange.
+    fn warn(&self, limit: CaptureLimit) {
+        let flag = match limit {
+            CaptureLimit::Entries => &self.entries_warned,
+            CaptureLimit::Bytes => &self.bytes_warned,
+        };
+        if !flag.swap(true, Ordering::SeqCst) {
+            (self.events)(CaptureEvent::Limit(limit));
+        }
+    }
+}
+
+/// One claimed entry, finished once its bodies are copied.
+pub(crate) struct Slot {
+    recorder: Arc<Recorder>,
+}
+
+impl Slot {
+    /// `body` with a capped, budgeted copy; the receiver gets the copy when the body ends,
+    /// errors or is dropped.
+    pub(crate) fn tee<B>(&self, body: B) -> (Tee<B>, oneshot::Receiver<Copied>) {
+        let (tx, rx) = oneshot::channel();
+        let tee = Tee {
+            inner: body,
+            copy: Copied::default(),
+            recorder: Arc::clone(&self.recorder),
+            tx: Some(tx),
+        };
+        (tee, rx)
+    }
+}
+
+impl Slot {
+    /// Decodes each copied body per its side's `Content-Encoding`, applies cut notes,
+    /// size-only reasons and `redact`, stores the result, then fires `Exchange`.
+    pub(crate) async fn finish(
+        self,
+        mut x: HarExchange,
+        request: Option<Copied>,
+        response: Option<Copied>,
+        error: Option<String>,
+    ) {
+        for (side, copy) in [(Side::Request, request), (Side::Response, response)] {
+            if let Some(copy) = copy {
+                self.recorder.settle(&mut x, side, copy).await;
+            }
+        }
+        let exchange = redact(x);
+        self.recorder
+            .stored
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(exchange.clone());
+        (self.recorder.events)(CaptureEvent::Exchange(CapturedExchange { exchange, error }));
+    }
+}
+
+impl Recorder {
+    // Puts one side's copy into `x`: size only when the budget ran out or the coding cannot
+    // be decoded, else the decoded bytes, held against the budget in place of the copy.
+    async fn settle(&self, x: &mut HarExchange, side: Side, copy: Copied) {
+        let (headers, word) = match side {
+            Side::Request => (&x.request_headers, "request"),
+            Side::Response => (&x.response_headers, "response"),
+        };
+        let coding = headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("content-encoding"))
+            .map(|(_, v)| v.clone());
+        // The full length goes in first, so every later note reports it, not the kept part.
+        if copy.cut || copy.over_budget {
+            *size_of(x, side) = Some(copy.seen);
+        }
+        if copy.over_budget {
+            self.warn(CaptureLimit::Bytes);
+            return size_only(x, side, "the capture reached its byte limit");
+        }
+        let decoded = if copy.bytes.is_empty() && !copy.cut {
+            Ok((Vec::new(), false))
+        } else {
+            decode(coding.as_deref(), &copy.bytes, self.body_bytes).await
+        };
+        self.release(copy.bytes.len());
+        let Ok((body, decode_cut)) = decoded else {
+            *size_of(x, side) = Some(copy.seen);
+            return size_only(x, side, "its content encoding could not be decoded");
+        };
+        if !self.reserve(body.len()) {
+            *size_of(x, side) = Some(copy.seen);
+            self.warn(CaptureLimit::Bytes);
+            return size_only(x, side, "the capture reached its byte limit");
+        }
+        let kept = body.len();
+        if copy.cut {
+            x.notes.push(format!(
+                "The {word} body is cut to {kept} bytes of {}.",
+                copy.seen
+            ));
+        } else if decode_cut {
+            x.notes.push(format!(
+                "The {word} body is cut to {kept} bytes; it decodes to more."
+            ));
+        }
+        match side {
+            Side::Request => x.request_body = body,
+            Side::Response => x.response_body = body,
+        }
+    }
+}
+
+fn size_of(x: &mut HarExchange, side: Side) -> &mut Option<u64> {
+    match side {
+        Side::Request => &mut x.request_size,
+        Side::Response => &mut x.response_size,
+    }
+}
+
+/// What a tee kept of one body.
+#[derive(Debug, Default)]
+pub(crate) struct Copied {
+    pub(crate) bytes: Vec<u8>,
+    /// Every byte that passed, kept or not.
+    pub(crate) seen: u64,
+    /// Bytes passed beyond `body_bytes`.
+    pub(crate) cut: bool,
+    /// The byte budget ran out, so nothing of this body is kept.
+    pub(crate) over_budget: bool,
+}
+
+/// A body passed through unchanged while a copy of it is kept.
+pub(crate) struct Tee<B> {
+    inner: B,
+    copy: Copied,
+    recorder: Arc<Recorder>,
+    tx: Option<oneshot::Sender<Copied>>,
+}
+
+impl<B> Tee<B> {
+    // Keeps what fits under `body_bytes`; once the budget refuses a slice, the copy gives
+    // its bytes back and keeps only the count.
+    fn push(&mut self, data: &[u8]) {
+        let copy = &mut self.copy;
+        copy.seen += data.len() as u64;
+        let room = self.recorder.body_bytes.saturating_sub(copy.bytes.len());
+        let take = room.min(data.len());
+        if take < data.len() {
+            copy.cut = true;
+        }
+        if copy.over_budget || take == 0 {
+            return;
+        }
+        if self.recorder.reserve(take) {
+            copy.bytes.extend_from_slice(&data[..take]);
+        } else {
+            self.recorder.release(copy.bytes.len());
+            copy.bytes = Vec::new();
+            copy.over_budget = true;
+        }
+    }
+
+    fn send(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(std::mem::take(&mut self.copy));
+        }
+    }
+}
+
+impl<B> Drop for Tee<B> {
+    fn drop(&mut self) {
+        self.send();
+    }
+}
+
+impl<B> Body for Tee<B>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = &mut *self;
+        match ready!(Pin::new(&mut this.inner).poll_frame(cx)) {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    this.push(data);
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Some(Err(e)) => {
+                this.send();
+                Poll::Ready(Some(Err(e.into())))
+            }
+            None => {
+                this.send();
+                Poll::Ready(None)
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// Decodes `bytes` under `coding` up to `cap` output bytes: `(decoded, cut)`, or `Err` for
+/// size only.
+pub(crate) async fn decode(
+    coding: Option<&str>,
+    bytes: &[u8],
+    cap: usize,
+) -> Result<(Vec<u8>, bool), ()> {
+    use async_compression::tokio::bufread::{
+        BrotliDecoder, DeflateDecoder, GzipDecoder, ZlibDecoder, ZstdDecoder,
+    };
+    use tokio::io::{AsyncRead, AsyncReadExt as _};
+
+    let coding = coding.map(|c| c.trim().to_ascii_lowercase());
+    // Servers send `deflate` both zlib-wrapped, as the spec says, and raw; the header tells.
+    let zlib = matches!(bytes, [cmf, flg, ..]
+        if cmf & 0x0f == 8 && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0);
+    let mut reader: Pin<Box<dyn AsyncRead + Send + '_>> = match coding.as_deref() {
+        None | Some("identity") => Box::pin(bytes),
+        Some("gzip" | "x-gzip") => Box::pin(GzipDecoder::new(bytes)),
+        Some("deflate") if zlib => Box::pin(ZlibDecoder::new(bytes)),
+        Some("deflate") => Box::pin(DeflateDecoder::new(bytes)),
+        Some("br") => Box::pin(BrotliDecoder::new(bytes)),
+        Some("zstd") => {
+            let mut zstd = ZstdDecoder::new(bytes);
+            zstd.multiple_members(true);
+            Box::pin(zstd)
+        }
+        Some(_) => return Err(()),
+    };
+    // One byte past the cap tells a cut body from one that fits exactly.
+    let mut out = Vec::new();
+    (&mut reader)
+        .take(cap as u64 + 1)
+        .read_to_end(&mut out)
+        .await
+        .map_err(|_| ())?;
+    let cut = out.len() > cap;
+    out.truncate(cap);
+    Ok((out, cut))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{CaptureEvent, CaptureLimit};
+    use async_compression::tokio::bufread::{BrotliEncoder, ZstdEncoder};
+    use bytes::Bytes;
+    use http_body_util::{BodyExt as _, Full};
+    use std::io::Write as _;
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt as _;
+
+    fn flate(kind: &str, data: &[u8]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
+        match kind {
+            "gzip" => {
+                let mut e = GzEncoder::new(Vec::new(), Compression::default());
+                e.write_all(data).unwrap();
+                e.finish().unwrap()
+            }
+            "zlib" => {
+                let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+                e.write_all(data).unwrap();
+                e.finish().unwrap()
+            }
+            _ => {
+                let mut e = DeflateEncoder::new(Vec::new(), Compression::default());
+                e.write_all(data).unwrap();
+                e.finish().unwrap()
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn each_known_coding_decodes() {
+        let text = b"hello hello hello";
+        let mut br = Vec::new();
+        BrotliEncoder::new(&text[..])
+            .read_to_end(&mut br)
+            .await
+            .unwrap();
+        let mut zstd = Vec::new();
+        ZstdEncoder::new(&text[..])
+            .read_to_end(&mut zstd)
+            .await
+            .unwrap();
+        for (coding, bytes) in [
+            (Some("gzip"), flate("gzip", text)),
+            (Some("X-GZIP"), flate("gzip", text)),
+            (Some("deflate"), flate("zlib", text)),
+            (Some("deflate"), flate("raw", text)),
+            (Some("br"), br),
+            (Some("zstd"), zstd),
+            (Some("identity"), text.to_vec()),
+            (None, text.to_vec()),
+        ] {
+            assert_eq!(
+                decode(coding, &bytes, 1024).await,
+                Ok((text.to_vec(), false)),
+                "{coding:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn decoding_stops_at_the_cap() {
+        let packed = flate("gzip", &[b'a'; 100_000]);
+        assert_eq!(
+            decode(Some("gzip"), &packed, 10).await,
+            Ok((vec![b'a'; 10], true)),
+            "cut"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_codings_lists_and_garbage_are_size_only() {
+        let cut = flate("gzip", b"hello")[..8].to_vec();
+        for (coding, bytes) in [
+            (Some("compress"), b"x".to_vec()),
+            (Some("gzip, br"), b"x".to_vec()),
+            (Some("gzip"), b"not gzip".to_vec()),
+            (Some("gzip"), cut),
+        ] {
+            assert_eq!(decode(coding, &bytes, 1024).await, Err(()), "{coding:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tee_keeps_a_capped_copy_and_passes_every_byte() {
+        let recorder = Arc::new(Recorder::new(
+            4,
+            10,
+            1 << 20,
+            Arc::new(|_: CaptureEvent| {}),
+        ));
+        let slot = recorder.begin(0).unwrap();
+        let (tee, copy) = slot.tee(Full::new(Bytes::from_static(b"abcdefgh")));
+        let passed = tee.collect().await.unwrap().to_bytes();
+        assert_eq!(passed.as_ref(), b"abcdefgh", "all bytes pass");
+        let copy = copy.await.unwrap();
+        assert_eq!(
+            (copy.bytes.as_slice(), copy.seen, copy.cut),
+            (&b"abcd"[..], 8, true),
+            "capped copy"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_tee_still_reports_its_copy() {
+        let recorder = Arc::new(Recorder::new(
+            1024,
+            10,
+            1 << 20,
+            Arc::new(|_: CaptureEvent| {}),
+        ));
+        let slot = recorder.begin(0).unwrap();
+        let (mut tee, copy) = slot.tee(Full::new(Bytes::from_static(b"abc")));
+        let _ = tee.frame().await;
+        drop(tee);
+        assert_eq!(
+            copy.await.unwrap().bytes,
+            b"abc",
+            "the copy survives the drop"
+        );
+    }
+
+    #[tokio::test]
+    async fn entries_and_head_bytes_are_capped_with_one_limit_event_each() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let recorder = Arc::new(Recorder::new(
+            1024,
+            1,
+            100,
+            Arc::new(move |e: CaptureEvent| sink.lock().unwrap().push(e)),
+        ));
+        assert!(recorder.begin(10).is_some(), "first entry");
+        assert!(recorder.begin(10).is_none(), "entry cap");
+        assert!(recorder.begin(10).is_none(), "still capped");
+        let big = Arc::new(Recorder::new(1024, 10, 100, Arc::new(|_: CaptureEvent| {})));
+        assert!(big.begin(101).is_none(), "head over the byte budget");
+        let limits: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                CaptureEvent::Limit(l) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(limits, [CaptureLimit::Entries], "one event");
+    }
+}

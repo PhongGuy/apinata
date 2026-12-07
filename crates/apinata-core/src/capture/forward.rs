@@ -3,6 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
@@ -12,9 +13,11 @@ use hyper_util::rt::TokioIo;
 
 use super::CaptureEvent;
 use super::guard::{is_proxy_itself, upstream_allowed};
+use super::record::{Copied, Slot};
 use super::server::{Reverse, Shared, text};
 use super::tunnel::relay;
 use super::upstream::Body;
+use crate::export::HarExchange;
 
 /// Where one request is forwarded and how it is recorded.
 pub(crate) struct Target {
@@ -199,6 +202,8 @@ pub(crate) async fn forward(
     peer: SocketAddr,
     shared: Arc<Shared>,
 ) -> Response<Body> {
+    let started = SystemTime::now();
+    let clock = Instant::now();
     let addrs = match addresses(&target.host, target.port, peer, &shared).await {
         Ok(addrs) => addrs,
         Err(why) => return denied(why, peer, &shared),
@@ -219,10 +224,7 @@ pub(crate) async fn forward(
     {
         parts.headers.insert(HOST, value);
     }
-    let mut out = Request::new(body.map_err(Into::into).boxed_unsync());
-    *out.method_mut() = parts.method;
-    *out.headers_mut() = parts.headers;
-    *out.uri_mut() = match target.path_and_query.parse() {
+    let uri = match target.path_and_query.parse() {
         Ok(uri) => uri,
         Err(e) => {
             return text(
@@ -231,6 +233,39 @@ pub(crate) async fn forward(
             );
         }
     };
+
+    // The record holds the request as sent upstream; its head counts against the budget
+    // before any body byte does, and past a cap the request is relayed without a tee.
+    let request_headers = header_list(&parts.headers);
+    let head = target.url.len()
+        + request_headers
+            .iter()
+            .map(|(n, v)| n.len() + v.len())
+            .sum::<usize>();
+    let mut recording = shared.recorder.begin(head).map(|slot| {
+        let mut x = HarExchange::new(parts.method.as_str(), target.url.as_str());
+        x.started = started;
+        x.http_version = "HTTP/1.1".to_string();
+        x.request_headers = request_headers;
+        Recording {
+            slot,
+            x,
+            request: None,
+            clock,
+        }
+    });
+    let body = match &mut recording {
+        Some(rec) => {
+            let (tee, copy) = rec.slot.tee(body);
+            rec.request = Some(copy);
+            tee.boxed_unsync()
+        }
+        None => body.map_err(Into::into).boxed_unsync(),
+    };
+    let mut out = Request::new(body);
+    *out.method_mut() = parts.method;
+    *out.headers_mut() = parts.headers;
+    *out.uri_mut() = uri;
 
     let tls_name = target.https.then_some(target.host.as_str());
     let sent = match shared.client.connect(&addrs, tls_name).await {
@@ -254,10 +289,83 @@ pub(crate) async fn forward(
                 let upstream = async move { upstream.await.ok().map(TokioIo::new) };
                 relay(&shared, &parts.extensions, client, upstream, |_, _, _| {});
             }
-            Response::from_parts(resp_parts, body.map_err(Into::into).boxed_unsync())
+            let body = match recording {
+                Some(mut rec) => {
+                    rec.x.status = resp_parts.status.as_u16();
+                    rec.x.status_text = canonical_reason(resp_parts.status);
+                    rec.x.response_headers = header_list(&resp_parts.headers);
+                    if switched {
+                        // A handshake is recorded without bodies; what follows is a tunnel.
+                        rec.request = None;
+                        rec.finish(None, None);
+                        body.map_err(Into::into).boxed_unsync()
+                    } else {
+                        let (tee, copy) = rec.slot.tee(body);
+                        rec.finish(Some(copy), None);
+                        tee.boxed_unsync()
+                    }
+                }
+                None => body.map_err(Into::into).boxed_unsync(),
+            };
+            Response::from_parts(resp_parts, body)
         }
-        Err(e) => text(StatusCode::BAD_GATEWAY, format!("{e}\n")),
+        Err(e) => {
+            if let Some(mut rec) = recording {
+                rec.x.status = StatusCode::BAD_GATEWAY.as_u16();
+                rec.x.status_text = canonical_reason(StatusCode::BAD_GATEWAY);
+                rec.finish(None, Some(e.to_string()));
+            }
+            text(StatusCode::BAD_GATEWAY, format!("{e}\n"))
+        }
     }
+}
+
+/// One recorded exchange in flight: its claimed slot, what is known of it so far, and the
+/// request body's copy.
+struct Recording {
+    slot: Slot,
+    x: HarExchange,
+    request: Option<tokio::sync::oneshot::Receiver<Copied>>,
+    clock: Instant,
+}
+
+impl Recording {
+    // Waits off the request path for both copies, so the time runs to the response body's end.
+    fn finish(
+        self,
+        response: Option<tokio::sync::oneshot::Receiver<Copied>>,
+        error: Option<String>,
+    ) {
+        tokio::spawn(async move {
+            let request = match self.request {
+                Some(copy) => copy.await.ok(),
+                None => None,
+            };
+            let response = match response {
+                Some(copy) => copy.await.ok(),
+                None => None,
+            };
+            let mut x = self.x;
+            x.time = self.clock.elapsed();
+            self.slot.finish(x, request, response, error).await;
+        });
+    }
+}
+
+fn header_list(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(n, v)| {
+            (
+                n.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+fn canonical_reason(status: StatusCode) -> String {
+    status.canonical_reason().unwrap_or("").to_string()
 }
 
 #[cfg(test)]

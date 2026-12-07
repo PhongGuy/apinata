@@ -64,6 +64,7 @@ mod auth_json;
 mod auth_modes_edit;
 mod body_filter;
 mod capture_proxy;
+mod capture_record;
 mod codegen;
 mod codegen_masked;
 mod collection_create;

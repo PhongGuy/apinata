@@ -23,6 +23,7 @@ use url::{Host, Url};
 
 use super::forward::{self, Target};
 use super::guard::is_local_client;
+use super::record::Recorder;
 use super::tunnel;
 use super::upstream::{Body, Upstream, full};
 use super::{CaptureError, CaptureEvent, CaptureOptions};
@@ -84,6 +85,7 @@ pub(crate) struct Shared {
     pub(crate) limits: Limits,
     pub(crate) events: Events,
     pub(crate) resolve: Resolve,
+    pub(crate) recorder: Arc<Recorder>,
     /// Upgraded connections, which outlive their accept-loop task; `stop` aborts them.
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
 }
@@ -105,6 +107,12 @@ impl Shared {
                 .map_err(|e| CaptureError::BadUpstream(format!("cannot set up TLS: {e}")))?,
             _ => Upstream::plain(),
         };
+        let recorder = Arc::new(Recorder::new(
+            options.body_bytes,
+            options.max_entries,
+            options.max_bytes,
+            Arc::clone(&events),
+        ));
         Ok(Shared {
             local,
             reverse,
@@ -112,6 +120,7 @@ impl Shared {
             limits: Limits::default(),
             events,
             resolve: system_resolver(),
+            recorder,
             tunnels: std::sync::Mutex::new(JoinSet::new()),
         })
     }
