@@ -121,12 +121,14 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     let mut interrupt = Interrupt::new();
     announce(args, handle.addr());
     interrupt.recv().await;
-    // The handle is consumed by stop, so the final write comes first.
+    // The handle is consumed by stop, so the final write comes first; the count is read before
+    // it so the end line never claims an exchange that the file does not hold.
+    let count = exchanges.load(Ordering::Relaxed);
     let saved = handle.write_har(&args.out);
     handle.stop().await;
     match saved {
         Ok(()) => {
-            conclude(args, exchanges.load(Ordering::Relaxed));
+            conclude(args, count);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -217,7 +219,7 @@ fn event_printer(
         CaptureEvent::Limit(CaptureLimit::Entries) => warn(&format!(
             "warning: reached --max-entries ({max_entries}); later exchanges are forwarded but not recorded"
         )),
-        CaptureEvent::Limit(_) => warn(&format!(
+        CaptureEvent::Limit(CaptureLimit::Bytes) => warn(&format!(
             "warning: reached --max-bytes ({max_bytes}); later bodies are recorded as their size only, and exchanges that no longer fit are not recorded"
         )),
         CaptureEvent::SaveFailed { reason } => {
@@ -255,9 +257,13 @@ pub(crate) fn parse_size(s: &str) -> Result<usize, String> {
         .ok_or_else(|| "too large".into())
 }
 
-/// `s` as one POSIX shell word: unchanged when no shell would split or expand it, otherwise
-/// single-quoted with each `'` written as `'\''`.
+/// `s` as one POSIX shell word: unchanged when no shell would split or expand it (a leading `-`
+/// gains `./`), otherwise single-quoted with each `'` written as `'\''`.
 pub(crate) fn shell_word(s: &str) -> String {
+    // A leading dash would read as a flag, so such a (relative) path gets a `./` first.
+    if s.starts_with('-') {
+        return shell_word(&format!("./{s}"));
+    }
     let plain = |c: char| c.is_ascii_alphanumeric() || "_./:@%+=,-".contains(c);
     if !s.is_empty() && s.chars().all(plain) {
         return s.to_owned();
@@ -300,5 +306,12 @@ mod tests {
         assert_eq!(shell_word("my capture.har"), "'my capture.har'");
         assert_eq!(shell_word("it's.har"), "'it'\\''s.har'");
         assert_eq!(shell_word(""), "''");
+    }
+
+    #[test]
+    fn a_leading_dash_is_never_read_as_a_flag() {
+        assert_eq!(shell_word("-x.har"), "./-x.har");
+        assert_eq!(shell_word("-my capture.har"), "'./-my capture.har'");
+        assert_eq!(shell_word("a-b.har"), "a-b.har");
     }
 }
