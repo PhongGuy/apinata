@@ -18,12 +18,11 @@ use tonic_reflection::pb::v1::{ServerReflectionRequest, ServerReflectionResponse
 use crate::cancel::CancelHandle;
 use crate::execute::Executor;
 use crate::grpc::event::grpc_status_name;
-use crate::grpc::schema::{GrpcSchema, GrpcSchemaError, MAX_FILES};
+use crate::grpc::schema::{GrpcSchema, GrpcSchemaError, MAX_FILES, cut, server_text};
 use crate::grpc::session::add_metadata;
 use crate::grpc::source::{Kind, SchemaSource};
 use crate::grpc::target::GrpcTarget;
 use crate::grpc::transport::ExecService;
-use crate::hidden_char::is_hidden_char;
 
 const V1: &str = "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo";
 const V1ALPHA: &str = "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
@@ -37,8 +36,8 @@ pub(crate) const MAX_BYTES: u64 = 16 << 20;
 /// The most services a listing may name once reflection's own are left out.
 pub(crate) const MAX_SERVICES: usize = 1000;
 
-/// The most characters of a server's own text kept in a reflection failure.
-const MAX_SERVER_TEXT: usize = 300;
+/// The most characters of a service's name kept in a failure, leaving room for the reason.
+const MAX_SERVICE_NAME: usize = 100;
 
 /// The gRPC code a reflection `ErrorResponse` uses for a method it does not offer.
 const UNIMPLEMENTED: i32 = Code::Unimplemented as i32;
@@ -50,8 +49,10 @@ impl Executor {
     /// # Errors
     /// [`GrpcSchemaError::NoReflection`] when the server offers neither reflection version,
     /// [`GrpcSchemaError::ReflectionTimeout`] when an answer or the whole walk takes too long,
-    /// [`GrpcSchemaError::Reflection`] for any other failure of the exchange, and the schema
-    /// checks' own errors for the descriptors the server sent.
+    /// [`GrpcSchemaError::Reflection`] for any other failure of the exchange,
+    /// [`GrpcSchemaError::TooManyServices`], [`GrpcSchemaError::TooLarge`] and
+    /// [`GrpcSchemaError::TooManyFiles`] when the server sends more than the walk's caps, and the
+    /// schema checks' own errors for the descriptors the server sent.
     pub async fn grpc_schema(
         &self,
         target: &GrpcTarget,
@@ -179,7 +180,8 @@ async fn reflect(
             MessageResponse::FileDescriptorResponse(r) => walk.take_all(r.file_descriptor_proto)?,
             MessageResponse::ErrorResponse(e) => {
                 let message = format!(
-                    "the server could not describe `{service}`: {}",
+                    "the server could not describe `{}`: {}",
+                    cut(&service, MAX_SERVICE_NAME),
                     e.error_message
                 );
                 return Err(failed(message).into());
@@ -205,12 +207,18 @@ async fn reflect(
                     walk.take_all(r.file_descriptor_proto)?;
                 }
                 MessageResponse::ErrorResponse(_) => {
-                    return Err(GrpcSchemaError::MissingFile { file: name }.into());
+                    return Err(GrpcSchemaError::MissingFile {
+                        file: server_text(&name),
+                    }
+                    .into());
                 }
                 _ => return Err(unexpected().into()),
             }
             if !walk.held.contains_key(&name) {
-                return Err(GrpcSchemaError::MissingFile { file: name }.into());
+                return Err(GrpcSchemaError::MissingFile {
+                    file: server_text(&name),
+                }
+                .into());
             }
         }
     }
@@ -263,7 +271,7 @@ impl Walker {
         match self.held.get(file.name()) {
             Some(seen) if *seen == bytes => Ok(()),
             Some(_) => Err(GrpcSchemaError::Duplicate {
-                file: file.name().to_owned(),
+                file: server_text(file.name()),
             }),
             None if self.held.len() >= MAX_FILES => {
                 Err(GrpcSchemaError::TooManyFiles { max: MAX_FILES })
@@ -302,19 +310,11 @@ fn answer(reply: Option<ServerReflectionResponse>) -> Result<MessageResponse, Gr
         .ok_or_else(|| failed("the server ended reflection without an answer".to_owned()))
 }
 
-/// A reflection failure carrying `message`, which may hold a server's own text: it is cut to
-/// a few hundred characters and every hidden or control character becomes a space.
+/// A reflection failure carrying `message`, which may hold a server's own text, bounded.
 fn failed(message: String) -> GrpcSchemaError {
-    let mut chars = message.chars();
-    let mut message: String = chars
-        .by_ref()
-        .take(MAX_SERVER_TEXT)
-        .map(|c| if is_hidden_char(c) { ' ' } else { c })
-        .collect();
-    if chars.next().is_some() {
-        message.push('\u{2026}');
+    GrpcSchemaError::Reflection {
+        message: server_text(&message),
     }
-    GrpcSchemaError::Reflection { message }
 }
 
 fn unexpected() -> GrpcSchemaError {

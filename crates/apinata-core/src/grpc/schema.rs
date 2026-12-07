@@ -9,11 +9,34 @@ use prost_reflect::prost_types::{FileDescriptorProto, FileDescriptorSet};
 use prost_reflect::{DescriptorPool, MethodDescriptor};
 
 use crate::grpc_edit::GrpcMethodType;
+use crate::hidden_char::is_hidden_char;
 
 /// The most files one schema may hold.
 pub(crate) const MAX_FILES: usize = 1000;
 /// The longest chain of imports, counting the importing file, one schema may hold.
 pub(crate) const MAX_DEPTH: usize = 64;
+/// The most characters of descriptor- or server-supplied text an error keeps.
+const MAX_SERVER_TEXT: usize = 300;
+
+/// Descriptor- or server-supplied `text` made safe to show: at most 300 characters, then an
+/// ellipsis, with every hidden or control character turned into a space.
+pub(crate) fn server_text(text: &str) -> String {
+    cut(text, MAX_SERVER_TEXT)
+}
+
+/// `text` as [`server_text`] makes it, kept to `max` characters.
+pub(crate) fn cut(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let mut kept: String = chars
+        .by_ref()
+        .take(max)
+        .map(|c| if is_hidden_char(c) { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        kept.push('\u{2026}');
+    }
+    kept
+}
 
 /// One service of a schema and its methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +160,7 @@ impl GrpcSchema {
     /// or depth checks.
     pub fn from_descriptor_set(bytes: &[u8]) -> Result<GrpcSchema, GrpcSchemaError> {
         let set = FileDescriptorSet::decode(bytes).map_err(|e| GrpcSchemaError::Descriptor {
-            message: e.to_string(),
+            message: server_text(&e.to_string()),
         })?;
         Self::from_files(set.file)
     }
@@ -153,12 +176,12 @@ impl GrpcSchema {
                 None | Some("proto2" | "proto3") => {}
                 Some("editions") => {
                     return Err(GrpcSchemaError::Editions {
-                        file: file.name().to_owned(),
+                        file: server_text(file.name()),
                     });
                 }
                 Some(_) => {
                     return Err(GrpcSchemaError::UnknownSyntax {
-                        file: file.name().to_owned(),
+                        file: server_text(file.name()),
                     });
                 }
             }
@@ -171,7 +194,7 @@ impl GrpcSchema {
                 Some(seen) if *seen == file => {}
                 Some(_) => {
                     return Err(GrpcSchemaError::Duplicate {
-                        file: file.name().to_owned(),
+                        file: server_text(file.name()),
                     });
                 }
                 None => {
@@ -189,7 +212,9 @@ impl GrpcSchema {
                 .iter()
                 .find(|d| !by_name.contains_key(*d))
             {
-                return Err(GrpcSchemaError::MissingFile { file: dep.clone() });
+                return Err(GrpcSchemaError::MissingFile {
+                    file: server_text(dep),
+                });
             }
         }
         let sorted = ImportWalk::new(&by_name).sort(&order)?;
@@ -205,7 +230,7 @@ impl GrpcSchema {
         })) {
             Ok(Ok(pool)) => Ok(GrpcSchema { pool }),
             Ok(Err(e)) => Err(GrpcSchemaError::Descriptor {
-                message: e.to_string(),
+                message: server_text(&e.to_string()),
             }),
             Err(_) => Err(GrpcSchemaError::Descriptor {
                 message: "the descriptors could not be read".to_owned(),
@@ -298,7 +323,7 @@ impl<'a> ImportWalk<'a> {
         match self.marks.get(name) {
             Some(Mark::OnPath) => {
                 return Err(GrpcSchemaError::Cycle {
-                    file: name.to_owned(),
+                    file: server_text(name),
                 });
             }
             Some(Mark::Done(depth)) => return Ok(*depth),

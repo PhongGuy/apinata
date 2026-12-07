@@ -120,7 +120,7 @@ async fn a_long_error_full_of_control_characters_comes_back_short_and_printable(
         panic!("{e:?}");
     };
     assert!(
-        message.chars().count() <= 400,
+        message.chars().count() <= 301,
         "{} chars",
         message.chars().count()
     );
@@ -129,4 +129,24 @@ async fn a_long_error_full_of_control_characters_comes_back_short_and_printable(
         "{message:?}"
     );
     assert!(message.contains("bad"), "{message:?}");
+}
+
+#[tokio::test]
+async fn a_huge_import_name_full_of_hidden_characters_comes_back_short_and_printable() {
+    let dep = "\u{1b}]0;x\u{7}\u{202e}d".repeat(150_000);
+    let script = Arc::new(move |m: &MessageRequest| match m {
+        MessageRequest::ListServices(_) => Answer::Services(vec!["echo.Echo".into()]),
+        MessageRequest::FileByFilename(_) => Answer::Error("not found".into()),
+        _ => Answer::Files(vec![echo_file(&[dep.as_str()])]),
+    });
+    let e = refused(script, SchemaSource::reflection()).await;
+    let GrpcSchemaError::MissingFile { file } = &e else {
+        panic!("{e:?}");
+    };
+    assert!(
+        file.chars().count() <= 301,
+        "{} chars",
+        file.chars().count()
+    );
+    assert!(!file.chars().any(apinata_core::is_hidden_char), "{file:?}");
 }
