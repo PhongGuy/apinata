@@ -23,6 +23,7 @@ use url::{Host, Url};
 
 use super::forward::{self, Target};
 use super::guard::is_local_client;
+use super::tunnel;
 use super::upstream::{Body, Upstream, full};
 use super::{CaptureError, CaptureEvent, CaptureOptions};
 
@@ -258,10 +259,7 @@ async fn route(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) ->
         return forward::forward(req, target, peer, shared).await;
     }
     match &shared.reverse {
-        None if connect => text(
-            StatusCode::NOT_IMPLEMENTED,
-            "forwarding is not available yet\n".into(),
-        ),
+        None if connect => tunnel::connect(req, peer, shared).await,
         None => text(
             StatusCode::BAD_REQUEST,
             format!(

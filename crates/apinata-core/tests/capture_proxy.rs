@@ -1,11 +1,20 @@
 //! The capture proxy's listener, forwarding and tunnels, driven through the public API.
 use crate::capture_support::{direct, proxied, raw, run};
-use crate::network_support::tls_server;
+use crate::network_support::{test_roots, tls_server};
 use apinata_core::capture::CaptureEvent;
 use apinata_core::capture::{self, CaptureError, CaptureOptions};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use futures_util::{SinkExt as _, StreamExt as _};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::ClientConfig;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn a_non_loopback_bind_needs_permission() {
@@ -237,4 +246,136 @@ async fn content_encoding_passes_through_untouched() {
         packed.as_slice(),
         "bytes kept"
     );
+}
+
+async fn read_head(tcp: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        assert_eq!(
+            tcp.read(&mut byte).await.unwrap(),
+            1,
+            "the proxy closed mid-head"
+        );
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap()
+}
+
+#[tokio::test]
+async fn connect_tunnels_tls_and_records_only_the_authority() {
+    let tls = tls_server(false).await;
+    let r = run(CaptureOptions::new()).await;
+    let authority = format!("127.0.0.1:{}", tls.port);
+    let mut tcp = TcpStream::connect(r.addr()).await.unwrap();
+    tcp.write_all(format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let head = read_head(&mut tcp).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let config = ClientConfig::builder()
+        .with_root_certificates(test_roots())
+        .with_no_client_auth();
+    let name = ServerName::try_from("localhost").unwrap();
+    let mut stream = TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .unwrap();
+    stream
+        .write_all(b"GET /secret?token=abc HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = vec![0u8; 256];
+    let n = stream.read(&mut buf).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&buf[..n]).ends_with("ok"),
+        "tunnelled reply"
+    );
+    drop(stream);
+    let tunnels = r
+        .events
+        .wait(1, |e| matches!(e, CaptureEvent::Tunnel { .. }))
+        .await;
+    let CaptureEvent::Tunnel {
+        authority: seen,
+        sent,
+        received,
+        ..
+    } = &tunnels[0]
+    else {
+        unreachable!("filtered to tunnels")
+    };
+    assert_eq!(seen, &authority, "authority");
+    assert!(
+        *sent > 0 && *received > 0,
+        "bytes counted: {sent} {received}"
+    );
+    assert!(
+        !r.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, CaptureEvent::Exchange(_))),
+        "a tunnel is never an exchange"
+    );
+}
+
+#[tokio::test]
+async fn a_connect_to_a_closed_port_answers_502() {
+    let r = run(CaptureOptions::new()).await;
+    let dead = crate::common::dead_port();
+    let reply = raw(r.addr(), &format!("CONNECT 127.0.0.1:{dead} HTTP/1.1\r\nHost: 127.0.0.1:{dead}\r\nConnection: close\r\n\r\n")).await;
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+}
+
+#[tokio::test]
+async fn stop_ends_an_open_tunnel() {
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let t = target.local_addr().unwrap();
+    // Holds every connection open and never answers, so only the proxy can end the tunnel.
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = target.accept().await {
+            held.push(s);
+        }
+    });
+    let r = run(CaptureOptions::new()).await;
+    let mut tcp = TcpStream::connect(r.addr()).await.unwrap();
+    tcp.write_all(format!("CONNECT {t} HTTP/1.1\r\nHost: {t}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(
+        read_head(&mut tcp).await.starts_with("HTTP/1.1 200"),
+        "tunnel open"
+    );
+    r.handle.stop().await;
+    let mut byte = [0u8; 1];
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read(&mut byte)).await;
+    assert!(
+        matches!(ended, Ok(Ok(0)) | Ok(Err(_))),
+        "the tunnel closed: {ended:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_websocket_upgrade_is_relayed_and_then_tunnelled() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        while let Some(Ok(msg)) = ws.next().await {
+            if msg.is_text() {
+                ws.send(msg).await.unwrap();
+            }
+        }
+    });
+    let r = run(CaptureOptions::new().upstream(format!("http://{ws_addr}"))).await;
+    let tcp = TcpStream::connect(r.addr()).await.unwrap();
+    let (mut ws, resp) = tokio_tungstenite::client_async(format!("ws://{}/chat", r.addr()), tcp)
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 101, "switched");
+    ws.send(Message::text("hi")).await.unwrap();
+    let echo = ws.next().await.unwrap().unwrap();
+    assert_eq!(echo, Message::text("hi"), "echoed through the proxy");
 }

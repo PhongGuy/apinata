@@ -109,8 +109,9 @@ impl Upstream {
     }
 }
 
-// Tries each address in order and keeps the first error to report when none accepts.
-async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream, UpstreamError> {
+/// Dials each of `addrs` in order, each within [`CONNECT_TIMEOUT`], and returns the first that
+/// accepts; the last error when none does.
+pub(crate) async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream, UpstreamError> {
     connect_any_with(addrs, CONNECT_TIMEOUT, TcpStream::connect).await
 }
 

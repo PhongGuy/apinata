@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
-use hyper::header::{CONNECTION, HOST, HeaderName, HeaderValue};
+use hyper::header::{CONNECTION, HOST, HeaderName, HeaderValue, UPGRADE};
 use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
 
 use super::CaptureEvent;
 use super::guard::{is_proxy_itself, upstream_allowed};
 use super::server::{Reverse, Shared, text};
+use super::tunnel::relay;
 use super::upstream::Body;
 
 /// Where one request is forwarded and how it is recorded.
@@ -121,6 +123,43 @@ pub(crate) async fn addresses(
     Ok(allowed)
 }
 
+/// The answer to a target that was not dialled: 403 with a `Refused` event, or 502 without one.
+pub(crate) fn denied(why: Denied, peer: SocketAddr, shared: &Shared) -> Response<Body> {
+    match why {
+        Denied::Refused(reason) => {
+            (shared.events)(CaptureEvent::Refused {
+                peer,
+                reason: reason.clone(),
+            });
+            text(StatusCode::FORBIDDEN, format!("{reason}\n"))
+        }
+        Denied::Unreachable(reason) => text(StatusCode::BAD_GATEWAY, format!("{reason}\n")),
+    }
+}
+
+/// `Connection` holds the `upgrade` token and `Upgrade` is `websocket` (any case).
+pub(crate) fn is_websocket_upgrade(headers: &http::HeaderMap) -> bool {
+    let upgrade_named = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| t.trim().eq_ignore_ascii_case("upgrade"));
+    let websocket = headers
+        .get(UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+    upgrade_named && websocket
+}
+
+// Puts back the two headers a WebSocket handshake needs after the hop-by-hop strip.
+fn keep_upgrade(headers: &mut http::HeaderMap, upgrade: Option<HeaderValue>) {
+    if let Some(upgrade) = upgrade {
+        headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
+        headers.insert(UPGRADE, upgrade);
+    }
+}
+
 // Hop-by-hop headers (RFC 9110 7.6.1) plus the proxy-only ones that clients still send.
 const HOP_BY_HOP: [&str; 9] = [
     "connection",
@@ -153,28 +192,26 @@ pub(crate) fn strip_hop_by_hop(headers: &mut http::HeaderMap) {
 
 /// Relays `req` to `target` over a fresh upstream connection: 403 with a `Refused` event when
 /// the guard rules every address out, 502 when the upstream cannot be reached or fails.
+/// A WebSocket handshake answered with 101 becomes a raw tunnel between the two connections.
 pub(crate) async fn forward(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     target: Target,
     peer: SocketAddr,
     shared: Arc<Shared>,
 ) -> Response<Body> {
     let addrs = match addresses(&target.host, target.port, peer, &shared).await {
         Ok(addrs) => addrs,
-        Err(Denied::Refused(reason)) => {
-            (shared.events)(CaptureEvent::Refused {
-                peer,
-                reason: reason.clone(),
-            });
-            return text(StatusCode::FORBIDDEN, format!("{reason}\n"));
-        }
-        Err(Denied::Unreachable(reason)) => {
-            return text(StatusCode::BAD_GATEWAY, format!("{reason}\n"));
-        }
+        Err(why) => return denied(why, peer, &shared),
     };
 
+    let websocket = is_websocket_upgrade(req.headers());
+    let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, body) = req.into_parts();
+    let upgrade = websocket
+        .then(|| parts.headers.get(UPGRADE).cloned())
+        .flatten();
     strip_hop_by_hop(&mut parts.headers);
+    keep_upgrade(&mut parts.headers, upgrade);
     if let Some(value) = target
         .host_header
         .as_deref()
@@ -201,10 +238,23 @@ pub(crate) async fn forward(
         Err(e) => Err(e),
     };
     match sent {
-        Ok(resp) => {
-            let (mut parts, body) = resp.into_parts();
-            strip_hop_by_hop(&mut parts.headers);
-            Response::from_parts(parts, body.map_err(Into::into).boxed_unsync())
+        Ok(mut resp) => {
+            let switched = resp.status() == StatusCode::SWITCHING_PROTOCOLS;
+            let tunnel = match client_upgrade {
+                Some(client) if switched => Some((client, hyper::upgrade::on(&mut resp))),
+                _ => None,
+            };
+            let (mut resp_parts, body) = resp.into_parts();
+            let upgrade = tunnel
+                .as_ref()
+                .and_then(|_| resp_parts.headers.get(UPGRADE).cloned());
+            strip_hop_by_hop(&mut resp_parts.headers);
+            keep_upgrade(&mut resp_parts.headers, upgrade);
+            if let Some((client, upstream)) = tunnel {
+                let upstream = async move { upstream.await.ok().map(TokioIo::new) };
+                relay(&shared, &parts.extensions, client, upstream, |_, _, _| {});
+            }
+            Response::from_parts(resp_parts, body.map_err(Into::into).boxed_unsync())
         }
         Err(e) => text(StatusCode::BAD_GATEWAY, format!("{e}\n")),
     }

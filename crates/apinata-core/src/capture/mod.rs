@@ -16,6 +16,9 @@ mod server;
 #[allow(dead_code)]
 mod forward;
 
+#[allow(dead_code)]
+mod tunnel;
+
 #[cfg(test)]
 mod testkit;
 
