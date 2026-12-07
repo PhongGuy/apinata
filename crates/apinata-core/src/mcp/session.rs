@@ -184,8 +184,13 @@ impl Executor {
         target: &McpTarget,
         options: McpOptions,
     ) -> Result<McpSession, McpError> {
+        let (Some(request), Some(url)) = (target.request(), target.url()) else {
+            return Err(McpError::Exec(ExecError::InvalidRequest {
+                message: "stdio MCP servers cannot be connected yet".into(),
+            }));
+        };
         let deadline = Instant::now() + target.connect_timeout();
-        let rows = target.request().headers();
+        let rows = request.headers();
         if let Some((name, _)) = rows
             .iter()
             .find(|(n, _)| RESERVED.iter().any(|r| n.eq_ignore_ascii_case(r)))
@@ -207,12 +212,12 @@ impl Executor {
         log.record(
             McpDirection::Info,
             McpEventKind::Connecting,
-            target.url().to_owned(),
+            url.to_owned(),
             0,
         );
-        let client = self.mcp_client(target.request()).await?;
+        let client = self.mcp_client(request).await?;
         let headers = transport_headers(rows)?;
-        let config = StreamableHttpClientTransportConfig::with_uri(target.request().url())
+        let config = StreamableHttpClientTransportConfig::with_uri(request.url())
             .custom_headers(headers.clone())
             .max_json_response_size(MAX_MESSAGE)
             .max_sse_event_size(MAX_MESSAGE)
@@ -228,18 +233,17 @@ impl Executor {
             Ok(Ok(service)) => service,
             // A refusal that an HTTP+SSE server would give is probed for that server with
             // whatever is left of the same deadline.
-            Ok(Err(e)) => match classify_connect(&e, target.url(), &log.mask()) {
+            Ok(Err(e)) => match classify_connect(&e, url, &log.mask()) {
                 Startup::Failed(err) => return Err(err),
                 Startup::MaybeLegacy(message) => {
                     let headers = headers.into_iter().collect();
                     return Err(
-                        match legacy_sse(&client, target.request().url(), &headers, deadline).await
-                        {
+                        match legacy_sse(&client, request.url(), &headers, deadline).await {
                             Probe::Legacy => McpError::LegacySse {
-                                url: target.url().to_owned(),
+                                url: url.to_owned(),
                             },
                             Probe::NotLegacy => McpError::Connect {
-                                url: target.url().to_owned(),
+                                url: url.to_owned(),
                                 message,
                             },
                             Probe::OutOfTime => timed_out(),
