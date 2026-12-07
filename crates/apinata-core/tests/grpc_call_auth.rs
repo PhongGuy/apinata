@@ -226,3 +226,39 @@ async fn each_call_signs_a_fresh_wsse_header() {
     );
     assert_ne!(wsse[0], wsse[1], "a fresh nonce per call");
 }
+
+#[tokio::test]
+async fn a_token_fetch_that_rerolls_the_address_never_connects_elsewhere() {
+    // The port re-rolls when the call re-resolves after its token; the odd same roll is retried.
+    let provider = MockServer::start().await;
+    on_grant(
+        &provider,
+        "client_credentials",
+        token_response(json!({})),
+        1,
+    )
+    .await;
+    let auth = client_credentials(&provider.uri(), &settings(true, true));
+    let (_d, c, ctx) = open(
+        ROOT,
+        "grpc://127.0.0.1:{{$randomInt}}",
+        "/echo.Echo/Unary",
+        &format!("{MESSAGES}  auth:\n{auth}"),
+        "",
+        ContextOptions::new().oauth2_tokens(TokenCache::in_memory()),
+    );
+    let mut refused = None;
+    for _ in 0..5 {
+        let target = prepare_grpc(request(&c, "g.yml"), &ctx).expect("target");
+        if let Err(e) = plain().call_grpc(&target, echo()).await {
+            refused = Some(e);
+            break;
+        }
+    }
+    let e = refused.expect("refused");
+    assert!(matches!(e, GrpcError::OriginChanged { .. }), "{e:?}");
+    assert_eq!(
+        e.to_string(),
+        "the address of `g` changed while its token was fetched, so the call was not started"
+    );
+}

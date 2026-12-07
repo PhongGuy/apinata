@@ -143,6 +143,15 @@ pub enum GrpcError {
     /// The OAuth 2 token could not be obtained when the call started; nothing connected.
     #[error(transparent)]
     OAuth2(#[from] OAuth2Error),
+    /// Re-resolving after the token fetch gave another origin (a dynamic variable re-rolled),
+    /// so the call was refused rather than sent somewhere the caller never saw.
+    #[error(
+        "the address of `{name}` changed while its token was fetched, so the call was not started"
+    )]
+    OriginChanged {
+        /// The item's name.
+        name: String,
+    },
 }
 
 /// The state the call task writes and the handle reads.
@@ -388,7 +397,15 @@ impl Executor {
             .run(fetch)
             .await
             .ok_or(GrpcError::DeadlineExceeded)??;
-        Ok(Some(prepare_grpc(file, vars)?))
+        // Re-resolving re-rolls dynamic variables, so a URL built from one could now point at a
+        // host the caller never saw or approved; only the token may differ.
+        let fresh = prepare_grpc(file, vars)?;
+        if fresh.origin() != target.origin() {
+            return Err(GrpcError::OriginChanged {
+                name: file.name().to_owned(),
+            });
+        }
+        Ok(Some(fresh))
     }
 }
 
