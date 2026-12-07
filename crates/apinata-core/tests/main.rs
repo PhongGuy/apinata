@@ -271,6 +271,7 @@ mod graphql_variable_defs;
 mod graphql_variable_hover;
 mod grpc_auth;
 mod grpc_call;
+mod grpc_call_auth;
 mod grpc_call_tls;
 mod grpc_corpus;
 mod grpc_deadline;

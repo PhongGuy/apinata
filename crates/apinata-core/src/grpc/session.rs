@@ -14,16 +14,18 @@ use crate::cancel::CancelHandle;
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::execute::deadline::Deadline;
-use crate::execute::{ExecError, Executor};
+use crate::execute::{ExecError, Executor, SendTag};
 use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json};
 use crate::grpc::event::{GrpcBatch, GrpcEventKind, GrpcLog, grpc_status_name};
 use crate::grpc::schema::GrpcSchema;
 use crate::grpc::target::{
-    GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, outgoing_text,
+    GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, outgoing_text, prepare_grpc,
 };
 use crate::grpc::transport::ExecService;
+use crate::loopback::CALLBACK_TIMEOUT;
+use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::request::RequestFile;
-use crate::resolve::redact_url;
+use crate::resolve::{effective_oauth2, redact_url};
 use crate::session_log::Redactor;
 use crate::ws::event::{RING_BYTES, RING_EVENTS};
 
@@ -32,6 +34,10 @@ const MAX_REPLY: usize = 4 << 20;
 
 /// How many sent messages may wait for the connection before a send waits too.
 const OUTBOX: usize = 16;
+
+/// How long a call without a deadline waits for its OAuth 2 token: long enough for a browser
+/// sign-in's own wait, but an unanswering token endpoint cannot hold the call forever.
+const AUTH_CAP: Duration = CALLBACK_TIMEOUT.saturating_add(Duration::from_secs(60));
 
 /// What a call is checked against, and how much of its event log is kept.
 #[derive(Debug, Clone)]
@@ -42,6 +48,7 @@ pub struct GrpcOptions {
     max_bytes: usize,
     deadline: Option<Duration>,
     cancel: CancelHandle,
+    authorize: AuthorizeOptions,
 }
 
 impl GrpcOptions {
@@ -53,7 +60,15 @@ impl GrpcOptions {
             max_bytes: RING_BYTES,
             deadline: None,
             cancel: CancelHandle::new(),
+            authorize: AuthorizeOptions::default(),
         }
+    }
+
+    /// How the call may obtain its OAuth 2 token when it starts; interactive grants go through
+    /// `how`'s authorizer.
+    pub fn authorize(mut self, how: AuthorizeOptions) -> GrpcOptions {
+        self.authorize = how;
+        self
     }
 
     /// Bounds the whole call, from the start of `call_grpc`; sent as `grpc-timeout`. `None`
@@ -124,6 +139,9 @@ pub enum GrpcError {
     /// The deadline passed before the call could start.
     #[error("the deadline passed before the call started")]
     DeadlineExceeded,
+    /// The OAuth 2 token could not be obtained when the call started; nothing connected.
+    #[error(transparent)]
+    OAuth2(#[from] OAuth2Error),
 }
 
 /// The state the call task writes and the handle reads.
@@ -265,20 +283,24 @@ impl Drop for GrpcSession {
 }
 
 impl Executor {
-    /// Opens `target`'s method from `options`' schema and returns without waiting for the
-    /// connection, which runs in its own task. The log starts with `Connecting` (data: the
-    /// shown URL, a space and the method).
+    /// Opens `target`'s method from `options`' schema and returns once its OAuth 2 token, if
+    /// any, is in hand, without waiting for the connection, which runs in its own task. The
+    /// log starts with `Connecting` (data: the shown URL, a space and the method).
     ///
     /// Fails with [`GrpcError::UnknownMethod`] when the schema lacks the method,
-    /// [`GrpcError::InvalidMetadata`] when a metadata entry cannot go on the wire and
-    /// [`GrpcError::DeadlineExceeded`] when the deadline leaves no time; nothing is sent then.
-    /// A deadline passing later ends the call with DEADLINE_EXCEEDED.
+    /// [`GrpcError::InvalidMetadata`] when a metadata entry cannot go on the wire,
+    /// [`GrpcError::OAuth2`] when the token cannot be obtained or the cancel handle fires
+    /// first, and [`GrpcError::DeadlineExceeded`] when the deadline leaves no time or passes
+    /// while the token is fetched; nothing is sent then. A deadline passing later ends the call
+    /// with DEADLINE_EXCEEDED.
     pub async fn call_grpc(
         &self,
         target: &GrpcTarget,
         options: GrpcOptions,
     ) -> Result<GrpcSession, GrpcError> {
         let deadline = Deadline::after(options.deadline);
+        let authorized = self.authorize_call(target, &options, deadline).await?;
+        let target = authorized.as_ref().unwrap_or(target);
         let method =
             options
                 .schema
@@ -338,6 +360,34 @@ impl Executor {
             cancel: options.cancel,
             task: task.abort_handle(),
         })
+    }
+}
+
+impl Executor {
+    /// Makes sure an OAuth 2 target has a usable token in the cache and re-resolves it, so a
+    /// refreshed or newly fetched token replaces whatever the caller's target carried. `None`
+    /// for any other auth, whose target is used as it is.
+    async fn authorize_call(
+        &self,
+        target: &GrpcTarget,
+        options: &GrpcOptions,
+        deadline: Deadline,
+    ) -> Result<Option<GrpcTarget>, GrpcError> {
+        let (file, vars) = (target.file(), target.vars());
+        if effective_oauth2(file, vars).is_none() {
+            return Ok(None);
+        }
+        let bound = match deadline.remaining() {
+            Some(_) => deadline,
+            None => Deadline::after(Some(AUTH_CAP)),
+        };
+        let tag = SendTag::default();
+        let fetch = self.prepare_auth_as(file, vars, &options.authorize, &options.cancel, &tag);
+        bound
+            .run(fetch)
+            .await
+            .ok_or(GrpcError::DeadlineExceeded)??;
+        Ok(Some(prepare_grpc(file, vars)?))
     }
 }
 

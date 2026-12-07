@@ -52,6 +52,8 @@ pub struct GrpcMetadata {
 pub struct GrpcTarget {
     request: ResolvedRequest,
     file: RequestFile,
+    /// The context the target was resolved in, so a call can fetch its token and re-resolve.
+    vars: VarContext,
     rpc: String,
     url: String,
     tls: bool,
@@ -120,6 +122,11 @@ impl GrpcTarget {
     /// The item the target was resolved from, for resolving its messages at send time.
     pub(crate) fn file(&self) -> &RequestFile {
         &self.file
+    }
+
+    /// The context the target was resolved in.
+    pub(crate) fn vars(&self) -> &VarContext {
+        &self.vars
     }
 
     /// The metadata to send: inherited and own entries with lowercased names, auth included.
@@ -333,6 +340,7 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         path: format!("{prefix}{method}"),
         rpc: method,
         file: file.clone(),
+        vars: vars.clone(),
         method_type: file.grpc_method_type(),
         metadata,
         left_out,
