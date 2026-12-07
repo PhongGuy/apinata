@@ -248,3 +248,89 @@ async fn a_connection_dropped_mid_call_ends_once_with_an_error() {
     assert_eq!(s.state(), GrpcState::Ended);
     assert!(matches!(s.send_saved(0, &ctx).await, Err(GrpcError::Ended)));
 }
+
+/// A server that answers each call's headers at once, never replies further, and reports on
+/// `ended` when a request stream stops, by its end or by a reset.
+async fn watching_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    use http_body_util::BodyExt as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let (ended, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let ended = ended.clone();
+            let service =
+                hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                    let ended = ended.clone();
+                    async move {
+                        let mut body = req.into_body();
+                        tokio::spawn(async move {
+                            while let Some(Ok(_)) = body.frame().await {}
+                            let _ = ended.send(());
+                        });
+                        let silent = futures_util::stream::pending::<
+                            Result<hyper::body::Frame<bytes::Bytes>, std::convert::Infallible>,
+                        >();
+                        let res = http::Response::builder()
+                            .header("content-type", "application/grpc")
+                            .body(http_body_util::StreamBody::new(silent))
+                            .expect("response");
+                        Ok::<_, std::convert::Infallible>(res)
+                    }
+                });
+            tokio::spawn(async move {
+                let _ = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .http2_only()
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                .await;
+            });
+        }
+    });
+    (format!("grpc://127.0.0.1:{port}"), rx)
+}
+
+/// Opens `method` on the watching server with `deadline`, sends one message and waits for the
+/// reply headers; then `end` ends the call and the server must see its request stream stop
+/// while the session is still held.
+async fn the_server_sees_the_stream_stop(method: &str, deadline: Option<Duration>, cancel: bool) {
+    let (url, mut ended) = watching_server().await;
+    let (_d, c, ctx) = open(ROOT, &url, method, MESSAGES, "", ContextOptions::new());
+    let target = prepare_grpc(request(&c, "g.yml"), &ctx).expect("target");
+    let s = plain()
+        .call_grpc(&target, with_deadline(deadline))
+        .await
+        .expect("opens");
+    s.send_saved(0, &ctx).await.expect("sent");
+    bounded(async {
+        while !kinds(&s.events_since(0).events).contains(&"Headers") {
+            s.changed().await;
+        }
+    })
+    .await;
+    if cancel {
+        bounded(s.cancel()).await;
+    }
+    finish(&s).await;
+    tokio::time::timeout(Duration::from_secs(5), ended.recv())
+        .await
+        .expect("the server's request stream stops after the call ends")
+        .expect("reported");
+    assert_eq!(s.state(), GrpcState::Ended);
+}
+
+#[tokio::test]
+async fn cancel_stops_the_request_stream_at_the_server() {
+    the_server_sees_the_stream_stop("/echo.Echo/Bidi", None, true).await;
+    the_server_sees_the_stream_stop("/echo.Echo/ClientStream", None, true).await;
+}
+
+#[tokio::test]
+async fn the_deadline_stops_the_request_stream_at_the_server() {
+    let deadline = Some(Duration::from_millis(500));
+    the_server_sees_the_stream_stop("/echo.Echo/Bidi", deadline, false).await;
+    the_server_sees_the_stream_stop("/echo.Echo/ClientStream", deadline, false).await;
+}

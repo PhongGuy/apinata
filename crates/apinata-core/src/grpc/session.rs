@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use prost::Message as _;
 use prost_reflect::{DynamicMessage, MessageDescriptor};
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::DropGuard;
 use tonic::client::Grpc;
 use tonic::metadata::{AsciiMetadataValue, BinaryMetadataValue, MetadataKey, MetadataMap};
 
@@ -289,11 +290,16 @@ impl Executor {
             http::uri::PathAndQuery::try_from(target.path()).map_err(|_| GrpcError::Message {
                 message: "the call's path is not a valid HTTP/2 path".to_owned(),
             })?;
-        // The request stream reads the handle's queue; dropping the sender half-closes it.
+        // The request stream reads the handle's queue; dropping the sender half-closes it. It
+        // also ends with the call task, since the connection keeps polling it after the reply
+        // side is dropped and the server's stream would otherwise outlive the call.
         let (sender, queue) = mpsc::channel::<DynamicMessage>(OUTBOX);
-        let messages = futures_util::stream::unfold(queue, |mut queue| async move {
-            queue.recv().await.map(|message| (message, queue))
-        });
+        let (stream_stop, stream_guard) = options.cancel.child_until_dropped();
+        let messages =
+            futures_util::stream::unfold((queue, stream_stop), |(mut queue, stop)| async move {
+                let message = stop.run(queue.recv()).await.flatten()?;
+                Some((message, (queue, stop)))
+            });
         let mut request = tonic::Request::new(messages);
         add_metadata(request.metadata_mut(), target)?;
         // The server learns the time left now, so it can give up when the client does.
@@ -311,14 +317,14 @@ impl Executor {
         let changes = tokio::sync::Mutex::new(shared.version.subscribe());
 
         // The guard exists before the task does, so even a task dropped unpolled marks Ended.
-        let ended = EndedOnExit(Arc::clone(&shared));
+        let ended = EndedOnExit {
+            shared: Arc::clone(&shared),
+            _request_stream: stream_guard,
+        };
         let grpc = Grpc::new(ExecService::new(self, target)).max_decoding_message_size(MAX_REPLY);
         let codec = JsonCodec::new(method.output());
-        let ends = Ends {
-            deadline,
-            cancel: options.cancel.clone(),
-        };
-        let task = tokio::spawn(run(ended, ends, grpc, request, path, codec));
+        let cancel = options.cancel.clone();
+        let task = tokio::spawn(run(ended, deadline, cancel, grpc, request, path, codec));
         Ok(GrpcSession {
             shared,
             outbox: Mutex::new(Outbox {
@@ -500,20 +506,17 @@ fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result<(), GrpcEr
     Ok(())
 }
 
-/// Marks the call Ended when its task ends by any path, a panic or an abort included, so
-/// `ended()` and `changed()` never wait on a task that is gone.
-struct EndedOnExit(Arc<Shared>);
+/// Marks the call Ended and ends its request stream when its task ends by any path, a panic
+/// or an abort included, so `ended()` and `changed()` never wait on a task that is gone.
+struct EndedOnExit {
+    shared: Arc<Shared>,
+    _request_stream: DropGuard,
+}
 
 impl Drop for EndedOnExit {
     fn drop(&mut self) {
-        self.0.set_state(GrpcState::Ended);
+        self.shared.set_state(GrpcState::Ended);
     }
-}
-
-/// What ends a call from outside: its deadline and its cancel handle.
-struct Ends {
-    deadline: Deadline,
-    cancel: CancelHandle,
 }
 
 /// Runs the call: records the reply's headers, each message, then exactly one terminal
@@ -521,7 +524,8 @@ struct Ends {
 /// A deadline or cancel ends it as that status and drops the call, which resets the stream.
 async fn run<S>(
     ended: EndedOnExit,
-    ends: Ends,
+    deadline: Deadline,
+    cancel: CancelHandle,
     mut grpc: Grpc<ExecService>,
     request: tonic::Request<S>,
     path: http::uri::PathAndQuery,
@@ -529,11 +533,11 @@ async fn run<S>(
 ) where
     S: futures_util::Stream<Item = DynamicMessage> + Send + 'static,
 {
-    let shared = &ended.0;
+    let shared = &ended.shared;
     let outcome = tokio::select! {
-        done = ends.cancel.run(call(shared, &mut grpc, request, path, codec)) => done
+        done = cancel.run(call(shared, &mut grpc, request, path, codec)) => done
             .unwrap_or_else(|| Err(tonic::Status::cancelled("the call was cancelled"))),
-        () = ends.deadline.expired() => {
+        () = deadline.expired() => {
             Err(tonic::Status::deadline_exceeded("the deadline passed"))
         }
     };
