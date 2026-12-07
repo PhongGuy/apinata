@@ -242,3 +242,12 @@ fn userinfo_never_shows() {
         t.url()
     );
 }
+
+#[test]
+fn a_refused_scheme_never_shows_a_sensitive_value() {
+    let options = ContextOptions::new().sensitive_env_var("pfx", "s3cr3t-prefix");
+    let (_dir, c, ctx) = open(ROOT, "ftp://x.test/{{pfx}}", "", "", options);
+    let e = prepare_ws(request(&c, "w.yml"), &ctx).expect_err("refused");
+    assert!(matches!(e, ResolveError::InvalidUrl { .. }), "{e:?}");
+    assert!(!e.to_string().contains("s3cr3t-prefix"), "{e}");
+}

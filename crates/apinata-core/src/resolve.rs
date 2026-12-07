@@ -863,10 +863,20 @@ pub fn resolve_prepared(
             .filter(|from_end| *from_end > tail_cut)
             .map(|from_end| from_end - tail_cut)
             .collect();
+        // A refused scheme names the URL as templated once a secret reached it, as the parse
+        // error below does.
+        let templated = |err| match err {
+            ResolveError::InvalidUrl { .. } if !scope.tracker.is_empty() => {
+                ResolveError::InvalidUrl {
+                    url: redact_url(&template),
+                }
+            }
+            err => err,
+        };
         let url_text = if req.kind() == RequestKind::Grpc {
-            grpc_scheme(url)?
+            grpc_scheme(url).map_err(templated)?
         } else if req.kind().is_socket() {
-            ws_scheme(url)?
+            ws_scheme(url).map_err(templated)?
         } else {
             with_scheme(url)
         };

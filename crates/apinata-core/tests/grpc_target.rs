@@ -215,3 +215,38 @@ fn other_kinds_are_refused() {
         "HTTP requests cannot be called as gRPC requests"
     );
 }
+
+#[test]
+fn a_refused_scheme_never_shows_a_sensitive_value() {
+    let options = ContextOptions::new().sensitive_env_var("pfx", "s3cr3t-prefix");
+    let (_d, c, ctx) = open(
+        ROOT,
+        "ftp://x.test/{{pfx}}",
+        "/pkg.Svc/Call",
+        "",
+        "",
+        options,
+    );
+    let e = prepare_grpc(request(&c, "g.yml"), &ctx).expect_err("refused");
+    assert!(matches!(e, ResolveError::InvalidUrl { .. }), "{e:?}");
+    assert!(!e.to_string().contains("s3cr3t-prefix"), "{e}");
+}
+
+#[test]
+fn a_padded_method_is_read_without_its_padding() {
+    let with = |method: &str| {
+        let (_d, c, ctx) = open(
+            ROOT,
+            "grpc://h.test:1",
+            method,
+            "",
+            "",
+            ContextOptions::new(),
+        );
+        prepare_grpc(request(&c, "g.yml"), &ctx)
+    };
+    assert_eq!(
+        with(" /pkg.Svc/Call ").expect("trimmed").path(),
+        "/pkg.Svc/Call"
+    );
+}

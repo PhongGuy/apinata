@@ -196,10 +196,11 @@ fn is_reserved(name: &str) -> bool {
 /// The method as `/package.Service/Method`, its leading `/` optional as written; never
 /// interpolated, so a placeholder is kept as text.
 fn rpc_path(method: &str) -> Result<String, ResolveError> {
-    if js::js_trim(method).is_empty() {
+    let trimmed = js::js_trim(method);
+    if trimmed.is_empty() {
         return Err(ResolveError::GrpcNoMethod);
     }
-    let bare = method.strip_prefix('/').unwrap_or(method);
+    let bare = trimmed.strip_prefix('/').unwrap_or(trimmed);
     match bare.split_once('/') {
         Some((service, name)) if !service.is_empty() && !name.is_empty() && !name.contains('/') => {
             Ok(format!("/{bare}"))
