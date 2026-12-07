@@ -43,8 +43,8 @@ impl RequestFile {
             .collect()
     }
 
-    /// Replace the root's `headers` (a gRPC call's `metadata`); no headers removes the key. A name with a line break is
-    /// [`EditError::InvalidHeaderName`] and leaves the file unchanged.
+    /// Replace the root's `headers` (a gRPC call's `metadata`); no headers removes the key. A
+    /// name with a line break is [`EditError::InvalidHeaderName`] and leaves the file unchanged.
     pub fn set_headers(&mut self, headers: Vec<KeyValue>) -> Result<(), EditError> {
         let (key, order) = (self.root_key(), self.root_order());
         let field = self.headers_key();

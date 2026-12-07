@@ -237,8 +237,8 @@ pub(super) fn numbered(dir_path: &ItemPath, dir: &Folder) -> Vec<Numbered> {
 /// The file a new request named `name` of `kind` starts as: an empty URL, inherited auth and
 /// Bruno's default settings, with GET for HTTP and POST for GraphQL; a WebSocket request instead
 /// holds one empty message and no settings, a gRPC request one `{}` message and no method, and
-/// an MCP request a stdio transport with an empty command. The timeout is `inherit` rather than Bruno's `0`, so the default timeout applies to
-/// it, as in `RequestSettings::for_new_file`.
+/// an MCP request a stdio transport with an empty command. The timeout is `inherit` rather than
+/// Bruno's `0`, so the default timeout applies to it, as in `RequestSettings::for_new_file`.
 pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mapping {
     let info = |key: &str| {
         (

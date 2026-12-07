@@ -68,8 +68,8 @@ pub struct RequestFile {
 
 impl RequestFile {
     /// Load one request file: an absent or `http` `info.type` needs an `http` mapping, `graphql`
-    /// needs a `graphql` mapping, `websocket`, `socketio`, `mcp` and `grpc` take an absent or mapping key
-    /// of their own name, and any other type is refused by name.
+    /// needs a `graphql` mapping, `websocket`, `socketio`, `mcp` and `grpc` take an absent or
+    /// mapping key of their own name, and any other type is refused by name.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -219,8 +219,8 @@ impl RequestFile {
     }
 
     /// The root's `method`, else `GET` for HTTP and `POST` for GraphQL; always `WS` for a
-    /// WebSocket request, `SIO` for a Socket.IO one, `MCP` for an MCP one and `gRPC` for a gRPC one,
-    /// whose RPC path is not a method.
+    /// WebSocket request, `SIO` for a Socket.IO one, `MCP` for an MCP one and `gRPC` for a gRPC
+    /// one, whose RPC path is not a method.
     pub fn method(&self) -> &str {
         let default = match self.kind() {
             RequestKind::Graphql => "POST",
