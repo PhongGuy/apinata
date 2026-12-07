@@ -352,9 +352,10 @@ impl Collection {
             .filter(|e| affects(e.path(), target))
             .cloned()
             .collect();
-        // A session request (WebSocket, Socket.IO or MCP) is not run and is listed as skipped, never as a load error. A
-        // loaded file whose name cannot be an item path (non-UTF-8, or holding `:` or `\`) is
-        // not run either, and is reported after the collection's own load errors.
+        // A session request (WebSocket, Socket.IO or MCP) is not run and is listed as skipped,
+        // never as a load error. A loaded file whose name cannot be an item path (non-UTF-8, or
+        // holding `:` or `\`) is not run either, and is reported after the collection's own
+        // load errors.
         let (sessions, selected): (Vec<_>, Vec<_>) =
             selected.into_iter().partition(|r| r.kind().is_session());
         let skipped_files = sessions

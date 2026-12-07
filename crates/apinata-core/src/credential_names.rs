@@ -148,8 +148,8 @@ pub fn mask_credential_query(url: &str) -> String {
 
 impl DraftSnapshot {
     /// Hides literal credentials found by name and shape: credential-named header, query
-    /// parameter and form field values, query values in the url, and any Bearer or Basic
-    /// credential in any of those values. Whether anything changed.
+    /// parameter, form field and env row values, query values in the url, and any Bearer or
+    /// Basic credential in any of those values. Whether anything changed.
     pub fn mask_credentials_by_name(&mut self) -> bool {
         let key = self.request_key();
         let Some(Value::Mapping(request)) = self.root_mut().get_mut(key) else {
@@ -170,6 +170,9 @@ impl DraftSnapshot {
             set(value, mask_named_or_shaped(name, value));
         });
         for_rows(request.get_mut("params"), |name, value| {
+            set(value, mask_named_or_shaped(name, value));
+        });
+        for_rows(request.get_mut("env"), |name, value| {
             set(value, mask_named_or_shaped(name, value));
         });
         // Path parameters are rows too, but only a query row's value reaches the query string.
