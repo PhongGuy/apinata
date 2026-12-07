@@ -127,6 +127,9 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         RequestKind::Mcp => {
             Some("an MCP request, not a WebSocket request; MCP requests cannot be sent yet")
         }
+        RequestKind::Grpc => {
+            Some("a gRPC request, not a WebSocket request; gRPC requests cannot be sent yet")
+        }
         _ => None,
     };
     if let Some(what) = pending {
