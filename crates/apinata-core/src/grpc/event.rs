@@ -138,7 +138,11 @@ fn event_bytes(event: &GrpcEvent) -> usize {
         _ => &[],
     };
     let metadata: usize = metadata.iter().map(|(n, v)| n.len() + v.len()).sum();
-    event.data.len() + EVENT_OVERHEAD + metadata
+    let message = match &event.kind {
+        GrpcEventKind::Trailers { message, .. } => message.len(),
+        _ => 0,
+    };
+    event.data.len() + EVENT_OVERHEAD + metadata + message
 }
 
 impl GrpcLog {
@@ -260,6 +264,20 @@ mod tests {
         let metadata = vec![("x-big".to_owned(), "v".repeat(20))];
         push(&mut log, GrpcEventKind::Headers { metadata }, "", false);
         push(&mut log, GrpcEventKind::Received, "y", false);
+        let seqs: Vec<u64> = log.since(0).events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1]);
+    }
+
+    #[test]
+    fn a_status_message_weighs_against_the_byte_bound() {
+        let mut log = GrpcLog::new(100, 2 * EVENT_OVERHEAD + 10);
+        push(&mut log, GrpcEventKind::Received, "y", false);
+        let end = GrpcEventKind::Trailers {
+            status: 13,
+            message: "m".repeat(20),
+            metadata: Vec::new(),
+        };
+        push(&mut log, end, "", true);
         let seqs: Vec<u64> = log.since(0).events.iter().map(|e| e.seq).collect();
         assert_eq!(seqs, [1]);
     }
