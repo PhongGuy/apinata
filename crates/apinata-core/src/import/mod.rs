@@ -7,7 +7,7 @@ mod curl;
 mod environment;
 mod fetch;
 mod format;
-mod har;
+pub(crate) mod har;
 mod hoppscotch;
 mod insomnia;
 mod load;

@@ -1,0 +1,272 @@
+//! A local recording proxy: forwards HTTP traffic from clients on this machine to
+//! their targets and keeps a redacted, capped record of each exchange for a HAR file.
+
+mod forward;
+mod guard;
+mod har_file;
+mod record;
+mod redact;
+mod server;
+mod tunnel;
+mod upstream;
+
+#[cfg(test)]
+mod testkit;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::export::HarExchange;
+
+/// Where the proxy listens, where it forwards, and how much it records.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct CaptureOptions {
+    ip: IpAddr,
+    port: u16,
+    allow_non_loopback: bool,
+    upstream: Option<String>,
+    insecure: bool,
+    body_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+    autosave: Option<PathBuf>,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CaptureOptions {
+    /// Listens on 127.0.0.1:8888 as a forward proxy, verifies upstream certificates, and keeps
+    /// up to 1 MiB of each body, 5000 exchanges and 64 MiB in all.
+    pub fn new() -> Self {
+        CaptureOptions {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 8888,
+            allow_non_loopback: false,
+            upstream: None,
+            insecure: false,
+            body_bytes: 1024 * 1024,
+            max_entries: 5000,
+            max_bytes: 64 * 1024 * 1024,
+            autosave: None,
+        }
+    }
+
+    /// The address to bind.
+    pub fn bind(mut self, ip: IpAddr) -> Self {
+        self.ip = ip;
+        self
+    }
+
+    /// The port to bind; 0 picks a free one.
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// Permits binding an address that is not loopback.
+    pub fn allow_non_loopback(mut self, allow: bool) -> Self {
+        self.allow_non_loopback = allow;
+        self
+    }
+
+    /// Runs as a reverse proxy in front of `url`, an `http` or `https` URL without userinfo,
+    /// query or fragment; its path is put before every request path.
+    pub fn upstream(mut self, url: impl Into<String>) -> Self {
+        self.upstream = Some(url.into());
+        self
+    }
+
+    /// Accepts any upstream TLS certificate.
+    pub fn insecure(mut self, insecure: bool) -> Self {
+        self.insecure = insecure;
+        self
+    }
+
+    /// The most bytes of each request or response body kept in the record.
+    pub fn body_bytes(mut self, n: usize) -> Self {
+        self.body_bytes = n;
+        self
+    }
+
+    /// The most exchanges recorded; later ones are still forwarded.
+    pub fn max_entries(mut self, n: usize) -> Self {
+        self.max_entries = n;
+        self
+    }
+
+    /// The most bytes recorded in all; later exchanges are still forwarded.
+    pub fn max_bytes(mut self, n: usize) -> Self {
+        self.max_bytes = n;
+        self
+    }
+
+    /// Rewrites the HAR at `path` every five seconds while exchanges keep arriving; the file
+    /// is private and replaced atomically.
+    pub fn autosave(mut self, path: impl Into<PathBuf>) -> Self {
+        self.autosave = Some(path.into());
+        self
+    }
+}
+
+/// Something the proxy did, reported as it happens.
+// Each event is built once and handed straight to the callback, so boxing the exchange saves
+// nothing and costs callers a deref.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum CaptureEvent {
+    /// An exchange was recorded.
+    Exchange(CapturedExchange),
+    /// A CONNECT tunnel closed.
+    Tunnel {
+        /// The `host:port` the client asked for.
+        authority: String,
+        /// Bytes the client sent through the tunnel.
+        sent: u64,
+        /// Bytes the client received through the tunnel.
+        received: u64,
+        /// How long the tunnel was open.
+        duration: Duration,
+    },
+    /// A connection or request was refused without being forwarded.
+    Refused {
+        /// The client's address.
+        peer: SocketAddr,
+        /// Why, for a person to read.
+        reason: String,
+    },
+    /// A recording cap was reached; fired once per cap.
+    Limit(CaptureLimit),
+}
+
+/// Which recording cap was reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CaptureLimit {
+    /// The most exchanges.
+    Entries,
+    /// The most bytes in all.
+    Bytes,
+}
+
+/// One recorded exchange, already redacted.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct CapturedExchange {
+    /// The request and, when one came, the response.
+    pub exchange: HarExchange,
+    /// Why the exchange did not complete, when it did not.
+    pub error: Option<String>,
+}
+
+/// Why the proxy could not start or write its record.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CaptureError {
+    /// The bind address is not loopback and the caller did not allow it.
+    #[error("refusing to bind a non-loopback address")]
+    NonLoopbackBind,
+    /// The listener could not be opened.
+    #[error("{0}")]
+    Bind(String),
+    /// The reverse-proxy upstream is not a usable URL.
+    #[error("{0}")]
+    BadUpstream(String),
+    /// The HAR file could not be written.
+    #[error("{0}")]
+    Write(String),
+}
+
+/// A running proxy. Dropping it stops the proxy.
+pub struct CaptureHandle {
+    addr: SocketAddr,
+    shared: Arc<server::Shared>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    autosave: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl CaptureHandle {
+    /// The address actually bound.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
+    /// `export::har_log`, atomically and with mode 0600 on unix. `Write` names the file and why.
+    pub fn write_har(&self, path: &Path) -> Result<(), CaptureError> {
+        har_file::save(&self.shared.recorder, path).map_err(|e| {
+            CaptureError::Write(format!(
+                "cannot write {}: {}",
+                path.display(),
+                crate::export::save_reason(e.kind(), path)
+            ))
+        })
+    }
+
+    /// Stops the proxy and every open connection; the listener is closed when this returns.
+    pub async fn stop(mut self) {
+        self.shared.abort_tunnels();
+        if let Some(save) = self.autosave.take() {
+            save.abort();
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for CaptureHandle {
+    fn drop(&mut self) {
+        self.shared.abort_tunnels();
+        if let Some(save) = self.autosave.take() {
+            save.abort();
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Binds the listener and starts proxying; `on_event` hears every [`CaptureEvent`].
+///
+/// The loopback guard runs before anything else. Fails with [`CaptureError::NonLoopbackBind`],
+/// [`CaptureError::Bind`] or [`CaptureError::BadUpstream`].
+pub async fn start(
+    options: CaptureOptions,
+    on_event: impl Fn(CaptureEvent) + Send + Sync + 'static,
+) -> Result<CaptureHandle, CaptureError> {
+    if !options.allow_non_loopback && !crate::trust::is_loopback(options.ip) {
+        return Err(CaptureError::NonLoopbackBind);
+    }
+    let want = SocketAddr::new(options.ip, options.port);
+    let listener = tokio::net::TcpListener::bind(want)
+        .await
+        .map_err(|e| CaptureError::Bind(format!("cannot listen on {want}: {e}")))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| CaptureError::Bind(format!("cannot listen on {want}: {e}")))?;
+
+    let shared = Arc::new(server::Shared::new(&options, addr, Arc::new(on_event))?);
+    let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
+    let autosave = options.autosave.map(|path| {
+        tokio::spawn(har_file::autosave(
+            Arc::clone(&shared.recorder),
+            path,
+            Duration::from_secs(5),
+        ))
+    });
+    Ok(CaptureHandle {
+        addr,
+        shared,
+        task: Some(task),
+        autosave,
+    })
+}
