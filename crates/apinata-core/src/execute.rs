@@ -12,7 +12,7 @@ use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::dns::Resolve;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE,
-    WWW_AUTHENTICATE,
+    USER_AGENT, WWW_AUTHENTICATE,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Identity, Method, StatusCode};
@@ -26,6 +26,7 @@ use crate::default_headers::{defaults_without, omits};
 use crate::digest;
 use crate::edgegrid;
 use crate::file_access::FileReadError;
+use crate::grpc::transport::GrpcLeg;
 use crate::hawk;
 use crate::host_guard::{
     Guard, HostPolicy, Lookup, SystemLookup, judge, judge_with_overrides, refusal_in,
@@ -35,8 +36,8 @@ use crate::import::SourceFetch;
 use crate::load::LoadGate;
 use crate::multipart;
 use crate::network::{
-    ClientKey, Clients, FetchOptions, GlobalProxy, NetworkCheck, NetworkSettings, OverrideResolve,
-    PAC_CACHE, PacCache, PacSend, PacWarning, Preloaded, ProxyRule, RequestProxy,
+    ClientKey, Clients, FetchOptions, GlobalProxy, GrpcWire, NetworkCheck, NetworkSettings,
+    OverrideResolve, PAC_CACHE, PacCache, PacSend, PacWarning, Preloaded, ProxyRule, RequestProxy,
     ResolvedHostOverride, ResolvedProxy, SystemProxy, apply_rule, label_for, load_identity,
     overridden, read_ca, resolve_hop, route, rule_for, uds,
 };
@@ -215,6 +216,8 @@ pub(crate) struct SendTag {
     pub(crate) attempt: Option<(u32, u32)>,
     /// Set to upgrade the connection to a raw WebSocket; the opened IO is left in this slot.
     pub(crate) upgrade: Option<Arc<RawUpgrade>>,
+    /// Set for a gRPC call: the streaming body to send once, and where the raw reply is left.
+    pub(crate) grpc: Option<Arc<GrpcLeg>>,
 }
 
 impl Default for SendTag {
@@ -227,6 +230,7 @@ impl Default for SendTag {
             stream: None,
             attempt: None,
             upgrade: None,
+            grpc: None,
         }
     }
 }
@@ -775,6 +779,9 @@ fn is_stale_connection(e: &reqwest::Error) -> bool {
     false
 }
 
+/// How long a gRPC call waits for its connection.
+const GRPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The methods Node's http client sends without a `content-length` when the body is empty.
 const NO_EMPTY_LENGTH: [Method; 6] = [
     Method::GET,
@@ -864,6 +871,13 @@ impl Executor {
         }
     }
 
+    /// A copy for a task that outlives the borrow of this one, sharing its connections, jar,
+    /// policy and log.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the gRPC session runs on it"))]
+    pub(crate) fn detached(&self) -> Executor {
+        self.with_overlay_jar(Arc::clone(&self.jar))
+    }
+
     /// The network settings every send uses, as a shell passes them to [`load_hosts`](crate::load_hosts).
     pub fn network(&self) -> &NetworkSettings {
         &self.network
@@ -909,6 +923,13 @@ impl Executor {
         // A host policy re-resolves every hop, so no idle connection may outlive its check.
         if self.host_policy.is_some() {
             builder = builder.pool_max_idle_per_host(0);
+        }
+        // A gRPC call has no overall timeout, so an unreachable host must fail on its own.
+        // Nor does it ever resend: its streaming body cannot be replayed.
+        if key.grpc.is_some() {
+            builder = builder
+                .connect_timeout(GRPC_CONNECT_TIMEOUT)
+                .retry(reqwest::retry::never());
         }
         builder
             .build()
@@ -1249,6 +1270,7 @@ impl Executor {
                 tag.stream.as_ref().map(|options| (options, cancel)),
                 preloaded.as_ref(),
                 tag.upgrade.as_deref(),
+                tag.grpc.as_deref(),
             ))
             .await
             .unwrap_or(Err(ExecError::Cancelled));
@@ -1334,6 +1356,10 @@ impl Executor {
 
     /// The whole send: read the body's files, then run Bruno's redirect loop, keeping each
     /// completed hop in `buf`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each slot of the send tag is its own borrow"
+    )]
     async fn exchange(
         &self,
         req: &ResolvedRequest,
@@ -1342,6 +1368,7 @@ impl Executor {
         stream: Option<(&StreamOptions, &CancelHandle)>,
         preloaded: Option<&Preloaded>,
         raw: Option<&RawUpgrade>,
+        grpc: Option<&GrpcLeg>,
     ) -> Result<Response, ExecError> {
         // Read the cookie switches once, so every hop of this send follows one policy. A request
         // can only turn the jar off for itself, never back on.
@@ -1384,6 +1411,8 @@ impl Executor {
             }
         }
         let upgrading = subscription.is_some() || raw.is_some();
+        // A forwarding proxy cannot carry h2c either, so a gRPC call is held to the same rule.
+        let tunnelled = upgrading || grpc.is_some();
         // A forwarding HTTP proxy drops the upgrade, so plain ws must tunnel or go direct.
         let through_http_proxy = |url: &Url, proxy: Option<&ResolvedProxy>| {
             if url.scheme() == "http"
@@ -1403,13 +1432,21 @@ impl Executor {
         };
         let mut url = Url::parse(req.url())
             .map_err(|e| invalid(format!("{}: {e}", redact_url(req.url()))))?;
+        // A gRPC call is always a POST to its method's path.
+        if let Some(leg) = grpc {
+            url.set_path(leg.path());
+        }
         let socket = uds::split(&url).map_err(invalid)?;
         let mut method = Method::from_bytes(req.method().as_bytes())
             .map_err(|_| invalid(format!("bad method {:?}", req.method())))?;
+        if grpc.is_some() {
+            method = Method::POST;
+        }
         let rule = rule_for(req.network().proxy(), &self.network);
         // The first hop and its proxy are judged before the body, so a refusal costs no file read.
-        let timeout = self.effective_timeout(req);
-        let run_wide = self.run_wide(req);
+        // A gRPC call may stream for as long as it likes; its own deadline bounds it instead.
+        let timeout = grpc.map_or_else(|| self.effective_timeout(req), |_| None);
+        let run_wide = grpc.map_or_else(|| self.run_wide(req), |_| None);
         let mut hop_deadline = Deadline::after(timeout);
         let overrides = sorted_overrides(req.network().host_overrides());
         self.check_insecure_hop(req, &url, 0, &overrides, false)?;
@@ -1418,7 +1455,7 @@ impl Executor {
             .await?;
         let mut proxy = self.check_route(&hop_rule, &url, 0, &overrides)?;
         self.check_insecure_hop(req, &url, 0, &overrides, proxy.is_some())?;
-        if upgrading {
+        if tunnelled {
             through_http_proxy(&url, proxy.as_ref())?;
         }
         confine(req)?;
@@ -1428,8 +1465,14 @@ impl Executor {
             Some(cert) => Some(load_identity(cert, preloaded).await?),
             None => None,
         };
-        let mut headers = req.headers().to_vec();
+        // The call's metadata and tonic's headers replace the item's, which may hold the
+        // reserved names the target left out.
+        let mut headers = match grpc {
+            Some(leg) => leg.headers().to_vec(),
+            None => req.headers().to_vec(),
+        };
         let mut body = match req.body() {
+            _ if grpc.is_some() => Vec::new(),
             Body::Text(text) => text.as_bytes().to_vec(),
             Body::FormUrlEncoded(pairs) => form_payload(pairs).into_bytes(),
             Body::None => Vec::new(),
@@ -1489,7 +1532,7 @@ impl Executor {
         }
         // Empty unless upgrading; a raw upgrade's reply must choose one of these.
         let offered = handshake::offered(&headers);
-        let limit = if req.follow_redirects() && subscription.is_none() {
+        let limit = if req.follow_redirects() && subscription.is_none() && grpc.is_none() {
             req.max_redirects()
         } else {
             0
@@ -1504,10 +1547,20 @@ impl Executor {
             overrides: Arc::clone(&overrides),
             http1_only: upgrading,
             insecure: self.skips_check(req),
-            http_version: (self.force_http_version)
-                .or(req.http_version())
-                .unwrap_or(self.http_version),
+            http_version: match grpc {
+                Some(_) => HttpVersionPolicy::Http2PriorKnowledge,
+                None => (self.force_http_version)
+                    .or(req.http_version())
+                    .unwrap_or(self.http_version),
+            },
             unix_socket: socket.as_ref().map(uds::SocketTarget::path),
+            grpc: grpc.map(|leg| {
+                if leg.tls() {
+                    GrpcWire::Tls
+                } else {
+                    GrpcWire::Plain
+                }
+            }),
         };
         let mut client = self.clients.get(&key, |key| self.build_client(key))?;
         let mut followed = 0;
@@ -1632,6 +1685,7 @@ impl Executor {
             // hyper sends an empty body with no length at all, where Node writes `content-length: 0`
             // for every method outside its bodiless list.
             if body.is_empty()
+                && grpc.is_none()
                 && !NO_EMPTY_LENGTH.contains(&method)
                 && !headers
                     .iter()
@@ -1742,16 +1796,23 @@ impl Executor {
                 builder = builder.header(name, value);
             }
             // The defaults are added here, not on the shared client, so each request can omit
-            // its own; one the request sets itself is never added twice.
+            // its own; one the request sets itself is never added twice. A gRPC call takes only
+            // the User-Agent, since the others describe an HTTP body it does not have.
             for (name, value) in &defaults_without(req.omitted_headers()) {
-                if !sending
-                    .iter()
-                    .any(|(n, _)| n.eq_ignore_ascii_case(name.as_str()))
+                if (grpc.is_none() || *name == USER_AGENT)
+                    && !sending
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case(name.as_str()))
                 {
                     builder = builder.header(name, value);
                 }
             }
-            if !body.is_empty() {
+            // The streaming body can be taken once only, so a gRPC call is never resent.
+            if let Some(leg) = grpc {
+                if let Some(stream) = leg.take_body() {
+                    builder = builder.body(stream);
+                }
+            } else if !body.is_empty() {
                 builder = builder.body(body.clone());
             }
             let request = builder.build().map_err(transport)?;
@@ -1839,7 +1900,7 @@ impl Executor {
                 _ => {
                     // An idempotent request whose pooled connection died unanswered is resent once
                     // on a fresh one, as curl and browsers do; the server never saw the first try.
-                    let spare = is_idempotent(&method)
+                    let spare = (is_idempotent(&method) && grpc.is_none())
                         .then(|| request.try_clone())
                         .flatten();
                     let mut recorder = Recorder::new();
@@ -1948,6 +2009,25 @@ impl Executor {
                 why
             };
             let read = match (stream, &subscription) {
+                // A gRPC reply is left whole in the slot, so tonic reads its messages and
+                // trailers; the hop records the head only. A non-200 without a gRPC status (a
+                // redirect, a proxy's page) is no reply, and its body is never read.
+                _ if let Some(leg) = grpc
+                    && challenge.is_none()
+                    && next.is_none() =>
+                {
+                    if status == StatusCode::OK || hop_headers.contains_key("grpc-status") {
+                        leg.put_reply(res);
+                    }
+                    BodyRead {
+                        bytes: Vec::new(),
+                        size: 0,
+                        encoded_size: None,
+                        truncated: false,
+                        end: None,
+                        file: None,
+                    }
+                }
                 // A raw upgrade's final answer that is not a 101 is its refusal; a followable
                 // redirect and a digest challenge fall through to the plain read.
                 _ if raw.is_some()
@@ -3225,6 +3305,7 @@ mod tests {
             insecure: false,
             http_version: HttpVersionPolicy::Http2PriorKnowledge,
             unix_socket: None,
+            grpc: None,
         };
         let uri = server.uri();
         let h1 = exec.build_client(&key(true)).unwrap();

@@ -25,6 +25,17 @@ pub(crate) struct ClientKey {
     pub(crate) http_version: crate::HttpVersionPolicy,
     /// The Unix socket every connection goes to instead of TCP, for a `http://unix:` URL.
     pub(crate) unix_socket: Option<Arc<std::path::Path>>,
+    /// Set for a gRPC call, whose client speaks HTTP/2 only and fails a slow connect early.
+    pub(crate) grpc: Option<GrpcWire>,
+}
+
+/// How a gRPC call's connection is carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GrpcWire {
+    /// HTTP/2 with prior knowledge over plain TCP.
+    Plain,
+    /// HTTP/2 over TLS, agreed by ALPN.
+    Tls,
 }
 
 /// Most recently used first; at most `CAPACITY`. Evicting only costs a rebuild and a new connection.

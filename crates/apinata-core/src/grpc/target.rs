@@ -50,6 +50,8 @@ pub struct GrpcMetadata {
 #[non_exhaustive]
 pub struct GrpcTarget {
     request: ResolvedRequest,
+    file: RequestFile,
+    rpc: String,
     url: String,
     tls: bool,
     origin: String,
@@ -90,6 +92,27 @@ impl GrpcTarget {
     /// derived from them, for a shell that masks its own text as the session does.
     pub fn hidden_values(&self) -> Vec<String> {
         hidden_values(&self.request)
+    }
+
+    /// The resolved request the call's hops are sent from.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the gRPC session sends through it")
+    )]
+    pub(crate) fn request(&self) -> &ResolvedRequest {
+        &self.request
+    }
+
+    /// The method as `/package.Service/Method`, without the URL's path prefix.
+    #[expect(dead_code, reason = "the gRPC session finds its method by it")]
+    pub(crate) fn rpc(&self) -> &str {
+        &self.rpc
+    }
+
+    /// The item the target was resolved from, for resolving its messages at send time.
+    #[expect(dead_code, reason = "the gRPC session resolves its messages from it")]
+    pub(crate) fn file(&self) -> &RequestFile {
+        &self.file
     }
 
     /// The metadata to send: inherited and own entries with lowercased names, auth included.
@@ -287,6 +310,8 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         tls: parsed.scheme() == "https",
         origin: parsed.origin().ascii_serialization(),
         path: format!("{prefix}{method}"),
+        rpc: method,
+        file: file.clone(),
         method_type: file.grpc_method_type(),
         metadata,
         left_out,

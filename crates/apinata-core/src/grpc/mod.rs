@@ -14,3 +14,8 @@ pub(crate) mod codec;
 pub(crate) mod event;
 pub(crate) mod schema;
 pub(crate) mod target;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the gRPC session calls through it")
+)]
+pub(crate) mod transport;
