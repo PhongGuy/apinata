@@ -555,6 +555,7 @@ impl ScriptTrust {
             .get(&key(collection))
             .is_some_and(|e| e.launches.contains(&digest))
             .then(|| LaunchConsent::approved(launch))
+            .flatten()
     }
 
     /// Forgets every approved launch of `collection`; other trust is kept.

@@ -299,6 +299,12 @@ pub enum McpError {
         /// The program the item would run.
         program: String,
     },
+    /// No random key could be made to check a stdio item's consent, so nothing ran.
+    #[error("refused to start a local command: {message}")]
+    NoLaunchKey {
+        /// Why the key could not be made.
+        message: String,
+    },
     /// A stdio item's program could not be started.
     #[error("could not start `{program}`: {message}{}", hint.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
     Spawn {

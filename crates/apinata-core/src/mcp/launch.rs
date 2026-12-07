@@ -179,23 +179,23 @@ pub struct LaunchConsent {
 }
 
 impl LaunchConsent {
-    /// Consent for `target` as typed with `--allow-stdio`; `None` for an HTTP target.
+    /// Consent for `target` as typed with `--allow-stdio`; `None` for an HTTP target or when
+    /// no random key could be made.
     pub fn from_cli_flag(target: &McpTarget) -> Option<LaunchConsent> {
-        target.launch().map(LaunchConsent::approved)
+        target.launch().and_then(LaunchConsent::approved)
     }
 
-    /// Consent for a launch the trust file records as approved.
-    pub(crate) fn approved(launch: &McpLaunch) -> LaunchConsent {
-        LaunchConsent {
-            fingerprint: fingerprint(launch),
-        }
+    /// Consent for a launch the trust file records as approved; `None` without a process key.
+    pub(crate) fn approved(launch: &McpLaunch) -> Option<LaunchConsent> {
+        fingerprint(launch).map(|fingerprint| LaunchConsent { fingerprint })
     }
 
-    /// Whether this consent covers `target`'s command line exactly.
+    /// Whether this consent covers `target`'s command line exactly; never without a process key.
     pub(crate) fn matches(&self, target: &McpTarget) -> bool {
         target
             .launch()
-            .is_some_and(|launch| fingerprint(launch) == self.fingerprint)
+            .and_then(fingerprint)
+            .is_some_and(|f| f == self.fingerprint)
     }
 }
 
@@ -206,15 +206,33 @@ impl fmt::Debug for LaunchConsent {
     }
 }
 
-/// The launch's digest under a key made once per process, so a consent means nothing outside
-/// the process that made it and never carries the install key.
-pub(crate) fn fingerprint(launch: &McpLaunch) -> String {
+#[cfg(test)]
+thread_local! {
+    /// Makes the process key source fail on this thread, as on an OS without randomness.
+    pub(crate) static NO_RANDOMNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The key made once per process for consent fingerprints, or why the OS could not supply one;
+/// without it no consent is made or matched, since a fixed key would be predictable.
+pub(crate) fn process_key() -> Result<&'static LaunchKey, String> {
     static PROCESS_KEY: OnceLock<LaunchKey> = OnceLock::new();
-    // Without OS randomness a fixed key still binds the consent to its command line; the key
-    // only keeps the fingerprint from being worked out ahead of time.
-    let key = PROCESS_KEY
-        .get_or_init(|| LaunchKey::random().unwrap_or_else(|_| LaunchKey::from_bytes([0; 32])));
-    digest(key, launch)
+    #[cfg(test)]
+    if NO_RANDOMNESS.get() {
+        return Err("no random key could be made: randomness is off for this test".into());
+    }
+    if let Some(key) = PROCESS_KEY.get() {
+        return Ok(key);
+    }
+    // A failure stores nothing, so a later call asks the OS again; racing callers keep the
+    // first key stored.
+    let fresh = LaunchKey::random()?;
+    Ok(PROCESS_KEY.get_or_init(|| fresh))
+}
+
+/// The launch's digest under the process key, so a consent means nothing outside the process
+/// that made it and never carries the install key; `None` without a process key.
+pub(crate) fn fingerprint(launch: &McpLaunch) -> Option<String> {
+    process_key().ok().map(|key| digest(key, launch))
 }
 
 /// The install key file beside the trust file at `trust_path`.
@@ -341,6 +359,64 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    /// Runs `body` with this thread's process key source failing.
+    fn without_randomness<R>(body: impl FnOnce() -> R) -> R {
+        NO_RANDOMNESS.set(true);
+        let out = body();
+        NO_RANDOMNESS.set(false);
+        out
+    }
+
+    fn stdio(program: &str) -> McpTarget {
+        use std::time::Duration;
+        let cwd = std::env::temp_dir();
+        let launch = McpLaunch::new(program.to_owned(), Vec::new(), cwd, Vec::new());
+        McpTarget::stdio(launch, Duration::from_secs(1), Duration::from_secs(1))
+    }
+
+    #[test]
+    fn without_randomness_no_consent_is_made_or_matched() {
+        let t = stdio("node");
+        let before = LaunchConsent::from_cli_flag(&t).expect("stdio");
+        without_randomness(|| {
+            assert!(LaunchConsent::from_cli_flag(&t).is_none());
+            assert!(!before.matches(&t));
+        });
+        assert!(before.matches(&t));
+    }
+
+    #[test]
+    fn without_randomness_the_trust_file_gives_no_consent() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut trust = crate::ScriptTrust::empty(dir.path().join("script-trust.json"));
+        let t = stdio("node");
+        trust.approve_launch(dir.path(), &t).unwrap();
+        assert!(trust.launch_consent(dir.path(), &t).is_some());
+        without_randomness(|| assert!(trust.launch_consent(dir.path(), &t).is_none()));
+    }
+
+    // A missing program would fail as Spawn, so the key error proves the spawn never ran.
+    #[tokio::test]
+    async fn without_randomness_connect_refuses_before_spawning() {
+        use crate::{ExecOptions, Executor, McpError, McpOptions};
+        let t = stdio("/nonexistent/apinata-no-such-mcp-server");
+        let consent = LaunchConsent::from_cli_flag(&t).expect("stdio");
+        let exec = Executor::new(ExecOptions::new()).unwrap();
+        NO_RANDOMNESS.set(true);
+        let refused = exec
+            .connect_mcp(&t, McpOptions::new().consent(consent))
+            .await;
+        NO_RANDOMNESS.set(false);
+        let Err(err) = refused else {
+            panic!("a launch without a process key connected");
+        };
+        assert!(matches!(err, McpError::NoLaunchKey { .. }), "{err:?}");
+        assert!(
+            err.to_string().contains("no random key could be made"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn debug_never_shows_env_values() {
         let l = launch("n", &[], "/w", &[("API_TOKEN", "s3cr3t-debug")]);
@@ -361,6 +437,9 @@ mod tests {
         let consent = LaunchConsent::from_cli_flag(&target("a.js")).expect("stdio");
         assert!(consent.matches(&target("a.js")));
         assert!(!consent.matches(&target("b.js")));
-        assert!(!format!("{consent:?}").contains(&fingerprint(target("a.js").launch().unwrap())));
+        assert!(
+            !format!("{consent:?}")
+                .contains(&fingerprint(target("a.js").launch().unwrap()).unwrap())
+        );
     }
 }

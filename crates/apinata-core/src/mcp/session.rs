@@ -18,7 +18,7 @@ use super::client::{
     Logged, Probe, Refuser, Startup, classify_connect, legacy_sse, map_service_error,
 };
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
-use super::launch::McpLaunch;
+use super::launch::{McpLaunch, process_key};
 use super::target::McpTarget;
 use super::types::{
     McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
@@ -281,6 +281,8 @@ async fn connect_stdio(
     launch: &McpLaunch,
     options: McpOptions,
 ) -> Result<McpSession, McpError> {
+    // Without a process key no consent can be checked, so the reason is said instead.
+    process_key().map_err(|message| McpError::NoLaunchKey { message })?;
     if !options.consent.as_ref().is_some_and(|c| c.matches(target)) {
         return Err(McpError::ConsentRequired {
             program: launch.program().to_owned(),
