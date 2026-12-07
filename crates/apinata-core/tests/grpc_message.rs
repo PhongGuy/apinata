@@ -90,3 +90,23 @@ fn other_kinds_are_refused() {
         }
     );
 }
+
+#[test]
+fn debug_output_shows_the_title_but_never_the_message() {
+    let options = ContextOptions::new().sensitive_env_var("who", "s3cr3t-who");
+    let (_d, c, ctx) = open(
+        ROOT,
+        "grpc://h.test:1",
+        "/pkg.Svc/Call",
+        MESSAGES,
+        "",
+        options,
+    );
+    let m = grpc_message(request(&c, "g.yml"), &ctx, 0).expect("first");
+    let shown = format!("{m:?}");
+    assert!(shown.contains("first"), "{shown}");
+    assert!(
+        !shown.contains("s3cr3t-who") && !shown.contains("name"),
+        "{shown}"
+    );
+}

@@ -3005,7 +3005,8 @@ fn grpc_scheme(mut url: String) -> Result<String, ResolveError> {
 /// Prefixes a scheme-less `url` with `http` only when its host is exactly `localhost` (any
 /// case) or `127.0.0.1`, else with `https`, so a bare remote host never goes out in cleartext.
 fn bare_host_scheme(url: String) -> String {
-    let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+    // A backslash ends the authority too: the URL parser reads it as `/` for these schemes.
+    let authority = url.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
     // A bare IPv6 literal never matches, so it takes TLS: the safe side.
     let host = host.rsplit_once(':').map_or(host, |(name, _)| name);

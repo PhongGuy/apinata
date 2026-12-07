@@ -1,5 +1,7 @@
 //! Resolving a gRPC item to its call target: the endpoint, the RPC path and the method type.
 
+use std::fmt;
+
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -24,7 +26,7 @@ const BIN: GeneralPurpose = GeneralPurpose::new(
 );
 
 /// A metadata value as it goes on the wire.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GrpcMetadataValue {
     /// An ASCII value, sent as written.
@@ -34,7 +36,7 @@ pub enum GrpcMetadataValue {
 }
 
 /// One metadata entry of a call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GrpcMetadata {
     /// The name, lowercased.
@@ -44,7 +46,7 @@ pub struct GrpcMetadata {
 }
 
 /// A gRPC item resolved for calling: where the call goes and what it carries.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct GrpcTarget {
     request: ResolvedRequest,
@@ -123,8 +125,62 @@ impl GrpcTarget {
     }
 }
 
+// Debug never prints a metadata value, a message body or a hidden value: a credential or a
+// sensitive variable may sit in any of them, and Debug output ends up in logs and panics.
+impl fmt::Debug for GrpcMetadataValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GrpcMetadataValue::Text(text) => write!(f, "Text(<{} bytes>)", text.len()),
+            GrpcMetadataValue::Binary(bytes) => write!(f, "Binary(<{} bytes>)", bytes.len()),
+        }
+    }
+}
+
+impl fmt::Debug for GrpcMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcMetadata")
+            .field("name", &self.name)
+            .field("value", &self.value)
+            .finish()
+    }
+}
+
+impl fmt::Debug for GrpcTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A sensitive variable may have built the host or the path prefix, so hide both whole.
+        let shown = |part: &str| {
+            if self.request.sensitive_values().is_empty() {
+                part.to_owned()
+            } else {
+                "<redacted>".to_owned()
+            }
+        };
+        let names: Vec<&str> = self.metadata.iter().map(|m| m.name.as_str()).collect();
+        f.debug_struct("GrpcTarget")
+            .field("url", &self.url)
+            .field("tls", &self.tls)
+            .field("origin", &shown(&self.origin))
+            .field("path", &shown(&self.path))
+            .field("method_type", &self.method_type)
+            .field("metadata", &names)
+            .field("left_out", &self.left_out)
+            .field("needs_token", &self.needs_token)
+            .finish()
+    }
+}
+
+impl fmt::Debug for GrpcOutgoing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcOutgoing")
+            .field("title", &self.title)
+            .field("json_bytes", &self.json.len())
+            .field("hidden", &self.hidden.len())
+            .finish()
+    }
+}
+
 /// One saved message resolved for sending, its JSON checked.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct GrpcOutgoing {
     title: String,

@@ -191,3 +191,48 @@ fn shown_metadata_hides_credentials_and_secrets() {
     );
     assert_eq!(get("x-trace").as_deref(), Some("abc"));
 }
+
+#[test]
+fn debug_output_never_shows_a_credential_or_a_secret() {
+    let under = format!(
+        "  metadata:\n{}{}  auth:\n    type: bearer\n    token: b34rer-t0ken\n",
+        row("x-secret", "{{pw}}"),
+        row("x-key-bin", "{{bin}}")
+    );
+    let options = ContextOptions::new()
+        .sensitive_env_var("pw", "s3cr3t-value")
+        .sensitive_env_var("bin", "c2VjcmV0LWJ5dGVz");
+    let (_d, c, ctx) = open(
+        ROOT,
+        "grpc://h.test:1",
+        "/pkg.Svc/Call",
+        &under,
+        "",
+        options,
+    );
+    let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
+    let shown = format!("{t:?} {:?}", t.metadata());
+    for secret in [
+        "b34rer-t0ken",
+        "s3cr3t-value",
+        "c2VjcmV0LWJ5dGVz",
+        "secret-bytes",
+    ] {
+        assert!(!shown.contains(secret), "{secret} in {shown}");
+    }
+    assert!(shown.contains("x-secret"), "{shown}");
+}
+
+#[test]
+fn debug_output_hides_an_origin_or_path_a_secret_reached() {
+    for (url, secret) in [
+        ("grpc://{{host}}:1", "s3cr3t-host.test"),
+        ("grpc://h.test:1/{{host}}", "s3cr3t-host.test"),
+    ] {
+        let options = ContextOptions::new().sensitive_env_var("host", "s3cr3t-host.test");
+        let (_d, c, ctx) = open(ROOT, url, "/pkg.Svc/Call", "", "", options);
+        let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
+        let shown = format!("{t:?}");
+        assert!(!shown.contains(secret), "{url}: {shown}");
+    }
+}

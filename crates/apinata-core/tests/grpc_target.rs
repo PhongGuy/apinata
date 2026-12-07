@@ -83,6 +83,8 @@ fn a_bare_host_is_plaintext_only_for_exactly_localhost_or_127_0_0_1() {
         "mylocalhost:1",
         "api.example.com",
         "[::1]:50051",
+        "evil.test\\@localhost:1",
+        "evil.test\\@127.0.0.1:1",
     ] {
         assert!(endpoint(url).1, "{url} should use TLS");
     }
