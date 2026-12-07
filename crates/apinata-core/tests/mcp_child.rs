@@ -100,6 +100,26 @@ async fn a_server_that_exits_early_names_its_status_and_stderr() {
 }
 
 #[tokio::test]
+async fn an_early_exit_masks_the_secrets_in_its_stderr() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-exit-value");
+    let item = stdio_fixture("exit", &[("API_TOKEN", "{{tok}}")], options);
+    let target = prepare_mcp(&item.file, &item.ctx, item.dir.path()).expect("resolves");
+    let (_state, consent) = approve(&item, &target);
+    let err = bounded(mcp_exec().connect_mcp(&target, McpOptions::new().consent(consent)))
+        .await
+        .expect_err("exited");
+    let McpError::Exited { stderr, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        stderr.contains("boom: missing config file, token "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("s3cr3t-exit-value"), "{stderr}");
+    assert!(!err.to_string().contains("s3cr3t-exit-value"), "{err}");
+}
+
+#[tokio::test]
 async fn a_missing_program_fails_to_spawn_and_names_it() {
     let it = mcp_item(
         ROOT,

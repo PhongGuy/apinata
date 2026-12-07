@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use crate::mcp::event::{McpDirection, McpEventKind, McpLog};
 use crate::mcp::launch::McpLaunch;
 use crate::mcp::types::McpError;
+use crate::session_log::cap_bytes_of;
 
 /// The longest stdout line kept; a longer one is dropped with a log row.
 pub(crate) const MAX_LINE: usize = 16 << 20;
@@ -203,19 +204,25 @@ pub(crate) fn spawn(
     Ok((transport, guard))
 }
 
-/// Records each stderr line, cut to `STDERR_LINE`, as a `Stderr` row and keeps the last
-/// `STDERR_TAIL`. Past `STDERR_LINES` or `STDERR_BYTES` it records one `Error` row and then
-/// only drains the pipe, so the child never blocks on a full one.
+/// Records each stderr line, masked and then cut to `STDERR_LINE`, as a `Stderr` row and
+/// keeps the last `STDERR_TAIL`. Past `STDERR_LINES` or `STDERR_BYTES` it records one `Error`
+/// row and then only drains the pipe, so the child never blocks on a full one.
 async fn pump_stderr<R: AsyncRead + Unpin + Send>(read: R, log: Arc<McpLog>, tail: StderrTail) {
-    let mut reader = LineReader::new(read, STDERR_LINE);
+    // Read enough past the cut for a secret that starts before it to be masked whole; a
+    // longer one is still trimmed by the cut, which masks before it cuts.
+    let mask = log.mask();
+    let reach = mask.longest_form().max(mask.longest_listing());
+    let mut reader = LineReader::new(read, STDERR_LINE + reach.saturating_mul(4) + 4);
     let (mut lines, mut bytes, mut full) = (0usize, 0usize, false);
     loop {
-        match reader.read_line().await {
+        let total = match reader.read_line().await {
             Ok(LineRead::Eof) | Err(_) => return,
-            Ok(LineRead::Line | LineRead::Oversized | LineRead::Tail) => {}
-        }
-        let size = reader.line.len() as u64;
-        let text = String::from_utf8_lossy(trim_line(&reader.line)).into_owned();
+            Ok(LineRead::Line | LineRead::Tail) => None,
+            Ok(LineRead::Oversized { total }) => Some(total),
+        };
+        let line = trim_line(&reader.line);
+        let total = total.unwrap_or(line.len());
+        let (text, _) = cap_bytes_of(&log.mask(), line, STDERR_LINE, total as u64);
         reader.line.clear();
         if text.is_empty() {
             continue;
@@ -241,7 +248,12 @@ async fn pump_stderr<R: AsyncRead + Unpin + Send>(read: R, log: Arc<McpLog>, tai
             log.record(McpDirection::Info, McpEventKind::Error, note, 0);
             continue;
         }
-        log.record(McpDirection::Incoming, McpEventKind::Stderr, text, size);
+        log.record(
+            McpDirection::Incoming,
+            McpEventKind::Stderr,
+            text,
+            total as u64,
+        );
     }
 }
 
@@ -255,12 +267,13 @@ fn trim_line(line: &[u8]) -> &[u8] {
 }
 
 /// A newline-delimited reader whose line never grows past a cap. The partial line and the
-/// discard flag live here so a cancelled read resumes; the caller clears `line` after each
-/// outcome.
+/// length of one being skipped live here so a cancelled read resumes; the caller clears
+/// `line` after each outcome.
 struct LineReader<R> {
     read: BufReader<R>,
     line: Vec<u8>,
-    discarding: bool,
+    /// The full length so far of a line past the cap, whose rest is being skipped.
+    over: Option<usize>,
     max: usize,
 }
 
@@ -268,8 +281,11 @@ struct LineReader<R> {
 enum LineRead {
     /// `line` holds a whole line with its newline.
     Line,
-    /// The line passed the cap: `line` holds its first `max` bytes and the rest is skipped.
-    Oversized,
+    /// The line passed the cap: `line` holds its first `max` bytes, the rest was skipped, and
+    /// `total` is its length without the newline.
+    Oversized {
+        total: usize,
+    },
     /// The stream ended after a last line with no newline, which `line` holds.
     Tail,
     Eof,
@@ -280,7 +296,7 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
         LineReader {
             read: BufReader::new(read),
             line: Vec::new(),
-            discarding: false,
+            over: None,
             max,
         }
     }
@@ -291,28 +307,31 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
         loop {
             let available = self.read.fill_buf().await?;
             if available.is_empty() {
-                return Ok(match self.line.is_empty() {
-                    true => LineRead::Eof,
-                    false => LineRead::Tail,
+                return Ok(match self.over.take() {
+                    Some(total) => LineRead::Oversized { total },
+                    None if self.line.is_empty() => LineRead::Eof,
+                    None => LineRead::Tail,
                 });
             }
             let newline = available.iter().position(|b| *b == b'\n');
+            let content = newline.unwrap_or(available.len());
             let take = newline.map_or(available.len(), |at| at + 1);
-            let outcome = if self.discarding {
-                self.discarding = newline.is_none();
-                None
+            if let Some(total) = self.over.as_mut() {
+                *total += content;
             } else if self.line.len().saturating_add(take) > self.max {
-                let room = self.max.saturating_sub(self.line.len());
+                let before = self.line.len();
+                let room = self.max.saturating_sub(before);
                 self.line.extend_from_slice(&available[..room]);
-                self.discarding = newline.is_none();
-                Some(LineRead::Oversized)
+                self.over = Some(before + content);
             } else {
                 self.line.extend_from_slice(&available[..take]);
-                newline.map(|_| LineRead::Line)
-            };
+            }
             self.read.consume(take);
-            if let Some(outcome) = outcome {
-                return Ok(outcome);
+            if newline.is_some() {
+                return Ok(match self.over.take() {
+                    Some(total) => LineRead::Oversized { total },
+                    None => LineRead::Line,
+                });
             }
         }
     }
@@ -369,7 +388,7 @@ where
             let tail = match self.read.read_line().await {
                 Ok(LineRead::Line) => false,
                 Ok(LineRead::Tail) => true,
-                Ok(LineRead::Oversized) => {
+                Ok(LineRead::Oversized { .. }) => {
                     self.read.line.clear();
                     let note = format!("a stdout line over {} bytes was dropped", self.read.max);
                     self.log
@@ -507,6 +526,29 @@ mod tests {
             .map(|e| e.data)
             .collect();
         assert_eq!(rows, ["first", "last words, no newline"]);
+    }
+
+    #[tokio::test]
+    async fn a_secret_on_the_stderr_cut_is_masked_before_the_line_is_cut() {
+        let log = Arc::new(McpLog::new(100, 1 << 20));
+        let secret = "s3cr3t-on-the-cut-value";
+        log.learn(&[secret.to_owned()]);
+        let tail = StderrTail::default();
+        let line = format!("{}{secret} and more\n", "a".repeat(STDERR_LINE - 6));
+        pump_stderr(line.as_bytes(), Arc::clone(&log), Arc::clone(&tail)).await;
+        let rows: Vec<String> = log
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|e| e.kind == McpEventKind::Stderr)
+            .map(|e| e.data)
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let kept: Vec<String> = tail.lock().unwrap().iter().cloned().collect();
+        assert_eq!(kept.len(), 1);
+        for text in rows.iter().chain(&kept) {
+            assert!(!text.contains("s3cr3t"), "{}", &text[text.len() - 80..]);
+        }
     }
 
     #[test]

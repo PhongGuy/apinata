@@ -162,7 +162,7 @@ impl ServerHandler for StdioFixture {
                 "ok".to_owned()
             }
             "hang" => {
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
                 "woke".to_owned()
             }
             "stderr_flood" => {
@@ -192,11 +192,15 @@ fn serve_mcp_over_stdio() {
     }
     match mode.as_str() {
         "sleep" => {
-            std::thread::sleep(Duration::from_secs(120));
+            std::thread::sleep(Duration::from_secs(60));
             return;
         }
         "exit" => {
-            let _ = writeln!(std::io::stderr(), "boom: missing config file");
+            let token = std::env::var("API_TOKEN").unwrap_or_default();
+            let _ = writeln!(
+                std::io::stderr(),
+                "boom: missing config file, token {token}"
+            );
             std::process::exit(3);
         }
         "garbage" => {
@@ -230,6 +234,6 @@ fn serve_mcp_over_stdio() {
     });
     // A server that ignores the end of its input, for the bounded-close test.
     if mode == "stubborn" {
-        std::thread::sleep(Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_secs(60));
     }
 }

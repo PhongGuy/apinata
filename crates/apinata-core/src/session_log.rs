@@ -9,6 +9,7 @@ mod retained;
 #[cfg(test)]
 mod test_support;
 
+pub(crate) use cap::cap_bytes_of;
 pub(crate) use hold::{HoldGuard, SendHold};
 pub use redact::SecretMask;
 pub(crate) use retained::Logged;
