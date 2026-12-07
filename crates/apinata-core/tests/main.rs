@@ -271,6 +271,8 @@ mod graphql_variable_hover;
 mod grpc_corpus;
 mod grpc_edit;
 mod grpc_load;
+mod grpc_snapshot;
+mod grpc_walkers;
 mod host_overrides;
 mod ignore_open;
 mod ignore_reload;
