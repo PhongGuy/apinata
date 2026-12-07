@@ -1731,7 +1731,7 @@ pub(crate) fn raw_headers(req: &RequestFile, defaults: &Defaults<'_>) -> Vec<(St
                 .iter()
                 .filter_map(|block| block.get("headers")),
         )
-        .chain(req.document().get(&[req.root_key(), "headers"]));
+        .chain(req.document().get(&[req.root_key(), req.headers_key()]));
     let mut raw = Vec::new();
     for rows in layers {
         merge_raw_headers(&mut raw, rows);

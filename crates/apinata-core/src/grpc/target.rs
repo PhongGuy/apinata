@@ -1,5 +1,8 @@
 //! Resolving a gRPC item to its call target: the endpoint, the RPC path and the method type.
 
+use base64::Engine as _;
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use url::Url;
 
 use crate::context::VarContext;
@@ -7,9 +10,35 @@ use crate::error::ResolveError;
 use crate::grpc_edit::GrpcMethodType;
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{ResolvedRequest, prepare_unchecked, resolve_prepared};
+use crate::resolve::{ResolvedRequest, expand_text, prepare_unchecked, resolve_prepared};
 use crate::session_log::Redactor;
 use crate::ws::target::hidden_values;
+
+/// Standard base64 that reads a `-bin` value with or without its padding.
+const BIN: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// A metadata value as it goes on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GrpcMetadataValue {
+    /// An ASCII value, sent as written.
+    Text(String),
+    /// The decoded bytes of a `-bin` entry.
+    Binary(Vec<u8>),
+}
+
+/// One metadata entry of a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrpcMetadata {
+    /// The name, lowercased.
+    pub name: String,
+    /// The value to send.
+    pub value: GrpcMetadataValue,
+}
 
 /// A gRPC item resolved for calling: where the call goes and what it carries.
 #[derive(Debug, Clone)]
@@ -21,6 +50,8 @@ pub struct GrpcTarget {
     origin: String,
     path: String,
     method_type: Option<GrpcMethodType>,
+    metadata: Vec<GrpcMetadata>,
+    left_out: Vec<String>,
 }
 
 impl GrpcTarget {
@@ -54,6 +85,33 @@ impl GrpcTarget {
     pub fn hidden_values(&self) -> Vec<String> {
         hidden_values(&self.request)
     }
+
+    /// The metadata to send: inherited and own entries with lowercased names, auth included.
+    pub fn metadata(&self) -> &[GrpcMetadata] {
+        &self.metadata
+    }
+
+    /// The metadata as shown: credential entries and secret values redacted, binary values
+    /// as base64.
+    pub fn shown_metadata(&self) -> Vec<(String, String)> {
+        let redactor = Redactor::new(&self.hidden_values());
+        self.metadata
+            .iter()
+            .map(|m| {
+                let value = match &m.value {
+                    GrpcMetadataValue::Text(text) => text.clone(),
+                    GrpcMetadataValue::Binary(bytes) => BIN.encode(bytes),
+                };
+                (m.name.clone(), redactor.redact_header(&m.name, &value))
+            })
+            .collect()
+    }
+
+    /// Reserved names inherited from a folder or the collection, lowercased, which the call
+    /// leaves out.
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
+    }
 }
 
 /// Resolves a gRPC item to its call target, offline.
@@ -61,7 +119,9 @@ impl GrpcTarget {
 /// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::GrpcNoMethod`] or
 /// [`ResolveError::GrpcInvalidMethod`] for the method, [`ResolveError::GrpcLocalSocket`] for a
 /// unix socket or named pipe address, [`ResolveError::InvalidUrl`] for another scheme, a query
-/// or a fragment, and with the errors of [`resolve`](crate::resolve) otherwise.
+/// or a fragment, [`ResolveError::GrpcReservedMetadata`] and
+/// [`ResolveError::GrpcBinaryMetadata`] for the item's metadata, and with the errors of
+/// [`resolve`](crate::resolve) otherwise.
 pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget, ResolveError> {
     if file.kind() != RequestKind::Grpc {
         return Err(ResolveError::NotGrpc { kind: file.kind() });
@@ -78,14 +138,59 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         return Err(ResolveError::InvalidUrl { url });
     }
     let prefix = parsed.path().trim_end_matches('/');
+    let (metadata, left_out) = call_metadata(file, vars, &request)?;
     Ok(GrpcTarget {
         tls: parsed.scheme() == "https",
         origin: parsed.origin().ascii_serialization(),
         path: format!("{prefix}{method}"),
         method_type: file.grpc_method_type(),
+        metadata,
+        left_out,
         url,
         request,
     })
+}
+
+/// The call's metadata from the resolved headers, and the inherited reserved names left out.
+///
+/// A reserved name the item sets itself is refused; one inherited is dropped, so a header an
+/// HTTP-minded collection sets never blocks a call.
+fn call_metadata(
+    file: &RequestFile,
+    vars: &VarContext,
+    request: &ResolvedRequest,
+) -> Result<(Vec<GrpcMetadata>, Vec<String>), ResolveError> {
+    for row in file.headers().into_iter().filter(|row| row.enabled) {
+        let name = expand_text(file, vars, &row.name)?.0.to_ascii_lowercase();
+        if is_reserved(&name) {
+            return Err(ResolveError::GrpcReservedMetadata { name });
+        }
+    }
+    let mut metadata = Vec::new();
+    let mut left_out = Vec::new();
+    for (name, value) in request.headers() {
+        let name = name.to_ascii_lowercase();
+        if is_reserved(&name) {
+            left_out.push(name);
+            continue;
+        }
+        let value = if name.ends_with("-bin") {
+            match BIN.decode(value) {
+                Ok(bytes) => GrpcMetadataValue::Binary(bytes),
+                Err(_) => return Err(ResolveError::GrpcBinaryMetadata { name }),
+            }
+        } else {
+            GrpcMetadataValue::Text(value.clone())
+        };
+        metadata.push(GrpcMetadata { name, value });
+    }
+    Ok((metadata, left_out))
+}
+
+/// Whether the transport owns `name` (lowercased): the content type, `te`, every `grpc-`
+/// name and the HTTP/2 pseudo-headers.
+fn is_reserved(name: &str) -> bool {
+    name == "content-type" || name == "te" || name.starts_with("grpc-") || name.starts_with(':')
 }
 
 /// The method as `/package.Service/Method`, its leading `/` optional as written; never

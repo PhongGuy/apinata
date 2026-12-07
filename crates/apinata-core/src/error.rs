@@ -192,6 +192,18 @@ pub enum ResolveError {
     /// The gRPC URL names a unix socket or a named pipe, which calls cannot reach yet.
     #[error("unix socket and named pipe addresses aren't supported on gRPC requests yet")]
     GrpcLocalSocket,
+    /// The gRPC item sets metadata the transport owns.
+    #[error("`{name}` is reserved and cannot be set as gRPC metadata")]
+    GrpcReservedMetadata {
+        /// The metadata name, lowercased.
+        name: String,
+    },
+    /// A `-bin` metadata value is not base64.
+    #[error("`{name}` ends in -bin, so its value must be base64")]
+    GrpcBinaryMetadata {
+        /// The metadata name, lowercased.
+        name: String,
+    },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
     UnsupportedBody {
