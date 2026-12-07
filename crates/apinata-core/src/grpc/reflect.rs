@@ -18,17 +18,27 @@ use tonic_reflection::pb::v1::{ServerReflectionRequest, ServerReflectionResponse
 use crate::cancel::CancelHandle;
 use crate::execute::Executor;
 use crate::grpc::event::grpc_status_name;
-use crate::grpc::schema::{GrpcSchema, GrpcSchemaError};
+use crate::grpc::schema::{GrpcSchema, GrpcSchemaError, MAX_FILES};
 use crate::grpc::session::add_metadata;
 use crate::grpc::source::{Kind, SchemaSource};
 use crate::grpc::target::GrpcTarget;
 use crate::grpc::transport::ExecService;
+use crate::hidden_char::is_hidden_char;
 
 const V1: &str = "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo";
 const V1ALPHA: &str = "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
 
 /// The largest reflection answer accepted.
 const MAX_REPLY: usize = 4 << 20;
+
+/// The most descriptor bytes one walk takes in, resends included.
+pub(crate) const MAX_BYTES: u64 = 16 << 20;
+
+/// The most services a listing may name once reflection's own are left out.
+pub(crate) const MAX_SERVICES: usize = 1000;
+
+/// The most characters of a server's own text kept in a reflection failure.
+const MAX_SERVER_TEXT: usize = 300;
 
 /// The gRPC code a reflection `ErrorResponse` uses for a method it does not offer.
 const UNIMPLEMENTED: i32 = Code::Unimplemented as i32;
@@ -138,18 +148,25 @@ async fn reflect(
         _ => return Err(unexpected().into()),
     };
 
+    // Each kept service costs one request, so a long listing is refused before any is asked.
+    let services: Vec<String> = services
+        .into_iter()
+        .map(|s| s.name)
+        .filter(|name| !name.starts_with("grpc.reflection."))
+        .collect();
+    if services.len() > MAX_SERVICES {
+        return Err(GrpcSchemaError::TooManyServices { max: MAX_SERVICES }.into());
+    }
+
     let mut walk = Walker {
         sender,
         replies,
         timeout,
+        received: 0,
         files: Vec::new(),
         held: HashMap::new(),
     };
-    for service in services
-        .into_iter()
-        .map(|s| s.name)
-        .filter(|name| !name.starts_with("grpc.reflection."))
-    {
+    for service in services {
         match walk
             .ask(MessageRequest::FileContainingSymbol(service.clone()))
             .await?
@@ -203,6 +220,8 @@ struct Walker {
     sender: mpsc::Sender<ServerReflectionRequest>,
     replies: Streaming<ServerReflectionResponse>,
     timeout: Duration,
+    /// Descriptor bytes taken in so far, identical resends included.
+    received: u64,
     files: Vec<FileDescriptorProto>,
     held: HashMap<String, Vec<u8>>,
 }
@@ -225,8 +244,12 @@ impl Walker {
     }
 
     /// Holds one encoded file; an identical resend is dropped, other bytes under a held name
-    /// are a duplicate.
+    /// are a duplicate. Every byte counts toward the walk's cap, so resends cannot loop free.
     fn take(&mut self, bytes: Vec<u8>) -> Result<(), GrpcSchemaError> {
+        self.received = self.received.saturating_add(bytes.len() as u64);
+        if self.received > MAX_BYTES {
+            return Err(GrpcSchemaError::TooLarge { max: MAX_BYTES });
+        }
         let file = FileDescriptorProto::decode(bytes.as_slice()).map_err(|e| {
             GrpcSchemaError::Descriptor {
                 message: e.to_string(),
@@ -237,6 +260,9 @@ impl Walker {
             Some(_) => Err(GrpcSchemaError::Duplicate {
                 file: file.name().to_owned(),
             }),
+            None if self.held.len() >= MAX_FILES => {
+                Err(GrpcSchemaError::TooManyFiles { max: MAX_FILES })
+            }
             None => {
                 self.held.insert(file.name().to_owned(), bytes);
                 self.files.push(file);
@@ -271,7 +297,18 @@ fn answer(reply: Option<ServerReflectionResponse>) -> Result<MessageResponse, Gr
         .ok_or_else(|| failed("the server ended reflection without an answer".to_owned()))
 }
 
+/// A reflection failure carrying `message`, which may hold a server's own text: it is cut to
+/// a few hundred characters and every hidden or control character becomes a space.
 fn failed(message: String) -> GrpcSchemaError {
+    let mut chars = message.chars();
+    let mut message: String = chars
+        .by_ref()
+        .take(MAX_SERVER_TEXT)
+        .map(|c| if is_hidden_char(c) { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        message.push('\u{2026}');
+    }
     GrpcSchemaError::Reflection { message }
 }
 

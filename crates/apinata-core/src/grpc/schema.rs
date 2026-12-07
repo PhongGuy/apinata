@@ -78,6 +78,18 @@ pub enum GrpcSchemaError {
         /// The cap.
         max: usize,
     },
+    /// The schema's files are larger in total than allowed.
+    #[error("the schema's files are larger than {} MiB in total", max >> 20)]
+    TooLarge {
+        /// The cap in bytes.
+        max: u64,
+    },
+    /// The server lists more services than allowed.
+    #[error("the server lists more than {max} services")]
+    TooManyServices {
+        /// The cap.
+        max: usize,
+    },
     /// A file imports a file the schema does not hold.
     #[error("the schema has no file `{file}`")]
     MissingFile {
