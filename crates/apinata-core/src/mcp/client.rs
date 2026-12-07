@@ -250,3 +250,57 @@ pub(crate) fn map_service_error(e: ServiceError, closed: bool, mask: &Redactor) 
         },
     }
 }
+
+/// What the older HTTP+SSE transport probe found.
+pub(crate) enum Probe {
+    Legacy,
+    NotLegacy,
+    OutOfTime,
+}
+
+/// The most of the probe's stream read while waiting for its first event.
+const PROBE_BYTES: usize = 4 << 10;
+
+/// GETs `url` asking for an event stream with the item's headers, until `deadline`, and reports
+/// whether the first event is the old transport's `endpoint` announcement.
+pub(crate) async fn legacy_sse(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &reqwest::header::HeaderMap,
+    deadline: tokio::time::Instant,
+) -> Probe {
+    // A legacy server holds the stream open, so the probe stops at the first event rather than
+    // reading to the end; any failure on the way simply means it is not that server.
+    let probe = async {
+        let mut response = client
+            .get(url)
+            .headers(headers.clone())
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .send()
+            .await
+            .ok()?;
+        let streams = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(crate::sse::is_event_stream);
+        if !response.status().is_success() || !streams {
+            return Some(false);
+        }
+        let mut parser = crate::sse::SseParser::with_max_line(PROBE_BYTES);
+        let mut read = 0;
+        while read < PROBE_BYTES {
+            let chunk = response.chunk().await.ok()??;
+            read += chunk.len();
+            if let Some(first) = parser.push(&chunk).into_iter().next() {
+                return Some(first.event.as_deref() == Some("endpoint"));
+            }
+        }
+        Some(false)
+    };
+    match tokio::time::timeout_at(deadline, probe).await {
+        Err(_) => Probe::OutOfTime,
+        Ok(Some(true)) => Probe::Legacy,
+        Ok(_) => Probe::NotLegacy,
+    }
+}

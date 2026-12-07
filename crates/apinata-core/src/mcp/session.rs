@@ -13,7 +13,9 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{RoleClient, ServiceExt as _};
 use tokio::time::Instant;
 
-use super::client::{Logged, Refuser, Startup, classify_connect, map_service_error};
+use super::client::{
+    Logged, Probe, Refuser, Startup, classify_connect, legacy_sse, map_service_error,
+};
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::target::McpTarget;
 use super::types::{
@@ -182,7 +184,8 @@ impl Executor {
     ///
     /// Fails with [`McpError::ReservedHeader`] before any I/O for a header the transport owns,
     /// [`McpError::Exec`] when the route is refused, [`McpError::OAuthRequired`] for a bearer
-    /// 401, [`McpError::TimedOut`] past the connect timeout and [`McpError::Connect`] otherwise.
+    /// 401, [`McpError::LegacySse`] for an HTTP+SSE server, [`McpError::TimedOut`] past the
+    /// connect timeout and [`McpError::Connect`] otherwise.
     pub async fn connect_mcp(
         &self,
         target: &McpTarget,
@@ -215,12 +218,13 @@ impl Executor {
             0,
         );
         let client = self.mcp_client(target.request()).await?;
+        let headers = transport_headers(rows)?;
         let config = StreamableHttpClientTransportConfig::with_uri(target.request().url())
-            .custom_headers(transport_headers(rows)?)
+            .custom_headers(headers.clone())
             .max_json_response_size(MAX_MESSAGE)
             .max_sse_event_size(MAX_MESSAGE)
             .reinit_on_expired_session(false);
-        let transport = StreamableHttpClientTransport::with_client(client, config);
+        let transport = StreamableHttpClientTransport::with_client(client.clone(), config);
         let logged = Logged::new(transport, Arc::clone(&log));
         let refuser = Refuser::new(Arc::clone(&log));
         let timed_out = || McpError::TimedOut {
@@ -229,15 +233,25 @@ impl Executor {
         let service = match tokio::time::timeout_at(deadline, refuser.serve(logged)).await {
             Err(_) => return Err(timed_out()),
             Ok(Ok(service)) => service,
-            // The older transport's probe has not landed, so a possible legacy server fails
-            // with what initialize reported.
+            // A refusal that an HTTP+SSE server would give is probed for that server with
+            // whatever is left of the same deadline.
             Ok(Err(e)) => match classify_connect(&e, target.url(), &log.mask()) {
                 Startup::Failed(err) => return Err(err),
                 Startup::MaybeLegacy(message) => {
-                    return Err(McpError::Connect {
-                        url: target.url().to_owned(),
-                        message,
-                    });
+                    let headers = headers.into_iter().collect();
+                    return Err(
+                        match legacy_sse(&client, target.request().url(), &headers, deadline).await
+                        {
+                            Probe::Legacy => McpError::LegacySse {
+                                url: target.url().to_owned(),
+                            },
+                            Probe::NotLegacy => McpError::Connect {
+                                url: target.url().to_owned(),
+                                message,
+                            },
+                            Probe::OutOfTime => timed_out(),
+                        },
+                    );
                 }
             },
         };

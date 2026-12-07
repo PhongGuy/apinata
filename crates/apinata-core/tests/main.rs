@@ -367,6 +367,7 @@ mod list_items;
 mod load;
 mod mcp_calls;
 mod mcp_edit;
+mod mcp_failures;
 mod mcp_load;
 mod mcp_session;
 mod mcp_snapshot;
