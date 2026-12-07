@@ -1,3 +1,13 @@
-//! gRPC items: resolving an item to its call target.
+//! gRPC items: resolving an item to its call target, its schema, its message codec and its
+//! call log.
 
+#[cfg(test)]
+#[path = "../../tests/common/grpc_server.rs"]
+pub(crate) mod test_server;
+
+pub(crate) mod codec;
+pub(crate) mod event;
+pub(crate) mod schema;
+pub(crate) mod session;
 pub(crate) mod target;
+pub(crate) mod transport;

@@ -48,6 +48,7 @@ fn key() -> ClientKey {
         insecure: false,
         http_version: crate::HttpVersionPolicy::default(),
         unix_socket: None,
+        grpc: None,
     }
 }
 

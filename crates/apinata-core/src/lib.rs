@@ -261,6 +261,9 @@ pub use graphql_variables::{
     VariableCompletion, VariableCompletionKind, VariableDefinition, VariableHover,
     variable_completions, variable_definitions, variable_hover,
 };
+pub use grpc::event::{GrpcBatch, GrpcEvent, GrpcEventKind, grpc_status_name};
+pub use grpc::schema::{GrpcSchema, GrpcSchemaError};
+pub use grpc::session::{GrpcError, GrpcOptions, GrpcSession, GrpcState};
 pub use grpc::target::{
     GrpcMetadata, GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, prepare_grpc,
 };

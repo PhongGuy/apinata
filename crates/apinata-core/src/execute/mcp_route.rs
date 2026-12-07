@@ -69,6 +69,7 @@ impl Executor {
                 .or(req.http_version())
                 .unwrap_or(self.http_version),
             unix_socket: socket.as_ref().map(uds::SocketTarget::path),
+            grpc: None,
         };
         // Built fresh rather than pooled: rmcp owns it for the session, and redirects stay off,
         // so every request goes to the URL judged above.

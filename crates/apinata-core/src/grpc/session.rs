@@ -1,0 +1,542 @@
+//! The handle a shell holds on a live gRPC call, and the task that runs the call.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
+use prost::Message as _;
+use prost_reflect::{DynamicMessage, MessageDescriptor};
+use tokio::sync::{mpsc, watch};
+use tonic::client::Grpc;
+use tonic::metadata::{AsciiMetadataValue, BinaryMetadataValue, MetadataKey, MetadataMap};
+
+use crate::context::VarContext;
+use crate::error::ResolveError;
+use crate::execute::{ExecError, Executor};
+use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json};
+use crate::grpc::event::{GrpcBatch, GrpcEventKind, GrpcLog, grpc_status_name};
+use crate::grpc::schema::GrpcSchema;
+use crate::grpc::target::{GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message};
+use crate::grpc::transport::ExecService;
+use crate::request::RequestFile;
+use crate::resolve::redact_url;
+use crate::session_log::Redactor;
+use crate::ws::event::{RING_BYTES, RING_EVENTS};
+
+/// The largest reply message a call accepts.
+const MAX_REPLY: usize = 4 << 20;
+
+/// How many sent messages may wait for the connection before a send waits too.
+const OUTBOX: usize = 16;
+
+/// What a call is checked against, and how much of its event log is kept.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct GrpcOptions {
+    schema: GrpcSchema,
+    max_events: usize,
+    max_bytes: usize,
+}
+
+impl GrpcOptions {
+    /// Calls against `schema`, keeping 10,000 events or 32 MiB.
+    pub fn new(schema: GrpcSchema) -> GrpcOptions {
+        GrpcOptions {
+            schema,
+            max_events: RING_EVENTS,
+            max_bytes: RING_BYTES,
+        }
+    }
+
+    /// Keeps at most `max_events` events and `max_bytes` bytes of them.
+    pub fn ring(mut self, max_events: usize, max_bytes: usize) -> GrpcOptions {
+        self.max_events = max_events;
+        self.max_bytes = max_bytes;
+        self
+    }
+}
+
+/// Where a call is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GrpcState {
+    /// Messages can still be sent.
+    Open,
+    /// The request stream is closed; replies may still arrive.
+    HalfClosed,
+    /// The call is over.
+    Ended,
+}
+
+/// Why a call could not start or a message could not be sent.
+#[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
+pub enum GrpcError {
+    /// The schema has no such method.
+    #[error("the schema has no method {method}")]
+    UnknownMethod {
+        /// The method as `/package.Service/Method`.
+        method: String,
+    },
+    /// A metadata name or value cannot go on the wire.
+    #[error("`{name}` is not valid gRPC metadata")]
+    InvalidMetadata {
+        /// The metadata name.
+        name: String,
+    },
+    /// The request stream is closed.
+    #[error("the request stream is closed, so no more messages can be sent")]
+    HalfClosed,
+    /// The call is over.
+    #[error("the gRPC call has ended")]
+    Ended,
+    /// The message did not fit the method's input type; the text is masked.
+    #[error("{message}")]
+    Message {
+        /// Why, with every sensitive value masked.
+        message: String,
+    },
+    /// The message could not be resolved.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+}
+
+/// The state the call task writes and the handle reads.
+struct Shared {
+    log: Mutex<GrpcLog>,
+    state: Mutex<GrpcState>,
+    /// Bumped on every record and state change, so waiters wake.
+    version: watch::Sender<u64>,
+    /// Every sensitive value the target or a message has carried.
+    hidden: Mutex<Vec<String>>,
+    /// The mask built from `hidden`, swapped whole so masking never holds a lock.
+    mask: Mutex<Arc<Redactor>>,
+}
+
+impl Shared {
+    fn new(options: &GrpcOptions) -> Arc<Shared> {
+        Arc::new(Shared {
+            log: Mutex::new(GrpcLog::new(options.max_events, options.max_bytes)),
+            state: Mutex::new(GrpcState::Open),
+            version: watch::Sender::new(0),
+            hidden: Mutex::new(Vec::new()),
+            mask: Mutex::new(Arc::new(Redactor::none())),
+        })
+    }
+
+    /// Adds `values` (empties skipped, duplicates ignored) to what every later event is masked with.
+    fn learn(&self, values: &[String]) {
+        let mut hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = hidden.len();
+        for value in values {
+            if !value.is_empty() && !hidden.contains(value) {
+                hidden.push(value.clone());
+            }
+        }
+        if hidden.len() != before {
+            let mask = Arc::new(Redactor::new(&hidden));
+            *self.mask.lock().unwrap_or_else(PoisonError::into_inner) = mask;
+        }
+    }
+
+    fn mask(&self) -> Arc<Redactor> {
+        Arc::clone(&self.mask.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Records an event stamped now and returns its seq; `None` once the call has ended.
+    /// `last` marks the terminal event, after which nothing more is kept.
+    fn record(&self, kind: GrpcEventKind, data: &str, size: u64, last: bool) -> Option<u64> {
+        // Mask before the log cuts the display, so a secret on the cut is never half shown.
+        let mask = self.mask();
+        let shown = |metadata: Vec<(String, String)>| -> Vec<(String, String)> {
+            metadata
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = mask.redact_header(&name, &value);
+                    (name, value)
+                })
+                .collect()
+        };
+        let kind = match kind {
+            GrpcEventKind::Headers { metadata } => GrpcEventKind::Headers {
+                metadata: shown(metadata),
+            },
+            GrpcEventKind::Trailers {
+                status,
+                message,
+                metadata,
+            } => GrpcEventKind::Trailers {
+                status,
+                message: mask.redact(&message),
+                metadata: shown(metadata),
+            },
+            other => other,
+        };
+        let seq = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(SystemTime::now(), kind, mask.redact(data), size, last);
+        if seq.is_some() {
+            self.bump();
+        }
+        seq
+    }
+
+    /// Moves to `state`; `Ended` is final.
+    fn set_state(&self, state: GrpcState) {
+        let mut now = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *now != GrpcState::Ended {
+            *now = state;
+        }
+        drop(now);
+        self.bump();
+    }
+
+    fn state(&self) -> GrpcState {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bump(&self) {
+        self.version.send_modify(|v| *v = v.wrapping_add(1));
+    }
+}
+
+/// The request stream's sending end and the count of messages sent through it.
+struct Outbox {
+    sender: Option<mpsc::Sender<DynamicMessage>>,
+    sent: u64,
+}
+
+/// A live gRPC call: send messages, close the request stream, and read its event log.
+/// Dropping the handle ends the call.
+#[non_exhaustive]
+pub struct GrpcSession {
+    shared: Arc<Shared>,
+    outbox: tokio::sync::Mutex<Outbox>,
+    changes: tokio::sync::Mutex<watch::Receiver<u64>>,
+    file: RequestFile,
+    input: MessageDescriptor,
+    streams_input: bool,
+    task: tokio::task::AbortHandle,
+}
+
+impl std::fmt::Debug for GrpcSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrpcSession")
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for GrpcSession {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Executor {
+    /// Opens `target`'s method from `options`' schema and returns without waiting for the
+    /// connection, which runs in its own task. The log starts with `Connecting` (data: the
+    /// shown URL, a space and the method).
+    ///
+    /// Fails with [`GrpcError::UnknownMethod`] when the schema lacks the method and
+    /// [`GrpcError::InvalidMetadata`] when a metadata entry cannot go on the wire; nothing
+    /// is sent then.
+    pub async fn call_grpc(
+        &self,
+        target: &GrpcTarget,
+        options: GrpcOptions,
+    ) -> Result<GrpcSession, GrpcError> {
+        let method =
+            options
+                .schema
+                .method(target.rpc())
+                .ok_or_else(|| GrpcError::UnknownMethod {
+                    method: target.rpc().to_owned(),
+                })?;
+        let path =
+            http::uri::PathAndQuery::try_from(target.path()).map_err(|_| GrpcError::Message {
+                message: "the call's path is not a valid HTTP/2 path".to_owned(),
+            })?;
+        // The request stream reads the handle's queue; dropping the sender half-closes it.
+        let (sender, queue) = mpsc::channel::<DynamicMessage>(OUTBOX);
+        let messages = futures_util::stream::unfold(queue, |mut queue| async move {
+            queue.recv().await.map(|message| (message, queue))
+        });
+        let mut request = tonic::Request::new(messages);
+        add_metadata(request.metadata_mut(), target)?;
+
+        let shared = Shared::new(&options);
+        shared.learn(&target.hidden_values());
+        let shown = format!("{} {}", target.url(), target.rpc());
+        shared.record(GrpcEventKind::Connecting, &shown, 0, false);
+        let changes = tokio::sync::Mutex::new(shared.version.subscribe());
+
+        // The guard exists before the task does, so even a task dropped unpolled marks Ended.
+        let ended = EndedOnExit(Arc::clone(&shared));
+        let grpc = Grpc::new(ExecService::new(self, target)).max_decoding_message_size(MAX_REPLY);
+        let codec = JsonCodec::new(method.output());
+        let task = tokio::spawn(run(ended, grpc, request, path, codec));
+        Ok(GrpcSession {
+            shared,
+            outbox: tokio::sync::Mutex::new(Outbox {
+                sender: Some(sender),
+                sent: 0,
+            }),
+            changes,
+            file: target.file().clone(),
+            input: method.input(),
+            streams_input: method.is_client_streaming(),
+            task: task.abort_handle(),
+        })
+    }
+}
+
+impl GrpcSession {
+    /// Sends `message` and returns the seq of its `Sent` event.
+    ///
+    /// Fails with [`GrpcError::Ended`] once the call is over, [`GrpcError::HalfClosed`] once
+    /// the request stream is closed, and [`GrpcError::Message`] when the JSON does not fit the
+    /// method's input type, which also logs an `Error` and sends nothing. For a method whose
+    /// input does not stream, the first message also closes the request stream.
+    pub async fn send(&self, message: GrpcOutgoing) -> Result<u64, GrpcError> {
+        if self.state() == GrpcState::Ended {
+            return Err(GrpcError::Ended);
+        }
+        let mut outbox = self.outbox.lock().await;
+        let Some(sender) = outbox.sender.clone() else {
+            return Err(GrpcError::HalfClosed);
+        };
+        self.shared.learn(message.hidden());
+        let encoded = match message_from_json(&self.input, message.json()) {
+            Ok(encoded) => encoded,
+            Err(why) => {
+                let text = format!(
+                    "message `{}` does not fit {}: {why}",
+                    message.title(),
+                    self.input.full_name()
+                );
+                // The codec may quote the offending value, so only the masked text leaves.
+                let masked = self.shared.mask().redact(&text);
+                self.shared.record(GrpcEventKind::Error, &masked, 0, false);
+                return Err(GrpcError::Message { message: masked });
+            }
+        };
+        // Sent is logged before the message is queued, so it always precedes the reply.
+        let kind = GrpcEventKind::Sent { index: outbox.sent };
+        let size = encoded.encoded_len() as u64;
+        let seq = self
+            .shared
+            .record(kind, message.json(), size, false)
+            .ok_or(GrpcError::Ended)?;
+        outbox.sent += 1;
+        if !self.streams_input {
+            outbox.sender = None;
+            self.shared.set_state(GrpcState::HalfClosed);
+        }
+        sender.send(encoded).await.map_err(|_| GrpcError::Ended)?;
+        Ok(seq)
+    }
+
+    /// Resolves saved message `index` (`grpc_message`) and sends it. A resolution failure
+    /// sends nothing and, while the call is live, lands as an `Error` event; the hint rides
+    /// on the returned error only.
+    pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, GrpcError> {
+        match grpc_message(&self.file, vars, index) {
+            Ok(message) => self.send(message).await,
+            Err(_) if self.state() == GrpcState::Ended => Err(GrpcError::Ended),
+            Err(e) => {
+                let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
+                self.shared
+                    .record(GrpcEventKind::Error, &e.to_string(), 0, false);
+                Err(GrpcError::Resolve(e))
+            }
+        }
+    }
+
+    /// Closes the request stream, so the server knows no more messages come.
+    pub async fn half_close(&self) {
+        let mut outbox = self.outbox.lock().await;
+        if outbox.sender.take().is_some() {
+            self.shared.set_state(GrpcState::HalfClosed);
+        }
+    }
+
+    /// The retained events with seq at least `seq`, and how many of those were evicted.
+    pub fn events_since(&self, seq: u64) -> GrpcBatch {
+        self.shared
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .since(seq)
+    }
+
+    /// Wakes on any record or state change since the last return; at once once Ended.
+    pub async fn changed(&self) {
+        let mut rx = self.changes.lock().await;
+        // Once ended nothing more can happen, so a waiter must not sleep forever.
+        if self.state() == GrpcState::Ended {
+            rx.borrow_and_update();
+            return;
+        }
+        let _ = rx.changed().await;
+    }
+
+    /// Returns once the call has ended.
+    pub async fn ended(&self) {
+        let mut rx = self.shared.version.subscribe();
+        while self.state() != GrpcState::Ended {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The call's lifecycle state.
+    pub fn state(&self) -> GrpcState {
+        self.shared.state()
+    }
+}
+
+/// Puts the target's metadata on `map`, keeping every entry of a repeated name.
+fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result<(), GrpcError> {
+    for entry in target.metadata() {
+        let invalid = || GrpcError::InvalidMetadata {
+            name: entry.name.clone(),
+        };
+        match &entry.value {
+            GrpcMetadataValue::Text(text) => {
+                let key = MetadataKey::from_bytes(entry.name.as_bytes()).map_err(|_| invalid())?;
+                let value = AsciiMetadataValue::try_from(text.as_str()).map_err(|_| invalid())?;
+                map.append(key, value);
+            }
+            GrpcMetadataValue::Binary(bytes) => {
+                let key = MetadataKey::from_bytes(entry.name.as_bytes()).map_err(|_| invalid())?;
+                map.append_bin(key, BinaryMetadataValue::from_bytes(bytes));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Marks the call Ended when its task ends by any path, a panic or an abort included, so
+/// `ended()` and `changed()` never wait on a task that is gone.
+struct EndedOnExit(Arc<Shared>);
+
+impl Drop for EndedOnExit {
+    fn drop(&mut self) {
+        self.0.set_state(GrpcState::Ended);
+    }
+}
+
+/// Runs the call: records the reply's headers, each message, then exactly one terminal
+/// event, `Trailers` for any status the call ended with or `Error` for a transport failure.
+async fn run<S>(
+    ended: EndedOnExit,
+    mut grpc: Grpc<ExecService>,
+    request: tonic::Request<S>,
+    path: http::uri::PathAndQuery,
+    codec: JsonCodec,
+) where
+    S: futures_util::Stream<Item = DynamicMessage> + Send + 'static,
+{
+    let shared = &ended.0;
+    match call(shared, &mut grpc, request, path, codec).await {
+        Ok(trailers) => {
+            let kind = GrpcEventKind::Trailers {
+                status: 0,
+                message: String::new(),
+                metadata: shown_metadata(trailers),
+            };
+            shared.record(kind, "OK", 0, true);
+        }
+        Err(status) => match transport_failure(&status) {
+            Some(text) => {
+                shared.record(GrpcEventKind::Error, &text, 0, true);
+            }
+            None => {
+                let code = status.code() as i32;
+                let name = grpc_status_name(code);
+                let data = if status.message().is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name}: {}", status.message())
+                };
+                let kind = GrpcEventKind::Trailers {
+                    status: code,
+                    message: status.message().to_owned(),
+                    metadata: shown_metadata(status.metadata().clone()),
+                };
+                shared.record(kind, &data, 0, true);
+            }
+        },
+    }
+    drop(ended);
+}
+
+/// The call up to its OK trailers; any other end is its status.
+async fn call<S>(
+    shared: &Shared,
+    grpc: &mut Grpc<ExecService>,
+    request: tonic::Request<S>,
+    path: http::uri::PathAndQuery,
+    codec: JsonCodec,
+) -> Result<MetadataMap, tonic::Status>
+where
+    S: futures_util::Stream<Item = DynamicMessage> + Send + 'static,
+{
+    grpc.ready().await.map_err(tonic::Status::from_error)?;
+    let (metadata, mut replies, _) = grpc.streaming(request, path, codec).await?.into_parts();
+    shared.record(
+        GrpcEventKind::Headers {
+            metadata: shown_metadata(metadata),
+        },
+        "",
+        0,
+        false,
+    );
+    while let Some(reply) = replies.message().await? {
+        let size = reply.encoded_len() as u64;
+        shared.record(
+            GrpcEventKind::Received,
+            &message_to_json(&reply),
+            size,
+            false,
+        );
+    }
+    Ok(replies.trailers().await?.unwrap_or_default())
+}
+
+/// The text of a transport failure under `status`: an executor error's own text, or a lost
+/// connection's with its URL redacted. `None` for a status the server or tonic gave.
+fn transport_failure(status: &tonic::Status) -> Option<String> {
+    let mut source = std::error::Error::source(status);
+    while let Some(e) = source {
+        if let Some(exec) = e.downcast_ref::<ExecError>() {
+            return Some(exec.to_string());
+        }
+        if let Some(lost) = e.downcast_ref::<reqwest::Error>() {
+            let mut text = format!("the connection was lost: {lost}");
+            if let Some(url) = lost.url() {
+                text = text.replace(url.as_str(), &redact_url(url.as_str()));
+            }
+            return Some(text);
+        }
+        source = e.source();
+    }
+    None
+}
+
+/// Metadata as name and value pairs, the transport's own `grpc-` names left out; a value
+/// that is not text is shown lossily.
+fn shown_metadata(metadata: MetadataMap) -> Vec<(String, String)> {
+    metadata
+        .into_headers()
+        .iter()
+        .filter(|(name, _)| !name.as_str().starts_with("grpc-"))
+        .map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), value)
+        })
+        .collect()
+}
