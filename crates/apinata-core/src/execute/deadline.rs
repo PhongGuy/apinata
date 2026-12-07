@@ -21,6 +21,12 @@ impl Deadline {
         }
     }
 
+    /// The time left, zero once passed; `None` when there is no deadline.
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        self.0
+            .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+    }
+
     /// Runs `fut` until it finishes (`Some`) or the deadline passes (`None`).
     pub(crate) async fn run<F: Future>(&self, fut: F) -> Option<F::Output> {
         match self.0 {
@@ -39,6 +45,20 @@ mod tests {
     async fn no_limit_never_expires() {
         let d = Deadline::after(None);
         assert_eq!(d.run(async { 7 }).await, Some(7));
+        assert_eq!(d.remaining(), None);
+    }
+
+    #[tokio::test]
+    async fn remaining_counts_down_to_zero() {
+        let d = Deadline::after(Some(Duration::from_secs(60)));
+        assert!(
+            d.remaining()
+                .is_some_and(|left| left > Duration::from_secs(50))
+        );
+        assert_eq!(
+            Deadline::after(Some(Duration::ZERO)).remaining(),
+            Some(Duration::ZERO)
+        );
     }
 
     #[tokio::test]

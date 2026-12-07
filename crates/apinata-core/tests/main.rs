@@ -273,6 +273,7 @@ mod grpc_auth;
 mod grpc_call;
 mod grpc_call_tls;
 mod grpc_corpus;
+mod grpc_deadline;
 mod grpc_edit;
 mod grpc_load;
 mod grpc_message;

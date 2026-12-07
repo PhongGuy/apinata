@@ -1,7 +1,7 @@
 //! The handle a shell holds on a live gRPC call, and the task that runs the call.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use prost::Message as _;
 use prost_reflect::{DynamicMessage, MessageDescriptor};
@@ -9,8 +9,10 @@ use tokio::sync::{mpsc, watch};
 use tonic::client::Grpc;
 use tonic::metadata::{AsciiMetadataValue, BinaryMetadataValue, MetadataKey, MetadataMap};
 
+use crate::cancel::CancelHandle;
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::execute::deadline::Deadline;
 use crate::execute::{ExecError, Executor};
 use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json};
 use crate::grpc::event::{GrpcBatch, GrpcEventKind, GrpcLog, grpc_status_name};
@@ -37,6 +39,8 @@ pub struct GrpcOptions {
     schema: GrpcSchema,
     max_events: usize,
     max_bytes: usize,
+    deadline: Option<Duration>,
+    cancel: CancelHandle,
 }
 
 impl GrpcOptions {
@@ -46,7 +50,23 @@ impl GrpcOptions {
             schema,
             max_events: RING_EVENTS,
             max_bytes: RING_BYTES,
+            deadline: None,
+            cancel: CancelHandle::new(),
         }
+    }
+
+    /// Bounds the whole call, from the start of `call_grpc`; sent as `grpc-timeout`. `None`
+    /// (the default) leaves it unbounded.
+    pub fn deadline(mut self, deadline: Option<Duration>) -> GrpcOptions {
+        self.deadline = deadline;
+        self
+    }
+
+    /// The handle that cancels the call; [`GrpcSession::cancel`] uses it. A fresh one by
+    /// default.
+    pub fn cancel_handle(mut self, handle: CancelHandle) -> GrpcOptions {
+        self.cancel = handle;
+        self
     }
 
     /// Keeps at most `max_events` events and `max_bytes` bytes of them.
@@ -100,6 +120,9 @@ pub enum GrpcError {
     /// The message could not be resolved.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+    /// The deadline passed before the call could start.
+    #[error("the deadline passed before the call started")]
+    DeadlineExceeded,
 }
 
 /// The state the call task writes and the handle reads.
@@ -222,6 +245,7 @@ pub struct GrpcSession {
     file: RequestFile,
     input: MessageDescriptor,
     streams_input: bool,
+    cancel: CancelHandle,
     task: tokio::task::AbortHandle,
 }
 
@@ -244,14 +268,16 @@ impl Executor {
     /// connection, which runs in its own task. The log starts with `Connecting` (data: the
     /// shown URL, a space and the method).
     ///
-    /// Fails with [`GrpcError::UnknownMethod`] when the schema lacks the method and
-    /// [`GrpcError::InvalidMetadata`] when a metadata entry cannot go on the wire; nothing
-    /// is sent then.
+    /// Fails with [`GrpcError::UnknownMethod`] when the schema lacks the method,
+    /// [`GrpcError::InvalidMetadata`] when a metadata entry cannot go on the wire and
+    /// [`GrpcError::DeadlineExceeded`] when the deadline leaves no time; nothing is sent then.
+    /// A deadline passing later ends the call with DEADLINE_EXCEEDED.
     pub async fn call_grpc(
         &self,
         target: &GrpcTarget,
         options: GrpcOptions,
     ) -> Result<GrpcSession, GrpcError> {
+        let deadline = Deadline::after(options.deadline);
         let method =
             options
                 .schema
@@ -270,6 +296,13 @@ impl Executor {
         });
         let mut request = tonic::Request::new(messages);
         add_metadata(request.metadata_mut(), target)?;
+        // The server learns the time left now, so it can give up when the client does.
+        if let Some(left) = deadline.remaining() {
+            if left.is_zero() {
+                return Err(GrpcError::DeadlineExceeded);
+            }
+            request.set_timeout(left);
+        }
 
         let shared = Shared::new(&options);
         shared.learn(&target.hidden_values());
@@ -281,7 +314,11 @@ impl Executor {
         let ended = EndedOnExit(Arc::clone(&shared));
         let grpc = Grpc::new(ExecService::new(self, target)).max_decoding_message_size(MAX_REPLY);
         let codec = JsonCodec::new(method.output());
-        let task = tokio::spawn(run(ended, grpc, request, path, codec));
+        let ends = Ends {
+            deadline,
+            cancel: options.cancel.clone(),
+        };
+        let task = tokio::spawn(run(ended, ends, grpc, request, path, codec));
         Ok(GrpcSession {
             shared,
             outbox: Mutex::new(Outbox {
@@ -293,6 +330,7 @@ impl Executor {
             file: target.file().clone(),
             input: method.input(),
             streams_input: method.is_client_streaming(),
+            cancel: options.cancel,
             task: task.abort_handle(),
         })
     }
@@ -346,7 +384,12 @@ impl GrpcSession {
                 self.shared.set_state(GrpcState::HalfClosed);
             }
         }
-        sender.send(encoded).await.map_err(|_| GrpcError::Ended)?;
+        // The connection may keep the queue's receiver after the call ends, so a send stuck on
+        // a full stream gives way to the end rather than waiting on it.
+        tokio::select! {
+            sent = sender.send(encoded) => sent.map_err(|_| GrpcError::Ended)?,
+            () = self.ended() => return Err(GrpcError::Ended),
+        }
         Ok(seq)
     }
 
@@ -424,6 +467,12 @@ impl GrpcSession {
         }
     }
 
+    /// Ends a live call with CANCELLED and returns once it has ended; a no-op after the end.
+    pub async fn cancel(&self) {
+        self.cancel.cancel();
+        self.ended().await;
+    }
+
     /// The call's lifecycle state.
     pub fn state(&self) -> GrpcState {
         self.shared.state()
@@ -461,10 +510,18 @@ impl Drop for EndedOnExit {
     }
 }
 
+/// What ends a call from outside: its deadline and its cancel handle.
+struct Ends {
+    deadline: Deadline,
+    cancel: CancelHandle,
+}
+
 /// Runs the call: records the reply's headers, each message, then exactly one terminal
 /// event, `Trailers` for any status the call ended with or `Error` for a transport failure.
+/// A deadline or cancel ends it as that status and drops the call, which resets the stream.
 async fn run<S>(
     ended: EndedOnExit,
+    ends: Ends,
     mut grpc: Grpc<ExecService>,
     request: tonic::Request<S>,
     path: http::uri::PathAndQuery,
@@ -473,7 +530,14 @@ async fn run<S>(
     S: futures_util::Stream<Item = DynamicMessage> + Send + 'static,
 {
     let shared = &ended.0;
-    match call(shared, &mut grpc, request, path, codec).await {
+    let outcome = tokio::select! {
+        done = ends.cancel.run(call(shared, &mut grpc, request, path, codec)) => done
+            .unwrap_or_else(|| Err(tonic::Status::cancelled("the call was cancelled"))),
+        () = ends.deadline.expired() => {
+            Err(tonic::Status::deadline_exceeded("the deadline passed"))
+        }
+    };
+    match outcome {
         Ok(trailers) => {
             let kind = GrpcEventKind::Trailers {
                 status: 0,
