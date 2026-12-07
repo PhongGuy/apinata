@@ -53,6 +53,7 @@ mod graphql_query;
 mod graphql_response;
 mod graphql_schema;
 mod graphql_variables;
+mod grpc;
 mod grpc_edit;
 #[cfg(test)]
 mod hang_guard;
@@ -258,6 +259,9 @@ pub use graphql_schema::{
 pub use graphql_variables::{
     VariableCompletion, VariableCompletionKind, VariableDefinition, VariableHover,
     variable_completions, variable_definitions, variable_hover,
+};
+pub use grpc::target::{
+    GrpcMetadata, GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, prepare_grpc,
 };
 pub use grpc_edit::{GrpcMessage, GrpcMethodType};
 pub use header_check::{HeaderNameProblem, invalid_header_name};
