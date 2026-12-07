@@ -368,6 +368,7 @@ mod load;
 mod mcp_edit;
 mod mcp_load;
 mod mcp_snapshot;
+mod mcp_target;
 mod mcp_walkers;
 mod mcp_wire;
 mod merge_markers;
