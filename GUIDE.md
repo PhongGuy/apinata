@@ -1137,27 +1137,32 @@ several in the order given. `--tool NAME` calls a tool by name with the
 arguments in `--args JSON`, a JSON object, or `{}` without `--args`; `--args`
 needs `--tool`. The steps always run in one order: the list, then each
 `--call`, then `--tool`. Arguments, saved and typed, resolve variables as the
-request does. Every call resolves before anything connects, so an unknown
-variable exits 2 and arguments that are not a JSON object exit 3 without
-reaching the server. A blank `--tool` name or an unknown `--call` title also
-exits 3. A failed list or call does not stop the run: every step runs, and the
+request does. A secret in call arguments is sent to the server as is, and
+output shows it as `[redacted]`. Every call resolves before anything connects,
+so an unknown variable exits 2 and arguments that are not a JSON object exit 3
+without reaching the server. An empty `--tool` name or an unknown `--call`
+title also exits 3. A failed list or call does not stop the run: every step runs, and the
 exit code is 2 if any failed or a tool returned an error.
 
 A stdio request runs a command on this machine, so `mcp-call` first prints the
 resolved command on stderr: the program and arguments, the working directory
 and one line per env var, with values that come from secrets shown as `****`.
 It starts the command only with `--allow-stdio`; without it, `mcp-call` stops
-after the command block and exits 3. A secret may feed only an env var: a
-command, argument or working directory that reads one is refused with exit 3.
+after the command block and exits 3. A secret may feed only an env var: if
+the stdio command, one of its command-line arguments or its working directory
+reads one, `mcp-call` refuses it with exit 3.
 
 Lists and call results go to stdout as text: a `tools:`, `resources:` and
 `prompts:` section, then a `# TITLE (tool NAME)` header and its content for
 each call. The `connected:` line and every error go to stderr, and a tool
-error also prints `error: NAME returned a tool error`. With `--json` each step
-is one JSON object per line, with a `type` of `server`, `tools`, `resources`,
-`prompts`, `result` or `error`; a tool error is a `result` with `is_error`
-set. Every line, on either stream, has secret values replaced by `****`, so a
-server that echoes a secret back does not print it. Ctrl+C at any point stops
+error also prints `error: NAME returned a tool error`, where NAME is the saved
+call's title, or the tool name for `--tool`. With `--json` each step is one
+JSON object per line on stdout, with a `type` of `server`, `tools`,
+`resources`, `prompts`, `result` or `error`; a tool error is a `result` with
+`is_error` set. Errors from resolving, refusals, the command block and a
+failed connect stay plain lines on stderr, even with `--json`. Every line, on
+either stream, has secret values replaced by `[redacted]`, so a server that
+echoes a secret back does not print it. Ctrl+C at any point stops
 `mcp-call`, ends the session (stopping a stdio command) and exits 130. The
 codes are in the [exit code table](#exit-codes).
 
