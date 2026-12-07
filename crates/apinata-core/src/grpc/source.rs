@@ -7,7 +7,7 @@ use std::time::Duration;
 use yaml_serde::Value;
 
 use crate::document::Document;
-use crate::file_access::{FileAccess, FileScope, escapes_root};
+use crate::file_access::FileScope;
 use crate::grpc::schema::GrpcSchemaError;
 use crate::{Collection, RequestFile, VarContext, js};
 
@@ -76,10 +76,6 @@ pub struct SchemaSource {
     deadline: Duration,
 }
 
-#[expect(
-    dead_code,
-    reason = "the proto compile that reads these is not wired in yet"
-)]
 #[derive(Debug, Clone)]
 pub(crate) enum Kind {
     Reflection,
@@ -93,10 +89,6 @@ pub(crate) enum Kind {
 }
 
 /// A collection-relative path and the key it was read from.
-#[expect(
-    dead_code,
-    reason = "the proto compile that reads these is not wired in yet"
-)]
 #[derive(Debug, Clone)]
 pub(crate) struct Named {
     pub(crate) key: String,
@@ -117,7 +109,7 @@ impl SchemaSource {
     /// collection's enabled import paths, read under `vars`' file access.
     ///
     /// # Errors
-    /// [`GrpcSchemaError::Outside`] when, under [`FileAccess::Collection`], the proto file or
+    /// [`GrpcSchemaError::Outside`] when, under [`FileAccess::Collection`](crate::FileAccess::Collection), the proto file or
     /// an enabled import path is absolute or climbs above the collection root.
     pub fn for_item(
         file: &RequestFile,
@@ -131,7 +123,7 @@ impl SchemaSource {
         // Only the lexical escape is caught here; a link leaving the root is refused when
         // the file is read.
         let checked = |key: String, path: String| {
-            if vars.file_access() == FileAccess::Collection && escapes_root(Path::new(&path)) {
+            if !scope.admits(Path::new(&path)) {
                 Err(GrpcSchemaError::Outside { key })
             } else {
                 Ok(Named { key, path })

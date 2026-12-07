@@ -18,6 +18,7 @@ use tonic_reflection::pb::v1::{ServerReflectionRequest, ServerReflectionResponse
 use crate::cancel::CancelHandle;
 use crate::execute::Executor;
 use crate::grpc::event::grpc_status_name;
+use crate::grpc::protos;
 use crate::grpc::schema::{GrpcSchema, GrpcSchemaError, MAX_FILES, cut, server_text};
 use crate::grpc::session::add_metadata;
 use crate::grpc::source::{Kind, SchemaSource};
@@ -52,7 +53,10 @@ impl Executor {
     /// [`GrpcSchemaError::Reflection`] for any other failure of the exchange,
     /// [`GrpcSchemaError::TooManyServices`], [`GrpcSchemaError::TooLarge`] and
     /// [`GrpcSchemaError::TooManyFiles`] when the server sends more than the walk's caps, and the
-    /// schema checks' own errors for the descriptors the server sent.
+    /// schema checks' own errors for the descriptors the server sent. A proto source fails with
+    /// [`GrpcSchemaError::ProtoMissing`], [`GrpcSchemaError::ProtoFile`],
+    /// [`GrpcSchemaError::FileTooLarge`], [`GrpcSchemaError::TooLarge`],
+    /// [`GrpcSchemaError::Outside`] or [`GrpcSchemaError::Editions`].
     pub async fn grpc_schema(
         &self,
         target: &GrpcTarget,
@@ -60,10 +64,12 @@ impl Executor {
     ) -> Result<GrpcSchema, GrpcSchemaError> {
         match source.kind() {
             Kind::Reflection => {}
-            Kind::Protos { .. } => {
-                return Err(GrpcSchemaError::Descriptor {
-                    message: "not built yet".into(),
-                });
+            Kind::Protos {
+                scope,
+                file,
+                import_paths,
+            } => {
+                return protos::compile(scope.clone(), file.clone(), import_paths.clone()).await;
             }
         }
         // v1alpha is only a fallback for a server that refuses v1 outright; any other v1

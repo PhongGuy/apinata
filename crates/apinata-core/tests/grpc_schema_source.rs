@@ -111,3 +111,15 @@ fn an_import_path_leaving_the_collection_names_its_key_unless_disabled() {
         "config:\n  protobuf:\n    importPaths:\n      - path: ../up\n        disabled: true\n";
     assert!(source(off, "a.proto", FileAccess::Collection).is_ok());
 }
+
+#[test]
+fn an_import_path_key_counts_disabled_and_empty_entries() {
+    let top = "config:\n  protobuf:\n    importPaths:\n      - path: x\n        disabled: true\n      - path: ''\n      - path: ../up\n";
+    let e = source(top, "a.proto", FileAccess::Collection).expect_err("escape");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Outside {
+            key: "config.protobuf.importPaths[2].path".into()
+        }
+    );
+}

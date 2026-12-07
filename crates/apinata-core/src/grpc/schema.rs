@@ -149,6 +149,30 @@ pub enum GrpcSchemaError {
         /// The key that names it, such as `grpc.protoFilePath`.
         key: String,
     },
+    /// The proto file is under none of the import roots.
+    #[error("`{file}` was not found")]
+    ProtoMissing {
+        /// The file's collection-relative path.
+        file: String,
+    },
+    /// A proto file is larger than one file may be.
+    #[error("`{file}` is larger than {} MiB", max >> 20)]
+    FileTooLarge {
+        /// The file's collection-relative path.
+        file: String,
+        /// The cap in bytes.
+        max: u64,
+    },
+    /// A proto file could not be read or compiled.
+    #[error("`{file}`{}: {reason}", line.map(|n| format!(" line {n}")).unwrap_or_default())]
+    ProtoFile {
+        /// The file's collection-relative path.
+        file: String,
+        /// The line the problem was found on, when known.
+        line: Option<u32>,
+        /// A fixed reason, never text taken from a file.
+        reason: String,
+    },
 }
 
 impl GrpcSchema {
