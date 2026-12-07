@@ -757,13 +757,14 @@ fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest,
     prepare_unchecked(req, ctx)
 }
 
-/// [`prepare`] without the kind refusal. A socket item is prepared as a bodyless `GET` whose
-/// URL never passes through `encodeUrl`.
+/// [`prepare`] without the kind refusal. A socket item is prepared as a bodyless `GET` and a
+/// gRPC item as a bodyless `POST`, neither of whose URLs passes through `encodeUrl`.
 pub(crate) fn prepare_unchecked(
     req: &RequestFile,
     ctx: &VarContext,
 ) -> Result<PreparedRequest, ResolveError> {
     let socket = req.kind().is_socket();
+    let grpc = req.kind() == RequestKind::Grpc;
     let defaults = ctx.defaults_for(req);
     // Auth and body kinds are checked before anything is interpolated, so they fail first.
     let auth = effective_auth(req.document().get(&[req.root_key(), "auth"]), &defaults)?.cloned();
@@ -786,6 +787,8 @@ pub(crate) fn prepare_unchecked(
         // The method is sent as written, uppercased, and never interpolated, as axios does.
         method: if socket {
             "GET".to_owned()
+        } else if grpc {
+            "POST".to_owned()
         } else {
             req.method().to_ascii_uppercase()
         },
@@ -796,7 +799,7 @@ pub(crate) fn prepare_unchecked(
         auth,
         body,
         settings: settings(settings_block, ctx.default_timeout()),
-        has_settings_block: !socket && matches!(settings_block, Some(Value::Mapping(_))),
+        has_settings_block: !socket && !grpc && matches!(settings_block, Some(Value::Mapping(_))),
     })
 }
 
@@ -860,7 +863,9 @@ pub fn resolve_prepared(
             .filter(|from_end| *from_end > tail_cut)
             .map(|from_end| from_end - tail_cut)
             .collect();
-        let url_text = if req.kind().is_socket() {
+        let url_text = if req.kind() == RequestKind::Grpc {
+            grpc_scheme(url)?
+        } else if req.kind().is_socket() {
             ws_scheme(url)?
         } else {
             with_scheme(url)
@@ -2892,12 +2897,7 @@ pub(crate) fn with_scheme(mut url: String) -> String {
 fn ws_scheme(mut url: String) -> Result<String, ResolveError> {
     trim_padding(&mut url);
     if !has_explicit_scheme(&url) {
-        let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = authority.rsplit('@').next().unwrap_or_default();
-        // A bare IPv6 literal never matches, so it takes TLS: the safe side.
-        let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
-        let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
-        return Ok(format!("{}://{url}", if local { "http" } else { "https" }));
+        return Ok(bare_host_scheme(url));
     }
     let (scheme, rest) = url.split_once("://").unwrap_or_default();
     let mapped = match scheme.to_ascii_lowercase().as_str() {
@@ -2910,6 +2910,45 @@ fn ws_scheme(mut url: String) -> Result<String, ResolveError> {
         }
     };
     Ok(format!("{mapped}://{rest}"))
+}
+
+/// The call URL for a gRPC item: `grpc` and `http` map to `http`, `grpcs` and `https` to
+/// `https`, and a bare host follows the WebSocket rule. Unix socket and named pipe addresses
+/// are refused by name before the scheme test, since `unix:/x` has no `://`.
+fn grpc_scheme(mut url: String) -> Result<String, ResolveError> {
+    trim_padding(&mut url);
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("unix:")
+        || lower.starts_with(r"\\.\pipe\")
+        || lower.starts_with("//./pipe/")
+    {
+        return Err(ResolveError::GrpcLocalSocket);
+    }
+    if !has_explicit_scheme(&url) {
+        return Ok(bare_host_scheme(url));
+    }
+    let (scheme, rest) = url.split_once("://").unwrap_or_default();
+    let mapped = match scheme.to_ascii_lowercase().as_str() {
+        "grpc" | "http" => "http",
+        "grpcs" | "https" => "https",
+        _ => {
+            return Err(ResolveError::InvalidUrl {
+                url: redact_url(&url),
+            });
+        }
+    };
+    Ok(format!("{mapped}://{rest}"))
+}
+
+/// Prefixes a scheme-less `url` with `http` only when its host is exactly `localhost` (any
+/// case) or `127.0.0.1`, else with `https`, so a bare remote host never goes out in cleartext.
+fn bare_host_scheme(url: String) -> String {
+    let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    // A bare IPv6 literal never matches, so it takes TLS: the safe side.
+    let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    let local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    format!("{}://{url}", if local { "http" } else { "https" })
 }
 
 /// Interpolates `text` as `req` would see it in a request, returning the expanded text and the

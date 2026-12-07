@@ -272,6 +272,7 @@ mod grpc_corpus;
 mod grpc_edit;
 mod grpc_load;
 mod grpc_snapshot;
+mod grpc_target;
 mod grpc_walkers;
 mod host_overrides;
 mod ignore_open;
