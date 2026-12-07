@@ -71,6 +71,8 @@ impl Recorder {
         }
         Some(Slot {
             recorder: Arc::clone(self),
+            held: head,
+            done: false,
         })
     }
 
@@ -126,23 +128,52 @@ impl Recorder {
     }
 }
 
-/// One claimed entry, finished once its bodies are copied.
+/// One claimed entry, finished once its bodies are copied. Dropped unfinished, it gives
+/// back its entry and the head bytes it holds.
 pub(crate) struct Slot {
     recorder: Arc<Recorder>,
+    held: usize,
+    done: bool,
 }
 
 impl Slot {
     /// `body` with a capped, budgeted copy; the receiver gets the copy when the body ends,
-    /// errors or is dropped.
+    /// errors or is dropped. A copy nobody receives gives its bytes back.
     pub(crate) fn tee<B>(&self, body: B) -> (Tee<B>, oneshot::Receiver<Copied>) {
         let (tx, rx) = oneshot::channel();
         let tee = Tee {
             inner: body,
-            copy: Copied::default(),
+            copy: Copied {
+                bytes: Vec::new(),
+                seen: 0,
+                cut: false,
+                over_budget: false,
+                budget: Some(Budget(Arc::clone(&self.recorder))),
+            },
             recorder: Arc::clone(&self.recorder),
             tx: Some(tx),
         };
         (tee, rx)
+    }
+
+    /// Holds `n` more head bytes for this exchange; false, with a once-only `Limit(Bytes)`
+    /// event, when the budget cannot take them.
+    pub(crate) fn hold(&mut self, n: usize) -> bool {
+        if !self.recorder.reserve(n) {
+            self.recorder.warn(CaptureLimit::Bytes);
+            return false;
+        }
+        self.held += n;
+        true
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if !self.done {
+            self.recorder.release(self.held);
+            self.recorder.taken.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -150,7 +181,7 @@ impl Slot {
     /// Decodes each copied body per its side's `Content-Encoding`, applies cut notes,
     /// size-only reasons and `redact`, stores the result, then fires `Exchange`.
     pub(crate) async fn finish(
-        self,
+        mut self,
         mut x: HarExchange,
         request: Option<Copied>,
         response: Option<Copied>,
@@ -168,6 +199,8 @@ impl Slot {
             .unwrap_or_else(|e| e.into_inner())
             .push(exchange.clone());
         self.recorder.mark_dirty();
+        // Stored, the exchange keeps its entry and head bytes for good.
+        self.done = true;
         (self.recorder.events)(CaptureEvent::Exchange(CapturedExchange { exchange, error }));
     }
 }
@@ -184,9 +217,10 @@ impl Recorder {
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case("content-encoding"))
             .map(|(_, v)| v.clone());
+        let (seen, cut) = (copy.seen, copy.cut);
         // The full length goes in first, so every later note reports it, not the kept part.
-        if copy.cut || copy.over_budget {
-            *size_of(x, side) = Some(copy.seen);
+        if cut || copy.over_budget {
+            *size_of(x, side) = Some(seen);
         }
         if copy.over_budget {
             self.warn(CaptureLimit::Bytes);
@@ -197,9 +231,10 @@ impl Recorder {
         } else {
             decode(coding.as_deref(), &copy.bytes, self.body_bytes).await
         };
-        self.release(copy.bytes.len());
+        // Dropping the copy gives its bytes back; the decoded body is held in their place.
+        drop(copy);
         let Ok((body, decode_cut)) = decoded else {
-            *size_of(x, side) = Some(copy.seen);
+            *size_of(x, side) = Some(seen);
             return size_only(x, side, "its content encoding could not be decoded");
         };
         // Without a content type only a body that parses as JSON is redacted, and a cut one
@@ -207,21 +242,19 @@ impl Recorder {
         let typed = headers_of(x, side)
             .iter()
             .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
-        if (copy.cut || decode_cut) && !typed {
-            *size_of(x, side) = Some(copy.seen);
+        if (cut || decode_cut) && !typed {
+            *size_of(x, side) = Some(seen);
             return size_only(x, side, "it is cut and has no content type to redact it by");
         }
         if !self.reserve(body.len()) {
-            *size_of(x, side) = Some(copy.seen);
+            *size_of(x, side) = Some(seen);
             self.warn(CaptureLimit::Bytes);
             return size_only(x, side, "the capture reached its byte limit");
         }
         let kept = body.len();
-        if copy.cut {
-            x.notes.push(format!(
-                "The {word} body is cut to {kept} bytes of {}.",
-                copy.seen
-            ));
+        if cut {
+            x.notes
+                .push(format!("The {word} body is cut to {kept} bytes of {seen}."));
         } else if decode_cut {
             x.notes.push(format!(
                 "The {word} body is cut to {kept} bytes; it decodes to more."
@@ -248,7 +281,7 @@ fn size_of(x: &mut HarExchange, side: Side) -> &mut Option<u64> {
     }
 }
 
-/// What a tee kept of one body.
+/// What a tee kept of one body. Its bytes are held against the budget until it is dropped.
 #[derive(Debug, Default)]
 pub(crate) struct Copied {
     pub(crate) bytes: Vec<u8>,
@@ -258,6 +291,24 @@ pub(crate) struct Copied {
     pub(crate) cut: bool,
     /// The byte budget ran out, so nothing of this body is kept.
     pub(crate) over_budget: bool,
+    budget: Option<Budget>,
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        if let Some(Budget(recorder)) = &self.budget {
+            recorder.release(self.bytes.len());
+        }
+    }
+}
+
+// The recorder a copy's bytes are held against.
+struct Budget(Arc<Recorder>);
+
+impl std::fmt::Debug for Budget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Budget")
+    }
 }
 
 /// A body passed through unchanged while a copy of it is kept.
@@ -291,6 +342,8 @@ impl<B> Tee<B> {
         }
     }
 
+    // A copy the receiver no longer waits for comes back here and is dropped, which gives
+    // its bytes back.
     fn send(&mut self) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(std::mem::take(&mut self.copy));
@@ -549,6 +602,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_abandoned_exchange_gives_back_its_entry_and_every_byte() {
+        let recorder = Arc::new(Recorder::new(1024, 1, 100, Arc::new(|_: CaptureEvent| {})));
+        let slot = recorder.begin(10).unwrap();
+        // One copy is delivered but never read; the other's receiver is gone before it ends.
+        let (tee, unread) = slot.tee(Full::new(Bytes::from_static(&[b'a'; 30])));
+        tee.collect().await.unwrap();
+        drop(unread);
+        let (tee, gone) = slot.tee(Full::new(Bytes::from_static(&[b'b'; 30])));
+        drop(gone);
+        tee.collect().await.unwrap();
+        drop(slot);
+        assert!(
+            recorder.begin(100).is_some(),
+            "the entry and all bytes are free"
+        );
+    }
+
+    #[tokio::test]
     async fn entries_and_head_bytes_are_capped_with_one_limit_event_each() {
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
@@ -558,7 +629,9 @@ mod tests {
             100,
             Arc::new(move |e: CaptureEvent| sink.lock().unwrap().push(e)),
         ));
-        assert!(recorder.begin(10).is_some(), "first entry");
+        // The first slot is held, since a dropped one gives its entry back.
+        let first = recorder.begin(10);
+        assert!(first.is_some(), "first entry");
         assert!(recorder.begin(10).is_none(), "entry cap");
         assert!(recorder.begin(10).is_none(), "still capped");
         let big = Arc::new(Recorder::new(1024, 10, 100, Arc::new(|_: CaptureEvent| {})));

@@ -237,11 +237,7 @@ pub(crate) async fn forward(
     // The record holds the request as sent upstream; its head counts against the budget
     // before any body byte does, and past a cap the request is relayed without a tee.
     let request_headers = header_list(&parts.headers);
-    let head = target.url.len()
-        + request_headers
-            .iter()
-            .map(|(n, v)| n.len() + v.len())
-            .sum::<usize>();
+    let head = target.url.len() + head_size(&request_headers);
     let mut recording = shared.recorder.begin(head).map(|slot| {
         let mut x = HarExchange::new(parts.method.as_str(), target.url.as_str());
         x.started = started;
@@ -289,11 +285,19 @@ pub(crate) async fn forward(
                 let upstream = async move { upstream.await.ok().map(TokioIo::new) };
                 relay(&shared, &parts.extensions, client, upstream, |_, _, _| {});
             }
+            // The response head is held like the request head; when it does not fit, the
+            // exchange is dropped from the record and still relayed.
+            let recording = recording.and_then(|mut rec| {
+                let headers = header_list(&resp_parts.headers);
+                rec.slot.hold(head_size(&headers)).then(|| {
+                    rec.x.response_headers = headers;
+                    rec
+                })
+            });
             let body = match recording {
                 Some(mut rec) => {
                     rec.x.status = resp_parts.status.as_u16();
                     rec.x.status_text = canonical_reason(resp_parts.status);
-                    rec.x.response_headers = header_list(&resp_parts.headers);
                     if switched {
                         // A handshake is recorded without bodies; what follows is a tunnel.
                         rec.request = None;
@@ -364,6 +368,10 @@ fn header_list(headers: &http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+fn head_size(headers: &[(String, String)]) -> usize {
+    headers.iter().map(|(n, v)| n.len() + v.len()).sum()
+}
+
 fn canonical_reason(status: StatusCode) -> String {
     status.canonical_reason().unwrap_or("").to_string()
 }
@@ -373,9 +381,10 @@ mod tests {
     use super::*;
     use crate::capture::server::Resolve;
     use crate::capture::testkit::kit;
-    use crate::capture::{CaptureEvent, CaptureOptions};
+    use crate::capture::{CaptureEvent, CaptureLimit, CaptureOptions};
     use futures_util::future::BoxFuture;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use wiremock::matchers::method;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -463,6 +472,83 @@ mod tests {
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         let seen = server.received_requests().await.unwrap();
         assert_eq!(seen[0].headers["host"], a.as_str(), "host replaced");
+    }
+
+    // Waits up to `wait` for the recorder to hold `n` exchanges.
+    async fn recorded(kit: &crate::capture::testkit::Kit, n: usize, wait: Duration) -> bool {
+        tokio::time::timeout(wait, async {
+            while kit.shared.recorder.entries().len() < n {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn an_exchange_cut_while_waiting_upstream_gives_back_its_cap() {
+        // An upstream that accepts and never answers, so the idle cut ends the exchange.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+        let hold = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = silent.accept().await {
+                held.push(socket);
+            }
+        });
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let options = CaptureOptions::new().max_entries(1).max_bytes(2000);
+        let kit = kit(options, |s| s.limits.idle = Duration::from_millis(300));
+        let body = "x".repeat(1500);
+        let post = format!(
+            "POST http://{silent_addr}/ HTTP/1.1\r\nHost: {silent_addr}\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let reply = kit.raw("127.0.0.1:5000", &post).await;
+        assert!(reply.is_empty(), "cut while waiting: {reply}");
+        let a = server.address().to_string();
+        let reply = kit
+            .raw("127.0.0.1:5000", &get(&format!("http://{a}/"), &a))
+            .await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let later = recorded(&kit, 1, Duration::from_secs(5)).await;
+        hold.abort();
+        assert!(later, "the later exchange is recorded");
+    }
+
+    #[tokio::test]
+    async fn a_response_head_over_the_byte_cap_is_relayed_but_not_recorded() {
+        let big = "v".repeat(1000);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).insert_header("x-big", big.as_str()))
+            .mount(&server)
+            .await;
+        let kit = kit(CaptureOptions::new().max_bytes(400), |_| {});
+        let a = server.address().to_string();
+        let reply = kit
+            .raw("127.0.0.1:5000", &get(&format!("http://{a}/"), &a))
+            .await;
+        assert!(
+            reply.starts_with("HTTP/1.1 200") && reply.contains(&big),
+            "relayed: {reply}"
+        );
+        assert!(
+            kit.events()
+                .iter()
+                .any(|e| matches!(e, CaptureEvent::Limit(CaptureLimit::Bytes))),
+            "{:?}",
+            kit.events()
+        );
+        assert!(
+            !recorded(&kit, 1, Duration::from_millis(500)).await,
+            "not recorded"
+        );
     }
 
     #[tokio::test]
