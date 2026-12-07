@@ -14,7 +14,7 @@ pub(crate) mod uds;
 
 pub use check::{NetworkAnswer, NetworkCheck, NetworkQuestion, QuestionKind, ShownNetwork};
 pub(crate) use check::{NetworkBasis, Preloaded};
-pub(crate) use clients::{ClientKey, Clients};
+pub(crate) use clients::{ClientKey, Clients, GrpcWire};
 pub use fingerprint::{AckState, NetworkAck, NetworkChange, NetworkSnapshot, saved_network};
 pub use hosts::{HostOverride, ResolvedHostOverride};
 pub(crate) use hosts::{

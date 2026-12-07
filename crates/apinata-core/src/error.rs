@@ -251,6 +251,14 @@ pub enum ResolveError {
         /// The message title.
         title: String,
     },
+    /// A saved or typed gRPC message, once expanded, is JSON but not an object.
+    #[error("message `{title}` must be a JSON object")]
+    GrpcMessageNotObject {
+        /// The zero-based index of the message; 0 for a typed one.
+        index: usize,
+        /// The message title; `typed` for a typed one.
+        title: String,
+    },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
     UnsupportedBody {

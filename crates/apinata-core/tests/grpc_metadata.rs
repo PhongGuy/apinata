@@ -236,3 +236,65 @@ fn debug_output_hides_an_origin_or_path_a_secret_reached() {
         assert!(!shown.contains(secret), "{url}: {shown}");
     }
 }
+
+#[test]
+fn http2_connection_headers_are_reserved_on_the_item() {
+    for name in [
+        "connection",
+        "Keep-Alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        let e = call(
+            "grpc://h.test:1",
+            &format!("  metadata:\n{}", row(name, "x")),
+        )
+        .expect_err(name);
+        assert_eq!(
+            e,
+            ResolveError::GrpcReservedMetadata {
+                name: name.to_ascii_lowercase()
+            }
+        );
+    }
+}
+
+#[test]
+fn an_inherited_connection_header_is_left_out() {
+    let root =
+        format!("{ROOT}request:\n  headers:\n    - name: Connection\n      value: keep-alive\n");
+    let (_d, c, ctx) = open(
+        &root,
+        "grpc://h.test:1",
+        "/pkg.Svc/Call",
+        "",
+        "",
+        ContextOptions::new(),
+    );
+    let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
+    assert_eq!(t.left_out(), ["connection"]);
+    assert_eq!(value(&t, "connection"), None);
+}
+
+#[test]
+fn a_bin_value_from_a_sensitive_variable_never_shows() {
+    // "secret-value" padded, and "secret-value!" written without its padding.
+    for secret in ["c2VjcmV0LXZhbHVl", "c2VjcmV0LXZhbHVlIQ"] {
+        let options = ContextOptions::new().sensitive_env_var("k", secret);
+        let under = format!("  metadata:\n{}", row("x-key-bin", "{{k}}"));
+        let (_d, c, ctx) = open(
+            ROOT,
+            "grpc://h.test:1",
+            "/pkg.Svc/Call",
+            &under,
+            "",
+            options,
+        );
+        let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
+        let shown = t.shown_metadata();
+        let (_, v) = shown.iter().find(|(n, _)| n == "x-key-bin").expect("shown");
+        assert!(!v.contains(secret), "{secret}: {v}");
+        assert!(v.contains("[redacted]"), "{secret}: {v}");
+    }
+}

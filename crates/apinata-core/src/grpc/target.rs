@@ -16,6 +16,7 @@ use crate::resolve::{
     AuthPlacement, PreparedRequest, ResolvedRequest, expand_text, prepare_unchecked,
     resolve_prepared,
 };
+use crate::secret_names::MIN_CHARS;
 use crate::session_log::Redactor;
 use crate::ws::target::hidden_values;
 
@@ -50,6 +51,10 @@ pub struct GrpcMetadata {
 #[non_exhaustive]
 pub struct GrpcTarget {
     request: ResolvedRequest,
+    file: RequestFile,
+    /// The context the target was resolved in, so a call can fetch its token and re-resolve.
+    vars: VarContext,
+    rpc: String,
     url: String,
     tls: bool,
     origin: String,
@@ -89,7 +94,39 @@ impl GrpcTarget {
     /// Every value the call must never show: sensitive variables, auth secrets and the tokens
     /// derived from them, for a shell that masks its own text as the session does.
     pub fn hidden_values(&self) -> Vec<String> {
-        hidden_values(&self.request)
+        let mut hidden = hidden_values(&self.request);
+        // A `-bin` value goes on the wire as base64 without padding, so a padded base64 secret
+        // is also hidden in that form, unless it is too short to mask without hitting other text.
+        let unpadded: Vec<String> = hidden
+            .iter()
+            .filter(|value| value.ends_with('=') && BIN.decode(value.as_str()).is_ok())
+            .map(|value| value.trim_end_matches('='))
+            .filter(|bare| bare.chars().count() >= MIN_CHARS)
+            .filter(|bare| !hidden.iter().any(|value| value == bare))
+            .map(str::to_owned)
+            .collect();
+        hidden.extend(unpadded);
+        hidden
+    }
+
+    /// The resolved request the call's hops are sent from.
+    pub(crate) fn request(&self) -> &ResolvedRequest {
+        &self.request
+    }
+
+    /// The method as `/package.Service/Method`, without the URL's path prefix.
+    pub(crate) fn rpc(&self) -> &str {
+        &self.rpc
+    }
+
+    /// The item the target was resolved from, for resolving its messages at send time.
+    pub(crate) fn file(&self) -> &RequestFile {
+        &self.file
+    }
+
+    /// The context the target was resolved in.
+    pub(crate) fn vars(&self) -> &VarContext {
+        &self.vars
     }
 
     /// The metadata to send: inherited and own entries with lowercased names, auth included.
@@ -200,10 +237,6 @@ impl GrpcOutgoing {
     }
 
     /// The sensitive values expanded into the message, for the call's log to mask.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the call that sends messages reads it")
-    )]
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
     }
@@ -214,7 +247,8 @@ impl GrpcOutgoing {
 ///
 /// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::NoMessage`] past
 /// the last message, [`ResolveError::UndefinedVariable`] for an unknown variable and
-/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON.
+/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON and
+/// [`ResolveError::GrpcMessageNotObject`] when it is JSON but not an object.
 pub fn grpc_message(
     file: &RequestFile,
     vars: &VarContext,
@@ -228,21 +262,42 @@ pub fn grpc_message(
         .into_iter()
         .nth(index)
         .ok_or(ResolveError::NoMessage { index })?;
-    let (text, hidden) = expand_text(file, vars, &message.message)?;
+    outgoing(file, vars, index, message.title, &message.message)
+}
+
+/// Resolves a typed message's `text` against `file` as a saved one is, titled `typed`; its
+/// errors name index 0, since a typed message has no place in the file.
+pub(crate) fn outgoing_text(
+    file: &RequestFile,
+    vars: &VarContext,
+    text: &str,
+) -> Result<GrpcOutgoing, ResolveError> {
+    outgoing(file, vars, 0, "typed".to_owned(), text)
+}
+
+/// Expands `raw` and checks the result is a JSON object, a blank message becoming `{}`.
+fn outgoing(
+    file: &RequestFile,
+    vars: &VarContext,
+    index: usize,
+    title: String,
+    raw: &str,
+) -> Result<GrpcOutgoing, ResolveError> {
+    let (text, hidden) = expand_text(file, vars, raw)?;
     // The check runs on the expanded text, and its error carries only the title, so a secret
-    // that breaks the JSON never reaches the message.
+    // that breaks the JSON never reaches the message. Valid JSON must also be an object, which
+    // is the one JSON value a protobuf message maps from.
     let json = if js::js_trim(&text).is_empty() {
         "{}".to_owned()
-    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
-        text
+    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() {
+        return Err(ResolveError::GrpcMessageJson { index, title });
+    } else if !text.trim_start().starts_with('{') {
+        return Err(ResolveError::GrpcMessageNotObject { index, title });
     } else {
-        return Err(ResolveError::GrpcMessageJson {
-            index,
-            title: message.title,
-        });
+        text
     };
     Ok(GrpcOutgoing {
-        title: message.title,
+        title,
         json,
         hidden,
     })
@@ -287,6 +342,9 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         tls: parsed.scheme() == "https",
         origin: parsed.origin().ascii_serialization(),
         path: format!("{prefix}{method}"),
+        rpc: method,
+        file: file.clone(),
+        vars: vars.clone(),
         method_type: file.grpc_method_type(),
         metadata,
         left_out,
@@ -357,9 +415,19 @@ fn call_metadata(
 }
 
 /// Whether the transport owns `name` (lowercased): the content type, `te`, every `grpc-`
-/// name and the HTTP/2 pseudo-headers.
+/// name, the HTTP/2 pseudo-headers and the connection headers HTTP/2 forbids.
 fn is_reserved(name: &str) -> bool {
-    name == "content-type" || name == "te" || name.starts_with("grpc-") || name.starts_with(':')
+    matches!(
+        name,
+        "content-type"
+            | "te"
+            | "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "upgrade"
+    ) || name.starts_with("grpc-")
+        || name.starts_with(':')
 }
 
 /// The method as `/package.Service/Method`, its leading `/` optional as written; never
@@ -394,6 +462,36 @@ fn shown_url(request: &ResolvedRequest) -> String {
 mod tests {
     use super::*;
     use crate::{Collection, ContextOptions};
+
+    /// The hidden values of a target whose `tok-bin` metadata is the sensitive `pw`.
+    fn hidden_with(pw: &str) -> Vec<String> {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: g\n  type: grpc\ngrpc:\n  url: grpc://127.0.0.1:1\n  method: /p.S/M\n  metadata:\n    - name: x-key\n      value: \"{{pw}}\"\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        std::fs::write(dir.path().join("g.yml"), item).expect("write");
+        let c = Collection::open(dir.path()).expect("opens");
+        let options = ContextOptions::new().sensitive_env_var("pw", pw);
+        let vars = VarContext::new(&c, options).expect("context");
+        let file = RequestFile::load(dir.path().join("g.yml")).expect("loads");
+        prepare_grpc(&file, &vars).expect("target").hidden_values()
+    }
+
+    #[test]
+    fn a_padded_base64_secret_is_also_hidden_without_its_padding() {
+        assert_eq!(hidden_with("c2VjcmV0IQ=="), ["c2VjcmV0IQ==", "c2VjcmV0IQ"]);
+    }
+
+    #[test]
+    fn an_unpadded_form_under_four_characters_is_not_hidden() {
+        assert_eq!(hidden_with("QQ=="), ["QQ=="]);
+    }
+
+    #[test]
+    fn a_value_that_is_not_base64_keeps_its_trailing_equals() {
+        assert_eq!(hidden_with("key="), ["key="]);
+        assert_eq!(hidden_with("password=="), ["password=="]);
+    }
 
     #[test]
     fn a_sensitive_value_in_a_message_is_kept_for_masking() {

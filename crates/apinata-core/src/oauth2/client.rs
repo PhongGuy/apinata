@@ -57,6 +57,7 @@ pub(crate) async fn request_token(
         stream: None,
         attempt: None,
         upgrade: None,
+        grpc: None,
     };
     let response = exec
         .send_as(&resolved, cancel, &tag)
