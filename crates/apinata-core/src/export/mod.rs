@@ -30,6 +30,7 @@ fn item_kind_label(kind: &str) -> &str {
         "websocket" => "WebSocket",
         "socketio" => "Socket.IO",
         "grpc" => "gRPC",
+        "mcp" => "MCP",
         other => other,
     }
 }

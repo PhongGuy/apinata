@@ -233,8 +233,8 @@ pub(super) fn check_variables(
 
 fn check_folder(pass: &Pass<'_>, folder: &Folder, sinks: (&mut Vec<Finding>, &mut Vec<String>)) {
     let (out, unresolved) = sinks;
-    // A socket request is never sent from here, so there is nothing to judge.
-    for req in folder.requests().iter().filter(|r| !r.kind().is_socket()) {
+    // A session request is never sent from here, so there is nothing to judge.
+    for req in folder.requests().iter().filter(|r| !r.kind().is_session()) {
         if !check_request(pass, req, out) {
             unresolved.push(relative(pass.collection, req.path()));
         }

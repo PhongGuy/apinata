@@ -202,15 +202,15 @@ impl Collection {
     }
 }
 
-// A conversion to the kind the request already is, to or from a socket kind (WebSocket or
-// Socket.IO), or over unsaved edits, is refused; the same kind is named first.
+// A conversion to the kind the request already is, to or from a session kind (WebSocket,
+// Socket.IO or MCP), or over unsaved edits, is refused; the same kind is named first.
 fn refuse(item: &ItemPath, r: &RequestFile, to: RequestKind) -> Result<(), ConvertError> {
     let item = item.clone();
     let from = r.kind();
     if from == to {
         return Err(ConvertError::SameKind { item, kind: to });
     }
-    if from.is_socket() || to.is_socket() {
+    if from.is_session() || to.is_session() {
         return Err(ConvertError::Unsupported { item, from, to });
     }
     if r.is_dirty() {

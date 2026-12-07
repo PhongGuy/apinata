@@ -117,7 +117,7 @@ impl Walk<'_> {
                 credential_notes(&headers, &path.join(" / "), &mut self.notes);
             }
             // Only rendered children open a nested list; a folder of opaque items has none.
-            let rendered = sub.requests().iter().any(|r| !r.kind().is_socket());
+            let rendered = sub.requests().iter().any(|r| !r.kind().is_session());
             if sub.folders().is_empty() && !rendered {
                 self.folder(sub, &trail, &path);
                 self.nav.push_str("</li>\n");
@@ -129,7 +129,7 @@ impl Walk<'_> {
             self.main.push_str("</section>\n");
         }
         for req in folder.requests() {
-            if req.kind().is_socket() {
+            if req.kind().is_session() {
                 self.notes
                     .push(super::skipped_item_note(path, req.name(), req.root_key()));
                 continue;
