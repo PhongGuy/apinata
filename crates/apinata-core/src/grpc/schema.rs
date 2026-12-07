@@ -19,8 +19,10 @@ use crate::hidden_char::is_hidden_char;
 pub(crate) const MAX_FILES: usize = 1000;
 /// The longest chain of imports, counting the importing file, one schema may hold.
 pub(crate) const MAX_DEPTH: usize = 64;
-/// Message levels an example expands before writing `{}`.
+/// The deepest an example nests, its innermost message written as `{}`.
 const MAX_EXAMPLE_DEPTH: usize = 32;
+/// The most bytes of pretty-printed JSON an example may hold.
+const EXAMPLE_BUDGET: usize = 128 * 1024;
 /// The most characters of descriptor- or server-supplied text an error keeps.
 const MAX_SERVER_TEXT: usize = 300;
 /// The deepest an option's text-format value may nest; prost-reflect parses it recursively.
@@ -314,15 +316,19 @@ impl GrpcSchema {
             .find(|m| m.name() == method)
     }
 
-    /// A pretty-printed JSON object for `rpc`'s input type that `message_from_json` accepts;
-    /// None when the schema lacks `rpc`.
+    /// A pretty-printed JSON object for `rpc`'s input type that `message_from_json` accepts.
+    /// None when the schema lacks `rpc`, or when the input's JSON form is not an object (`Any`,
+    /// whose payload type cannot be guessed, and well-known types such as `Timestamp`).
     pub fn example_json(&self, rpc: &str) -> Option<String> {
         let input = self.method(rpc)?.input();
-        let value = match kind_example(&Kind::Message(input), &mut Vec::new()) {
-            Example::Value(value) => value,
-            Example::Recursive | Example::Omit => Value::Object(Map::new()),
+        let mut walk = Walk {
+            path: Vec::new(),
+            left: EXAMPLE_BUDGET,
         };
-        serde_json::to_string_pretty(&value).ok()
+        match kind_example(&Kind::Message(input), &mut walk) {
+            Example::Value(value @ Value::Object(_)) => serde_json::to_string_pretty(&value).ok(),
+            _ => None,
+        }
     }
 }
 
@@ -335,44 +341,75 @@ enum Example {
     Omit,
 }
 
+/// The state of one example walk: the message types being expanded, and how many more bytes
+/// of output the example may grow by. Shared message types can fan out exponentially within a
+/// tiny descriptor, so the depth cap alone does not bound the size.
+struct Walk {
+    path: Vec<String>,
+    left: usize,
+}
+
+impl Walk {
+    /// Charges `field`'s cost against the budget; false once it is spent. The cost is an upper
+    /// bound on the pretty-printed bytes the field adds besides any message it expands.
+    fn spend(&mut self, field: &FieldDescriptor) -> bool {
+        let enum_name = match field.kind() {
+            Kind::Enum(e) => e.values().next().map_or(0, |v| v.name().len()),
+            _ => 0,
+        };
+        let cost = 64 + field.json_name().len() + enum_name + 6 * self.path.len();
+        match self.left.checked_sub(cost) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => {
+                self.left = 0;
+                false
+            }
+        }
+    }
+}
+
 /// A message's fields in declared order under their JSON names, each with its zero example.
-/// Only the first member of a real oneof appears, since setting two would be refused.
-fn message_example(message: &MessageDescriptor, path: &mut Vec<String>) -> Value {
+/// Only the first member of a real oneof appears, since setting two would be refused. Fields
+/// past the size budget are left out, which keeps the example valid input.
+fn message_example(message: &MessageDescriptor, walk: &mut Walk) -> Value {
     let mut object = Map::new();
-    if path.len() >= MAX_EXAMPLE_DEPTH {
+    if walk.path.len() + 1 >= MAX_EXAMPLE_DEPTH {
         return Value::Object(object);
     }
-    path.push(message.full_name().to_owned());
+    walk.path.push(message.full_name().to_owned());
     for field in message.fields() {
         let later_oneof_member = field.containing_oneof().is_some_and(|oneof| {
             !oneof.is_synthetic() && oneof.fields().next().is_some_and(|first| first != field)
         });
-        if later_oneof_member {
+        if later_oneof_member || !walk.spend(&field) {
             continue;
         }
-        if let Some(value) = field_example(&field, path) {
+        if let Some(value) = field_example(&field, walk) {
             object.insert(field.json_name().to_owned(), value);
         }
     }
-    path.pop();
+    walk.path.pop();
     Value::Object(object)
 }
 
 /// A field's example: a map is one zero-keyed entry, a list one element, and a type already on
 /// the path an empty container so recursive messages stay finite.
-fn field_example(field: &FieldDescriptor, path: &mut Vec<String>) -> Option<Value> {
+fn field_example(field: &FieldDescriptor, walk: &mut Walk) -> Option<Value> {
     if field.is_map() {
         let Kind::Message(entry) = field.kind() else {
             return None;
         };
         let key = map_key_example(&entry.map_entry_key_field().kind());
-        return match kind_example(&entry.map_entry_value_field().kind(), path) {
+        return match kind_example(&entry.map_entry_value_field().kind(), walk) {
             Example::Value(value) => Some(Value::Object(Map::from_iter([(key, value)]))),
             Example::Recursive => Some(Value::Object(Map::new())),
             Example::Omit => None,
         };
     }
-    match (kind_example(&field.kind(), path), field.is_list()) {
+    match (kind_example(&field.kind(), walk), field.is_list()) {
         (Example::Value(value), true) => Some(Value::Array(vec![value])),
         (Example::Value(value), false) => Some(value),
         (Example::Recursive, true) => Some(Value::Array(Vec::new())),
@@ -392,7 +429,7 @@ fn map_key_example(kind: &Kind) -> String {
 
 /// The zero example of one value of `kind`, with 64-bit integers as strings as proto3 JSON
 /// writes them. Well-known types are matched by name before any expansion.
-fn kind_example(kind: &Kind, path: &mut Vec<String>) -> Example {
+fn kind_example(kind: &Kind, walk: &mut Walk) -> Example {
     let value = match kind {
         Kind::Double | Kind::Float => Value::from(0.0_f64),
         Kind::Int32 | Kind::Uint32 | Kind::Sint32 | Kind::Fixed32 | Kind::Sfixed32 => {
@@ -412,10 +449,10 @@ fn kind_example(kind: &Kind, path: &mut Vec<String>) -> Example {
             if let Some(known) = well_known_example(m.full_name()) {
                 return known;
             }
-            if path.iter().any(|name| name == m.full_name()) {
+            if walk.path.iter().any(|name| name == m.full_name()) {
                 return Example::Recursive;
             }
-            message_example(m, path)
+            message_example(m, walk)
         }
     };
     Example::Value(value)
@@ -643,11 +680,32 @@ message Res {}
 service Ex { rpc Do(Req) returns (Res); }
 "#;
 
-    fn ex() -> GrpcSchema {
+    fn schema_of(text: &str) -> GrpcSchema {
         let dir = tempfile::TempDir::new().expect("tempdir");
-        std::fs::write(dir.path().join("ex.proto"), EX).expect("write");
+        std::fs::write(dir.path().join("ex.proto"), text).expect("write");
         let set = protox::compile(["ex.proto"], [dir.path()]).expect("compiles");
         GrpcSchema::from_descriptor_set(&set.encode_to_vec()).expect("schema")
+    }
+
+    fn ex() -> GrpcSchema {
+        schema_of(EX)
+    }
+
+    /// The example for `rpc`, after checking the codec takes it as that method's input.
+    fn accepted_example(schema: &GrpcSchema, rpc: &str) -> String {
+        let text = schema.example_json(rpc).expect("example");
+        let input = schema.method(rpc).expect("method").input();
+        message_from_json(&input, &text).expect("accepted");
+        text
+    }
+
+    /// How many objects or arrays deep `value` nests, a scalar being 0.
+    fn nesting(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => 1 + map.values().map(nesting).max().unwrap_or(0),
+            Value::Array(items) => 1 + items.iter().map(nesting).max().unwrap_or(0),
+            _ => 0,
+        }
     }
 
     #[test]
@@ -679,5 +737,80 @@ service Ex { rpc Do(Req) returns (Res); }
     #[test]
     fn an_unknown_method_has_no_example() {
         assert_eq!(ex().example_json("/ex.Ex/Nope"), None);
+    }
+
+    #[test]
+    fn a_fanning_schema_gives_a_bounded_example() {
+        // Each level holds two fields of the next, so a full expansion would be 2^32 values.
+        let mut text = String::from("syntax = \"proto3\";\npackage ex;\n");
+        for i in 0..32 {
+            let next = i + 1;
+            text.push_str(&format!(
+                "message M{i} {{ M{next} a = 1; M{next} b = 2; }}\n"
+            ));
+        }
+        text.push_str("message M32 { string s = 1; }\nservice Ex { rpc Do(M0) returns (M32); }\n");
+        let example = accepted_example(&schema_of(&text), "/ex.Ex/Do");
+        assert!(example.len() < 256 * 1024, "{} bytes", example.len());
+    }
+
+    #[test]
+    fn an_any_input_has_no_example() {
+        let schema = schema_of(
+            r#"syntax = "proto3";
+package ex;
+import "google/protobuf/any.proto";
+message Res {}
+service Ex { rpc Do(google.protobuf.Any) returns (Res); }
+"#,
+        );
+        assert_eq!(schema.example_json("/ex.Ex/Do"), None);
+    }
+
+    #[test]
+    fn only_well_known_inputs_written_as_objects_have_an_example() {
+        let schema = schema_of(
+            r#"syntax = "proto3";
+package ex;
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/empty.proto";
+service Ex {
+  rpc At(google.protobuf.Timestamp) returns (google.protobuf.Empty);
+  rpc Bag(google.protobuf.Struct) returns (google.protobuf.Empty);
+  rpc Nothing(google.protobuf.Empty) returns (google.protobuf.Empty);
+}
+"#,
+        );
+        assert_eq!(schema.example_json("/ex.Ex/At"), None);
+        assert_eq!(accepted_example(&schema, "/ex.Ex/Bag"), "{}");
+        assert_eq!(accepted_example(&schema, "/ex.Ex/Nothing"), "{}");
+    }
+
+    #[test]
+    fn a_long_chain_stops_expanding_at_the_depth_cap() {
+        let mut text = String::from("syntax = \"proto3\";\npackage ex;\n");
+        for i in 0..40 {
+            text.push_str(&format!("message L{i} {{ L{} next = 1; }}\n", i + 1));
+        }
+        text.push_str("message L40 { string s = 1; }\nservice Ex { rpc Do(L0) returns (L40); }\n");
+        let example = accepted_example(&schema_of(&text), "/ex.Ex/Do");
+        let value: Value = serde_json::from_str(&example).expect("json");
+        assert_eq!(nesting(&value), MAX_EXAMPLE_DEPTH);
+    }
+
+    #[test]
+    fn null_value_is_null_and_a_map_of_its_own_type_is_empty() {
+        let schema = schema_of(
+            r#"syntax = "proto3";
+package ex;
+import "google/protobuf/struct.proto";
+message N { google.protobuf.NullValue n = 1; map<string, N> kids = 2; }
+service Ex { rpc Do(N) returns (N); }
+"#,
+        );
+        let example = accepted_example(&schema, "/ex.Ex/Do");
+        let value: Value = serde_json::from_str(&example).expect("json");
+        assert_eq!(value, json!({"n": null, "kids": {}}));
     }
 }
