@@ -1160,9 +1160,9 @@ call's title, or the tool name for `--tool`. With `--json` each step is one
 JSON object per line on stdout, with a `type` of `server`, `tools`,
 `resources`, `prompts`, `result` or `error`; a tool error is a `result` with
 `is_error` set. Errors from resolving, refusals, the command block and a
-failed connect stay plain lines on stderr, even with `--json`. Every line, on
-either stream, has secret values replaced by `[redacted]`, so a server that
-echoes a secret back does not print it. Ctrl+C at any point stops
+failed connect stay plain lines on stderr, even with `--json`. Secret values
+of four or more characters are replaced by `[redacted]` on either stream, so a
+server that echoes a secret back does not print it. Ctrl+C at any point stops
 `mcp-call`, ends the session (stopping a stdio command) and exits 130. The
 codes are in the [exit code table](#exit-codes).
 
