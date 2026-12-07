@@ -375,6 +375,7 @@ mod line_endings;
 mod list_items;
 mod load;
 mod mcp_calls;
+mod mcp_consent;
 mod mcp_edit;
 mod mcp_failures;
 mod mcp_launch;

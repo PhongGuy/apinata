@@ -4,6 +4,8 @@
 //! reviewed for that, and what those scripts loaded, keyed by canonical collection root.
 
 use crate::file_access::FileAccess;
+use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key};
+use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
 use crate::trust::{TrustError, key, symlink_target, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -215,6 +217,7 @@ struct Entry {
     packages: bool,
     fs: ScriptFs,
     modules: ModuleRecord,
+    launches: BTreeSet<String>,
 }
 
 // Values are read loosely so a hand-edited entry degrades to "absent" rather than failing
@@ -244,6 +247,8 @@ struct EntryFile {
     resolutions: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modules: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    approved_launches: Vec<serde_json::Value>,
 }
 
 impl ScriptTrust {
@@ -299,6 +304,7 @@ impl ScriptTrust {
                 };
                 let approved = hashes(&entry.approved);
                 let granted = hashes(&entry.granted);
+                let launches = hashes(&entry.approved_launches);
                 let modules = read_record(entry.resolutions.as_ref(), entry.modules.as_ref());
                 // Only the exact word lifts the default; anything else keeps files inside.
                 let files = match entry.files.as_ref().and_then(|v| v.as_str()) {
@@ -317,6 +323,7 @@ impl ScriptTrust {
                         packages,
                         fs,
                         modules,
+                        launches,
                     },
                 )
             })
@@ -521,9 +528,45 @@ impl ScriptTrust {
             .merge_storable(record, true);
     }
 
+    /// Records `target`'s launch for `collection` under the install key, making the key when
+    /// it is missing or invalid. Does nothing for an HTTP target. Saved by `save`.
+    pub fn approve_launch(
+        &mut self,
+        collection: &Path,
+        target: &McpTarget,
+    ) -> Result<(), TrustError> {
+        if target.launch().is_none() {
+            return Ok(());
+        }
+        let install_key = read_or_make_key(&key_path(&self.path))?;
+        if let Some(digest) = target.launch_digest(&install_key) {
+            let entry = self.collections.entry(key(collection)).or_default();
+            entry.launches.insert(digest);
+        }
+        Ok(())
+    }
+
+    /// A consent for `target` when its launch is recorded for `collection` under a readable key.
+    pub fn launch_consent(&self, collection: &Path, target: &McpTarget) -> Option<LaunchConsent> {
+        let launch = target.launch()?;
+        let install_key = read_key(&key_path(&self.path))?;
+        let digest = target.launch_digest(&install_key)?;
+        self.collections
+            .get(&key(collection))
+            .is_some_and(|e| e.launches.contains(&digest))
+            .then(|| LaunchConsent::approved(launch))
+    }
+
+    /// Forgets every approved launch of `collection`; other trust is kept.
+    pub fn forget_launches(&mut self, collection: &Path) {
+        if let Some(entry) = self.collections.get_mut(&key(collection)) {
+            entry.launches.clear();
+        }
+    }
+
     /// Write the file atomically as pretty JSON, creating the directory and dropping
     /// collections with no decision, no approvals or grants, files kept inside, no capability
-    /// grants and no module record.
+    /// grants, no module record and no approved launches.
     pub fn save(&self) -> Result<(), TrustError> {
         let collections = self
             .collections
@@ -536,6 +579,7 @@ impl ScriptTrust {
                     || e.fs != ScriptFs::Off
                     || !e.granted.is_empty()
                     || !e.modules.is_empty()
+                    || !e.launches.is_empty()
             })
             .map(|(root, e)| {
                 let (resolutions, modules) = record_values(&e.modules);
@@ -548,6 +592,7 @@ impl ScriptTrust {
                     granted: e.granted.iter().map(|h| h.as_str().into()).collect(),
                     resolutions,
                     modules,
+                    approved_launches: e.launches.iter().map(|h| h.as_str().into()).collect(),
                 };
                 (root.clone(), entry)
             })

@@ -110,7 +110,6 @@ impl McpTarget {
     }
 
     /// The launch's digest under `key`; `None` for HTTP.
-    #[expect(dead_code, reason = "launch consent is not wired yet")]
     pub(crate) fn launch_digest(&self, key: &LaunchKey) -> Option<String> {
         self.launch().map(|launch| digest(key, launch))
     }

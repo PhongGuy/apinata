@@ -6,6 +6,7 @@
 use rmcp::model::{CallToolResult, ContentBlock, Prompt, Resource, ResourceContents, Tool};
 
 use crate::ExecError;
+use crate::mcp::launch::LaunchConsent;
 use crate::ws::event::{RING_BYTES, RING_EVENTS};
 
 /// How a session keeps its event log.
@@ -14,6 +15,7 @@ use crate::ws::event::{RING_BYTES, RING_EVENTS};
 pub struct McpOptions {
     pub(crate) max_events: usize,
     pub(crate) max_bytes: usize,
+    pub(crate) consent: Option<LaunchConsent>,
 }
 
 impl McpOptions {
@@ -23,6 +25,7 @@ impl McpOptions {
         McpOptions {
             max_events: RING_EVENTS,
             max_bytes: RING_BYTES,
+            consent: None,
         }
     }
 
@@ -31,6 +34,13 @@ impl McpOptions {
     pub fn ring(mut self, max_events: usize, max_bytes: usize) -> McpOptions {
         self.max_events = max_events;
         self.max_bytes = max_bytes;
+        self
+    }
+
+    /// Lets the session spawn the one command line `consent` covers.
+    #[must_use]
+    pub fn consent(mut self, consent: LaunchConsent) -> McpOptions {
+        self.consent = Some(consent);
         self
     }
 }

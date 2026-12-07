@@ -1,18 +1,18 @@
 //! A stdio MCP item's resolved command line, and the keyed digest that pins consent to it.
 
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use rand::{TryRngCore, rngs::OsRng};
 
 use crate::digest::hex;
 use crate::digest_key::mac;
+use crate::mcp::target::McpTarget;
+use crate::trust::{TrustError, with_lock, write_atomic};
 
 /// Domain separation for the launch encoding, so its digest can never match another use of a key.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "launch consent is not wired yet")
-)]
 pub(crate) const LAUNCH_TAG: &str = "apinata-mcp-launch-v1";
 
 /// The command line a stdio MCP item runs: program, arguments, working directory and env.
@@ -113,19 +113,11 @@ impl fmt::Debug for McpEnvVar {
 }
 
 /// A 32-byte HMAC key for launch digests.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "launch consent is not wired yet")
-)]
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LaunchKey([u8; 32]);
 
 impl LaunchKey {
     /// A fresh key from the OS generator; an error when the OS cannot supply randomness.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "launch consent is not wired yet")
-    )]
     pub(crate) fn random() -> Result<LaunchKey, String> {
         let mut bytes = [0u8; 32];
         OsRng
@@ -134,10 +126,6 @@ impl LaunchKey {
         Ok(LaunchKey(bytes))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "launch consent is not wired yet")
-    )]
     pub(crate) fn from_bytes(bytes: [u8; 32]) -> LaunchKey {
         LaunchKey(bytes)
     }
@@ -151,10 +139,6 @@ impl fmt::Debug for LaunchKey {
 
 /// The launch as bytes: every field length-prefixed and every list counted (u32 big-endian),
 /// with env pairs sorted by name, so no two different launches share an encoding.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "launch consent is not wired yet")
-)]
 pub(crate) fn preimage(launch: &McpLaunch) -> Vec<u8> {
     fn count(out: &mut Vec<u8>, n: usize) {
         // A field over 4 GiB cannot come from a request file; saturating keeps this total.
@@ -183,12 +167,97 @@ pub(crate) fn preimage(launch: &McpLaunch) -> Vec<u8> {
 }
 
 /// Lowercase hex HMAC-SHA256 of the launch's encoding under `key`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "launch consent is not wired yet")
-)]
 pub(crate) fn digest(key: &LaunchKey, launch: &McpLaunch) -> String {
     hex(&mac(&key.0, &[&preimage(launch)]))
+}
+
+/// Leave to spawn one exact command line, valid only in the process that made it.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LaunchConsent {
+    fingerprint: String,
+}
+
+impl LaunchConsent {
+    /// Consent for `target` as typed with `--allow-stdio`; `None` for an HTTP target.
+    pub fn from_cli_flag(target: &McpTarget) -> Option<LaunchConsent> {
+        target.launch().map(LaunchConsent::approved)
+    }
+
+    /// Consent for a launch the trust file records as approved.
+    pub(crate) fn approved(launch: &McpLaunch) -> LaunchConsent {
+        LaunchConsent {
+            fingerprint: fingerprint(launch),
+        }
+    }
+
+    /// Whether this consent covers `target`'s command line exactly.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the connect gate is not wired yet")
+    )]
+    pub(crate) fn matches(&self, target: &McpTarget) -> bool {
+        target
+            .launch()
+            .is_some_and(|launch| fingerprint(launch) == self.fingerprint)
+    }
+}
+
+// The fingerprint pins the command line, so it never prints.
+impl fmt::Debug for LaunchConsent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaunchConsent").finish_non_exhaustive()
+    }
+}
+
+/// The launch's digest under a key made once per process, so a consent means nothing outside
+/// the process that made it and never carries the install key.
+pub(crate) fn fingerprint(launch: &McpLaunch) -> String {
+    static PROCESS_KEY: OnceLock<LaunchKey> = OnceLock::new();
+    // Without OS randomness a fixed key still binds the consent to its command line; the key
+    // only keeps the fingerprint from being worked out ahead of time.
+    let key = PROCESS_KEY
+        .get_or_init(|| LaunchKey::random().unwrap_or_else(|_| LaunchKey::from_bytes([0; 32])));
+    digest(key, launch)
+}
+
+/// The install key file beside the trust file at `trust_path`.
+pub(crate) fn key_path(trust_path: &Path) -> PathBuf {
+    trust_path.with_file_name("script-trust.key")
+}
+
+/// The install key at `path`: 64 lowercase hex digits, surrounding whitespace ignored; `None`
+/// when the file is missing, unreadable or malformed.
+pub(crate) fn read_key(path: &Path) -> Option<LaunchKey> {
+    let text = fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(LaunchKey::from_bytes(bytes))
+}
+
+/// The install key at `path`, made when missing or invalid. A valid key is never rewritten,
+/// and the lock with a re-read inside it keeps two writers from making different keys.
+pub(crate) fn read_or_make_key(path: &Path) -> Result<LaunchKey, TrustError> {
+    if let Some(key) = read_key(path) {
+        return Ok(key);
+    }
+    with_lock(path, || {
+        if let Some(key) = read_key(path) {
+            return Ok(key);
+        }
+        let key = LaunchKey::random().map_err(|message| TrustError::Io {
+            path: path.to_path_buf(),
+            message,
+        })?;
+        write_atomic(path, format!("{}\n", hex(&key.0)).as_bytes())?;
+        Ok(key)
+    })
 }
 
 #[cfg(test)]
@@ -281,5 +350,21 @@ mod tests {
         let l = launch("n", &[], "/w", &[("API_TOKEN", "s3cr3t-debug")]);
         assert!(!format!("{l:?}").contains("s3cr3t-debug"));
         assert!(!format!("{:?}", key(7)).contains('7'));
+    }
+
+    #[test]
+    fn a_flag_consent_covers_exactly_its_own_launch() {
+        use std::time::Duration;
+        let target = |arg: &str| {
+            McpTarget::stdio(
+                launch("node", &[arg], "/w", &[]),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            )
+        };
+        let consent = LaunchConsent::from_cli_flag(&target("a.js")).expect("stdio");
+        assert!(consent.matches(&target("a.js")));
+        assert!(!consent.matches(&target("b.js")));
+        assert!(!format!("{consent:?}").contains(&fingerprint(target("a.js").launch().unwrap())));
     }
 }
