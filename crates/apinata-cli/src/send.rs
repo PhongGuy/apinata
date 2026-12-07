@@ -271,7 +271,7 @@ fn command_text(args: &SendArgs) -> anyhow::Result<String> {
                 bail!("{url} is a Socket.IO request file; Socket.IO requests cannot be sent yet")
             }
             Ok(apinata_core::RequestKind::Mcp) => {
-                bail!("{url} is an MCP request file; MCP requests cannot be sent yet")
+                bail!("{url} is an MCP request file; call it with `apinata mcp-call {word}`")
             }
             Ok(apinata_core::RequestKind::Grpc) => {
                 bail!("{url} is a gRPC request file; gRPC requests cannot be sent yet")

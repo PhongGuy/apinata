@@ -423,3 +423,38 @@ fn the_guide_documents_capture_and_every_flag() {
     assert!(guide.contains("- [Capturing traffic](#capturing-traffic)"));
     assert!(readme().contains("(GUIDE.md#capturing-traffic)"));
 }
+
+// The GUIDE's MCP requests section and `mcp-call --help` name the same flags.
+#[test]
+fn the_guide_documents_mcp_call_and_every_flag() {
+    let guide = guide();
+    let section = guide
+        .split("\n### MCP requests\n")
+        .nth(1)
+        .expect("an MCP requests section")
+        .split("\n### ")
+        .next()
+        .unwrap();
+    let options = help(&["mcp-call"]);
+    for flag in [
+        "--allow-stdio",
+        "--list",
+        "--call",
+        "--tool",
+        "--args",
+        "--json",
+        "--env-var",
+        "--no-keychain",
+    ] {
+        assert!(
+            section.contains(flag),
+            "the MCP requests section lacks {flag}"
+        );
+        assert!(options.contains(flag), "mcp-call --help lacks {flag}");
+    }
+    assert!(section.contains("apinata mcp-call "), "no example");
+    assert!(
+        section.contains("(#exit-codes)"),
+        "no link to the exit code table"
+    );
+}

@@ -28,6 +28,7 @@ and a quick start, see the [README](README.md).
   - [Running in CI](#running-in-ci)
   - [Sending one request](#sending-one-request)
   - [WebSocket connections](#websocket-connections)
+  - [MCP requests](#mcp-requests)
   - [Code generation](#code-generation)
   - [GraphQL schema](#graphql-schema)
   - [GraphQL queries](#graphql-queries)
@@ -576,7 +577,7 @@ the command never exits with that code.
 
 One more code exists. `130` is a `git clone`, `git branches --fetch`,
 `git pull` or `git push` stopped with Ctrl+C, a `team sign-in` stopped with
-Ctrl+C, a `ws` stopped with Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
+Ctrl+C, a `ws` or `mcp-call` stopped with Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
 value) exits 3 for every command, not clap's usual 2. `--help` and `--version`
 exit 0.
 
@@ -1117,6 +1118,53 @@ before the connection opened. The codes are in the
 apinata ws ./my-api/chat.yml --env local
 apinata ws ./my-api/chat.yml --no-messages --text '{"type":"ping"}' --count 1
 apinata ws ./my-api/feed.yml --follow --json > feed.jsonl
+```
+
+### MCP requests
+
+`apinata mcp-call REQUEST` connects to a saved MCP request, over HTTP or by
+starting its local command (stdio), and lists what the server offers or calls
+its tools. The URL, headers, command, arguments and env vars resolve as `run`
+would resolve them, with `--env`, `--no-env`, `--env-var` and `--no-keychain`,
+and the proxy and certificate flags work as for other commands.
+`--http-version` is refused, since the MCP session picks its own transport.
+
+Run with no step flags, `mcp-call` only lists: the server's tools, resources
+and prompts. It never calls a tool unless asked, since a call can change
+things on the server. `--list` asks for the list together with calls.
+`--call TITLE` runs the saved call with that title, and can be repeated to run
+several in the order given. `--tool NAME` calls a tool by name with the
+arguments in `--args JSON`, a JSON object, or `{}` without `--args`; `--args`
+needs `--tool`. The steps always run in one order: the list, then each
+`--call`, then `--tool`. Arguments, saved and typed, resolve variables as the
+request does. Every call resolves before anything connects, so an unknown
+variable exits 2 and arguments that are not a JSON object exit 3 without
+reaching the server. A blank `--tool` name or an unknown `--call` title also
+exits 3. A failed list or call does not stop the run: every step runs, and the
+exit code is 2 if any failed or a tool returned an error.
+
+A stdio request runs a command on this machine, so `mcp-call` first prints the
+resolved command on stderr: the program and arguments, the working directory
+and one line per env var, with values that come from secrets shown as `****`.
+It starts the command only with `--allow-stdio`; without it, `mcp-call` stops
+after the command block and exits 3. A secret may feed only an env var: a
+command, argument or working directory that reads one is refused with exit 3.
+
+Lists and call results go to stdout as text: a `tools:`, `resources:` and
+`prompts:` section, then a `# TITLE (tool NAME)` header and its content for
+each call. The `connected:` line and every error go to stderr, and a tool
+error also prints `error: NAME returned a tool error`. With `--json` each step
+is one JSON object per line, with a `type` of `server`, `tools`, `resources`,
+`prompts`, `result` or `error`; a tool error is a `result` with `is_error`
+set. Every line, on either stream, has secret values replaced by `****`, so a
+server that echoes a secret back does not print it. Ctrl+C at any point stops
+`mcp-call`, ends the session (stopping a stdio command) and exits 130. The
+codes are in the [exit code table](#exit-codes).
+
+```sh
+apinata mcp-call ./my-api/tools.yml --env local
+apinata mcp-call ./my-api/tools.yml --call 'Search issues' --json
+apinata mcp-call ./my-api/local.yml --allow-stdio --tool echo --args '{"text":"hi"}'
 ```
 
 ### Code generation

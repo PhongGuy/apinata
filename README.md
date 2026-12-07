@@ -24,7 +24,7 @@ source under MIT or Apache-2.0.
   line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. A WebSocket
   request connects and disconnects from its tab, sends a saved message, all of them or
   typed text, and keeps a searchable log of what was sent and received, with a
-  connection badge; `apinata ws` does the same from the command line. gRPC request files appear in the
+  connection badge; `apinata ws` does the same from the command line. `apinata mcp-call` connects to a saved MCP request, lists the server's tools, resources and prompts, and calls its tools. gRPC request files appear in the
   sidebar but cannot be opened or sent yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
   sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
