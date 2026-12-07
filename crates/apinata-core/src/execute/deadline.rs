@@ -8,9 +8,9 @@ use std::time::Duration;
 pub(crate) struct Deadline(Option<tokio::time::Instant>);
 
 impl Deadline {
-    /// A deadline `t` from now; `None` never expires.
+    /// A deadline `t` from now; `None`, or a `t` too far out for the clock, never expires.
     pub(crate) fn after(t: Option<Duration>) -> Deadline {
-        Deadline(t.map(|t| tokio::time::Instant::now() + t))
+        Deadline(t.and_then(|t| tokio::time::Instant::now().checked_add(t)))
     }
 
     /// Completes when the deadline passes; pending forever when there is none.
@@ -59,6 +59,13 @@ mod tests {
             Deadline::after(Some(Duration::ZERO)).remaining(),
             Some(Duration::ZERO)
         );
+    }
+
+    #[tokio::test]
+    async fn a_deadline_past_the_clock_range_never_expires() {
+        let d = Deadline::after(Some(Duration::MAX));
+        assert_eq!(d.run(async { 7 }).await, Some(7));
+        assert_eq!(d.remaining(), None);
     }
 
     #[tokio::test]
