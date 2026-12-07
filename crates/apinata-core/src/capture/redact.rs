@@ -108,7 +108,8 @@ fn redact_header(name: &str, value: &str) -> String {
         redact_url(value)
     } else if is("set-cookie") || is("location") || is("content-location") || is("refresh") {
         redact_url_pairs(&crate::mask_response_header(name, value))
-    } else if is_header(name) || crate::is_credential_header(name) {
+    } else if is_header(name) || crate::is_credential_header(name) || is("sec-websocket-protocol") {
+        // Some APIs pass a bearer token as a WebSocket subprotocol.
         REDACTED.to_owned()
     } else {
         value.to_owned()
@@ -456,6 +457,24 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn a_websocket_subprotocol_is_redacted_on_both_sides() {
+        let mut x = HarExchange::new("GET", "http://api.test/");
+        x.request_headers = vec![("Sec-WebSocket-Protocol".into(), format!("bearer.{T}"))];
+        x.response_headers = vec![("sec-websocket-protocol".into(), format!("bearer.{T}"))];
+        let x = redact(x);
+        assert_eq!(
+            header(&x.request_headers, "sec-websocket-protocol"),
+            REDACTED,
+            "request"
+        );
+        assert_eq!(
+            header(&x.response_headers, "sec-websocket-protocol"),
+            REDACTED,
+            "response"
+        );
     }
 
     #[test]

@@ -202,6 +202,15 @@ impl Recorder {
             *size_of(x, side) = Some(copy.seen);
             return size_only(x, side, "its content encoding could not be decoded");
         };
+        // Without a content type only a body that parses as JSON is redacted, and a cut one
+        // never parses, so it would be kept raw with its credentials.
+        let typed = headers_of(x, side)
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+        if (copy.cut || decode_cut) && !typed {
+            *size_of(x, side) = Some(copy.seen);
+            return size_only(x, side, "it is cut and has no content type to redact it by");
+        }
         if !self.reserve(body.len()) {
             *size_of(x, side) = Some(copy.seen);
             self.warn(CaptureLimit::Bytes);
@@ -222,6 +231,13 @@ impl Recorder {
             Side::Request => x.request_body = body,
             Side::Response => x.response_body = body,
         }
+    }
+}
+
+fn headers_of(x: &HarExchange, side: Side) -> &[(String, String)] {
+    match side {
+        Side::Request => &x.request_headers,
+        Side::Response => &x.response_headers,
     }
 }
 
@@ -493,6 +509,43 @@ mod tests {
             b"abc",
             "the copy survives the drop"
         );
+    }
+
+    #[tokio::test]
+    async fn a_cut_body_without_a_content_type_is_recorded_as_its_size() {
+        const T: &str = "S3cr3t-T0ken-value";
+        let recorder = Arc::new(Recorder::new(
+            100,
+            10,
+            1 << 20,
+            Arc::new(|_: CaptureEvent| {}),
+        ));
+        let slot = recorder.begin(0).unwrap();
+        // The request is cut by the tee, the response only once it is decoded.
+        let request = format!(r#"{{"password":"{T}","pad":"{}"}}"#, "a".repeat(200));
+        let response = flate(
+            "gzip",
+            format!(r#"{{"token":"{T}","pad":"{}"}}"#, "b".repeat(5000)).as_bytes(),
+        );
+        assert!(response.len() < 100, "compressed fits the cap");
+        let (tee, request_copy) = slot.tee(Full::new(Bytes::from(request.clone())));
+        tee.collect().await.unwrap();
+        let (tee, response_copy) = slot.tee(Full::new(Bytes::from(response)));
+        tee.collect().await.unwrap();
+        let mut x = HarExchange::new("POST", "http://api.test/");
+        x.response_headers = vec![("Content-Encoding".into(), "gzip".into())];
+        slot.finish(x, request_copy.await.ok(), response_copy.await.ok(), None)
+            .await;
+        let stored = recorder.entries();
+        let text = crate::export::har_log(&stored);
+        assert!(!text.contains(T), "{text}");
+        assert!(stored[0].request_body.is_empty(), "request size only");
+        assert_eq!(
+            stored[0].request_size,
+            Some(request.len() as u64),
+            "full length"
+        );
+        assert!(stored[0].response_body.is_empty(), "response size only");
     }
 
     #[tokio::test]
