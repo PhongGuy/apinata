@@ -28,6 +28,7 @@ mod derived_support;
 mod execute_hawk;
 mod export_support;
 mod git_support;
+mod grpc_schema;
 mod hawk_auth_edit;
 mod header_hints;
 mod header_validity;
