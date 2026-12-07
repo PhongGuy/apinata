@@ -137,8 +137,10 @@ async fn a_ten_mib_body_streams_through_and_is_recorded_cut() {
         .mount(&server)
         .await;
     let r = run(CaptureOptions::new().body_bytes(1024)).await;
+    // Typed, so the cut copy is kept; an untyped cut body is recorded as its size only.
     let resp = proxied(&r)
         .post(server.uri())
+        .header("content-type", "text/plain")
         .body(big.clone())
         .send()
         .await
