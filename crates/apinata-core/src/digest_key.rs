@@ -41,7 +41,8 @@ impl DigestKey {
     }
 }
 
-fn mac(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+/// HMAC-SHA256 under `key` over the concatenation of `parts`.
+pub(crate) fn mac(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
     // HMAC accepts a key of any length, so building the MAC cannot fail.
     #[allow(clippy::expect_used)]
     let mut mac =

@@ -6,6 +6,7 @@
 use rmcp::model::{CallToolResult, ContentBlock, Prompt, Resource, ResourceContents, Tool};
 
 use crate::ExecError;
+use crate::mcp::launch::LaunchConsent;
 use crate::ws::event::{RING_BYTES, RING_EVENTS};
 
 /// How a session keeps its event log.
@@ -14,6 +15,7 @@ use crate::ws::event::{RING_BYTES, RING_EVENTS};
 pub struct McpOptions {
     pub(crate) max_events: usize,
     pub(crate) max_bytes: usize,
+    pub(crate) consent: Option<LaunchConsent>,
 }
 
 impl McpOptions {
@@ -23,6 +25,7 @@ impl McpOptions {
         McpOptions {
             max_events: RING_EVENTS,
             max_bytes: RING_BYTES,
+            consent: None,
         }
     }
 
@@ -31,6 +34,13 @@ impl McpOptions {
     pub fn ring(mut self, max_events: usize, max_bytes: usize) -> McpOptions {
         self.max_events = max_events;
         self.max_bytes = max_bytes;
+        self
+    }
+
+    /// Lets the session spawn the one command line `consent` covers.
+    #[must_use]
+    pub fn consent(mut self, consent: LaunchConsent) -> McpOptions {
+        self.consent = Some(consent);
         self
     }
 }
@@ -283,6 +293,39 @@ pub enum McpError {
         /// The header as the row spells it.
         name: String,
     },
+    /// A stdio item's command line has no consent matching it exactly, so nothing ran.
+    #[error("the local command `{program}` has not been approved to run")]
+    ConsentRequired {
+        /// The program the item would run.
+        program: String,
+    },
+    /// No random key could be made to check a stdio item's consent, so nothing ran.
+    #[error("refused to start a local command: {message}")]
+    NoLaunchKey {
+        /// Why the key could not be made.
+        message: String,
+    },
+    /// A stdio item's program could not be started.
+    #[error("could not start `{program}`: {message}{}", hint.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
+    Spawn {
+        /// The program as resolved.
+        program: String,
+        /// Why it did not start.
+        message: String,
+        /// What may fix it, when something is known.
+        hint: Option<String>,
+    },
+    /// The server process ended before initialize finished.
+    #[error(
+        "the MCP server exited before it answered ({status}){}",
+        stderr_tail(stderr)
+    )]
+    Exited {
+        /// How it ended, as the platform words it.
+        status: String,
+        /// Its last 20 stderr lines, masked, joined by newlines.
+        stderr: String,
+    },
     /// The session could not be opened.
     #[error("could not connect to the MCP server at {url}: {message}")]
     Connect {
@@ -343,6 +386,14 @@ pub enum McpError {
         /// What did not fit.
         message: String,
     },
+}
+
+/// The end of the early-exit message: the server's last stderr lines, or that it wrote none.
+fn stderr_tail(stderr: &str) -> String {
+    match stderr.is_empty() {
+        true => " and wrote nothing to stderr".to_owned(),
+        false => format!(": {stderr}"),
+    }
 }
 
 /// `value` as compact JSON; a value serde cannot write (never for parsed JSON) gives `null`.

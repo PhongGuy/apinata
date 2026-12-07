@@ -1,10 +1,14 @@
 //! Resolving an MCP item to its connect target.
 
+use std::cell::RefCell;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use super::launch::{LaunchKey, McpEnvVar, McpLaunch, digest};
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::interpolate::{interpolate_tracked, placeholders};
 use crate::mcp_edit::McpTransport;
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{ResolvedRequest, SendAuth, prepare_unchecked, redact_url, resolve_prepared};
@@ -16,25 +20,62 @@ const DEFAULT_CONNECT: Duration = Duration::from_secs(10);
 /// How long one request after connect may take when the item's `callTimeout` is zero.
 const DEFAULT_CALL: Duration = Duration::from_secs(30);
 
-/// An HTTP MCP item resolved for connecting: the POST target and the session's timeouts.
+/// An MCP item resolved for connecting: its HTTP endpoint or stdio command line, and the
+/// session's timeouts.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct McpTarget {
-    request: ResolvedRequest,
-    url: String,
+    endpoint: Endpoint,
     connect_timeout: Duration,
     call_timeout: Duration,
 }
 
+/// Where the session talks to its server. The launch's own `Debug` hides env values.
+#[derive(Debug, Clone)]
+enum Endpoint {
+    Http {
+        request: Box<ResolvedRequest>,
+        url: String,
+    },
+    Stdio(McpLaunch),
+}
+
 impl McpTarget {
-    /// The endpoint URL as shown, with userinfo dropped and credentials hidden.
-    pub fn url(&self) -> &str {
-        &self.url
+    pub(crate) fn stdio(
+        launch: McpLaunch,
+        connect_timeout: Duration,
+        call_timeout: Duration,
+    ) -> McpTarget {
+        McpTarget {
+            endpoint: Endpoint::Stdio(launch),
+            connect_timeout,
+            call_timeout,
+        }
     }
 
-    /// The resolved request the session posts to: its URL, headers and network settings.
-    pub fn request(&self) -> &ResolvedRequest {
-        &self.request
+    /// The endpoint URL as shown, with userinfo dropped and credentials hidden; HTTP only.
+    pub fn url(&self) -> Option<&str> {
+        match &self.endpoint {
+            Endpoint::Http { url, .. } => Some(url),
+            Endpoint::Stdio(_) => None,
+        }
+    }
+
+    /// The resolved request the session posts to: its URL, headers and network settings; HTTP
+    /// only.
+    pub fn request(&self) -> Option<&ResolvedRequest> {
+        match &self.endpoint {
+            Endpoint::Http { request, .. } => Some(request),
+            Endpoint::Stdio(_) => None,
+        }
+    }
+
+    /// The command line the session runs; stdio only.
+    pub fn launch(&self) -> Option<&McpLaunch> {
+        match &self.endpoint {
+            Endpoint::Http { .. } => None,
+            Endpoint::Stdio(launch) => Some(launch),
+        }
     }
 
     /// How long connecting and initializing may take.
@@ -47,34 +88,52 @@ impl McpTarget {
         self.call_timeout
     }
 
-    /// Every value the session must never show: sensitive variables, auth secrets and the
-    /// tokens derived from them.
+    /// Every value the session must never show: for HTTP the sensitive variables, auth secrets
+    /// and the tokens derived from them; for stdio the env values that read a secret and
+    /// each secret they read, bare.
     pub fn hidden_values(&self) -> Vec<String> {
-        hidden_values(&self.request)
+        match &self.endpoint {
+            Endpoint::Http { request, .. } => hidden_values(request),
+            Endpoint::Stdio(launch) => {
+                let mut hidden: Vec<String> = Vec::new();
+                for row in launch.env().iter().filter(|row| row.secret) {
+                    let found = std::iter::once(&row.value).chain(&row.read_secrets);
+                    for value in found.filter(|v| !v.is_empty()) {
+                        if !hidden.contains(value) {
+                            hidden.push(value.clone());
+                        }
+                    }
+                }
+                hidden
+            }
+        }
+    }
+
+    /// The launch's digest under `key`; `None` for HTTP.
+    pub(crate) fn launch_digest(&self, key: &LaunchKey) -> Option<String> {
+        self.launch().map(|launch| digest(key, launch))
     }
 }
 
-/// Resolves an MCP item to its connect target, its URL, headers and auth resolved as for an
-/// HTTP send.
+/// Resolves an MCP item to its connect target: for HTTP its URL, headers and auth resolved as
+/// for an HTTP send, for stdio its command, arguments, working directory and env.
 ///
 /// Fails with [`ResolveError::NotMcp`] for any other kind, [`ResolveError::McpNoTransport`]
-/// when the transport is missing or unknown, [`ResolveError::McpStdioUnsupported`] for stdio,
+/// when the transport is missing or unknown. For stdio it fails with
+/// [`ResolveError::McpNoCommand`], [`ResolveError::McpSecretInLaunch`] when anything but env
+/// reads a secret, [`ResolveError::McpEnvName`] and [`ResolveError::McpCwd`]. For HTTP it fails with
 /// [`ResolveError::UnsupportedAuth`] for an auth mode that signs each hop,
-/// [`ResolveError::InvalidUrl`] for a scheme other than `http` or `https`, and with the errors
-/// of [`resolve`](crate::resolve) otherwise. `root` is the collection root.
+/// [`ResolveError::InvalidUrl`] for a scheme other than `http` or `https`. Either fails with
+/// the errors of [`resolve`](crate::resolve) otherwise. `root` is the collection root.
 pub fn prepare_mcp(
     file: &RequestFile,
     vars: &VarContext,
-    _root: &Path,
+    root: &Path,
 ) -> Result<McpTarget, ResolveError> {
     if file.kind() != RequestKind::Mcp {
         return Err(ResolveError::NotMcp { kind: file.kind() });
     }
-    match file.mcp_transport() {
-        None => return Err(ResolveError::McpNoTransport),
-        Some(McpTransport::Stdio) => return Err(ResolveError::McpStdioUnsupported),
-        Some(McpTransport::Http) => {}
-    }
+    let transport = file.mcp_transport().ok_or(ResolveError::McpNoTransport)?;
     let hint = |e: ResolveError| e.with_hint(|name| vars.undefined_hint(file, name));
     let settings = file.mcp_settings();
     // Zero means the default, and the context's default timeout is deliberately not consulted.
@@ -84,6 +143,10 @@ pub fn prepare_mcp(
     };
     let connect_timeout = or_default(settings.timeout, DEFAULT_CONNECT);
     let call_timeout = or_default(settings.call_timeout, DEFAULT_CALL);
+    if transport == McpTransport::Stdio {
+        let launch = resolve_launch(file, vars, root).map_err(hint)?;
+        return Ok(McpTarget::stdio(launch, connect_timeout, call_timeout));
+    }
     let mut prepared = prepare_unchecked(file, vars).map_err(hint)?;
     prepared.set_timeout(Some(connect_timeout));
     let request = resolve_prepared(prepared, vars).map_err(hint)?;
@@ -102,11 +165,77 @@ pub fn prepare_mcp(
         });
     }
     Ok(McpTarget {
-        url: mask.redact_url(request.url()),
-        request,
+        endpoint: Endpoint::Http {
+            url: mask.redact_url(request.url()),
+            request: Box::new(request),
+        },
         connect_timeout,
         call_timeout,
     })
+}
+
+/// Resolves a stdio item's command line. Each field gets its own tracker, so a secret is
+/// pinned to the field that read it: env may carry one, while the command, an argument or the
+/// working directory would put it on the process's command line or in a path.
+fn resolve_launch(
+    file: &RequestFile,
+    vars: &VarContext,
+    root: &Path,
+) -> Result<McpLaunch, ResolveError> {
+    let (lookup, names) = vars.lookup_for(file);
+    let generator = RefCell::new(vars.generator());
+    let expand = |text: &str| {
+        let tracker = vars.tracker(names.clone());
+        let value = interpolate_tracked(text, &lookup, Some(&tracker), &generator)?;
+        Ok::<_, ResolveError>((value, tracker.into_values()))
+    };
+    let plain = |text: &str, field: String| match expand(text)? {
+        (value, read) if read.is_empty() => Ok(value),
+        _ => Err(ResolveError::McpSecretInLaunch { field }),
+    };
+    let program = plain(&file.mcp_command(), "command".to_owned())?;
+    if program.trim().is_empty() {
+        return Err(ResolveError::McpNoCommand);
+    }
+    let args = file
+        .mcp_args()
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| plain(arg, format!("argument {}", i + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cwd = match file.mcp_cwd() {
+        Some(text) => plain(&text, "working directory".to_owned())?,
+        None => String::new(),
+    };
+    let cwd_error = |message: String| ResolveError::McpCwd {
+        path: cwd.clone(),
+        message,
+    };
+    let dir = fs::canonicalize(root.join(&cwd)).map_err(|e| cwd_error(e.to_string()))?;
+    if !dir.is_dir() {
+        return Err(cwd_error("it is not a directory".to_owned()));
+    }
+    // A later row of the same name replaces the earlier one where that one stood, as a shell
+    // assignment would.
+    let mut env: Vec<McpEnvVar> = Vec::new();
+    for row in file.mcp_env().into_iter().filter(|row| row.enabled) {
+        if row.name.is_empty() || row.name.contains(['=', '\0']) {
+            return Err(ResolveError::McpEnvName { name: row.name });
+        }
+        let (value, read) = expand(&row.value)?;
+        let mut resolved = McpEnvVar::new(&row.name, &value);
+        resolved.variables = placeholders(&row.value)
+            .into_iter()
+            .map(|(_, name)| name.to_owned())
+            .collect();
+        resolved.secret = !read.is_empty();
+        resolved.read_secrets = read;
+        match env.iter_mut().find(|seen| seen.name == row.name) {
+            Some(seen) => *seen = resolved,
+            None => env.push(resolved),
+        }
+    }
+    Ok(McpLaunch::new(program, args, dir, env))
 }
 
 /// The auth type as a request file writes it, for a mode the executor signs per hop.
