@@ -365,6 +365,7 @@ mod legacy_plan;
 mod line_endings;
 mod list_items;
 mod load;
+mod mcp_calls;
 mod mcp_edit;
 mod mcp_load;
 mod mcp_session;

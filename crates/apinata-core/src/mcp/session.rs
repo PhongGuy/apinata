@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
+use rmcp::model::CallToolRequestParams;
 use rmcp::service::{Peer, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -16,8 +17,8 @@ use super::client::{Logged, Refuser, Startup, classify_connect, map_service_erro
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::target::McpTarget;
 use super::types::{
-    McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool, prompt_from,
-    resource_from, tool_from,
+    McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
+    call_result_from, prompt_from, resource_from, tool_from,
 };
 use crate::execute::{ExecError, Executor};
 
@@ -93,6 +94,25 @@ impl McpSession {
             .request(self.peer.list_all_prompts_with_max_pages(MAX_PAGES))
             .await?;
         Ok(list.items.into_iter().map(prompt_from).collect())
+    }
+
+    /// Calls `name` with `args_json`, a JSON object or blank for none, within the call timeout.
+    ///
+    /// Arguments that are not a JSON object fail with [`McpError::InvalidArguments`] before
+    /// anything is sent. A tool's own error is a result with `is_error` set; a call past the
+    /// timeout is cancelled on the server and fails as [`McpSession::list_tools`] does.
+    pub async fn call_tool(&self, name: &str, args_json: &str) -> Result<McpCallResult, McpError> {
+        let mut params = CallToolRequestParams::new(name.to_owned());
+        if !args_json.trim().is_empty() {
+            let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args_json)
+                .map_err(|e| McpError::InvalidArguments {
+                    message: e.to_string(),
+                })?;
+            params = params.with_arguments(map);
+        }
+        // Dropping the call on timeout makes rmcp send `notifications/cancelled` for it.
+        let result = self.request(self.peer.call_tool(params)).await?;
+        Ok(call_result_from(result))
     }
 
     /// Ends the session and returns once it has ended; a second call does nothing.
