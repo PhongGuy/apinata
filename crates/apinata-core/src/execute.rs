@@ -56,6 +56,7 @@ use crate::ws::upgrade::{Opened, RawUpgrade};
 use crate::wsse;
 
 mod deadline;
+mod mcp_route;
 mod ntlm_flow;
 mod wire_body;
 

@@ -168,6 +168,18 @@ pub enum ResolveError {
         /// The request's kind.
         kind: RequestKind,
     },
+    /// The request is not an MCP item, so it has no session to open.
+    #[error("{} requests cannot be opened as MCP sessions", kind.label())]
+    NotMcp {
+        /// The request's kind.
+        kind: RequestKind,
+    },
+    /// The MCP item's transport is missing or neither `stdio` nor `http`.
+    #[error("the MCP request names no transport; set `transport` to `stdio` or `http`")]
+    McpNoTransport,
+    /// The MCP item runs a local server over stdio, which cannot be opened yet.
+    #[error("stdio MCP servers are not supported yet")]
+    McpStdioUnsupported,
     /// No saved WebSocket message sits at this index.
     #[error("there is no message at index {index}")]
     NoMessage {

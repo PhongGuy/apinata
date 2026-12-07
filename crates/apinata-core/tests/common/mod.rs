@@ -77,6 +77,8 @@ pub fn executor() -> Executor {
 }
 pub mod body_server;
 pub mod grpc_server;
+pub mod mcp;
+pub mod mcp_server;
 pub mod potluck;
 pub mod raw_server;
 pub mod sse_server;
