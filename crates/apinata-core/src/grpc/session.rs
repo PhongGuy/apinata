@@ -290,16 +290,11 @@ impl Executor {
             http::uri::PathAndQuery::try_from(target.path()).map_err(|_| GrpcError::Message {
                 message: "the call's path is not a valid HTTP/2 path".to_owned(),
             })?;
-        // The request stream reads the handle's queue; dropping the sender half-closes it. It
-        // also ends with the call task, since the connection keeps polling it after the reply
-        // side is dropped and the server's stream would otherwise outlive the call.
+        // The request stream reads the handle's queue; dropping the sender half-closes it.
         let (sender, queue) = mpsc::channel::<DynamicMessage>(OUTBOX);
-        let (stream_stop, stream_guard) = options.cancel.child_until_dropped();
-        let messages =
-            futures_util::stream::unfold((queue, stream_stop), |(mut queue, stop)| async move {
-                let message = stop.run(queue.recv()).await.flatten()?;
-                Some((message, (queue, stop)))
-            });
+        let messages = futures_util::stream::unfold(queue, |mut queue| async move {
+            queue.recv().await.map(|message| (message, queue))
+        });
         let mut request = tonic::Request::new(messages);
         add_metadata(request.metadata_mut(), target)?;
         // The server learns the time left now, so it can give up when the client does.
@@ -317,11 +312,15 @@ impl Executor {
         let changes = tokio::sync::Mutex::new(shared.version.subscribe());
 
         // The guard exists before the task does, so even a task dropped unpolled marks Ended.
+        // The connection keeps polling the request stream after the reply side is dropped, so
+        // the stream is reset when the call task ends by any path, or the server's outlives it.
+        let (stream_stop, stream_guard) = options.cancel.child_until_dropped();
         let ended = EndedOnExit {
             shared: Arc::clone(&shared),
             _request_stream: stream_guard,
         };
-        let grpc = Grpc::new(ExecService::new(self, target)).max_decoding_message_size(MAX_REPLY);
+        let grpc = Grpc::new(ExecService::new(self, target, stream_stop))
+            .max_decoding_message_size(MAX_REPLY);
         let codec = JsonCodec::new(method.output());
         let cancel = options.cancel.clone();
         let task = tokio::spawn(run(ended, deadline, cancel, grpc, request, path, codec));
@@ -506,7 +505,7 @@ fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result<(), GrpcEr
     Ok(())
 }
 
-/// Marks the call Ended and ends its request stream when its task ends by any path, a panic
+/// Marks the call Ended and resets its request stream when its task ends by any path, a panic
 /// or an abort included, so `ended()` and `changed()` never wait on a task that is gone.
 struct EndedOnExit {
     shared: Arc<Shared>,

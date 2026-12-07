@@ -250,8 +250,8 @@ async fn a_connection_dropped_mid_call_ends_once_with_an_error() {
 }
 
 /// A server that answers each call's headers at once, never replies further, and reports on
-/// `ended` when a request stream stops, by its end or by a reset.
-async fn watching_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<()>) {
+/// `ended` when a request stream stops: `None` for a clean end, else the reset's error chain.
+async fn watching_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<Option<String>>) {
     use http_body_util::BodyExt as _;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -267,8 +267,14 @@ async fn watching_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<()>)
                     async move {
                         let mut body = req.into_body();
                         tokio::spawn(async move {
-                            while let Some(Ok(_)) = body.frame().await {}
-                            let _ = ended.send(());
+                            let reset = loop {
+                                match body.frame().await {
+                                    Some(Ok(_)) => {}
+                                    Some(Err(e)) => break Some(chain(&e)),
+                                    None => break None,
+                                }
+                            };
+                            let _ = ended.send(reset);
                         });
                         let silent = futures_util::stream::pending::<
                             Result<hyper::body::Frame<bytes::Bytes>, std::convert::Infallible>,
@@ -293,8 +299,19 @@ async fn watching_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<()>)
     (format!("grpc://127.0.0.1:{port}"), rx)
 }
 
+/// `e` and its sources, joined.
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text = format!("{text}: {cause}");
+        source = cause.source();
+    }
+    text
+}
+
 /// Opens `method` on the watching server with `deadline`, sends one message and waits for the
-/// reply headers; then `end` ends the call and the server must see its request stream stop
+/// reply headers; then `end` ends the call and the server must see its request stream reset
 /// while the session is still held.
 async fn the_server_sees_the_stream_stop(method: &str, deadline: Option<Duration>, cancel: bool) {
     let (url, mut ended) = watching_server().await;
@@ -315,10 +332,13 @@ async fn the_server_sees_the_stream_stop(method: &str, deadline: Option<Duration
         bounded(s.cancel()).await;
     }
     finish(&s).await;
-    tokio::time::timeout(Duration::from_secs(5), ended.recv())
+    let reset = tokio::time::timeout(Duration::from_secs(5), ended.recv())
         .await
         .expect("the server's request stream stops after the call ends")
-        .expect("reported");
+        .expect("reported")
+        .expect("a reset, not a clean end of the request stream");
+    // h2's text for RST_STREAM(CANCEL).
+    assert!(reset.contains("stream no longer needed"), "{reset}");
     assert_eq!(s.state(), GrpcState::Ended);
 }
 
@@ -330,7 +350,7 @@ async fn cancel_stops_the_request_stream_at_the_server() {
 
 #[tokio::test]
 async fn the_deadline_stops_the_request_stream_at_the_server() {
-    let deadline = Some(Duration::from_millis(500));
+    let deadline = Some(Duration::from_secs(2));
     the_server_sees_the_stream_stop("/echo.Echo/Bidi", deadline, false).await;
     the_server_sees_the_stream_stop("/echo.Echo/ClientStream", deadline, false).await;
 }

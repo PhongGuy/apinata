@@ -76,18 +76,40 @@ impl GrpcLeg {
     }
 }
 
-/// tonic's request body is `Send` but not `Sync`; `reqwest::Body::wrap` asks for both.
-pub(crate) struct SyncBody(SyncWrapper<tonic::body::Body>);
+/// tonic's request body made `Sync`, as `reqwest::Body::wrap` asks. Once `stop` fires the body
+/// fails with CANCEL instead of ending, so the connection resets the stream: a server never
+/// takes an abandoned call's request stream for complete.
+pub(crate) struct SyncBody {
+    body: SyncWrapper<tonic::body::Body>,
+    stopped: SyncWrapper<Pin<Box<dyn Future<Output = Option<()>> + Send>>>,
+}
+
+impl SyncBody {
+    pub(crate) fn new(body: tonic::body::Body, stop: CancelHandle) -> SyncBody {
+        let stopped = Box::pin(async move { stop.run(std::future::pending()).await });
+        SyncBody {
+            body: SyncWrapper::new(body),
+            stopped: SyncWrapper::new(stopped),
+        }
+    }
+}
 
 impl http_body::Body for SyncBody {
     type Data = bytes::Bytes;
-    type Error = tonic::Status;
+    type Error = BoxError;
 
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<bytes::Bytes>, tonic::Status>>> {
-        Pin::new(self.get_mut().0.get_mut()).poll_frame(cx)
+    ) -> Poll<Option<Result<http_body::Frame<bytes::Bytes>, BoxError>>> {
+        let me = self.get_mut();
+        if me.stopped.get_mut().as_mut().poll(cx).is_ready() {
+            let cancel = h2::Error::from(h2::Reason::CANCEL);
+            return Poll::Ready(Some(Err(Box::new(cancel))));
+        }
+        Pin::new(me.body.get_mut())
+            .poll_frame(cx)
+            .map_err(Into::into)
     }
 }
 
@@ -100,16 +122,20 @@ pub(crate) struct ExecService {
     tls: bool,
     /// The target's hidden values, which the hop log masks beyond the request's own.
     hidden: Arc<Vec<String>>,
+    /// Resets the request stream when cancelled.
+    stop: CancelHandle,
 }
 
 impl ExecService {
-    /// A service sending to `target` through a copy of `exec` that shares its connections.
-    pub(crate) fn new(exec: &Executor, target: &GrpcTarget) -> ExecService {
+    /// A service sending to `target` through a copy of `exec` that shares its connections;
+    /// cancelling `stop` resets the request stream.
+    pub(crate) fn new(exec: &Executor, target: &GrpcTarget, stop: CancelHandle) -> ExecService {
         ExecService {
             exec: Arc::new(exec.detached()),
             request: Arc::new(target.request().clone()),
             tls: target.uses_tls(),
             hidden: Arc::new(target.hidden_values()),
+            stop,
         }
     }
 }
@@ -137,7 +163,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for ExecService {
                 (name.as_str().to_owned(), value)
             })
             .collect();
-        let body = reqwest::Body::wrap(SyncBody(SyncWrapper::new(body)));
+        let body = reqwest::Body::wrap(SyncBody::new(body, self.stop.clone()));
         let leg = Arc::new(GrpcLeg::new(path.to_owned(), headers, self.tls, body));
         Box::pin(async move {
             let tag = SendTag {
@@ -242,6 +268,23 @@ mod tests {
     use std::time::Duration;
     use tonic::client::Grpc;
 
+    #[tokio::test]
+    async fn a_stopped_request_body_fails_with_cancel_instead_of_ending() {
+        use http_body_util::BodyExt as _;
+        let mut open = SyncBody::new(tonic::body::Body::empty(), CancelHandle::new());
+        assert!(open.frame().await.is_none());
+        let stop = CancelHandle::new();
+        let mut body = SyncBody::new(tonic::body::Body::empty(), stop.clone());
+        stop.cancel();
+        let e = body
+            .frame()
+            .await
+            .expect("a frame, not the end")
+            .expect_err("an error");
+        let reason = e.downcast_ref::<h2::Error>().and_then(h2::Error::reason);
+        assert_eq!(reason, Some(h2::Reason::CANCEL));
+    }
+
     fn target(url: &str) -> (tempfile::TempDir, GrpcTarget) {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
@@ -262,7 +305,7 @@ mod tests {
         t: &GrpcTarget,
         text: &str,
     ) -> Result<tonic::Response<tonic::Streaming<EchoReply>>, tonic::Status> {
-        let mut grpc = Grpc::new(ExecService::new(exec, t));
+        let mut grpc = Grpc::new(ExecService::new(exec, t, CancelHandle::new()));
         grpc.ready().await.expect("ready");
         let input = futures_util::stream::iter([EchoRequest {
             text: text.to_owned(),
