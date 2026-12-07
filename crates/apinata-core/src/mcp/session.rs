@@ -102,13 +102,14 @@ impl McpSession {
     ///
     /// Arguments that are not a JSON object fail with [`McpError::InvalidArguments`] before
     /// anything is sent. A tool's own error is a result with `is_error` set; a call past the
-    /// timeout is cancelled on the server and fails as [`McpSession::list_tools`] does.
+    /// timeout is cancelled on the server and fails with [`McpError::TimedOut`].
     pub async fn call_tool(&self, name: &str, args_json: &str) -> Result<McpCallResult, McpError> {
         let mut params = CallToolRequestParams::new(name.to_owned());
         if !args_json.trim().is_empty() {
             let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args_json)
                 .map_err(|e| McpError::InvalidArguments {
-                    message: e.to_string(),
+                    // serde quotes the value it choked on, which may be a secret.
+                    message: self.log.mask().redact(&e.to_string()),
                 })?;
             params = params.with_arguments(map);
         }
@@ -117,15 +118,17 @@ impl McpSession {
         Ok(call_result_from(result))
     }
 
-    /// Ends the session and returns once it has ended; a second call does nothing.
+    /// Ends the session, waiting at most the call timeout for it to wind down; a second call
+    /// does nothing.
     pub async fn close(&self) {
         let mut service = self.service.lock().await;
         if let Some(mut running) = service.take() {
-            // The flag goes up first, so a request cut off by the close reads as closed.
+            // The flag and the event go in first, so a request cut off by the close reads as
+            // closed and a shutdown that overruns still leaves the session marked ended.
             self.closed.store(true, Ordering::Release);
-            let _ = running.close().await;
             self.log
                 .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
+            let _ = running.close_with_timeout(self.call_timeout).await;
         }
     }
 
@@ -151,28 +154,18 @@ impl McpSession {
     }
 }
 
-/// The header rows as the transport takes them, repeated names joined with `, ` in row order.
+/// The header rows as the transport takes them. The resolver has already folded names that
+/// differ only in case, so each row is a distinct header.
 fn transport_headers(
     rows: &[(String, String)],
 ) -> Result<HashMap<HeaderName, HeaderValue>, McpError> {
     let invalid = |name: &str| ExecError::InvalidRequest {
         message: format!("the header `{name}` cannot be sent"),
     };
-    let mut joined: Vec<(HeaderName, String)> = Vec::new();
-    for (name, value) in rows {
-        let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid(name))?;
-        match joined.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, v)) => {
-                v.push_str(", ");
-                v.push_str(value);
-            }
-            None => joined.push((key, value.clone())),
-        }
-    }
-    joined
-        .into_iter()
-        .map(|(key, value)| {
-            let value = HeaderValue::from_str(&value).map_err(|_| invalid(key.as_str()))?;
+    rows.iter()
+        .map(|(name, value)| {
+            let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid(name))?;
+            let value = HeaderValue::from_str(value).map_err(|_| invalid(name))?;
             Ok((key, value))
         })
         .collect()

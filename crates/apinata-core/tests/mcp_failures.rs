@@ -160,6 +160,7 @@ async fn a_secret_echoed_in_an_error_body_is_masked() {
     assert!(!text.contains("s3cr3t-t0ken-value"), "{text}");
     assert!(text.contains("[redacted]"), "{text}");
 }
+
 #[tokio::test]
 async fn a_probe_that_hangs_ends_at_the_same_connect_timeout() {
     let hanging = ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30));

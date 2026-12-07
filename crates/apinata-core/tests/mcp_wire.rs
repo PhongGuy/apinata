@@ -76,6 +76,7 @@ async fn the_fixture_replies_with_sse() {
         .unwrap_or_default();
     assert!(kind.starts_with("text/event-stream"), "{kind}");
 }
+
 /// The first POST's header names with a default reqwest client and no item headers.
 /// `accept-encoding` comes from the workspace reqwest's decoder features on `Client::new()`;
 /// core's base builder turns those off, so a real MCP connect sends no `accept-encoding`.

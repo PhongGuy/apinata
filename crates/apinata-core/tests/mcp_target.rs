@@ -156,3 +156,19 @@ fn a_per_hop_auth_mode_and_a_non_http_scheme_are_refused() {
     let err = prepare(&http_item("ws://127.0.0.1:9/mcp", "", "")).expect_err("refused");
     assert!(matches!(err, ResolveError::InvalidUrl { .. }), "{err:?}");
 }
+
+#[test]
+fn a_non_http_scheme_error_hides_a_sensitive_value_in_the_path_and_query() {
+    let options = ContextOptions::new().sensitive_env_var("secret", "q5ecr3t-in-query");
+    let it = mcp_item(
+        ROOT,
+        "http",
+        "  url: \"ws://127.0.0.1:9/{{secret}}/mcp?t={{secret}}\"\n",
+        "",
+        options,
+    );
+    let err = prepare(&it).expect_err("refused");
+    assert!(matches!(err, ResolveError::InvalidUrl { .. }), "{err:?}");
+    assert!(!err.to_string().contains("q5ecr3t-in-query"), "{err}");
+    assert!(!format!("{err:?}").contains("q5ecr3t-in-query"), "{err:?}");
+}

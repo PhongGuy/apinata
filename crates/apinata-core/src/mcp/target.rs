@@ -93,14 +93,16 @@ pub fn prepare_mcp(
             kind: per_hop_kind(auth).to_owned(),
         });
     }
+    let mask = Redactor::new(&hidden_values(&request));
     let scheme = request.url().split_once(':').map(|(s, _)| s);
     if !scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) {
+        // A sensitive value may sit in the path too, which the query masking does not reach.
         return Err(ResolveError::InvalidUrl {
-            url: redact_url(request.url()),
+            url: mask.redact(&redact_url(request.url())),
         });
     }
     Ok(McpTarget {
-        url: Redactor::new(&hidden_values(&request)).redact_url(request.url()),
+        url: mask.redact_url(request.url()),
         request,
         connect_timeout,
         call_timeout,

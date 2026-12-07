@@ -141,6 +141,28 @@ async fn an_auth_header_value_is_masked_in_the_log_but_not_in_the_result() {
     );
     assert!(events.iter().any(|e| e.data.contains("[redacted]")));
 }
+
+#[tokio::test]
+async fn an_argument_error_never_echoes_a_masked_value() {
+    let server = mcp_server(McpScript::default()).await;
+    let under = "  auth:\n    type: bearer\n    token: \"{{token}}\"\n";
+    let options = ContextOptions::new().sensitive_env_var("token", "b34rer-t0ken-value");
+    let item = crate::common::mcp::mcp_item(
+        crate::common::ROOT,
+        "http",
+        &format!("  url: \"{}\"\n{under}", server.url),
+        "",
+        options,
+    );
+    let s = open(&item).await;
+    let err = s
+        .call_tool("add", "\"b34rer-t0ken-value\"")
+        .await
+        .expect_err("refused");
+    assert!(matches!(err, McpError::InvalidArguments { .. }), "{err:?}");
+    assert!(!err.to_string().contains("b34rer-t0ken-value"), "{err}");
+}
+
 #[tokio::test]
 async fn sampling_roots_and_elicitation_get_method_not_found() {
     let server = mcp_server(McpScript::default()).await;
