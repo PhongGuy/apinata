@@ -76,3 +76,43 @@ fn a_stdio_snapshot_hides_credentials_in_its_command_args_and_numeric_env() {
     );
     assert_eq!(snap.to_json(), again);
 }
+
+const STDIO_MORE: &str = "info:\n  name: Local\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: stdio\n  command: \"npx mcp-remote --api-key\"\n  args:\n    - lit-carry-10\n    - \"https://h/mcp?token=lit-url-11\"\n    - \"https://h/mcp?x=1&api_key=lit-url-12\"\n    - \"--url=https://h/mcp?token=lit-url-13\"\n    - \"X-Api-Key: lit-header-14\"\n    - \"Authorization: Token lit-header-15\"\n    - \"Accept: */*\"\n  env:\n    - name: STRIPE_SECRET\n      value: true\n";
+
+#[test]
+fn a_stdio_snapshot_hides_url_queries_headers_and_a_carried_flag_value() {
+    let (_d, path) = staged(STDIO_MORE);
+    let r = RequestFile::load(&path).expect("loads");
+    let mut snap = r.snapshot();
+    snap.drop_url_passwords();
+    assert!(snap.mask_credentials_by_name(), "the pass masked something");
+    let json = snap.to_json();
+    for literal in [
+        "lit-carry-10",
+        "lit-url-11",
+        "lit-url-12",
+        "lit-url-13",
+        "lit-header-14",
+        "lit-header-15",
+        "true",
+    ] {
+        assert!(!json.contains(literal), "{literal} in {json}");
+    }
+    for kept in [
+        "npx mcp-remote --api-key",
+        "https://h/mcp?token=",
+        "x=1&api_key=",
+        "--url=https://h/mcp?token=",
+        "X-Api-Key: ",
+        "Authorization: ",
+        "Accept: */*",
+    ] {
+        assert!(json.contains(kept), "{kept} missing from {json}");
+    }
+    let again = json.clone();
+    assert!(
+        !snap.mask_credentials_by_name(),
+        "a second pass changes nothing"
+    );
+    assert_eq!(snap.to_json(), again);
+}

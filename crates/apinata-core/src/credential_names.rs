@@ -270,15 +270,33 @@ fn mask_launch_words(request: &mut yaml_serde::Mapping) -> bool {
     changed
 }
 
-// One command-line word with the name rules applied: the whole word when the word before it was
-// a dash-led credential flag (`--token x`), else the value of a credential-named `NAME=value`.
-// `flagged` carries whether this word is such a flag on to the next.
+// One command-line word with the name rules applied, then any credential in a query string it
+// holds (`https://h/mcp?token=x`, `--url=...?api_key=x`).
 fn mask_launch_word(word: &str, flagged: &mut bool) -> String {
+    mask_credential_query(&mask_launch_name(word, flagged))
+}
+
+// The whole word when the word before it was a credential flag (`--token x`, `X-Api-Key: x`),
+// else the value of a credential-named `Name: value` header or `NAME=value` token. `flagged`
+// carries whether this word is such a flag on to the next.
+fn mask_launch_name(word: &str, flagged: &mut bool) -> String {
     if word.is_empty() {
         return String::new();
     }
     if std::mem::take(flagged) {
         return mask_credential_value(word);
+    }
+    if let Some((name, value)) = word.split_once(':')
+        && !name.contains('=')
+        && is_credential_name(name)
+    {
+        let lead = value.len() - value.trim_start().len();
+        *flagged = value[lead..].is_empty();
+        return format!(
+            "{name}:{}{}",
+            &value[..lead],
+            mask_credential_value(&value[lead..])
+        );
     }
     if let Some((name, value)) = word.split_once('=') {
         return match is_credential_name(name.trim_start_matches('-')) {
