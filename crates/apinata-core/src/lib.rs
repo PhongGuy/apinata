@@ -83,6 +83,7 @@ pub mod legacy;
 mod list_items;
 mod load;
 mod loopback;
+mod mcp;
 mod mcp_edit;
 mod method;
 mod mime_table;
@@ -285,6 +286,11 @@ pub use load::{
     ErrorTally, LoadCounts, LoadError, LoadErrorKind, LoadEvent, LoadOptions, LoadReport,
     LoadShape, LoadSnapshot, LoadStop, LoadSummary, MAX_USERS, Percentiles, RequestStats,
     load_hosts, run_load,
+};
+pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};
+pub use mcp::types::{
+    McpCallResult, McpContent, McpError, McpOptions, McpPrompt, McpPromptArgument, McpResource,
+    McpServerInfo, McpTool,
 };
 pub use mcp_edit::{McpCall, McpSettings, McpTransport};
 pub use method::{InvalidMethod, normalize_method};
