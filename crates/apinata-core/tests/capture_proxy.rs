@@ -379,3 +379,60 @@ async fn a_websocket_upgrade_is_relayed_and_then_tunnelled() {
     let echo = ws.next().await.unwrap().unwrap();
     assert_eq!(echo, Message::text("hi"), "echoed through the proxy");
 }
+
+/// Sends one CONNECT for `target` and returns the reply head, without waiting for a close.
+async fn connect_head(r: &crate::capture_support::Running, target: &str) -> String {
+    let mut tcp = TcpStream::connect(r.addr()).await.unwrap();
+    tcp.write_all(
+        format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), read_head(&mut tcp))
+        .await
+        .expect("a reply head")
+}
+
+#[tokio::test]
+async fn a_connect_target_with_userinfo_is_refused_and_never_recorded() {
+    // Listening is enough: the tunnel would open against the accept backlog.
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let t = target.local_addr().unwrap();
+    let r = run(CaptureOptions::new()).await;
+    let head = connect_head(&r, &format!("user:pw@{t}")).await;
+    assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+    assert!(
+        !format!("{:?}", r.events.all()).contains("pw@"),
+        "no event carries the userinfo"
+    );
+}
+
+#[tokio::test]
+async fn a_connect_target_in_absolute_form_is_refused() {
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let t = target.local_addr().unwrap();
+    let r = run(CaptureOptions::new()).await;
+    for form in [format!("http://{t}/x"), format!("https://{t}/x")] {
+        let head = connect_head(&r, &form).await;
+        assert!(head.starts_with("HTTP/1.1 400"), "{form}: {head}");
+    }
+    assert!(r.events.all().is_empty(), "{:?}", r.events.all());
+}
+
+#[tokio::test]
+async fn a_connect_target_without_a_port_is_refused() {
+    let r = run(CaptureOptions::new()).await;
+    let head = connect_head(&r, "127.0.0.1").await;
+    assert!(head.starts_with("HTTP/1.1 400"), "{head}");
+}
+
+#[tokio::test]
+async fn a_connect_to_the_proxy_itself_is_refused() {
+    let r = run(CaptureOptions::new()).await;
+    let head = connect_head(&r, &r.addr().to_string()).await;
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+    r.events
+        .wait(1, |e| matches!(e, CaptureEvent::Refused { .. }))
+        .await;
+}

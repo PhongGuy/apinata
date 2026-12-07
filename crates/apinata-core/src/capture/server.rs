@@ -250,11 +250,11 @@ where
     }
 }
 
-// Forward mode takes absolute-form `http://` and CONNECT, reverse mode origin-form only;
-// anything else learns how this proxy is meant to be used.
+// Forward mode takes absolute-form `http://` and authority-form CONNECT, reverse mode
+// origin-form only; anything else learns how this proxy is meant to be used.
 async fn route(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
     let connect = req.method() == Method::CONNECT;
-    let absolute = req.uri().scheme().is_some();
+    let absolute = !connect && req.uri().scheme().is_some();
     let origin_form = !connect && !absolute && req.uri().path().starts_with('/');
     let forward_target = match &shared.reverse {
         None if absolute => Target::absolute(req.uri()),

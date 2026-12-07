@@ -31,14 +31,18 @@ pub(crate) async fn connect(
     shared: Arc<Shared>,
 ) -> Response<Body> {
     let uri = req.uri();
-    let (Some(authority), Some(host), Some(port)) = (uri.authority(), uri.host(), uri.port_u16())
-    else {
+    // Only authority-form host:port is a CONNECT target; a scheme, a path or userinfo is
+    // refused, and the recorded authority is rebuilt from host and port alone.
+    let authority_form = uri.scheme().is_none()
+        && uri.path_and_query().is_none()
+        && uri.authority().is_some_and(|a| !a.as_str().contains('@'));
+    let (true, Some(host), Some(port)) = (authority_form, uri.host(), uri.port_u16()) else {
         return text(
             StatusCode::BAD_REQUEST,
             "CONNECT needs a host:port target\n".into(),
         );
     };
-    let authority = authority.as_str().to_string();
+    let authority = format!("{host}:{port}");
     let host = host
         .trim_start_matches('[')
         .trim_end_matches(']')
