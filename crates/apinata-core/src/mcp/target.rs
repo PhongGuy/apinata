@@ -121,7 +121,7 @@ impl McpTarget {
 /// Fails with [`ResolveError::NotMcp`] for any other kind, [`ResolveError::McpNoTransport`]
 /// when the transport is missing or unknown. For stdio it fails with
 /// [`ResolveError::McpNoCommand`], [`ResolveError::McpSecretInLaunch`] when anything but env
-/// reads a secret, and [`ResolveError::McpCwd`]. For HTTP it fails with
+/// reads a secret, [`ResolveError::McpEnvName`] and [`ResolveError::McpCwd`]. For HTTP it fails with
 /// [`ResolveError::UnsupportedAuth`] for an auth mode that signs each hop,
 /// [`ResolveError::InvalidUrl`] for a scheme other than `http` or `https`. Either fails with
 /// the errors of [`resolve`](crate::resolve) otherwise. `root` is the collection root.
@@ -194,7 +194,7 @@ fn resolve_launch(
         _ => Err(ResolveError::McpSecretInLaunch { field }),
     };
     let program = plain(&file.mcp_command(), "command".to_owned())?;
-    if program.is_empty() {
+    if program.trim().is_empty() {
         return Err(ResolveError::McpNoCommand);
     }
     let args = file
@@ -219,6 +219,9 @@ fn resolve_launch(
     // assignment would.
     let mut env: Vec<McpEnvVar> = Vec::new();
     for row in file.mcp_env().into_iter().filter(|row| row.enabled) {
+        if row.name.is_empty() || row.name.contains(['=', '\0']) {
+            return Err(ResolveError::McpEnvName { name: row.name });
+        }
         let (value, read) = expand(&row.value)?;
         let mut resolved = McpEnvVar::new(&row.name, &value);
         resolved.variables = placeholders(&row.value)

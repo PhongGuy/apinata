@@ -1,17 +1,132 @@
-//! A stdio MCP server's child process: the transport that reads its stdout line by line.
+//! A stdio MCP server's child process: its environment, the spawn into its own process group,
+//! the guard that kills that group, and the transport that reads its stdout line by line.
 
+use std::ffi::OsString;
+use std::process::Stdio;
 use std::sync::Arc;
 
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use rmcp::RoleClient;
 use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 use crate::mcp::event::{McpDirection, McpEventKind, McpLog};
+use crate::mcp::launch::McpLaunch;
+use crate::mcp::types::McpError;
 
 /// The longest stdout line kept; a longer one is dropped with a log row.
-#[allow(dead_code)]
 pub(crate) const MAX_LINE: usize = 16 << 20;
+
+/// Parent variables a child inherits everywhere: enough to find programs and a home.
+pub(crate) const BASE_ENV: [&str; 10] = [
+    "HOME", "PATH", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "TMPDIR", "TMP", "TEMP",
+];
+
+/// Parent variables a Windows child also inherits, without which many programs cannot start.
+pub(crate) const WINDOWS_ENV: [&str; 7] = [
+    "SystemRoot",
+    "windir",
+    "ComSpec",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PATHEXT",
+];
+
+/// The allowlisted names in list order with the parent's values (Windows names only when
+/// `windows`), an item row of the same name replacing that value in place, then the other
+/// item rows in order.
+pub(crate) fn child_env(
+    launch: &McpLaunch,
+    windows: bool,
+    parent: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(OsString, OsString)> {
+    let extra: &[&str] = if windows { &WINDOWS_ENV } else { &[] };
+    let mut env: Vec<(OsString, OsString)> = BASE_ENV
+        .iter()
+        .chain(extra)
+        .filter_map(|name| parent(name).map(|value| (OsString::from(name), value)))
+        .collect();
+    for row in launch.env() {
+        let value = OsString::from(&row.value);
+        // Windows env names ignore case, so a row spelled `Path` replaces the parent's `PATH`.
+        let same = |name: &OsString| match windows {
+            true => name.to_string_lossy().eq_ignore_ascii_case(&row.name),
+            false => *name == *row.name,
+        };
+        match env.iter_mut().find(|(name, _)| same(name)) {
+            Some(seen) => seen.1 = value,
+            None => env.push((OsString::from(&row.name), value)),
+        }
+    }
+    env
+}
+
+/// Owns a running child; dropping it kills the child's whole process group (job object on
+/// Windows) and stops the tasks pumping its output.
+pub(crate) struct ChildGuard {
+    child: Arc<std::sync::Mutex<Option<Box<dyn ChildWrapper>>>>,
+    pumps: Vec<JoinHandle<()>>,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        // A poisoned lock still holds the child, and the kill matters more than the panic.
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(child) = child.as_mut() {
+            let _ = child.start_kill();
+        }
+        for pump in &self.pumps {
+            pump.abort();
+        }
+    }
+}
+
+/// Spawns `launch` with only the allowlisted env, in a process group of its own, and returns
+/// the transport over its stdin and stdout with the guard that kills it.
+pub(crate) fn spawn(
+    launch: &McpLaunch,
+    log: Arc<McpLog>,
+) -> Result<(ChildTransport<ChildStdout, ChildStdin>, ChildGuard), McpError> {
+    let program = launch.program();
+    let mut command = CommandWrap::with_new(program, |c| {
+        c.args(launch.args())
+            .current_dir(launch.cwd())
+            .env_clear()
+            .envs(child_env(launch, cfg!(windows), |n| std::env::var_os(n)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+    });
+    #[cfg(unix)]
+    command.wrap(process_wrap::tokio::ProcessGroup::leader());
+    #[cfg(windows)]
+    command.wrap(process_wrap::tokio::JobObject);
+    command.wrap(KillOnDrop);
+    let spawn_error = |message: String| McpError::Spawn {
+        program: program.to_owned(),
+        message,
+        hint: None,
+    };
+    let mut child = command.spawn().map_err(|e| spawn_error(e.to_string()))?;
+    // Both pipes were asked for, so they are there; the guard still kills the child if not.
+    let (stdin, stdout) = (child.stdin().take(), child.stdout().take());
+    let guard = ChildGuard {
+        child: Arc::new(std::sync::Mutex::new(Some(child))),
+        pumps: Vec::new(),
+    };
+    let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
+        return Err(spawn_error("its stdin or stdout was not piped".to_owned()));
+    };
+    let transport = ChildTransport::with_max_line(stdout, stdin, log, MAX_LINE);
+    Ok((transport, guard))
+}
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -34,7 +149,6 @@ enum LineRead {
     Eof,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> ChildTransport<R, W> {
     /// A transport reading `read` and writing `write`, keeping lines up to `max` bytes.
     pub(crate) fn with_max_line(read: R, write: W, log: Arc<McpLog>, max: usize) -> Self {
@@ -230,5 +344,63 @@ mod tests {
             "{wrote:?}"
         );
         assert!(wrote.contains("\"ping\""), "{wrote:?}");
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+    use crate::mcp::launch::{McpEnvVar, McpLaunch};
+    use std::path::PathBuf;
+
+    fn parent(name: &str) -> Option<OsString> {
+        match name {
+            "PATH" => Some("/bin".into()),
+            "HOME" => Some("/home/a".into()),
+            "SystemRoot" => Some("C:\\Windows".into()),
+            "SECRET_PARENT" => Some("x".into()),
+            _ => None,
+        }
+    }
+
+    fn pairs(env: Vec<(OsString, OsString)>) -> Vec<(String, String)> {
+        env.into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn launch() -> McpLaunch {
+        let env = vec![
+            McpEnvVar::new("HOME", "/override"),
+            McpEnvVar::new("EXTRA", "1"),
+        ];
+        McpLaunch::new("p".to_owned(), Vec::new(), PathBuf::from("/"), env)
+    }
+
+    #[test]
+    fn the_child_env_is_the_allowlist_then_the_item_rows() {
+        let want = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            pairs(child_env(&launch(), false, parent)),
+            want(&[("HOME", "/override"), ("PATH", "/bin"), ("EXTRA", "1")])
+        );
+        assert_eq!(
+            pairs(child_env(&launch(), true, parent)),
+            want(&[
+                ("HOME", "/override"),
+                ("PATH", "/bin"),
+                ("SystemRoot", "C:\\Windows"),
+                ("EXTRA", "1")
+            ])
+        );
     }
 }

@@ -293,6 +293,22 @@ pub enum McpError {
         /// The header as the row spells it.
         name: String,
     },
+    /// A stdio item's command line has no consent matching it exactly, so nothing ran.
+    #[error("the local command `{program}` has not been approved to run")]
+    ConsentRequired {
+        /// The program the item would run.
+        program: String,
+    },
+    /// A stdio item's program could not be started.
+    #[error("could not start `{program}`: {message}{}", hint.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
+    Spawn {
+        /// The program as resolved.
+        program: String,
+        /// Why it did not start.
+        message: String,
+        /// What may fix it, when something is known.
+        hint: Option<String>,
+    },
     /// The session could not be opened.
     #[error("could not connect to the MCP server at {url}: {message}")]
     Connect {

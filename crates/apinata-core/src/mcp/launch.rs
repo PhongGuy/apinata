@@ -192,10 +192,6 @@ impl LaunchConsent {
     }
 
     /// Whether this consent covers `target`'s command line exactly.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the connect gate is not wired yet")
-    )]
     pub(crate) fn matches(&self, target: &McpTarget) -> bool {
         target
             .launch()

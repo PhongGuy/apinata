@@ -187,6 +187,12 @@ pub enum ResolveError {
         /// `command`, `argument N` (1-based) or `working directory`.
         field: String,
     },
+    /// A stdio MCP item's env row has a name no process environment can hold.
+    #[error("the MCP env name {name:?} is empty or contains `=` or a NUL character")]
+    McpEnvName {
+        /// The name as written.
+        name: String,
+    },
     /// The stdio MCP item's working directory does not exist or cannot be resolved.
     #[error("the MCP working directory {path} cannot be used: {message}")]
     McpCwd {

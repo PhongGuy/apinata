@@ -167,3 +167,25 @@ fn a_missing_command_an_unknown_variable_or_a_bad_cwd_is_refused() {
     assert!(matches!(err, ResolveError::McpCwd { .. }), "{err:?}");
     assert!(err.to_string().contains("no-such-dir"), "{err}");
 }
+
+#[test]
+fn a_whitespace_only_command_is_no_command() {
+    let it = stdio("  command: \"   \"\n", ContextOptions::new());
+    assert_eq!(
+        prepare(&it).expect_err("refused"),
+        ResolveError::McpNoCommand
+    );
+}
+
+#[test]
+fn an_env_name_that_is_empty_or_holds_equals_or_nul_is_refused() {
+    for name in ["\"\"", "\"A=B\"", "\"A\\0B\""] {
+        let under = format!("  command: node\n  env:\n    - name: {name}\n      value: x\n");
+        let it = stdio(&under, ContextOptions::new());
+        let err = prepare(&it).expect_err("refused");
+        assert!(
+            matches!(err, ResolveError::McpEnvName { .. }),
+            "{name}: {err:?}"
+        );
+    }
+}

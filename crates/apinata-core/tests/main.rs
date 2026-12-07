@@ -382,6 +382,7 @@ mod mcp_launch;
 mod mcp_load;
 mod mcp_session;
 mod mcp_snapshot;
+mod mcp_stdio;
 mod mcp_target;
 mod mcp_walkers;
 mod mcp_wire;
