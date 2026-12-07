@@ -20,16 +20,29 @@ pub enum RequestKind {
     Websocket,
     /// A Socket.IO request under the `socketio` key.
     SocketIo,
+    /// An MCP server session under the `mcp` key.
+    Mcp,
 }
 
 impl RequestKind {
-    /// The kind's display name: `HTTP`, `GraphQL`, `WebSocket` or `Socket.IO`.
+    /// The kind's display name: `HTTP`, `GraphQL`, `WebSocket`, `Socket.IO` or `MCP`.
     pub fn label(self) -> &'static str {
         match self {
             RequestKind::Http => "HTTP",
             RequestKind::Graphql => "GraphQL",
             RequestKind::Websocket => "WebSocket",
             RequestKind::SocketIo => "Socket.IO",
+            RequestKind::Mcp => "MCP",
+        }
+    }
+
+    /// WebSocket, Socket.IO or MCP: a kind that holds a session and is never sent as a plain
+    /// HTTP request.
+    pub fn is_session(self) -> bool {
+        // Exhaustive on purpose: a new kind must decide here whether it is a session.
+        match self {
+            RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => true,
+            RequestKind::Http | RequestKind::Graphql => false,
         }
     }
 
@@ -49,8 +62,8 @@ pub struct RequestFile {
 
 impl RequestFile {
     /// Load one request file: an absent or `http` `info.type` needs an `http` mapping, `graphql`
-    /// needs a `graphql` mapping, `websocket` and `socketio` take an absent or mapping key of
-    /// their own name, and any other type is refused by name.
+    /// needs a `graphql` mapping, `websocket`, `socketio` and `mcp` take an absent or mapping key
+    /// of their own name, and any other type is refused by name.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -67,6 +80,7 @@ impl RequestFile {
                 Some("graphql") => "graphql",
                 Some("websocket") => "websocket",
                 Some("socketio") => "socketio",
+                Some("mcp") => "mcp",
                 Some(other) => return Err(unsupported(path, other)),
                 None => {
                     let shown = yaml_serde::to_string(kind)
@@ -75,8 +89,9 @@ impl RequestFile {
                 }
             },
         };
-        // A socket file without its key loads as an empty request.
-        let absent_ok = matches!(key, "websocket" | "socketio") && doc.get(&[key]).is_none();
+        // A session file without its key loads as an empty request.
+        let absent_ok =
+            matches!(key, "websocket" | "socketio" | "mcp") && doc.get(&[key]).is_none();
         if !absent_ok && !doc.get(&[key]).is_some_and(|v| v.is_mapping()) {
             return Err(FileError::new(
                 path,
@@ -87,7 +102,8 @@ impl RequestFile {
         Ok(RequestFile::from_document(doc))
     }
 
-    /// Wrap a document already known to be an `http`, `graphql`, `websocket` or `socketio` request.
+    /// Wrap a document already known to be an `http`, `graphql`, `websocket`, `socketio` or `mcp`
+    /// request.
     pub(crate) fn from_document(doc: Document) -> RequestFile {
         let file_name = doc
             .path()
@@ -103,17 +119,19 @@ impl RequestFile {
             Some("graphql") => RequestKind::Graphql,
             Some("websocket") => RequestKind::Websocket,
             Some("socketio") => RequestKind::SocketIo,
+            Some("mcp") => RequestKind::Mcp,
             _ => RequestKind::Http,
         }
     }
 
-    /// The top-level key holding the request: `http`, `graphql`, `websocket` or `socketio`,
-    /// following `kind()`.
+    /// The top-level key holding the request: `http`, `graphql`, `websocket`, `socketio` or
+    /// `mcp`, following `kind()`.
     pub(crate) fn root_key(&self) -> &'static str {
         match self.kind() {
             RequestKind::Graphql => "graphql",
             RequestKind::Websocket => "websocket",
             RequestKind::SocketIo => "socketio",
+            RequestKind::Mcp => "mcp",
             RequestKind::Http => "http",
         }
     }
@@ -183,13 +201,14 @@ impl RequestFile {
     }
 
     /// The root's `method`, else `GET` for HTTP and `POST` for GraphQL; always `WS` for a
-    /// WebSocket request and `SIO` for a Socket.IO one, which have no method.
+    /// WebSocket request, `SIO` for a Socket.IO one and `MCP` for an MCP one, which have no method.
     pub fn method(&self) -> &str {
         let default = match self.kind() {
             RequestKind::Graphql => "POST",
             RequestKind::Http => "GET",
             RequestKind::Websocket => return "WS",
             RequestKind::SocketIo => return "SIO",
+            RequestKind::Mcp => return "MCP",
         };
         self.doc
             .get(&[self.root_key(), "method"])
@@ -257,7 +276,7 @@ fn unsupported(path: &Path, shown: &str) -> FileError {
     FileError::new(
         path,
         format!(
-            "unsupported request type `{shown}`, only `http`, `graphql`, `websocket` and `socketio` are supported"
+            "unsupported request type `{shown}`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
         ),
     )
 }

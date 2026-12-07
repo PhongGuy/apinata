@@ -63,7 +63,7 @@ impl Collection {
         let typed = doc.get(&["info", "type"]).map(|t| t.as_str());
         if !matches!(
             typed,
-            None | Some(Some("http" | "graphql" | "websocket" | "socketio"))
+            None | Some(Some("http" | "graphql" | "websocket" | "socketio" | "mcp"))
         ) {
             return Err(AdoptError::NotARequest);
         }

@@ -8,6 +8,7 @@ pub(crate) const TOP: &[&str] = &[
     "graphql",
     "websocket",
     "socketio",
+    "mcp",
     "runtime",
     "settings",
     "examples",
@@ -40,6 +41,27 @@ pub(crate) const SIO_SETTINGS: &[&str] = &["timeout", "ackTimeout"];
 
 /// Keys of one entry of a Socket.IO `message` list.
 pub(crate) const SIO_MESSAGE_ENTRY: &[&str] = &["title", "selected", "event", "args", "ack"];
+
+/// Keys of `mcp`.
+pub(crate) const MCP: &[&str] = &[
+    "transport",
+    "command",
+    "args",
+    "cwd",
+    "env",
+    "url",
+    "headers",
+    "auth",
+    "calls",
+];
+
+/// Keys of `settings` in an MCP request.
+#[expect(dead_code, reason = "no MCP setter reads it yet")]
+pub(crate) const MCP_SETTINGS: &[&str] = &["timeout", "callTimeout"];
+
+/// Keys of one entry of an MCP `calls` list.
+#[expect(dead_code, reason = "no MCP setter reads it yet")]
+pub(crate) const MCP_CALL_ENTRY: &[&str] = &["title", "selected", "tool", "arguments"];
 
 /// Keys of `settings` in a WebSocket request.
 pub(crate) const WS_SETTINGS: &[&str] = &["timeout", "keepAliveInterval"];
@@ -76,6 +98,7 @@ pub(crate) fn children_of(key: &str) -> &'static [&'static str] {
         "http" | "graphql" => HTTP,
         "websocket" => WEBSOCKET,
         "socketio" => SOCKETIO,
+        "mcp" => MCP,
         "runtime" => RUNTIME,
         "settings" => SETTINGS,
         _ => &[],
@@ -95,6 +118,7 @@ mod tests {
         assert_eq!(children_of("graphql"), HTTP);
         assert_eq!(children_of("websocket"), WEBSOCKET);
         assert_eq!(children_of("socketio"), SOCKETIO);
+        assert_eq!(children_of("mcp"), MCP);
         assert!(children_of("docs").is_empty());
     }
 
@@ -106,6 +130,7 @@ mod tests {
             "graphql",
             "websocket",
             "socketio",
+            "mcp",
             "runtime",
             "settings",
         ] {

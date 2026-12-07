@@ -68,7 +68,7 @@ fn an_unknown_type_names_socketio_among_the_supported() {
     let e = RequestFile::load(&path).expect_err("refused");
     assert_eq!(
         e.message(),
-        "unsupported request type `grpc`, only `http`, `graphql`, `websocket` and `socketio` are supported"
+        "unsupported request type `grpc`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
     );
 }
 

@@ -246,7 +246,7 @@ impl RequestFile {
         match self.kind() {
             RequestKind::Graphql => BodySpec::from_graphql_yaml(body),
             RequestKind::Http => BodySpec::from_yaml(body),
-            RequestKind::Websocket | RequestKind::SocketIo => BodySpec::None,
+            RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => BodySpec::None,
         }
     }
 

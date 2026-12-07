@@ -361,6 +361,7 @@ mod legacy_plan;
 mod line_endings;
 mod list_items;
 mod load;
+mod mcp_load;
 mod merge_markers;
 mod method;
 mod mock_server;

@@ -751,7 +751,7 @@ pub fn prepare(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest, R
 }
 
 fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest, ResolveError> {
-    if req.kind().is_socket() {
+    if req.kind().is_session() {
         return Err(ResolveError::UnsupportedKind { kind: req.kind() });
     }
     prepare_unchecked(req, ctx)
@@ -769,7 +769,7 @@ pub(crate) fn prepare_unchecked(
     let auth = effective_auth(req.document().get(&[req.root_key(), "auth"]), &defaults)?.cloned();
     let body = match req.kind() {
         RequestKind::Graphql => graphql_spec(req.document().get(&[req.root_key(), "body"])),
-        RequestKind::Websocket | RequestKind::SocketIo => BodySpec::None,
+        RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => BodySpec::None,
         RequestKind::Http => body_spec(req.document().get(&[req.root_key(), "body"]))?,
     };
     let raw = raw_headers(req, &defaults);

@@ -5,13 +5,14 @@ use super::scalar::{INDENT_STEP, is_js_space, stringify_number, stringify_string
 use yaml_serde::{Mapping, Sequence, Value};
 
 /// Top-level keys that Bruno separates from the line above with a blank line.
-const BLOCK_KEYS: [&str; 14] = [
+const BLOCK_KEYS: [&str; 15] = [
     "info",
     "http",
     "graphql",
     "grpc",
     "websocket",
     "socketio",
+    "mcp",
     "mock",
     "routes",
     "runtime",
