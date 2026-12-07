@@ -1,5 +1,6 @@
-//! WebSocket, Socket.IO and gRPC request files carry a kind tag. A WebSocket row opens its item;
-//! Socket.IO and gRPC rows have a tooltip and cannot be sent yet. The file itself is never touched.
+//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. A WebSocket row opens its
+//! item; Socket.IO, MCP and gRPC rows have a tooltip and cannot be sent yet. The file itself is
+//! never touched.
 
 use crate::support;
 
@@ -203,6 +204,77 @@ fn a_socketio_request_offers_no_curl_code_or_conversion() {
     }
     assert_eq!(
         for_request_kind(MenuEntry::CloneItem, RequestKind::SocketIo),
+        Some(MenuEntry::CloneItem)
+    );
+}
+
+// An MCP file loads as a request, but its row stays closed until MCP items can be called.
+const MCP: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 6\n\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n";
+const MCP_NOTE: &str = "MCP requests cannot be sent yet. The file is kept as it is.";
+
+fn with_mcp(cx: &mut TestAppContext) -> SidebarHarness {
+    let mut files = sidebar_files();
+    files.push(("tools.yml", MCP.to_string()));
+    open_sidebar_with(cx, files)
+}
+
+#[gpui_kit::test]
+fn an_mcp_row_shows_its_tag_and_tooltip(cx: &mut TestAppContext) {
+    let h = with_mcp(cx);
+    assert_eq!(
+        label(cx, h.win, marker_id("method", &row("tools.yml"))),
+        "MCP"
+    );
+    assert_eq!(tooltip(cx, h.win, "tools.yml").as_deref(), Some(MCP_NOTE));
+}
+
+#[gpui_kit::test]
+fn clicking_an_mcp_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+    let h = with_mcp(cx);
+    let events = sidebar_events(cx, &h.view);
+    cx.update_window(h.win, |_, w, cx| w.click(row("tools.yml"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(note(cx, h.win).as_deref(), Some(MCP_NOTE));
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, apinata_app::sidebar::SidebarEvent::OpenItem { .. })),
+        "no tab opens"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("tools.yml")).unwrap(),
+        MCP
+    );
+}
+
+#[test]
+fn mcp_names_its_kind_and_its_skip() {
+    let kind = apinata_app::snapshot::Unsupported::from_type("mcp").expect("a known kind");
+    assert_eq!(
+        (kind.tag(), kind.kind_name(), kind.notice()),
+        ("MCP", "MCP", MCP_NOTE)
+    );
+    assert_eq!(
+        kind.skip_note("Tools"),
+        "Tools (MCP) was skipped: MCP requests cannot be sent yet"
+    );
+}
+
+#[test]
+fn an_mcp_request_offers_no_curl_code_or_conversion() {
+    use apinata_app::sidebar::menu::{MenuEntry, for_request_kind};
+    use apinata_core::RequestKind;
+    for entry in [
+        MenuEntry::ConvertToGraphql,
+        MenuEntry::CopyAsCurl,
+        MenuEntry::GenerateCode,
+    ] {
+        assert_eq!(for_request_kind(entry, RequestKind::Mcp), None, "{entry:?}");
+    }
+    assert_eq!(
+        for_request_kind(MenuEntry::CloneItem, RequestKind::Mcp),
         Some(MenuEntry::CloneItem)
     );
 }

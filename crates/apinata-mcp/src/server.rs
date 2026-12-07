@@ -1822,6 +1822,11 @@ impl ApinataServer {
                     "`{item}` is a Socket.IO request; Socket.IO requests cannot be sent yet; nothing was sent"
                 ));
             }
+            RequestKind::Mcp => {
+                return Err(format!(
+                    "`{item}` is an MCP request; MCP requests cannot be sent yet; nothing was sent"
+                ));
+            }
             _ => {}
         }
         self.trust.refresh();

@@ -167,7 +167,7 @@ fn opaque_items_join_the_siblings_and_stay_load_errors() {
         .expect("reported");
     assert_eq!(
         grpc.message(),
-        "unsupported request type `grpc`, only `http`, `graphql`, `websocket` and `socketio` are supported"
+        "unsupported request type `grpc`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
     );
 }
 

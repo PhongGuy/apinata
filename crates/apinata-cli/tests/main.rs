@@ -84,6 +84,7 @@ mod cli_jwt_auth;
 mod cli_load;
 mod cli_ls;
 mod cli_mcp;
+mod cli_mcp_item_guards;
 mod cli_mock;
 mod cli_network;
 mod cli_network_hosts;

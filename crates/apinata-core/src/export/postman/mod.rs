@@ -144,9 +144,9 @@ fn folder_items(
         insert_events(&mut out, folder_events, scripted);
         items.push(Value::Object(out));
     }
-    // A socket request is noted where it stands, so notes keep tree order.
+    // A session request is noted where it stands, so notes keep tree order.
     for req in folder.requests() {
-        if req.kind().is_socket() {
+        if req.kind().is_session() {
             notes.push(super::skipped_item_note(trail, req.name(), req.root_key()));
             continue;
         }
@@ -346,7 +346,7 @@ fn count_copies(collection: &Collection, folder: &Folder, copies: &mut HashMap<S
         count_copies(collection, sub, copies);
     }
     for req in folder.requests() {
-        if req.kind().is_socket() {
+        if req.kind().is_session() {
             continue;
         }
         let Some(path) = collection.item_path(req.path()) else {

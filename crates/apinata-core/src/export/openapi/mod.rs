@@ -191,7 +191,7 @@ impl Walker<'_> {
             self.folder(sub, &path, tag.or(Some(sub)));
         }
         for req in folder.requests() {
-            if req.kind().is_socket() {
+            if req.kind().is_session() {
                 self.notes
                     .push(super::skipped_item_note(trail, req.name(), req.root_key()));
                 continue;

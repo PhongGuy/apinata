@@ -56,6 +56,8 @@ pub enum Unsupported {
     Grpc,
     /// A `socketio` request.
     SocketIo,
+    /// An `mcp` request.
+    Mcp,
 }
 
 impl Unsupported {
@@ -64,6 +66,7 @@ impl Unsupported {
         match kind {
             "grpc" => Some(Unsupported::Grpc),
             "socketio" => Some(Unsupported::SocketIo),
+            "mcp" => Some(Unsupported::Mcp),
             _ => None,
         }
     }
@@ -73,6 +76,7 @@ impl Unsupported {
         match self {
             Unsupported::Grpc => "gRPC",
             Unsupported::SocketIo => "SIO",
+            Unsupported::Mcp => "MCP",
         }
     }
 
@@ -81,6 +85,7 @@ impl Unsupported {
         match self {
             Unsupported::Grpc => "gRPC",
             Unsupported::SocketIo => "Socket.IO",
+            Unsupported::Mcp => "MCP",
         }
     }
 
@@ -97,6 +102,7 @@ impl Unsupported {
             Unsupported::SocketIo => {
                 "Socket.IO requests cannot be sent yet. The file is kept as it is."
             }
+            Unsupported::Mcp => "MCP requests cannot be sent yet. The file is kept as it is.",
         }
     }
 }
@@ -646,8 +652,8 @@ impl Walk<'_> {
                     self.folders.insert(path, view);
                     self.folder(sub, depth + 1);
                 }
-                // A Socket.IO request lists as a row that cannot be opened yet, with no view.
-                Sibling::Request(request) if request.kind() == RequestKind::SocketIo => {
+                // A request kind the app cannot open yet lists as a row with no view.
+                Sibling::Request(request) if unopenable(request.kind()).is_some() => {
                     self.rows.push(Row {
                         disk: mark(
                             self.changed,
@@ -659,7 +665,7 @@ impl Walk<'_> {
                         name: request.name().to_owned(),
                         depth,
                         dirty: request.is_dirty(),
-                        unsupported: Some(Unsupported::SocketIo),
+                        unsupported: unopenable(request.kind()),
                     });
                 }
                 Sibling::Request(request) => {
@@ -691,6 +697,15 @@ impl Walk<'_> {
                 _ => {}
             }
         }
+    }
+}
+
+/// The unsupported kind a request of `kind` lists as, or `None` when the app opens it.
+fn unopenable(kind: RequestKind) -> Option<Unsupported> {
+    match kind {
+        RequestKind::SocketIo => Some(Unsupported::SocketIo),
+        RequestKind::Mcp => Some(Unsupported::Mcp),
+        _ => None,
     }
 }
 

@@ -246,7 +246,7 @@ impl RequestFile {
         match self.kind() {
             RequestKind::Graphql => BodySpec::from_graphql_yaml(body),
             RequestKind::Http => BodySpec::from_yaml(body),
-            RequestKind::Websocket | RequestKind::SocketIo => BodySpec::None,
+            RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => BodySpec::None,
         }
     }
 
@@ -364,8 +364,8 @@ impl RequestFile {
         if url == self.url() {
             return;
         }
-        // A socket request keeps no params of its own, so only the URL is written.
-        if self.kind().is_socket() {
+        // A session request keeps no params of its own, so only the URL is written.
+        if self.kind().is_session() {
             return self.write_url(url);
         }
         let params = derive_params(&url, &self.params());
@@ -381,7 +381,7 @@ impl RequestFile {
             return;
         }
         let has_params = self.document().get(&[self.root_key(), "params"]).is_some();
-        if has_params && !self.kind().is_socket() {
+        if has_params && !self.kind().is_session() {
             let current = self.params();
             let derived = derive_params(&url, &current);
             if derived != derive_params(self.url(), &current) {
@@ -440,8 +440,8 @@ impl RequestFile {
     /// Set the root's `url` and `params` exactly as given, deriving neither from the other, so
     /// an import keeps its source's URL and params byte for byte.
     pub(crate) fn set_url_and_params(&mut self, url: String, params: &[Param]) {
-        // A socket request keeps its URL edit; only params it cannot hold are refused.
-        if self.kind().is_socket() {
+        // A session request keeps its URL edit; only params it cannot hold are refused.
+        if self.kind().is_session() {
             if !params.is_empty() {
                 self.refuse_ws("params");
             }
@@ -451,11 +451,12 @@ impl RequestFile {
         self.write_url(url);
     }
 
-    /// `Ok` for HTTP and GraphQL requests; `WrongKind` naming `field` for a WebSocket or
-    /// Socket.IO one. The early check a shell makes before an HTTP-only edit; it records nothing.
+    /// `Ok` for HTTP and GraphQL requests; `WrongKind` naming `field` for a session kind
+    /// (WebSocket, Socket.IO or MCP). The early check a shell makes before an HTTP-only edit;
+    /// it records nothing.
     pub fn http_only(&self, field: &str) -> Result<(), EditError> {
         let kind = self.kind();
-        if kind.is_socket() {
+        if kind.is_session() {
             return Err(EditError::WrongKind {
                 field: field.to_owned(),
                 kind,
@@ -464,11 +465,11 @@ impl RequestFile {
         Ok(())
     }
 
-    /// On a WebSocket or Socket.IO request, record `field` as refused so the next save fails,
-    /// and say so.
+    /// On a session kind (WebSocket, Socket.IO or MCP), record `field` as refused so the next
+    /// save fails, and say so.
     pub(crate) fn refuse_ws(&mut self, field: &'static str) -> bool {
         let kind = self.kind();
-        let refused = kind.is_socket();
+        let refused = kind.is_session();
         if refused {
             self.document_mut().refuse(field, kind);
         }

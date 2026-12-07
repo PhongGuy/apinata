@@ -598,15 +598,15 @@ pub(crate) fn env_var(v: &EnvVariable) -> Result<EnvVarDoc, String> {
 
 /// Mirror every section of `r`; fails naming the first core variant MCP does not model.
 pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
-    // A socket item keeps its query in the URL, has no HTTP settings and never runs
+    // A session item keeps its query in the URL, has no HTTP settings and never runs
     // assertions, so those HTTP-shaped sections are left out; WebSocket shows its own instead.
-    let socket = r.kind().is_socket();
+    let session = r.kind().is_session();
     let ws = r.kind() == RequestKind::Websocket;
     Ok(RequestDoc {
         name: r.name().to_owned(),
         method: r.method().to_owned(),
         url: r.url().to_owned(),
-        params: match socket {
+        params: match session {
             true => Vec::new(),
             false => r
                 .shown_params()
@@ -618,18 +618,18 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
         body: body(r.body())?,
         auth: auth(r.auth())?,
         vars: r.vars().iter().map(var).collect::<Result<_, _>>()?,
-        assertions: match socket {
+        assertions: match session {
             true => Vec::new(),
             false => r.assertions().iter().map(assertion).collect(),
         },
-        settings: match socket {
+        settings: match session {
             true => None,
             false => Some(settings(r.settings())?),
         },
         docs: r.docs(),
         tags: r.tags(),
         seq: r.seq(),
-        query_mismatch: query_mismatch_doc(r).filter(|_| !socket),
+        query_mismatch: query_mismatch_doc(r).filter(|_| !session),
         examples: r
             .examples()
             .into_iter()

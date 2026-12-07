@@ -236,8 +236,9 @@ pub(super) fn numbered(dir_path: &ItemPath, dir: &Folder) -> Vec<Numbered> {
 
 /// The file a new request named `name` of `kind` starts as: an empty URL, inherited auth and
 /// Bruno's default settings, with GET for HTTP and POST for GraphQL; a WebSocket request instead
-/// holds one empty message and no settings. The timeout is `inherit` rather than Bruno's `0`, so
-/// the default timeout applies to it, as in `RequestSettings::for_new_file`.
+/// holds one empty message and no settings, and an MCP request a stdio transport with an empty
+/// command. The timeout is `inherit` rather than Bruno's `0`, so the default timeout applies to
+/// it, as in `RequestSettings::for_new_file`.
 pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mapping {
     let info = |key: &str| {
         (
@@ -252,6 +253,19 @@ pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mappi
     let (key, method) = match kind {
         RequestKind::Graphql => ("graphql", "POST"),
         RequestKind::Http => ("http", "GET"),
+        // A new MCP request starts as a stdio server with an empty command.
+        RequestKind::Mcp => {
+            return mapping(vec![
+                info("mcp"),
+                (
+                    "mcp",
+                    Value::Mapping(mapping(vec![
+                        ("transport", "stdio".into()),
+                        ("command", "".into()),
+                    ])),
+                ),
+            ]);
+        }
         // A new Socket.IO request holds a URL and inherited auth, no message and no settings.
         RequestKind::SocketIo => {
             return mapping(vec![
@@ -452,6 +466,8 @@ impl Collection {
                 RequestKind::Http => "http",
                 RequestKind::Websocket => "websocket",
                 RequestKind::SocketIo => "socketio",
+                // A stdio template has no URL to preset.
+                RequestKind::Mcp => return root,
             };
             set_value(&mut root, &[key, "url"], Value::String(url), &[]);
         }
