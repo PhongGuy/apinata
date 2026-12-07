@@ -202,6 +202,22 @@ fn an_existing_out_file_exits_3_and_is_left_alone() {
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep me");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlink_at_out_exits_3_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("link.har");
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &out).unwrap();
+    apinata()
+        .current_dir(dir.path())
+        .args(["capture", "--port", "0", "--out", "link.har"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .code(3)
+        .stderr(contains("--force"));
+    assert!(!dir.path().join("nowhere").exists());
+}
+
 #[test]
 fn an_out_folder_that_does_not_exist_exits_3_at_start() {
     let dir = tempfile::tempdir().unwrap();
