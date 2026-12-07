@@ -120,6 +120,12 @@ pub enum GrpcSchemaError {
     /// The server did not answer a reflection request within the timeout.
     #[error("the server did not answer a reflection request in time")]
     ReflectionTimeout,
+    /// A proto file or import path names a place outside the collection.
+    #[error("`{key}` names a file outside the collection")]
+    Outside {
+        /// The key that names it, such as `grpc.protoFilePath`.
+        key: String,
+    },
 }
 
 impl GrpcSchema {

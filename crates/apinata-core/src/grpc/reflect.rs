@@ -59,6 +59,11 @@ impl Executor {
     ) -> Result<GrpcSchema, GrpcSchemaError> {
         match source.kind() {
             Kind::Reflection => {}
+            Kind::Protos { .. } => {
+                return Err(GrpcSchemaError::Descriptor {
+                    message: "not built yet".into(),
+                });
+            }
         }
         // v1alpha is only a fallback for a server that refuses v1 outright; any other v1
         // failure is the answer.

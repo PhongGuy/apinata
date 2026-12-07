@@ -282,6 +282,7 @@ mod grpc_metadata;
 mod grpc_reflect;
 mod grpc_reflect_bounds;
 mod grpc_reflect_hostile;
+mod grpc_schema_source;
 mod grpc_snapshot;
 mod grpc_stream;
 mod grpc_target;
