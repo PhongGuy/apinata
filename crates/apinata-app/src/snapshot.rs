@@ -700,7 +700,6 @@ impl Walk<'_> {
     }
 }
 
-/// `state`, unless the target is marked as changed on disk.
 /// The unsupported kind a request of `kind` lists as, or `None` when the app opens it.
 fn unopenable(kind: RequestKind) -> Option<Unsupported> {
     match kind {
@@ -710,6 +709,7 @@ fn unopenable(kind: RequestKind) -> Option<Unsupported> {
     }
 }
 
+/// `state`, unless the target is marked as changed on disk.
 fn mark(changed: &HashSet<Target>, target: &Target, state: DiskState) -> DiskState {
     if changed.contains(target) {
         DiskState::Changed

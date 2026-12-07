@@ -167,7 +167,7 @@ fn gen_prints_no_code_for_an_mcp_item() {
         .stderr(contains(SKIP));
 }
 
-// Green once Task 3 lands; it pins that both shells refuse before any setter runs.
+// Both shells refuse an HTTP-only edit of an MCP item before any setter runs.
 #[tokio::test]
 async fn http_only_edits_of_an_mcp_item_are_refused_in_the_cli_and_mcp() {
     let a = Copy::of(&write_tree(&[

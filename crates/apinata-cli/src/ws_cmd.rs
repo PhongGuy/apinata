@@ -121,18 +121,16 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     };
     // Kinds that cannot connect yet say so instead of pointing at `apinata run`, which skips them.
     let pending = match file.kind() {
-        RequestKind::SocketIo => Some("a Socket.IO request, not a WebSocket request; Socket.IO"),
-        RequestKind::Mcp => Some("an MCP request, not a WebSocket request; MCP"),
+        RequestKind::SocketIo => Some(
+            "a Socket.IO request, not a WebSocket request; Socket.IO requests cannot be sent yet",
+        ),
+        RequestKind::Mcp => {
+            Some("an MCP request, not a WebSocket request; MCP requests cannot be sent yet")
+        }
         _ => None,
     };
     if let Some(what) = pending {
-        return Err((
-            EXIT_USAGE,
-            format!(
-                "{} is {what} requests cannot be sent yet",
-                args.path.display()
-            ),
-        ));
+        return Err((EXIT_USAGE, format!("{} is {what}", args.path.display())));
     }
     if file.kind() != RequestKind::Websocket {
         let word = apinata_core::shell_word(&args.path.to_string_lossy());
