@@ -318,3 +318,32 @@ fn only_the_cli_names_the_flag_consent_constructor() {
     );
     assert!(offenders.is_empty(), "outside the CLI: {offenders:?}");
 }
+
+#[test]
+fn the_mcp_server_crate_never_names_launch_approval() {
+    // The AI-facing server may only ask; approving a launch stays with the app and the CLI.
+    let needle = ["approve", "_launch"].concat();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = fs::canonicalize(repo).unwrap();
+    let mut core = Vec::new();
+    sources(
+        &repo.join("crates").join("apinata-core").join("src"),
+        &mut core,
+    );
+    assert!(
+        core.iter()
+            .any(|f| fs::read_to_string(f).unwrap_or_default().contains(&needle)),
+        "the scan did not find the approval's definition"
+    );
+    let mut files = Vec::new();
+    sources(&repo.join("crates").join("apinata-mcp"), &mut files);
+    assert!(!files.is_empty(), "the scan found no MCP server sources");
+    let offenders: Vec<_> = files
+        .into_iter()
+        .filter(|f| fs::read_to_string(f).unwrap_or_default().contains(&needle))
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "the MCP server names it: {offenders:?}"
+    );
+}

@@ -96,7 +96,7 @@ pub(crate) fn child_env(
     env
 }
 
-/// The last stderr lines, unmasked, kept for an early-exit error.
+/// The last stderr lines, already masked, kept for an early-exit error.
 type StderrTail = Arc<std::sync::Mutex<VecDeque<String>>>;
 
 /// Owns a running child; dropping it kills the child's whole process group (job object on
