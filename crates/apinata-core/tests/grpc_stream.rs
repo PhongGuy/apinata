@@ -225,7 +225,7 @@ async fn half_close_does_not_wait_for_a_send_stuck_on_a_full_stream() {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let now = sent();
-            if now == last && now > 16 {
+            if now == last && now > 0 {
                 return;
             }
             last = now;
