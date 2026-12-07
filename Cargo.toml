@@ -50,6 +50,8 @@ http-body-util = "0.1"
 # gRPC: tonic's client core over the reqwest hop loop, prost-reflect for dynamic messages.
 tonic = { version = "=0.14.9", default-features = false }
 tonic-prost = "=0.14.9"
+# The reflection messages; the server half is for tests only.
+tonic-reflection = { version = "=0.14.9", default-features = false }
 prost = { version = "=0.14.6", default-features = false, features = ["std"] }
 prost-reflect = { version = "=0.16.5", features = ["serde"] }
 sync_wrapper = "1.0.2"

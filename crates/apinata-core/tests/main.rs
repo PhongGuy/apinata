@@ -279,6 +279,7 @@ mod grpc_edit;
 mod grpc_load;
 mod grpc_message;
 mod grpc_metadata;
+mod grpc_reflect;
 mod grpc_snapshot;
 mod grpc_stream;
 mod grpc_target;

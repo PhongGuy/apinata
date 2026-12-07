@@ -545,6 +545,7 @@ dependencies = [
  "tokio-util",
  "tonic",
  "tonic-prost",
+ "tonic-reflection",
  "tower",
  "trash",
  "unicode-properties",
@@ -9766,6 +9767,7 @@ version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2cdfc673aabd30fe8fee92e65837b644c37c5d47f0f97ae6d5e0f1237d15e1b"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "http",
@@ -9790,6 +9792,20 @@ dependencies = [
  "bytes",
  "prost",
  "tonic",
+]
+
+[[package]]
+name = "tonic-reflection"
+version = "0.14.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7eb4700e220803efd45baf3babaa1958c79adc9e0fe6fbd4422f9188d1e57d26"
+dependencies = [
+ "prost",
+ "prost-types",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]

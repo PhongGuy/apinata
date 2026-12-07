@@ -82,6 +82,7 @@ pub mod mcp;
 pub mod mcp_server;
 pub mod potluck;
 pub mod raw_server;
+pub mod reflection_server;
 pub mod sse_server;
 pub mod ws_peer;
 pub mod ws_server;

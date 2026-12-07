@@ -96,6 +96,18 @@ pub enum GrpcSchemaError {
         /// The cap.
         max: usize,
     },
+    /// The server offers neither reflection version.
+    #[error("the server doesn't offer reflection; add the .proto files in collection settings")]
+    NoReflection,
+    /// Reflection failed for a reason other than the server not offering it.
+    #[error("reflection failed: {message}")]
+    Reflection {
+        /// The status message or the server's reason.
+        message: String,
+    },
+    /// The server did not answer a reflection request within the timeout.
+    #[error("the server did not answer a reflection request in time")]
+    ReflectionTimeout,
 }
 
 impl GrpcSchema {
