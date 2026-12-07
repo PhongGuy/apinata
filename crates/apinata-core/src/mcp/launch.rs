@@ -85,6 +85,9 @@ pub struct McpEnvVar {
     pub variables: Vec<String>,
     /// Whether the value read a sensitive variable.
     pub secret: bool,
+    /// The sensitive values the row read, bare, so a secret composed into a longer value is
+    /// still hidden on its own.
+    pub(crate) read_secrets: Vec<String>,
 }
 
 impl McpEnvVar {
@@ -95,6 +98,7 @@ impl McpEnvVar {
             value: value.to_owned(),
             variables: Vec::new(),
             secret: false,
+            read_secrets: Vec::new(),
         }
     }
 }
@@ -117,16 +121,17 @@ impl fmt::Debug for McpEnvVar {
 pub(crate) struct LaunchKey([u8; 32]);
 
 impl LaunchKey {
-    /// A fresh key from the OS generator.
-    #[expect(dead_code, reason = "launch consent is not wired yet")]
-    pub(crate) fn random() -> LaunchKey {
+    /// A fresh key from the OS generator; an error when the OS cannot supply randomness.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "launch consent is not wired yet")
+    )]
+    pub(crate) fn random() -> Result<LaunchKey, String> {
         let mut bytes = [0u8; 32];
-        // Without OS randomness no key can be trusted, so there is nothing sound to fall back on.
-        #[allow(clippy::expect_used)]
         OsRng
             .try_fill_bytes(&mut bytes)
-            .expect("the OS random generator is available");
-        LaunchKey(bytes)
+            .map_err(|e| format!("no random key could be made: {e}"))?;
+        Ok(LaunchKey(bytes))
     }
 
     #[cfg_attr(
@@ -262,6 +267,13 @@ mod tests {
         let args_heavy = launch("n", &["a", "b", "c"], "d", &[]);
         let env_heavy = launch("n", &["a"], "b", &[("c", "d")]);
         assert_ne!(digest(&key(1), &args_heavy), digest(&key(1), &env_heavy));
+    }
+
+    #[test]
+    fn random_keys_come_from_the_os_and_differ() {
+        let a = LaunchKey::random().expect("OS randomness");
+        let b = LaunchKey::random().expect("OS randomness");
+        assert_ne!(a, b);
     }
 
     #[test]

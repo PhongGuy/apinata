@@ -108,6 +108,26 @@ fn a_secret_may_feed_env_but_not_the_command_args_or_cwd() {
 }
 
 #[test]
+fn a_secret_inside_a_longer_env_value_is_hidden_on_its_own_too() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-bare-value");
+    let it = stdio(
+        "  command: node\n  env:\n    - name: AUTH\n      value: \"Bearer {{tok}}\"\n",
+        options,
+    );
+    let t = prepare(&it).expect("resolves");
+    let hidden = t.hidden_values();
+    assert!(
+        hidden.iter().any(|v| v == "s3cr3t-bare-value"),
+        "{hidden:?}"
+    );
+    assert!(
+        hidden.iter().any(|v| v == "Bearer s3cr3t-bare-value"),
+        "{hidden:?}"
+    );
+    assert!(!format!("{t:?}").contains("s3cr3t-bare-value"));
+}
+
+#[test]
 fn a_process_env_value_counts_as_a_secret_outside_env() {
     let options = ContextOptions::new().process_env([("APINATA_T_HOME", "/somewhere")]);
     let it = stdio(

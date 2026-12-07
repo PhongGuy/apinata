@@ -89,16 +89,23 @@ impl McpTarget {
     }
 
     /// Every value the session must never show: for HTTP the sensitive variables, auth secrets
-    /// and the tokens derived from them; for stdio the env values that read a secret.
+    /// and the tokens derived from them; for stdio the env values that read a secret and
+    /// each secret they read, bare.
     pub fn hidden_values(&self) -> Vec<String> {
         match &self.endpoint {
             Endpoint::Http { request, .. } => hidden_values(request),
-            Endpoint::Stdio(launch) => launch
-                .env()
-                .iter()
-                .filter(|row| row.secret && !row.value.is_empty())
-                .map(|row| row.value.clone())
-                .collect(),
+            Endpoint::Stdio(launch) => {
+                let mut hidden: Vec<String> = Vec::new();
+                for row in launch.env().iter().filter(|row| row.secret) {
+                    let found = std::iter::once(&row.value).chain(&row.read_secrets);
+                    for value in found.filter(|v| !v.is_empty()) {
+                        if !hidden.contains(value) {
+                            hidden.push(value.clone());
+                        }
+                    }
+                }
+                hidden
+            }
         }
     }
 
@@ -181,11 +188,11 @@ fn resolve_launch(
     let expand = |text: &str| {
         let tracker = vars.tracker(names.clone());
         let value = interpolate_tracked(text, &lookup, Some(&tracker), &generator)?;
-        Ok::<_, ResolveError>((value, !tracker.is_empty()))
+        Ok::<_, ResolveError>((value, tracker.into_values()))
     };
     let plain = |text: &str, field: String| match expand(text)? {
-        (_, true) => Err(ResolveError::McpSecretInLaunch { field }),
-        (value, false) => Ok(value),
+        (value, read) if read.is_empty() => Ok(value),
+        _ => Err(ResolveError::McpSecretInLaunch { field }),
     };
     let program = plain(&file.mcp_command(), "command".to_owned())?;
     if program.is_empty() {
@@ -213,13 +220,14 @@ fn resolve_launch(
     // assignment would.
     let mut env: Vec<McpEnvVar> = Vec::new();
     for row in file.mcp_env().into_iter().filter(|row| row.enabled) {
-        let (value, secret) = expand(&row.value)?;
+        let (value, read) = expand(&row.value)?;
         let mut resolved = McpEnvVar::new(&row.name, &value);
         resolved.variables = placeholders(&row.value)
             .into_iter()
             .map(|(_, name)| name.to_owned())
             .collect();
-        resolved.secret = secret;
+        resolved.secret = !read.is_empty();
+        resolved.read_secrets = read;
         match env.iter_mut().find(|seen| seen.name == row.name) {
             Some(seen) => *seen = resolved,
             None => env.push(resolved),
