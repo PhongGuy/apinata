@@ -730,3 +730,28 @@ fn a_retried_result_names_its_send_count(cx: &mut TestAppContext) {
     assert_eq!(r.attempts(), 2);
     assert_eq!(result_label(r), "No tests (2 attempts)");
 }
+
+#[gpui_kit::test]
+fn an_mcp_request_is_named_as_skipped(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri(), "");
+    std::fs::write(
+        col.path().join("api/tools.yml"),
+        format!(
+            "info:\n  name: Tools\n  type: mcp\n  seq: 3\n\nmcp:\n  transport: http\n  url: \"{}/mcp\"\n  auth: inherit\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = runner(cx, &ws, &root, "");
+    run_to_end(cx, &m);
+    let (errors, skipped) =
+        m.read_with(cx, |m, _| (m.load_errors().to_vec(), m.skipped().to_vec()));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        skipped,
+        ["Tools (MCP) was skipped: MCP requests cannot be sent yet"]
+    );
+}

@@ -922,12 +922,12 @@ impl Sidebar {
         let Some(node) = self.selected_node(cx).cloned() else {
             return cx.propagate();
         };
-        // A conversion to the kind the request already has does nothing, and a WebSocket
-        // or Socket.IO request has no curl or code, so those are refused without an error.
+        // A conversion to the kind the request already has does nothing, and a session
+        // request (WebSocket, Socket.IO or MCP) has no curl or code, so those are refused quietly.
         let converts = match entry {
             MenuEntry::ConvertToGraphql => kind == RequestKind::Http,
             MenuEntry::ConvertToHttp => kind == RequestKind::Graphql,
-            MenuEntry::CopyAsCurl | MenuEntry::GenerateCode => !kind.is_socket(),
+            MenuEntry::CopyAsCurl | MenuEntry::GenerateCode => !kind.is_session(),
             _ => true,
         };
         if !converts {
