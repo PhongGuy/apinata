@@ -9,6 +9,7 @@ pub(crate) const TOP: &[&str] = &[
     "websocket",
     "socketio",
     "mcp",
+    "grpc",
     "runtime",
     "settings",
     "examples",
@@ -55,6 +56,17 @@ pub(crate) const MCP: &[&str] = &[
     "calls",
 ];
 
+/// Keys of `grpc`.
+pub(crate) const GRPC: &[&str] = &[
+    "url",
+    "method",
+    "methodType",
+    "protoFilePath",
+    "metadata",
+    "message",
+    "auth",
+];
+
 /// Keys of `settings` in an MCP request.
 pub(crate) const MCP_SETTINGS: &[&str] = &["timeout", "callTimeout"];
 
@@ -97,6 +109,7 @@ pub(crate) fn children_of(key: &str) -> &'static [&'static str] {
         "websocket" => WEBSOCKET,
         "socketio" => SOCKETIO,
         "mcp" => MCP,
+        "grpc" => GRPC,
         "runtime" => RUNTIME,
         "settings" => SETTINGS,
         _ => &[],
@@ -117,6 +130,7 @@ mod tests {
         assert_eq!(children_of("websocket"), WEBSOCKET);
         assert_eq!(children_of("socketio"), SOCKETIO);
         assert_eq!(children_of("mcp"), MCP);
+        assert_eq!(children_of("grpc"), GRPC);
         assert!(children_of("docs").is_empty());
     }
 
@@ -129,6 +143,7 @@ mod tests {
             "websocket",
             "socketio",
             "mcp",
+            "grpc",
             "runtime",
             "settings",
         ] {

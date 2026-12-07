@@ -53,7 +53,7 @@ fn shapes_that_do_not_match_their_type_are_refused_by_name() {
     let (_d, r) = load_text("info:\n  name: g\n  type: soap\nsoap:\n  url: u\n");
     assert_eq!(
         r.unwrap_err(),
-        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
+        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio`, `mcp` and `grpc` are supported"
     );
     let (_d, r) = load_text("info:\n  name: h\n  type: http\n");
     assert_eq!(r.unwrap_err(), "the file has no `http` mapping");

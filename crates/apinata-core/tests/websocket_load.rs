@@ -59,7 +59,7 @@ fn an_unknown_type_names_websocket_among_the_supported() {
     let e = RequestFile::load(&path).expect_err("refused");
     assert_eq!(
         e.message(),
-        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
+        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio`, `mcp` and `grpc` are supported"
     );
 }
 

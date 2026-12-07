@@ -269,6 +269,7 @@ mod graphql_variable_completion;
 mod graphql_variable_defs;
 mod graphql_variable_hover;
 mod grpc_corpus;
+mod grpc_load;
 mod host_overrides;
 mod ignore_open;
 mod ignore_reload;

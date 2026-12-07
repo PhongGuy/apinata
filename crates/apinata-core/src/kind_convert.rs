@@ -227,9 +227,11 @@ fn rewrite(r: &mut RequestFile, to: RequestKind) -> (Vec<String>, Vec<String>) {
     let from_key = r.root_key();
     let to_key = match to {
         RequestKind::Graphql => "graphql",
-        RequestKind::Http | RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => {
-            "http"
-        }
+        RequestKind::Http
+        | RequestKind::Websocket
+        | RequestKind::SocketIo
+        | RequestKind::Mcp
+        | RequestKind::Grpc => "http",
     };
     let doc = r.document_mut();
     let mut root = doc
@@ -280,7 +282,11 @@ fn rewrite(r: &mut RequestFile, to: RequestKind) -> (Vec<String>, Vec<String>) {
                 });
             }
         }
-        RequestKind::Http | RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => {
+        RequestKind::Http
+        | RequestKind::Websocket
+        | RequestKind::SocketIo
+        | RequestKind::Mcp
+        | RequestKind::Grpc => {
             if let BodySpec::Graphql { query, variables } = body
                 && !(query.is_empty() && variables.is_empty())
             {

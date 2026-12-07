@@ -35,21 +35,21 @@ impl RequestFile {
             .unwrap_or_default()
     }
 
-    /// The root's `headers` in file order, disabled ones included.
+    /// The root's `headers` (a gRPC call's `metadata`) in file order, disabled ones included.
     pub fn headers(&self) -> Vec<KeyValue> {
-        self.list(&[self.root_key(), "headers"])
+        self.list(&[self.root_key(), self.headers_key()])
             .iter()
             .map(KeyValue::from_yaml)
             .collect()
     }
 
-    /// Replace the root's `headers`; no headers removes the key. A name with a line break is
+    /// Replace the root's `headers` (a gRPC call's `metadata`); no headers removes the key. A name with a line break is
     /// [`EditError::InvalidHeaderName`] and leaves the file unchanged.
     pub fn set_headers(&mut self, headers: Vec<KeyValue>) -> Result<(), EditError> {
         let (key, order) = (self.root_key(), self.root_order());
+        let field = self.headers_key();
         let items = headers_to_yaml(&headers)?;
-        self.document_mut()
-            .set_list(&[key, "headers"], items, &order);
+        self.document_mut().set_list(&[key, field], items, &order);
         Ok(())
     }
 
@@ -246,7 +246,10 @@ impl RequestFile {
         match self.kind() {
             RequestKind::Graphql => BodySpec::from_graphql_yaml(body),
             RequestKind::Http => BodySpec::from_yaml(body),
-            RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => BodySpec::None,
+            RequestKind::Websocket
+            | RequestKind::SocketIo
+            | RequestKind::Mcp
+            | RequestKind::Grpc => BodySpec::None,
         }
     }
 

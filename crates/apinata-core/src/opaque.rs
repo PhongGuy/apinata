@@ -17,11 +17,11 @@ pub struct OpaqueItem {
 
 impl OpaqueItem {
     /// Load `path` as an opaque item: a mapping whose `info.type` is a string other than `http`
-    /// `websocket`, `socketio` or `mcp`. Any other file, readable or not, is `None`.
+    /// `websocket`, `socketio`, `mcp` or `grpc`. Any other file, readable or not, is `None`.
     pub(crate) fn load(path: &Path) -> Option<OpaqueItem> {
         let doc = Document::load(path).ok()?;
         let kind = doc.get(&["info", "type"])?.as_str()?;
-        if matches!(kind, "http" | "websocket" | "socketio" | "mcp") {
+        if matches!(kind, "http" | "websocket" | "socketio" | "mcp" | "grpc") {
             return None;
         }
         let file_name = path.file_name()?.to_string_lossy().into_owned();
