@@ -95,22 +95,16 @@ impl GrpcTarget {
     }
 
     /// The resolved request the call's hops are sent from.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the gRPC session sends through it")
-    )]
     pub(crate) fn request(&self) -> &ResolvedRequest {
         &self.request
     }
 
     /// The method as `/package.Service/Method`, without the URL's path prefix.
-    #[expect(dead_code, reason = "the gRPC session finds its method by it")]
     pub(crate) fn rpc(&self) -> &str {
         &self.rpc
     }
 
     /// The item the target was resolved from, for resolving its messages at send time.
-    #[expect(dead_code, reason = "the gRPC session resolves its messages from it")]
     pub(crate) fn file(&self) -> &RequestFile {
         &self.file
     }
@@ -223,10 +217,6 @@ impl GrpcOutgoing {
     }
 
     /// The sensitive values expanded into the message, for the call's log to mask.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the call that sends messages reads it")
-    )]
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
     }

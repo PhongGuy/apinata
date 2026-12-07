@@ -873,7 +873,6 @@ impl Executor {
 
     /// A copy for a task that outlives the borrow of this one, sharing its connections, jar,
     /// policy and log.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the gRPC session runs on it"))]
     pub(crate) fn detached(&self) -> Executor {
         self.with_overlay_jar(Arc::clone(&self.jar))
     }

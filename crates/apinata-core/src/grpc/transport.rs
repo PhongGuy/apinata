@@ -8,9 +8,9 @@ use std::task::{Context, Poll};
 use sync_wrapper::SyncWrapper;
 
 use crate::cancel::CancelHandle;
-use crate::execute::{ExecError, Executor, SendTag};
+use crate::execute::{Executor, SendTag};
 use crate::grpc::target::GrpcTarget;
-use crate::resolve::{ResolvedRequest, redact_url};
+use crate::resolve::ResolvedRequest;
 
 /// One gRPC exchange's slot: what the hop loop sends, and where it leaves the raw reply.
 pub(crate) struct GrpcLeg {
@@ -112,10 +112,10 @@ impl ExecService {
 
 impl tower::Service<http::Request<tonic::body::Body>> for ExecService {
     type Response = http::Response<reqwest::Body>;
-    type Error = ExecError;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, ExecError>> + Send>>;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, BoxError>> + Send>>;
 
-    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), ExecError>> {
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
         Poll::Ready(Ok(()))
     }
 
@@ -140,24 +140,38 @@ impl tower::Service<http::Request<tonic::body::Body>> for ExecService {
                 ..SendTag::default()
             };
             let response = exec.send_as(&request, &CancelHandle::new(), &tag).await?;
-            // The hop loop leaves the slot empty only for a reply it handled itself.
+            // The slot stays empty for a non-200 answer without a gRPC status (a redirect, a
+            // proxy's page): the server answered, so it ends the call as a status, not a failure.
             match leg.take_reply() {
                 Some(reply) => Ok(http::Response::from(reply)),
-                None => Err(ExecError::transport(
-                    redact_url(request.url()),
-                    format!(
-                        "the server answered {} without a gRPC reply",
-                        response.status()
-                    ),
-                )),
+                None => {
+                    let status = response.status();
+                    let why = format!("the server answered {status} without a gRPC reply");
+                    Err(Box::new(tonic::Status::new(http_code(status), why)) as BoxError)
+                }
             }
         })
+    }
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The gRPC code for an HTTP status that came without one, as gRPC's HTTP mapping gives it.
+fn http_code(status: u16) -> tonic::Code {
+    match status {
+        400 => tonic::Code::Internal,
+        401 => tonic::Code::Unauthenticated,
+        403 => tonic::Code::PermissionDenied,
+        404 => tonic::Code::Unimplemented,
+        429 | 502 | 503 | 504 => tonic::Code::Unavailable,
+        _ => tonic::Code::Unknown,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execute::ExecError;
     use crate::grpc::test_server::{EchoReply, EchoRequest, GrpcServer, grpc_server};
     use crate::{Collection, ContextOptions, ExecOptions, RequestFile, VarContext, prepare_grpc};
     use std::time::Duration;
@@ -250,6 +264,27 @@ mod tests {
         assert_eq!(
             (status.code(), status.message()),
             (tonic::Code::NotFound, "no such thing")
+        );
+    }
+
+    #[test]
+    fn an_http_status_without_a_grpc_one_maps_as_grpc_does() {
+        let codes = [400, 401, 403, 404, 429, 503, 307, 500].map(http_code);
+        use tonic::Code::{
+            Internal, PermissionDenied, Unauthenticated, Unavailable, Unimplemented, Unknown,
+        };
+        assert_eq!(
+            codes,
+            [
+                Internal,
+                Unauthenticated,
+                PermissionDenied,
+                Unimplemented,
+                Unavailable,
+                Unavailable,
+                Unknown,
+                Unknown
+            ]
         );
     }
 
