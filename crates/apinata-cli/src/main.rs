@@ -7,6 +7,7 @@
 
 #[macro_use]
 mod out;
+mod capture_cmd;
 mod check_cmd;
 mod collection_arg;
 mod convert;
@@ -152,6 +153,11 @@ enum Command {
         0  stopped by ctrl-c\n  \
         3  the server could not start (usage, collection or bind error)")]
     Mock(MockArgs),
+    /// Record traffic through a local proxy into a HAR file, with credentials redacted.
+    #[command(after_help = "Exit codes:\n  \
+        0  stopped with Ctrl+C and the HAR file written\n  \
+        3  usage or setup error: a refused or busy address, --out exists without --force, a bad --upstream, or the HAR file could not be written")]
+    Capture(capture_cmd::CaptureArgs),
     /// Manage the hosts a collection may send to from MCP and approve its scripts.
     #[command(after_help = "Exit codes:\n  \
         0  done\n  \
@@ -1818,6 +1824,7 @@ fn main() -> ExitCode {
         Command::Ws(args) => return ws_cmd::run(&args),
         Command::Mcp(args) => return mcp::serve(&args),
         Command::Mock(args) => return mock_cmd::run(&args),
+        Command::Capture(args) => return capture_cmd::run(&args),
         Command::Trust(args) => return trust::run(&args),
         Command::SelfUpdate(args) => return self_update::run(&args),
         Command::Import(args) => return import::run(&args),

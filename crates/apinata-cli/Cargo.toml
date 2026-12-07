@@ -39,6 +39,7 @@ rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 tokio = { workspace = true, features = ["process", "time", "net", "io-util"] }
 assert_cmd.workspace = true
 base64.workspace = true
+reqwest.workspace = true
 insta.workspace = true
 minisign.workspace = true
 predicates.workspace = true

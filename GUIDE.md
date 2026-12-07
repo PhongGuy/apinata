@@ -567,6 +567,7 @@ the command never exits with that code.
 | `export` | exported (notes go to stderr) | - | - | the export failed |
 | `convert` | converted, planned (`--dry-run`) or declined | - | - | the conversion failed |
 | `mock` | stopped with Ctrl+C | - | - | the server could not start: usage error, collection does not open, address refused or cannot be bound |
+| `capture` | stopped with Ctrl+C and the HAR file written | - | - | usage or setup error: an address refused or busy, `--out` exists without `--force`, a bad `--upstream`, or the HAR file could not be written |
 | `mcp` | the client disconnected | - | the stdio transport failed | the server could not start: no collection to serve, a bad option or a setup failure |
 | `self-update` | up to date, installed, declined or not replaceable | - | `--check` found an update | an error |
 | `completions` | script printed | - | - | usage error, such as an unknown shell |
