@@ -268,6 +268,7 @@ mod graphql_validate_filters;
 mod graphql_variable_completion;
 mod graphql_variable_defs;
 mod graphql_variable_hover;
+mod grpc_auth;
 mod grpc_corpus;
 mod grpc_edit;
 mod grpc_load;

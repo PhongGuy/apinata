@@ -455,6 +455,17 @@ impl ResolvedRequest {
     }
 }
 
+/// Where an auth puts its credential on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AuthPlacement {
+    /// In the header of this name, as written.
+    Header(String),
+    /// As a query parameter.
+    Query,
+    /// Nowhere, as an apikey with no known placement.
+    Unplaced,
+}
+
 /// A request after its auth and body kinds are checked and its headers merged, with every
 /// field still a template; scripts edit it before [`resolve_prepared`] interpolates it.
 #[derive(Clone)]
@@ -660,6 +671,47 @@ impl PreparedRequest {
             },
             None => "none",
         }
+    }
+
+    /// Where the effective apikey or oauth2 auth puts its credential, or `None` for any other
+    /// mode; an apikey's header name is its key as written, before interpolation.
+    pub(crate) fn auth_placement(&self) -> Option<AuthPlacement> {
+        let auth = self.auth.as_ref()?;
+        match self.auth_mode() {
+            "apikey" => Some(
+                match auth
+                    .get("placement")
+                    .and_then(js::yaml_to_string)
+                    .as_deref()
+                {
+                    Some("header") => AuthPlacement::Header(text(auth.get("key"))),
+                    Some("query") => AuthPlacement::Query,
+                    _ => AuthPlacement::Unplaced,
+                },
+            ),
+            "oauth2" => Some(
+                match OAuth2Spec::from_yaml(&Value::Mapping(auth.clone()))?.token_placement {
+                    TokenPlacement::Query { .. } => AuthPlacement::Query,
+                    _ => AuthPlacement::Header("Authorization".to_owned()),
+                },
+            ),
+            _ => None,
+        }
+    }
+
+    /// The request with no auth: the effective auth and any header it placed are gone.
+    pub(crate) fn without_auth(mut self) -> Self {
+        // An untouched request restores its headers from before auth; an edited one drops the
+        // auth header by its index.
+        match (&self.pristine, self.auth_slot.take()) {
+            (Some(raw), _) => self.headers = raw.clone(),
+            (None, Some(slot)) => {
+                self.headers.remove(slot);
+            }
+            (None, None) => {}
+        }
+        self.auth = None;
+        self
     }
 
     /// The request's name.

@@ -10,7 +10,10 @@ use crate::error::ResolveError;
 use crate::grpc_edit::GrpcMethodType;
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{ResolvedRequest, expand_text, prepare_unchecked, resolve_prepared};
+use crate::resolve::{
+    AuthPlacement, PreparedRequest, ResolvedRequest, expand_text, prepare_unchecked,
+    resolve_prepared,
+};
 use crate::session_log::Redactor;
 use crate::ws::target::hidden_values;
 
@@ -52,6 +55,7 @@ pub struct GrpcTarget {
     method_type: Option<GrpcMethodType>,
     metadata: Vec<GrpcMetadata>,
     left_out: Vec<String>,
+    needs_token: bool,
 }
 
 impl GrpcTarget {
@@ -107,6 +111,11 @@ impl GrpcTarget {
             .collect()
     }
 
+    /// Whether OAuth 2 applies and no cached token was found, so the call must fetch one.
+    pub fn needs_oauth2_token(&self) -> bool {
+        self.needs_token
+    }
+
     /// Reserved names inherited from a folder or the collection, lowercased, which the call
     /// leaves out.
     pub fn left_out(&self) -> &[String] {
@@ -120,8 +129,10 @@ impl GrpcTarget {
 /// [`ResolveError::GrpcInvalidMethod`] for the method, [`ResolveError::GrpcLocalSocket`] for a
 /// unix socket or named pipe address, [`ResolveError::InvalidUrl`] for another scheme, a query
 /// or a fragment, [`ResolveError::GrpcReservedMetadata`] and
-/// [`ResolveError::GrpcBinaryMetadata`] for the item's metadata, and with the errors of
-/// [`resolve`](crate::resolve) otherwise.
+/// [`ResolveError::GrpcBinaryMetadata`] for the item's metadata or its auth header,
+/// [`ResolveError::GrpcUnsupportedAuth`] for an auth a call cannot carry, and with the errors
+/// of [`resolve`](crate::resolve) otherwise. OAuth 2 without a cached token is not an error:
+/// the target has no `authorization` and [`GrpcTarget::needs_oauth2_token`] is true.
 pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget, ResolveError> {
     if file.kind() != RequestKind::Grpc {
         return Err(ResolveError::NotGrpc { kind: file.kind() });
@@ -129,7 +140,15 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
     let method = rpc_path(&file.grpc_method())?;
     let hint = |e: ResolveError| e.with_hint(|name| vars.undefined_hint(file, name));
     let prepared = prepare_unchecked(file, vars).map_err(hint)?;
-    let request = resolve_prepared(prepared, vars).map_err(hint)?;
+    let auth_header = admit_auth(&prepared)?;
+    // A missing OAuth 2 token is fetched by the call, so the target is resolved without auth.
+    let (request, needs_token) = match resolve_prepared(prepared.clone(), vars) {
+        Err(ResolveError::OAuth2NoToken { .. }) => (
+            resolve_prepared(prepared.without_auth(), vars).map_err(hint)?,
+            true,
+        ),
+        other => (other.map_err(hint)?, false),
+    };
     let url = shown_url(&request);
     let parsed =
         Url::parse(request.url()).map_err(|_| ResolveError::InvalidUrl { url: url.clone() })?;
@@ -138,7 +157,7 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         return Err(ResolveError::InvalidUrl { url });
     }
     let prefix = parsed.path().trim_end_matches('/');
-    let (metadata, left_out) = call_metadata(file, vars, &request)?;
+    let (metadata, left_out) = call_metadata(file, vars, &request, auth_header.as_deref())?;
     Ok(GrpcTarget {
         tls: parsed.scheme() == "https",
         origin: parsed.origin().ascii_serialization(),
@@ -146,22 +165,47 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         method_type: file.grpc_method_type(),
         metadata,
         left_out,
+        needs_token,
         url,
         request,
     })
 }
 
+/// Refuses an effective auth a call cannot carry, before anything is interpolated, and
+/// returns the header name an apikey writes, as written.
+///
+/// WSSE is admitted but not placed: its nonce and timestamp belong to the call.
+fn admit_auth(prepared: &PreparedRequest) -> Result<Option<String>, ResolveError> {
+    let mode = prepared.auth_mode();
+    let placement = prepared.auth_placement();
+    match (mode, placement) {
+        (_, Some(AuthPlacement::Query)) => Err(ResolveError::GrpcUnsupportedAuth {
+            mode: format!("{mode} (query)"),
+        }),
+        ("apikey", Some(AuthPlacement::Header(name))) => Ok(Some(name)),
+        ("none" | "basic" | "bearer" | "apikey" | "oauth2" | "wsse", _) => Ok(None),
+        (mode, _) => Err(ResolveError::GrpcUnsupportedAuth {
+            mode: mode.to_owned(),
+        }),
+    }
+}
+
 /// The call's metadata from the resolved headers, and the inherited reserved names left out.
 ///
-/// A reserved name the item sets itself is refused; one inherited is dropped, so a header an
-/// HTTP-minded collection sets never blocks a call.
+/// A reserved name the item sets itself, or its apikey auth writes, is refused; a header
+/// inherited is dropped, so a header an HTTP-minded collection sets never blocks a call.
 fn call_metadata(
     file: &RequestFile,
     vars: &VarContext,
     request: &ResolvedRequest,
+    auth_header: Option<&str>,
 ) -> Result<(Vec<GrpcMetadata>, Vec<String>), ResolveError> {
-    for row in file.headers().into_iter().filter(|row| row.enabled) {
-        let name = expand_text(file, vars, &row.name)?.0.to_ascii_lowercase();
+    let own = file.headers().into_iter().filter(|row| row.enabled);
+    for written in own
+        .map(|row| row.name)
+        .chain(auth_header.map(str::to_owned))
+    {
+        let name = expand_text(file, vars, &written)?.0.to_ascii_lowercase();
         if is_reserved(&name) {
             return Err(ResolveError::GrpcReservedMetadata { name });
         }

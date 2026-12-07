@@ -192,6 +192,12 @@ pub enum ResolveError {
     /// The gRPC URL names a unix socket or a named pipe, which calls cannot reach yet.
     #[error("unix socket and named pipe addresses aren't supported on gRPC requests yet")]
     GrpcLocalSocket,
+    /// The auth that applies to a gRPC item is a mode or placement a call cannot carry.
+    #[error("{mode} auth isn't supported on gRPC requests")]
+    GrpcUnsupportedAuth {
+        /// The auth type as written, with ` (query)` for a query placement.
+        mode: String,
+    },
     /// The gRPC item sets metadata the transport owns.
     #[error("`{name}` is reserved and cannot be set as gRPC metadata")]
     GrpcReservedMetadata {
