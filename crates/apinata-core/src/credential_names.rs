@@ -148,8 +148,9 @@ pub fn mask_credential_query(url: &str) -> String {
 
 impl DraftSnapshot {
     /// Hides literal credentials found by name and shape: credential-named header, gRPC metadata,
-    /// query parameter, form field and env row values, query values in the url, and any Bearer or
-    /// Basic credential in any of those values. Whether anything changed.
+    /// query parameter, form field and env row values, query values in the url, credentials in a
+    /// stdio `command` and its `args`, and any Bearer or Basic credential in any of those values.
+    /// Whether anything changed.
     pub fn mask_credentials_by_name(&mut self) -> bool {
         let key = self.request_key();
         let Some(Value::Mapping(request)) = self.root_mut().get_mut(key) else {
@@ -188,7 +189,7 @@ impl DraftSnapshot {
         for_rows(form, |name, value| {
             set(value, mask_named_or_shaped(name, value));
         });
-        changed
+        mask_launch_words(request) || changed
     }
 }
 
@@ -202,8 +203,9 @@ fn mask_named_or_shaped(name: &str, value: &str) -> String {
     mask_credential_shape(&named)
 }
 
-// Calls `f` with the name and string value of each row in a sequence of name/value rows,
-// skipping path parameters, whose names never reach the wire.
+// Calls `f` with the name and value of each row in a sequence of name/value rows, skipping path
+// parameters, whose names never reach the wire. A number or boolean is handed over as its text
+// and comes back as a string only when `f` changed it.
 fn for_rows(rows: Option<&mut Value>, mut f: impl FnMut(&str, &mut String)) {
     let Some(Value::Sequence(rows)) = rows else {
         return;
@@ -216,10 +218,76 @@ fn for_rows(rows: Option<&mut Value>, mut f: impl FnMut(&str, &mut String)) {
         let Some(name) = row.get("name").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
-        if let Some(Value::String(value)) = row.get_mut("value") {
-            f(&name, value);
+        if let Some(value) = row.get_mut("value") {
+            with_scalar_text(value, |text| f(&name, text));
         }
     }
+}
+
+// Runs `f` on a string, number or boolean scalar's text, writing a changed text back as a string.
+fn with_scalar_text(value: &mut Value, f: impl FnOnce(&mut String)) {
+    let mut text = match value {
+        Value::String(text) => return f(text),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => return,
+    };
+    let before = text.clone();
+    f(&mut text);
+    if text != before {
+        *value = Value::String(text);
+    }
+}
+
+// Masks a stdio item's `command` and `args` as one run of words, so a credential flag ending
+// the command still hides the first arg. The command splits and rejoins on single spaces, so
+// unmasked text stays byte for byte. Whether anything changed.
+fn mask_launch_words(request: &mut yaml_serde::Mapping) -> bool {
+    let mut changed = false;
+    let mut flagged = false;
+    if let Some(Value::String(command)) = request.get_mut("command") {
+        let words: Vec<String> = command
+            .split(' ')
+            .map(|word| mask_launch_word(word, &mut flagged))
+            .collect();
+        let masked = mask_credential_shape(&words.join(" "));
+        if *command != masked {
+            *command = masked;
+            changed = true;
+        }
+    }
+    if let Some(Value::Sequence(args)) = request.get_mut("args") {
+        for arg in args {
+            with_scalar_text(arg, |text| {
+                let masked = mask_credential_shape(&mask_launch_word(text, &mut flagged));
+                if *text != masked {
+                    *text = masked;
+                    changed = true;
+                }
+            });
+        }
+    }
+    changed
+}
+
+// One command-line word with the name rules applied: the whole word when the word before it was
+// a dash-led credential flag (`--token x`), else the value of a credential-named `NAME=value`.
+// `flagged` carries whether this word is such a flag on to the next.
+fn mask_launch_word(word: &str, flagged: &mut bool) -> String {
+    if word.is_empty() {
+        return String::new();
+    }
+    if std::mem::take(flagged) {
+        return mask_credential_value(word);
+    }
+    if let Some((name, value)) = word.split_once('=') {
+        return match is_credential_name(name.trim_start_matches('-')) {
+            true => format!("{name}={}", mask_credential_value(value)),
+            false => word.to_owned(),
+        };
+    }
+    *flagged = word.starts_with('-') && is_credential_name(word.trim_start_matches('-'));
+    word.to_owned()
 }
 
 // Whether `value` holds text beyond `{{var}}` placeholders, spaces and a lone scheme word.
