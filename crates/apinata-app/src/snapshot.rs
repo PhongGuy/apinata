@@ -703,6 +703,7 @@ impl Walk<'_> {
 /// The unsupported kind a request of `kind` lists as, or `None` when the app opens it.
 fn unopenable(kind: RequestKind) -> Option<Unsupported> {
     match kind {
+        RequestKind::Grpc => Some(Unsupported::Grpc),
         RequestKind::SocketIo => Some(Unsupported::SocketIo),
         RequestKind::Mcp => Some(Unsupported::Mcp),
         _ => None,

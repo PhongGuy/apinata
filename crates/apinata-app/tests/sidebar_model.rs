@@ -104,7 +104,7 @@ fn an_opaque_item_yields_no_invalid_row() {
         ("opencollection.yml", ROOT),
         (
             "rpc.yml",
-            "info:\n  name: Greeter\n  type: grpc\n  seq: 2\n",
+            "info:\n  name: Greeter\n  type: soap\n  seq: 2\n",
         ),
         ("b.yml", "info: [\n"),
         ("a/x.yml", "info: [\n"),

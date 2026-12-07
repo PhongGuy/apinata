@@ -6,7 +6,7 @@ use common::{ROOT, TestServer, request};
 use serde_json::{Value, json};
 
 const FOLDER: &str = "info:\n  name: Users\n  type: folder\n  seq: 1\n";
-const GRPC: &str = "info:\n  name: Query\n  type: grpc\n  seq: 3\n";
+const OTHER: &str = "info:\n  name: Query\n  type: soap\n  seq: 3\n";
 
 async fn shop() -> TestServer {
     TestServer::start(&[
@@ -24,7 +24,7 @@ async fn shop() -> TestServer {
             "health.yml",
             &request("Health", 2, "GET", "http://localhost/health"),
         ),
-        ("query.yml", GRPC),
+        ("query.yml", OTHER),
     ])
     .await
 }

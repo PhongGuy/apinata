@@ -278,3 +278,55 @@ fn an_mcp_request_offers_no_curl_code_or_conversion() {
         Some(MenuEntry::CloneItem)
     );
 }
+
+// A full gRPC file loads as a request, but its row stays closed until gRPC items can be called.
+const GRPC_FULL: &str = "info:\n  name: Full\n  type: grpc\n  seq: 7\n\ngrpc:\n  url: localhost:50051\n  method: /helloworld.Greeter/SayHello\n  methodType: unary\n  message:\n    - title: message 1\n      message: \"{}\"\n  auth: inherit\n";
+
+#[gpui_kit::test]
+fn clicking_a_full_grpc_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+    let mut files = sidebar_files();
+    files.push(("full.yml", GRPC_FULL.to_string()));
+    let h = open_sidebar_with(cx, files);
+    assert_eq!(
+        label(cx, h.win, marker_id("method", &row("full.yml"))),
+        "gRPC"
+    );
+    assert_eq!(tooltip(cx, h.win, "full.yml").as_deref(), Some(GRPC_NOTE));
+    let events = sidebar_events(cx, &h.view);
+    cx.update_window(h.win, |_, w, cx| w.click(row("full.yml"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(note(cx, h.win).as_deref(), Some(GRPC_NOTE));
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, apinata_app::sidebar::SidebarEvent::OpenItem { .. })),
+        "no tab opens"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("full.yml")).unwrap(),
+        GRPC_FULL
+    );
+}
+
+#[test]
+fn a_grpc_request_offers_no_curl_code_or_conversion() {
+    use apinata_app::sidebar::menu::{MenuEntry, for_request_kind};
+    use apinata_core::RequestKind;
+    for entry in [
+        MenuEntry::ConvertToGraphql,
+        MenuEntry::CopyAsCurl,
+        MenuEntry::GenerateCode,
+    ] {
+        assert_eq!(
+            for_request_kind(entry, RequestKind::Grpc),
+            None,
+            "{entry:?}"
+        );
+    }
+    assert_eq!(
+        for_request_kind(MenuEntry::CloneItem, RequestKind::Grpc),
+        Some(MenuEntry::CloneItem)
+    );
+}

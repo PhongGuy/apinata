@@ -101,7 +101,7 @@ async fn shop() -> TestServer {
         ("form.yml", FORM),
         (
             "query.yml",
-            "info:\n  name: Query\n  type: grpc\n  seq: 3\n",
+            "info:\n  name: Query\n  type: soap\n  seq: 3\n",
         ),
     ])
     .await
@@ -160,7 +160,7 @@ async fn read_request_refuses_folders_other_items_and_unknown_paths_by_name() {
         .err("read_request", json!({"path": "query.yml"}))
         .await;
     assert!(
-        other.contains("query.yml") && other.contains("grpc"),
+        other.contains("query.yml") && other.contains("soap"),
         "{other}"
     );
     let missing = server

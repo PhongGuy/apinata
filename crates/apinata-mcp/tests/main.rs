@@ -45,6 +45,7 @@ mod global_env_ops;
 mod graphql_query;
 mod graphql_requests;
 mod graphql_schema;
+mod grpc_item_guards;
 mod harness;
 mod hawk_auth;
 mod host_overrides;

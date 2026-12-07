@@ -104,12 +104,12 @@ fn create_request_without_method_or_url_keeps_the_preset_bytes() {
 fn an_opaque_item_is_refused_a_rename_by_kind() {
     let (dir, mut c) = open(&[
         ("opencollection.yml", ROOT),
-        ("q.yml", &item("grpc", "q", 1)),
+        ("q.yml", &item("soap", "q", 1)),
     ]);
     let err = item_ops::rename_item(&mut c, "q.yml", "Q2").unwrap_err();
     assert_eq!(
         err.to_string(),
-        "`q.yml` is a grpc item; it cannot be renamed yet, so move or delete it instead"
+        "`q.yml` is a soap item; it cannot be renamed yet, so move or delete it instead"
     );
     assert!(exists(&dir, "q.yml"));
 }

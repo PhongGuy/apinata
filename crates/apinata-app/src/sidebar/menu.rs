@@ -304,8 +304,8 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
 
 /// The entry a request row of `kind` shows in `entry`'s place; `None` hides it. The conversion
 /// slot names the other kind, so a GraphQL row offers Convert to HTTP where an HTTP row offers
-/// Convert to GraphQL, and a session row (WebSocket, Socket.IO or MCP) offers no conversion,
-/// curl or generated code.
+/// Convert to GraphQL, and a session row (WebSocket, Socket.IO, MCP or gRPC) offers no
+/// conversion, curl or generated code.
 pub fn for_request_kind(entry: MenuEntry, kind: RequestKind) -> Option<MenuEntry> {
     match (entry, kind) {
         (MenuEntry::ConvertToGraphql, RequestKind::Graphql) => Some(MenuEntry::ConvertToHttp),

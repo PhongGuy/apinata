@@ -16,7 +16,7 @@ fn tree() -> (TempDir, Collection) {
         ("f/folder.yml", &folder("Named", 1)),
         ("f/clean.yml", &request("clean", 1)),
         ("f/dirty.yml", &request("dirty", 2)),
-        ("f/q.yml", &item("grpc", "q", 3)),
+        ("f/q.yml", &item("soap", "q", 3)),
         ("f/h/x.yml", &request("x", 1)),
         ("f/g/deep.yml", &request("deep", 1)),
     ]);

@@ -117,7 +117,7 @@ fn a_known_broken_file_reloaded_unchanged_keeps_one_load_error() {
 #[test]
 fn opaque_items_reload_and_stay_load_errors() {
     let (dir, mut c) = open(&[("opencollection.yml", ROOT)]);
-    write(&dir, "q.yml", &item("grpc", "q", 2));
+    write(&dir, "q.yml", &item("soap", "q", 2));
     assert_eq!(reload(&dir, &mut c, "q.yml"), one("q.yml", Added, Opaque));
     assert_eq!(
         errors_for(&dir, &c, "q.yml"),
@@ -129,7 +129,7 @@ fn opaque_items_reload_and_stay_load_errors() {
         "same bytes: nothing, not even the error"
     );
     assert_eq!(errors_for(&dir, &c, "q.yml"), 1);
-    write(&dir, "q.yml", &item("grpc", "renamed", 2));
+    write(&dir, "q.yml", &item("soap", "renamed", 2));
     assert_eq!(
         reload(&dir, &mut c, "q.yml"),
         one("q.yml", Modified, Opaque)

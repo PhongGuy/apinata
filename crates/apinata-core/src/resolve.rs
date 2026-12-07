@@ -769,7 +769,9 @@ pub(crate) fn prepare_unchecked(
     let auth = effective_auth(req.document().get(&[req.root_key(), "auth"]), &defaults)?.cloned();
     let body = match req.kind() {
         RequestKind::Graphql => graphql_spec(req.document().get(&[req.root_key(), "body"])),
-        RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp => BodySpec::None,
+        RequestKind::Websocket | RequestKind::SocketIo | RequestKind::Mcp | RequestKind::Grpc => {
+            BodySpec::None
+        }
         RequestKind::Http => body_spec(req.document().get(&[req.root_key(), "body"]))?,
     };
     let raw = raw_headers(req, &defaults);

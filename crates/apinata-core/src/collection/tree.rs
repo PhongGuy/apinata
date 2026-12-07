@@ -236,9 +236,9 @@ pub(super) fn numbered(dir_path: &ItemPath, dir: &Folder) -> Vec<Numbered> {
 
 /// The file a new request named `name` of `kind` starts as: an empty URL, inherited auth and
 /// Bruno's default settings, with GET for HTTP and POST for GraphQL; a WebSocket request instead
-/// holds one empty message and no settings, and an MCP request a stdio transport with an empty
-/// command. The timeout is `inherit` rather than Bruno's `0`, so the default timeout applies to
-/// it, as in `RequestSettings::for_new_file`.
+/// holds one empty message and no settings, a gRPC request one `{}` message and no method, and
+/// an MCP request a stdio transport with an empty command. The timeout is `inherit` rather than
+/// Bruno's `0`, so the default timeout applies to it, as in `RequestSettings::for_new_file`.
 pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mapping {
     let info = |key: &str| {
         (
@@ -274,6 +274,25 @@ pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mappi
                     "socketio",
                     Value::Mapping(mapping(vec![
                         ("url", "".into()),
+                        ("auth", "inherit".into()),
+                    ])),
+                ),
+            ]);
+        }
+        // A new gRPC request holds an empty URL and method and one empty-object message.
+        RequestKind::Grpc => {
+            let message = mapping(vec![
+                ("title", "message 1".into()),
+                ("message", "{}".into()),
+            ]);
+            return mapping(vec![
+                info("grpc"),
+                (
+                    "grpc",
+                    Value::Mapping(mapping(vec![
+                        ("url", "".into()),
+                        ("method", "".into()),
+                        ("message", Value::Sequence(vec![Value::Mapping(message)])),
                         ("auth", "inherit".into()),
                     ])),
                 ),
@@ -466,6 +485,7 @@ impl Collection {
                 RequestKind::Http => "http",
                 RequestKind::Websocket => "websocket",
                 RequestKind::SocketIo => "socketio",
+                RequestKind::Grpc => "grpc",
                 // A stdio template has no URL to preset.
                 RequestKind::Mcp => return root,
             };

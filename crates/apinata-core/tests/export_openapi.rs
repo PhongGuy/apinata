@@ -102,12 +102,12 @@ fn requests_become_operations_tagged_with_their_top_level_folder() {
                 "the URL has no origin OpenAPI can express; the request was left out"
             ),
             (
-                "purge / method",
-                "OpenAPI 3.1 has no field for the PURGE method; the request was left out"
-            ),
-            (
                 "g",
                 "only HTTP requests are exported; this gRPC item was left out"
+            ),
+            (
+                "purge / method",
+                "OpenAPI 3.1 has no field for the PURGE method; the request was left out"
             ),
         ])
     );
