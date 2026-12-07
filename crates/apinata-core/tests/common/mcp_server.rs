@@ -1,0 +1,227 @@
+//! An in-process MCP server over streamable HTTP on 127.0.0.1, scripted for the session tests:
+//! a few tools, one resource, one prompt, and switches for the failure cases.
+
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt,
+    PromptArgument, Resource, ServerCapabilities, ServerConfig, ServerRequest, Tool,
+};
+use rmcp::service::{RequestContext, ServiceError};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+/// What the server observed, read by the tests after the fact.
+#[derive(Default)]
+pub struct McpSeen {
+    /// Set when the `slow` tool saw its request cancelled.
+    pub cancelled: AtomicBool,
+    /// The `capabilities` object of the client's `initialize`, as JSON.
+    pub client_capabilities: Mutex<Option<Value>>,
+}
+
+/// Switches for the failure cases.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct McpScript {
+    /// `tools/list` always returns a next cursor, so a client pages forever.
+    pub endless_pages: bool,
+}
+
+/// A running fixture server: its MCP endpoint URL and what it saw.
+pub struct McpServer {
+    pub url: String,
+    pub seen: Arc<McpSeen>,
+}
+
+#[derive(Clone)]
+struct Fixture {
+    seen: Arc<McpSeen>,
+    script: McpScript,
+}
+
+fn object(value: Value) -> Arc<serde_json::Map<String, Value>> {
+    match value {
+        Value::Object(map) => Arc::new(map),
+        _ => Arc::new(serde_json::Map::new()),
+    }
+}
+
+fn tools() -> Vec<Tool> {
+    let numbers =
+        json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}});
+    let empty = json!({"type": "object"});
+    vec![
+        Tool::new("add", "Adds a and b", object(numbers)),
+        Tool::new("fail", "Returns a tool error", object(empty.clone())),
+        Tool::new("slow", "Waits until cancelled", object(empty.clone())),
+        Tool::new(
+            "ask",
+            "Asks the client for sampling, roots and elicitation",
+            object(empty.clone()),
+        ),
+        Tool::new(
+            "whoami",
+            "Echoes the Authorization header",
+            object(empty.clone()),
+        ),
+        Tool::new("big", "Returns 17 MiB of text", object(empty)),
+    ]
+}
+
+/// The JSON-RPC error code a server-to-client request came back with, or `ok`.
+async fn ask(context: &RequestContext<RoleServer>, request: Value) -> String {
+    let request: ServerRequest = serde_json::from_value(request).expect("a server request");
+    match context.peer.send_request(request).await {
+        Ok(_) => "ok".to_owned(),
+        Err(ServiceError::McpError(e)) => e.code.0.to_string(),
+        Err(other) => format!("{other}"),
+    }
+}
+
+impl ServerHandler for Fixture {
+    fn get_info(&self) -> ServerConfig {
+        let capabilities = ServerCapabilities::builder()
+            .enable_prompts()
+            .enable_resources()
+            .enable_tools()
+            .build();
+        ServerConfig::new(capabilities)
+            .with_server_info(Implementation::new("fixture", "1.2.3"))
+            .with_instructions("try add")
+    }
+
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        let caps = serde_json::to_value(&request.capabilities).expect("capabilities");
+        *self.seen.client_capabilities.lock().expect("lock") = Some(caps);
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let mut page = ListToolsResult::with_all_items(tools());
+        if self.script.endless_pages {
+            page.next_cursor = Some("more".to_owned());
+        }
+        Ok(page)
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let mut readme = Resource::new("file:///readme.md", "readme");
+        readme.mime_type = Some("text/markdown".to_owned());
+        Ok(ListResourcesResult::with_all_items(vec![readme]))
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let arg = PromptArgument::new("topic").with_required(true);
+        let prompt = Prompt::new("summarise", Some("Summarises a topic"), Some(vec![arg]));
+        Ok(ListPromptsResult::with_all_items(vec![prompt]))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let args = request.arguments.clone().unwrap_or_default();
+        let result = match request.name.as_ref() {
+            "add" => {
+                let n = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                let sum = n("a") + n("b");
+                let mut result = CallToolResult::success(vec![ContentBlock::text(sum.to_string())]);
+                result.structured_content = Some(json!({"sum": sum}));
+                result
+            }
+            "fail" => CallToolResult::error(vec![ContentBlock::text("it broke")]),
+            "slow" => {
+                tokio::select! {
+                    () = context.ct.cancelled() => self.seen.cancelled.store(true, Ordering::SeqCst),
+                    () = tokio::time::sleep(Duration::from_secs(30)) => {}
+                }
+                CallToolResult::success(vec![ContentBlock::text("done")])
+            }
+            "ask" => {
+                let sampling = ask(&context, json!({"method": "sampling/createMessage", "params": {"messages": [{"role": "user", "content": {"type": "text", "text": "hi"}}], "maxTokens": 5}})).await;
+                let roots = ask(&context, json!({"method": "roots/list"})).await;
+                let elicit = ask(&context, json!({"method": "elicitation/create", "params": {"mode": "form", "message": "name?", "requestedSchema": {"type": "object", "properties": {}}}})).await;
+                let text = format!("sampling:{sampling} roots:{roots} elicitation:{elicit}");
+                CallToolResult::success(vec![ContentBlock::text(text)])
+            }
+            "whoami" => {
+                let auth = context
+                    .extensions
+                    .get::<hyper::http::request::Parts>()
+                    .and_then(|p| p.headers.get("authorization"))
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("none")
+                    .to_owned();
+                CallToolResult::success(vec![ContentBlock::text(auth)])
+            }
+            "big" => CallToolResult::success(vec![ContentBlock::text("x".repeat(17 << 20))]),
+            other => return Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
+        };
+        Ok(CallToolResponse::Complete(result))
+    }
+}
+
+/// Starts the fixture on 127.0.0.1 with `script`, serving MCP at `/mcp` in session mode, so
+/// every reply comes as SSE.
+pub async fn mcp_server(script: McpScript) -> McpServer {
+    let seen = Arc::new(McpSeen::default());
+    let fixture = Fixture {
+        seen: Arc::clone(&seen),
+        script,
+    };
+    let mut config = StreamableHttpServerConfig::default();
+    config.sse_keep_alive = None;
+    let service = StreamableHttpService::new(
+        move || Ok(fixture.clone()),
+        Arc::new(LocalSessionManager::default()),
+        config,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let service = service.clone();
+            tokio::spawn(async move {
+                let handler = service_fn(move |req| {
+                    let service = service.clone();
+                    async move { Ok::<_, Infallible>(service.handle(req).await) }
+                });
+                let _ = Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), handler)
+                    .await;
+            });
+        }
+    });
+    McpServer {
+        url: format!("http://127.0.0.1:{port}/mcp"),
+        seen,
+    }
+}

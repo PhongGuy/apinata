@@ -38,6 +38,7 @@ pkcs8.workspace = true
 p12-keystore.workspace = true
 scrypt.workspace = true
 jsonwebtoken.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 aws-lc-rs.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs"] }
@@ -142,6 +143,7 @@ insta.workspace = true
 oas3.workspace = true
 minisign.workspace = true
 zip.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "server", "transport-streamable-http-server"] }
 
 # A single test executable keeps the link count (and the target dir) small.
 [[test]]
