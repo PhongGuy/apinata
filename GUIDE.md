@@ -1565,12 +1565,12 @@ apinata capture --upstream https://api.example.com --port 9000
 Forward mode: set `http://127.0.0.1:8888` as the client's HTTP proxy. Reverse
 mode: point the client's base URL at the printed address. The first line on
 stdout is `Capturing on http://<addr>`; `--port 0` picks a free port and prints
-it there. The proxy listens on loopback only. `--bind` with an address that is
-not loopback needs `--allow-non-loopback`, and even then only clients on local
-network addresses are served.
+it there. The proxy listens on loopback by default. `--bind` with an address
+that is not loopback needs `--allow-non-loopback`, and even then only clients
+on local network addresses are served.
 
-Each exchange prints one line, `METHOD URL -> STATUS (N ms)`, followed by
-`: ERROR` when forwarding failed (the status is then 502). A closed tunnel
+Each recorded exchange prints one line, `METHOD URL -> STATUS (N ms)`,
+followed by `: ERROR` when forwarding failed (the status is then 502). A closed tunnel
 prints the bytes it carried and is marked not recorded, and a request the proxy
 refuses, such as one aimed back at the proxy itself, prints `refused PEER:
 REASON`. Warnings go to stderr.
@@ -1582,11 +1582,13 @@ rewritten at most every 5 seconds while traffic arrives and again on Ctrl+C,
 with mode 0600 on unix. A failed save warns once on stderr and is retried.
 `--insecure` accepts any TLS certificate from the `--upstream` server.
 
-Three caps bound a long capture, each with a warning when it is reached:
-`--body-bytes` (default `1MiB`) cuts each body, `--max-entries` (default 5000)
-stops recording further exchanges, and `--max-bytes` (default `64MiB`) keeps
-later bodies as their size only. Sizes are whole bytes or a whole number with
-`KiB`, `MiB` or `GiB`. Capped exchanges are still forwarded.
+Three caps bound a long capture: `--body-bytes` (default `1MiB`) cuts each
+body, `--max-entries` (default 5000) stops recording further exchanges, and
+`--max-bytes` (default `64MiB`) keeps later bodies as their size only and stops
+recording exchanges that no longer fit. The last two warn on stderr when they
+are reached. Sizes are whole bytes or a whole number with `KiB`, `MiB` or
+`GiB`. Capped exchanges are still forwarded, and an unrecorded one prints no
+line.
 
 Credentials are redacted by name, not by looking at values: authorization and
 cookie headers, credential-named query, form and JSON fields and similar become
