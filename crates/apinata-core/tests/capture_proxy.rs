@@ -436,3 +436,23 @@ async fn a_connect_to_the_proxy_itself_is_refused() {
         .wait(1, |e| matches!(e, CaptureEvent::Refused { .. }))
         .await;
 }
+
+#[tokio::test]
+async fn an_unspecified_upstream_address_is_refused() {
+    for url in [
+        "http://0.0.0.0:8080",
+        "https://0.0.0.0",
+        "http://0:80",
+        "http://[::]:8080",
+        "http://[::ffff:0.0.0.0]:80",
+    ] {
+        let err = capture::start(CaptureOptions::new().port(0).upstream(url), |_| {})
+            .await
+            .err()
+            .expect("refused");
+        assert!(
+            matches!(&err, CaptureError::BadUpstream(m) if m.contains("unspecified")),
+            "{url}: {err:?}"
+        );
+    }
+}
