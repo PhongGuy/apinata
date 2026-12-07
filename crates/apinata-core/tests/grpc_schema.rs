@@ -297,3 +297,142 @@ fn a_descriptor_set_nesting_messages_150_deep_fails_to_decode() {
     let e = GrpcSchema::from_descriptor_set(&encode(vec![deep])).expect_err("too deep");
     assert!(matches!(e, GrpcSchemaError::Descriptor { .. }), "{e:?}");
 }
+
+/// Why a map entry prost-reflect cannot read is refused.
+const BAD_MAP_ENTRY: &str =
+    "map entry `echo.EchoRequest.MapFieldEntry` has no usable key or value field";
+
+#[test]
+fn a_map_entry_without_a_usable_key_or_value_is_refused_without_a_panic() {
+    use crate::common::descriptors::{echo_with_map, entry_field};
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    let key = |label, ty| entry_field("key", 1, label, ty);
+    let value = |label, ty| entry_field("value", 2, label, ty);
+    let opt = Label::Optional;
+    let cases = [
+        vec![],
+        vec![key(opt, Type::String)],
+        vec![value(opt, Type::String)],
+        vec![key(Label::Repeated, Type::String), value(opt, Type::String)],
+        vec![key(opt, Type::Double), value(opt, Type::String)],
+        vec![key(opt, Type::Bytes), value(opt, Type::String)],
+        vec![key(opt, Type::String), value(Label::Repeated, Type::String)],
+        vec![
+            key(opt, Type::String),
+            value(opt, Type::String),
+            entry_field("extra", 3, opt, Type::String),
+        ],
+    ];
+    for (i, entry) in cases.into_iter().enumerate() {
+        // Before the check, the example walk is where prost-reflect panicked.
+        let result = build(vec![echo_with_map(entry)]).map(|s| s.example_json("/echo.Echo/Unary"));
+        assert_eq!(
+            result,
+            Err(GrpcSchemaError::Descriptor {
+                message: BAD_MAP_ENTRY.into()
+            }),
+            "case {i}"
+        );
+    }
+    let good = build(vec![echo_with_map(vec![
+        key(opt, Type::Int64),
+        value(opt, Type::Int32),
+    ])])
+    .expect("a well-formed map builds");
+    let example = good.example_json("/echo.Echo/Unary").expect("example");
+    assert!(
+        example.contains("\"map_field\": {\n    \"0\": 0\n  }"),
+        "{example}"
+    );
+}
+
+#[test]
+fn service_method_and_package_names_that_are_not_identifiers_are_refused() {
+    let named = |package: &str, service: &str, method: &str| {
+        let mut echo = echo_file(&[]);
+        echo.package = Some(package.into());
+        echo.service[0].name = Some(service.into());
+        echo.service[0].method[0].name = Some(method.into());
+        for m in &mut echo.service[0].method {
+            m.input_type = Some(format!(".{package}.EchoRequest"));
+            m.output_type = Some(format!(".{package}.EchoReply"));
+        }
+        build(vec![echo])
+    };
+    let long = "D".repeat(129);
+    let refused = [
+        (
+            "echo",
+            "Echo\u{202e}evil\u{7}",
+            "Unary",
+            "`echo.Echo evil ` is not a valid protobuf name",
+        ),
+        (
+            "echo",
+            "Echo",
+            long.as_str(),
+            "`DDDD` is not a valid protobuf name",
+        ),
+        (
+            "e\u{202e}cho",
+            "Echo",
+            "Unary",
+            "`e cho.Echo` is not a valid protobuf name",
+        ),
+        (
+            "echo",
+            "Echo",
+            "1Unary",
+            "`1Unary` is not a valid protobuf name",
+        ),
+        (
+            "echo",
+            "Echo",
+            "Un-ary",
+            "`Un-ary` is not a valid protobuf name",
+        ),
+    ];
+    for (package, service, method, message) in refused {
+        let e = named(package, service, method).expect_err(method);
+        let GrpcSchemaError::Descriptor { message: got } = &e else {
+            panic!("{e:?}");
+        };
+        if method == long {
+            assert!(
+                got.starts_with("`DDDD") && got.ends_with("` is not a valid protobuf name"),
+                "{got}"
+            );
+        } else {
+            assert_eq!(got, message);
+        }
+    }
+    let longest = "D".repeat(128);
+    let ok = named("my_pkg.v1", "_Echo2", &longest).expect("128-character identifiers build");
+    assert_eq!(
+        ok.services()[0].methods[0].path,
+        format!("/my_pkg.v1._Echo2/{longest}")
+    );
+}
+
+#[test]
+fn a_json_name_with_a_hidden_character_or_over_128_characters_is_refused() {
+    let with_json_name = |name: &str| {
+        let mut echo = echo_file(&[]);
+        echo.message_type[0].field[0].json_name = Some(name.into());
+        build(vec![echo])
+    };
+    for name in ["te\u{202e}xt", &"t".repeat(129)] {
+        let e = with_json_name(name).expect_err("refused");
+        assert_eq!(
+            e,
+            GrpcSchemaError::Descriptor {
+                message: "field `echo.EchoRequest.text` has an unusable JSON name".into()
+            }
+        );
+    }
+    assert!(with_json_name(&"t".repeat(128)).is_ok());
+    assert!(
+        with_json_name("text-with dash").is_ok(),
+        "json_name is any visible text"
+    );
+}

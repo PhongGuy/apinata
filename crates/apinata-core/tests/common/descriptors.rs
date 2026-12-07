@@ -4,7 +4,10 @@
 
 use crate::common::grpc_server::echo_descriptor_set;
 use prost::Message as _;
-use prost_reflect::prost_types::{FileDescriptorProto, FileDescriptorSet};
+use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+use prost_reflect::prost_types::{
+    DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet, MessageOptions,
+};
 
 /// A proto3 file `name` importing `deps`, with nothing in it.
 pub fn file(name: &str, deps: &[&str]) -> FileDescriptorProto {
@@ -38,4 +41,37 @@ pub fn chain(n: usize) -> Vec<FileDescriptorProto> {
 
 pub fn encode(files: Vec<FileDescriptorProto>) -> Vec<u8> {
     FileDescriptorSet { file: files }.encode_to_vec()
+}
+
+/// One field of a map entry message, for the map entry tests.
+pub fn entry_field(name: &str, number: i32, label: Label, ty: Type) -> FieldDescriptorProto {
+    FieldDescriptorProto {
+        name: Some(name.to_owned()),
+        number: Some(number),
+        label: Some(label as i32),
+        r#type: Some(ty as i32),
+        json_name: Some(name.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// `echo.proto` whose `EchoRequest` gains `map_field = 3`, a map over a nested entry message
+/// holding `entry` as its fields.
+pub fn echo_with_map(entry: Vec<FieldDescriptorProto>) -> FileDescriptorProto {
+    let mut echo = echo_file(&[]);
+    let request = &mut echo.message_type[0];
+    request.nested_type.push(DescriptorProto {
+        name: Some("MapFieldEntry".to_owned()),
+        field: entry,
+        options: Some(MessageOptions {
+            map_entry: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    request.field.push(FieldDescriptorProto {
+        type_name: Some(".echo.EchoRequest.MapFieldEntry".to_owned()),
+        ..entry_field("map_field", 3, Label::Repeated, Type::Message)
+    });
+    echo
 }

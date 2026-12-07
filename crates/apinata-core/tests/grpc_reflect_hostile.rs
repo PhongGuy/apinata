@@ -177,3 +177,32 @@ async fn a_listing_answered_unimplemented_on_both_versions_is_no_reflection() {
         .expect_err("refused");
     assert_eq!(e, GrpcSchemaError::NoReflection);
 }
+
+#[tokio::test]
+async fn a_map_entry_without_a_key_from_the_server_is_refused_without_a_panic() {
+    use crate::common::descriptors::echo_with_map;
+    // Before the check, the example walk is where prost-reflect panicked.
+    let result = schema(vec![echo_with_map(vec![])], vec![])
+        .await
+        .map(|s| s.example_json("/echo.Echo/Unary"));
+    assert_eq!(
+        result,
+        Err(GrpcSchemaError::Descriptor {
+            message: "map entry `echo.EchoRequest.MapFieldEntry` has no usable key or value field"
+                .into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_service_name_with_a_bidi_override_from_the_server_is_refused() {
+    let mut echo = echo_file(&[]);
+    echo.service[0].name = Some("Echo\u{202e}evil".into());
+    let e = schema(vec![echo], vec![]).await.expect_err("refused");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Descriptor {
+            message: "`echo.Echo evil` is not a valid protobuf name".into()
+        }
+    );
+}

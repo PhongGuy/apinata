@@ -269,7 +269,10 @@ impl GrpcSchema {
         match catch_unwind(AssertUnwindSafe(|| {
             DescriptorPool::from_file_descriptor_set(set)
         })) {
-            Ok(Ok(pool)) => Ok(GrpcSchema { pool }),
+            Ok(Ok(pool)) => {
+                check_pool(&pool)?;
+                Ok(GrpcSchema { pool })
+            }
             Ok(Err(e)) => Err(GrpcSchemaError::Descriptor {
                 message: server_text(&e.to_string()),
             }),
@@ -330,6 +333,79 @@ impl GrpcSchema {
             _ => None,
         }
     }
+}
+
+/// The longest one part of a service, method or package name may be, and a JSON name.
+const MAX_NAME: usize = 128;
+
+/// Refuses a built pool that prost-reflect would accept but then panic on, or whose names
+/// would reach the user unchecked. prost-reflect does not validate map entries and `expect`s
+/// their key and value fields; it does not validate identifiers either.
+fn check_pool(pool: &DescriptorPool) -> Result<(), GrpcSchemaError> {
+    let refuse = |message: String| Err(GrpcSchemaError::Descriptor { message });
+    for message in pool.all_messages() {
+        if message.is_map_entry() && !usable_map_entry(&message) {
+            return refuse(format!(
+                "map entry `{}` has no usable key or value field",
+                server_text(message.full_name())
+            ));
+        }
+        for field in message.fields() {
+            let json = field.json_name();
+            if json.chars().count() > MAX_NAME || json.chars().any(is_hidden_char) {
+                return refuse(format!(
+                    "field `{}` has an unusable JSON name",
+                    server_text(field.full_name())
+                ));
+            }
+        }
+    }
+    // Enum value names are written into examples, so they are held to the same rule.
+    let enum_values = pool
+        .all_enums()
+        .flat_map(|e| e.values().collect::<Vec<_>>());
+    let names = pool
+        .services()
+        .flat_map(|s| {
+            let methods: Vec<String> = s.methods().map(|m| m.name().to_owned()).collect();
+            std::iter::once(s.full_name().to_owned()).chain(methods)
+        })
+        .chain(enum_values.map(|v| v.name().to_owned()));
+    for name in names {
+        if !name.split('.').all(is_identifier) {
+            return refuse(format!(
+                "`{}` is not a valid protobuf name",
+                server_text(&name)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A map entry as protoc writes one: exactly a singular key numbered 1 of an integer, bool or
+/// string type, and a singular value numbered 2.
+fn usable_map_entry(entry: &MessageDescriptor) -> bool {
+    let singular = |f: &FieldDescriptor| !f.is_list() && !f.is_map();
+    let key_ok = entry.get_field(1).is_some_and(|key| {
+        singular(&key)
+            && !matches!(
+                key.kind(),
+                Kind::Double | Kind::Float | Kind::Bytes | Kind::Enum(_) | Kind::Message(_)
+            )
+    });
+    let value_ok = entry.get_field(2).is_some_and(|value| singular(&value));
+    key_ok && value_ok && entry.fields().len() == 2
+}
+
+/// One part of a protobuf name: a letter or `_`, then letters, digits or `_`, at most
+/// [`MAX_NAME`] characters.
+fn is_identifier(part: &str) -> bool {
+    let mut chars = part.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && part.len() <= MAX_NAME
 }
 
 /// What a single (non-repeated) value of some type looks like in an example.
