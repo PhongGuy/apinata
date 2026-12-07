@@ -509,6 +509,7 @@ dependencies = [
  "p12-keystore",
  "percent-encoding",
  "pkcs8",
+ "process-wrap",
  "publicsuffix",
  "rand 0.9.5",
  "regress",

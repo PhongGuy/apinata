@@ -47,6 +47,8 @@ pub enum McpEventKind {
         /// The refused request's method.
         method: String,
     },
+    /// A stdout line that is not an MCP message; `data` is the line.
+    Stdout,
     /// Something failed; `data` says what.
     Error,
     /// The session ended.
