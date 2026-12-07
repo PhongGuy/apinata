@@ -67,6 +67,9 @@ pub(crate) const GRPC: &[&str] = &[
     "auth",
 ];
 
+/// Keys of one entry of a gRPC `message` list.
+pub(crate) const GRPC_MESSAGE_ENTRY: &[&str] = &["title", "message"];
+
 /// Keys of `settings` in an MCP request.
 pub(crate) const MCP_SETTINGS: &[&str] = &["timeout", "callTimeout"];
 

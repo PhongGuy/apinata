@@ -1,0 +1,177 @@
+//! The gRPC edit API: the method, its kind, the proto file, metadata through the shared header
+//! setters and the messages, each written as the reference writer would.
+
+use crate::grpc_corpus::{cases, expected, normalized, source};
+use crate::websocket_corpus::staged;
+
+use apinata_core::{
+    AuthSpec, EditError, GrpcMessage, GrpcMethodType, KeyValue, RequestFile, RequestKind,
+};
+use std::fs;
+
+fn edit(id: &str, r: &mut RequestFile) {
+    let ok = |res: Result<(), EditError>| res.expect(id);
+    match id {
+        _ if id.starts_with("grpc-name-") => r.set_name("renamed"),
+        "grpc-url-set" => r.set_url("localhost:50051"),
+        "grpc-method-set" => ok(r.set_grpc_method("/pkg.Service/Other")),
+        "grpc-method-type-add" => ok(r.set_grpc_method_type(Some(GrpcMethodType::BidiStreaming))),
+        "grpc-method-type-set" => ok(r.set_grpc_method_type(Some(GrpcMethodType::Unary))),
+        "grpc-proto-add" => ok(r.set_grpc_proto_path(Some("protos/b.proto"))),
+        "grpc-proto-clear" => ok(r.set_grpc_proto_path(None)),
+        "grpc-metadata-add" => {
+            let mut off = KeyValue::new("x-off", "2");
+            off.enabled = false;
+            ok(r.set_headers(vec![KeyValue::new("x-a", "1"), off]));
+        }
+        "grpc-metadata-clear" => ok(r.set_headers(Vec::new())),
+        "grpc-auth-add" => r.set_auth(AuthSpec::Bearer {
+            token: "{{token}}".into(),
+        }),
+        "grpc-auth-inherit" => r.set_auth(AuthSpec::Inherit),
+        "grpc-message-add" => {
+            let mut m = r.grpc_messages();
+            m.push(GrpcMessage::new("message 2", "{\"a\": 1}"));
+            ok(r.set_grpc_messages(&m));
+        }
+        "grpc-message-edit" => {
+            let mut m = r.grpc_messages();
+            m[0].message = "{\n  \"id\": 2\n}".into();
+            ok(r.set_grpc_messages(&m));
+        }
+        "grpc-message-untitled" => {
+            let mut m = r.grpc_messages();
+            m[0].title = String::new();
+            ok(r.set_grpc_messages(&m));
+        }
+        "grpc-message-remove-all" => ok(r.set_grpc_messages(&[])),
+        other => panic!("no Apinata edit for {other}"),
+    }
+}
+
+#[test]
+fn every_edit_case_writes_the_reference_bytes() {
+    let (mut failures, mut ran) = (Vec::new(), 0);
+    for case in cases() {
+        let Some(fixture) = case.fixture else {
+            continue;
+        };
+        let (_dir, path) = staged(&normalized(&fixture));
+        let mut r = RequestFile::load(&path).expect("loads");
+        edit(&case.id, &mut r);
+        r.save().expect("saves");
+        let actual = fs::read_to_string(&path).expect("read back");
+        if actual != expected(&case.id) {
+            failures.push(format!(
+                "{}\n  expected {:?}\n  actual   {actual:?}",
+                case.id,
+                expected(&case.id)
+            ));
+        }
+        ran += 1;
+    }
+    assert_eq!(ran, 20, "every case with a fixture ran");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn the_getters_read_every_grpc_field() {
+    let (_dir, path) = staged(&normalized("synthetic/grpc-full.yml"));
+    let r = RequestFile::load(&path).expect("loads");
+    assert_eq!(r.url(), "{{host}}/api");
+    assert_eq!(r.grpc_method(), "/helloworld.Greeter/SayHello");
+    assert_eq!(r.grpc_method_type(), Some(GrpcMethodType::ServerStreaming));
+    assert_eq!(r.grpc_proto_path().as_deref(), Some("protos/greeter.proto"));
+    assert_eq!(
+        r.grpc_messages(),
+        [
+            GrpcMessage::new("first", "{\"name\": \"{{user}}\"}"),
+            GrpcMessage::new("second", "{}")
+        ]
+    );
+    let names: Vec<String> = r.headers().into_iter().map(|h| h.name).collect();
+    assert_eq!(names, ["x-trace", "trace-bin"]);
+}
+
+#[test]
+fn a_plain_string_message_reads_as_one_message_and_survives_until_edited() {
+    let text = source("synthetic/grpc-plain-message.yml");
+    let (_dir, path) = staged(&text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    let messages = r.grpc_messages();
+    assert_eq!(messages, [GrpcMessage::new("message 1", "{\"a\": 1}")]);
+    r.set_grpc_messages(&messages).expect("same list");
+    assert!(!r.is_dirty(), "an equal list writes nothing");
+    r.save().expect("saves");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn absent_and_unknown_fields_read_as_defaults_and_are_kept() {
+    let text = "info:\n  name: g\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: \"\"\n  method: \"\"\n  methodType: weird\n  protoFilePath: \"\"\n";
+    let (_dir, path) = staged(text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    assert_eq!(r.grpc_method(), "");
+    assert_eq!(r.grpc_method_type(), None);
+    assert_eq!(r.grpc_proto_path(), None);
+    assert!(r.grpc_messages().is_empty());
+    r.save().expect("saves");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text,
+        "an untouched unknown type is kept"
+    );
+    r.set_grpc_method_type(None).expect("removes");
+    r.set_grpc_proto_path(Some("")).expect("removes");
+    r.save().expect("saves");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "info:\n  name: g\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: \"\"\n  method: \"\"\n"
+    );
+}
+
+#[test]
+fn method_types_round_trip_by_name() {
+    for (kind, name) in [
+        (GrpcMethodType::Unary, "unary"),
+        (GrpcMethodType::ClientStreaming, "client-streaming"),
+        (GrpcMethodType::ServerStreaming, "server-streaming"),
+        (GrpcMethodType::BidiStreaming, "bidi-streaming"),
+    ] {
+        assert_eq!(kind.as_str(), name);
+        assert_eq!(GrpcMethodType::from_name(name), Some(kind));
+    }
+    assert_eq!(GrpcMethodType::from_name("Unary"), None);
+}
+
+#[test]
+fn other_kinds_read_nothing_and_refuse_every_setter() {
+    let text = "info:\n  name: h\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://x.test\n  message: kept\n";
+    let (_dir, path) = staged(text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    assert_eq!(
+        (r.grpc_method(), r.grpc_messages()),
+        (String::new(), Vec::new())
+    );
+    let refusals = [
+        r.set_grpc_method("/a/B").expect_err("method"),
+        r.set_grpc_method_type(Some(GrpcMethodType::Unary))
+            .expect_err("type"),
+        r.set_grpc_proto_path(Some("a.proto")).expect_err("proto"),
+        r.set_grpc_messages(&[GrpcMessage::new("m", "{}")])
+            .expect_err("messages"),
+    ];
+    for e in refusals {
+        assert!(
+            matches!(
+                e,
+                EditError::WrongKind {
+                    kind: RequestKind::Http,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+    }
+    assert!(!r.is_dirty());
+}
