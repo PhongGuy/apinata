@@ -80,7 +80,9 @@ source under MIT or Apache-2.0.
 - **Import and export.** Bring in collections from Postman (v2.0 and v2.1, or
   a whole Postman data export at once),
   OpenAPI 3 and Swagger 2.0, Insomnia (v4 and v5), Thunder Client, Hoppscotch
-  and HAR 1.2, environments from Postman, Thunder Client and Hoppscotch,
+  and HAR 1.2 (or record an app's traffic with `apinata capture` and import the
+  HAR, see [Capturing traffic](GUIDE.md#capturing-traffic)), environments from
+  Postman, Thunder Client and Hoppscotch,
   Postman globals as global
   environments, and single requests from curl.
   Export to Postman v2.1, OpenAPI 3.1 (JSON or YAML) or one HTML page, and

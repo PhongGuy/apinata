@@ -18,6 +18,8 @@ mod git_support;
 
 mod acceptance_run;
 mod cli_body_filter;
+mod cli_capture;
+mod cli_capture_roundtrip;
 mod cli_chain;
 mod cli_check;
 mod cli_collection_forms;

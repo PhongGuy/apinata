@@ -144,6 +144,11 @@ pub enum CaptureEvent {
     },
     /// A recording cap was reached; fired once per cap.
     Limit(CaptureLimit),
+    /// A periodic save of the HAR file failed; fired once until a later save succeeds.
+    SaveFailed {
+        /// Which file and why, for a person to read.
+        reason: String,
+    },
 }
 
 /// Which recording cap was reached.
@@ -201,13 +206,8 @@ impl CaptureHandle {
     /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
     /// `export::har_log`, atomically and with mode 0600 on unix. `Write` names the file and why.
     pub fn write_har(&self, path: &Path) -> Result<(), CaptureError> {
-        har_file::save(&self.shared.recorder, path).map_err(|e| {
-            CaptureError::Write(format!(
-                "cannot write {}: {}",
-                path.display(),
-                crate::export::save_reason(e.kind(), path)
-            ))
-        })
+        har_file::save(&self.shared.recorder, path)
+            .map_err(|e| CaptureError::Write(har_file::write_reason(path, &e)))
     }
 
     /// Stops the proxy and every open connection; the listener is closed when this returns.

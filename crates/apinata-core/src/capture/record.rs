@@ -91,6 +91,11 @@ impl Recorder {
         self.dirty.swap(false, Ordering::SeqCst)
     }
 
+    /// Fires an event from outside the recorder, such as a failed autosave.
+    pub(crate) fn emit(&self, event: CaptureEvent) {
+        (self.events)(event);
+    }
+
     /// Flags the record as changed again, after a write that failed.
     pub(crate) fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::SeqCst);

@@ -155,6 +155,17 @@ fn parse_upstream(raw: &str) -> Result<Reverse, CaptureError> {
     else {
         return Err(bad("it has no host"));
     };
+    // An unspecified address would be dialled as this machine, so name it as the loop it is.
+    let unspecified = match &host {
+        Host::Ipv4(v4) => v4.is_unspecified(),
+        Host::Ipv6(v6) => {
+            v6.is_unspecified() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified())
+        }
+        Host::Domain(_) => false,
+    };
+    if unspecified {
+        return Err(bad("the host is an unspecified address; name a real host"));
+    }
     let host = match host {
         Host::Ipv6(v6) => v6.to_string(),
         other => other.to_string(),

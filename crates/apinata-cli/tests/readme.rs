@@ -385,3 +385,41 @@ fn the_guide_documents_the_script_grant_flags_and_help_lists_them() {
         "README lacks the packages opt-in"
     );
 }
+
+#[test]
+fn the_guide_documents_capture_and_every_flag() {
+    let guide = guide();
+    let section = guide
+        .split("\n## Capturing traffic\n")
+        .nth(1)
+        .expect("a Capturing traffic section")
+        .split("\n## ")
+        .next()
+        .unwrap();
+    let options = help(&["capture"]);
+    for flag in [
+        "--bind",
+        "--port",
+        "--allow-non-loopback",
+        "--upstream",
+        "--out",
+        "--force",
+        "--insecure",
+        "--body-bytes",
+        "--max-entries",
+        "--max-bytes",
+    ] {
+        assert!(section.contains(flag), "the capture section lacks {flag}");
+        assert!(options.contains(flag), "capture --help lacks {flag}");
+    }
+    for words in [
+        "[redacted]",
+        "`Capture`",
+        "apinata import collection",
+        "0600",
+    ] {
+        assert!(section.contains(words), "the capture section lacks {words}");
+    }
+    assert!(guide.contains("- [Capturing traffic](#capturing-traffic)"));
+    assert!(readme().contains("(GUIDE.md#capturing-traffic)"));
+}
