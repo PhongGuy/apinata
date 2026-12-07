@@ -82,6 +82,7 @@ pub mod legacy;
 mod list_items;
 mod load;
 mod loopback;
+mod mcp_edit;
 mod method;
 mod mime_table;
 pub mod mock;
@@ -284,6 +285,7 @@ pub use load::{
     LoadShape, LoadSnapshot, LoadStop, LoadSummary, MAX_USERS, Percentiles, RequestStats,
     load_hosts, run_load,
 };
+pub use mcp_edit::{McpCall, McpSettings, McpTransport};
 pub use method::{InvalidMethod, normalize_method};
 pub use multipart::{Part, PartValue, file_content_type};
 pub use network::{

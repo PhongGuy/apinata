@@ -56,11 +56,9 @@ pub(crate) const MCP: &[&str] = &[
 ];
 
 /// Keys of `settings` in an MCP request.
-#[expect(dead_code, reason = "no MCP setter reads it yet")]
 pub(crate) const MCP_SETTINGS: &[&str] = &["timeout", "callTimeout"];
 
 /// Keys of one entry of an MCP `calls` list.
-#[expect(dead_code, reason = "no MCP setter reads it yet")]
 pub(crate) const MCP_CALL_ENTRY: &[&str] = &["title", "selected", "tool", "arguments"];
 
 /// Keys of `settings` in a WebSocket request.
