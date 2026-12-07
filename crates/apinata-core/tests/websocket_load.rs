@@ -55,11 +55,11 @@ fn a_websocket_value_that_is_not_a_mapping_is_refused() {
 
 #[test]
 fn an_unknown_type_names_websocket_among_the_supported() {
-    let (_dir, path) = staged("info:\n  name: g\n  type: grpc\n");
+    let (_dir, path) = staged("info:\n  name: g\n  type: soap\n");
     let e = RequestFile::load(&path).expect_err("refused");
     assert_eq!(
         e.message(),
-        "unsupported request type `grpc`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
+        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio`, `mcp` and `grpc` are supported"
     );
 }
 

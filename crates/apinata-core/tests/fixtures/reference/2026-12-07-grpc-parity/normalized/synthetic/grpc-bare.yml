@@ -1,0 +1,8 @@
+info:
+  name: Bare
+  type: grpc
+  seq: 1
+
+grpc:
+  url: ""
+  method: ""

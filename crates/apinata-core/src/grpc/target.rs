@@ -1,0 +1,412 @@
+//! Resolving a gRPC item to its call target: the endpoint, the RPC path and the method type.
+
+use std::fmt;
+
+use base64::Engine as _;
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use url::Url;
+
+use crate::context::VarContext;
+use crate::error::ResolveError;
+use crate::grpc_edit::GrpcMethodType;
+use crate::js;
+use crate::request::{RequestFile, RequestKind};
+use crate::resolve::{
+    AuthPlacement, PreparedRequest, ResolvedRequest, expand_text, prepare_unchecked,
+    resolve_prepared,
+};
+use crate::session_log::Redactor;
+use crate::ws::target::hidden_values;
+
+/// Standard base64 that reads a `-bin` value with or without its padding.
+const BIN: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// A metadata value as it goes on the wire.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GrpcMetadataValue {
+    /// An ASCII value, sent as written.
+    Text(String),
+    /// The decoded bytes of a `-bin` entry.
+    Binary(Vec<u8>),
+}
+
+/// One metadata entry of a call.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrpcMetadata {
+    /// The name, lowercased.
+    pub name: String,
+    /// The value to send.
+    pub value: GrpcMetadataValue,
+}
+
+/// A gRPC item resolved for calling: where the call goes and what it carries.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct GrpcTarget {
+    request: ResolvedRequest,
+    url: String,
+    tls: bool,
+    origin: String,
+    path: String,
+    method_type: Option<GrpcMethodType>,
+    metadata: Vec<GrpcMetadata>,
+    left_out: Vec<String>,
+    needs_token: bool,
+}
+
+impl GrpcTarget {
+    /// The `grpc` or `grpcs` URL as shown, with sensitive parts redacted.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Whether the call goes over TLS.
+    pub fn uses_tls(&self) -> bool {
+        self.tls
+    }
+
+    /// The `http` or `https` origin the call connects to, such as `http://127.0.0.1:50051`.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The HTTP/2 path: the URL path as a prefix, then `/package.Service/Method`.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The streaming shape the item names, if any.
+    pub fn method_type(&self) -> Option<GrpcMethodType> {
+        self.method_type
+    }
+
+    /// Every value the call must never show: sensitive variables, auth secrets and the tokens
+    /// derived from them, for a shell that masks its own text as the session does.
+    pub fn hidden_values(&self) -> Vec<String> {
+        hidden_values(&self.request)
+    }
+
+    /// The metadata to send: inherited and own entries with lowercased names, auth included.
+    pub fn metadata(&self) -> &[GrpcMetadata] {
+        &self.metadata
+    }
+
+    /// The metadata as shown: credential entries and secret values redacted, binary values
+    /// as base64.
+    pub fn shown_metadata(&self) -> Vec<(String, String)> {
+        let redactor = Redactor::new(&self.hidden_values());
+        self.metadata
+            .iter()
+            .map(|m| {
+                let value = match &m.value {
+                    GrpcMetadataValue::Text(text) => text.clone(),
+                    GrpcMetadataValue::Binary(bytes) => BIN.encode(bytes),
+                };
+                (m.name.clone(), redactor.redact_header(&m.name, &value))
+            })
+            .collect()
+    }
+
+    /// Whether OAuth 2 applies and no cached token was found, so the call must fetch one.
+    pub fn needs_oauth2_token(&self) -> bool {
+        self.needs_token
+    }
+
+    /// Reserved names inherited from a folder or the collection, lowercased, which the call
+    /// leaves out.
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
+    }
+}
+
+// Debug never prints a metadata value, a message body or a hidden value: a credential or a
+// sensitive variable may sit in any of them, and Debug output ends up in logs and panics.
+impl fmt::Debug for GrpcMetadataValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GrpcMetadataValue::Text(text) => write!(f, "Text(<{} bytes>)", text.len()),
+            GrpcMetadataValue::Binary(bytes) => write!(f, "Binary(<{} bytes>)", bytes.len()),
+        }
+    }
+}
+
+impl fmt::Debug for GrpcMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcMetadata")
+            .field("name", &self.name)
+            .field("value", &self.value)
+            .finish()
+    }
+}
+
+impl fmt::Debug for GrpcTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A sensitive variable may have built the host or the path prefix, so hide both whole.
+        let shown = |part: &str| {
+            if self.request.sensitive_values().is_empty() {
+                part.to_owned()
+            } else {
+                "<redacted>".to_owned()
+            }
+        };
+        let names: Vec<&str> = self.metadata.iter().map(|m| m.name.as_str()).collect();
+        f.debug_struct("GrpcTarget")
+            .field("url", &self.url)
+            .field("tls", &self.tls)
+            .field("origin", &shown(&self.origin))
+            .field("path", &shown(&self.path))
+            .field("method_type", &self.method_type)
+            .field("metadata", &names)
+            .field("left_out", &self.left_out)
+            .field("needs_token", &self.needs_token)
+            .finish()
+    }
+}
+
+impl fmt::Debug for GrpcOutgoing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcOutgoing")
+            .field("title", &self.title)
+            .field("json_bytes", &self.json.len())
+            .field("hidden", &self.hidden.len())
+            .finish()
+    }
+}
+
+/// One saved message resolved for sending, its JSON checked.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct GrpcOutgoing {
+    title: String,
+    json: String,
+    hidden: Vec<String>,
+}
+
+impl GrpcOutgoing {
+    /// The message title, `message N` when the file leaves it blank.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The resolved text, checked as JSON and otherwise unchanged; `{}` for a blank message.
+    pub fn json(&self) -> &str {
+        &self.json
+    }
+
+    /// The sensitive values expanded into the message, for the call's log to mask.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the call that sends messages reads it")
+    )]
+    pub(crate) fn hidden(&self) -> &[String] {
+        &self.hidden
+    }
+}
+
+/// Resolves the saved message at `index` to JSON text, one at a time so an unused broken
+/// message never blocks a call.
+///
+/// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::NoMessage`] past
+/// the last message, [`ResolveError::UndefinedVariable`] for an unknown variable and
+/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON.
+pub fn grpc_message(
+    file: &RequestFile,
+    vars: &VarContext,
+    index: usize,
+) -> Result<GrpcOutgoing, ResolveError> {
+    if file.kind() != RequestKind::Grpc {
+        return Err(ResolveError::NotGrpc { kind: file.kind() });
+    }
+    let message = file
+        .grpc_messages()
+        .into_iter()
+        .nth(index)
+        .ok_or(ResolveError::NoMessage { index })?;
+    let (text, hidden) = expand_text(file, vars, &message.message)?;
+    // The check runs on the expanded text, and its error carries only the title, so a secret
+    // that breaks the JSON never reaches the message.
+    let json = if js::js_trim(&text).is_empty() {
+        "{}".to_owned()
+    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
+        text
+    } else {
+        return Err(ResolveError::GrpcMessageJson {
+            index,
+            title: message.title,
+        });
+    };
+    Ok(GrpcOutgoing {
+        title: message.title,
+        json,
+        hidden,
+    })
+}
+
+/// Resolves a gRPC item to its call target, offline.
+///
+/// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::GrpcNoMethod`] or
+/// [`ResolveError::GrpcInvalidMethod`] for the method, [`ResolveError::GrpcLocalSocket`] for a
+/// unix socket or named pipe address, [`ResolveError::InvalidUrl`] for another scheme, a query
+/// or a fragment, [`ResolveError::GrpcReservedMetadata`] and
+/// [`ResolveError::GrpcBinaryMetadata`] for the item's metadata or its auth header,
+/// [`ResolveError::GrpcUnsupportedAuth`] for an auth a call cannot carry, and with the errors
+/// of [`resolve`](crate::resolve) otherwise. OAuth 2 without a cached token is not an error:
+/// the target has no `authorization` and [`GrpcTarget::needs_oauth2_token`] is true.
+pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget, ResolveError> {
+    if file.kind() != RequestKind::Grpc {
+        return Err(ResolveError::NotGrpc { kind: file.kind() });
+    }
+    let method = rpc_path(&file.grpc_method())?;
+    let hint = |e: ResolveError| e.with_hint(|name| vars.undefined_hint(file, name));
+    let prepared = prepare_unchecked(file, vars).map_err(hint)?;
+    let auth_header = admit_auth(&prepared)?;
+    // A missing OAuth 2 token is fetched by the call, so the target is resolved without auth.
+    let (request, needs_token) = match resolve_prepared(prepared.clone(), vars) {
+        Err(ResolveError::OAuth2NoToken { .. }) => (
+            resolve_prepared(prepared.without_auth(), vars).map_err(hint)?,
+            true,
+        ),
+        other => (other.map_err(hint)?, false),
+    };
+    let url = shown_url(&request);
+    let parsed =
+        Url::parse(request.url()).map_err(|_| ResolveError::InvalidUrl { url: url.clone() })?;
+    // The method path is the whole request target, so a query or fragment has nowhere to go.
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ResolveError::InvalidUrl { url });
+    }
+    let prefix = parsed.path().trim_end_matches('/');
+    let (metadata, left_out) = call_metadata(file, vars, &request, auth_header.as_deref())?;
+    Ok(GrpcTarget {
+        tls: parsed.scheme() == "https",
+        origin: parsed.origin().ascii_serialization(),
+        path: format!("{prefix}{method}"),
+        method_type: file.grpc_method_type(),
+        metadata,
+        left_out,
+        needs_token,
+        url,
+        request,
+    })
+}
+
+/// Refuses an effective auth a call cannot carry, before anything is interpolated, and
+/// returns the header name an apikey writes, as written.
+///
+/// WSSE is admitted but not placed: its nonce and timestamp belong to the call.
+fn admit_auth(prepared: &PreparedRequest) -> Result<Option<String>, ResolveError> {
+    let mode = prepared.auth_mode();
+    let placement = prepared.auth_placement();
+    match (mode, placement) {
+        (_, Some(AuthPlacement::Query)) => Err(ResolveError::GrpcUnsupportedAuth {
+            mode: format!("{mode} (query)"),
+        }),
+        ("apikey", Some(AuthPlacement::Header(name))) => Ok(Some(name)),
+        ("none" | "basic" | "bearer" | "apikey" | "oauth2" | "wsse", _) => Ok(None),
+        (mode, _) => Err(ResolveError::GrpcUnsupportedAuth {
+            mode: mode.to_owned(),
+        }),
+    }
+}
+
+/// The call's metadata from the resolved headers, and the inherited reserved names left out.
+///
+/// A reserved name the item sets itself, or its apikey auth writes, is refused; a header
+/// inherited is dropped, so a header an HTTP-minded collection sets never blocks a call.
+fn call_metadata(
+    file: &RequestFile,
+    vars: &VarContext,
+    request: &ResolvedRequest,
+    auth_header: Option<&str>,
+) -> Result<(Vec<GrpcMetadata>, Vec<String>), ResolveError> {
+    let own = file.headers().into_iter().filter(|row| row.enabled);
+    for written in own
+        .map(|row| row.name)
+        .chain(auth_header.map(str::to_owned))
+    {
+        let name = expand_text(file, vars, &written)?.0.to_ascii_lowercase();
+        if is_reserved(&name) {
+            return Err(ResolveError::GrpcReservedMetadata { name });
+        }
+    }
+    let mut metadata = Vec::new();
+    let mut left_out = Vec::new();
+    for (name, value) in request.headers() {
+        let name = name.to_ascii_lowercase();
+        if is_reserved(&name) {
+            left_out.push(name);
+            continue;
+        }
+        let value = if name.ends_with("-bin") {
+            match BIN.decode(value) {
+                Ok(bytes) => GrpcMetadataValue::Binary(bytes),
+                Err(_) => return Err(ResolveError::GrpcBinaryMetadata { name }),
+            }
+        } else {
+            GrpcMetadataValue::Text(value.clone())
+        };
+        metadata.push(GrpcMetadata { name, value });
+    }
+    Ok((metadata, left_out))
+}
+
+/// Whether the transport owns `name` (lowercased): the content type, `te`, every `grpc-`
+/// name and the HTTP/2 pseudo-headers.
+fn is_reserved(name: &str) -> bool {
+    name == "content-type" || name == "te" || name.starts_with("grpc-") || name.starts_with(':')
+}
+
+/// The method as `/package.Service/Method`, its leading `/` optional as written; never
+/// interpolated, so a placeholder is kept as text.
+fn rpc_path(method: &str) -> Result<String, ResolveError> {
+    let trimmed = js::js_trim(method);
+    if trimmed.is_empty() {
+        return Err(ResolveError::GrpcNoMethod);
+    }
+    let bare = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    match bare.split_once('/') {
+        Some((service, name)) if !service.is_empty() && !name.is_empty() && !name.contains('/') => {
+            Ok(format!("/{bare}"))
+        }
+        _ => Err(ResolveError::GrpcInvalidMethod {
+            method: method.to_owned(),
+        }),
+    }
+}
+
+/// The `grpc` or `grpcs` form of the call URL with every credential hidden.
+fn shown_url(request: &ResolvedRequest) -> String {
+    let hidden = Redactor::new(&hidden_values(request)).redact_url(request.url());
+    match hidden.split_once(':') {
+        Some(("http", rest)) => format!("grpc:{rest}"),
+        Some(("https", rest)) => format!("grpcs:{rest}"),
+        _ => hidden,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collection, ContextOptions};
+
+    #[test]
+    fn a_sensitive_value_in_a_message_is_kept_for_masking() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: g\n  type: grpc\ngrpc:\n  url: grpc://127.0.0.1:1\n  method: /p.S/M\n  message:\n    - title: one\n      message: '{\"k\": \"{{pw}}\"}'\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        std::fs::write(dir.path().join("g.yml"), item).expect("write");
+        let c = Collection::open(dir.path()).expect("opens");
+        let options = ContextOptions::new().sensitive_env_var("pw", "s3cr3t-value");
+        let vars = VarContext::new(&c, options).expect("context");
+        let file = RequestFile::load(dir.path().join("g.yml")).expect("loads");
+        let message = grpc_message(&file, &vars, 0).expect("resolves");
+        assert_eq!(message.hidden(), ["s3cr3t-value"]);
+    }
+}

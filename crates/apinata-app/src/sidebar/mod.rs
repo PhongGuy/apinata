@@ -923,7 +923,8 @@ impl Sidebar {
             return cx.propagate();
         };
         // A conversion to the kind the request already has does nothing, and a session
-        // request (WebSocket, Socket.IO or MCP) has no curl or code, so those are refused quietly.
+        // request (WebSocket, Socket.IO, MCP or gRPC) has no curl or code, so those are
+        // refused quietly.
         let converts = match entry {
             MenuEntry::ConvertToGraphql => kind == RequestKind::Http,
             MenuEntry::ConvertToHttp => kind == RequestKind::Graphql,

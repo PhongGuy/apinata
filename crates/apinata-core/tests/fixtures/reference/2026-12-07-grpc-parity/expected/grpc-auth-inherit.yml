@@ -1,0 +1,27 @@
+info:
+  name: Full
+  type: grpc
+  seq: 3
+  tags:
+    - smoke
+  description: Calls the greeter.
+
+grpc:
+  url: "{{host}}/api"
+  method: /helloworld.Greeter/SayHello
+  methodType: server-streaming
+  protoFilePath: protos/greeter.proto
+  metadata:
+    - name: x-trace
+      value: "{{trace}}"
+    - name: trace-bin
+      value: AAEC
+      description: raw bytes
+  message:
+    - title: first
+      message: '{"name": "{{user}}"}'
+    - title: second
+      message: "{}"
+  auth: inherit
+
+docs: Says hello.

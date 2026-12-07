@@ -206,8 +206,8 @@ fn a_broken_folder_file_puts_its_message_on_the_folder_item() {
 
 #[test]
 fn an_opaque_file_is_listed_once_and_not_as_broken() {
-    let grpc = "info:\n  name: Query\n  type: grpc\n  seq: 3\n";
-    let dir = write_tree(&[("opencollection.yml", ROOT), ("query.yml", grpc)]);
+    let other = "info:\n  name: Query\n  type: soap\n  seq: 3\n";
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("query.yml", other)]);
     let c = Collection::open(dir.path()).expect("opens");
     let list = c.list_items(None).unwrap();
     assert_eq!(list.items().len(), 1);

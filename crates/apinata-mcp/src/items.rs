@@ -49,7 +49,7 @@ pub(crate) enum ItemKind {
     Folder,
     /// An HTTP or GraphQL request.
     Request,
-    /// A request file of a type Apinata does not model, such as gRPC.
+    /// A request file of a type Apinata does not model, such as SOAP.
     Other,
     /// A request file that failed to load; `error` says why.
     Broken,

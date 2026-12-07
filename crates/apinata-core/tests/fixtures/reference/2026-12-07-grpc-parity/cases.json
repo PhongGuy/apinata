@@ -1,0 +1,86 @@
+[
+  {
+    "id": "grpc-name-grpc",
+    "fixture": "reference/grpc.yml"
+  },
+  {
+    "id": "grpc-name-body-grpc",
+    "fixture": "reference/body-grpc.yml"
+  },
+  {
+    "id": "grpc-name-metadata",
+    "fixture": "reference/metadata.yml"
+  },
+  {
+    "id": "grpc-name-grpc-full",
+    "fixture": "synthetic/grpc-full.yml"
+  },
+  {
+    "id": "grpc-name-grpc-bare",
+    "fixture": "synthetic/grpc-bare.yml"
+  },
+  {
+    "id": "grpc-name-grpc-plain-message",
+    "fixture": "synthetic/grpc-plain-message.yml"
+  },
+  {
+    "id": "grpc-url-set",
+    "fixture": "reference/grpc.yml"
+  },
+  {
+    "id": "grpc-method-set",
+    "fixture": "reference/grpc.yml"
+  },
+  {
+    "id": "grpc-method-type-add",
+    "fixture": "reference/body-grpc.yml"
+  },
+  {
+    "id": "grpc-method-type-set",
+    "fixture": "synthetic/grpc-full.yml"
+  },
+  {
+    "id": "grpc-proto-add",
+    "fixture": "reference/body-grpc.yml"
+  },
+  {
+    "id": "grpc-proto-clear",
+    "fixture": "reference/grpc.yml"
+  },
+  {
+    "id": "grpc-metadata-add",
+    "fixture": "reference/body-grpc.yml"
+  },
+  {
+    "id": "grpc-metadata-clear",
+    "fixture": "reference/metadata.yml"
+  },
+  {
+    "id": "grpc-auth-add",
+    "fixture": "reference/grpc.yml"
+  },
+  {
+    "id": "grpc-auth-inherit",
+    "fixture": "synthetic/grpc-full.yml"
+  },
+  {
+    "id": "grpc-message-add",
+    "fixture": "reference/grpc.yml"
+  },
+  {
+    "id": "grpc-message-edit",
+    "fixture": "reference/body-grpc.yml"
+  },
+  {
+    "id": "grpc-message-untitled",
+    "fixture": "synthetic/grpc-full.yml"
+  },
+  {
+    "id": "grpc-message-remove-all",
+    "fixture": "reference/metadata.yml"
+  },
+  {
+    "id": "grpc-new",
+    "fixture": null
+  }
+]

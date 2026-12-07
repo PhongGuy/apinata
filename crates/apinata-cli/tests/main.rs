@@ -58,6 +58,7 @@ mod cli_graphql_errors;
 mod cli_graphql_fmt;
 mod cli_graphql_schema;
 mod cli_graphql_validate;
+mod cli_grpc_item_guards;
 mod cli_har;
 mod cli_http_version;
 mod cli_import;

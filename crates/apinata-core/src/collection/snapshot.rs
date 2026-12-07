@@ -105,7 +105,7 @@ impl DraftSnapshot {
         &mut self.root
     }
 
-    /// The key of the request mapping: `graphql`, `websocket`, `socketio` or `mcp` when
+    /// The key of the request mapping: `graphql`, `websocket`, `socketio`, `mcp` or `grpc` when
     /// `info.type` names one and its mapping is present, else `http`, as the request is dispatched.
     pub(crate) fn request_key(&self) -> &'static str {
         let key = match self.root.get("info").and_then(|i| i.get("type")) {
@@ -113,6 +113,7 @@ impl DraftSnapshot {
             Some(Value::String(k)) if k == "websocket" => "websocket",
             Some(Value::String(k)) if k == "socketio" => "socketio",
             Some(Value::String(k)) if k == "mcp" => "mcp",
+            Some(Value::String(k)) if k == "grpc" => "grpc",
             _ => return "http",
         };
         match self.root.get(key).is_some_and(Value::is_mapping) {

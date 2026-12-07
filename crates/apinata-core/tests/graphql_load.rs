@@ -50,10 +50,10 @@ fn a_graphql_file_without_a_method_is_a_post() {
 fn shapes_that_do_not_match_their_type_are_refused_by_name() {
     let (_d, r) = load_text("info:\n  name: g\n  type: graphql\nhttp:\n  url: u\n");
     assert_eq!(r.unwrap_err(), "the file has no `graphql` mapping");
-    let (_d, r) = load_text("info:\n  name: g\n  type: grpc\ngrpc:\n  url: u\n");
+    let (_d, r) = load_text("info:\n  name: g\n  type: soap\nsoap:\n  url: u\n");
     assert_eq!(
         r.unwrap_err(),
-        "unsupported request type `grpc`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
+        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio`, `mcp` and `grpc` are supported"
     );
     let (_d, r) = load_text("info:\n  name: h\n  type: http\n");
     assert_eq!(r.unwrap_err(), "the file has no `http` mapping");

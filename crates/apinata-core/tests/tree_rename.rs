@@ -63,7 +63,7 @@ fn only_requests_can_be_cloned() {
     let (_dir, mut c) = open(&[
         ("opencollection.yml", ROOT),
         ("f/folder.yml", &folder("f", 1)),
-        ("q.yml", &item("grpc", "q", 2)),
+        ("q.yml", &item("soap", "q", 2)),
     ]);
     for target in ["f", "q.yml", "nope.yml"] {
         let result = c.clone_request(&ip(target), "x");
@@ -180,7 +180,7 @@ fn the_root_opaque_items_and_blank_names_are_rejected() {
     let (_dir, mut c) = open(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("a", 1)),
-        ("q.yml", &item("grpc", "q", 1)),
+        ("q.yml", &item("soap", "q", 1)),
     ]);
     assert!(matches!(
         c.rename(&ItemPath::root(), "x", false),

@@ -186,6 +186,50 @@ pub enum ResolveError {
         /// The zero-based index asked for.
         index: usize,
     },
+    /// The request is not a gRPC item, so it has no call to prepare.
+    #[error("{} requests cannot be called as gRPC requests", kind.label())]
+    NotGrpc {
+        /// The request's kind.
+        kind: RequestKind,
+    },
+    /// The gRPC item names no method to call.
+    #[error("the gRPC request has no method")]
+    GrpcNoMethod,
+    /// The gRPC method is not a `/package.Service/Method` path.
+    #[error("`{method}` is not a gRPC method; it reads /package.Service/Method")]
+    GrpcInvalidMethod {
+        /// The method as written.
+        method: String,
+    },
+    /// The gRPC URL names a unix socket or a named pipe, which calls cannot reach yet.
+    #[error("unix socket and named pipe addresses aren't supported on gRPC requests yet")]
+    GrpcLocalSocket,
+    /// The auth that applies to a gRPC item is a mode or placement a call cannot carry.
+    #[error("{mode} auth isn't supported on gRPC requests")]
+    GrpcUnsupportedAuth {
+        /// The auth type as written, with ` (query)` for a query placement.
+        mode: String,
+    },
+    /// The gRPC item sets metadata the transport owns.
+    #[error("`{name}` is reserved and cannot be set as gRPC metadata")]
+    GrpcReservedMetadata {
+        /// The metadata name, lowercased.
+        name: String,
+    },
+    /// A `-bin` metadata value is not base64.
+    #[error("`{name}` ends in -bin, so its value must be base64")]
+    GrpcBinaryMetadata {
+        /// The metadata name, lowercased.
+        name: String,
+    },
+    /// A saved gRPC message, once expanded, is not JSON; the text names no value from it.
+    #[error("message `{title}` is not valid JSON")]
+    GrpcMessageJson {
+        /// The zero-based index of the message.
+        index: usize,
+        /// The message title.
+        title: String,
+    },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
     UnsupportedBody {

@@ -77,7 +77,7 @@ fn a_file_that_returns_with_other_content_is_a_conflict() {
 #[test]
 fn a_dirty_request_whose_file_becomes_another_item_type_stays_a_broken_request() {
     let (dir, mut c) = dirty_a();
-    write(&dir, "a.yml", &item("grpc", "a", 1));
+    write(&dir, "a.yml", &item("soap", "a", 1));
     assert_eq!(
         reload(&dir, &mut c, "a.yml"),
         one("a.yml", Conflict, Request)

@@ -1827,6 +1827,11 @@ impl ApinataServer {
                     "`{item}` is an MCP request; MCP requests cannot be sent yet; nothing was sent"
                 ));
             }
+            RequestKind::Grpc => {
+                return Err(format!(
+                    "`{item}` is a gRPC request; gRPC requests cannot be sent yet; nothing was sent"
+                ));
+            }
             _ => {}
         }
         self.trust.refresh();

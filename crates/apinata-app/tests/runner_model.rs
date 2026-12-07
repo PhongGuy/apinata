@@ -184,11 +184,11 @@ fn requests_of_a_type_the_app_cannot_send_are_named_as_skipped(cx: &mut TestAppC
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
         skipped,
-        // A gRPC file is a load error, in path order; a WebSocket request is a runner skip
-        // listed after the load errors.
+        // A gRPC request and a WebSocket request are both runner skips, sub-folder items first,
+        // each named as the sidebar names it.
         [
-            "Say hello (gRPC) was skipped: gRPC requests cannot be sent yet",
             "Chat (WebSocket) was skipped: WebSocket requests are not run",
+            "Say hello (gRPC) was skipped: gRPC requests cannot be sent yet",
         ]
     );
 }

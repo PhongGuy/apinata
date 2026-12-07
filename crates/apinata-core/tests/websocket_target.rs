@@ -93,6 +93,16 @@ fn ws_schemes_map_to_http_and_a_bare_host_picks_by_locality() {
 }
 
 #[test]
+fn a_backslash_never_makes_a_remote_bare_host_local() {
+    // Doubled for the double-quoted YAML scalar, so one backslash reaches the item.
+    for written in ["evil.test\\\\@localhost:1/s", "evil.test\\\\@127.0.0.1:1/s"] {
+        let t = target(written, "", "").expect(written);
+        assert!(t.request().url().starts_with("https://"), "{written}");
+        assert!(t.url().starts_with("wss://"), "{written}");
+    }
+}
+
+#[test]
 fn other_schemes_and_http_items_are_refused() {
     let err = target("ftp://x.test/", "", "").expect_err("refused");
     assert!(matches!(err, ResolveError::InvalidUrl { .. }), "{err:?}");
@@ -241,4 +251,13 @@ fn userinfo_never_shows() {
         "{}",
         t.url()
     );
+}
+
+#[test]
+fn a_refused_scheme_never_shows_a_sensitive_value() {
+    let options = ContextOptions::new().sensitive_env_var("pfx", "s3cr3t-prefix");
+    let (_dir, c, ctx) = open(ROOT, "ftp://x.test/{{pfx}}", "", "", options);
+    let e = prepare_ws(request(&c, "w.yml"), &ctx).expect_err("refused");
+    assert!(matches!(e, ResolveError::InvalidUrl { .. }), "{e:?}");
+    assert!(!e.to_string().contains("s3cr3t-prefix"), "{e}");
 }

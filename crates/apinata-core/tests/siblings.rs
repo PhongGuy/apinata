@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 const ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: c\n";
-const GRPC: &str = "info:\n  name: gql\n  type: grpc\n  seq: 2\ngrpc:\n  url: \"{{host}}/rpc\"\n";
+const OPAQUE: &str = "info:\n  name: gql\n  type: soap\n  seq: 2\nsoap:\n  url: \"{{host}}/rpc\"\n";
 
 fn request(name: &str, seq: u64) -> String {
     format!(
@@ -79,7 +79,7 @@ fn items_are_found_by_item_path() {
         ("top.yml", &request("top", 1)),
         ("users/get.yml", &request("get", 1)),
         ("users/admin/list.yml", &request("list", 1)),
-        ("users/query.yml", GRPC),
+        ("users/query.yml", OPAQUE),
     ]);
     assert_eq!(
         c.folder(&ItemPath::root()).expect("root").path(),
@@ -100,7 +100,7 @@ fn items_are_found_by_item_path() {
         c.opaque_item(&path("users/query.yml"))
             .expect("opaque")
             .kind(),
-        "grpc"
+        "soap"
     );
     assert!(c.request(&path("users/query.yml")).is_none());
     assert!(c.request(&path("users")).is_none());
@@ -127,7 +127,7 @@ fn opaque_items_join_the_siblings_and_stay_load_errors() {
     let (dir, c) = open(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("a", 1)),
-        ("query.yml", GRPC),
+        ("query.yml", OPAQUE),
         ("stream.yml", "info:\n  name: ws\n  type: websocket\n"),
         ("broken.yml", "info: [unclosed\n"),
         ("no-type.yml", "info:\n  name: x\n"),
@@ -160,14 +160,14 @@ fn opaque_items_join_the_siblings_and_stay_load_errors() {
             "query.yml",
         ]
     );
-    let grpc = c
+    let unknown = c
         .load_errors()
         .iter()
         .find(|e| e.path().ends_with("query.yml"))
         .expect("reported");
     assert_eq!(
-        grpc.message(),
-        "unsupported request type `grpc`, only `http`, `graphql`, `websocket`, `socketio` and `mcp` are supported"
+        unknown.message(),
+        "unsupported request type `soap`, only `http`, `graphql`, `websocket`, `socketio`, `mcp` and `grpc` are supported"
     );
 }
 
@@ -177,8 +177,8 @@ fn siblings_list_folders_then_requests_and_opaque_items_in_one_seq_order() {
         ("opencollection.yml", ROOT),
         ("b.yml", &request("b", 3)),
         ("a.yml", &request("a", 1)),
-        ("query.yml", GRPC),
-        ("z.yml", "info:\n  name: z\n  type: grpc\ngrpc:\n  url: x\n"),
+        ("query.yml", OPAQUE),
+        ("z.yml", "info:\n  name: z\n  type: soap\nsoap:\n  url: x\n"),
         ("sub/folder.yml", "info:\n  name: Sub\n  seq: 3\n"),
     ]);
     let siblings = c.tree().siblings();
@@ -210,7 +210,7 @@ fn siblings_list_folders_then_requests_and_opaque_items_in_one_seq_order() {
 
 #[test]
 fn an_untouched_opaque_item_is_never_rewritten() {
-    let odd = "# keep me\ninfo: {name: gql, type: grpc, seq: 2}\ngrpc: {url: x}\n";
+    let odd = "# keep me\ninfo: {name: gql, type: soap, seq: 2}\nsoap: {url: x}\n";
     let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("query.yml", odd)]);
     let item = c.opaque_item_mut(&path("query.yml")).expect("opaque");
     item.set_seq(2);
@@ -239,14 +239,14 @@ fn a_graphql_seq_edit_writes_the_reference_bytes() {
 
 #[test]
 fn an_opaque_seq_edit_on_another_file_changes_only_the_seq() {
-    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("query.yml", GRPC)]);
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("query.yml", OPAQUE)]);
     let item = c.opaque_item_mut(&path("query.yml")).expect("opaque");
     item.set_seq(5);
     item.save().expect("saves");
     let after: yaml_serde::Value =
         yaml_serde::from_str(&fs::read_to_string(dir.path().join("query.yml")).expect("read"))
             .expect("parses");
-    let mut expected: yaml_serde::Value = yaml_serde::from_str(GRPC).expect("parses");
+    let mut expected: yaml_serde::Value = yaml_serde::from_str(OPAQUE).expect("parses");
     expected["info"]["seq"] = yaml_serde::Value::from(5);
     assert_eq!(after, expected);
     assert_eq!(
