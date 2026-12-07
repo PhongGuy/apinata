@@ -259,6 +259,23 @@ pub enum ResolveError {
         /// The message title; `typed` for a typed one.
         title: String,
     },
+    /// A saved or typed MCP call's arguments, once expanded, are not JSON; the text names no
+    /// value from them.
+    #[error("the arguments of call `{title}` are not valid JSON")]
+    McpArgsJson {
+        /// The zero-based index of the call; 0 for a typed one.
+        index: usize,
+        /// The call title; the tool name for a typed one.
+        title: String,
+    },
+    /// A saved or typed MCP call's arguments, once expanded, are JSON but not an object.
+    #[error("the arguments of call `{title}` must be a JSON object")]
+    McpArgsNotObject {
+        /// The zero-based index of the call; 0 for a typed one.
+        index: usize,
+        /// The call title; the tool name for a typed one.
+        title: String,
+    },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
     UnsupportedBody {
