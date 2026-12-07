@@ -5,7 +5,10 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use prost::Message as _;
-use prost_reflect::prost_types::{FileDescriptorProto, FileDescriptorSet};
+use prost_reflect::prost_types::{
+    DescriptorProto, EnumDescriptorProto, FieldDescriptorProto, FileDescriptorProto,
+    FileDescriptorSet, UninterpretedOption,
+};
 use prost_reflect::{DescriptorPool, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor};
 use serde_json::{Map, Value};
 
@@ -20,6 +23,8 @@ pub(crate) const MAX_DEPTH: usize = 64;
 const MAX_EXAMPLE_DEPTH: usize = 32;
 /// The most characters of descriptor- or server-supplied text an error keeps.
 const MAX_SERVER_TEXT: usize = 300;
+/// The deepest an option's text-format value may nest; prost-reflect parses it recursively.
+const MAX_OPTION_DEPTH: usize = 32;
 
 /// Descriptor- or server-supplied `text` made safe to show: at most 300 characters, then an
 /// ellipsis, with every hidden or control character turned into a space.
@@ -212,6 +217,13 @@ impl GrpcSchema {
                     });
                 }
             }
+        }
+        // An option value nested deeply enough overflows prost-reflect's stack, which no
+        // catch_unwind can catch, so it is refused before the pool is built.
+        if files.iter().any(option_too_deep) {
+            return Err(GrpcSchemaError::Descriptor {
+                message: OPTION_TOO_DEEP.to_owned(),
+            });
         }
         // An identical repeat is harmless and dropped; the same name with other content is not.
         let mut order: Vec<String> = Vec::new();
@@ -511,6 +523,95 @@ impl fmt::Debug for GrpcSchema {
             .collect();
         f.debug_struct("GrpcSchema").field("files", &files).finish()
     }
+}
+
+/// Why a file with an over-deep option value is refused.
+pub(crate) const OPTION_TOO_DEEP: &str = "an option value is nested too deeply";
+
+/// Whether any text-format option value in `file`, at every place prost-reflect reads one,
+/// nests more than [`MAX_OPTION_DEPTH`] brackets.
+pub(crate) fn option_too_deep(file: &FileDescriptorProto) -> bool {
+    option_lists(file)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.aggregate_value.as_deref())
+        .any(|value| nests_deeper(value, MAX_OPTION_DEPTH))
+}
+
+/// Every `uninterpreted_option` list in `file`; nested messages are walked with a work list.
+fn option_lists(file: &FileDescriptorProto) -> Vec<&[UninterpretedOption]> {
+    macro_rules! opts {
+        ($owner:expr) => {
+            $owner
+                .options
+                .as_ref()
+                .map(|o| o.uninterpreted_option.as_slice())
+        };
+    }
+    fn fields<'a>(lists: &mut Vec<&'a [UninterpretedOption]>, fields: &'a [FieldDescriptorProto]) {
+        lists.extend(fields.iter().filter_map(|f| opts!(f)));
+    }
+    fn enums<'a>(lists: &mut Vec<&'a [UninterpretedOption]>, enums: &'a [EnumDescriptorProto]) {
+        for e in enums {
+            lists.extend(opts!(e));
+            lists.extend(e.value.iter().filter_map(|v| opts!(v)));
+        }
+    }
+    let mut lists = Vec::new();
+    lists.extend(opts!(file));
+    fields(&mut lists, &file.extension);
+    enums(&mut lists, &file.enum_type);
+    for service in &file.service {
+        lists.extend(opts!(service));
+        lists.extend(service.method.iter().filter_map(|m| opts!(m)));
+    }
+    let mut messages: Vec<&DescriptorProto> = file.message_type.iter().collect();
+    while let Some(message) = messages.pop() {
+        lists.extend(opts!(message));
+        fields(&mut lists, &message.field);
+        fields(&mut lists, &message.extension);
+        enums(&mut lists, &message.enum_type);
+        lists.extend(message.extension_range.iter().filter_map(|r| opts!(r)));
+        lists.extend(message.oneof_decl.iter().filter_map(|o| opts!(o)));
+        messages.extend(&message.nested_type);
+    }
+    lists
+}
+
+/// Whether `text` opens more than `max` brackets at once, outside quoted strings (with
+/// backslash escapes) and `#` comments, as prost-reflect's text-format lexer reads them.
+fn nests_deeper(text: &str, max: usize) -> bool {
+    let mut depth = 0usize;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '<' | '[' => {
+                depth += 1;
+                if depth > max {
+                    return true;
+                }
+            }
+            '}' | '>' | ']' => depth = depth.saturating_sub(1),
+            '"' | '\'' => {
+                while let Some(next) = chars.next() {
+                    if next == '\\' {
+                        chars.next();
+                    } else if next == c {
+                        break;
+                    }
+                }
+            }
+            '#' => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]

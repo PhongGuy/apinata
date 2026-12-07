@@ -222,3 +222,78 @@ fn editions_and_unknown_syntax_are_refused_without_a_panic() {
     proto2.syntax = None;
     assert!(build(vec![proto2]).is_ok(), "absent syntax is proto2");
 }
+
+#[test]
+fn a_deeply_nested_option_value_from_a_server_is_refused_without_a_crash() {
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::uninterpreted_option::NamePart;
+    use prost_reflect::prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileOptions, UninterpretedOption,
+    };
+    let descriptor = prost_reflect::DescriptorPool::global()
+        .get_file_by_name("google/protobuf/descriptor.proto")
+        .expect("well-known")
+        .file_descriptor_proto()
+        .clone();
+    let r_field = |name: &str, number: i32, extendee: Option<&str>| FieldDescriptorProto {
+        name: Some(name.to_owned()),
+        number: Some(number),
+        label: Some(Label::Optional as i32),
+        r#type: Some(Type::Message as i32),
+        type_name: Some(".R".to_owned()),
+        extendee: extendee.map(str::to_owned),
+        ..Default::default()
+    };
+    let option = UninterpretedOption {
+        name: vec![NamePart {
+            name_part: "ropt".to_owned(),
+            is_extension: true,
+        }],
+        aggregate_value: Some(format!("{}{}", "r { ".repeat(2000), " }".repeat(2000))),
+        ..Default::default()
+    };
+    let hostile = FileDescriptorProto {
+        name: Some("r.proto".to_owned()),
+        syntax: Some("proto2".to_owned()),
+        dependency: vec!["google/protobuf/descriptor.proto".to_owned()],
+        message_type: vec![DescriptorProto {
+            name: Some("R".to_owned()),
+            field: vec![r_field("r", 1, None)],
+            ..Default::default()
+        }],
+        extension: vec![r_field("ropt", 50000, Some(".google.protobuf.FileOptions"))],
+        options: Some(FileOptions {
+            uninterpreted_option: vec![option],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let e =
+        GrpcSchema::from_descriptor_set(&encode(vec![descriptor, hostile])).expect_err("nested");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Descriptor {
+            message: "an option value is nested too deeply".into()
+        }
+    );
+}
+
+#[test]
+fn a_descriptor_set_nesting_messages_150_deep_fails_to_decode() {
+    use prost_reflect::prost_types::DescriptorProto;
+    let mut message = DescriptorProto {
+        name: Some("M".to_owned()),
+        ..Default::default()
+    };
+    for _ in 0..150 {
+        message = DescriptorProto {
+            name: Some("M".to_owned()),
+            nested_type: vec![message],
+            ..Default::default()
+        };
+    }
+    let mut deep = file("deep.proto", &[]);
+    deep.message_type = vec![message];
+    let e = GrpcSchema::from_descriptor_set(&encode(vec![deep])).expect_err("too deep");
+    assert!(matches!(e, GrpcSchemaError::Descriptor { .. }), "{e:?}");
+}
