@@ -91,7 +91,18 @@ impl GrpcTarget {
     /// Every value the call must never show: sensitive variables, auth secrets and the tokens
     /// derived from them, for a shell that masks its own text as the session does.
     pub fn hidden_values(&self) -> Vec<String> {
-        hidden_values(&self.request)
+        let mut hidden = hidden_values(&self.request);
+        // A `-bin` value goes on the wire as base64 without padding, so a padded secret is
+        // also hidden in that form.
+        let unpadded: Vec<String> = hidden
+            .iter()
+            .map(|value| value.trim_end_matches('='))
+            .filter(|bare| !bare.is_empty())
+            .filter(|bare| !hidden.iter().any(|value| value == bare))
+            .map(str::to_owned)
+            .collect();
+        hidden.extend(unpadded);
+        hidden
     }
 
     /// The resolved request the call's hops are sent from.

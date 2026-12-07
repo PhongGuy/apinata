@@ -98,6 +98,8 @@ pub(crate) struct ExecService {
     exec: Arc<Executor>,
     request: Arc<ResolvedRequest>,
     tls: bool,
+    /// The target's hidden values, which the hop log masks beyond the request's own.
+    hidden: Arc<Vec<String>>,
 }
 
 impl ExecService {
@@ -107,6 +109,7 @@ impl ExecService {
             exec: Arc::new(exec.detached()),
             request: Arc::new(target.request().clone()),
             tls: target.uses_tls(),
+            hidden: Arc::new(target.hidden_values()),
         }
     }
 }
@@ -123,6 +126,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for ExecService {
     fn call(&mut self, req: http::Request<tonic::body::Body>) -> Self::Future {
         let exec = Arc::clone(&self.exec);
         let request = Arc::clone(&self.request);
+        let hidden = Arc::clone(&self.hidden);
         let (parts, body) = req.into_parts();
         let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let headers = parts
@@ -138,6 +142,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for ExecService {
         Box::pin(async move {
             let tag = SendTag {
                 grpc: Some(Arc::clone(&leg)),
+                extra: hidden.to_vec(),
                 ..SendTag::default()
             };
             let response = exec.send_as(&request, &CancelHandle::new(), &tag).await?;

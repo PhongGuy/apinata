@@ -338,3 +338,41 @@ async fn a_sensitive_value_in_a_message_is_masked_in_the_log() {
         ["Sent", "Headers", "Received", "Trailers"]
     );
 }
+
+#[tokio::test]
+async fn a_hidden_binary_metadata_value_is_masked_in_its_unpadded_wire_form() {
+    let server = grpc_server().await;
+    let log = apinata_core::SessionLog::new();
+    let exec = Executor::new(ExecOptions::new().session_log(log.clone())).expect("executor");
+    let under = "  metadata:\n    - name: tok-bin\n      value: \"{{pw}}\"\n";
+    let options = ContextOptions::new().sensitive_env_var("pw", "c2VjcmV0IQ==");
+    let (_d, ctx, s) = start(
+        &exec,
+        &server.url(false),
+        "/echo.Echo/Unary",
+        under,
+        options,
+    )
+    .await;
+    let s = s.expect("opens");
+    s.send_saved(0, &ctx).await.expect("sent");
+    let events = finish(&s).await;
+    assert_eq!(
+        server.seen.all()[0]["tok-bin"],
+        "c2VjcmV0IQ",
+        "the wire form"
+    );
+    let entries = log.network_since(0).entries;
+    let mut shown = format!("{events:?} {entries:?}");
+    for entry in &entries {
+        let hops = entry.hops.iter().flat_map(|h| &h.request_headers);
+        for (name, value) in entry.request_headers.iter().chain(hops) {
+            shown.push_str(&format!(" {name}: {value}"));
+        }
+    }
+    assert!(
+        shown.contains("tok-bin: "),
+        "the log shows the header: {shown}"
+    );
+    assert!(!shown.contains("c2VjcmV0IQ"), "{shown}");
+}
