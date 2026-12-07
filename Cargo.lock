@@ -440,6 +440,8 @@ dependencies = [
  "clap_complete",
  "futures-util",
  "gethostname",
+ "hyper",
+ "hyper-util",
  "insta",
  "libc",
  "minisign",

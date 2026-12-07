@@ -35,7 +35,9 @@ libc = "0.2"
 
 [dev-dependencies]
 socket2 = { workspace = true }
-rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+rmcp = { workspace = true, features = ["client", "transport-child-process", "server", "transport-io", "transport-streamable-http-server"] }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 tokio = { workspace = true, features = ["process", "time", "net", "io-util"] }
 assert_cmd.workspace = true
 base64.workspace = true
