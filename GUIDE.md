@@ -94,9 +94,9 @@ no collection is found, the error says which forms that command takes.
 | `ls` | `[COLLECTION] [PATH]` | `--collection <DIR>` |
 | `search` | `[COLLECTION] <QUERY>` | `--collection <DIR>` |
 | `replace` | `[COLLECTION] <PATTERN> <REPLACEMENT>` | `--collection <DIR>` |
-| `env`, `trust`, `git switch`, `git commit`, `git pull`, `git push` | none | `--collection <DIR>` |
+| `env`, `trust`, `git switch`, `git delete-branch`, `git commit`, `git pull`, `git push` | none | `--collection <DIR>` |
 
-`env`, `trust`, `git switch`, `git commit`, `git pull` and `git push` take
+`env`, `trust`, `git switch`, `git delete-branch`, `git commit`, `git pull` and `git push` take
 their own arguments first, so a leading collection would be ambiguous and only
 the flag exists. In `ls`, one argument
 is the folder to list, unless it is a directory holding
@@ -849,8 +849,8 @@ keeps the report so far. The finished report is the same text
 and closing a window with one still going asks to stop it first.
 
 Over MCP, `run_load` requires `users` (1 to 64) and `duration_secs` (1 to 300),
-and optionally takes `iterations` (1 to 100000), `ramp_up_secs` (shorter than the
-duration) and `delay_ms`. It reaches local hosts only, reports progress about once a
+and optionally takes `environment`, `iterations` (1 to 100000), `ramp_up_secs` (shorter than the
+duration), `delay_ms`, `skip_scripts` and `fail_on_status` (`error`, `4xx` or `5xx`). It reaches local hosts only, reports progress about once a
 second, stops when the client cancels, and runs one load test at a time per
 server.
 
@@ -958,7 +958,7 @@ and need a system at least that new. The commands below install Linux x86_64;
 the other targets are in [Release files](#release-files).
 
 ```sh
-v=0.3.0 t=x86_64-unknown-linux-gnu
+v=0.4.0 t=x86_64-unknown-linux-gnu
 base=https://github.com/PhongGuy/apinata/releases/download/v$v
 curl -fsSL -O "$base/apinata-$v-$t.tar.gz" -O "$base/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
@@ -991,7 +991,7 @@ jobs:
   api:
     runs-on: ubuntu-24.04
     env:
-      APINATA_VERSION: 0.3.0
+      APINATA_VERSION: 0.4.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1030,7 +1030,7 @@ In GitLab CI, with `API_TOKEN` as a masked CI/CD variable:
 api-tests:
   image: ubuntu:24.04
   variables:
-    APINATA_VERSION: "0.3.0"
+    APINATA_VERSION: "0.4.0"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends ca-certificates curl
@@ -1094,7 +1094,7 @@ and tests saved on the request do not run, and `ws` says so on stderr.
 
 After sending, `ws` keeps listening until one of four stops: `--count N`
 received messages, `--idle MS` without a received message (2000 by default),
-`--max-time S` of listening (30 by default), or the server closing the
+`--max-time S` of listening once the sends are done (30 by default), or the server closing the
 connection. On the first three it closes the connection itself. `--follow`
 drops the idle gap and the default time limit and keeps printing until the
 server closes or you press Ctrl+C; an explicit `--max-time` still applies, and
@@ -1242,7 +1242,8 @@ apinata oauth2 clear users/get.yml --collection ./my-api --env staging
 ```
 
 Collection, folder and request scripts run by default, and their `test()` results
-and `console` output appear in the report. `--no-scripts` turns them off, and
+and `console` output appear in the report; `console.table` prints its first 100 rows as an
+aligned table. `--no-scripts` turns them off, and
 `--script-timeout <SECS>` sets how long one script phase may take (default 30):
 
 ```sh
@@ -1250,6 +1251,12 @@ apinata run ./my-api --no-scripts
 ```
 
 Scripts can `require("crypto")` for Node's hashes and HMACs, random bytes, `pbkdf2` and `scrypt`, AES-CBC, AES-CTR and AES-GCM ciphers, RSA (PKCS#1 v1.5 and PSS), ECDSA (P-256, P-384 and P-521) and Ed25519 signatures, and `KeyObject`s made from PEM, DER or JWK keys (RSA, P-256, P-384, P-521 and Ed25519; `export({ format: "jwk" })` too). RSA-PSS keys open from PEM or DER, encrypted or not, and report their hash, MGF1 hash and salt length in `asymmetricKeyDetails`; they sign and verify only within those parameters, as in Node, and have no JWK form. Encrypted PKCS#8 private keys open with `passphrase`, if they use PBES2 with PBKDF2 (SHA-1 or SHA-224 to SHA-512) or scrypt and AES or 3DES (DES-EDE3-CBC); other schemes, including Camellia and legacy `Proc-Type` PEM, are refused by name. `export({ format: "pem", type: "pkcs8", cipher, passphrase })` writes encrypted PKCS#8 with PBES2, PBKDF2-HMAC-SHA256 and AES-128, AES-192 or AES-256 in CBC mode, as Node does; other ciphers are refused by name. Key derivation cannot be stopped by the script timeout once it starts, so it is capped: PBKDF2 takes at most 10,000,000 iterations, and iterations x ceil(key length / digest length) must be at most 16,777,216; scrypt needs N x r x p at most 33,554,432 and `maxmem` at most 256 MiB; derived keys are at most 65,536 bytes. An encrypted key whose file asks for more is refused before any derivation. RSA-PSS signatures made with a plain RSA key and no `saltLength` use a salt as long as the digest; RSA-PSS keys salt as Node does. Other members throw an error that names them, and `require("crypto-js")` covers more algorithms.
+
+Requests that scripts send can carry and read binary data. `fetch`, `axios` and
+`bru.sendRequest` take an `ArrayBuffer`, a typed array or a `Buffer` as the body;
+`node-fetch` responses have `buffer()`, `arrayBuffer()` and `blob()`, and `axios` and
+`bru.sendRequest` return a `Buffer` with `responseType: "arraybuffer"` (`"stream"` is
+refused). A body over 10 MiB is refused either way.
 
 ### Packages and files in scripts
 
@@ -1649,10 +1656,10 @@ cookie headers, credential-named query, form and JSON fields and similar become
 `[redacted]` in the file. A secret under another name is not found, so review
 the file before sharing it.
 
-The last line printed is the next step:
+The last line printed is the next step, with your `--out` path:
 
-```sh
-apinata import collection capture.har
+```text
+Next: apinata import collection capture.har
 ```
 
 Every `[redacted]` credential of one kind and host becomes one secret variable
@@ -1663,7 +1670,9 @@ of the `Capture` environment, with no value in the file. Supply it with
 ## Desktop app
 
 Start `apinata-app`, or pass it one or more collection folders to open. From its menu or command palette you can Open collection,
-New collection, Import collection and Import environment. Secret values you
+New collection, Import collection and Import environment. Open recent collection
+(Ctrl+Alt+O, or Cmd+Alt+O on macOS) and the app menu's Open recent submenu reopen
+a collection you used before. Secret values you
 enter are kept in the system keychain, never in the collection files. Check for
 updates looks for a newer release.
 
@@ -1690,7 +1699,7 @@ folder that does not exist yet.
 
 In the Import dialog, Update refreshes a collection from a newer OpenAPI link, shows a preview of what changes and can move requests whose operation vanished to the trash. Open tabs show the result at once.
 
-Clone repository fetches a collection from a git URL into a folder you pick, and Switch branch (the chevron beside the branch name in the title bar) moves a cloned collection to another remote branch.
+Clone repository fetches a collection from a git URL into a folder you pick, and Switch branch (the chevron beside the branch name in the title bar) lists a git collection's local and remote branches and switches to the one you pick. Fetch refreshes the remote branches, and New branch from the current branch creates one.
 The same dialog has Pull, which fetches and fast-forwards the current branch,
 and Push, which pushes it to its upstream; the command palette has them as Pull
 from remote and Push to remote. A branch that is not on the remote yet offers
@@ -1702,7 +1711,8 @@ a branch with commits that are on no other branch asks again, since those
 commits would be lost, with Cancel as the default. After a delete the dialog
 shows the branch's old commit with a Restore button, which puts it back with its
 upstream. When the list has both local and remote branches, All, Local and
-Remote above it narrow the list, together with the text filter.
+Remote above it narrow the list, together with the text filter a list of more
+than eight branches gets.
 
 When a pull renames a secret variable, its stored value stays under the old
 name, and a notice offers Review (a team collection lists them in its Team sync
@@ -1720,6 +1730,11 @@ file. Once the file loads again, for example after you fix it in another editor,
 the tab turns into the request's own tab, and a request tab whose file breaks on
 disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
 its banner. A folder that cannot be read is listed too, with Show in file manager.
+
+A request's sidebar menu has Copy path, which copies the file's full path, and
+Copy relative path, which copies its path from the collection folder. The
+environment editors' "…" menu has Show in file manager, which opens the folder
+that holds the environment files.
 
 Check collection, in a collection's sidebar menu or the command palette, runs
 the same checks as [`apinata check`](#check) and lists the findings, errors
@@ -1761,6 +1776,11 @@ JSON, and a binary message shows as hex. A badge beside the search shows the
 connection's state, and the status bar repeats it as "WebSocket: <state>". While
 it is open, Ctrl+Enter sends the selected message again; Enter in the URL field does
 not.
+
+gRPC, Socket.IO and MCP request files load with their collection and are listed
+in the sidebar, but they cannot be opened in a tab or sent yet: opening one says
+so, a run skips it with a note, and the file is kept as it is. The CLI and the
+MCP server refuse to send them too.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
@@ -2055,8 +2075,8 @@ instead of their value.
 
 ## Legacy .bru collections
 
-A collection in the legacy .bru format converts to YAML, into a new folder by
-default, leaving the original untouched. The desktop app offers the same when
+A collection in the legacy .bru format converts to YAML, into the new folder
+`--out` names, leaving the original untouched. The desktop app offers the same when
 you open one:
 
 ```sh
@@ -2064,7 +2084,7 @@ apinata convert ./old-api --out ./my-api
 ```
 
 `--in-place` converts where the collection is and deletes the .bru files only
-after every YAML file is written; `--dry-run` lists what would change and
+after every YAML file is written, and needs `--yes`; `--dry-run` lists what would change and
 writes nothing.
 
 ## MCP server
@@ -2303,7 +2323,7 @@ it says "Update checks are not configured for this build".
 
 ## Release files
 
-Every file in a release keeps its version in the name. The download links in
+The app and CLI files in a release keep the version in their names. The download links in
 the [README](README.md#download-and-install) are copies of the app files under
 fixed names, and they are not in `SHA256SUMS`, so check the versioned files.
 
@@ -2319,8 +2339,10 @@ Each release holds these files, where `<v>` is the version:
 
 The `.deb` installs both `/usr/bin/apinata` and `/usr/bin/apinata-app`. A
 release also carries the raw CLI binaries and `Apinata_<v>_<arch>.app.tar.gz`
-files, which the updater downloads. One `SHA256SUMS` file covers every asset;
-check your downloads with:
+files, which the updater downloads. When the release has an update source, it
+also carries `notes.json`, the updater's release notes, and `latest.json` with
+`latest.json.sig`, the signed update manifest. One `SHA256SUMS` file covers the
+versioned files and `notes.json`; check your downloads with:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
@@ -2370,8 +2392,8 @@ in it. Check that this project's release workflow built an image with
 ## Building and packaging
 
 Building needs Rust 1.100 or newer and, on Linux, the packages listed in
-[Build from source](CONTRIBUTING.md#build-from-source). Run the checks (format, lint,
-tests), then build:
+[Requirements](CONTRIBUTING.md#requirements). Run the checks (format, lint,
+tests, docs), then build:
 
 ```sh
 make check

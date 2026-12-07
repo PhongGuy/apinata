@@ -1,7 +1,7 @@
 # <img src="assets/icon/apinata-32.svg" alt="" width="40" height="40" align="top"> Apinata
 
-Apinata is a native API client for HTTP, REST and GraphQL, written in Rust. It
-also streams server-sent events. It is local-first: your requests are plain
+Apinata is a native API client for HTTP, REST, GraphQL and WebSocket, written in
+Rust. It also streams server-sent events. It is local-first: your requests are plain
 YAML files on disk that live in git next to your code, with no account and no
 cloud service. A team can share collections through a server it hosts itself.
 There is no Electron and no webview, so it starts fast and stays light. The same core drives a desktop app,
@@ -24,8 +24,12 @@ source under MIT or Apache-2.0.
   line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. A WebSocket
   request connects and disconnects from its tab, sends a saved message, all of them or
   typed text, and keeps a searchable log of what was sent and received, with a
-  connection badge; `apinata ws` does the same from the command line. `apinata mcp-call` connects to a saved MCP request, lists the server's tools, resources and prompts, and calls its tools. gRPC request files appear in the
-  sidebar but cannot be opened or sent yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
+  connection badge; `apinata ws` does the same from the command line, and an AI
+  assistant talks to WebSocket servers through the MCP server's `ws_exchange` tool.
+  `apinata mcp-call` connects to a saved MCP request, lists the server's tools,
+  resources and prompts, and calls its tools. gRPC, Socket.IO and MCP request files
+  load with their collection and appear in the sidebar, but cannot be opened in a
+  tab yet, and gRPC and Socket.IO requests cannot be sent. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
   sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
   key maps.
@@ -38,7 +42,7 @@ source under MIT or Apache-2.0.
 - **Many kinds of auth.** Basic, Bearer, JWT Bearer, API key, Digest, AWS
   SigV4, NTLM, OAuth 1.0, OAuth 2.0 (client credentials, password,
   authorization code with PKCE, and implicit), WSSE, Akamai EdgeGrid, Hawk and Atlassian ASAP. A cookie jar keeps
-  cookies between requests.
+  cookies between requests, and a single request can leave it out.
 
 - **AI through MCP.** An AI assistant can read and edit your collections and
   send requests through the built-in MCP server, `apinata mcp`. Edits are plain
@@ -65,7 +69,8 @@ source under MIT or Apache-2.0.
   crypto and JWT helpers, and a collection can let them load its own
   `node_modules` packages and read and write its files. A script can lay a
   response out as HTML for the app's Visualize tab, from a handlebars template
-  if it likes. Data-driven runs
+  if it likes, and imported Postman visualizers render there too. Requests that
+  scripts send can carry and read binary bodies. Data-driven runs
   repeat a collection once per row of a CSV or JSON file (`--csv-file-path`,
   `--json-file-path`), and `--parallel` sends the requests of an iteration at
   once. The app's runner can use the shared cookie jar, an
@@ -92,7 +97,8 @@ source under MIT or Apache-2.0.
   ![The import report after importing a collection from another tool](assets/screenshots/import.png)
 
 - **Mock server and code generation.** `apinata mock` serves your saved
-  examples, as does the app's Mock button in the status bar, and `apinata gen`
+  examples, with fresh random values such as `{{$guid}}` on every hit, as does
+  the app's Mock button in the status bar, and `apinata gen`
   prints a request as code: curl, HTTPie, wget, raw HTTP, Python requests,
   Python http.client, JavaScript fetch, Node axios, Node http, Go, PowerShell,
   PHP, Ruby, Rust reqwest, Java, Kotlin, C# or Swift.
@@ -206,6 +212,14 @@ Send a one-off request, or bring in a collection from another tool:
 ```sh
 apinata send https://api.example.com/users -X POST -H 'Content-Type: application/json' -d '{"name":"Ada"}'
 apinata import collection openapi.yaml --into ./collections
+```
+
+Connect a saved WebSocket request, send its messages and print what arrives,
+or record an app's traffic through a local proxy and import it as a collection:
+
+```sh
+apinata ws ./my-api/chat.yml --env staging --follow
+apinata capture --upstream https://api.example.com --port 9000
 ```
 
 Sign in to a team server from a terminal or CI; the password comes from stdin:
@@ -331,7 +345,7 @@ make check
 ```
 
 `make demo` opens a sample collection on a throwaway profile, and `make check`
-runs the formatting, lints and tests. Building, installing from source, the
+runs the formatting, lints, tests and doc checks. Building, installing from source, the
 checks, CI, the QA setup and how to send a change are all in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
