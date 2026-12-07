@@ -5,11 +5,13 @@ use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use apinata_core::capture::{self, CaptureError, CaptureOptions};
+use apinata_core::capture::{self, CaptureError, CaptureEvent, CaptureLimit, CaptureOptions};
 
-use crate::EXIT_USAGE;
 use crate::watch::Interrupt;
+use crate::{EXIT_USAGE, plural};
 
 #[derive(clap::Args)]
 pub struct CaptureArgs {
@@ -56,6 +58,12 @@ pub fn run(args: &CaptureArgs) -> ExitCode {
         );
         return ExitCode::from(EXIT_USAGE);
     }
+    if !args.bind.is_loopback() {
+        eprintln!(
+            "warning: listening on {}; only clients on local network addresses are served",
+            args.bind
+        );
+    }
     // A dangling symlink counts as existing, so it is never followed to an unexpected target.
     if !args.force && std::fs::symlink_metadata(&args.out).is_ok() {
         eprintln!(
@@ -90,7 +98,8 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     if let Some(upstream) = &args.upstream {
         options = options.upstream(upstream.clone());
     }
-    let handle = match capture::start(options, |_| {}).await {
+    let exchanges = Arc::new(AtomicUsize::new(0));
+    let handle = match capture::start(options, event_printer(args, &exchanges)).await {
         Ok(handle) => handle,
         Err(e @ CaptureError::NonLoopbackBind) => {
             eprintln!("error: {e}; pass --allow-non-loopback");
@@ -110,13 +119,16 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     }
     // Registered before the first line, so a signal sent right after it is not lost.
     let mut interrupt = Interrupt::new();
-    announce(handle.addr());
+    announce(args, handle.addr());
     interrupt.recv().await;
     // The handle is consumed by stop, so the final write comes first.
     let saved = handle.write_har(&args.out);
     handle.stop().await;
     match saved {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            conclude(args, exchanges.load(Ordering::Relaxed));
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(EXIT_USAGE)
@@ -124,10 +136,106 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     }
 }
 
-/// Print the first line; write errors are ignored, as nobody reading stdout must not stop a capture.
-fn announce(addr: SocketAddr) {
+/// A line on stdout; a closed stdout must not stop a capture, so write errors are ignored.
+fn say(line: &str) {
     let mut stdout = std::io::stdout().lock();
-    let _ = writeln!(stdout, "Capturing on http://{addr}").and_then(|()| stdout.flush());
+    let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+}
+
+/// A line on stderr; as with stdout, a closed stderr is ignored rather than a panic.
+fn warn(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+const REDACTION: &str =
+    "Credentials are redacted by name only (headers, query, form and JSON fields); review";
+
+/// The start lines. The address line comes first so a caller can read the picked port from it.
+fn announce(args: &CaptureArgs, addr: SocketAddr) {
+    say(&format!("Capturing on http://{addr}"));
+    match &args.upstream {
+        None => say(&format!(
+            "Set http://{addr} as the client's HTTP proxy. HTTPS passes through as a tunnel and is not recorded; to record an HTTPS API, run with --upstream https://<host> and point the client at this address."
+        )),
+        Some(up) => say(&format!(
+            "Point the client's base URL at http://{addr}; requests go to {up}."
+        )),
+    }
+    say(&format!(
+        "{REDACTION} {} before sharing it.",
+        args.out.display()
+    ));
+    say("Press Ctrl+C to stop and save.");
+}
+
+/// The end lines, printed only once the file is saved.
+fn conclude(args: &CaptureArgs, saved: usize) {
+    let out = args.out.display();
+    say(&format!("Saved {} to {out}", plural(saved, "exchange")));
+    say(&format!("{REDACTION} {out} before sharing it."));
+    say(&format!(
+        "Next: apinata import collection {}",
+        shell_word(&args.out.to_string_lossy())
+    ));
+}
+
+/// The event callback: one stdout line per exchange, tunnel or refusal, one stderr warning per
+/// cap or failing save. It runs on proxy threads, so each line is written under the stdout lock.
+fn event_printer(
+    args: &CaptureArgs,
+    exchanges: &Arc<AtomicUsize>,
+) -> impl Fn(CaptureEvent) + Send + Sync + 'static {
+    let exchanges = Arc::clone(exchanges);
+    let max_entries = args.max_entries;
+    let max_bytes = size_text(args.max_bytes);
+    move |event| match event {
+        CaptureEvent::Exchange(captured) => {
+            exchanges.fetch_add(1, Ordering::Relaxed);
+            let e = &captured.exchange;
+            let mut line = format!(
+                "{} {} -> {} ({} ms)",
+                e.method,
+                e.url,
+                e.status,
+                e.time.as_millis()
+            );
+            if let Some(error) = &captured.error {
+                line.push_str(&format!(": {error}"));
+            }
+            say(&line);
+        }
+        CaptureEvent::Tunnel {
+            authority,
+            sent,
+            received,
+            duration,
+        } => say(&format!(
+            "CONNECT {authority} tunnel closed: {sent} bytes sent, {received} received, {} ms (not recorded)",
+            duration.as_millis()
+        )),
+        CaptureEvent::Refused { peer, reason } => say(&format!("refused {peer}: {reason}")),
+        CaptureEvent::Limit(CaptureLimit::Entries) => warn(&format!(
+            "warning: reached --max-entries ({max_entries}); later exchanges are forwarded but not recorded"
+        )),
+        CaptureEvent::Limit(_) => warn(&format!(
+            "warning: reached --max-bytes ({max_bytes}); later bodies are recorded as their size only, and exchanges that no longer fit are not recorded"
+        )),
+        CaptureEvent::SaveFailed { reason } => {
+            warn(&format!(
+                "warning: {reason}; the save is retried every 5 seconds"
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// A size as `N MiB` when it is a whole number of MiB, else `N bytes`.
+fn size_text(n: usize) -> String {
+    if n != 0 && n.is_multiple_of(1 << 20) {
+        format!("{} MiB", n >> 20)
+    } else {
+        format!("{n} bytes")
+    }
 }
 
 /// A size in whole bytes, or a whole number followed by `KiB`, `MiB` or `GiB`.
@@ -147,10 +255,6 @@ pub(crate) fn parse_size(s: &str) -> Result<usize, String> {
         .ok_or_else(|| "too large".into())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the end lines quote --out with it")
-)]
 /// `s` as one POSIX shell word: unchanged when no shell would split or expand it, otherwise
 /// single-quoted with each `'` written as `'\''`.
 pub(crate) fn shell_word(s: &str) -> String {
