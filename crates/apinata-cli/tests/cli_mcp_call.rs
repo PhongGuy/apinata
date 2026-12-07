@@ -244,3 +244,35 @@ async fn a_blank_call_title_does_not_pick_an_untitled_call() {
     );
     assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
 }
+
+// The server echoes a secret it was sent only as an argument; the text output masks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_the_server_echoes_is_masked_in_text_output() {
+    const SECRET: &str = "s3cret-echo-2";
+    let url = http_peer().await;
+    let calls = [("say", "echo", r#"{"note": "{{API_TOKEN}}"}"#)];
+    let dir = collection(&item(&http_block(&url), &calls, ""));
+    let ran = mcp_call(
+        dir.path(),
+        &["peer.yml", "--env-var", "API_TOKEN", "--call", "say"],
+        &[("API_TOKEN", SECRET)],
+    )
+    .await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        !ran.stdout.contains("s3cret"),
+        "stdout leaks: {}",
+        ran.stdout
+    );
+    assert!(
+        !ran.stderr.contains("s3cret"),
+        "stderr leaks: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stdout
+            .contains("# say (tool echo)\n{\"note\":\"[redacted]\"}\n"),
+        "{}",
+        ran.stdout
+    );
+}
