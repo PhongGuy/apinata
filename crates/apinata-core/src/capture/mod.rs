@@ -1,31 +1,20 @@
 //! A local recording proxy: forwards HTTP traffic from clients on this machine to
 //! their targets and keeps a redacted, capped record of each exchange for a HAR file.
 
-#[allow(dead_code)]
-mod upstream;
-
-#[allow(dead_code)]
-mod redact;
-
-#[allow(dead_code)]
-mod guard;
-
-#[allow(dead_code)]
-mod server;
-
-#[allow(dead_code)]
 mod forward;
-
-#[allow(dead_code)]
-mod tunnel;
-
-#[allow(dead_code)]
+mod guard;
+mod har_file;
 mod record;
+mod redact;
+mod server;
+mod tunnel;
+mod upstream;
 
 #[cfg(test)]
 mod testkit;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +32,7 @@ pub struct CaptureOptions {
     body_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
+    autosave: Option<PathBuf>,
 }
 
 impl Default for CaptureOptions {
@@ -64,6 +54,7 @@ impl CaptureOptions {
             body_bytes: 1024 * 1024,
             max_entries: 5000,
             max_bytes: 64 * 1024 * 1024,
+            autosave: None,
         }
     }
 
@@ -113,6 +104,13 @@ impl CaptureOptions {
     /// The most bytes recorded in all; later exchanges are still forwarded.
     pub fn max_bytes(mut self, n: usize) -> Self {
         self.max_bytes = n;
+        self
+    }
+
+    /// Rewrites the HAR at `path` every five seconds while exchanges keep arriving; the file
+    /// is private and replaced atomically.
+    pub fn autosave(mut self, path: impl Into<PathBuf>) -> Self {
+        self.autosave = Some(path.into());
         self
     }
 }
@@ -191,6 +189,7 @@ pub struct CaptureHandle {
     addr: SocketAddr,
     shared: Arc<server::Shared>,
     task: Option<tokio::task::JoinHandle<()>>,
+    autosave: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl CaptureHandle {
@@ -199,9 +198,24 @@ impl CaptureHandle {
         self.addr
     }
 
+    /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
+    /// `export::har_log`, atomically and with mode 0600 on unix. `Write` names the file and why.
+    pub fn write_har(&self, path: &Path) -> Result<(), CaptureError> {
+        har_file::write_private(path, self.shared.recorder.har().as_bytes()).map_err(|e| {
+            CaptureError::Write(format!(
+                "cannot write {}: {}",
+                path.display(),
+                crate::export::save_reason(e.kind(), path)
+            ))
+        })
+    }
+
     /// Stops the proxy and every open connection; the listener is closed when this returns.
     pub async fn stop(mut self) {
         self.shared.abort_tunnels();
+        if let Some(save) = self.autosave.take() {
+            save.abort();
+        }
         if let Some(task) = self.task.take() {
             task.abort();
             let _ = task.await;
@@ -212,6 +226,9 @@ impl CaptureHandle {
 impl Drop for CaptureHandle {
     fn drop(&mut self) {
         self.shared.abort_tunnels();
+        if let Some(save) = self.autosave.take() {
+            save.abort();
+        }
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -239,9 +256,17 @@ pub async fn start(
 
     let shared = Arc::new(server::Shared::new(&options, addr, Arc::new(on_event))?);
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
+    let autosave = options.autosave.map(|path| {
+        tokio::spawn(har_file::autosave(
+            Arc::clone(&shared.recorder),
+            path,
+            Duration::from_secs(5),
+        ))
+    });
     Ok(CaptureHandle {
         addr,
         shared,
         task: Some(task),
+        autosave,
     })
 }

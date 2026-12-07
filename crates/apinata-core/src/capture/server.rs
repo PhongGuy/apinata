@@ -175,7 +175,9 @@ fn parse_upstream(raw: &str) -> Result<Reverse, CaptureError> {
 
 /// A connection's place under the cap; a clone keeps the place while it lives.
 #[derive(Clone)]
-pub(crate) struct ConnSlot(pub(crate) Arc<OwnedSemaphorePermit>);
+pub(crate) struct ConnSlot {
+    _permit: Arc<OwnedSemaphorePermit>,
+}
 
 /// Accepts while a slot of `limits.max_conns` is free; every connection runs in a JoinSet
 /// owned here, so aborting the task closes the listener and every connection together.
@@ -196,7 +198,9 @@ pub(crate) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
-                let slot = ConnSlot(Arc::new(slot));
+                let slot = ConnSlot {
+                    _permit: Arc::new(slot),
+                };
                 conns.spawn(serve(stream, peer, Arc::clone(&shared), Some(slot)));
             }
             // Reap finished connections; a panicked one is ignored and the loop goes on.

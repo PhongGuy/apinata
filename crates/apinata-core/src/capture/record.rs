@@ -26,6 +26,7 @@ pub(crate) struct Recorder {
     entries_warned: AtomicBool,
     bytes_warned: AtomicBool,
     stored: Mutex<Vec<HarExchange>>,
+    dirty: AtomicBool,
     events: Events,
 }
 
@@ -45,6 +46,7 @@ impl Recorder {
             entries_warned: AtomicBool::new(false),
             bytes_warned: AtomicBool::new(false),
             stored: Mutex::new(Vec::new()),
+            dirty: AtomicBool::new(false),
             events,
         }
     }
@@ -78,6 +80,21 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// True once per change: `finish` sets the flag and this clears it.
+    pub(crate) fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::SeqCst)
+    }
+
+    /// Flags the record as changed again, after a write that failed.
+    pub(crate) fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// The recorded exchanges as one HAR document.
+    pub(crate) fn har(&self) -> String {
+        crate::export::har_log(&self.entries())
     }
 
     // Holds `n` more bytes against the budget, all or nothing.
@@ -150,6 +167,7 @@ impl Slot {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(exchange.clone());
+        self.recorder.mark_dirty();
         (self.recorder.events)(CaptureEvent::Exchange(CapturedExchange { exchange, error }));
     }
 }
