@@ -132,3 +132,101 @@ async fn a_failed_connect_names_the_url_without_its_userinfo() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn the_lists_come_back_whole() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    let tools = s.list_tools().await.expect("tools");
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["add", "fail", "slow", "ask", "whoami", "big"]);
+    let schema: serde_json::Value =
+        serde_json::from_str(&tools[0].input_schema_json).expect("json");
+    assert_eq!(schema["properties"]["a"]["type"], "number");
+    assert_eq!(tools[0].description.as_deref(), Some("Adds a and b"));
+
+    let resources = s.list_resources().await.expect("resources");
+    assert_eq!(resources.len(), 1);
+    assert_eq!(
+        (
+            resources[0].uri.as_str(),
+            resources[0].name.as_str(),
+            resources[0].mime_type.as_deref()
+        ),
+        ("file:///readme.md", "readme", Some("text/markdown"))
+    );
+
+    let prompts = s.list_prompts().await.expect("prompts");
+    assert_eq!(prompts[0].name, "summarise");
+    assert_eq!(prompts[0].arguments.len(), 1);
+    assert_eq!(
+        (
+            prompts[0].arguments[0].name.as_str(),
+            prompts[0].arguments[0].required
+        ),
+        ("topic", true)
+    );
+}
+
+#[tokio::test]
+async fn a_list_is_logged_as_sent_and_received() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    let before = s.events_since(0).events.len() as u64;
+    s.list_tools().await.expect("tools");
+    let events = s.events_since(before).events;
+    assert_eq!(
+        events[0].kind,
+        McpEventKind::Sent {
+            method: Some("tools/list".to_owned())
+        }
+    );
+    assert!(
+        events.iter().any(
+            |e| e.kind == McpEventKind::Received { method: None } && e.data.contains("\"add\"")
+        )
+    );
+}
+
+#[tokio::test]
+async fn close_ends_the_session_once_and_later_requests_fail() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    bounded(s.close()).await;
+    bounded(s.close()).await;
+    let events = s.events_since(0).events;
+    assert_eq!(events.last().map(|e| &e.kind), Some(&McpEventKind::Closed));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.kind == McpEventKind::Closed)
+            .count(),
+        1
+    );
+    assert!(matches!(s.list_tools().await, Err(McpError::Closed)));
+}
+
+#[tokio::test]
+async fn a_server_that_pages_forever_is_cut_off_at_100_pages() {
+    let server = mcp_server(McpScript {
+        endless_pages: true,
+    })
+    .await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    let err = bounded(s.list_tools()).await.expect_err("endless");
+    assert!(
+        matches!(err, McpError::TooManyPages { max: 100 }),
+        "{err:?}"
+    );
+    let sent = McpEventKind::Sent {
+        method: Some("tools/list".to_owned()),
+    };
+    assert_eq!(
+        s.events_since(0)
+            .events
+            .iter()
+            .filter(|e| e.kind == sent)
+            .count(),
+        100
+    );
+}

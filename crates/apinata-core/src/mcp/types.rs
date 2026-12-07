@@ -346,10 +346,6 @@ pub enum McpError {
 }
 
 /// `value` as compact JSON; a value serde cannot write (never for parsed JSON) gives `null`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session's list and call methods land next")
-)]
 fn compact<T: serde::Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
 }
@@ -425,7 +421,6 @@ pub(crate) fn call_result_from(result: CallToolResult) -> McpCallResult {
     }
 }
 
-#[expect(dead_code, reason = "the session's list and call methods land next")]
 pub(crate) fn tool_from(tool: Tool) -> McpTool {
     McpTool {
         name: tool.name.into_owned(),
@@ -435,7 +430,6 @@ pub(crate) fn tool_from(tool: Tool) -> McpTool {
     }
 }
 
-#[expect(dead_code, reason = "the session's list and call methods land next")]
 pub(crate) fn resource_from(resource: Resource) -> McpResource {
     McpResource {
         uri: resource.uri,
@@ -445,7 +439,6 @@ pub(crate) fn resource_from(resource: Resource) -> McpResource {
     }
 }
 
-#[expect(dead_code, reason = "the session's list and call methods land next")]
 pub(crate) fn prompt_from(prompt: Prompt) -> McpPrompt {
     McpPrompt {
         name: prompt.name,

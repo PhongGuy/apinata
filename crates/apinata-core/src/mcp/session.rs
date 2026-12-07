@@ -2,22 +2,30 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
-use rmcp::service::RunningService;
+use rmcp::service::{Peer, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt as _};
 use tokio::time::Instant;
 
-use super::client::{Logged, Refuser, Startup, classify_connect};
+use super::client::{Logged, Refuser, Startup, classify_connect, map_service_error};
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::target::McpTarget;
-use super::types::{McpError, McpOptions, McpServerInfo};
+use super::types::{
+    McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool, prompt_from,
+    resource_from, tool_from,
+};
 use crate::execute::{ExecError, Executor};
 
 /// The largest single message the session accepts, as JSON or as one SSE event.
 const MAX_MESSAGE: usize = 16 << 20;
+
+/// The most pages one list follows before giving up on a server that never stops paging.
+const MAX_PAGES: usize = 100;
 
 /// Headers the streamable-HTTP transport sets itself; a row naming one is refused.
 const RESERVED: [&str; 4] = [
@@ -30,7 +38,12 @@ const RESERVED: [&str; 4] = [
 /// A live MCP session: the server's identity and the masked log of everything exchanged.
 #[non_exhaustive]
 pub struct McpSession {
-    service: RunningService<RoleClient, Refuser>,
+    // The service sits behind a lock only so `close` can take it; requests go through the
+    // cloned peer and never wait on that lock.
+    service: tokio::sync::Mutex<Option<RunningService<RoleClient, Refuser>>>,
+    peer: Peer<RoleClient>,
+    closed: AtomicBool,
+    call_timeout: Duration,
     log: Arc<McpLog>,
     info: McpServerInfo,
 }
@@ -39,7 +52,7 @@ impl std::fmt::Debug for McpSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpSession")
             .field("server", &self.info.name)
-            .field("closed", &self.service.is_closed())
+            .field("closed", &self.closed.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
@@ -53,6 +66,66 @@ impl McpSession {
     /// Events with seq at least `seq`, and how many of those were already evicted.
     pub fn events_since(&self, seq: u64) -> McpBatch {
         self.log.since(seq)
+    }
+
+    /// Every tool the server offers, following its pages up to 100.
+    ///
+    /// Fails with [`McpError::TooManyPages`] past that, [`McpError::TimedOut`] past the call
+    /// timeout, [`McpError::Server`] for a JSON-RPC error and [`McpError::Closed`] after `close`.
+    pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
+        let list = self
+            .request(self.peer.list_all_tools_with_max_pages(MAX_PAGES))
+            .await?;
+        Ok(list.items.into_iter().map(tool_from).collect())
+    }
+
+    /// Every resource the server offers; fails as [`McpSession::list_tools`] does.
+    pub async fn list_resources(&self) -> Result<Vec<McpResource>, McpError> {
+        let list = self
+            .request(self.peer.list_all_resources_with_max_pages(MAX_PAGES))
+            .await?;
+        Ok(list.items.into_iter().map(resource_from).collect())
+    }
+
+    /// Every prompt the server offers; fails as [`McpSession::list_tools`] does.
+    pub async fn list_prompts(&self) -> Result<Vec<McpPrompt>, McpError> {
+        let list = self
+            .request(self.peer.list_all_prompts_with_max_pages(MAX_PAGES))
+            .await?;
+        Ok(list.items.into_iter().map(prompt_from).collect())
+    }
+
+    /// Ends the session and returns once it has ended; a second call does nothing.
+    pub async fn close(&self) {
+        let mut service = self.service.lock().await;
+        if let Some(mut running) = service.take() {
+            // The flag goes up first, so a request cut off by the close reads as closed.
+            self.closed.store(true, Ordering::Release);
+            let _ = running.close().await;
+            self.log
+                .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
+        }
+    }
+
+    /// Runs one request under the call timeout and names its failure.
+    async fn request<T>(
+        &self,
+        work: impl Future<Output = Result<T, ServiceError>>,
+    ) -> Result<T, McpError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(McpError::Closed);
+        }
+        match tokio::time::timeout(self.call_timeout, work).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(e)) => Err(map_service_error(
+                e,
+                self.closed.load(Ordering::Acquire),
+                &self.log.mask(),
+            )),
+            Err(_) => Err(McpError::TimedOut {
+                ms: u64::try_from(self.call_timeout.as_millis()).unwrap_or(u64::MAX),
+            }),
+        }
     }
 }
 
@@ -170,6 +243,13 @@ impl Executor {
             format!("{} {}", info.name, info.version),
             0,
         );
-        Ok(McpSession { service, log, info })
+        Ok(McpSession {
+            peer: service.peer().clone(),
+            service: tokio::sync::Mutex::new(Some(service)),
+            closed: AtomicBool::new(false),
+            call_timeout: target.call_timeout(),
+            log,
+            info,
+        })
     }
 }

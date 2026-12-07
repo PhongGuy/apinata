@@ -9,7 +9,9 @@ use rmcp::model::{
 };
 #[expect(deprecated, reason = "the refusals name the sampling and roots types")]
 use rmcp::model::{CreateMessageRequestParams, CreateMessageResult, ListRootsResult};
-use rmcp::service::{ClientInitializeError, RequestContext, RxJsonRpcMessage, TxJsonRpcMessage};
+use rmcp::service::{
+    ClientInitializeError, RequestContext, RxJsonRpcMessage, ServiceError, TxJsonRpcMessage,
+};
 use rmcp::transport::Transport;
 use rmcp::transport::streamable_http_client::StreamableHttpError;
 use rmcp::{ClientHandler, ErrorData, RoleClient};
@@ -225,4 +227,26 @@ pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Reda
 
 fn inner_text(inner: Option<&HttpError>) -> String {
     inner.map(ToString::to_string).unwrap_or_default()
+}
+
+/// Names a failed request. `closed` says whether the session was closed, which turns a dropped
+/// transport into [`McpError::Closed`] instead of a reply that never came; messages are masked.
+pub(crate) fn map_service_error(e: ServiceError, closed: bool, mask: &Redactor) -> McpError {
+    match e {
+        ServiceError::McpError(data) => McpError::Server {
+            code: data.code.0,
+            message: mask.redact(&data.message),
+        },
+        ServiceError::Timeout { timeout } => McpError::TimedOut {
+            ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        },
+        ServiceError::TransportClosed if closed => McpError::Closed,
+        ServiceError::TransportClosed => McpError::NoAnswer,
+        ServiceError::ListPaginationExceeded { max_pages } => {
+            McpError::TooManyPages { max: max_pages }
+        }
+        other => McpError::Protocol {
+            message: mask.redact(&error_chain(&other)),
+        },
+    }
 }
