@@ -1,10 +1,41 @@
 //! A gRPC schema: the services and messages a call is checked and encoded against.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use prost::Message as _;
+use prost_reflect::prost_types::{FileDescriptorProto, FileDescriptorSet};
 use prost_reflect::{DescriptorPool, MethodDescriptor};
 
 use crate::grpc_edit::GrpcMethodType;
+
+/// The most files one schema may hold.
+pub(crate) const MAX_FILES: usize = 1000;
+/// The longest chain of imports, counting the importing file, one schema may hold.
+pub(crate) const MAX_DEPTH: usize = 64;
+
+/// One service of a schema and its methods.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrpcService {
+    /// The service's full name, such as `echo.Echo`.
+    pub name: String,
+    /// Its methods in declared order.
+    pub methods: Vec<GrpcMethodInfo>,
+}
+
+/// One method of a [`GrpcService`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrpcMethodInfo {
+    /// The method's own name, such as `Unary`.
+    pub name: String,
+    /// The call path, `/echo.Echo/Unary`.
+    pub path: String,
+    /// Its streaming shape.
+    pub kind: GrpcMethodType,
+}
 
 /// The services and message types of one or more `.proto` files, as a descriptor pool.
 #[derive(Clone)]
@@ -23,32 +54,160 @@ pub enum GrpcSchemaError {
         /// The decoder's reason.
         message: String,
     },
+    /// A file declares protobuf editions.
+    #[error("`{file}` uses protobuf editions, which aren't supported yet")]
+    Editions {
+        /// The file's name.
+        file: String,
+    },
+    /// A file declares a syntax other than proto2 or proto3.
+    #[error("`{file}` has a protobuf syntax that isn't supported")]
+    UnknownSyntax {
+        /// The file's name.
+        file: String,
+    },
+    /// Two files share a name but differ.
+    #[error("two different files are named `{file}`")]
+    Duplicate {
+        /// The shared name.
+        file: String,
+    },
+    /// The schema holds more files than allowed.
+    #[error("the schema has more than {max} files")]
+    TooManyFiles {
+        /// The cap.
+        max: usize,
+    },
+    /// A file imports a file the schema does not hold.
+    #[error("the schema has no file `{file}`")]
+    MissingFile {
+        /// The import's name.
+        file: String,
+    },
+    /// A file imports itself, directly or through other files.
+    #[error("`{file}` imports itself through its imports")]
+    Cycle {
+        /// A file on the cycle.
+        file: String,
+    },
+    /// A chain of imports is longer than allowed.
+    #[error("the schema's imports nest more than {max} files deep")]
+    TooDeep {
+        /// The cap.
+        max: usize,
+    },
 }
 
 impl GrpcSchema {
     /// Reads an encoded `FileDescriptorSet` (as `protoc --descriptor_set_out` writes).
     ///
     /// # Errors
-    /// [`GrpcSchemaError::Descriptor`] when the bytes do not decode or the files do not link.
+    /// [`GrpcSchemaError::Descriptor`] when the bytes do not decode or the files do not link,
+    /// and the other variants when the files fail the syntax, duplicate, count, import, cycle
+    /// or depth checks.
     pub fn from_descriptor_set(bytes: &[u8]) -> Result<GrpcSchema, GrpcSchemaError> {
-        DescriptorPool::decode(bytes)
-            .map(|pool| GrpcSchema { pool })
-            .map_err(|e| GrpcSchemaError::Descriptor {
+        let set = FileDescriptorSet::decode(bytes).map_err(|e| GrpcSchemaError::Descriptor {
+            message: e.to_string(),
+        })?;
+        Self::from_files(set.file)
+    }
+
+    /// Checks syntax, duplicates, count, missing imports, cycles and depth, then builds the
+    /// pool with dependencies first.
+    pub(crate) fn from_files(
+        files: Vec<FileDescriptorProto>,
+    ) -> Result<GrpcSchema, GrpcSchemaError> {
+        // prost-reflect panics on a syntax it does not know, so syntax is refused first.
+        for file in &files {
+            match file.syntax.as_deref() {
+                None | Some("proto2" | "proto3") => {}
+                Some("editions") => {
+                    return Err(GrpcSchemaError::Editions {
+                        file: file.name().to_owned(),
+                    });
+                }
+                Some(_) => {
+                    return Err(GrpcSchemaError::UnknownSyntax {
+                        file: file.name().to_owned(),
+                    });
+                }
+            }
+        }
+        // An identical repeat is harmless and dropped; the same name with other content is not.
+        let mut order: Vec<String> = Vec::new();
+        let mut by_name: HashMap<String, FileDescriptorProto> = HashMap::new();
+        for file in files {
+            match by_name.get(file.name()) {
+                Some(seen) if *seen == file => {}
+                Some(_) => {
+                    return Err(GrpcSchemaError::Duplicate {
+                        file: file.name().to_owned(),
+                    });
+                }
+                None => {
+                    order.push(file.name().to_owned());
+                    by_name.insert(file.name().to_owned(), file);
+                }
+            }
+        }
+        if by_name.len() > MAX_FILES {
+            return Err(GrpcSchemaError::TooManyFiles { max: MAX_FILES });
+        }
+        for name in &order {
+            if let Some(dep) = by_name[name]
+                .dependency
+                .iter()
+                .find(|d| !by_name.contains_key(*d))
+            {
+                return Err(GrpcSchemaError::MissingFile { file: dep.clone() });
+            }
+        }
+        let sorted = ImportWalk::new(&by_name).sort(&order)?;
+        let set = FileDescriptorSet {
+            file: sorted
+                .into_iter()
+                .filter_map(|name| by_name.remove(&name))
+                .collect(),
+        };
+        // The checks above cover the panics known in prost-reflect; this net catches the rest.
+        match catch_unwind(AssertUnwindSafe(|| {
+            DescriptorPool::from_file_descriptor_set(set)
+        })) {
+            Ok(Ok(pool)) => Ok(GrpcSchema { pool }),
+            Ok(Err(e)) => Err(GrpcSchemaError::Descriptor {
                 message: e.to_string(),
+            }),
+            Err(_) => Err(GrpcSchemaError::Descriptor {
+                message: "the descriptors could not be read".to_owned(),
+            }),
+        }
+    }
+
+    /// Services sorted by full name, methods in declared order, `grpc.reflection.*` left out.
+    pub fn services(&self) -> Vec<GrpcService> {
+        let mut services: Vec<GrpcService> = self
+            .pool
+            .services()
+            .filter(|s| !s.full_name().starts_with("grpc.reflection."))
+            .map(|s| GrpcService {
+                name: s.full_name().to_owned(),
+                methods: s
+                    .methods()
+                    .map(|m| GrpcMethodInfo {
+                        path: format!("/{}/{}", s.full_name(), m.name()),
+                        name: m.name().to_owned(),
+                        kind: kind_of(&m),
+                    })
+                    .collect(),
             })
+            .collect();
+        services.sort_by(|a, b| a.name.cmp(&b.name));
+        services
     }
 
     /// The shape of `rpc` (`/package.Service/Method`, leading `/` optional); None when absent.
     pub fn method_type(&self, rpc: &str) -> Option<GrpcMethodType> {
-        let method = self.method(rpc)?;
-        Some(
-            match (method.is_client_streaming(), method.is_server_streaming()) {
-                (false, false) => GrpcMethodType::Unary,
-                (false, true) => GrpcMethodType::ServerStreaming,
-                (true, false) => GrpcMethodType::ClientStreaming,
-                (true, true) => GrpcMethodType::BidiStreaming,
-            },
-        )
+        self.method(rpc).map(|m| kind_of(&m))
     }
 
     /// The descriptor of `rpc`: the service's full name, a `/`, then the method's name.
@@ -59,6 +218,77 @@ impl GrpcSchema {
             .get_service_by_name(service)?
             .methods()
             .find(|m| m.name() == method)
+    }
+}
+
+/// A method's streaming shape from its two streaming flags.
+fn kind_of(method: &MethodDescriptor) -> GrpcMethodType {
+    match (method.is_client_streaming(), method.is_server_streaming()) {
+        (false, false) => GrpcMethodType::Unary,
+        (false, true) => GrpcMethodType::ServerStreaming,
+        (true, false) => GrpcMethodType::ClientStreaming,
+        (true, true) => GrpcMethodType::BidiStreaming,
+    }
+}
+
+/// Where a file stands in the import walk: on the current path, or finished with its depth.
+#[derive(Clone, Copy)]
+enum Mark {
+    OnPath,
+    Done(usize),
+}
+
+/// One depth-first walk over the imports that finds cycles, measures depth and yields the files
+/// with every import before its importer. It gives up once a path passes [`MAX_DEPTH`], so the
+/// recursion never goes deeper than that however long a chain is.
+struct ImportWalk<'a> {
+    files: &'a HashMap<String, FileDescriptorProto>,
+    marks: HashMap<&'a str, Mark>,
+    sorted: Vec<String>,
+}
+
+impl<'a> ImportWalk<'a> {
+    fn new(files: &'a HashMap<String, FileDescriptorProto>) -> Self {
+        Self {
+            files,
+            marks: HashMap::new(),
+            sorted: Vec::new(),
+        }
+    }
+
+    fn sort(mut self, order: &'a [String]) -> Result<Vec<String>, GrpcSchemaError> {
+        for name in order {
+            self.visit(name, 1)?;
+        }
+        Ok(self.sorted)
+    }
+
+    /// Visits `name` reached by a path of `path_len` files (itself included); returns its depth.
+    fn visit(&mut self, name: &'a str, path_len: usize) -> Result<usize, GrpcSchemaError> {
+        match self.marks.get(name) {
+            Some(Mark::OnPath) => {
+                return Err(GrpcSchemaError::Cycle {
+                    file: name.to_owned(),
+                });
+            }
+            Some(Mark::Done(depth)) => return Ok(*depth),
+            None => {}
+        }
+        if path_len > MAX_DEPTH {
+            return Err(GrpcSchemaError::TooDeep { max: MAX_DEPTH });
+        }
+        self.marks.insert(name, Mark::OnPath);
+        let mut depth = 1;
+        let files = self.files;
+        for dep in &files[name].dependency {
+            depth = depth.max(1 + self.visit(dep, path_len + 1)?);
+        }
+        if depth > MAX_DEPTH {
+            return Err(GrpcSchemaError::TooDeep { max: MAX_DEPTH });
+        }
+        self.marks.insert(name, Mark::Done(depth));
+        self.sorted.push(name.to_owned());
+        Ok(depth)
     }
 }
 

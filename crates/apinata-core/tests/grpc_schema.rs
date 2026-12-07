@@ -1,7 +1,9 @@
 //! A gRPC schema read from an encoded descriptor set: each method's shape, and refusals.
 
+use crate::common::descriptors::{chain, echo_file, encode, file};
 use crate::common::grpc_server::echo_descriptor_set;
 use apinata_core::{GrpcMethodType, GrpcSchema, GrpcSchemaError};
+use prost_reflect::prost_types::{FileDescriptorProto, ServiceDescriptorProto};
 
 fn echo() -> GrpcSchema {
     GrpcSchema::from_descriptor_set(&echo_descriptor_set()).expect("reads")
@@ -59,4 +61,164 @@ fn bytes_that_are_not_a_descriptor_set_are_refused() {
 #[test]
 fn debug_names_the_files_only() {
     assert!(format!("{:?}", echo()).contains("echo.proto"));
+}
+
+fn build(files: Vec<FileDescriptorProto>) -> Result<GrpcSchema, GrpcSchemaError> {
+    GrpcSchema::from_descriptor_set(&encode(files))
+}
+
+#[test]
+fn services_list_each_method_with_its_path_and_kind() {
+    let services = echo().services();
+    assert_eq!(services.len(), 1);
+    assert_eq!(services[0].name, "echo.Echo");
+    let methods: Vec<(&str, &str, GrpcMethodType)> = services[0]
+        .methods
+        .iter()
+        .map(|m| (m.name.as_str(), m.path.as_str(), m.kind))
+        .collect();
+    use GrpcMethodType::{BidiStreaming, ClientStreaming, ServerStreaming, Unary};
+    assert_eq!(
+        methods,
+        [
+            ("Unary", "/echo.Echo/Unary", Unary),
+            ("ServerStream", "/echo.Echo/ServerStream", ServerStreaming),
+            ("ClientStream", "/echo.Echo/ClientStream", ClientStreaming),
+            ("Bidi", "/echo.Echo/Bidi", BidiStreaming),
+        ]
+    );
+}
+
+#[test]
+fn reflection_services_are_left_out_of_the_list() {
+    let mut reflection = file("reflection.proto", &[]);
+    reflection.package = Some("grpc.reflection.v1".into());
+    reflection.service = vec![ServiceDescriptorProto {
+        name: Some("ServerReflection".into()),
+        ..Default::default()
+    }];
+    let schema = build(vec![echo_file(&[]), reflection]).expect("builds");
+    let names: Vec<String> = schema.services().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["echo.Echo"]);
+}
+
+#[test]
+fn files_before_their_imports_are_ordered_first() {
+    let files = vec![
+        echo_file(&["mid.proto"]),
+        file("mid.proto", &["base.proto"]),
+        file("base.proto", &[]),
+    ];
+    let schema = build(files).expect("ordered");
+    assert_eq!(
+        schema.method_type("/echo.Echo/Unary"),
+        Some(GrpcMethodType::Unary)
+    );
+}
+
+#[test]
+fn a_chain_of_64_files_builds_and_65_is_too_deep() {
+    assert!(build(chain(64)).is_ok());
+    let e = build(chain(65)).expect_err("too deep");
+    assert_eq!(e, GrpcSchemaError::TooDeep { max: 64 });
+    assert_eq!(
+        e.to_string(),
+        "the schema's imports nest more than 64 files deep"
+    );
+}
+
+#[test]
+fn import_cycles_are_refused() {
+    let e = build(vec![
+        echo_file(&["a.proto"]),
+        file("a.proto", &["b.proto"]),
+        file("b.proto", &["a.proto"]),
+    ])
+    .expect_err("cycle");
+    assert!(
+        matches!(&e, GrpcSchemaError::Cycle { file } if file == "a.proto" || file == "b.proto"),
+        "{e:?}"
+    );
+    let e = build(vec![file("self.proto", &["self.proto"])]).expect_err("self");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Cycle {
+            file: "self.proto".into()
+        }
+    );
+}
+
+#[test]
+fn two_different_files_with_one_name_are_refused_and_a_repeat_is_not() {
+    let mut other = file("base.proto", &[]);
+    other.package = Some("other".into());
+    let e = build(vec![echo_file(&[]), file("base.proto", &[]), other]).expect_err("dup");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Duplicate {
+            file: "base.proto".into()
+        }
+    );
+    assert_eq!(e.to_string(), "two different files are named `base.proto`");
+    let same = vec![
+        echo_file(&[]),
+        file("base.proto", &[]),
+        file("base.proto", &[]),
+    ];
+    assert!(build(same).is_ok());
+}
+
+#[test]
+fn more_than_1000_files_are_refused() {
+    let many = |n: usize| {
+        let mut files = vec![echo_file(&[])];
+        files.extend((1..n).map(|i| file(&format!("f{i}.proto"), &[])));
+        files
+    };
+    assert!(build(many(1000)).is_ok());
+    assert_eq!(
+        build(many(1001)).expect_err("flood"),
+        GrpcSchemaError::TooManyFiles { max: 1000 }
+    );
+}
+
+#[test]
+fn a_missing_import_is_named() {
+    let e = build(vec![echo_file(&["gone.proto"])]).expect_err("missing");
+    assert_eq!(
+        e,
+        GrpcSchemaError::MissingFile {
+            file: "gone.proto".into()
+        }
+    );
+    assert_eq!(e.to_string(), "the schema has no file `gone.proto`");
+}
+
+#[test]
+fn editions_and_unknown_syntax_are_refused_without_a_panic() {
+    let with = |syntax: &str| {
+        let mut f = file("e.proto", &[]);
+        f.syntax = Some(syntax.into());
+        build(vec![f])
+    };
+    let e = with("editions").expect_err("editions");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Editions {
+            file: "e.proto".into()
+        }
+    );
+    assert_eq!(
+        e.to_string(),
+        "`e.proto` uses protobuf editions, which aren't supported yet"
+    );
+    assert_eq!(
+        with("proto4").expect_err("unknown"),
+        GrpcSchemaError::UnknownSyntax {
+            file: "e.proto".into()
+        }
+    );
+    let mut proto2 = file("p.proto", &[]);
+    proto2.syntax = None;
+    assert!(build(vec![proto2]).is_ok(), "absent syntax is proto2");
 }

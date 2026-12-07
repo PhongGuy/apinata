@@ -76,6 +76,7 @@ pub fn executor() -> Executor {
     Executor::new(ExecOptions::new()).expect("client")
 }
 pub mod body_server;
+pub mod descriptors;
 pub mod grpc_server;
 pub mod mcp;
 pub mod mcp_server;
