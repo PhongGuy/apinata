@@ -11,6 +11,8 @@ use crate::resolve::{ResolvedRequest, redact_url};
 
 impl Executor {
     /// Runs the first-hop checks of an HTTP send on `req` and builds the client routed by them.
+    // The MCP session that calls this lands next; until then only the tests do.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) async fn mcp_client(&self, req: &ResolvedRequest) -> Result<Client, ExecError> {
         // The same gates as `exchange`'s first hop, in its order, so a target refused for an HTTP
         // send is refused here before rmcp opens anything. Upgrade-only rules do not apply.
