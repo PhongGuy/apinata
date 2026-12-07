@@ -90,6 +90,7 @@ mod cli_mcp;
 mod cli_mcp_call;
 mod cli_mcp_call_json;
 mod cli_mcp_call_stdio;
+mod cli_mcp_call_stops;
 mod cli_mcp_item_guards;
 mod cli_mcp_peer;
 mod cli_mock;

@@ -1,0 +1,148 @@
+//! `apinata mcp-call` stops: Ctrl+C mid-call exits 130, a closed stdout exits 0, and no stdio
+//! server outlives the command either way.
+#![cfg(target_os = "linux")]
+
+use std::io::{BufRead as _, BufReader};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use crate::common::apinata_std;
+use crate::common::mcp_peer::{MARKER, collection, gone, item, mcp_call, stdio_block};
+
+fn pid_in(marker: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(marker)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "the server never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_gone(pid: u32, within: Duration) {
+    let deadline = Instant::now() + within;
+    while !gone(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "server {pid} outlived the command"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn ctrl_c_during_a_call_exits_130_and_kills_the_server() {
+    let marks = tempfile::tempdir().expect("tempdir");
+    let marker = marks.path().join("pid");
+    let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
+    let dir = collection(&item(&block, &[], ""));
+    let mut child = apinata_std()
+        .current_dir(dir.path())
+        .args(["mcp-call", "peer.yml", "--allow-stdio", "--tool", "hang"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+    let mut seen = String::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !seen.contains("connected:") {
+        assert!(Instant::now() < deadline, "never connected: {seen}");
+        let mut line = String::new();
+        if stderr.read_line(&mut line).expect("read") == 0 {
+            panic!("ended before connecting: {seen}");
+        }
+        seen.push_str(&line);
+    }
+    let server = pid_in(&marker);
+    std::thread::sleep(Duration::from_millis(200));
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "did not exit after SIGINT");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).expect("rest");
+    assert_eq!(status.code(), Some(130), "{seen}{rest}");
+    assert!(
+        rest.trim_end().ends_with("stopped: interrupted"),
+        "{seen}{rest}"
+    );
+    wait_gone(server, Duration::from_secs(10));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_run_leaves_no_server_behind() {
+    let marks = tempfile::tempdir().expect("tempdir");
+    let marker = marks.path().join("pid");
+    let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
+    let dir = collection(&item(&block, &[], ""));
+    let ran = mcp_call(
+        dir.path(),
+        &["peer.yml", "--allow-stdio", "--tool", "add"],
+        &[],
+    )
+    .await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    wait_gone(pid_in(&marker), Duration::from_secs(10));
+}
+
+#[test]
+fn a_closed_stdout_exits_0_and_kills_a_lingering_server() {
+    let marks = tempfile::tempdir().expect("tempdir");
+    let marker = marks.path().join("pid");
+    let block = stdio_block("linger", &[(MARKER, &marker.to_string_lossy())]);
+    let dir = collection(&item(&block, &[], ""));
+    let mut child = apinata_std()
+        .current_dir(dir.path())
+        .args(["mcp-call", "peer.yml", "--allow-stdio", "--list"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawns");
+    drop(child.stdout.take());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "did not exit after stdout closed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+    wait_gone(pid_in(&marker), Duration::from_secs(5));
+}
+
+// The exiting `out!` family would skip the session drop, so mcp-call writes only through
+// `out::try_write`.
+#[test]
+fn mcp_call_never_writes_through_the_exiting_macros() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for name in ["mcp_call_cmd.rs", "mcp_call_out.rs"] {
+        let text = std::fs::read_to_string(src.join(name)).expect(name);
+        for banned in ["outln!", "out!(", "out::write("] {
+            assert!(!text.contains(banned), "{name} uses {banned}");
+        }
+        for banned in ["println!", "print!("] {
+            let plain = text
+                .match_indices(banned)
+                .any(|(i, _)| i == 0 || text.as_bytes()[i - 1] != b'e');
+            assert!(!plain, "{name} uses {banned}");
+        }
+    }
+}

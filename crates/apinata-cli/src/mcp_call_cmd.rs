@@ -18,6 +18,8 @@ use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var, run as
 
 /// Exit code for a failed connect, list or call, a tool error or an unresolved variable.
 const EXIT_FAILED: u8 = 2;
+/// Exit code for Ctrl+C.
+const EXIT_INTERRUPTED: u8 = 130;
 
 // --http-version stays parseable so it can be refused with a reason; an MCP session picks
 // its own transport, so the help does not offer it.
@@ -178,15 +180,43 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         .build()
         .map_err(|e| usage(anyhow!(e)))?;
     Ok(runtime.block_on(async {
-        let session = match executor.connect_mcp(&mcp_target, mcp_options).await {
-            Ok(session) => session,
-            Err(e) => {
+        // Ctrl+C is watched from before connecting: the first poll in the select below installs
+        // the handler, so an interrupt at any stage drops the session and ends with 130.
+        let interrupted = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        tokio::pin!(interrupted);
+        let connected = tokio::select! {
+            biased;
+            () = &mut interrupted => None,
+            r = executor.connect_mcp(&mcp_target, mcp_options) => Some(r),
+        };
+        let session = match connected {
+            None => return stopped(&printer),
+            Some(Ok(session)) => session,
+            Some(Err(e)) => {
                 printer.note(&format!("error: {e}"));
                 return EXIT_FAILED;
             }
         };
-        steps(&session, &plan, &mut printer).await
+        let code = tokio::select! {
+            biased;
+            () = &mut interrupted => None,
+            code = steps(&session, &plan, &mut printer) => Some(code),
+        };
+        // Dropping the session kills a stdio child's process group before the 130 is returned.
+        let Some(code) = code else {
+            drop(session);
+            return stopped(&printer);
+        };
+        code
     }))
+}
+
+/// The interrupt's last stderr line and exit code.
+fn stopped(printer: &Printer) -> u8 {
+    printer.note("stopped: interrupted");
+    EXIT_INTERRUPTED
 }
 
 /// The resolved command line on stderr: program and arguments shell-quoted, then the working
