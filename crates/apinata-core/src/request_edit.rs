@@ -455,7 +455,7 @@ impl RequestFile {
     }
 
     /// `Ok` for HTTP and GraphQL requests; `WrongKind` naming `field` for a session kind
-    /// (WebSocket, Socket.IO or MCP). The early check a shell makes before an HTTP-only edit;
+    /// (WebSocket, Socket.IO, MCP or gRPC). The early check a shell makes before an HTTP-only edit;
     /// it records nothing.
     pub fn http_only(&self, field: &str) -> Result<(), EditError> {
         let kind = self.kind();
@@ -468,7 +468,7 @@ impl RequestFile {
         Ok(())
     }
 
-    /// On a session kind (WebSocket, Socket.IO or MCP), record `field` as refused so the next
+    /// On a session kind (WebSocket, Socket.IO, MCP or gRPC), record `field` as refused so the next
     /// save fails, and say so.
     pub(crate) fn refuse_ws(&mut self, field: &'static str) -> bool {
         let kind = self.kind();

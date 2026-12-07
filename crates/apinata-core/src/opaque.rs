@@ -6,7 +6,7 @@ use crate::order;
 use std::path::Path;
 use yaml_serde::Value;
 
-/// A request file of a type Apinata does not model as a request, such as grpc. Only its name
+/// A request file of a type Apinata does not model as a request, such as soap. Only its name
 /// and `seq` are read, and only `seq` can be changed; an untouched file is never rewritten.
 #[derive(Debug)]
 #[non_exhaustive]
