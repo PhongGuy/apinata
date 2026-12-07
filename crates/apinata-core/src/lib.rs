@@ -288,6 +288,7 @@ pub use load::{
     load_hosts, run_load,
 };
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};
+pub use mcp::session::McpSession;
 pub use mcp::target::{McpTarget, prepare_mcp};
 pub use mcp::types::{
     McpCallResult, McpContent, McpError, McpOptions, McpPrompt, McpPromptArgument, McpResource,

@@ -346,11 +346,19 @@ pub enum McpError {
 }
 
 /// `value` as compact JSON; a value serde cannot write (never for parsed JSON) gives `null`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's list and call methods land next")
+)]
 fn compact<T: serde::Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
 }
 
 /// A block kind this version does not map, keeping its `type` and its JSON.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's list and call methods land next")
+)]
 fn other<T: serde::Serialize>(value: &T, fallback: &str) -> McpContent {
     let json = serde_json::to_value(value).unwrap_or_default();
     let kind = json
@@ -364,6 +372,10 @@ fn other<T: serde::Serialize>(value: &T, fallback: &str) -> McpContent {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's list and call methods land next")
+)]
 pub(crate) fn content_from(block: ContentBlock) -> McpContent {
     match block {
         ContentBlock::Text(t) => McpContent::Text { text: t.text },
@@ -401,6 +413,10 @@ pub(crate) fn content_from(block: ContentBlock) -> McpContent {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session's list and call methods land next")
+)]
 pub(crate) fn call_result_from(result: CallToolResult) -> McpCallResult {
     McpCallResult {
         is_error: result.is_error.unwrap_or(false),
@@ -409,6 +425,7 @@ pub(crate) fn call_result_from(result: CallToolResult) -> McpCallResult {
     }
 }
 
+#[expect(dead_code, reason = "the session's list and call methods land next")]
 pub(crate) fn tool_from(tool: Tool) -> McpTool {
     McpTool {
         name: tool.name.into_owned(),
@@ -418,6 +435,7 @@ pub(crate) fn tool_from(tool: Tool) -> McpTool {
     }
 }
 
+#[expect(dead_code, reason = "the session's list and call methods land next")]
 pub(crate) fn resource_from(resource: Resource) -> McpResource {
     McpResource {
         uri: resource.uri,
@@ -427,6 +445,7 @@ pub(crate) fn resource_from(resource: Resource) -> McpResource {
     }
 }
 
+#[expect(dead_code, reason = "the session's list and call methods land next")]
 pub(crate) fn prompt_from(prompt: Prompt) -> McpPrompt {
     McpPrompt {
         name: prompt.name,

@@ -1,0 +1,134 @@
+//! Connecting an MCP item over streamable HTTP: the server's identity, the opening of the
+//! log, what the client advertises, and the network rules every connect obeys.
+
+use crate::common::mcp::{connect, http_item, mcp_exec, mcp_item, open};
+use crate::common::mcp_server::{McpScript, mcp_server};
+use crate::common::{ROOT, bounded, dead_port};
+use crate::network_support::{custom_proxy, http_proxy, root_with};
+use apinata_core::{
+    ContextOptions, ExecError, ExecOptions, Executor, McpDirection, McpError, McpEventKind,
+};
+use serde_json::json;
+use std::sync::Arc;
+
+#[tokio::test]
+async fn a_connect_reports_the_server_and_logs_the_opening() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    let info = s.server_info();
+    assert_eq!(
+        (info.name.as_str(), info.version.as_str()),
+        ("fixture", "1.2.3")
+    );
+    assert_eq!(info.protocol_version, "2025-11-25");
+    assert_eq!(info.instructions.as_deref(), Some("try add"));
+    let events = s.events_since(0).events;
+    let kinds: Vec<McpEventKind> = events.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            McpEventKind::Connecting,
+            McpEventKind::Sent {
+                method: Some("initialize".to_owned())
+            },
+            McpEventKind::Received { method: None },
+            McpEventKind::Sent {
+                method: Some("notifications/initialized".to_owned())
+            },
+            McpEventKind::Connected,
+        ]
+    );
+    assert_eq!(events[0].data, server.url);
+    assert_eq!(events[1].direction, McpDirection::Outgoing);
+    assert_eq!(events[2].direction, McpDirection::Incoming);
+    assert!(events[2].data.contains("\"fixture\""), "{}", events[2].data);
+    assert_eq!(events[4].data, "fixture 1.2.3");
+}
+
+#[tokio::test]
+async fn the_client_advertises_no_capabilities_and_the_initialize_protocol() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    assert_eq!(
+        *server.seen.client_capabilities.lock().unwrap(),
+        Some(json!({}))
+    );
+    let sent = &s.events_since(0).events[1].data;
+    assert!(
+        sent.contains("\"protocolVersion\":\"2025-11-25\""),
+        "{sent}"
+    );
+}
+
+#[tokio::test]
+async fn the_connect_goes_through_the_collections_proxy() {
+    let server = mcp_server(McpScript::default()).await;
+    let proxy = http_proxy(None).await;
+    let root = root_with(&custom_proxy(
+        "http",
+        "127.0.0.1",
+        &proxy.port.to_string(),
+        None,
+        "",
+    ));
+    let under = format!("  url: \"{}\"\n", server.url);
+    let it = mcp_item(&root, "http", &under, "", ContextOptions::new());
+    let _s = open(&it).await;
+    let line = format!("POST {} HTTP/1.1", server.url);
+    assert!(
+        proxy.seen.lines().contains(&line),
+        "{:?}",
+        proxy.seen.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_host_the_policy_refuses_is_never_dialled() {
+    let exec =
+        Executor::new(ExecOptions::new().host_policy(Arc::new(|_: &str| false))).expect("executor");
+    let it = http_item("http://192.0.2.1/mcp", "", "");
+    let err = connect(&it, &exec).await.expect_err("refused");
+    assert!(
+        matches!(&err, McpError::Exec(ExecError::HostNotAllowed { host, .. }) if host == "192.0.2.1"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_secret_in_the_host_is_refused_before_any_lookup() {
+    let exec =
+        Executor::new(ExecOptions::new().host_policy(Arc::new(|_: &str| true))).expect("executor");
+    let options = ContextOptions::new().sensitive_env_var("host", "s3cr3t-h0st.test");
+    let it = mcp_item(
+        ROOT,
+        "http",
+        "  url: \"http://{{host}}/mcp\"\n",
+        "",
+        options,
+    );
+    let err = connect(&it, &exec).await.expect_err("refused");
+    assert!(
+        matches!(err, McpError::Exec(ExecError::SecretInHost { .. })),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_connect_names_the_url_without_its_userinfo() {
+    let port = dead_port();
+    let it = http_item(
+        &format!("http://ann:s3cr3t-pa55word@127.0.0.1:{port}/mcp"),
+        "",
+        "",
+    );
+    let err = bounded(connect(&it, &mcp_exec()))
+        .await
+        .expect_err("refused");
+    let text = err.to_string();
+    assert!(matches!(err, McpError::Connect { .. }), "{err:?}");
+    assert!(!text.contains("s3cr3t-pa55word"), "{text}");
+    assert!(
+        text.contains(&format!("http://127.0.0.1:{port}/mcp")),
+        "{text}"
+    );
+}

@@ -367,6 +367,7 @@ mod list_items;
 mod load;
 mod mcp_edit;
 mod mcp_load;
+mod mcp_session;
 mod mcp_snapshot;
 mod mcp_target;
 mod mcp_walkers;
