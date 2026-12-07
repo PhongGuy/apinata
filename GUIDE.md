@@ -40,6 +40,7 @@ and a quick start, see the [README](README.md).
   - [Timeouts, streams and body size](#timeouts-streams-and-body-size)
   - [Reading responses](#reading-responses)
 - [Mock server](#mock-server)
+- [Capturing traffic](#capturing-traffic)
 - [Desktop app](#desktop-app)
   - [Team workspaces](#team-workspaces)
 - [Importing and exporting](#importing-and-exporting)
@@ -1548,6 +1549,61 @@ Examples are read once at start, so restart the server to pick up edits. Press
 Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see
 [Desktop app](#desktop-app)).
 
+## Capturing traffic
+
+`apinata capture` runs a recording proxy on your machine, prints what passes
+through and, on Ctrl+C, saves it as a HAR file you can import as a collection.
+It has two modes. As a forward proxy it records plain HTTP; HTTPS passes
+through as a tunnel and is not recorded. As a reverse proxy in front of one API
+(`--upstream`) it records that API in clear, HTTPS included:
+
+```sh
+apinata capture
+apinata capture --upstream https://api.example.com --port 9000
+```
+
+Forward mode: set `http://127.0.0.1:8888` as the client's HTTP proxy. Reverse
+mode: point the client's base URL at the printed address. The first line on
+stdout is `Capturing on http://<addr>`; `--port 0` picks a free port and prints
+it there. The proxy listens on loopback only. `--bind` with an address that is
+not loopback needs `--allow-non-loopback`, and even then only clients on local
+network addresses are served.
+
+Each exchange prints one line, `METHOD URL -> STATUS (N ms)`, followed by
+`: ERROR` when forwarding failed (the status is then 502). A closed tunnel
+prints the bytes it carried and is marked not recorded, and a request the proxy
+refuses, such as one aimed back at the proxy itself, prints `refused PEER:
+REASON`. Warnings go to stderr.
+
+The file is `capture.har` unless `--out` names another. `capture` stops with
+exit code 3 when `--out` exists, unless `--force` replaces it, and it writes an
+empty file at the start so an unwritable path fails at once. The file is
+rewritten at most every 5 seconds while traffic arrives and again on Ctrl+C,
+with mode 0600 on unix. A failed save warns once on stderr and is retried.
+`--insecure` accepts any TLS certificate from the `--upstream` server.
+
+Three caps bound a long capture, each with a warning when it is reached:
+`--body-bytes` (default `1MiB`) cuts each body, `--max-entries` (default 5000)
+stops recording further exchanges, and `--max-bytes` (default `64MiB`) keeps
+later bodies as their size only. Sizes are whole bytes or a whole number with
+`KiB`, `MiB` or `GiB`. Capped exchanges are still forwarded.
+
+Credentials are redacted by name, not by looking at values: authorization and
+cookie headers, credential-named query, form and JSON fields and similar become
+`[redacted]` in the file. A secret under another name is not found, so review
+the file before sharing it.
+
+The last line printed is the next step:
+
+```sh
+apinata import collection capture.har
+```
+
+Every `[redacted]` credential of one kind and host becomes one secret variable
+of the `Capture` environment, with no value in the file. Supply it with
+`--env-var` when you run the imported requests (see
+[Environments and secrets](#environments-and-secrets)).
+
 ## Desktop app
 
 Start `apinata-app`, or pass it one or more collection folders to open. From its menu or command palette you can Open collection,
@@ -1737,8 +1793,9 @@ so. Remove the secrets or fix what it names, save, then choose Retry.
 ## Importing and exporting
 
 Collections come in from Postman v2.0 and v2.1, OpenAPI 3 and Swagger 2.0,
-Insomnia v4 and v5, Thunder Client, Hoppscotch and HAR 1.2 captures. The format
-is detected, or name it with `--from`:
+Insomnia v4 and v5, Thunder Client, Hoppscotch and HAR 1.2 captures (record one
+with [`apinata capture`](#capturing-traffic)). The format is detected, or name
+it with `--from`:
 
 ```sh
 apinata import collection postman.json --into ./collections
