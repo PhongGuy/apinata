@@ -133,15 +133,22 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
     let chosen = chosen_calls(file, &args.call).map_err(usage)?;
     let mcp_target =
         prepare_mcp(file, &target.ctx, collection.root()).map_err(|e| resolve_failure(&e, ""))?;
-    let mut printer = Printer::new(args.json, derived_secrets(&mcp_target.hidden_values()));
+    let mut hidden = mcp_target.hidden_values();
     // Every call resolves before anything connects, so a bad one costs no connection.
     let plan = match plan(file, &target.ctx, args, &chosen) {
         Ok(plan) => plan,
         Err((code, message)) => {
-            printer.note(&format!("error: {message}"));
+            Printer::new(args.json, derived_secrets(&hidden)).note(&format!("error: {message}"));
             return Ok(code);
         }
     };
+    // A server may echo back a secret it was sent as an argument, so those are masked too.
+    hidden.extend(
+        plan.calls
+            .iter()
+            .flat_map(|c| c.outgoing.hidden().iter().cloned()),
+    );
+    let mut printer = Printer::new(args.json, derived_secrets(&hidden));
 
     // A stdio item shows what it would run before the gate, so a refusal says what it refused.
     let mut mcp_options = McpOptions::new();

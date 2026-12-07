@@ -24,7 +24,7 @@ async fn the_peer_serves_its_tools_over_stdio() {
     let names = tokio::time::timeout(Duration::from_secs(30), exchange)
         .await
         .expect("finishes within 30 s");
-    assert_eq!(names, ["add", "fail", "hang", "token"]);
+    assert_eq!(names, ["add", "fail", "hang", "token", "echo"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

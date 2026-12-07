@@ -39,8 +39,9 @@ impl McpOutgoing {
         &self.args_json
     }
 
-    /// The sensitive values expanded into the arguments, for the session log to mask.
-    pub(crate) fn hidden(&self) -> &[String] {
+    /// The sensitive values expanded into the arguments, for the session log and any printed
+    /// output to mask.
+    pub fn hidden(&self) -> &[String] {
         &self.hidden
     }
 }

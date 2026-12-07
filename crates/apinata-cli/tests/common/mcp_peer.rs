@@ -145,7 +145,8 @@ fn tools() -> Vec<Tool> {
         Tool::new("add", "Adds a and b", object(numbers)),
         Tool::new("fail", "Returns a tool error", object(empty.clone())),
         Tool::new("hang", "Never answers", object(empty.clone())),
-        Tool::new("token", "Reports API_TOKEN", object(empty)),
+        Tool::new("token", "Reports API_TOKEN", object(empty.clone())),
+        Tool::new("echo", "Returns its arguments", object(empty)),
     ]
 }
 
@@ -213,6 +214,13 @@ impl ServerHandler for Peer {
                 let token = std::env::var("API_TOKEN").unwrap_or_default();
                 let text = format!("token {token} len={}", token.chars().count());
                 CallToolResult::success(vec![ContentBlock::text(text)])
+            }
+            "echo" => {
+                let echoed = Value::Object(args.clone());
+                let mut result =
+                    CallToolResult::success(vec![ContentBlock::text(echoed.to_string())]);
+                result.structured_content = Some(echoed);
+                result
             }
             other => return Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
         };

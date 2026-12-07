@@ -1,5 +1,6 @@
 //! How `apinata mcp-call` prints a session: lists and call results as text on stdout, the
-//! connect line and failures on stderr, every line masked against the target's secrets.
+//! connect line and failures on stderr, or with `--json` one object per step on stdout. Every
+//! line is masked against the run's secrets.
 
 use std::fmt::Write as _;
 
@@ -8,10 +9,14 @@ use apinata_core::{
     replace_secrets,
 };
 
+use serde::Serialize;
+use serde_json::Value;
+
 use crate::out;
 
-/// Which step failed, for its `error:` line.
-#[derive(Clone, Copy)]
+/// Which step failed, for its `error:` line or object.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Step {
     Tools,
     Resources,
@@ -21,18 +26,27 @@ pub enum Step {
 
 /// The one writer of a run once its target is known.
 pub struct Printer {
+    json: bool,
     secrets: Vec<NamedSecret>,
 }
 
 impl Printer {
-    /// Text output masked against `secrets`. JSON Lines are not printed yet, so `_json` is
-    /// accepted and text is written either way.
-    pub fn new(_json: bool, secrets: Vec<NamedSecret>) -> Printer {
-        Printer { secrets }
+    /// Text output, or JSON Lines when `json` is set, masked against `secrets`.
+    pub fn new(json: bool, secrets: Vec<NamedSecret>) -> Printer {
+        Printer { json, secrets }
     }
 
-    /// The stderr `connected:` line.
+    /// The stderr `connected:` line, or the `server` object.
     pub fn server(&mut self, info: &McpServerInfo) -> std::io::Result<()> {
+        if self.json {
+            return self.object(&Line::Server {
+                name: &info.name,
+                version: &info.version,
+                title: info.title.as_deref(),
+                protocol_version: &info.protocol_version,
+                instructions: info.instructions.as_deref(),
+            });
+        }
         self.note(&format!(
             "connected: {} {} (protocol {})",
             info.name, info.version, info.protocol_version
@@ -41,6 +55,17 @@ impl Printer {
     }
 
     pub fn tools(&mut self, tools: &[McpTool]) -> std::io::Result<()> {
+        if self.json {
+            let tools = tools.iter().map(|t| ToolDto {
+                name: &t.name,
+                title: t.title.as_deref(),
+                description: t.description.as_deref(),
+                input_schema: parsed(&t.input_schema_json),
+            });
+            return self.object(&Line::Tools {
+                tools: tools.collect(),
+            });
+        }
         let rows = tools
             .iter()
             .map(|t| row(&[Some(t.name.as_str()), t.description.as_deref()]));
@@ -48,6 +73,17 @@ impl Printer {
     }
 
     pub fn resources(&mut self, resources: &[McpResource]) -> std::io::Result<()> {
+        if self.json {
+            let resources = resources.iter().map(|r| ResourceDto {
+                uri: &r.uri,
+                name: &r.name,
+                description: r.description.as_deref(),
+                mime_type: r.mime_type.as_deref(),
+            });
+            return self.object(&Line::Resources {
+                resources: resources.collect(),
+            });
+        }
         let rows = resources.iter().map(|r| {
             row(&[
                 Some(r.uri.as_str()),
@@ -59,6 +95,22 @@ impl Printer {
     }
 
     pub fn prompts(&mut self, prompts: &[McpPrompt]) -> std::io::Result<()> {
+        if self.json {
+            let prompts = prompts.iter().map(|p| PromptDto {
+                name: &p.name,
+                description: p.description.as_deref(),
+                arguments: (p.arguments.iter())
+                    .map(|a| PromptArgumentDto {
+                        name: &a.name,
+                        description: a.description.as_deref(),
+                        required: a.required,
+                    })
+                    .collect(),
+            });
+            return self.object(&Line::Prompts {
+                prompts: prompts.collect(),
+            });
+        }
         let rows = prompts
             .iter()
             .map(|p| row(&[Some(p.name.as_str()), p.description.as_deref()]));
@@ -66,13 +118,22 @@ impl Printer {
     }
 
     /// A call's header, its blocks and its structured output; a tool error also says so on
-    /// stderr.
+    /// stderr. In JSON a tool error is only its `result` object's `is_error`.
     pub fn result(
         &mut self,
         title: Option<&str>,
         tool: &str,
         result: &McpCallResult,
     ) -> std::io::Result<()> {
+        if self.json {
+            return self.object(&Line::Result {
+                title,
+                tool,
+                is_error: result.is_error,
+                content: result.content.iter().map(content).collect(),
+                structured: result.structured_json.as_deref().map(parsed),
+            });
+        }
         let mut text = match title {
             Some(title) => format!("# {title} (tool {tool})\n"),
             None => format!("# tool {tool}\n"),
@@ -123,7 +184,7 @@ impl Printer {
         Ok(())
     }
 
-    /// The stderr `error:` line for a failed list or call.
+    /// The stderr `error:` line, or the `error` object, for a failed list or call.
     pub fn step_error(
         &mut self,
         step: Step,
@@ -131,6 +192,14 @@ impl Printer {
         tool: Option<&str>,
         message: &str,
     ) -> std::io::Result<()> {
+        if self.json {
+            return self.object(&Line::Error {
+                step,
+                title,
+                tool,
+                message,
+            });
+        }
         let what = match step {
             Step::Tools => "listing tools".to_owned(),
             Step::Resources => "listing resources".to_owned(),
@@ -158,6 +227,13 @@ impl Printer {
         self.stdout(&text)
     }
 
+    /// One object as a line; masking the serialized text keeps it valid JSON, since a secret's
+    /// JSON-escaped form is replaced whole.
+    fn object(&self, line: &Line) -> std::io::Result<()> {
+        let text = serde_json::to_string(line).map_err(std::io::Error::other)?;
+        self.stdout(&format!("{text}\n"))
+    }
+
     fn stdout(&self, text: &str) -> std::io::Result<()> {
         out::try_write(format_args!("{}", replace_secrets(text, &self.secrets)))
     }
@@ -175,4 +251,130 @@ fn push_line(text: &mut String, body: &str) {
     if !body.ends_with('\n') {
         text.push('\n');
     }
+}
+
+/// One JSON Lines object, tagged by `type`; absent options serialize as `null`.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Line<'a> {
+    Server {
+        name: &'a str,
+        version: &'a str,
+        title: Option<&'a str>,
+        protocol_version: &'a str,
+        instructions: Option<&'a str>,
+    },
+    Tools {
+        tools: Vec<ToolDto<'a>>,
+    },
+    Resources {
+        resources: Vec<ResourceDto<'a>>,
+    },
+    Prompts {
+        prompts: Vec<PromptDto<'a>>,
+    },
+    Result {
+        title: Option<&'a str>,
+        tool: &'a str,
+        is_error: bool,
+        content: Vec<ContentDto<'a>>,
+        structured: Option<Value>,
+    },
+    Error {
+        step: Step,
+        title: Option<&'a str>,
+        tool: Option<&'a str>,
+        message: &'a str,
+    },
+}
+
+#[derive(Serialize)]
+struct ToolDto<'a> {
+    name: &'a str,
+    title: Option<&'a str>,
+    description: Option<&'a str>,
+    input_schema: Value,
+}
+
+#[derive(Serialize)]
+struct ResourceDto<'a> {
+    uri: &'a str,
+    name: &'a str,
+    description: Option<&'a str>,
+    mime_type: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct PromptDto<'a> {
+    name: &'a str,
+    description: Option<&'a str>,
+    arguments: Vec<PromptArgumentDto<'a>>,
+}
+
+#[derive(Serialize)]
+struct PromptArgumentDto<'a> {
+    name: &'a str,
+    description: Option<&'a str>,
+    required: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentDto<'a> {
+    Text {
+        text: &'a str,
+    },
+    Image {
+        mime_type: &'a str,
+        data: &'a str,
+    },
+    Audio {
+        mime_type: &'a str,
+        data: &'a str,
+    },
+    Resource {
+        uri: &'a str,
+        mime_type: Option<&'a str>,
+        text: Option<&'a str>,
+    },
+    ResourceLink {
+        uri: &'a str,
+        name: &'a str,
+    },
+    Other {
+        kind: &'a str,
+        json: Value,
+    },
+}
+
+fn content(block: &McpContent) -> ContentDto<'_> {
+    match block {
+        McpContent::Text { text } => ContentDto::Text { text },
+        McpContent::Image { mime_type, data } => ContentDto::Image { mime_type, data },
+        McpContent::Audio { mime_type, data } => ContentDto::Audio { mime_type, data },
+        McpContent::Resource {
+            uri,
+            mime_type,
+            text,
+        } => ContentDto::Resource {
+            uri,
+            mime_type: mime_type.as_deref(),
+            text: text.as_deref(),
+        },
+        McpContent::ResourceLink { uri, name } => ContentDto::ResourceLink { uri, name },
+        McpContent::Other { kind, json } => ContentDto::Other {
+            kind,
+            json: parsed(json),
+        },
+        // A block kind added to core later still prints something rather than nothing.
+        _ => ContentDto::Other {
+            kind: "unknown",
+            json: Value::Null,
+        },
+    }
+}
+
+/// `text` as parsed JSON, or as a string when it does not parse.
+fn parsed(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }
