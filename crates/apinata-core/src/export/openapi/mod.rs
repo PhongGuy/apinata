@@ -15,7 +15,7 @@ use crate::Collection;
 use crate::collection::Folder;
 use crate::edit::KeyValue;
 use crate::js::script_code;
-use crate::request::{RequestFile, RequestKind};
+use crate::request::RequestFile;
 use crate::resolve::HeaderSource;
 use crate::script::ScriptPhase;
 use crate::sequence::sort_by_name_then_seq;
@@ -191,9 +191,9 @@ impl Walker<'_> {
             self.folder(sub, &path, tag.or(Some(sub)));
         }
         for req in folder.requests() {
-            if req.kind() == RequestKind::Websocket {
+            if req.kind().is_socket() {
                 self.notes
-                    .push(super::skipped_item_note(trail, req.name(), "websocket"));
+                    .push(super::skipped_item_note(trail, req.name(), req.root_key()));
                 continue;
             }
             let path = [trail, &[req.name()]].concat();

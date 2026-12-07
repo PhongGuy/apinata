@@ -751,25 +751,25 @@ pub fn prepare(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest, R
 }
 
 fn prepare_plain(req: &RequestFile, ctx: &VarContext) -> Result<PreparedRequest, ResolveError> {
-    if req.kind() == RequestKind::Websocket {
+    if req.kind().is_socket() {
         return Err(ResolveError::UnsupportedKind { kind: req.kind() });
     }
     prepare_unchecked(req, ctx)
 }
 
-/// [`prepare`] without the kind refusal. A WebSocket item is prepared as a bodyless `GET` whose
+/// [`prepare`] without the kind refusal. A socket item is prepared as a bodyless `GET` whose
 /// URL never passes through `encodeUrl`.
 pub(crate) fn prepare_unchecked(
     req: &RequestFile,
     ctx: &VarContext,
 ) -> Result<PreparedRequest, ResolveError> {
-    let websocket = req.kind() == RequestKind::Websocket;
+    let socket = req.kind().is_socket();
     let defaults = ctx.defaults_for(req);
     // Auth and body kinds are checked before anything is interpolated, so they fail first.
     let auth = effective_auth(req.document().get(&[req.root_key(), "auth"]), &defaults)?.cloned();
     let body = match req.kind() {
         RequestKind::Graphql => graphql_spec(req.document().get(&[req.root_key(), "body"])),
-        RequestKind::Websocket => BodySpec::None,
+        RequestKind::Websocket | RequestKind::SocketIo => BodySpec::None,
         RequestKind::Http => body_spec(req.document().get(&[req.root_key(), "body"]))?,
     };
     let raw = raw_headers(req, &defaults);
@@ -782,7 +782,7 @@ pub(crate) fn prepare_unchecked(
     Ok(PreparedRequest {
         req: req.clone(),
         // The method is sent as written, uppercased, and never interpolated, as axios does.
-        method: if websocket {
+        method: if socket {
             "GET".to_owned()
         } else {
             req.method().to_ascii_uppercase()
@@ -794,7 +794,7 @@ pub(crate) fn prepare_unchecked(
         auth,
         body,
         settings: settings(settings_block, ctx.default_timeout()),
-        has_settings_block: !websocket && matches!(settings_block, Some(Value::Mapping(_))),
+        has_settings_block: !socket && matches!(settings_block, Some(Value::Mapping(_))),
     })
 }
 
@@ -858,7 +858,7 @@ pub fn resolve_prepared(
             .filter(|from_end| *from_end > tail_cut)
             .map(|from_end| from_end - tail_cut)
             .collect();
-        let url_text = if req.kind() == RequestKind::Websocket {
+        let url_text = if req.kind().is_socket() {
             ws_scheme(url)?
         } else {
             with_scheme(url)

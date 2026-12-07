@@ -54,6 +54,8 @@ pub enum RowKind {
 pub enum Unsupported {
     /// A `grpc` request.
     Grpc,
+    /// A `socketio` request.
+    SocketIo,
 }
 
 impl Unsupported {
@@ -61,6 +63,7 @@ impl Unsupported {
     pub fn from_type(kind: &str) -> Option<Self> {
         match kind {
             "grpc" => Some(Unsupported::Grpc),
+            "socketio" => Some(Unsupported::SocketIo),
             _ => None,
         }
     }
@@ -69,6 +72,7 @@ impl Unsupported {
     pub fn tag(self) -> &'static str {
         match self {
             Unsupported::Grpc => "gRPC",
+            Unsupported::SocketIo => "SIO",
         }
     }
 
@@ -76,6 +80,7 @@ impl Unsupported {
     pub fn kind_name(self) -> &'static str {
         match self {
             Unsupported::Grpc => "gRPC",
+            Unsupported::SocketIo => "Socket.IO",
         }
     }
 
@@ -89,6 +94,9 @@ impl Unsupported {
     pub fn notice(self) -> &'static str {
         match self {
             Unsupported::Grpc => "gRPC requests cannot be sent yet. The file is kept as it is.",
+            Unsupported::SocketIo => {
+                "Socket.IO requests cannot be sent yet. The file is kept as it is."
+            }
         }
     }
 }
@@ -637,6 +645,22 @@ impl Walk<'_> {
                     });
                     self.folders.insert(path, view);
                     self.folder(sub, depth + 1);
+                }
+                // A Socket.IO request lists as a row that cannot be opened yet, with no view.
+                Sibling::Request(request) if request.kind() == RequestKind::SocketIo => {
+                    self.rows.push(Row {
+                        disk: mark(
+                            self.changed,
+                            &Target::Request(path.clone()),
+                            request.disk_state().into(),
+                        ),
+                        path,
+                        kind: RowKind::Opaque,
+                        name: request.name().to_owned(),
+                        depth,
+                        dirty: request.is_dirty(),
+                        unsupported: Some(Unsupported::SocketIo),
+                    });
                 }
                 Sibling::Request(request) => {
                     let view = self.request(&path, request);

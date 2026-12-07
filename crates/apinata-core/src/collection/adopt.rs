@@ -61,7 +61,10 @@ impl Collection {
         };
         let doc = Document::parse(&full, bytes.to_vec()).map_err(unreadable)?;
         let typed = doc.get(&["info", "type"]).map(|t| t.as_str());
-        if !matches!(typed, None | Some(Some("http" | "graphql" | "websocket"))) {
+        if !matches!(
+            typed,
+            None | Some(Some("http" | "graphql" | "websocket" | "socketio"))
+        ) {
             return Err(AdoptError::NotARequest);
         }
         let mut copy = RequestFile::checked(doc)

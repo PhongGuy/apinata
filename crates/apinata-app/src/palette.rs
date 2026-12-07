@@ -1069,7 +1069,7 @@ fn availability_now(
         request_tab: tabs.is_none_or(|t| t.request_tab),
         has_response: tabs.is_none_or(|t| t.has_response),
         request_target: match tree_request {
-            Some(kind) => kind != RequestKind::Websocket,
+            Some(kind) => !kind.is_socket(),
             None => tabs.is_none_or(|t| t.code_target),
         },
         to_graphql: match tree_request {

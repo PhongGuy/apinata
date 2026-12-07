@@ -923,11 +923,11 @@ impl Sidebar {
             return cx.propagate();
         };
         // A conversion to the kind the request already has does nothing, and a WebSocket
-        // request has no curl or code, so those are refused without an error.
+        // or Socket.IO request has no curl or code, so those are refused without an error.
         let converts = match entry {
             MenuEntry::ConvertToGraphql => kind == RequestKind::Http,
             MenuEntry::ConvertToHttp => kind == RequestKind::Graphql,
-            MenuEntry::CopyAsCurl | MenuEntry::GenerateCode => kind != RequestKind::Websocket,
+            MenuEntry::CopyAsCurl | MenuEntry::GenerateCode => !kind.is_socket(),
             _ => true,
         };
         if !converts {

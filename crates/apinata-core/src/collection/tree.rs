@@ -252,6 +252,19 @@ pub(crate) fn new_request_root(name: &str, seq: u64, kind: RequestKind) -> Mappi
     let (key, method) = match kind {
         RequestKind::Graphql => ("graphql", "POST"),
         RequestKind::Http => ("http", "GET"),
+        // A new Socket.IO request holds a URL and inherited auth, no message and no settings.
+        RequestKind::SocketIo => {
+            return mapping(vec![
+                info("socketio"),
+                (
+                    "socketio",
+                    Value::Mapping(mapping(vec![
+                        ("url", "".into()),
+                        ("auth", "inherit".into()),
+                    ])),
+                ),
+            ]);
+        }
         // A new WebSocket request holds one empty JSON message and no settings.
         RequestKind::Websocket => {
             let message = mapping(vec![
@@ -438,6 +451,7 @@ impl Collection {
                 RequestKind::Graphql => "graphql",
                 RequestKind::Http => "http",
                 RequestKind::Websocket => "websocket",
+                RequestKind::SocketIo => "socketio",
             };
             set_value(&mut root, &[key, "url"], Value::String(url), &[]);
         }

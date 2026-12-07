@@ -23,7 +23,7 @@ pub(crate) struct NameArgs {
     pub name: String,
 }
 
-/// The HTTP or GraphQL request file at `raw` as a document. Another opaque item is refused by
+/// The request file of any kind at `raw` as a document. Another opaque item is refused by
 /// kind, so the agent learns which tools can still act on it.
 pub(crate) fn request(c: &Collection, raw: &str) -> Result<RequestDoc, String> {
     let path = ItemPath::new(raw).ok_or_else(|| format!("invalid item path: {raw}"))?;

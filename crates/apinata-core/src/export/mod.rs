@@ -28,6 +28,7 @@ pub use write::{WriteError, write_atomic};
 fn item_kind_label(kind: &str) -> &str {
     match kind {
         "websocket" => "WebSocket",
+        "socketio" => "Socket.IO",
         "grpc" => "gRPC",
         other => other,
     }

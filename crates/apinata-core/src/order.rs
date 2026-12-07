@@ -7,6 +7,7 @@ pub(crate) const TOP: &[&str] = &[
     "http",
     "graphql",
     "websocket",
+    "socketio",
     "runtime",
     "settings",
     "examples",
@@ -22,6 +23,23 @@ pub(crate) const HTTP: &[&str] = &["method", "url", "headers", "params", "body",
 
 /// Keys of `websocket`.
 pub(crate) const WEBSOCKET: &[&str] = &["url", "headers", "message", "auth"];
+
+/// Keys of `socketio`.
+pub(crate) const SOCKETIO: &[&str] = &[
+    "url",
+    "path",
+    "namespace",
+    "headers",
+    "auth",
+    "connectAuth",
+    "message",
+];
+
+/// Keys of `settings` in a Socket.IO request.
+pub(crate) const SIO_SETTINGS: &[&str] = &["timeout", "ackTimeout"];
+
+/// Keys of one entry of a Socket.IO `message` list.
+pub(crate) const SIO_MESSAGE_ENTRY: &[&str] = &["title", "selected", "event", "args", "ack"];
 
 /// Keys of `settings` in a WebSocket request.
 pub(crate) const WS_SETTINGS: &[&str] = &["timeout", "keepAliveInterval"];
@@ -57,6 +75,7 @@ pub(crate) fn children_of(key: &str) -> &'static [&'static str] {
         "info" => INFO,
         "http" | "graphql" => HTTP,
         "websocket" => WEBSOCKET,
+        "socketio" => SOCKETIO,
         "runtime" => RUNTIME,
         "settings" => SETTINGS,
         _ => &[],
@@ -75,6 +94,7 @@ mod tests {
         assert_eq!(children_of("http"), HTTP);
         assert_eq!(children_of("graphql"), HTTP);
         assert_eq!(children_of("websocket"), WEBSOCKET);
+        assert_eq!(children_of("socketio"), SOCKETIO);
         assert!(children_of("docs").is_empty());
     }
 
@@ -85,6 +105,7 @@ mod tests {
             "http",
             "graphql",
             "websocket",
+            "socketio",
             "runtime",
             "settings",
         ] {

@@ -308,10 +308,11 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
 pub fn for_request_kind(entry: MenuEntry, kind: RequestKind) -> Option<MenuEntry> {
     match (entry, kind) {
         (MenuEntry::ConvertToGraphql, RequestKind::Graphql) => Some(MenuEntry::ConvertToHttp),
-        (
-            MenuEntry::ConvertToGraphql | MenuEntry::CopyAsCurl | MenuEntry::GenerateCode,
-            RequestKind::Websocket,
-        ) => None,
+        (MenuEntry::ConvertToGraphql | MenuEntry::CopyAsCurl | MenuEntry::GenerateCode, kind)
+            if kind.is_socket() =>
+        {
+            None
+        }
         _ => Some(entry),
     }
 }

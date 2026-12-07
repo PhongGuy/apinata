@@ -1811,10 +1811,18 @@ impl ApinataServer {
                 Ok((ctx, send::request_file(c, &args.path)?))
             })
             .await?;
-        if file.kind() == RequestKind::Websocket {
-            return Err(format!(
-                "`{item}` is a WebSocket request; open it with ws_exchange; nothing was sent"
-            ));
+        match file.kind() {
+            RequestKind::Websocket => {
+                return Err(format!(
+                    "`{item}` is a WebSocket request; open it with ws_exchange; nothing was sent"
+                ));
+            }
+            RequestKind::SocketIo => {
+                return Err(format!(
+                    "`{item}` is a Socket.IO request; Socket.IO requests cannot be sent yet; nothing was sent"
+                ));
+            }
+            _ => {}
         }
         self.trust.refresh();
         // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
