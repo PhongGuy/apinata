@@ -169,7 +169,10 @@ impl ServerHandler for Fixture {
                 let sampling = ask(&context, json!({"method": "sampling/createMessage", "params": {"messages": [{"role": "user", "content": {"type": "text", "text": "hi"}}], "maxTokens": 5}})).await;
                 let roots = ask(&context, json!({"method": "roots/list"})).await;
                 let elicit = ask(&context, json!({"method": "elicitation/create", "params": {"mode": "form", "message": "name?", "requestedSchema": {"type": "object", "properties": {}}}})).await;
-                let text = format!("sampling:{sampling} roots:{roots} elicitation:{elicit}");
+                let custom = ask(&context, json!({"method": "x-vendor/ping"})).await;
+                let text = format!(
+                    "sampling:{sampling} roots:{roots} elicitation:{elicit} custom:{custom}"
+                );
                 CallToolResult::success(vec![ContentBlock::text(text)])
             }
             "whoami" => {

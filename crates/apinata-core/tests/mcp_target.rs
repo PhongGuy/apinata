@@ -10,6 +10,7 @@ use std::time::Duration;
 
 fn header<'a>(item: &'a apinata_core::McpTarget, name: &str) -> Option<&'a str> {
     item.request()
+        .expect("http")
         .headers()
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -29,8 +30,8 @@ fn url_headers_and_bearer_auth_resolve_with_variables() {
         .sensitive_env_var("token", "s3cr3t-t0ken-value");
     let it = mcp_item(ROOT, "http", under, "", options);
     let t = prepare(&it).expect("resolves");
-    assert_eq!(t.url(), "http://127.0.0.1:9/mcp");
-    assert_eq!(t.request().url(), "http://127.0.0.1:9/mcp");
+    assert_eq!(t.url().expect("http"), "http://127.0.0.1:9/mcp");
+    assert_eq!(t.request().expect("http").url(), "http://127.0.0.1:9/mcp");
     assert_eq!(header(&t, "x-team"), Some("core"));
     assert_eq!(
         header(&t, "authorization"),
@@ -103,23 +104,20 @@ fn the_shown_url_drops_userinfo() {
         "",
     ))
     .expect("resolves");
-    assert!(!t.url().contains("s3cr3t-pa55word"), "{}", t.url());
-    assert!(!t.url().contains("ann@"), "{}", t.url());
+    assert!(
+        !t.url().expect("http").contains("s3cr3t-pa55word"),
+        "{}",
+        t.url().expect("http")
+    );
+    assert!(
+        !t.url().expect("http").contains("ann@"),
+        "{}",
+        t.url().expect("http")
+    );
 }
 
 #[test]
-fn stdio_a_missing_transport_and_other_kinds_are_refused() {
-    let it = mcp_item(
-        ROOT,
-        "stdio",
-        "  command: node\n",
-        "",
-        ContextOptions::new(),
-    );
-    let err = prepare(&it).expect_err("refused");
-    assert_eq!(err, ResolveError::McpStdioUnsupported);
-    assert_eq!(err.to_string(), "stdio MCP servers are not supported yet");
-
+fn a_missing_transport_and_other_kinds_are_refused() {
     let it = mcp_item(ROOT, "carrier-pigeon", "", "", ContextOptions::new());
     assert_eq!(
         prepare(&it).expect_err("refused"),

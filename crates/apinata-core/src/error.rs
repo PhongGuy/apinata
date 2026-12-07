@@ -177,9 +177,30 @@ pub enum ResolveError {
     /// The MCP item's transport is missing or neither `stdio` nor `http`.
     #[error("the MCP request names no transport; set `transport` to `stdio` or `http`")]
     McpNoTransport,
-    /// The MCP item runs a local server over stdio, which cannot be opened yet.
-    #[error("stdio MCP servers are not supported yet")]
-    McpStdioUnsupported,
+    /// The stdio MCP item's command is empty once resolved.
+    #[error("the MCP request names no command to run")]
+    McpNoCommand,
+    /// A stdio MCP item's command, an argument or the working directory reads a secret, which
+    /// would show on the process's command line; secrets may only reach the child through env.
+    #[error("the MCP {field} reads a secret variable; secrets may only feed env values")]
+    McpSecretInLaunch {
+        /// `command`, `argument N` (1-based) or `working directory`.
+        field: String,
+    },
+    /// A stdio MCP item's env row has a name no process environment can hold.
+    #[error("the MCP env name {name:?} is empty or contains `=` or a NUL character")]
+    McpEnvName {
+        /// The name as written.
+        name: String,
+    },
+    /// The stdio MCP item's working directory does not exist or cannot be resolved.
+    #[error("the MCP working directory {path} cannot be used: {message}")]
+    McpCwd {
+        /// The directory as resolved, before joining it to the collection root.
+        path: String,
+        /// Why it cannot be used.
+        message: String,
+    },
     /// No saved WebSocket message sits at this index.
     #[error("there is no message at index {index}")]
     NoMessage {

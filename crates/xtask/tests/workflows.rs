@@ -999,8 +999,8 @@ fn macos_clippy_runs_on_every_push_and_pull_request() {
 
 #[test]
 fn windows_runs_on_every_push_and_pull_request() {
-    // The git stop and script file access rest on Windows path and handle rules, so a real
-    // Windows machine proves them on every change, as a required check.
+    // The git stop, script file access and MCP child processes rest on Windows path, handle and
+    // process rules, so a real Windows machine proves them on every change, as a required check.
     let ci = load("ci.yml");
     let job = &ci["jobs"]["windows"];
     assert_eq!(str_of(&job["runs-on"]), "windows-latest");
@@ -1018,7 +1018,11 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --lib script::fs_scope::",
             "cargo test -p apinata-core --locked --test integration script_fs::",
             "cargo test -p apinata-core --locked --test integration script_fs_rules::",
-            "cargo test -p apinata-core --locked --test integration script_trust::"
+            "cargo test -p apinata-core --locked --test integration script_trust::",
+            "cargo test -p apinata-core --locked --lib mcp::",
+            "cargo test -p apinata-core --locked --test integration mcp_consent::",
+            "cargo test -p apinata-core --locked --test integration mcp_stdio::",
+            "cargo test -p apinata-core --locked --test integration mcp_child::"
         ]
     );
 }

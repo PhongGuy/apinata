@@ -1,7 +1,9 @@
 //! MCP items: the connect target, the session, its public types and its masked event log.
 
+pub(crate) mod child;
 pub(crate) mod client;
 pub(crate) mod event;
+pub(crate) mod launch;
 pub(crate) mod session;
 pub(crate) mod target;
 pub(crate) mod types;

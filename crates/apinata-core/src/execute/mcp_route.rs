@@ -121,7 +121,7 @@ mod tests {
     async fn a_refused_host_fails_before_any_client_exists() {
         let (_dir, t) = request("", "http://192.0.2.1/mcp", ContextOptions::new());
         let err = policy(false)
-            .mcp_client(t.request())
+            .mcp_client(t.request().expect("http"))
             .await
             .expect_err("refused");
         assert!(
@@ -135,7 +135,7 @@ mod tests {
         let options = ContextOptions::new().sensitive_env_var("host", "s3cr3t-h0st.test");
         let (_dir, t) = request("", "http://{{host}}/mcp", options);
         let err = policy(true)
-            .mcp_client(t.request())
+            .mcp_client(t.request().expect("http"))
             .await
             .expect_err("refused");
         assert!(matches!(err, ExecError::SecretInHost { .. }), "{err:?}");
@@ -168,8 +168,15 @@ mod tests {
             ExecOptions::new().network(NetworkSettings::new().proxy(GlobalProxy::Off)),
         )
         .expect("executor");
-        let client = exec.mcp_client(t.request()).await.expect("client");
-        let reply = client.get(t.request().url()).send().await.expect("proxied");
+        let client = exec
+            .mcp_client(t.request().expect("http"))
+            .await
+            .expect("client");
+        let reply = client
+            .get(t.request().expect("http").url())
+            .send()
+            .await
+            .expect("proxied");
         assert_eq!(reply.status().as_u16(), 204);
         let head = seen.lock().expect("lock").clone();
         assert!(

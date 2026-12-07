@@ -1,4 +1,4 @@
-//! An open MCP session and how one is opened over streamable HTTP.
+//! An open MCP session and how one is opened, over streamable HTTP or a consented child.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,10 +13,12 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{RoleClient, ServiceExt as _};
 use tokio::time::Instant;
 
+use super::child::{ChildGuard, GRACE, spawn};
 use super::client::{
     Logged, Probe, Refuser, Startup, classify_connect, legacy_sse, map_service_error,
 };
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
+use super::launch::{McpLaunch, process_key};
 use super::target::McpTarget;
 use super::types::{
     McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
@@ -49,6 +51,8 @@ pub struct McpSession {
     call_timeout: Duration,
     log: Arc<McpLog>,
     info: McpServerInfo,
+    // Declared after the service so the service drops first; dropping it kills a stdio child.
+    child: std::sync::Mutex<Option<ChildGuard>>,
 }
 
 impl std::fmt::Debug for McpSession {
@@ -118,8 +122,8 @@ impl McpSession {
         Ok(call_result_from(result))
     }
 
-    /// Ends the session, waiting at most the call timeout for it to wind down; a second call
-    /// does nothing.
+    /// Ends the session, waiting at most the call timeout for it to wind down; a stdio child
+    /// then gets 2 s to exit before its group is killed. A second call does nothing.
     pub async fn close(&self) {
         let mut service = self.service.lock().await;
         if let Some(mut running) = service.take() {
@@ -129,6 +133,16 @@ impl McpSession {
             self.log
                 .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
             let _ = running.close_with_timeout(self.call_timeout).await;
+            // A stdio child gets a bounded chance to exit once its input ends; the guard is
+            // taken out first so no lock is held while it winds down.
+            let guard = self
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(guard) = guard {
+                guard.shutdown().await;
+            }
         }
     }
 
@@ -184,8 +198,16 @@ impl Executor {
         target: &McpTarget,
         options: McpOptions,
     ) -> Result<McpSession, McpError> {
+        if let Some(launch) = target.launch() {
+            return connect_stdio(target, launch, options).await;
+        }
+        let (Some(request), Some(url)) = (target.request(), target.url()) else {
+            return Err(McpError::Exec(ExecError::InvalidRequest {
+                message: "the MCP target has no endpoint".into(),
+            }));
+        };
         let deadline = Instant::now() + target.connect_timeout();
-        let rows = target.request().headers();
+        let rows = request.headers();
         if let Some((name, _)) = rows
             .iter()
             .find(|(n, _)| RESERVED.iter().any(|r| n.eq_ignore_ascii_case(r)))
@@ -207,12 +229,12 @@ impl Executor {
         log.record(
             McpDirection::Info,
             McpEventKind::Connecting,
-            target.url().to_owned(),
+            url.to_owned(),
             0,
         );
-        let client = self.mcp_client(target.request()).await?;
+        let client = self.mcp_client(request).await?;
         let headers = transport_headers(rows)?;
-        let config = StreamableHttpClientTransportConfig::with_uri(target.request().url())
+        let config = StreamableHttpClientTransportConfig::with_uri(request.url())
             .custom_headers(headers.clone())
             .max_json_response_size(MAX_MESSAGE)
             .max_sse_event_size(MAX_MESSAGE)
@@ -228,18 +250,17 @@ impl Executor {
             Ok(Ok(service)) => service,
             // A refusal that an HTTP+SSE server would give is probed for that server with
             // whatever is left of the same deadline.
-            Ok(Err(e)) => match classify_connect(&e, target.url(), &log.mask()) {
+            Ok(Err(e)) => match classify_connect(&e, url, &log.mask()) {
                 Startup::Failed(err) => return Err(err),
                 Startup::MaybeLegacy(message) => {
                     let headers = headers.into_iter().collect();
                     return Err(
-                        match legacy_sse(&client, target.request().url(), &headers, deadline).await
-                        {
+                        match legacy_sse(&client, request.url(), &headers, deadline).await {
                             Probe::Legacy => McpError::LegacySse {
-                                url: target.url().to_owned(),
+                                url: url.to_owned(),
                             },
                             Probe::NotLegacy => McpError::Connect {
-                                url: target.url().to_owned(),
+                                url: url.to_owned(),
                                 message,
                             },
                             Probe::OutOfTime => timed_out(),
@@ -248,6 +269,71 @@ impl Executor {
                 }
             },
         };
+        Ok(McpSession::started(service, target, log, None))
+    }
+}
+
+/// Opens a session to a stdio server. The consent gate comes before anything else, so a
+/// command line nobody approved never runs; a failed or late initialize drops the guard,
+/// which kills the child, and a child that exited first is reported with its stderr.
+async fn connect_stdio(
+    target: &McpTarget,
+    launch: &McpLaunch,
+    options: McpOptions,
+) -> Result<McpSession, McpError> {
+    // Without a process key no consent can be checked, so the reason is said instead.
+    process_key().map_err(|message| McpError::NoLaunchKey { message })?;
+    if !options.consent.as_ref().is_some_and(|c| c.matches(target)) {
+        return Err(McpError::ConsentRequired {
+            program: launch.program().to_owned(),
+        });
+    }
+    let log = Arc::new(McpLog::new(options.max_events, options.max_bytes));
+    // Learned before the spawn so the child's very first stdout line is already masked.
+    log.learn(&target.hidden_values());
+    log.record(
+        McpDirection::Info,
+        McpEventKind::Connecting,
+        launch.program().to_owned(),
+        0,
+    );
+    let (transport, mut guard) = spawn(launch, Arc::clone(&log))?;
+    let logged = Logged::new(transport, Arc::clone(&log));
+    let refuser = Refuser::new(Arc::clone(&log));
+    let service = match tokio::time::timeout(target.connect_timeout(), refuser.serve(logged)).await
+    {
+        Ok(Ok(service)) => service,
+        // A server that died explains itself better through its status and stderr than
+        // through the closed pipe rmcp saw.
+        Ok(Err(e)) => {
+            return Err(match guard.exit_status(GRACE).await {
+                Some(status) => McpError::Exited {
+                    status: status.to_string(),
+                    stderr: log.mask().redact(&guard.stderr_tail().await.join("\n")),
+                },
+                None => McpError::Connect {
+                    url: launch.program().to_owned(),
+                    message: log.mask().redact(&e.to_string()),
+                },
+            });
+        }
+        Err(_) => {
+            return Err(McpError::TimedOut {
+                ms: u64::try_from(target.connect_timeout().as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+    };
+    Ok(McpSession::started(service, target, log, Some(guard)))
+}
+
+impl McpSession {
+    /// The session around an initialized service, logging that it connected.
+    fn started(
+        service: RunningService<RoleClient, Refuser>,
+        target: &McpTarget,
+        log: Arc<McpLog>,
+        child: Option<ChildGuard>,
+    ) -> McpSession {
         let info = match service.peer_info() {
             Some(peer) => {
                 let (name, version, title) = match &peer.server_info {
@@ -270,13 +356,14 @@ impl Executor {
             format!("{} {}", info.name, info.version),
             0,
         );
-        Ok(McpSession {
+        McpSession {
             peer: service.peer().clone(),
             service: tokio::sync::Mutex::new(Some(service)),
             closed: AtomicBool::new(false),
             call_timeout: target.call_timeout(),
             log,
             info,
-        })
+            child: std::sync::Mutex::new(child),
+        }
     }
 }

@@ -171,11 +171,16 @@ async fn sampling_roots_and_elicitation_get_method_not_found() {
     assert_eq!(
         r.content,
         vec![McpContent::Text {
-            text: "sampling:-32601 roots:-32601 elicitation:-32601".to_owned()
+            text: "sampling:-32601 roots:-32601 elicitation:-32601 custom:-32601".to_owned()
         }]
     );
     let events = s.events_since(0).events;
-    for method in ["sampling/createMessage", "roots/list", "elicitation/create"] {
+    for method in [
+        "sampling/createMessage",
+        "roots/list",
+        "elicitation/create",
+        "x-vendor/ping",
+    ] {
         let refused = McpEventKind::Refused {
             method: method.to_owned(),
         };
