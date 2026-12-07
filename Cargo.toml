@@ -50,8 +50,13 @@ http-body-util = "0.1"
 # gRPC: tonic's client core over the reqwest hop loop, prost-reflect for dynamic messages.
 tonic = { version = "=0.14.9", default-features = false }
 tonic-prost = "=0.14.9"
+# The reflection messages; the server half is for tests only.
+tonic-reflection = { version = "=0.14.9", default-features = false }
 prost = { version = "=0.14.6", default-features = false, features = ["std"] }
 prost-reflect = { version = "=0.16.5", features = ["serde"] }
+# Compiles .proto files in-process; miette reads its error spans.
+protox = "=0.10.0"
+miette = { version = "=7.6.0", default-features = false }
 sync_wrapper = "1.0.2"
 http-body = "1"
 # SHA-1 and 3DES open older openssl keys; export picks its scheme itself and never uses them.
