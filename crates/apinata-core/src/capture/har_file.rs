@@ -21,12 +21,18 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Writes the recorder's HAR to `path` in its write turn, built only once the turn is held.
+pub(crate) fn save(recorder: &Recorder, path: &Path) -> std::io::Result<()> {
+    let _turn = recorder.write_turn();
+    write_private(path, recorder.har().as_bytes())
+}
+
 /// Every `every`, when something was recorded since the last write, rewrites `path`.
 /// A failed write marks the recorder dirty again so the next round retries.
 pub(crate) async fn autosave(recorder: Arc<Recorder>, path: PathBuf, every: Duration) {
     loop {
         tokio::time::sleep(every).await;
-        if recorder.take_dirty() && write_private(&path, recorder.har().as_bytes()).is_err() {
+        if recorder.take_dirty() && save(&recorder, &path).is_err() {
             recorder.mark_dirty();
         }
     }
@@ -47,6 +53,34 @@ mod tests {
     fn entries(path: &Path) -> usize {
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         v["log"]["entries"].as_array().unwrap().len()
+    }
+
+    #[test]
+    fn a_write_waits_its_turn_and_builds_the_newest_record() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("final.har");
+        let recorder = Arc::new(Recorder::new(
+            1024,
+            10,
+            1 << 20,
+            Arc::new(|_: CaptureEvent| {}),
+        ));
+        rt.block_on(record_one(&recorder, "http://a.test/1"));
+        // Another write holds the turn while a newer exchange is recorded.
+        let turn = recorder.write_turn();
+        let writer = {
+            let (recorder, path) = (Arc::clone(&recorder), path.clone());
+            std::thread::spawn(move || save(&recorder, &path))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!path.exists(), "the write waits for its turn");
+        rt.block_on(record_one(&recorder, "http://a.test/2"));
+        drop(turn);
+        writer.join().unwrap().unwrap();
+        assert_eq!(entries(&path), 2, "built once the turn came");
     }
 
     #[tokio::test(start_paused = true)]

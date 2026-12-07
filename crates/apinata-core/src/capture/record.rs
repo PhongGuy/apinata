@@ -28,6 +28,7 @@ pub(crate) struct Recorder {
     stored: Mutex<Vec<HarExchange>>,
     dirty: AtomicBool,
     events: Events,
+    writing: Mutex<()>,
 }
 
 impl Recorder {
@@ -48,6 +49,7 @@ impl Recorder {
             stored: Mutex::new(Vec::new()),
             dirty: AtomicBool::new(false),
             events,
+            writing: Mutex::new(()),
         }
     }
 
@@ -92,6 +94,12 @@ impl Recorder {
     /// Flags the record as changed again, after a write that failed.
     pub(crate) fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// One HAR write at a time: held from building the document until its file is in place,
+    /// so an older document never lands over a newer one.
+    pub(crate) fn write_turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The recorded exchanges as one HAR document.

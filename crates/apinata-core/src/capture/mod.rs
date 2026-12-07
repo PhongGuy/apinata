@@ -201,7 +201,7 @@ impl CaptureHandle {
     /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
     /// `export::har_log`, atomically and with mode 0600 on unix. `Write` names the file and why.
     pub fn write_har(&self, path: &Path) -> Result<(), CaptureError> {
-        har_file::write_private(path, self.shared.recorder.har().as_bytes()).map_err(|e| {
+        har_file::save(&self.shared.recorder, path).map_err(|e| {
             CaptureError::Write(format!(
                 "cannot write {}: {}",
                 path.display(),
