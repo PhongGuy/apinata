@@ -34,6 +34,7 @@ tower.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1"] }
+h2.workspace = true
 tonic.workspace = true
 prost.workspace = true
 prost-reflect.workspace = true

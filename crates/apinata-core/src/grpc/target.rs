@@ -52,6 +52,8 @@ pub struct GrpcMetadata {
 pub struct GrpcTarget {
     request: ResolvedRequest,
     file: RequestFile,
+    /// The context the target was resolved in, so a call can fetch its token and re-resolve.
+    vars: VarContext,
     rpc: String,
     url: String,
     tls: bool,
@@ -120,6 +122,11 @@ impl GrpcTarget {
     /// The item the target was resolved from, for resolving its messages at send time.
     pub(crate) fn file(&self) -> &RequestFile {
         &self.file
+    }
+
+    /// The context the target was resolved in.
+    pub(crate) fn vars(&self) -> &VarContext {
+        &self.vars
     }
 
     /// The metadata to send: inherited and own entries with lowercased names, auth included.
@@ -240,7 +247,8 @@ impl GrpcOutgoing {
 ///
 /// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::NoMessage`] past
 /// the last message, [`ResolveError::UndefinedVariable`] for an unknown variable and
-/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON.
+/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON and
+/// [`ResolveError::GrpcMessageNotObject`] when it is JSON but not an object.
 pub fn grpc_message(
     file: &RequestFile,
     vars: &VarContext,
@@ -254,21 +262,42 @@ pub fn grpc_message(
         .into_iter()
         .nth(index)
         .ok_or(ResolveError::NoMessage { index })?;
-    let (text, hidden) = expand_text(file, vars, &message.message)?;
+    outgoing(file, vars, index, message.title, &message.message)
+}
+
+/// Resolves a typed message's `text` against `file` as a saved one is, titled `typed`; its
+/// errors name index 0, since a typed message has no place in the file.
+pub(crate) fn outgoing_text(
+    file: &RequestFile,
+    vars: &VarContext,
+    text: &str,
+) -> Result<GrpcOutgoing, ResolveError> {
+    outgoing(file, vars, 0, "typed".to_owned(), text)
+}
+
+/// Expands `raw` and checks the result is a JSON object, a blank message becoming `{}`.
+fn outgoing(
+    file: &RequestFile,
+    vars: &VarContext,
+    index: usize,
+    title: String,
+    raw: &str,
+) -> Result<GrpcOutgoing, ResolveError> {
+    let (text, hidden) = expand_text(file, vars, raw)?;
     // The check runs on the expanded text, and its error carries only the title, so a secret
-    // that breaks the JSON never reaches the message.
+    // that breaks the JSON never reaches the message. Valid JSON must also be an object, which
+    // is the one JSON value a protobuf message maps from.
     let json = if js::js_trim(&text).is_empty() {
         "{}".to_owned()
-    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
-        text
+    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() {
+        return Err(ResolveError::GrpcMessageJson { index, title });
+    } else if !text.trim_start().starts_with('{') {
+        return Err(ResolveError::GrpcMessageNotObject { index, title });
     } else {
-        return Err(ResolveError::GrpcMessageJson {
-            index,
-            title: message.title,
-        });
+        text
     };
     Ok(GrpcOutgoing {
-        title: message.title,
+        title,
         json,
         hidden,
     })
@@ -315,6 +344,7 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         path: format!("{prefix}{method}"),
         rpc: method,
         file: file.clone(),
+        vars: vars.clone(),
         method_type: file.grpc_method_type(),
         metadata,
         left_out,
@@ -385,9 +415,19 @@ fn call_metadata(
 }
 
 /// Whether the transport owns `name` (lowercased): the content type, `te`, every `grpc-`
-/// name and the HTTP/2 pseudo-headers.
+/// name, the HTTP/2 pseudo-headers and the connection headers HTTP/2 forbids.
 fn is_reserved(name: &str) -> bool {
-    name == "content-type" || name == "te" || name.starts_with("grpc-") || name.starts_with(':')
+    matches!(
+        name,
+        "content-type"
+            | "te"
+            | "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "upgrade"
+    ) || name.starts_with("grpc-")
+        || name.starts_with(':')
 }
 
 /// The method as `/package.Service/Method`, its leading `/` optional as written; never

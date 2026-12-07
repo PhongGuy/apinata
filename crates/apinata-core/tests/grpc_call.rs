@@ -376,3 +376,27 @@ async fn a_hidden_binary_metadata_value_is_masked_in_its_unpadded_wire_form() {
     );
     assert!(!shown.contains("c2VjcmV0IQ"), "{shown}");
 }
+
+#[tokio::test]
+async fn metadata_that_cannot_go_on_the_wire_is_refused_before_connecting() {
+    let server = grpc_server().await;
+    // The target accepts both; the call refuses them before anything connects.
+    for (name, value) in [("x-note", "café"), ("bad name", "x")] {
+        let under =
+            format!("{MESSAGES}  metadata:\n    - name: \"{name}\"\n      value: \"{value}\"\n");
+        let (_d, c, ctx) = open(
+            ROOT,
+            &server.url(false),
+            "/echo.Echo/Unary",
+            &under,
+            "",
+            ContextOptions::new(),
+        );
+        let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
+        match plain().call_grpc(&t, echo()).await {
+            Err(GrpcError::InvalidMetadata { name: refused }) => assert_eq!(refused, name),
+            other => panic!("{name}: {:?}", other.map(|_| "opened")),
+        }
+    }
+    assert!(server.seen.all().is_empty());
+}

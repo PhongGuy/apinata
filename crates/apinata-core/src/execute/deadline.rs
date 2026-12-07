@@ -8,9 +8,9 @@ use std::time::Duration;
 pub(crate) struct Deadline(Option<tokio::time::Instant>);
 
 impl Deadline {
-    /// A deadline `t` from now; `None` never expires.
+    /// A deadline `t` from now; `None`, or a `t` too far out for the clock, never expires.
     pub(crate) fn after(t: Option<Duration>) -> Deadline {
-        Deadline(t.map(|t| tokio::time::Instant::now() + t))
+        Deadline(t.and_then(|t| tokio::time::Instant::now().checked_add(t)))
     }
 
     /// Completes when the deadline passes; pending forever when there is none.
@@ -19,6 +19,12 @@ impl Deadline {
             Some(at) => tokio::time::sleep_until(at).await,
             None => std::future::pending().await,
         }
+    }
+
+    /// The time left, zero once passed; `None` when there is no deadline.
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        self.0
+            .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
     }
 
     /// Runs `fut` until it finishes (`Some`) or the deadline passes (`None`).
@@ -39,6 +45,27 @@ mod tests {
     async fn no_limit_never_expires() {
         let d = Deadline::after(None);
         assert_eq!(d.run(async { 7 }).await, Some(7));
+        assert_eq!(d.remaining(), None);
+    }
+
+    #[tokio::test]
+    async fn remaining_counts_down_to_zero() {
+        let d = Deadline::after(Some(Duration::from_secs(60)));
+        assert!(
+            d.remaining()
+                .is_some_and(|left| left > Duration::from_secs(50))
+        );
+        assert_eq!(
+            Deadline::after(Some(Duration::ZERO)).remaining(),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deadline_past_the_clock_range_never_expires() {
+        let d = Deadline::after(Some(Duration::MAX));
+        assert_eq!(d.run(async { 7 }).await, Some(7));
+        assert_eq!(d.remaining(), None);
     }
 
     #[tokio::test]
