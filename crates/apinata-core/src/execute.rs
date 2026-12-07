@@ -26,7 +26,7 @@ use crate::default_headers::{defaults_without, omits};
 use crate::digest;
 use crate::edgegrid;
 use crate::file_access::FileReadError;
-use crate::grpc::transport::GrpcLeg;
+use crate::grpc::transport::{GrpcLeg, NOT_H2, NotH2, RequireH2};
 use crate::hawk;
 use crate::host_guard::{
     Guard, HostPolicy, Lookup, SystemLookup, judge, judge_with_overrides, refusal_in,
@@ -930,6 +930,11 @@ impl Executor {
                 .connect_timeout(GRPC_CONNECT_TIMEOUT)
                 .retry(reqwest::retry::never());
         }
+        // Over TLS the server picks by ALPN; one that did not pick h2 is refused, never spoken
+        // to over HTTP/1.1. Prior knowledge on plain TCP never negotiates, so it is left alone.
+        if key.grpc == Some(GrpcWire::Tls) {
+            builder = builder.connector_layer(RequireH2);
+        }
         builder
             .build()
             .map_err(|e| ExecError::Client { message: chain(e) })
@@ -1417,14 +1422,16 @@ impl Executor {
             if url.scheme() == "http"
                 && proxy.is_some_and(|p| matches!(p.scheme(), "http" | "https"))
             {
-                let what = if raw.is_some() {
-                    "connection"
+                let (what, safe) = if grpc.is_some() {
+                    ("grpc:// call", "grpcs://")
+                } else if raw.is_some() {
+                    ("ws:// connection", "wss://")
                 } else {
-                    "subscription"
+                    ("ws:// subscription", "wss://")
                 };
                 return Err(invalid(format!(
-                    "a ws:// {what} cannot pass through an HTTP proxy; \
-                     use wss:// or bypass the proxy for this host"
+                    "a {what} cannot pass through an HTTP proxy; \
+                     use {safe} or bypass the proxy for this host"
                 )));
             }
             Ok(())
@@ -2870,6 +2877,11 @@ fn classify(
     let url = redact_url(url.as_str());
     if error.is_timeout() {
         ExecError::timeout(url)
+    } else if refused_h2(&error) {
+        ExecError::Transport {
+            url,
+            message: NOT_H2.to_owned(),
+        }
     } else if let (true, Some(proxy)) = (error.is_connect(), proxy) {
         ExecError::Proxy {
             url,
@@ -2894,6 +2906,48 @@ fn classify(
             },
         }
     }
+}
+
+/// Whether the TLS handshake ended without HTTP/2: our `RequireH2` layer saw no ALPN `h2`, or
+/// the server refused every protocol offered (only `h2` for a gRPC call).
+fn refused_h2(error: &(dyn std::error::Error + 'static)) -> bool {
+    fn is_refusal(e: &(dyn std::error::Error + 'static), depth: u8) -> bool {
+        if e.is::<NotH2>()
+            || matches!(
+                e.downcast_ref::<rustls::Error>(),
+                Some(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::NoApplicationProtocol
+                ))
+            )
+        {
+            return true;
+        }
+        // An io::Error hides what it wraps from source(), so it is opened through get_ref().
+        let inner = e
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref);
+        match inner {
+            Some(inner) if depth < 4 => {
+                let mut next: Option<&(dyn std::error::Error + 'static)> = Some(inner);
+                while let Some(n) = next {
+                    if is_refusal(n, depth + 1) {
+                        return true;
+                    }
+                    next = n.source();
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+    let mut link = Some(error);
+    while let Some(e) = link {
+        if is_refusal(e, 0) {
+            return true;
+        }
+        link = e.source();
+    }
+    false
 }
 
 /// Why the connection in `error`'s chain failed: the first link showing a refusal, a TLS

@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
+use hyper_util::client::legacy::connect::Connection;
 use sync_wrapper::SyncWrapper;
 
 use crate::cancel::CancelHandle;
@@ -155,6 +156,65 @@ impl tower::Service<http::Request<tonic::body::Body>> for ExecService {
 }
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Why a gRPC call over TLS failed when the server would not speak HTTP/2.
+pub(crate) const NOT_H2: &str = "the server did not agree to HTTP/2, which gRPC needs";
+
+/// A connector layer failing any connection whose TLS did not negotiate ALPN `h2`, so a
+/// gRPC call never falls back to HTTP/1.1 against a server that ignored the offer.
+#[derive(Clone)]
+pub(crate) struct RequireH2;
+
+#[derive(Clone)]
+pub(crate) struct RequireH2Service<S>(S);
+
+/// The refusal `RequireH2` fails a connection with; `classify` finds it in the source chain.
+#[derive(Debug)]
+pub(crate) struct NotH2;
+
+impl std::fmt::Display for NotH2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NOT_H2)
+    }
+}
+
+impl std::error::Error for NotH2 {}
+
+impl<S> tower::Layer<S> for RequireH2 {
+    type Service = RequireH2Service<S>;
+    fn layer(&self, inner: S) -> RequireH2Service<S> {
+        RequireH2Service(inner)
+    }
+}
+
+// Generic over the request because reqwest's connector types cannot be named.
+impl<S, R> tower::Service<R> for RequireH2Service<S>
+where
+    S: tower::Service<R>,
+    S::Error: Into<BoxError>,
+    S::Future: Send + 'static,
+    S::Response: Connection + 'static,
+{
+    type Response = S::Response;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<S::Response, BoxError>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
+        self.0.poll_ready(cx).map_err(Into::into)
+    }
+
+    fn call(&mut self, req: R) -> Self::Future {
+        let fut = self.0.call(req);
+        Box::pin(async move {
+            let conn = fut.await.map_err(Into::into)?;
+            if conn.connected().is_negotiated_h2() {
+                Ok(conn)
+            } else {
+                Err(Box::new(NotH2) as BoxError)
+            }
+        })
+    }
+}
 
 /// The gRPC code for an HTTP status that came without one, as gRPC's HTTP mapping gives it.
 fn http_code(status: u16) -> tonic::Code {
