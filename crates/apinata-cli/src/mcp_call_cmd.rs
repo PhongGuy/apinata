@@ -50,7 +50,7 @@ pub struct McpCallArgs {
     #[arg(long = "call", value_name = "TITLE")]
     pub call: Vec<String>,
     /// Call this tool after the saved calls.
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub tool: Option<String>,
     /// The arguments for --tool, a JSON object; `{}` when left out.
     #[arg(long, value_name = "JSON", requires = "tool")]
@@ -229,7 +229,7 @@ fn plan(
 fn resolve_failure(e: &ResolveError, prefix: &str) -> Failure {
     if let ResolveError::UndefinedVariable { .. } = e {
         let message = match e.cli_hint() {
-            Some(hint) => format!("{prefix}{e}\n{hint}"),
+            Some(hint) => format!("{prefix}{e}\nhint: {hint}"),
             None => format!("{prefix}{e}"),
         };
         return (EXIT_FAILED, message);
@@ -244,7 +244,11 @@ fn chosen_calls(file: &RequestFile, titles: &[String]) -> anyhow::Result<Vec<usi
     titles
         .iter()
         .map(|title| {
-            calls.iter().position(|c| &c.title == title).ok_or_else(|| {
+            // An untitled call cannot be named, so a blank title fails like any unknown one.
+            let named = calls
+                .iter()
+                .position(|c| !c.title.is_empty() && &c.title == title);
+            named.ok_or_else(|| {
                 let known: Vec<String> = (calls.iter())
                     .filter(|c| !c.title.is_empty())
                     .map(|c| format!("{:?}", c.title))

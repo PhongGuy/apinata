@@ -11,7 +11,7 @@ use apinata_core::{
 use crate::out;
 
 /// Which step failed, for its `error:` line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum Step {
     Tools,
     Resources,

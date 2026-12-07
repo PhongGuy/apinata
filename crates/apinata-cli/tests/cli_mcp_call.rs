@@ -219,3 +219,28 @@ async fn a_request_of_another_kind_is_refused() {
         ran.stderr
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blank_tool_name_exits_3_before_connecting() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[], ""));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--tool", ""], &[]).await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(ran.stderr.contains("--tool"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blank_call_title_does_not_pick_an_untitled_call() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[("", "add", "{}")], ""));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--call", ""], &[]).await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains(r#"no saved call is titled ""; this request has no titled calls"#),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
+}
