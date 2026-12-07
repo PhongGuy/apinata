@@ -15,7 +15,9 @@ use crate::execute::{ExecError, Executor};
 use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json};
 use crate::grpc::event::{GrpcBatch, GrpcEventKind, GrpcLog, grpc_status_name};
 use crate::grpc::schema::GrpcSchema;
-use crate::grpc::target::{GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message};
+use crate::grpc::target::{
+    GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, outgoing_text,
+};
 use crate::grpc::transport::ExecService;
 use crate::request::RequestFile;
 use crate::resolve::redact_url;
@@ -212,7 +214,10 @@ struct Outbox {
 #[non_exhaustive]
 pub struct GrpcSession {
     shared: Arc<Shared>,
-    outbox: tokio::sync::Mutex<Outbox>,
+    /// Held only briefly, so `half_close` never waits behind a send stuck on a full stream.
+    outbox: Mutex<Outbox>,
+    /// Held across a whole send, so messages are logged and queued in one order.
+    send_order: tokio::sync::Mutex<()>,
     changes: tokio::sync::Mutex<watch::Receiver<u64>>,
     file: RequestFile,
     input: MessageDescriptor,
@@ -279,10 +284,11 @@ impl Executor {
         let task = tokio::spawn(run(ended, grpc, request, path, codec));
         Ok(GrpcSession {
             shared,
-            outbox: tokio::sync::Mutex::new(Outbox {
+            outbox: Mutex::new(Outbox {
                 sender: Some(sender),
                 sent: 0,
             }),
+            send_order: tokio::sync::Mutex::new(()),
             changes,
             file: target.file().clone(),
             input: method.input(),
@@ -303,9 +309,13 @@ impl GrpcSession {
         if self.state() == GrpcState::Ended {
             return Err(GrpcError::Ended);
         }
-        let mut outbox = self.outbox.lock().await;
-        let Some(sender) = outbox.sender.clone() else {
-            return Err(GrpcError::HalfClosed);
+        let _order = self.send_order.lock().await;
+        let (sender, index) = {
+            let outbox = self.outbox();
+            let Some(sender) = outbox.sender.clone() else {
+                return Err(GrpcError::HalfClosed);
+            };
+            (sender, outbox.sent)
         };
         self.shared.learn(message.hidden());
         let encoded = match message_from_json(&self.input, message.json()) {
@@ -323,16 +333,18 @@ impl GrpcSession {
             }
         };
         // Sent is logged before the message is queued, so it always precedes the reply.
-        let kind = GrpcEventKind::Sent { index: outbox.sent };
+        let kind = GrpcEventKind::Sent { index };
         let size = encoded.encoded_len() as u64;
         let seq = self
             .shared
             .record(kind, message.json(), size, false)
             .ok_or(GrpcError::Ended)?;
-        outbox.sent += 1;
-        if !self.streams_input {
-            outbox.sender = None;
-            self.shared.set_state(GrpcState::HalfClosed);
+        {
+            let mut outbox = self.outbox();
+            outbox.sent += 1;
+            if !self.streams_input && outbox.sender.take().is_some() {
+                self.shared.set_state(GrpcState::HalfClosed);
+            }
         }
         sender.send(encoded).await.map_err(|_| GrpcError::Ended)?;
         Ok(seq)
@@ -342,7 +354,23 @@ impl GrpcSession {
     /// sends nothing and, while the call is live, lands as an `Error` event; the hint rides
     /// on the returned error only.
     pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, GrpcError> {
-        match grpc_message(&self.file, vars, index) {
+        self.send_resolved(grpc_message(&self.file, vars, index), vars)
+            .await
+    }
+
+    /// Resolves `json` against the call's item (variables expanded) and sends it, titled
+    /// `typed`; a failure lands as for [`send_saved`](Self::send_saved).
+    pub async fn send_text(&self, json: String, vars: &VarContext) -> Result<u64, GrpcError> {
+        self.send_resolved(outgoing_text(&self.file, vars, &json), vars)
+            .await
+    }
+
+    async fn send_resolved(
+        &self,
+        resolved: Result<GrpcOutgoing, ResolveError>,
+        vars: &VarContext,
+    ) -> Result<u64, GrpcError> {
+        match resolved {
             Ok(message) => self.send(message).await,
             Err(_) if self.state() == GrpcState::Ended => Err(GrpcError::Ended),
             Err(e) => {
@@ -354,12 +382,16 @@ impl GrpcSession {
         }
     }
 
-    /// Closes the request stream, so the server knows no more messages come.
+    /// Ends the request stream; idempotent. The reply side runs on to its trailers. A send
+    /// already waiting on a full stream still queues its message before the stream closes.
     pub async fn half_close(&self) {
-        let mut outbox = self.outbox.lock().await;
-        if outbox.sender.take().is_some() {
+        if self.outbox().sender.take().is_some() {
             self.shared.set_state(GrpcState::HalfClosed);
         }
+    }
+
+    fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
+        self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The retained events with seq at least `seq`, and how many of those were evicted.

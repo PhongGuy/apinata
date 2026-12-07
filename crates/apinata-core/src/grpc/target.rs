@@ -254,7 +254,28 @@ pub fn grpc_message(
         .into_iter()
         .nth(index)
         .ok_or(ResolveError::NoMessage { index })?;
-    let (text, hidden) = expand_text(file, vars, &message.message)?;
+    outgoing(file, vars, index, message.title, &message.message)
+}
+
+/// Resolves a typed message's `text` against `file` as a saved one is, titled `typed`; its
+/// errors name index 0, since a typed message has no place in the file.
+pub(crate) fn outgoing_text(
+    file: &RequestFile,
+    vars: &VarContext,
+    text: &str,
+) -> Result<GrpcOutgoing, ResolveError> {
+    outgoing(file, vars, 0, "typed".to_owned(), text)
+}
+
+/// Expands `raw` and checks the result is JSON, a blank message becoming `{}`.
+fn outgoing(
+    file: &RequestFile,
+    vars: &VarContext,
+    index: usize,
+    title: String,
+    raw: &str,
+) -> Result<GrpcOutgoing, ResolveError> {
+    let (text, hidden) = expand_text(file, vars, raw)?;
     // The check runs on the expanded text, and its error carries only the title, so a secret
     // that breaks the JSON never reaches the message.
     let json = if js::js_trim(&text).is_empty() {
@@ -262,13 +283,10 @@ pub fn grpc_message(
     } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
         text
     } else {
-        return Err(ResolveError::GrpcMessageJson {
-            index,
-            title: message.title,
-        });
+        return Err(ResolveError::GrpcMessageJson { index, title });
     };
     Ok(GrpcOutgoing {
-        title: message.title,
+        title,
         json,
         hidden,
     })
