@@ -277,6 +277,7 @@ mod grpc_metadata;
 mod grpc_snapshot;
 mod grpc_target;
 mod grpc_walkers;
+mod grpc_wire;
 mod host_overrides;
 mod ignore_open;
 mod ignore_reload;

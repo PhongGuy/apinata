@@ -45,6 +45,13 @@ hyper-util = { version = "=0.1.21", default-features = false, features = ["clien
 tower = { version = "0.5.3", default-features = false }
 http = "1"
 http-body-util = "0.1"
+# gRPC: tonic's client core over the reqwest hop loop, prost-reflect for dynamic messages.
+tonic = { version = "=0.14.9", default-features = false }
+tonic-prost = "=0.14.9"
+prost = { version = "=0.14.6", default-features = false, features = ["std"] }
+prost-reflect = { version = "=0.16.5", features = ["serde"] }
+sync_wrapper = "1.0.2"
+http-body = "1"
 # SHA-1 and 3DES open older openssl keys; export picks its scheme itself and never uses them.
 pkcs8 = { version = "=0.11.0", features = ["encryption", "pem", "std", "sha1-insecure", "3des"] }
 # Pure-Rust PKCS#12 reader; its default pbes1 feature opens legacy RC2 and 3DES exports.

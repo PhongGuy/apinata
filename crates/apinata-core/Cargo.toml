@@ -34,6 +34,11 @@ tower.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1"] }
+tonic.workspace = true
+prost.workspace = true
+prost-reflect.workspace = true
+sync_wrapper.workspace = true
+http-body.workspace = true
 pkcs8.workspace = true
 p12-keystore.workspace = true
 scrypt.workspace = true
@@ -142,6 +147,9 @@ insta.workspace = true
 oas3.workspace = true
 minisign.workspace = true
 zip.workspace = true
+tonic-prost.workspace = true
+prost = { workspace = true, features = ["derive"] }
+tower = { workspace = true, features = ["util"] }
 
 # A single test executable keeps the link count (and the target dir) small.
 [[test]]
