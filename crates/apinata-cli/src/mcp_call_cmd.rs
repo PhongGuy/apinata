@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ContextOptions, ExecOptions, Executor, McpOptions, McpOutgoing, McpSession, RequestFile,
-    RequestKind, ResolveError, derived_secrets, mcp_call, mcp_call_text, prepare_mcp,
+    ContextOptions, ExecOptions, Executor, LaunchConsent, McpLaunch, McpOptions, McpOutgoing,
+    McpSession, RequestFile, RequestKind, ResolveError, derived_secrets, mcp_call, mcp_call_text,
+    prepare_mcp, shell_word,
 };
 
 use crate::import::secret_store;
@@ -142,6 +143,24 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         }
     };
 
+    // A stdio item shows what it would run before the gate, so a refusal says what it refused.
+    let mut mcp_options = McpOptions::new();
+    if let Some(launch) = mcp_target.launch() {
+        print_launch(&printer, launch);
+        if !args.allow_stdio {
+            printer.note(&format!(
+                "error: {} runs a local command; check the command above, then pass --allow-stdio to run it",
+                args.path.display()
+            ));
+            return Ok(EXIT_USAGE);
+        }
+        let Some(consent) = LaunchConsent::from_cli_flag(&mcp_target) else {
+            printer.note("error: cannot approve the command: no random key could be made");
+            return Ok(EXIT_USAGE);
+        };
+        mcp_options = mcp_options.consent(consent);
+    }
+
     let mut exec = ExecOptions::new().network(network::settings(&args.network));
     if let Some(check) = crate::network_notice::check() {
         exec = exec.network_check(check);
@@ -152,7 +171,7 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         .build()
         .map_err(|e| usage(anyhow!(e)))?;
     Ok(runtime.block_on(async {
-        let session = match executor.connect_mcp(&mcp_target, McpOptions::new()).await {
+        let session = match executor.connect_mcp(&mcp_target, mcp_options).await {
             Ok(session) => session,
             Err(e) => {
                 printer.note(&format!("error: {e}"));
@@ -161,6 +180,21 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         };
         steps(&session, &plan, &mut printer).await
     }))
+}
+
+/// The resolved command line on stderr: program and arguments shell-quoted, then the working
+/// directory and one row per env var, with secret rows shown as `****`.
+fn print_launch(printer: &Printer, launch: &McpLaunch) {
+    let words: Vec<String> = std::iter::once(launch.program())
+        .chain(launch.args().iter().map(String::as_str))
+        .map(shell_word)
+        .collect();
+    printer.note(&format!("command: {}", words.join(" ")));
+    printer.note(&format!("  in {}", launch.cwd().display()));
+    for row in launch.env() {
+        let value = if row.secret { "****" } else { &row.value };
+        printer.note(&format!("  env {}={value}", row.name));
+    }
 }
 
 /// The saved calls in `--call` order, each resolved, then `--tool` with its `--args`.
