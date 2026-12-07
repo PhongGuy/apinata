@@ -210,6 +210,14 @@ pub enum ResolveError {
         /// The metadata name, lowercased.
         name: String,
     },
+    /// A saved gRPC message, once expanded, is not JSON; the text names no value from it.
+    #[error("message `{title}` is not valid JSON")]
+    GrpcMessageJson {
+        /// The zero-based index of the message.
+        index: usize,
+        /// The message title.
+        title: String,
+    },
     /// The request body uses a mode Apinata cannot send.
     #[error("body type `{kind}` is not supported")]
     UnsupportedBody {

@@ -272,6 +272,7 @@ mod grpc_auth;
 mod grpc_corpus;
 mod grpc_edit;
 mod grpc_load;
+mod grpc_message;
 mod grpc_metadata;
 mod grpc_snapshot;
 mod grpc_target;

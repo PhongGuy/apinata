@@ -123,6 +123,75 @@ impl GrpcTarget {
     }
 }
 
+/// One saved message resolved for sending, its JSON checked.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct GrpcOutgoing {
+    title: String,
+    json: String,
+    hidden: Vec<String>,
+}
+
+impl GrpcOutgoing {
+    /// The message title, `message N` when the file leaves it blank.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The resolved text, checked as JSON and otherwise unchanged; `{}` for a blank message.
+    pub fn json(&self) -> &str {
+        &self.json
+    }
+
+    /// The sensitive values expanded into the message, for the call's log to mask.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the call that sends messages reads it")
+    )]
+    pub(crate) fn hidden(&self) -> &[String] {
+        &self.hidden
+    }
+}
+
+/// Resolves the saved message at `index` to JSON text, one at a time so an unused broken
+/// message never blocks a call.
+///
+/// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::NoMessage`] past
+/// the last message, [`ResolveError::UndefinedVariable`] for an unknown variable and
+/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON.
+pub fn grpc_message(
+    file: &RequestFile,
+    vars: &VarContext,
+    index: usize,
+) -> Result<GrpcOutgoing, ResolveError> {
+    if file.kind() != RequestKind::Grpc {
+        return Err(ResolveError::NotGrpc { kind: file.kind() });
+    }
+    let message = file
+        .grpc_messages()
+        .into_iter()
+        .nth(index)
+        .ok_or(ResolveError::NoMessage { index })?;
+    let (text, hidden) = expand_text(file, vars, &message.message)?;
+    // The check runs on the expanded text, and its error carries only the title, so a secret
+    // that breaks the JSON never reaches the message.
+    let json = if js::js_trim(&text).is_empty() {
+        "{}".to_owned()
+    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() {
+        text
+    } else {
+        return Err(ResolveError::GrpcMessageJson {
+            index,
+            title: message.title,
+        });
+    };
+    Ok(GrpcOutgoing {
+        title: message.title,
+        json,
+        hidden,
+    })
+}
+
 /// Resolves a gRPC item to its call target, offline.
 ///
 /// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::GrpcNoMethod`] or
@@ -262,5 +331,26 @@ fn shown_url(request: &ResolvedRequest) -> String {
         Some(("http", rest)) => format!("grpc:{rest}"),
         Some(("https", rest)) => format!("grpcs:{rest}"),
         _ => hidden,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collection, ContextOptions};
+
+    #[test]
+    fn a_sensitive_value_in_a_message_is_kept_for_masking() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: g\n  type: grpc\ngrpc:\n  url: grpc://127.0.0.1:1\n  method: /p.S/M\n  message:\n    - title: one\n      message: '{\"k\": \"{{pw}}\"}'\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        std::fs::write(dir.path().join("g.yml"), item).expect("write");
+        let c = Collection::open(dir.path()).expect("opens");
+        let options = ContextOptions::new().sensitive_env_var("pw", "s3cr3t-value");
+        let vars = VarContext::new(&c, options).expect("context");
+        let file = RequestFile::load(dir.path().join("g.yml")).expect("loads");
+        let message = grpc_message(&file, &vars, 0).expect("resolves");
+        assert_eq!(message.hidden(), ["s3cr3t-value"]);
     }
 }
