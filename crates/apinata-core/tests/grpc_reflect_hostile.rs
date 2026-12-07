@@ -138,3 +138,42 @@ async fn a_symbol_the_server_cannot_describe_is_a_reflection_error() {
         "{e:?}"
     );
 }
+
+/// A server answering every file name with `answer`, after listing `echo.Echo` whose file
+/// imports `dep.proto`.
+async fn asked_for_dep(answer: fn() -> Answer) -> GrpcSchemaError {
+    let script = Arc::new(move |m: &MessageRequest| match m {
+        MessageRequest::ListServices(_) => Answer::Services(vec!["echo.Echo".into()]),
+        MessageRequest::FileByFilename(_) => answer(),
+        _ => Answer::Files(vec![echo_file(&["dep.proto"])]),
+    });
+    let server = hostile_server(script).await;
+    reflect(&server.url, "", SchemaSource::reflection())
+        .await
+        .expect_err("refused")
+}
+
+#[tokio::test]
+async fn an_empty_answer_for_an_import_is_a_missing_file() {
+    let e = asked_for_dep(|| Answer::Files(vec![])).await;
+    let file = "dep.proto".to_owned();
+    assert_eq!(e, GrpcSchemaError::MissingFile { file });
+}
+
+#[tokio::test]
+async fn an_unrelated_file_for_an_import_is_a_missing_file() {
+    let e = asked_for_dep(|| Answer::Files(vec![file("other.proto", &[])])).await;
+    let file = "dep.proto".to_owned();
+    assert_eq!(e, GrpcSchemaError::MissingFile { file });
+}
+
+#[tokio::test]
+async fn a_listing_answered_unimplemented_on_both_versions_is_no_reflection() {
+    // The fixture offers only v1, so v1alpha is refused at the path and both versions say no.
+    let script = Arc::new(|_: &MessageRequest| Answer::ErrorCode(12, "not here".into()));
+    let server = hostile_server(script).await;
+    let e = reflect(&server.url, "", SchemaSource::reflection())
+        .await
+        .expect_err("refused");
+    assert_eq!(e, GrpcSchemaError::NoReflection);
+}

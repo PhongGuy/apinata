@@ -25,6 +25,8 @@ pub enum Answer {
     Files(Vec<FileDescriptorProto>),
     Raw(Vec<Vec<u8>>),
     Error(String),
+    /// An error answer with the given gRPC code.
+    ErrorCode(i32, String),
     /// The inner answer, after a pause.
     Late(Duration, Box<Answer>),
     /// Never answers.
@@ -51,6 +53,12 @@ fn reply(answer: Answer) -> ServerReflectionResponse {
             error_code: 5,
             error_message: text,
         }),
+        Answer::ErrorCode(error_code, error_message) => {
+            MessageResponse::ErrorResponse(ErrorResponse {
+                error_code,
+                error_message,
+            })
+        }
         // `settle` resolves these before a reply is built.
         Answer::Late(..) | Answer::Stall => MessageResponse::ErrorResponse(ErrorResponse {
             error_code: 13,
