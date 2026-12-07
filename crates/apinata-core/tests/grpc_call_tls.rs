@@ -6,6 +6,7 @@ use crate::grpc_call::{finish, kinds, start};
 use crate::network_support::{custom_proxy, http_proxy, pki};
 use apinata_core::{
     ContextOptions, ExecOptions, Executor, GlobalProxy, GrpcEventKind, NetworkSettings,
+    ResolvedProxy,
 };
 
 const NOT_H2: &str = "the server did not agree to HTTP/2, which gRPC needs";
@@ -150,4 +151,37 @@ async fn an_http1_request_to_an_h2_only_server_keeps_its_own_error() {
         .to_string();
     assert!(!error.contains(NOT_H2), "{error}");
     assert!(!error.contains("gRPC"), "{error}");
+}
+
+#[tokio::test]
+async fn grpc_through_the_global_manual_proxy_is_refused_too() {
+    let server = grpc_server().await;
+    let proxy = http_proxy(None).await;
+    let manual = GlobalProxy::Manual {
+        proxy: ResolvedProxy::new("http", "127.0.0.1", &proxy.port.to_string()).expect("proxy"),
+        bypass: String::new(),
+    };
+    let exec = Executor::new(ExecOptions::new().network(NetworkSettings::new().proxy(manual)))
+        .expect("executor");
+    let (_d, ctx, s) = start(
+        &exec,
+        &server.url(false),
+        "/echo.Echo/Unary",
+        "",
+        ContextOptions::new(),
+    )
+    .await;
+    let s = s.expect("opens");
+    let _ = s.send_saved(0, &ctx).await;
+    let events = finish(&s).await;
+    let end = events.last().expect("end");
+    assert_eq!(end.kind, GrpcEventKind::Error);
+    assert!(
+        end.data
+            .contains("a grpc:// call cannot pass through an HTTP proxy"),
+        "{}",
+        end.data
+    );
+    assert!(proxy.seen.lines().is_empty());
+    assert!(server.seen.all().is_empty());
 }

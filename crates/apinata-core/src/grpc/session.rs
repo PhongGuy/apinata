@@ -136,8 +136,9 @@ pub enum GrpcError {
     /// The message could not be resolved.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
-    /// The deadline passed before the call could start.
-    #[error("the deadline passed before the call started")]
+    /// The deadline, or with none set the time allowed for fetching a token, passed before the
+    /// call could start.
+    #[error("the time allowed ran out before the call started")]
     DeadlineExceeded,
     /// The OAuth 2 token could not be obtained when the call started; nothing connected.
     #[error(transparent)]
@@ -543,6 +544,10 @@ fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result<(), GrpcEr
         match &entry.value {
             GrpcMetadataValue::Text(text) => {
                 let key = MetadataKey::from_bytes(entry.name.as_bytes()).map_err(|_| invalid())?;
+                // The parser lets bytes past ASCII through, but gRPC text metadata is ASCII only.
+                if !text.is_ascii() {
+                    return Err(invalid());
+                }
                 let value = AsciiMetadataValue::try_from(text.as_str()).map_err(|_| invalid())?;
                 map.append(key, value);
             }

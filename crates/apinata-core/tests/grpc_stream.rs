@@ -239,3 +239,27 @@ async fn half_close_does_not_wait_for_a_send_stuck_on_a_full_stream() {
     sender.abort();
     let _ = sender.await;
 }
+
+#[tokio::test]
+async fn a_typed_scalar_is_refused_as_not_an_object() {
+    let server = grpc_server().await;
+    let (_d, ctx, s) = start(
+        &plain(),
+        &server.url(false),
+        "/echo.Echo/Bidi",
+        "",
+        ContextOptions::new(),
+    )
+    .await;
+    let s = s.expect("opens");
+    let e = s.send_text("5".to_owned(), &ctx).await.expect_err("scalar");
+    assert!(
+        matches!(
+            &e,
+            GrpcError::Resolve(ResolveError::GrpcMessageNotObject { .. })
+        ),
+        "{e:?}"
+    );
+    s.half_close().await;
+    finish(&s).await;
+}
