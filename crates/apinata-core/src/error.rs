@@ -251,7 +251,8 @@ pub enum ResolveError {
         /// The message title.
         title: String,
     },
-    /// A saved or typed gRPC message, once expanded, is JSON but not an object.
+    /// A saved or typed gRPC message, once expanded, is JSON but not an object, and the method's
+    /// input type is written in JSON as an object.
     #[error("message `{title}` must be a JSON object")]
     GrpcMessageNotObject {
         /// The zero-based index of the message; 0 for a typed one.

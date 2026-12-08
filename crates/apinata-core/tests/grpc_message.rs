@@ -112,7 +112,8 @@ fn debug_output_shows_the_title_but_never_the_message() {
 }
 
 #[test]
-fn a_message_that_is_json_but_not_an_object_is_refused() {
+fn a_message_that_is_json_but_not_an_object_resolves_unchanged() {
+    // Whether a non-object fits depends on the method's input type, which only the call knows.
     let under = "  message:\n    - title: five\n      message: '5'\n    - title: list\n      message: '[1]'\n    - title: text\n      message: '\"x\"'\n    - title: nothing\n      message: 'null'\n";
     let (_d, c, ctx) = open(
         ROOT,
@@ -123,18 +124,8 @@ fn a_message_that_is_json_but_not_an_object_is_refused() {
         ContextOptions::new(),
     );
     let r = request(&c, "g.yml");
-    for (index, title) in ["five", "list", "text", "nothing"].into_iter().enumerate() {
-        let e = grpc_message(r, &ctx, index).expect_err(title);
-        assert_eq!(
-            e,
-            ResolveError::GrpcMessageNotObject {
-                index,
-                title: title.to_owned()
-            }
-        );
-        assert_eq!(
-            e.to_string(),
-            format!("message `{title}` must be a JSON object")
-        );
+    for (index, json) in ["5", "[1]", "\"x\"", "null"].into_iter().enumerate() {
+        let m = grpc_message(r, &ctx, index).expect(json);
+        assert_eq!(m.json(), json);
     }
 }

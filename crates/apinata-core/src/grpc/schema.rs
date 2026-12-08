@@ -323,9 +323,9 @@ impl GrpcSchema {
             .find(|m| m.name() == method)
     }
 
-    /// A pretty-printed JSON object for `rpc`'s input type that `message_from_json` accepts.
-    /// None when the schema lacks `rpc`, or when the input's JSON form is not an object (`Any`,
-    /// whose payload type cannot be guessed, and well-known types such as `Timestamp`).
+    /// Pretty-printed JSON for `rpc`'s input type that `message_from_json` accepts: an object,
+    /// or the string, bare value or array a well-known type such as `Timestamp` is written as.
+    /// None when the schema lacks `rpc` or the input is `Any`, whose payload cannot be guessed.
     pub fn example_json(&self, rpc: &str) -> Option<String> {
         let input = self.method(rpc)?.input();
         let mut walk = Walk {
@@ -333,7 +333,7 @@ impl GrpcSchema {
             left: EXAMPLE_BUDGET,
         };
         match kind_example(&Kind::Message(input), &mut walk) {
-            Example::Value(value @ Value::Object(_)) => serde_json::to_string_pretty(&value).ok(),
+            Example::Value(value) => serde_json::to_string_pretty(&value).ok(),
             _ => None,
         }
     }
@@ -847,24 +847,73 @@ service Ex { rpc Do(google.protobuf.Any) returns (Res); }
         assert_eq!(schema.example_json("/ex.Ex/Do"), None);
     }
 
-    #[test]
-    fn only_well_known_inputs_written_as_objects_have_an_example() {
-        let schema = schema_of(
-            r#"syntax = "proto3";
+    /// A schema with one method per well-known input type, each named after its type.
+    const WELL_KNOWN: &str = r#"syntax = "proto3";
 package ex;
 import "google/protobuf/timestamp.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/wrappers.proto";
 import "google/protobuf/struct.proto";
+import "google/protobuf/field_mask.proto";
 import "google/protobuf/empty.proto";
 service Ex {
-  rpc At(google.protobuf.Timestamp) returns (google.protobuf.Empty);
-  rpc Bag(google.protobuf.Struct) returns (google.protobuf.Empty);
-  rpc Nothing(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc Timestamp(google.protobuf.Timestamp) returns (google.protobuf.Empty);
+  rpc Duration(google.protobuf.Duration) returns (google.protobuf.Empty);
+  rpc DoubleValue(google.protobuf.DoubleValue) returns (google.protobuf.Empty);
+  rpc FloatValue(google.protobuf.FloatValue) returns (google.protobuf.Empty);
+  rpc Int64Value(google.protobuf.Int64Value) returns (google.protobuf.Empty);
+  rpc UInt64Value(google.protobuf.UInt64Value) returns (google.protobuf.Empty);
+  rpc Int32Value(google.protobuf.Int32Value) returns (google.protobuf.Empty);
+  rpc UInt32Value(google.protobuf.UInt32Value) returns (google.protobuf.Empty);
+  rpc BoolValue(google.protobuf.BoolValue) returns (google.protobuf.Empty);
+  rpc StringValue(google.protobuf.StringValue) returns (google.protobuf.Empty);
+  rpc BytesValue(google.protobuf.BytesValue) returns (google.protobuf.Empty);
+  rpc Value(google.protobuf.Value) returns (google.protobuf.Empty);
+  rpc ListValue(google.protobuf.ListValue) returns (google.protobuf.Empty);
+  rpc FieldMask(google.protobuf.FieldMask) returns (google.protobuf.Empty);
+  rpc Struct(google.protobuf.Struct) returns (google.protobuf.Empty);
+  rpc Empty(google.protobuf.Empty) returns (google.protobuf.Empty);
 }
-"#,
-        );
-        assert_eq!(schema.example_json("/ex.Ex/At"), None);
-        assert_eq!(accepted_example(&schema, "/ex.Ex/Bag"), "{}");
-        assert_eq!(accepted_example(&schema, "/ex.Ex/Nothing"), "{}");
+"#;
+
+    fn well_known_example(method: &str) -> String {
+        accepted_example(&schema_of(WELL_KNOWN), &format!("/ex.Ex/{method}"))
+    }
+
+    #[test]
+    fn a_timestamp_or_duration_input_has_a_string_example() {
+        assert_eq!(well_known_example("Timestamp"), "\"1970-01-01T00:00:00Z\"");
+        assert_eq!(well_known_example("Duration"), "\"0s\"");
+    }
+
+    #[test]
+    fn a_wrapper_input_has_a_bare_value_example() {
+        for (method, example) in [
+            ("DoubleValue", "0.0"),
+            ("FloatValue", "0.0"),
+            ("Int64Value", "\"0\""),
+            ("UInt64Value", "\"0\""),
+            ("Int32Value", "0"),
+            ("UInt32Value", "0"),
+            ("BoolValue", "false"),
+            ("StringValue", "\"\""),
+            ("BytesValue", "\"\""),
+        ] {
+            assert_eq!(well_known_example(method), example, "{method}");
+        }
+    }
+
+    #[test]
+    fn a_value_list_value_or_field_mask_input_has_an_example_in_its_json_form() {
+        assert_eq!(well_known_example("Value"), "null");
+        assert_eq!(well_known_example("ListValue"), "[]");
+        assert_eq!(well_known_example("FieldMask"), "\"\"");
+    }
+
+    #[test]
+    fn a_struct_or_empty_input_has_an_empty_object_example() {
+        assert_eq!(well_known_example("Struct"), "{}");
+        assert_eq!(well_known_example("Empty"), "{}");
     }
 
     #[test]

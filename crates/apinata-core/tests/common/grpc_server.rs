@@ -137,7 +137,8 @@ impl GrpcServer {
 /// replies `text0..`; with `text` `abort` it sends one and ends ABORTED "stopped".
 /// `ClientStream` joins every `text` with `,`, but answers PERMISSION_DENIED "denied" at once,
 /// reading no further, when a message's `text` is `deny`. `Bidi` echoes each message as it arrives. A
-/// path under `/moved/` is a plain 307 to `/echo.Echo/Unary`; any other path is UNIMPLEMENTED.
+/// path under `/moved/` is a plain 307 to `/echo.Echo/Unary`, a unary call under `/raw.Raw/`
+/// answers with its request's bytes unchanged, and any other path is UNIMPLEMENTED.
 async fn route(
     req: hyper::Request<Incoming>,
     seen: Seen,
@@ -215,6 +216,12 @@ async fn route(
             });
             grpc.streaming(svc, req).await
         }
+        p if p.starts_with("/raw.Raw/") => {
+            let svc = tower::service_fn(|r: Request<prost::bytes::Bytes>| async move {
+                Ok::<_, Status>(Response::new(r.into_inner()))
+            });
+            tonic::server::Grpc::new(RawCodec).unary(svc, req).await
+        }
         p if p.starts_with("/moved/") => http::Response::builder()
             .status(307)
             .header("location", "/echo.Echo/Unary")
@@ -223,6 +230,53 @@ async fn route(
         _ => Status::unimplemented("no such method").into_http(),
     };
     Ok(res)
+}
+
+/// Passes message bytes through untouched, so a method of any input type can be echoed back
+/// to a client that declares its output as the same type.
+#[derive(Clone, Copy)]
+struct RawCodec;
+
+impl tonic::codec::Codec for RawCodec {
+    type Encode = prost::bytes::Bytes;
+    type Decode = prost::bytes::Bytes;
+    type Encoder = RawCodec;
+    type Decoder = RawCodec;
+
+    fn encoder(&mut self) -> RawCodec {
+        RawCodec
+    }
+
+    fn decoder(&mut self) -> RawCodec {
+        RawCodec
+    }
+}
+
+impl tonic::codec::Encoder for RawCodec {
+    type Item = prost::bytes::Bytes;
+    type Error = Status;
+
+    fn encode(
+        &mut self,
+        item: prost::bytes::Bytes,
+        dst: &mut tonic::codec::EncodeBuf<'_>,
+    ) -> Result<(), Status> {
+        prost::bytes::BufMut::put(dst, item);
+        Ok(())
+    }
+}
+
+impl tonic::codec::Decoder for RawCodec {
+    type Item = prost::bytes::Bytes;
+    type Error = Status;
+
+    fn decode(
+        &mut self,
+        src: &mut tonic::codec::DecodeBuf<'_>,
+    ) -> Result<Option<prost::bytes::Bytes>, Status> {
+        let n = prost::bytes::Buf::remaining(src);
+        Ok(Some(prost::bytes::Buf::copy_to_bytes(src, n)))
+    }
 }
 
 /// Serves `io` as HTTP/2 only, recording into `seen`.

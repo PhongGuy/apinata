@@ -15,7 +15,7 @@ use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::execute::deadline::Deadline;
 use crate::execute::{ExecError, Executor, SendTag};
-use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json};
+use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json, takes_object};
 use crate::grpc::event::{GrpcBatch, GrpcEventKind, GrpcLog, grpc_status_name};
 use crate::grpc::schema::GrpcSchema;
 use crate::grpc::target::{
@@ -420,8 +420,10 @@ impl GrpcSession {
     /// Sends `message` and returns the seq of its `Sent` event.
     ///
     /// Fails with [`GrpcError::Ended`] once the call is over, [`GrpcError::HalfClosed`] once
-    /// the request stream is closed, and [`GrpcError::Message`] when the JSON does not fit the
-    /// method's input type, which also logs an `Error` and sends nothing. For a method whose
+    /// the request stream is closed, [`ResolveError::GrpcMessageNotObject`] when the input type
+    /// reads only from a JSON object and the message is not one, and [`GrpcError::Message`] when
+    /// the JSON does not fit the method's input type otherwise. Both log an `Error` and send
+    /// nothing. For a method whose
     /// input does not stream, the first message also closes the request stream.
     pub async fn send(&self, message: GrpcOutgoing) -> Result<u64, GrpcError> {
         if self.state() == GrpcState::Ended {
@@ -436,6 +438,16 @@ impl GrpcSession {
             (sender, outbox.sent)
         };
         self.shared.learn(message.hidden());
+        // Only the title is named, as for any other message that does not resolve.
+        if takes_object(&self.input) && !message.json().trim_start().starts_with('{') {
+            let e = ResolveError::GrpcMessageNotObject {
+                index: message.index(),
+                title: message.title().to_owned(),
+            };
+            self.shared
+                .record(GrpcEventKind::Error, &e.to_string(), 0, false);
+            return Err(GrpcError::Resolve(e));
+        }
         let encoded = match message_from_json(&self.input, message.json()) {
             Ok(encoded) => encoded,
             Err(why) => {
