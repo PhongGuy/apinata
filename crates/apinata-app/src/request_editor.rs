@@ -1076,7 +1076,7 @@ impl RequestEditor {
                 WsPhase::Open | WsPhase::Connecting | WsPhase::Closing
             );
             if idle && let Some((root, item)) = self.target(cx) {
-                self.ws_model.update(cx, |m, cx| m.connect(&root, item, cx));
+                self.ws_connect(&root, item, cx);
             }
             return;
         }
@@ -1084,8 +1084,7 @@ impl RequestEditor {
             if !self.mcp_model.read(cx).is_live()
                 && let Some((root, item)) = self.target(cx)
             {
-                self.mcp_model
-                    .update(cx, |m, cx| m.connect(&root, item, cx));
+                self.mcp_connect(&root, item, cx);
             }
             return;
         }
@@ -1144,7 +1143,7 @@ impl RequestEditor {
         let Some((root, item)) = self.target(cx) else {
             return;
         };
-        self.mcp_model.update(cx, |m, cx| m.call(&root, item, cx));
+        self.mcp_call_tool(&root, item, cx);
     }
 
     // Send on a WebSocket tab: a closed tab connects, an open one sends the selected message,
@@ -1158,9 +1157,7 @@ impl RequestEditor {
                 .ws_model
                 .update(cx, |m, cx| m.send_selected(&root, item, cx)),
             WsPhase::Connecting | WsPhase::Closing => {}
-            _ => {
-                self.ws_model.update(cx, |m, cx| m.connect(&root, item, cx));
-            }
+            _ => self.ws_connect(&root, item, cx),
         }
     }
 
@@ -1171,14 +1168,9 @@ impl RequestEditor {
             return;
         };
         match self.mcp_model.read(cx).phase() {
-            McpPhase::Open => {
-                self.mcp_model.update(cx, |m, cx| m.call(&root, item, cx));
-            }
+            McpPhase::Open => self.mcp_call_tool(&root, item, cx),
             McpPhase::Connecting | McpPhase::Closing => {}
-            _ => {
-                self.mcp_model
-                    .update(cx, |m, cx| m.connect(&root, item, cx));
-            }
+            _ => self.mcp_connect(&root, item, cx),
         }
     }
 
@@ -2091,14 +2083,40 @@ impl RequestEditor {
         if let (Some(id), Some(section)) = (id, section) {
             self.sent.insert(id, section);
         }
+        self.keep_tab(cx);
+        self.sync_locks(cx);
+        id
+    }
+
+    // An edit or a started session turns a preview tab permanent, so browsing the sidebar
+    // never replaces it and drops the work or the live connection it holds.
+    fn keep_tab(&mut self, cx: &mut Context<Self>) {
         if !self.pinned {
             self.pinned = true;
             let tab = self.tab;
             self.workspace
                 .update(cx, |w, cx| w.update_tabs(cx, |t| t.keep(tab)));
         }
-        self.sync_locks(cx);
-        id
+    }
+
+    // Every way of starting a WebSocket or MCP session, or an MCP call, goes through these
+    // three, which keep the tab once the model has taken the request.
+    fn ws_connect(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        if self.ws_model.update(cx, |m, cx| m.connect(root, item, cx)) {
+            self.keep_tab(cx);
+        }
+    }
+
+    fn mcp_connect(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        if self.mcp_model.update(cx, |m, cx| m.connect(root, item, cx)) {
+            self.keep_tab(cx);
+        }
+    }
+
+    fn mcp_call_tool(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        if self.mcp_model.update(cx, |m, cx| m.call(root, item, cx)) {
+            self.keep_tab(cx);
+        }
     }
 
     // Commands up to `acked` had their notices handed over already, so only newer ones stay

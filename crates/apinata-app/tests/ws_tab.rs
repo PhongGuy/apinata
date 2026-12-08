@@ -139,16 +139,43 @@ fn closing_the_tab_closes_the_socket_politely(cx: &mut TestAppContext) {
     wait_real(cx, |_| closes(&peer) == ["1000"]);
 }
 
-#[gpui_kit::test]
-fn a_preview_slot_taken_by_another_item_closes_the_old_session(cx: &mut TestAppContext) {
+// Each open tab as its item and whether it is the preview.
+fn tabs(cx: &mut TestAppContext, s: &Started) -> Vec<(String, bool)> {
+    s.ws.read_with(cx, |w, _| {
+        (w.tabs().entries().iter())
+            .filter_map(|e| Some((e.item()?.as_str().to_owned(), e.preview)))
+            .collect()
+    })
+}
+
+// Connecting a preview tab keeps it, so previewing another item opens beside it and the
+// session stays up.
+fn connect_keeps_the_preview(cx: &mut TestAppContext, connect: fn(&mut TestAppContext, &Started)) {
     let (peer, _col, s, tab) = setup(cx);
     let m = model(cx, &s, tab);
-    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    assert_eq!(tabs(cx, &s), [("echo.yml".to_owned(), true)]);
+    connect(cx, &s);
     wait_real(cx, |cx| is_open(cx, &m));
-    drop(m);
     s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("a.yml"), true, cx));
     frame(cx, s.win);
-    wait_real(cx, |_| closes(&peer) == ["1000"]);
+    assert_eq!(
+        tabs(cx, &s),
+        [("echo.yml".to_owned(), false), ("a.yml".to_owned(), true)]
+    );
+    assert!(is_open(cx, &m), "the session survives");
+    assert!(closes(&peer).is_empty());
+}
+
+#[gpui_kit::test]
+fn connecting_with_the_send_shortcut_keeps_a_preview_tab(cx: &mut TestAppContext) {
+    connect_keeps_the_preview(cx, |cx, s| {
+        act(cx, s, |a, w, cx| a.send_active(&SendActive, w, cx))
+    });
+}
+
+#[gpui_kit::test]
+fn connecting_with_the_button_keeps_a_preview_tab(cx: &mut TestAppContext) {
+    connect_keeps_the_preview(cx, |cx, s| click(cx, s.win, "ws-connect"));
 }
 
 #[gpui_kit::test]
