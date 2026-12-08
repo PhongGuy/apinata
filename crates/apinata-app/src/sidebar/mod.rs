@@ -47,7 +47,8 @@ use crate::export::ExportFormat;
 use crate::git_status::{self, GitChange, GitChanges};
 use crate::history_palette::OpenHistory;
 use crate::keymap::{
-    NewGraphqlRequest, NewRequest, OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
+    NewGraphqlRequest, NewMcpRequest, NewRequest, OpenCollectionSettings, RunCollection, RunFolder,
+    SHELL_CONTEXT,
 };
 use crate::menu_focus;
 use crate::shell::collection_row;
@@ -1167,17 +1168,26 @@ impl Sidebar {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_draft_of_kind(RequestKind::Graphql, cx);
+    }
+
+    /// `new_request` for an MCP draft.
+    pub fn new_mcp_request(&mut self, _: &NewMcpRequest, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_draft_of_kind(RequestKind::Mcp, cx);
+    }
+
+    // A draft of `kind` beside the selection, or in a scratch collection when none is open.
+    fn new_draft_of_kind(&mut self, kind: RequestKind, cx: &mut Context<Self>) {
         let Some(root) = self.action_root(cx) else {
             self.workspace.update(cx, |w, cx| {
                 let root = w.open_scratch(cx)?;
-                w.new_draft_of_kind(&root, ItemPath::root(), RequestKind::Graphql, cx)
+                w.new_draft_of_kind(&root, ItemPath::root(), kind, cx)
             });
             return;
         };
         let parent = self.selection_parent(&root, cx);
-        self.workspace.update(cx, |w, cx| {
-            w.new_draft_of_kind(&root, parent, RequestKind::Graphql, cx)
-        });
+        self.workspace
+            .update(cx, |w, cx| w.new_draft_of_kind(&root, parent, kind, cx));
     }
 
     /// Sorts the items of the folder `selection_parent` names, as the menu entry does.
@@ -1770,6 +1780,11 @@ impl Sidebar {
             MenuEntry::NewGraphqlRequest => {
                 self.workspace.update(cx, |w, cx| {
                     w.new_draft_of_kind(&root, path, RequestKind::Graphql, cx)
+                });
+            }
+            MenuEntry::NewMcpRequest => {
+                self.workspace.update(cx, |w, cx| {
+                    w.new_draft_of_kind(&root, path, RequestKind::Mcp, cx)
                 });
             }
             MenuEntry::SortByName => self.send_sort(&root, path, cx),

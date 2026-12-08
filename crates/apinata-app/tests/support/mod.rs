@@ -2556,7 +2556,7 @@ pub fn mcp_item(url: &str) -> String {
     )
 }
 
-/// A stdio MCP item, which 5a keeps as an opaque row.
+/// A stdio MCP item running `node server.js`.
 pub const MCP_STDIO: &str = "info:\n  name: Local\n  type: mcp\n  seq: 2\n\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n";
 
 /// `mcp_served` with the fixture's failure `script`.

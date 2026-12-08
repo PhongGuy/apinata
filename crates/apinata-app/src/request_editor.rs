@@ -10,10 +10,11 @@ use std::sync::{Arc, Weak};
 use apinata_core::import::{ImportNote, ParsedRequest, RequestFormat, parse_request};
 use apinata_core::{
     AuthSpec, BodySpec, CollectionNetwork, EnvVariable, GlobalEnvironments, HeaderSource, ItemPath,
-    KeyValue, McpTransport, Param, ParamKind, PostResponseVar, RequestKind, RequestResult,
+    KeyValue, McpCall, McpTransport, Param, ParamKind, PostResponseVar, RequestKind, RequestResult,
     RequestSettings, ScriptPhase, Snippet, Timeout, TlsVerify, VarValue, Variable, VariableSet,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -55,6 +56,8 @@ use crate::kv_table::{
     vars_heading,
 };
 use crate::last_response::ResponseStore;
+use crate::mcp_calls;
+use crate::mcp_calls_section::{McpCallsEvent, McpCallsSection};
 use crate::mcp_model::{McpModel, McpPhase};
 use crate::mcp_output_view::McpOutputView;
 use crate::mcp_process_section::McpProcessSection;
@@ -154,6 +157,7 @@ pub enum Section {
     Process,
     Resources,
     Prompts,
+    Calls,
 }
 
 // The sections a WebSocket request shows: its messages first, and nothing it never sends.
@@ -168,10 +172,11 @@ const WS_SECTIONS: [Section; 6] = [
 
 // The sections an MCP request shows: what the server offers first, then what its HTTP
 // connection carries.
-const MCP_SECTIONS: [Section; 7] = [
+const MCP_SECTIONS: [Section; 8] = [
     Section::Tools,
     Section::Resources,
     Section::Prompts,
+    Section::Calls,
     Section::Headers,
     Section::Auth,
     Section::Vars,
@@ -179,17 +184,18 @@ const MCP_SECTIONS: [Section; 7] = [
 ];
 
 // The sections a stdio MCP request shows: what the server offers, then the process it starts.
-const MCP_STDIO_SECTIONS: [Section; 6] = [
+const MCP_STDIO_SECTIONS: [Section; 7] = [
     Section::Tools,
     Section::Resources,
     Section::Prompts,
+    Section::Calls,
     Section::Process,
     Section::Vars,
     Section::Docs,
 ];
 
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
-const SECTION_IDS: usize = Section::Prompts as usize + 1;
+const SECTION_IDS: usize = Section::Calls as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -222,6 +228,7 @@ impl Section {
             Section::Process => "Process",
             Section::Resources => "Resources",
             Section::Prompts => "Prompts",
+            Section::Calls => "Calls",
         }
     }
 
@@ -331,6 +338,7 @@ pub struct RequestEditor {
     mcp_tools: Entity<McpToolsSection>,
     mcp_resources: Entity<McpResourcesSection>,
     mcp_prompts: Entity<McpPromptsSection>,
+    mcp_calls: Entity<McpCallsSection>,
     mcp_process: Entity<McpProcessSection>,
     mcp_output: Entity<McpOutputView>,
     // Whether the URL bar last showed a stdio item's command, and so its placeholder.
@@ -427,8 +435,16 @@ enum PartInputs {
     // The method shown (the select's setters do not notify, so a reload's method must),
     // whether the custom field stands in for the picker, and whether a refused verb marks
     // it (the icon appears or clears without the part notifying).
-    // The request kind leads: a WebSocket request shows its tag in the picker's place.
-    Method(RequestKind, Option<SharedString>, bool, bool),
+    // The request kind leads: a WebSocket request shows its tag in the picker's place. An MCP
+    // request's switch follows its shown transport and whether the switch is locked.
+    Method(
+        RequestKind,
+        Option<SharedString>,
+        bool,
+        bool,
+        Option<McpTransport>,
+        bool,
+    ),
     Breadcrumb(Option<Crumbs>),
     // Whether the URL is locked, whether it holds a stdio command, and the variable set
     // (identity and revision) it tints from.
@@ -612,6 +628,7 @@ impl RequestEditor {
         let mcp_tools = cx.new(|cx| McpToolsSection::new(mcp_model.clone(), window, cx));
         let mcp_resources = cx.new(|cx| McpResourcesSection::new(mcp_model.clone(), window, cx));
         let mcp_prompts = cx.new(|cx| McpPromptsSection::new(mcp_model.clone(), window, cx));
+        let mcp_calls = cx.new(|cx| McpCallsSection::new(mcp_model.clone(), window, cx));
         let mcp_output = cx.new(|cx| McpOutputView::new(mcp_model.clone(), window, cx));
         let mcp_process = cx.new(|cx| McpProcessSection::new(window, cx));
         let history_target: HistoryTarget = {
@@ -858,6 +875,22 @@ impl RequestEditor {
             cx.subscribe(&mcp_prompts, |this, _, e: &McpPromptsEvent, cx| match e {
                 McpPromptsEvent::Get => this.mcp_get(cx),
             }),
+            // The section's indexes name the list it shows, so after an edit it shows the list
+            // just sent at once; waiting for the save would let a quick click hit another call.
+            cx.subscribe_in(&mcp_calls, window, |this, section, e, window, cx| {
+                match e {
+                    McpCallsEvent::Select(i) => this.select_mcp_call(*i, cx),
+                    McpCallsEvent::Run(i) => {
+                        this.run_mcp_call(*i, cx);
+                        return;
+                    }
+                    McpCallsEvent::Save => _ = this.save_mcp_call(cx),
+                    McpCallsEvent::Rename(i, title) => this.rename_mcp_call(*i, title, cx),
+                    McpCallsEvent::Delete(i) => this.delete_mcp_call(*i, cx),
+                }
+                let list = this.mcp_call_list(cx);
+                section.update(cx, |s, cx| s.load(&list, window, cx));
+            }),
             cx.subscribe_in(&mcp_process, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -936,6 +969,7 @@ impl RequestEditor {
             mcp_tools,
             mcp_resources,
             mcp_prompts,
+            mcp_calls,
             mcp_process,
             mcp_output,
             url_is_command: false,
@@ -1194,6 +1228,89 @@ impl RequestEditor {
         &self.mcp_prompts
     }
 
+    /// The Calls section of an MCP tab.
+    pub fn mcp_calls(&self) -> &Entity<McpCallsSection> {
+        &self.mcp_calls
+    }
+
+    /// Saves the selected tool's draft, as typed, as a new selected call; false without a
+    /// selected tool.
+    pub fn save_mcp_call(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((tool, arguments)) = ({
+            let m = self.mcp_model.read(cx);
+            m.selected_tool().map(|t| (t.to_owned(), m.args_for(t)))
+        }) else {
+            return false;
+        };
+        let (next, _) = mcp_calls::save_as(&self.mcp_call_list(cx), &tool, &arguments);
+        self.send_edit(Edit::McpCalls(next), None, cx);
+        true
+    }
+
+    /// Makes call `index` the selected one and loads its arguments into its tool's draft.
+    pub fn select_mcp_call(&mut self, index: usize, cx: &mut Context<Self>) {
+        let list = self.mcp_call_list(cx);
+        let Some(call) = list.get(index).cloned() else {
+            return;
+        };
+        // Picking the selected call again still reloads its arguments but writes nothing.
+        let next = mcp_calls::select(&list, index);
+        if next != list {
+            self.send_edit(Edit::McpCalls(next), None, cx);
+        }
+        (self.mcp_model).update(cx, |m, cx| m.load_call(&call.tool, &call.arguments, cx));
+    }
+
+    /// Calls call `index`'s tool with its arguments; false unless the session is open and free.
+    pub fn run_mcp_call(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some((root, item)) = self.target(cx) else {
+            return false;
+        };
+        let Some(call) = self.mcp_call_list(cx).get(index).cloned() else {
+            return false;
+        };
+        let ran = self.mcp_model.update(cx, |m, cx| {
+            m.run_saved(&root, item, &call.tool, &call.arguments, cx)
+        });
+        if ran {
+            self.keep_tab(cx);
+        }
+        ran
+    }
+
+    /// Retitles call `index`; a blank title falls back to its tool name.
+    pub fn rename_mcp_call(&mut self, index: usize, title: &str, cx: &mut Context<Self>) {
+        let list = self.mcp_call_list(cx);
+        let next = mcp_calls::rename(&list, index, title);
+        if next != list {
+            self.send_edit(Edit::McpCalls(next), None, cx);
+        }
+    }
+
+    /// Deletes call `index`.
+    pub fn delete_mcp_call(&mut self, index: usize, cx: &mut Context<Self>) {
+        let list = self.mcp_call_list(cx);
+        if index < list.len() {
+            self.send_edit(Edit::McpCalls(mcp_calls::remove(&list, index)), None, cx);
+        }
+    }
+
+    // The saved calls as far as the editor knows: the list last sent while it is in flight,
+    // else the view's, so a second edit sent before the first lands builds on it.
+    fn mcp_call_list(&mut self, cx: &App) -> Vec<McpCall> {
+        let Some(view) = self.view(cx) else {
+            return Vec::new();
+        };
+        let read = |e: &Edit| view_edit(&view, e);
+        let probe = Edit::McpCalls(Vec::new());
+        let busy = self.busy(Field::McpCalls, cx);
+        edit_track::rebase(&mut self.history, busy, &read, &probe);
+        match edit_track::prior_of(&self.history, &read, &probe) {
+            Some(Edit::McpCalls(list)) => list,
+            _ => Vec::new(),
+        }
+    }
+
     /// The Process section of a stdio MCP tab.
     pub fn mcp_process(&self) -> &Entity<McpProcessSection> {
         &self.mcp_process
@@ -1262,6 +1379,11 @@ impl RequestEditor {
             McpPhase::Open => match self.section {
                 Section::Resources => self.mcp_read_resource(cx),
                 Section::Prompts => self.mcp_get_prompt(&root, item, cx),
+                Section::Calls => {
+                    if let Some(i) = mcp_calls::selected(&self.mcp_call_list(cx)) {
+                        self.run_mcp_call(i, cx);
+                    }
+                }
                 _ => self.mcp_call_tool(&root, item, cx),
             },
             McpPhase::Approving | McpPhase::Connecting | McpPhase::Closing => {}
@@ -1512,6 +1634,31 @@ impl RequestEditor {
         added
     }
 
+    /// An MCP tab whose session is Idle, Closed or Failed, with no edit of the command, the URL
+    /// or the transport in flight.
+    pub fn transport_switchable(&self, cx: &App) -> bool {
+        if self.kind(cx) != RequestKind::Mcp {
+            return false;
+        }
+        let ended = matches!(
+            self.mcp_model.read(cx).phase(),
+            McpPhase::Idle | McpPhase::Closed | McpPhase::Failed(_)
+        );
+        // The URL bar picks command or URL from the view when it sends, so a flip while its
+        // edit is on the way would file the typed text under the wrong transport.
+        let fields = [Field::McpCommand, Field::UrlParams, Field::McpTransport];
+        ended && !fields.iter().any(|&f| self.busy(f, cx))
+    }
+
+    /// Sends `Edit::McpTransport(to)`; false, sending nothing, unless `transport_switchable`.
+    pub fn switch_mcp_transport(&mut self, to: McpTransport, cx: &mut Context<Self>) -> bool {
+        if !self.transport_switchable(cx) {
+            return false;
+        }
+        self.send_edit(Edit::McpTransport(to), None, cx);
+        true
+    }
+
     /// Sends the URL `text`, unless the params side has an edit in flight. On a stdio MCP tab
     /// the bar holds the command, which has no params to keep in step.
     pub fn edit_url(&mut self, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1673,6 +1820,10 @@ impl RequestEditor {
         };
         let busy = self.busy(field, cx);
         if field == Field::UrlParams && self.unit.locked(Side::Params, busy) {
+            return;
+        }
+        // A transport step is a switch like any other, so a live session holds it back too.
+        if field == Field::McpTransport && !self.transport_switchable(cx) {
             return;
         }
         let holds = |edit: &Edit| view_holds(&view, edit);
@@ -2519,6 +2670,11 @@ impl RequestEditor {
         {
             (self.ws_settings).update(cx, |s, cx| s.load(w.settings, window, cx));
         }
+        if let Some(m) = view.mcp.as_ref()
+            && !self.busy(Field::McpCalls, cx)
+        {
+            (self.mcp_calls).update(cx, |s, cx| s.load(&m.calls, window, cx));
+        }
         // The two scripts load together, so an edit in flight in either holds both back; the
         // tests load on their own.
         let mut phases = Vec::new();
@@ -2542,7 +2698,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 19] = [
+const LOADED_ALONE: [Field; 21] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2562,6 +2718,8 @@ const LOADED_ALONE: [Field; 19] = [
     Field::McpArgs,
     Field::McpCwd,
     Field::McpEnv,
+    Field::McpTransport,
+    Field::McpCalls,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -2614,6 +2772,8 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::McpArgs(_) => Edit::McpArgs(view.mcp.as_ref()?.args.clone()),
         Edit::McpCwd(_) => Edit::McpCwd(view.mcp.as_ref()?.cwd.clone()),
         Edit::McpEnv(_) => Edit::McpEnv(view.mcp.as_ref()?.env.clone()),
+        Edit::McpTransport(_) => Edit::McpTransport(view.mcp.as_ref()?.transport),
+        Edit::McpCalls(_) => Edit::McpCalls(view.mcp.as_ref()?.calls.clone()),
         _ => return None,
     })
 }
@@ -3343,6 +3503,9 @@ impl RequestEditor {
                 self.method(cx),
                 self.custom_open,
                 self.custom_error.is_some(),
+                self.view(cx)
+                    .and_then(|v| v.mcp.as_ref().map(|m| m.transport)),
+                !self.transport_switchable(cx),
             ),
             ChromePart::Breadcrumb => PartInputs::Breadcrumb(self.crumbs_shown(cx)),
             ChromePart::Url => PartInputs::Url(
@@ -3383,9 +3546,7 @@ impl RequestEditor {
             ChromePart::Method if self.kind(cx) == RequestKind::Websocket => {
                 kind_tag("ws-tag", "WS", cx)
             }
-            ChromePart::Method if self.kind(cx) == RequestKind::Mcp => {
-                kind_tag("mcp-tag", "MCP", cx)
-            }
+            ChromePart::Method if self.kind(cx) == RequestKind::Mcp => self.transport_switch(cx),
             ChromePart::Method if !self.custom_open => div()
                 .w_full()
                 .child(
@@ -4657,6 +4818,7 @@ impl RequestEditor {
             Section::Process => ("mcp-process-section", self.mcp_process.clone().into()),
             Section::Resources => ("mcp-resources-section", self.mcp_resources.clone().into()),
             Section::Prompts => ("mcp-prompts-section", self.mcp_prompts.clone().into()),
+            Section::Calls => ("mcp-calls-section", self.mcp_calls.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
@@ -4667,6 +4829,7 @@ impl RequestEditor {
                 | Section::Messages
                 | Section::Tools
                 | Section::Prompts
+                | Section::Calls
         );
         let notice = (self.section == Section::Body)
             .then(|| self.content_type_notice(cx))
@@ -4718,6 +4881,59 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || s.verify_tls != d.verify_tls
         || s.http_version != d.http_version
         || s.disable_cookies
+}
+
+impl RequestEditor {
+    // The MCP method slot: a stdio and an HTTP segment, the shown transport highlighted and
+    // read as the selected tab. While the switch is locked the segments ignore clicks, read as
+    // disabled, and the slot says why on hover.
+    fn transport_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shown = self
+            .view(cx)
+            .and_then(|v| v.mcp.as_ref().map(|m| m.transport));
+        let locked = !self.transport_switchable(cx);
+        let segment = |id: &'static str, label: &'static str, to: McpTransport| {
+            let current = shown == Some(to);
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Tab)
+                .aria_label(format!("{label} transport"))
+                .aria_selected(current)
+                .flex_none()
+                .px(style::SPACE_1)
+                .rounded(cx.theme().radius)
+                .when(current, |d| {
+                    d.bg(cx.theme().secondary).text_color(cx.theme().foreground)
+                })
+                .when(!current, |d| d.text_color(cx.theme().muted_foreground))
+                .when(!locked && !current, |d| {
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_mcp_transport(to, cx);
+                        }))
+                })
+                .child(label)
+                .a11y_disabled(locked)
+        };
+        div()
+            .id("mcp-tag")
+            .test_support()
+            .w_full()
+            .h(style::ROW_HEIGHT)
+            .flex()
+            .items_center()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(segment("mcp-transport-stdio", "stdio", McpTransport::Stdio))
+            .child(segment("mcp-transport-http", "HTTP", McpTransport::Http))
+            .when(locked, |d| {
+                d.tooltip(ui::text_tooltip(
+                    "mcp-transport-tip",
+                    "Disconnect to change the transport",
+                ))
+            })
+            .into_any_element()
+    }
 }
 
 // The method slot of a session request: a fixed tag, since it has no method to pick.
