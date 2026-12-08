@@ -7,8 +7,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
+use crate::mcp_list_ui::{empty_line, list_column, listing_empty_text, pick_row};
 use crate::mcp_model::{McpListing, McpModel, McpPhase};
-use crate::mcp_resources_section::{empty_line, list_column, listing_empty_text, pick_row};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui::{self, LockButton as _, SolidRing as _};
 use apinata_core::McpPromptArgument;

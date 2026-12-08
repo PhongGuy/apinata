@@ -4,12 +4,12 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div, px};
+use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
 use crate::body_text::reindent_json;
 use crate::editor_keys::EditorKeys;
+use crate::mcp_list_ui::pick_row;
 use crate::mcp_model::{McpModel, McpPhase};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui::{self, LockButton as _, SolidRing as _};
@@ -108,43 +108,6 @@ impl McpToolsSection {
         cx.notify();
     }
 
-    fn row(&self, ix: usize, name: &str, title: &str, selected: bool, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (active, hover, accent) = (theme.list_active, theme.list_hover, theme.primary);
-        // The selected row carries the one accent, a mark on its left edge, as the sidebar does.
-        let mark = div()
-            .w(px(2.))
-            .h_full()
-            .flex_shrink_0()
-            .rounded_l(style::RADIUS)
-            .when(selected, |m| m.bg(accent));
-        let pick = name.to_owned();
-        div().child(
-            h_flex()
-                .id(("mcp-tool", ix))
-                .test_support()
-                .aria_label(name.to_owned())
-                .w_full()
-                .h(style::ROW_HEIGHT)
-                .rounded(style::RADIUS)
-                .cursor_pointer()
-                .when(selected, |r| r.bg(active))
-                .when(!selected, |r| r.hover(move |s| s.bg(hover)))
-                .child(mark)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pl(SPACE_2)
-                        .truncate()
-                        .child(title.to_owned()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.model.update(cx, |m, cx| m.select_tool(&pick, cx));
-                })),
-        )
-    }
-
     // A labelled editor cell; the schema and the arguments sit side by side.
     fn editor_cell(
         &self,
@@ -203,7 +166,17 @@ impl Render for McpToolsSection {
             .map(|(ix, t)| {
                 let title = t.title.as_deref().unwrap_or(&t.name);
                 let shown = selected.as_deref() == Some(t.name.as_str());
-                self.row(ix, &t.name, title, shown, cx)
+                let name = t.name.clone();
+                pick_row(
+                    ("mcp-tool", ix),
+                    &t.name,
+                    title,
+                    shown,
+                    cx.listener(move |this, _, _, cx| {
+                        this.model.update(cx, |m, cx| m.select_tool(&name, cx));
+                    }),
+                    cx,
+                )
             })
             .collect();
         let description = (selected.as_deref())

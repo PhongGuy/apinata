@@ -388,7 +388,7 @@ impl McpModel {
         else {
             return false;
         };
-        if !listed_keys(&self.resources, |r| &r.uri).contains(&uri) {
+        if !matches!(&self.resources, McpListing::Listed(r) if r.iter().any(|r| r.uri == uri)) {
             return false;
         }
         let secrets = derived_secrets(&self.hidden);
@@ -1153,5 +1153,32 @@ async fn pump(
 fn close_detached(session: Arc<McpSession>, cx: &mut Context<McpModel>) {
     if tokio_bridge::is_running(cx) {
         tokio_bridge::spawn(cx, async move { session.close().await }).detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_or_first;
+
+    fn keys(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn keep_or_first_keeps_a_selection_still_listed_past_the_first() {
+        let kept = keep_or_first(Some("b".to_owned()), &keys(&["a", "b", "c"]));
+        assert_eq!(kept.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn keep_or_first_falls_back_to_the_first_when_the_selection_is_gone() {
+        let kept = keep_or_first(Some("gone".to_owned()), &keys(&["a", "b"]));
+        assert_eq!(kept.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn keep_or_first_clears_when_the_list_is_empty() {
+        assert_eq!(keep_or_first(Some("a".to_owned()), &[]), None);
+        assert_eq!(keep_or_first(None, &[]), None);
     }
 }

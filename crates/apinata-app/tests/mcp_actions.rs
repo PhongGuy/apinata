@@ -10,6 +10,8 @@ use apinata_core::{
     McpContent, McpEventKind, McpPromptMessage, McpPromptResult, McpRole, derived_secrets,
 };
 use gpui_kit::TestAppContext;
+use std::cell::Cell;
+use std::rc::Rc;
 
 fn opened(cx: &mut TestAppContext) -> Live {
     let l = live(cx);
@@ -144,6 +146,45 @@ fn nothing_runs_without_an_open_session(cx: &mut TestAppContext) {
     let l = live(cx);
     assert!(!l.model.update(cx, |m, cx| m.read_resource(cx)));
     assert!(!get(cx, &l));
+}
+
+#[gpui_kit::test]
+fn a_kept_selection_awaiting_its_listing_reads_and_gets_nothing(cx: &mut TestAppContext) {
+    let l = opened(cx);
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| phase(cx, &l.model) == McpPhase::Closed);
+    // Try both actions in the notify that opens the reconnect: the list tasks have not run
+    // yet, so the kept selections are not in a current listing.
+    let tried = Rc::new(Cell::new(None));
+    let seen = tried.clone();
+    let root = l.root.clone();
+    let _watch = cx.update(|cx| {
+        cx.observe(&l.model, move |model, cx| {
+            let awaiting = model.read_with(cx, |m, _| {
+                *m.phase() == McpPhase::Open
+                    && matches!(m.resources(), McpListing::Listing)
+                    && matches!(m.prompts(), McpListing::Listing)
+                    && m.selected_resource().is_some()
+                    && m.selected_prompt().is_some()
+            });
+            if awaiting && seen.get().is_none() {
+                let read = model.update(cx, |m, cx| m.read_resource(cx));
+                let get = model.update(cx, |m, cx| m.get_prompt(&root, ip("tools.yml"), cx));
+                seen.set(Some((read, get)));
+            }
+        })
+    });
+    connect(cx, &l);
+    wait_real(cx, |cx| {
+        l.model.read_with(cx, |m, _| {
+            matches!(m.resources(), McpListing::Listed(_))
+                && matches!(m.prompts(), McpListing::Listed(_))
+        })
+    });
+    assert_eq!(tried.get(), Some((false, false)));
+    assert!(!l.model.read_with(cx, |m, _| m.is_calling()));
+    assert_eq!(sent(cx, &l, "resources/read"), 0);
+    assert_eq!(sent(cx, &l, "prompts/get"), 0);
 }
 
 #[test]
