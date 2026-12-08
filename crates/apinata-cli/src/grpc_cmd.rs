@@ -10,7 +10,8 @@ use anyhow::{Context, anyhow};
 use apinata_core::{
     AuthorizeOptions, CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GrpcError,
     GrpcMethodType, GrpcOptions, GrpcSession, GrpcState, RequestFile, RequestKind, SchemaSource,
-    ScriptPhase, SecretMask, VarContext, prepare_grpc, prepare_grpc_connection,
+    ScriptPhase, SecretMask, VarContext, default_grpc_messages, prepare_grpc,
+    prepare_grpc_connection,
 };
 
 use crate::grpc_out::Printer;
@@ -373,18 +374,9 @@ fn to_send(
     );
     let chosen = match named {
         Some(chosen) => chosen,
-        None => {
-            let saved = file.grpc_messages();
-            let filled = (saved.iter().enumerate())
-                .filter(|(_, m)| !m.message.trim().is_empty())
-                .map(|(i, _)| Outgoing::Saved(i));
-            // A stream takes every filled message; a single-message method only the first.
-            if streams_in {
-                filled.collect()
-            } else {
-                filled.take(1).collect()
-            }
-        }
+        None => (default_grpc_messages(file, kind).into_iter())
+            .map(Outgoing::Saved)
+            .collect(),
     };
     if chosen.is_empty() {
         return Err(anyhow!(

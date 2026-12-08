@@ -1,8 +1,10 @@
-//! The CLI's other commands never send a gRPC item: `send` and `ws` point at `apinata grpc`,
-//! `run` and `gen` skip it, its HTTP-only fields cannot be edited, and nothing reaches its host.
+//! How the CLI's other commands treat a gRPC item: `send` and `ws` point at `apinata grpc`,
+//! a load run and `gen` skip it, `run` sends it, and its HTTP-only fields cannot be edited.
 
 use crate::cli_item::Copy;
-use crate::common::{ROOT, apinata, apinata_std, check, get, run_json, write_tree};
+use crate::common::{
+    ROOT, apinata, apinata_std, check, column, dead_port, get, run_json, write_tree,
+};
 use predicates::str::contains;
 use serde_json::json;
 use std::net::TcpListener;
@@ -64,9 +66,9 @@ fn ws_refuses_a_grpc_item_and_points_at_apinata_grpc() {
     assert!(untouched(&l));
 }
 
+// `run` sends a gRPC item beside an HTTP one instead of skipping it; a closed port errors it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn run_skips_a_grpc_item_beside_an_http_one() {
-    let (l, port) = silent();
+async fn run_sends_a_grpc_item_beside_an_http_one() {
     let server = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(200))
@@ -79,25 +81,25 @@ async fn run_skips_a_grpc_item_beside_an_http_one() {
             "a.yml",
             &get("A", 1, &ok, &check("res.status", "eq", "200")),
         ),
-        ("rpc.yml", &item(port)),
+        ("rpc.yml", &item(dead_port())),
     ]);
-    let (code, report) = run_json(dir.path(), &[]);
-    assert_eq!(code, 0, "{report}");
-    assert_eq!(report["load_errors"], json!([]));
-    assert_eq!(
-        report["skipped_files"],
-        json!([{"path": "rpc.yml", "message": SKIP}])
-    );
-    assert!(untouched(&l));
+    let path = dir.path().to_path_buf();
+    let (code, report) = tokio::task::spawn_blocking(move || run_json(&path, &[]))
+        .await
+        .expect("joined");
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(column(&report, "outcome"), ["passed", "errored"]);
+    assert!(report.get("skipped_files").is_none(), "{report}");
 }
 
+// A load run keeps skipping gRPC items, so one alone leaves nothing to run.
 #[test]
-fn running_a_grpc_item_alone_is_a_usage_error_naming_the_skip() {
+fn a_load_run_of_a_grpc_item_alone_is_a_usage_error_naming_the_skip() {
     let (l, port) = silent();
     let dir = write_tree(&[("opencollection.yml", ROOT), ("rpc.yml", &item(port))]);
     let out = apinata_std()
         .current_dir(dir.path())
-        .args(["run", "rpc.yml"])
+        .args(["run", "--users", "2", "--iterations", "1", "rpc.yml"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3));

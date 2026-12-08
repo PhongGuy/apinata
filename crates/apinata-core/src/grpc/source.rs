@@ -116,6 +116,15 @@ impl SchemaSource {
         collection: &Collection,
         vars: &VarContext,
     ) -> Result<SchemaSource, GrpcSchemaError> {
+        SchemaSource::for_item_with(file, &collection.file().protobuf(), vars)
+    }
+
+    /// [`for_item`](Self::for_item) with the collection's `config.protobuf` already read.
+    pub(crate) fn for_item_with(
+        file: &RequestFile,
+        protobuf: &ProtobufConfig,
+        vars: &VarContext,
+    ) -> Result<SchemaSource, GrpcSchemaError> {
         let Some(proto) = file.grpc_proto_path() else {
             return Ok(SchemaSource::reflection());
         };
@@ -131,14 +140,15 @@ impl SchemaSource {
         };
         let file = checked(PROTO_KEY.to_owned(), proto)?;
         // The key's index counts every entry, so it matches the line a user would look at.
-        let import_paths = collection
-            .file()
-            .protobuf()
-            .import_paths
-            .into_iter()
+        let import_paths = (protobuf.import_paths.iter())
             .enumerate()
             .filter(|(_, p)| p.enabled && !js::js_trim(&p.path).is_empty())
-            .map(|(i, p)| checked(format!("config.protobuf.importPaths[{i}].path"), p.path))
+            .map(|(i, p)| {
+                checked(
+                    format!("config.protobuf.importPaths[{i}].path"),
+                    p.path.clone(),
+                )
+            })
             .collect::<Result<_, _>>()?;
         Ok(SchemaSource {
             kind: Kind::Protos {

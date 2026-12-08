@@ -7,12 +7,17 @@ use crate::context::VarContext;
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::error::{FileError, ResolveError, UndefinedHint};
 use crate::execute::{ExecError, Executor, SendTag};
+use crate::grpc::event::grpc_status_name;
+use crate::grpc::session::{GrpcError, GrpcOptions, GrpcSession};
+use crate::grpc::source::{ProtobufConfig, SchemaSource};
+use crate::grpc::target::{prepare_grpc, prepare_grpc_connection};
+use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{ResolvedRequest, Warning, prepare, resolve_prepared};
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
@@ -49,6 +54,27 @@ pub struct RunPlan {
     untested_dropped: usize,
     /// How many requests of one iteration may be in flight at once; 1 runs them in turn.
     parallel: usize,
+    /// The collection's proto files and import paths, kept when the plan holds gRPC members.
+    protobuf: ProtobufConfig,
+}
+
+/// Which kinds a run plan keeps as members; by default every session kind is skipped.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct PlanOptions {
+    grpc: bool,
+}
+
+impl PlanOptions {
+    /// Options that keep no session kind.
+    pub fn new() -> PlanOptions {
+        PlanOptions::default()
+    }
+
+    /// Keep gRPC items as members, to be called by the run; other session kinds stay skipped.
+    pub fn grpc(self, on: bool) -> PlanOptions {
+        PlanOptions { grpc: on }
+    }
 }
 
 /// The most requests a parallel run keeps in flight at once.
@@ -119,6 +145,10 @@ fn parallel_blocker(
     ctx: &VarContext,
     scripts: bool,
 ) -> Option<ParallelBlocker> {
+    // A gRPC call runs no scripts and captures nothing, so it shares no state.
+    if request.kind() == RequestKind::Grpc {
+        return None;
+    }
     if !ctx.post_response_vars_for(request).is_empty() {
         return Some(ParallelBlocker::PostResponseVars);
     }
@@ -145,14 +175,16 @@ fn parallel_blocker(
 
 /// Whether `request` checks something itself: an enabled assertion or a `test(...)` call.
 fn has_tests(request: &RequestFile) -> bool {
-    request.assertions().iter().any(|a| a.enabled())
-        || [
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ]
-        .into_iter()
-        .any(|phase| crate::js_scan::calls_test(&request.script(phase)))
+    // A gRPC call's checks do not run yet, so it never counts as tested.
+    request.kind() != RequestKind::Grpc
+        && (request.assertions().iter().any(|a| a.enabled())
+            || [
+                ScriptPhase::PreRequest,
+                ScriptPhase::PostResponse,
+                ScriptPhase::Tests,
+            ]
+            .into_iter()
+            .any(|phase| crate::js_scan::calls_test(&request.script(phase))))
 }
 
 impl RunPlan {
@@ -313,6 +345,7 @@ impl std::fmt::Debug for RunPlan {
             .field("requests", &paths)
             .field("load_errors", &self.load_errors.len())
             .field("skipped_files", &self.skipped_files.len())
+            .field("protobuf", &self.protobuf)
             .finish_non_exhaustive()
     }
 }
@@ -345,6 +378,11 @@ impl Collection {
     /// Plan a run of `target`: the root, a folder or a request file, spelled as the root is.
     /// A target that failed to load selects nothing; its error is kept in the plan.
     pub fn plan(&self, target: &Path) -> Result<RunPlan, SelectError> {
+        self.plan_with(target, &PlanOptions::new())
+    }
+
+    /// `plan` with `options`; `plan(t)` is `plan_with(t, &PlanOptions::new())`.
+    pub fn plan_with(&self, target: &Path, options: &PlanOptions) -> Result<RunPlan, SelectError> {
         let selected = self.select(target)?;
         let mut load_errors: Vec<FileError> = self
             .load_errors()
@@ -352,12 +390,13 @@ impl Collection {
             .filter(|e| affects(e.path(), target))
             .cloned()
             .collect();
-        // A session request (WebSocket, Socket.IO, MCP or gRPC) is not run and is listed as
-        // skipped, never as a load error. A loaded file whose name cannot be an item path
+        // A session request (WebSocket, Socket.IO, MCP, and gRPC unless the options keep it) is
+        // not run and is listed as skipped, never as a load error. A loaded file whose name cannot be an item path
         // (non-UTF-8, or holding `:` or `\`) is not run either, and is reported after the
         // collection's own load errors.
-        let (sessions, selected): (Vec<_>, Vec<_>) =
-            selected.into_iter().partition(|r| r.kind().is_session());
+        let (sessions, selected): (Vec<_>, Vec<_>) = (selected.into_iter()).partition(|r| {
+            r.kind().is_session() && !(options.grpc && r.kind() == RequestKind::Grpc)
+        });
         let skipped_files = sessions
             .into_iter()
             .map(|r| {
@@ -388,6 +427,11 @@ impl Collection {
             root: self.root().to_path_buf(),
             untested_dropped: 0,
             parallel: 1,
+            protobuf: if options.grpc {
+                self.file().protobuf()
+            } else {
+                ProtobufConfig::default()
+            },
         })
     }
 
@@ -413,6 +457,7 @@ impl Collection {
                 root: self.root().to_path_buf(),
                 untested_dropped: 0,
                 parallel: 1,
+                protobuf: ProtobufConfig::default(),
             };
         };
         plan.requests
@@ -791,7 +836,8 @@ impl RunOptions {
 pub enum Outcome {
     /// Sent, and no assertion failed.
     Passed,
-    /// Sent, and at least one assertion failed.
+    /// Sent, and at least one assertion failed; for a gRPC call, ended with a status other
+    /// than OK.
     Failed,
     /// It could not be resolved or sent.
     Errored,
@@ -832,6 +878,13 @@ pub enum RunError {
     #[error("{message}")]
     Subscription {
         /// What ended it; the URL it names is redacted.
+        message: String,
+    },
+    /// A gRPC call could not start, a message could not be sent, or the call ended without a
+    /// status.
+    #[error("{message}")]
+    Grpc {
+        /// Why, with the call's sensitive values masked.
         message: String,
     },
 }
@@ -884,6 +937,10 @@ impl fmt::Debug for RunError {
             RunError::OAuth2(e) => f.debug_tuple("OAuth2").field(e).finish(),
             RunError::Subscription { message } => f
                 .debug_struct("Subscription")
+                .field("message_len", &message.len())
+                .finish(),
+            RunError::Grpc { message } => f
+                .debug_struct("Grpc")
                 .field("message_len", &message.len())
                 .finish(),
         }
@@ -962,6 +1019,28 @@ pub struct RequestResult {
     secrets_known: bool,
     /// The HTML the scripts last handed `bru.visualize`; never kept in history.
     visualization: Option<String>,
+    /// How a gRPC call went, once it started; `None` for every other kind.
+    pub grpc: Option<GrpcCallSummary>,
+}
+
+/// How a run's gRPC call went; `RequestResult::grpc` holds it once the call started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrpcCallSummary {
+    /// The method as `/package.Service/Method`.
+    pub method: String,
+    /// The status code; `None` when no trailers arrived.
+    pub status: Option<i32>,
+    /// The status code's name, as [`grpc_status_name`] gives it.
+    pub status_name: Option<String>,
+    /// The status message, masked and with control characters escaped.
+    pub message: String,
+    /// Messages sent on the call.
+    pub sent: u64,
+    /// Reply messages received.
+    pub received: u64,
+    /// From the call's start to its end.
+    pub duration: Duration,
 }
 
 // The sensitive values a script read are secrets, so Debug shows their count only.
@@ -993,6 +1072,7 @@ impl fmt::Debug for RequestResult {
             .field("response_scrubbed", &self.response_scrubbed)
             .field("body_dropped", &self.body_dropped)
             .field("saved_unmarked", &self.saved_unmarked)
+            .field("grpc", &self.grpc)
             .finish()
     }
 }
@@ -1433,7 +1513,19 @@ impl Walk {
                     path: path.clone(),
                 });
                 self.sent_any = true;
-                let mut result = if opts.stream.is_some() {
+                let mut result = if request.kind() == RequestKind::Grpc {
+                    // Boxed so the call's state never grows the walk's future on the stack.
+                    Box::pin(send_grpc(
+                        path.clone(),
+                        request,
+                        ctx,
+                        exec,
+                        opts,
+                        cancel,
+                        &plan.protobuf,
+                    ))
+                    .await
+                } else if opts.stream.is_some() {
                     send_streaming_one(
                         index,
                         path.clone(),
@@ -1547,6 +1639,7 @@ impl Walk {
                     path.clone(),
                     request,
                     ctx,
+                    &plan.protobuf,
                     (sender, jar),
                     own,
                     cancel,
@@ -1646,6 +1739,7 @@ async fn send_parallel_one(
     path: ItemPath,
     request: &RequestFile,
     ctx: &VarContext,
+    protobuf: &ProtobufConfig,
     (exec, jar): (Arc<Executor>, Arc<CookieJar>),
     opts: RunOptions,
     cancel: &CancelHandle,
@@ -1656,7 +1750,9 @@ async fn send_parallel_one(
     let mut emit = move |event: RunEvent| {
         let _ = tx.send(event);
     };
-    let result = if opts.stream.is_some() {
+    let result = if request.kind() == RequestKind::Grpc {
+        Box::pin(send_grpc(path, request, ctx, &exec, opts, cancel, protobuf)).await
+    } else if opts.stream.is_some() {
         send_streaming_one(index, path, request, ctx, &exec, opts, cancel, &mut emit).await
     } else {
         send_retrying_one(index, path, request, ctx, &exec, opts, cancel, &mut emit).await
@@ -1815,6 +1911,242 @@ async fn send_streaming_one(
         forward(wire);
     }
     result
+}
+
+/// Calls a gRPC plan member with its saved messages, half-closes, and judges it by the status
+/// it ends with: OK passes, any other fails; a call that cannot start or ends without a status
+/// errors. A run cancel cancels the call.
+async fn send_grpc(
+    path: ItemPath,
+    request: &RequestFile,
+    ctx: &VarContext,
+    exec: &Arc<Executor>,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+    protobuf: &ProtobufConfig,
+) -> RequestResult {
+    let mut result = RequestResult::new(path, request, Outcome::Errored);
+    // The guard judges a resolved HTTP request, which a gRPC call never has, so it fails closed.
+    if opts.guard.is_some() {
+        result.error = Some(RunError::Refused {
+            message:
+                "gRPC requests cannot be checked by this run's guard, so this one was not sent"
+                    .to_owned(),
+        });
+        return result;
+    }
+    if grpc_checks_set(request) {
+        result.warnings.push(Warning::GrpcChecksNotRun);
+    }
+    let (call_cancel, _call_guard) = cancel.child_until_dropped();
+    let started = match start_grpc(request, ctx, exec, opts, cancel, protobuf, call_cancel).await {
+        Ok(started) => started,
+        Err(Some(e)) => {
+            result.error = Some(e);
+            return result;
+        }
+        Err(None) => {
+            cancelled(&mut result);
+            return result;
+        }
+    };
+    let GrpcStarted {
+        session,
+        chosen,
+        method,
+        hidden,
+        began,
+    } = started;
+    let error = send_chosen(&session, &chosen, ctx).await;
+    // Waiting watches the run's cancel, which also cancels the call through its child handle.
+    // The child handle may end the call before the wait sees the cancel, so the run's own
+    // flag decides whether this row was cancelled.
+    if error.is_none() {
+        cancel.run(session.ended()).await;
+    }
+    let interrupted = cancel.is_cancelled();
+    if interrupted {
+        session.cancel().await;
+    }
+    // The session masked the status message with the call's hidden values when it logged it.
+    let status = session.final_status();
+    result.grpc = Some(GrpcCallSummary {
+        method,
+        status: status.as_ref().map(|(code, _)| *code),
+        status_name: (status.as_ref()).map(|(code, _)| grpc_status_name(*code).to_owned()),
+        message: (status.as_ref())
+            .map(|(_, text)| escape_controls(text))
+            .unwrap_or_default(),
+        sent: session.sent_count(),
+        received: session.received_count(),
+        duration: began.elapsed(),
+    });
+    result.log_values = hidden;
+    if interrupted {
+        cancelled(&mut result);
+    } else if let Some(e) = error {
+        result.error = Some(e);
+    } else if let Some(e) = session.exec_failure() {
+        result.error = Some(RunError::Exec(e));
+    } else if let Some((code, _)) = status {
+        result.outcome = if code == 0 {
+            Outcome::Passed
+        } else {
+            Outcome::Failed
+        };
+    } else {
+        let message =
+            (session.last_error()).unwrap_or_else(|| "the call ended without a status".to_owned());
+        result.error = Some(RunError::Grpc { message });
+    }
+    result
+}
+
+/// A gRPC call that has started, with what it will send.
+struct GrpcStarted {
+    session: GrpcSession,
+    chosen: Vec<usize>,
+    method: String,
+    hidden: Vec<String>,
+    began: Instant,
+}
+
+/// Makes the token ready, loads the schema, chooses the saved messages and starts the call, so
+/// a choice that fails sends nothing. `Err(None)` means the run was cancelled first.
+async fn start_grpc(
+    request: &RequestFile,
+    ctx: &VarContext,
+    exec: &Arc<Executor>,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+    protobuf: &ProtobufConfig,
+    call_cancel: CancelHandle,
+) -> Result<GrpcStarted, Option<RunError>> {
+    let hinted =
+        |e: ResolveError| RunError::Resolve(e.with_hint(|n| ctx.undefined_hint(request, n)));
+    let resolve = |e: ResolveError| Some(hinted(e));
+    // The token is fetched first, so reflection carries it; the connection side names the
+    // values to hide even before a token exists.
+    if let Err(e) = (exec.prepare_auth(request, ctx, opts.authorize_options(), cancel)).await {
+        if cancel.is_cancelled() {
+            return Err(None);
+        }
+        return Err(Some(match e {
+            OAuth2Error::Resolve(e) => hinted(e),
+            e => RunError::OAuth2(e),
+        }));
+    }
+    let connection = prepare_grpc_connection(request, ctx).map_err(resolve)?;
+    let mask = Redactor::new(&connection.hidden_values());
+    let schema_failed = |e: crate::GrpcSchemaError| match e {
+        crate::GrpcSchemaError::Refused(e) => RunError::Exec(e),
+        e => RunError::Grpc {
+            message: mask.redact(&e.to_string()),
+        },
+    };
+    let source =
+        SchemaSource::for_item_with(request, protobuf, ctx).map_err(|e| Some(schema_failed(e)))?;
+    let schema = match cancel.run(exec.grpc_schema(&connection, source)).await {
+        None => return Err(None),
+        Some(schema) => schema.map_err(|e| Some(schema_failed(e)))?,
+    };
+    // The method's shape comes from the schema, which the server honours.
+    let target = prepare_grpc(request, ctx).map_err(resolve)?;
+    let method = request.grpc_method();
+    let Some(kind) = schema.method_type(&method) else {
+        let message = GrpcError::UnknownMethod { method }.to_string();
+        return Err(Some(RunError::Grpc { message }));
+    };
+    let chosen = default_grpc_messages(request, kind);
+    if chosen.is_empty() {
+        return Err(Some(RunError::Grpc {
+            message: "this request has no messages to send (blank saved messages are skipped)"
+                .to_owned(),
+        }));
+    }
+    let hidden = target.hidden_values();
+    // The lower of the run-wide timeout and the stream time limit bounds the whole call.
+    let stream_limit = (opts.stream.as_ref()).and_then(|s| s.limits.max_duration);
+    let deadline = match (exec.run_timeout_cap(), stream_limit) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let options = GrpcOptions::new(schema)
+        .deadline(deadline)
+        .authorize(opts.authorize_options().clone())
+        .cancel_handle(call_cancel);
+    let began = Instant::now();
+    let session = match exec.call_grpc(&target, options).await {
+        Ok(session) => session,
+        Err(_) if cancel.is_cancelled() => return Err(None),
+        Err(e) => return Err(Some(grpc_error(e, &Redactor::new(&hidden)))),
+    };
+    Ok(GrpcStarted {
+        session,
+        chosen,
+        method,
+        hidden,
+        began,
+    })
+}
+
+/// Sends each chosen saved message in order, then half-closes. A send the server's end refused
+/// is no error, as the status decides; any other failure cancels the call and is returned.
+async fn send_chosen(
+    session: &GrpcSession,
+    chosen: &[usize],
+    ctx: &VarContext,
+) -> Option<RunError> {
+    for &index in chosen {
+        match session.send_saved(index, ctx).await {
+            Ok(_) => {}
+            Err(GrpcError::Ended | GrpcError::HalfClosed) => break,
+            Err(e) => {
+                session.cancel().await;
+                // The session masked any text it hands back, so nothing more is hidden here.
+                return Some(grpc_error(e, &Redactor::none()));
+            }
+        }
+    }
+    session.half_close().await;
+    None
+}
+
+/// Whether the item has its own assertions or a non-blank script, none of which run on gRPC.
+fn grpc_checks_set(request: &RequestFile) -> bool {
+    !request.assertions().is_empty()
+        || [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+        ]
+        .into_iter()
+        .any(|p| !request.script(p).trim().is_empty())
+}
+
+/// A call or send failure as a run error; a resolve failure keeps its hint.
+fn grpc_error(e: GrpcError, mask: &Redactor) -> RunError {
+    match e {
+        GrpcError::Resolve(e) => RunError::Resolve(e),
+        GrpcError::OAuth2(e) => RunError::OAuth2(e),
+        e => RunError::Grpc {
+            message: mask.redact(&e.to_string()),
+        },
+    }
+}
+
+/// `text` with each control character written as its Rust escape, so a server's status
+/// message cannot move a terminal's cursor or colour its output.
+fn escape_controls(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Resolve, send and evaluate one request; a resolve failure, an oauth2 token failure, a guard
@@ -2581,6 +2913,7 @@ impl RequestResult {
             saved_unmarked: false,
             secrets_known: false,
             visualization: None,
+            grpc: None,
         }
     }
 
@@ -2642,6 +2975,7 @@ impl RequestResult {
             saved_unmarked: false,
             secrets_known: true,
             visualization: None,
+            grpc: None,
         }
     }
 
@@ -2784,6 +3118,7 @@ mod tests {
             root: PathBuf::new(),
             untested_dropped: 0,
             parallel: 1,
+            protobuf: ProtobufConfig::default(),
         }
     }
 
@@ -2810,6 +3145,11 @@ mod tests {
             skipping.empty_message(&none).as_deref(),
             Some("no requests to run in the selected path\nws.yml (skipped: not run)")
         );
+    }
+
+    #[test]
+    fn a_status_message_has_its_control_characters_escaped() {
+        assert_eq!(super::escape_controls("a\u{1b}[31mb\n"), "a\\u{1b}[31mb\\n");
     }
 
     #[test]

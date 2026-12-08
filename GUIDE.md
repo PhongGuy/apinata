@@ -549,7 +549,7 @@ the command never exits with that code.
 
 | Command | 0 | 1 | 2 | 3 |
 | --- | --- | --- | --- | --- |
-| `run` | all passed | an assertion or test failed, or a reply matched `--fail-on-status` | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
+| `run` | all passed | an assertion or test failed, a reply matched `--fail-on-status`, or a gRPC call ended with a status other than OK | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
 | `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an empty or unknown `--message` title, nothing to send, or the wrong number of messages |
@@ -625,6 +625,16 @@ apinata run ./my-api/users/get-user.yml --env local
 ```sh
 apinata run ./my-api --env local --watch
 ```
+
+A gRPC request in the run calls its method with its saved messages, chosen as `apinata grpc`
+chooses them by default, then closes its side. It passes when the call ends with status OK and
+fails on any other status; a call that cannot start, such as an unreachable server or a schema
+that does not load, errors. The call's deadline is the lower of `--timeout` and
+`--stream-max-time`, and it has none when neither sets a limit. Its scripts and assertions do
+not run yet, and its report row says so in a warning. `--tests-only` leaves it out, and
+`--http-version` does not apply, since gRPC always uses HTTP/2. In the JSON report its row
+carries a `grpc` object with `method`, `status`, `statusName`, `message` (left out when empty),
+`sent` and `received`; WebSocket, Socket.IO and MCP requests are still skipped with a note.
 
 Every `run` flag, by what it changes. `apinata run --help` lists the same flags with their
 defaults. `-q` (`--quiet`) works on every command and hides notices that are not errors, such
@@ -1849,9 +1859,10 @@ not.
 
 gRPC, Socket.IO and MCP request files load with their collection and are listed
 in the sidebar, but the app cannot open them in a tab or send them yet: opening
-one says so, a run skips it with a note, and the file is kept as it is. From the
-command line, `apinata grpc` calls gRPC methods, as the MCP server's `grpc_call`
-tool does, and `apinata mcp-call` calls MCP servers. Socket.IO files cannot be
+one says so, the app's runner skips it with a note, and the file is kept as it is.
+From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
+`grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
+collection, and `apinata mcp-call` calls MCP servers. Socket.IO files cannot be
 sent anywhere yet.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
