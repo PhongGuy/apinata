@@ -1,6 +1,8 @@
 //! `apinata mcp-call` against an MCP server over streamable HTTP on loopback: listing, saved
 //! and ad hoc calls, and which failures exit 2 and which exit 3.
 
+use std::path::Path;
+
 use crate::common::mcp_peer::{collection, http_block, http_peer, item, mcp_call};
 use crate::common::{ROOT, check, dead_port, get, write_tree};
 
@@ -231,6 +233,45 @@ async fn a_blank_tool_name_exits_3_before_connecting() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_name_of_only_spaces_exits_3_before_connecting() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[], ""));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--tool", "   "], &[]).await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(ran.stderr.contains("--tool"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_variable_prints_its_hint_line_and_exits_2() {
+    let url = http_peer().await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: base\n    value: b\n",
+        ),
+        (
+            "peer.yml",
+            &item(
+                &http_block(&url),
+                &[("say", "echo", r#"{"note": "{{base}}"}"#)],
+                "",
+            ),
+        ),
+    ]);
+    let ran = mcp_call(dir.path(), &["peer.yml", "--call", "say"], &[]).await;
+    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("\nhint: base is defined in environment dev; pass --env dev"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blank_call_title_does_not_pick_an_untitled_call() {
     let url = http_peer().await;
     let dir = collection(&item(&http_block(&url), &[("", "add", "{}")], ""));
@@ -275,4 +316,23 @@ async fn a_secret_the_server_echoes_is_masked_in_text_output() {
         "{}",
         ran.stdout
     );
+}
+
+// The exiting `out!` family would skip the session drop, so mcp-call writes only through
+// `out::try_write`.
+#[test]
+fn mcp_call_never_writes_through_the_exiting_macros() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for name in ["mcp_call_cmd.rs", "mcp_call_out.rs"] {
+        let text = std::fs::read_to_string(src.join(name)).expect(name);
+        for banned in ["outln!", "out!(", "out::write("] {
+            assert!(!text.contains(banned), "{name} uses {banned}");
+        }
+        for banned in ["println!", "print!("] {
+            let plain = text
+                .match_indices(banned)
+                .any(|(i, _)| i == 0 || text.as_bytes()[i - 1] != b'e');
+            assert!(!plain, "{name} uses {banned}");
+        }
+    }
 }
