@@ -36,7 +36,7 @@ pub fn proto_relative(root: &Path, picked: &Path) -> Option<String> {
 pub struct ProtobufSection {
     root: PathBuf,
     config: ProtobufConfig,
-    // Set by a pick outside the collection, cleared by the next good pick or load.
+    // Set by a pick outside the collection, cleared by the next good pick or changed settings.
     refused: bool,
 }
 
@@ -54,8 +54,11 @@ impl ProtobufSection {
 
     /// Shows `config` from a snapshot without emitting an edit.
     pub fn load(&mut self, config: &ProtobufConfig, _window: &mut Window, cx: &mut Context<Self>) {
-        self.config.clone_from(config);
-        self.refused = false;
+        // Every workspace change reloads, so only new protobuf settings retire the refusal note.
+        if self.config != *config {
+            self.config.clone_from(config);
+            self.refused = false;
+        }
         cx.notify();
     }
 
