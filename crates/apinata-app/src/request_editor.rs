@@ -55,6 +55,8 @@ use crate::kv_table::{
     vars_heading,
 };
 use crate::last_response::ResponseStore;
+use crate::mcp_model::McpModel;
+use crate::mcp_tools_section::{McpToolsEvent, McpToolsSection};
 use crate::paste_notes;
 use crate::request_chrome::{Chrome, ChromePart};
 use crate::response_pane::{HistoryTarget, ResponsePane, response_strip};
@@ -141,6 +143,7 @@ pub enum Section {
     Docs,
     Settings,
     Messages,
+    Tools,
 }
 
 // The sections a WebSocket request shows: its messages first, and nothing it never sends.
@@ -153,8 +156,9 @@ const WS_SECTIONS: [Section; 6] = [
     Section::Settings,
 ];
 
-// The sections an MCP request shows: what its HTTP connection carries, and nothing it sends.
-const MCP_SECTIONS: [Section; 4] = [
+// The sections an MCP request shows: its tools first, then what its HTTP connection carries.
+const MCP_SECTIONS: [Section; 5] = [
+    Section::Tools,
     Section::Headers,
     Section::Auth,
     Section::Vars,
@@ -162,7 +166,7 @@ const MCP_SECTIONS: [Section; 4] = [
 ];
 
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
-const SECTION_IDS: usize = Section::Messages as usize + 1;
+const SECTION_IDS: usize = Section::Tools as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -191,6 +195,7 @@ impl Section {
             Section::Docs => "Docs",
             Section::Settings => "Settings",
             Section::Messages => "Messages",
+            Section::Tools => "Tools",
         }
     }
 
@@ -212,12 +217,12 @@ impl Section {
     }
 
     /// The section a new editor opens on: a GraphQL request's query, a WebSocket request's
-    /// messages, an MCP request's headers, otherwise its params.
+    /// messages, an MCP request's tools, otherwise its params.
     pub fn first_for(kind: RequestKind) -> Section {
         match kind {
             RequestKind::Graphql => Section::Body,
             RequestKind::Websocket => Section::Messages,
-            RequestKind::Mcp => Section::Headers,
+            RequestKind::Mcp => Section::Tools,
             _ => Section::Params,
         }
     }
@@ -291,6 +296,8 @@ pub struct RequestEditor {
     send_model: Entity<SendModel>,
     // A WebSocket tab's session and its log pane; dropping the editor closes the session.
     ws_model: Entity<WsModel>,
+    mcp_model: Entity<McpModel>,
+    mcp_tools: Entity<McpToolsSection>,
     ws_log: Entity<WsLogView>,
     // The session's (live, open) as last drawn, so a flood of log rows never redraws the editor.
     ws_shown: (bool, bool),
@@ -566,6 +573,8 @@ impl RequestEditor {
         let send_model = cx.new(|_| SendModel::new(workspace.clone()));
         let ws_model = cx.new(|_| WsModel::new(workspace.clone()));
         let ws_log = cx.new(|cx| WsLogView::new(ws_model.clone(), window, cx));
+        let mcp_model = cx.new(|_| McpModel::new(workspace.clone()));
+        let mcp_tools = cx.new(|cx| McpToolsSection::new(mcp_model.clone(), window, cx));
         let history_target: HistoryTarget = {
             let ws = workspace.clone();
             Rc::new(move |cx| target_of(&ws, tab, cx))
@@ -799,6 +808,9 @@ impl RequestEditor {
             cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
                 this.ws_send(*e, cx)
             }),
+            cx.subscribe(&mcp_tools, |this, _, e: &McpToolsEvent, cx| match e {
+                McpToolsEvent::Call => this.mcp_call(cx),
+            }),
             cx.subscribe_in(&ws_settings, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -869,6 +881,8 @@ impl RequestEditor {
             script,
             send_model,
             ws_model,
+            mcp_model,
+            mcp_tools,
             ws_log,
             ws_shown: (false, false),
             slot_focus: cx.focus_handle(),
@@ -1089,6 +1103,24 @@ impl RequestEditor {
     /// The tab's WebSocket session.
     pub fn ws_model(&self) -> &Entity<WsModel> {
         &self.ws_model
+    }
+
+    /// The tab's MCP session.
+    pub fn mcp_model(&self) -> &Entity<McpModel> {
+        &self.mcp_model
+    }
+
+    /// The Tools section of an MCP tab.
+    pub fn mcp_tools(&self) -> &Entity<McpToolsSection> {
+        &self.mcp_tools
+    }
+
+    // Call from the Tools section, read against the tab's path at click time.
+    fn mcp_call(&mut self, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        self.mcp_model.update(cx, |m, cx| m.call(&root, item, cx));
     }
 
     // Send on a WebSocket tab: a closed tab connects, an open one sends the selected message,
@@ -4388,11 +4420,12 @@ impl RequestEditor {
             }
             Section::Settings => ("settings", self.settings.clone().into()),
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
+            Section::Tools => ("mcp-tools-section", self.mcp_tools.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
             self.section,
-            Section::Body | Section::Script | Section::Docs | Section::Messages
+            Section::Body | Section::Script | Section::Docs | Section::Messages | Section::Tools
         );
         let notice = (self.section == Section::Body)
             .then(|| self.content_type_notice(cx))

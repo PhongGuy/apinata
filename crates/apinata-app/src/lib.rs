@@ -117,6 +117,7 @@ pub mod mcp_log;
 pub mod mcp_model;
 pub mod mcp_prefs;
 pub mod mcp_result;
+pub mod mcp_tools_section;
 pub mod menu_focus;
 pub mod mock_server;
 pub mod model;

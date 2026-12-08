@@ -422,6 +422,7 @@ mod mcp_connect;
 mod mcp_log;
 mod mcp_pane;
 mod mcp_prefs;
+mod mcp_tools_section;
 mod menu_focus;
 mod menu_hints;
 mod mock_toggle;
