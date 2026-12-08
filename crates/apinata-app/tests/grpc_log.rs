@@ -127,3 +127,11 @@ fn expanded_pretty_prints_messages_and_lists_metadata() {
         "not json"
     );
 }
+
+#[test]
+fn a_multi_line_preview_is_marked_as_cut() {
+    let row = grpc_row(&ev(1, GrpcEventKind::Error, "first line\nsecond line"));
+    assert_eq!(row.preview, "first line\u{2026}");
+    let row = grpc_row(&ev(2, GrpcEventKind::Received, "{\n  \"a\": 1\n}"));
+    assert_eq!(row.preview, "{\u{2026}");
+}

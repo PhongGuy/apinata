@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind};
 
 use crate::body_text::{beautify_json, format_size};
+use crate::live_stream::preview;
 use crate::log_feed::clock_label;
-use crate::ws_log::{LOG_BYTES, LOG_EVENTS, WsRow, preview};
+use crate::ws_log::{LOG_BYTES, LOG_EVENTS, WsRow};
 
 /// The newest events of the tab's current gRPC call.
 #[derive(Debug)]
