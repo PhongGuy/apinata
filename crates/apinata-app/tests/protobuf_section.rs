@@ -169,3 +169,42 @@ fn the_collection_settings_offer_protobuf_and_save_it(cx: &mut TestAppContext) {
         "{text}"
     );
 }
+
+#[test]
+fn proto_relative_refuses_a_path_that_climbs_out_through_dot_dot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("col");
+    std::fs::create_dir_all(&root).unwrap();
+    assert_eq!(proto_relative(&root, &root.join("../other/x.proto")), None);
+    assert_eq!(
+        proto_relative(&root, &root.join("protos/../../x.proto")),
+        None
+    );
+    assert_eq!(proto_relative(&root, &root.join("..")), None);
+}
+
+// Picks `<root>/../other/...` for `id` and checks the pick is refused and nothing is sent.
+fn refuses_dot_dot(cx: &mut TestAppContext, id: &'static str, leaf: &'static str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("col");
+    std::fs::create_dir_all(&root).unwrap();
+    let (win, host) = section(cx, &root, start());
+    let picked = root.join("..").join("other").join(leaf);
+    click(cx, win, id);
+    cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(host.read_with(cx, |h, _| h.edits.len()), 0);
+    assert_eq!(last(cx, &host), None);
+    assert!(present(cx, win, "protobuf-refused"));
+}
+
+#[gpui_kit::test]
+fn browse_refuses_a_proto_file_reached_through_dot_dot(cx: &mut TestAppContext) {
+    refuses_dot_dot(cx, "protobuf-add-file", "x.proto");
+}
+
+#[gpui_kit::test]
+fn browse_refuses_an_import_folder_reached_through_dot_dot(cx: &mut TestAppContext) {
+    refuses_dot_dot(cx, "protobuf-add-import", "includes");
+}
