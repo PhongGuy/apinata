@@ -354,3 +354,80 @@ async fn the_deadline_stops_the_request_stream_at_the_server() {
     the_server_sees_the_stream_stop("/echo.Echo/Bidi", deadline, false).await;
     the_server_sees_the_stream_stop("/echo.Echo/ClientStream", deadline, false).await;
 }
+
+/// A server that answers each call's headers and then never reads the request body, so its
+/// HTTP/2 receive window stays full once the client has sent a window's worth.
+async fn stalled_server() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let service = hyper::service::service_fn(
+                |req: hyper::Request<hyper::body::Incoming>| async move {
+                    // Holding the body unread keeps the window closed for as long as the call lives.
+                    let held = req.into_body();
+                    let silent = futures_util::stream::once(async move {
+                        let _held = held;
+                        std::future::pending::<
+                            Result<hyper::body::Frame<bytes::Bytes>, std::convert::Infallible>,
+                        >()
+                        .await
+                    });
+                    let res = http::Response::builder()
+                        .header("content-type", "application/grpc")
+                        .body(http_body_util::StreamBody::new(silent))
+                        .expect("response");
+                    Ok::<_, std::convert::Infallible>(res)
+                },
+            );
+            tokio::spawn(async move {
+                let _ = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .http2_only()
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                .await;
+            });
+        }
+    });
+    format!("grpc://127.0.0.1:{port}")
+}
+
+#[tokio::test]
+async fn cancel_ends_a_call_whose_body_waits_for_the_send_window() {
+    let url = stalled_server().await;
+    let (_d, c, ctx) = open(
+        ROOT,
+        &url,
+        "/echo.Echo/ClientStream",
+        MESSAGES,
+        "",
+        ContextOptions::new(),
+    );
+    let target = prepare_grpc(request(&c, "g.yml"), &ctx).expect("target");
+    let s = plain()
+        .call_grpc(&target, with_deadline(None))
+        .await
+        .expect("opens");
+    // Far more than the 64 KiB initial window, so the body parks waiting for capacity.
+    let big = format!("{{\"text\":\"{}\"}}", "x".repeat(4 * 1024 * 1024));
+    s.send_text(big, &ctx).await.expect("queued");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), s.cancel())
+        .await
+        .expect("cancel returns promptly");
+    tokio::time::timeout(Duration::from_secs(5), s.ended())
+        .await
+        .expect("the call ends promptly");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(s.state(), GrpcState::Ended);
+    let events = s.events_since(0).events;
+    assert_eq!(
+        events.last().expect("end").data,
+        "CANCELLED: the call was cancelled",
+        "{events:?}"
+    );
+}
