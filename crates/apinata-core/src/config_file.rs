@@ -358,6 +358,13 @@ impl CollectionFile {
         crate::grpc::source::read_protobuf(&self.inner.doc)
     }
 
+    /// Replace `config.protobuf`: `protoFiles` as `{type: file, path}`, `importPaths` as `{path}`
+    /// plus `disabled: true` on a disabled one. Empty lists are left out, an emptied `protobuf`
+    /// and then `config` are removed, and a value equal to `protobuf()` writes nothing.
+    pub fn set_protobuf(&mut self, config: &crate::grpc::source::ProtobufConfig) {
+        crate::grpc::source::write_protobuf(&mut self.inner.doc, COLLECTION_TOP, config);
+    }
+
     /// The collection's `config.proxy` and `config.clientCertificates`.
     pub fn network(&self) -> CollectionNetwork {
         read_network(&self.inner.doc)

@@ -4,11 +4,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use yaml_serde::Value;
+use yaml_serde::{Mapping, Value};
 
 use crate::document::Document;
 use crate::file_access::FileScope;
 use crate::grpc::schema::GrpcSchemaError;
+use crate::network::CONFIG;
 use crate::{Collection, RequestFile, VarContext, js};
 
 /// The key an item's proto file is named under.
@@ -80,6 +81,49 @@ pub(crate) fn read_protobuf(doc: &Document) -> ProtobufConfig {
             })
             .collect(),
     }
+}
+
+/// Writes `config.protobuf` as the reference does; an unchanged value writes nothing.
+pub(crate) fn write_protobuf(doc: &mut Document, top: &[&str], config: &ProtobufConfig) {
+    // Compare against the parsed value first, so spellings the reference would rewrite stay
+    // untouched until something actually changes.
+    if read_protobuf(doc) == *config {
+        return;
+    }
+    let entry = |pairs: Vec<(&str, Value)>| {
+        Value::Mapping(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (Value::from(k), v))
+                .collect::<Mapping>(),
+        )
+    };
+    let files = config
+        .proto_files
+        .iter()
+        .map(|path| {
+            entry(vec![
+                ("type", Value::from("file")),
+                ("path", Value::from(path.as_str())),
+            ])
+        })
+        .collect();
+    let imports = config
+        .import_paths
+        .iter()
+        .map(|import| {
+            let mut pairs = vec![("path", Value::from(import.path.as_str()))];
+            if !import.enabled {
+                pairs.push(("disabled", Value::Bool(true)));
+            }
+            entry(pairs)
+        })
+        .collect();
+    let order: &[&[&str]] = &[top, CONFIG, &["protoFiles", "importPaths"]];
+    doc.set_list(&["config", "protobuf", "protoFiles"], files, order);
+    doc.set_list(&["config", "protobuf", "importPaths"], imports, order);
+    doc.remove_if_empty(&["config", "protobuf"]);
+    doc.remove_if_empty(&["config"]);
 }
 
 /// How long one reflection request may wait for its answer by default.

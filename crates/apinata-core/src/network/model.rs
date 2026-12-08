@@ -6,7 +6,8 @@ use crate::document::{Document, Fields, Origin, write_entry};
 use crate::js;
 use yaml_serde::{Mapping, Value};
 
-const CONFIG: &[&str] = &["protobuf", "proxy", "clientCertificates"];
+/// The key order of `config` in `opencollection.yml`.
+pub(crate) const CONFIG: &[&str] = &["protobuf", "proxy", "clientCertificates"];
 const PROXY: &[&str] = &["inherit", "config", "disabled"];
 const CERTIFICATE: &[&str] = &[
     "domain",

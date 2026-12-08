@@ -47,8 +47,8 @@ use crate::export::ExportFormat;
 use crate::git_status::{self, GitChange, GitChanges};
 use crate::history_palette::OpenHistory;
 use crate::keymap::{
-    NewGraphqlRequest, NewMcpRequest, NewRequest, OpenCollectionSettings, RunCollection, RunFolder,
-    SHELL_CONTEXT,
+    NewGraphqlRequest, NewGrpcRequest, NewMcpRequest, NewRequest, OpenCollectionSettings,
+    RunCollection, RunFolder, SHELL_CONTEXT,
 };
 use crate::menu_focus;
 use crate::shell::collection_row;
@@ -1176,6 +1176,11 @@ impl Sidebar {
         self.new_draft_of_kind(RequestKind::Mcp, cx);
     }
 
+    /// `new_request` for a gRPC draft.
+    pub fn new_grpc_request(&mut self, _: &NewGrpcRequest, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_draft_of_kind(RequestKind::Grpc, cx);
+    }
+
     // A draft of `kind` beside the selection, or in a scratch collection when none is open.
     fn new_draft_of_kind(&mut self, kind: RequestKind, cx: &mut Context<Self>) {
         let Some(root) = self.action_root(cx) else {
@@ -1785,6 +1790,11 @@ impl Sidebar {
             MenuEntry::NewMcpRequest => {
                 self.workspace.update(cx, |w, cx| {
                     w.new_draft_of_kind(&root, path, RequestKind::Mcp, cx)
+                });
+            }
+            MenuEntry::NewGrpcRequest => {
+                self.workspace.update(cx, |w, cx| {
+                    w.new_draft_of_kind(&root, path, RequestKind::Grpc, cx)
                 });
             }
             MenuEntry::SortByName => self.send_sort(&root, path, cx),

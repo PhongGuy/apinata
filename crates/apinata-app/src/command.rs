@@ -71,6 +71,10 @@ pub enum Field {
     GrpcMethod,
     /// A gRPC request's proto file.
     GrpcProtoPath,
+    /// A gRPC request's saved messages, as one list.
+    GrpcMessages,
+    /// The collection's proto files and import paths.
+    Protobuf,
     /// An MCP request's transport.
     McpTransport,
     /// An MCP request's saved calls, as one list.
@@ -125,6 +129,8 @@ pub enum Edit {
     },
     /// Set or clear a gRPC request's proto file.
     GrpcProtoPath(Option<String>),
+    /// A gRPC request's whole message list, so undo restores it as one value.
+    GrpcMessages(Vec<apinata_core::GrpcMessage>),
     /// An MCP request's transport; the other transport's fields stay in the file.
     McpTransport(apinata_core::McpTransport),
     /// An MCP request's whole saved-call list, so undo restores it as one value.
@@ -140,6 +146,8 @@ pub enum Edit {
     HostOverrides(Vec<apinata_core::HostOverride>),
     /// The collection's request type and URL presets for new requests.
     Presets(apinata_core::CollectionPresets),
+    /// The collection's proto files and import paths.
+    Protobuf(apinata_core::ProtobufConfig),
     /// Move one literal network secret of the collection file to `.env`.
     MoveNetworkSecret(NetworkSlot),
     /// Move the target's literal OAuth 2.0 client secret and password to `.env`.
@@ -242,12 +250,14 @@ impl Edit {
             Edit::McpEnv(_) => Field::McpEnv,
             Edit::GrpcMethod { .. } => Field::GrpcMethod,
             Edit::GrpcProtoPath(_) => Field::GrpcProtoPath,
+            Edit::GrpcMessages(_) => Field::GrpcMessages,
             Edit::McpTransport(_) => Field::McpTransport,
             Edit::McpCalls(_) => Field::McpCalls,
             Edit::Variables(_) => Field::Variables,
             Edit::Color(_) => Field::Color,
             Edit::Extends(_) => Field::Extends,
             Edit::Presets(_) => Field::Presets,
+            Edit::Protobuf(_) => Field::Protobuf,
             Edit::Proxy(_)
             | Edit::ClientCertificates(_)
             | Edit::HostOverrides(_)

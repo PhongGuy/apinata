@@ -58,6 +58,7 @@ fn a_grpc_tab_shows_its_sections_tag_and_send_slot(cx: &mut TestAppContext) {
             e.sections(app),
             [
                 Section::Method,
+                Section::Messages,
                 Section::Headers,
                 Section::Auth,
                 Section::Vars,
