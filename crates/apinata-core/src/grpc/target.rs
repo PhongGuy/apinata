@@ -481,7 +481,13 @@ fn rpc_path(method: &str) -> Result<String, ResolveError> {
 
 /// The `grpc` or `grpcs` form of the call URL with every credential hidden.
 fn shown_url(request: &ResolvedRequest) -> String {
-    let hidden = Redactor::new(&hidden_values(request)).redact_url(request.url());
+    let mut hidden = Redactor::new(&hidden_values(request)).redact_url(request.url());
+    // Parsing adds a root path the user never wrote; a gRPC URL is shown as its origin then.
+    let bare = Url::parse(request.url())
+        .is_ok_and(|u| u.path() == "/" && u.query().is_none() && u.fragment().is_none());
+    if bare && hidden.ends_with('/') {
+        hidden.pop();
+    }
     match hidden.split_once(':') {
         Some(("http", rest)) => format!("grpc:{rest}"),
         Some(("https", rest)) => format!("grpcs:{rest}"),

@@ -68,6 +68,19 @@ fn schemes_map_to_plaintext_or_tls() {
 }
 
 #[test]
+fn the_shown_url_drops_a_lone_root_slash_but_keeps_a_path() {
+    let shown = |url: &str| call(url, "").expect("resolves").url().to_owned();
+    assert_eq!(shown("grpc://127.0.0.1:50051"), "grpc://127.0.0.1:50051");
+    assert_eq!(shown("grpc://127.0.0.1:50051/"), "grpc://127.0.0.1:50051");
+    assert_eq!(shown("grpcs://api.example.com"), "grpcs://api.example.com");
+    assert_eq!(shown("localhost:50051"), "grpc://localhost:50051");
+    assert_eq!(
+        shown("grpcs://api.example.com:8443/x"),
+        "grpcs://api.example.com:8443/x"
+    );
+}
+
+#[test]
 fn a_bare_host_is_plaintext_only_for_exactly_localhost_or_127_0_0_1() {
     for url in [
         "localhost:50051",

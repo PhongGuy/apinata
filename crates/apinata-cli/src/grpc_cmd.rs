@@ -262,7 +262,8 @@ fn named(file: &RequestFile, args: &GrpcArgs) -> anyhow::Result<Option<Vec<Outgo
 }
 
 /// Phase 2, once the schema gives the method's shape: `named`'s list, or the default set
-/// (saved message 0 for a unary or server-streaming method); then the count check.
+/// (the first saved message that is not blank, for a unary or server-streaming method); then
+/// the count check.
 fn to_send(
     file: &RequestFile,
     rpc: &str,
@@ -280,15 +281,11 @@ fn to_send(
     }
     let chosen = match named {
         Some(chosen) => chosen,
-        None => {
-            let first = file.grpc_messages().into_iter().next();
-            let filled = first.is_some_and(|m| !m.message.trim().is_empty());
-            if filled {
-                vec![Outgoing::Saved(0)]
-            } else {
-                Vec::new()
-            }
-        }
+        None => (file.grpc_messages().iter())
+            .position(|m| !m.message.trim().is_empty())
+            .map(Outgoing::Saved)
+            .into_iter()
+            .collect(),
     };
     if chosen.is_empty() {
         return Err(anyhow!(

@@ -28,7 +28,7 @@ async fn a_unary_call_prints_the_exchange_and_exits_0() {
     let l = lines(&r.stdout);
     assert_eq!(
         l[0],
-        format!("* connecting grpc://127.0.0.1:{}/ /echo.Echo/Unary", s.port)
+        format!("* connecting grpc://127.0.0.1:{} /echo.Echo/Unary", s.port)
     );
     assert!(l.contains(&"> {\"text\": \"hi\"}".to_owned()), "{l:?}");
     assert!(
@@ -122,6 +122,20 @@ async fn data_replaces_the_saved_message_and_expands_variables() {
     let l = lines(&r.stdout);
     assert!(l.contains(&"< {\"text\":\"typed\"}".to_owned()), "{l:?}");
     assert!(!r.stdout.contains("saved"), "{}", r.stdout);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blank_first_message_is_skipped_for_the_next_filled_one() {
+    let s = grpc_server().await;
+    let m = messages(&[("blank", "  "), ("filled", "{\"text\": \"second\"}")]);
+    let r = grpc(&collection(&s.url(false), "/echo.Echo/Unary", &m, ""), &[]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let sent: Vec<String> = lines(&r.stdout)
+        .into_iter()
+        .filter(|x| x.starts_with("> "))
+        .collect();
+    assert_eq!(sent, ["> {\"text\": \"second\"}"]);
+    assert!(lines(&r.stdout).contains(&"< {\"text\":\"second\"}".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
