@@ -341,6 +341,7 @@ mod grpc_edits;
 mod grpc_method_section;
 mod grpc_model;
 mod grpc_open;
+mod grpc_tab;
 mod har_export;
 mod harness;
 mod header_complete;
