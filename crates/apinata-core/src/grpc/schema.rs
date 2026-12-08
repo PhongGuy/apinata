@@ -12,6 +12,7 @@ use prost_reflect::prost_types::{
 use prost_reflect::{DescriptorPool, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor};
 use serde_json::{Map, Value};
 
+use crate::execute::ExecError;
 use crate::grpc_edit::GrpcMethodType;
 use crate::hidden_char::is_hidden_char;
 
@@ -150,6 +151,9 @@ pub enum GrpcSchemaError {
         /// The status message or the server's reason.
         message: String,
     },
+    /// The executor refused to send the reflection request; nothing was sent.
+    #[error("{0}")]
+    Refused(ExecError),
     /// The server did not answer a reflection request within the timeout.
     #[error("the server did not answer a reflection request in time")]
     ReflectionTimeout,
