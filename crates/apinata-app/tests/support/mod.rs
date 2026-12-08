@@ -2539,3 +2539,41 @@ pub fn plain_send(
 pub fn script_texts(saved: Vec<apinata_app::script_approve::SavedScript>) -> Vec<String> {
     saved.into_iter().map(|s| s.text).collect()
 }
+
+#[path = "../../../apinata-core/tests/common/mcp_server.rs"]
+pub mod mcp_fixture;
+
+/// Starts the MCP fixture on a free 127.0.0.1 port, on the app's tokio runtime.
+pub fn mcp_served(cx: &mut gpui_kit::TestAppContext) -> mcp_fixture::McpServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(mcp_fixture::mcp_server(mcp_fixture::McpScript::default()))
+}
+
+/// An HTTP MCP item named Tools at `url`, with a 2 s call timeout.
+pub fn mcp_item(url: &str) -> String {
+    format!(
+        "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"{url}\"\n  auth: inherit\n\nsettings:\n  timeout: 10000\n  callTimeout: 2000\n"
+    )
+}
+
+/// A stdio MCP item, which 5a keeps as an opaque row.
+pub const MCP_STDIO: &str = "info:\n  name: Local\n  type: mcp\n  seq: 2\n\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n";
+
+/// `mcp_served` with the fixture's failure `script`.
+pub fn mcp_served_with(
+    cx: &mut gpui_kit::TestAppContext,
+    script: mcp_fixture::McpScript,
+) -> mcp_fixture::McpServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(mcp_fixture::mcp_server(script))
+}
+
+/// A collection holding `tools.yml` (`mcp_item(url)`), the stdio `local.yml` and an HTTP `a.yml`.
+pub fn mcp_collection(url: &str) -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("tools.yml", &mcp_item(url)),
+        ("local.yml", MCP_STDIO),
+        ("a.yml", &request("a", "http://x/0")),
+    ])
+}

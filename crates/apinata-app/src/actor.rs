@@ -24,8 +24,8 @@ use async_channel::{Receiver, Sender};
 
 use crate::auth_secrets;
 use crate::command::{
-    Command, Edit, EnvOp, Envelope, Field, HeldSecret, MOVE_SLOT, NetworkOp, Notice, NoticeKind,
-    PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
+    Command, Edit, EnvOp, Envelope, Field, HeldSecret, MOVE_SLOT, McpPrepared, NetworkOp, Notice,
+    NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
 };
 use crate::context_cache::ContextCache;
 use crate::env_table;
@@ -507,6 +507,10 @@ impl Actor {
                 let _ = reply.try_send(self.ws_prepare(&item));
                 Ok(())
             }
+            Command::McpPrepare { item, reply } => {
+                let _ = reply.try_send(self.mcp_prepare(&item));
+                Ok(())
+            }
             Command::PlanSaved { item, reply } => {
                 let _ = reply.try_send(self.plan_saved(&item));
                 Ok(())
@@ -773,6 +777,17 @@ impl Actor {
         Ok(WsPrepared { file, context })
     }
 
+    /// The draft of the MCP request at `item` with its context, read directly as for WebSocket.
+    fn mcp_prepare(&mut self, item: &ItemPath) -> Result<McpPrepared, String> {
+        let file = (self.collection.request(item).cloned())
+            .ok_or_else(|| format!("no request at {item}"))?;
+        if file.kind() != apinata_core::RequestKind::Mcp {
+            return Err(format!("{item} is not an MCP request"));
+        }
+        let context = self.draft_context(Some(item)).map_err(|e| e.to_string())?;
+        Ok(McpPrepared { file, context })
+    }
+
     /// A run plan for `item` from the files on disk, with a context built for this plan
     /// alone: the actor's drafts and cached context stay as they are.
     fn plan_saved(&mut self, item: &ItemPath) -> Result<Planned, PlanError> {
@@ -970,6 +985,10 @@ impl Actor {
                 reply,
             },
             Command::WsPrepare { item, reply } => Command::WsPrepare {
+                item: p(item),
+                reply,
+            },
+            Command::McpPrepare { item, reply } => Command::McpPrepare {
                 item: p(item),
                 reply,
             },
@@ -2683,6 +2702,7 @@ fn shapes_context(command: &Command) -> bool {
         Command::DiscardStale(_)
         | Command::Plan { .. }
         | Command::WsPrepare { .. }
+        | Command::McpPrepare { .. }
         | Command::PlanSaved { .. }
         | Command::PlanSavedItems { .. }
         | Command::FileTexts { .. }

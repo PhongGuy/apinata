@@ -390,6 +390,14 @@ pub struct WsPrepared {
     pub context: VarContext,
 }
 
+/// An MCP request as the tab holds it now, with the context its variables resolve in.
+pub struct McpPrepared {
+    /// The request's current draft.
+    pub file: apinata_core::RequestFile,
+    /// The variables for the selected environment.
+    pub context: VarContext,
+}
+
 /// What a mock server serves: the saved collection and the context its URLs resolve in.
 pub struct MockSource {
     /// The collection as saved on disk.
@@ -487,6 +495,15 @@ pub enum Command {
         item: ItemPath,
         /// Where the result goes.
         reply: async_channel::Sender<Result<WsPrepared, String>>,
+    },
+    /// Hand an MCP tab its current draft and variable context. Refused with "no request at
+    /// <item>" when absent, "<item> is not an MCP request" for another kind, or the context
+    /// failure's text.
+    McpPrepare {
+        /// The MCP request.
+        item: ItemPath,
+        /// Where the result goes.
+        reply: async_channel::Sender<Result<McpPrepared, String>>,
     },
     /// Like `Plan`, but from a fresh open of the saved files, so open drafts never run.
     PlanSaved {

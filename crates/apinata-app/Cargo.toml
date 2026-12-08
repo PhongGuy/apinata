@@ -61,6 +61,9 @@ tokio = { workspace = true, features = ["net", "io-util"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tokio-rustls.workspace = true
 zip.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "server", "transport-streamable-http-server", "transport-io"] }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 
 # Packaging config without secrets; `cargo xtask packager-config` completes it per build.
 [package.metadata.packager]

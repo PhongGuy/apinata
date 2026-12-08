@@ -390,7 +390,7 @@ pub fn badge(phase: &WsPhase) -> String {
 }
 
 // A reason cut to `BADGE_REASON_CHARS` with an ellipsis, so the badge never squeezes the search.
-fn badge_reason(reason: &str) -> String {
+pub(crate) fn badge_reason(reason: &str) -> String {
     match reason.char_indices().nth(BADGE_REASON_CHARS) {
         Some((end, _)) => format!("{}…", &reason[..end]),
         None => reason.to_owned(),

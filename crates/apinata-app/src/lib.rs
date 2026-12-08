@@ -114,6 +114,7 @@ pub mod load_model;
 pub mod load_view;
 pub mod log_feed;
 pub mod mcp_log;
+pub mod mcp_model;
 pub mod mcp_prefs;
 pub mod mcp_result;
 pub mod menu_focus;
