@@ -178,7 +178,7 @@ fn an_update_frees_the_lock_while_a_forked_child_still_has_its_descriptor() {
     unsafe {
         cmd.pre_exec(move || {
             (&signal).write_all(b"x")?;
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(Duration::from_secs(10));
             Ok(())
         });
     }
@@ -189,12 +189,15 @@ fn an_update_frees_the_lock_while_a_forked_child_still_has_its_descriptor() {
         forked.read_exact(&mut byte).unwrap();
     })
     .unwrap();
+    let spawner = spawner.expect("the update ran its closure");
 
-    let started = Instant::now();
+    // The child outlives the store's lock wait, so the update only succeeds if the lock is free
+    // while the child still holds its copy; checking it has not exec'd yet keeps that true on a
+    // slow machine without timing the update itself.
     TeamStore::update(&file, |t| t.put_account(account())).expect("free right after the update");
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "the lock was held by the child's copy"
+        !spawner.is_finished(),
+        "the child exec'd before the second update, so nothing was proven"
     );
-    assert!(spawner.unwrap().join().unwrap().success());
+    assert!(spawner.join().unwrap().success());
 }
