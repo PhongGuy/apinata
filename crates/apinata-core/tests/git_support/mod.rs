@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use apinata_core::GitOptions;
 use tempfile::TempDir;
@@ -20,6 +21,10 @@ pub const SCRUBBED: [&str; 6] = [
     "GIT_COMMON_DIR",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
+
+/// The limit of each git call under [`Sandbox::options`]. Tests run beside thousands of others
+/// and other builds, where a call can stall past the product's limit without hanging.
+pub const TEST_GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Sandbox {
     dir: TempDir,
@@ -77,13 +82,12 @@ impl Sandbox {
         env
     }
 
-    /// Core options carrying [`Sandbox::env`].
+    /// Core options carrying [`Sandbox::env`] and [`TEST_GIT_TIMEOUT`].
     pub fn options(&self) -> GitOptions {
-        self.env()
-            .into_iter()
-            .fold(GitOptions::new(), |options, (key, value)| {
-                options.env(key, value)
-            })
+        self.env().into_iter().fold(
+            GitOptions::new().timeout(TEST_GIT_TIMEOUT),
+            |options, (key, value)| options.env(key, value),
+        )
     }
 
     fn command(&self, cwd: &Path, args: &[&str]) -> Command {
