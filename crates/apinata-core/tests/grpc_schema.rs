@@ -128,6 +128,26 @@ fn a_chain_of_64_files_builds_and_65_is_too_deep() {
 }
 
 #[test]
+fn a_short_path_onto_a_measured_chain_is_still_too_deep() {
+    // The 60-file chain is measured first, so the 10 files reaching it later never walk a
+    // path past 64 themselves; only the depth they add up to is over.
+    let mut files = chain(60);
+    let name = |i: usize| format!("r{i}.proto");
+    for i in 0..10 {
+        let next = if i + 1 < 10 {
+            name(i + 1)
+        } else {
+            "echo.proto".to_owned()
+        };
+        files.push(file(&name(i), &[&next]));
+    }
+    assert_eq!(
+        build(files).expect_err("too deep"),
+        GrpcSchemaError::TooDeep { max: 64 }
+    );
+}
+
+#[test]
 fn import_cycles_are_refused() {
     let e = build(vec![
         echo_file(&["a.proto"]),
@@ -344,6 +364,44 @@ fn a_map_entry_without_a_usable_key_or_value_is_refused_without_a_panic() {
         example.contains("\"map_field\": {\n    \"0\": 0\n  }"),
         "{example}"
     );
+}
+
+#[test]
+fn a_map_keyed_by_an_enum_or_a_message_is_refused() {
+    use crate::common::descriptors::{echo_with_map, entry_field};
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{
+        EnumDescriptorProto, EnumValueDescriptorProto, FieldDescriptorProto,
+    };
+    let opt = Label::Optional;
+    let value = entry_field("value", 2, opt, Type::String);
+    let enum_key = FieldDescriptorProto {
+        type_name: Some(".echo.Color".into()),
+        ..entry_field("key", 1, opt, Type::Enum)
+    };
+    let message_key = FieldDescriptorProto {
+        type_name: Some(".echo.EchoRequest".into()),
+        ..entry_field("key", 1, opt, Type::Message)
+    };
+    for (kind, key) in [("enum", enum_key), ("message", message_key)] {
+        let mut echo = echo_with_map(vec![key, value.clone()]);
+        echo.enum_type.push(EnumDescriptorProto {
+            name: Some("Color".into()),
+            value: vec![EnumValueDescriptorProto {
+                name: Some("RED".into()),
+                number: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            build(vec![echo]).map(|s| s.example_json("/echo.Echo/Unary")),
+            Err(GrpcSchemaError::Descriptor {
+                message: BAD_MAP_ENTRY.into()
+            }),
+            "{kind} key"
+        );
+    }
 }
 
 #[test]

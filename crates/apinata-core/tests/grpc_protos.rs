@@ -27,12 +27,12 @@ fn collection(top: &str, proto: &str, files: &[(&str, &str)]) -> tempfile::TempD
 }
 
 async fn compile_at(dir: &Path) -> Result<GrpcSchema, GrpcSchemaError> {
+    compile_with(dir, FileAccess::Collection).await
+}
+
+async fn compile_with(dir: &Path, access: FileAccess) -> Result<GrpcSchema, GrpcSchemaError> {
     let c = Collection::open(dir).expect("opens");
-    let vars = VarContext::new(
-        &c,
-        ContextOptions::new().file_access(FileAccess::Collection),
-    )
-    .expect("context");
+    let vars = VarContext::new(&c, ContextOptions::new().file_access(access)).expect("context");
     let file = request(&c, "g.yml");
     let source = SchemaSource::for_item(file, &c, &vars)?;
     let target = prepare_grpc(file, &vars).expect("target");
@@ -417,6 +417,91 @@ async fn a_linked_proto_file_under_an_import_path_names_the_item_key() {
         e,
         GrpcSchemaError::Outside {
             key: "grpc.protoFilePath".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_loader_stops_at_1000_files_before_reading_another() {
+    // The import past the cap is not protobuf, so only a cap checked before reading it
+    // reports the count.
+    let names: Vec<String> = (0..1000).map(|i| format!("l{i}.proto")).collect();
+    let imports = |n: usize| -> String {
+        names[..n]
+            .iter()
+            .map(|n| format!("import \"{n}\";\n"))
+            .collect()
+    };
+    let at_cap = format!("syntax = \"proto3\";\n{}", imports(999));
+    let over = format!("syntax = \"proto3\";\n{}", imports(1000));
+    let mut files: Vec<(&str, &str)> = names[..999]
+        .iter()
+        .map(|n| (n.as_str(), "syntax = \"proto3\";\n"))
+        .collect();
+    files.push((names[999].as_str(), "not protobuf at all"));
+    files.push(("main.proto", &at_cap));
+    files.push(("over.proto", &over));
+    let dir = collection("", "main.proto", &files);
+    compile_at(dir.path()).await.expect("1000 files compile");
+    let item = std::fs::read_to_string(dir.path().join("g.yml")).expect("item");
+    std::fs::write(
+        dir.path().join("g.yml"),
+        item.replace("main.proto", "over.proto"),
+    )
+    .expect("write");
+    let e = compile_at(dir.path()).await.expect_err("many");
+    assert_eq!(e, GrpcSchemaError::TooManyFiles { max: 1000 });
+}
+
+#[tokio::test]
+async fn an_import_path_above_the_collection_is_searched_when_access_is_anywhere() {
+    let top = "config:\n  protobuf:\n    importPaths:\n      - path: ../shared\n";
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let shared = dir.path().join("shared/common");
+    std::fs::create_dir_all(&shared).expect("mkdir");
+    std::fs::write(shared.join("types.proto"), TYPES).expect("write");
+    let col = dir.path().join("col");
+    let made = collection(top, "svc.proto", &[("svc.proto", SVC)]);
+    std::fs::rename(made.path(), &col).expect("move");
+    let schema = compile_with(&col, FileAccess::Anywhere)
+        .await
+        .expect("schema");
+    assert_eq!(
+        schema.method_type("/demo.Demo/Get"),
+        Some(GrpcMethodType::Unary)
+    );
+    assert_eq!(
+        compile_with(&col, FileAccess::Collection)
+            .await
+            .expect_err("collection access"),
+        GrpcSchemaError::Outside {
+            key: "config.protobuf.importPaths[0].path".into()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_import_dir_key_counts_disabled_and_blank_rows() {
+    let outside = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(outside.path().join("common")).expect("mkdir");
+    std::fs::write(outside.path().join("common/types.proto"), TYPES).expect("write");
+    let top = "config:\n  protobuf:\n    importPaths:\n      - path: old\n        disabled: true\n      - path: ''\n      - path: vendor\n";
+    let dir = collection(
+        top,
+        "protos/svc.proto",
+        &[("protos/svc.proto", SVC), ("vendor/keep", "")],
+    );
+    std::os::unix::fs::symlink(
+        outside.path().join("common"),
+        dir.path().join("vendor/common"),
+    )
+    .expect("link");
+    let e = compile_at(dir.path()).await.expect_err("escape");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Outside {
+            key: "config.protobuf.importPaths[2].path".into()
         }
     );
 }
