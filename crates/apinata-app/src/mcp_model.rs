@@ -9,7 +9,8 @@ use std::time::SystemTime;
 
 use apinata_core::{
     ItemPath, LaunchConsent, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions,
-    McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret, derived_secrets, replace_secrets,
+    McpPrompt, McpResource, McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret,
+    derived_secrets, replace_secrets,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
@@ -45,6 +46,30 @@ pub enum McpPhase {
     Closed,
     /// The session could not be opened, for this reason.
     Failed(String),
+}
+
+/// Where one of the session's optional lists stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpListing<T> {
+    /// Not asked for: no session yet, or the session ended before it answered.
+    Unlisted,
+    /// Asked for; waiting on the server.
+    Listing,
+    /// The server does not offer it: undeclared, or it answered -32601.
+    NotOffered,
+    /// What the server listed.
+    Listed(Vec<T>),
+    /// The listing failed, for this reason.
+    Failed(String),
+}
+
+impl<T> McpListing<T> {
+    /// A list still waiting on a session that ended is no longer asked for.
+    fn abandon(&mut self) {
+        if matches!(self, McpListing::Listing) {
+            *self = McpListing::Unlisted;
+        }
+    }
 }
 
 /// How the last tool call ended.
@@ -110,6 +135,13 @@ pub struct McpModel {
     tools: Vec<McpTool>,
     tools_error: Option<String>,
     selected: Option<String>,
+    resources: McpListing<McpResource>,
+    prompts: McpListing<McpPrompt>,
+    /// The selected resource's URI and prompt's name, kept across reconnects.
+    selected_resource: Option<String>,
+    selected_prompt: Option<String>,
+    /// The resource and prompt listings in flight for the open session.
+    listing: Vec<Task<()>>,
     /// The values the connect target hides, kept to mask what tool calls bring back.
     hidden: Vec<String>,
     /// Argument text per tool name, as typed.
@@ -141,6 +173,11 @@ impl McpModel {
             tools: Vec::new(),
             tools_error: None,
             selected: None,
+            resources: McpListing::Unlisted,
+            prompts: McpListing::Unlisted,
+            selected_resource: None,
+            selected_prompt: None,
+            listing: Vec::new(),
             hidden: Vec::new(),
             drafts: HashMap::new(),
             calling: None,
@@ -184,6 +221,46 @@ impl McpModel {
     pub fn select_tool(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.tools.iter().any(|t| t.name == name) && self.selected.as_deref() != Some(name) {
             self.selected = Some(name.to_owned());
+            cx.notify();
+        }
+    }
+
+    /// The resources the open session listed, or why there are none.
+    pub fn resources(&self) -> &McpListing<McpResource> {
+        &self.resources
+    }
+
+    /// The prompts the open session listed, or why there are none.
+    pub fn prompts(&self) -> &McpListing<McpPrompt> {
+        &self.prompts
+    }
+
+    /// The selected resource's URI.
+    pub fn selected_resource(&self) -> Option<&str> {
+        self.selected_resource.as_deref()
+    }
+
+    /// Selects the resource at `uri`; ignored unless the session listed it.
+    pub fn select_resource(&mut self, uri: &str, cx: &mut Context<Self>) {
+        let listed =
+            matches!(&self.resources, McpListing::Listed(r) if r.iter().any(|r| r.uri == uri));
+        if listed && self.selected_resource.as_deref() != Some(uri) {
+            self.selected_resource = Some(uri.to_owned());
+            cx.notify();
+        }
+    }
+
+    /// The selected prompt's name.
+    pub fn selected_prompt(&self) -> Option<&str> {
+        self.selected_prompt.as_deref()
+    }
+
+    /// Selects the prompt `name`; ignored unless the session listed it.
+    pub fn select_prompt(&mut self, name: &str, cx: &mut Context<Self>) {
+        let listed =
+            matches!(&self.prompts, McpListing::Listed(p) if p.iter().any(|p| p.name == name));
+        if listed && self.selected_prompt.as_deref() != Some(name) {
+            self.selected_prompt = Some(name.to_owned());
             cx.notify();
         }
     }
@@ -289,6 +366,9 @@ impl McpModel {
         self.calling = None;
         self.tools.clear();
         self.tools_error = None;
+        self.listing.clear();
+        self.resources = McpListing::Unlisted;
+        self.prompts = McpListing::Unlisted;
         self.hidden.clear();
         self.notice = None;
         self.log.restart();
@@ -349,6 +429,7 @@ impl McpModel {
             }
             McpPhase::Open => {
                 self.calling = None;
+                self.abandon_lists();
                 self.phase = McpPhase::Closing;
                 if let Some(session) = self.session.clone() {
                     close_detached(session, cx);
@@ -475,11 +556,81 @@ impl McpModel {
                 }
                 self.session = Some(Arc::clone(&session));
                 self.phase = McpPhase::Open;
+                self.start_lists(&session, attempt, cx);
                 self.pump =
                     Some(cx.spawn(async move |this, cx| pump(this, session, attempt, cx).await));
             }
         }
         cx.notify();
+    }
+
+    /// Lists the resources and prompts the server declares, each in its own task so a slow or
+    /// failing list holds up neither the tools nor the other list. Undeclared lists send nothing.
+    fn start_lists(&mut self, session: &Arc<McpSession>, attempt: u64, cx: &mut Context<Self>) {
+        let offers = session.server_info().offers;
+        self.resources = if offers.resources {
+            let s = Arc::clone(session);
+            let work = tokio_bridge::spawn(cx, async move { s.list_resources().await });
+            self.listing.push(cx.spawn(async move |this, cx| {
+                let listing = listing_of(work.await);
+                let _ = this.update(cx, |m, cx| m.finish_resources(attempt, listing, cx));
+            }));
+            McpListing::Listing
+        } else {
+            McpListing::NotOffered
+        };
+        self.prompts = if offers.prompts {
+            let s = Arc::clone(session);
+            let work = tokio_bridge::spawn(cx, async move { s.list_prompts().await });
+            self.listing.push(cx.spawn(async move |this, cx| {
+                let listing = listing_of(work.await);
+                let _ = this.update(cx, |m, cx| m.finish_prompts(attempt, listing, cx));
+            }));
+            McpListing::Listing
+        } else {
+            McpListing::NotOffered
+        };
+    }
+
+    /// Records the resource listing of the current open attempt, keeping the selection while
+    /// the server still lists it.
+    fn finish_resources(
+        &mut self,
+        attempt: u64,
+        listing: McpListing<McpResource>,
+        cx: &mut Context<Self>,
+    ) {
+        if attempt != self.attempt || self.phase != McpPhase::Open {
+            return;
+        }
+        let uris = listed_keys(&listing, |r| &r.uri);
+        self.selected_resource = keep_or_first(self.selected_resource.take(), &uris);
+        self.resources = listing;
+        cx.notify();
+    }
+
+    /// Records the prompt listing of the current open attempt, keeping the selection while
+    /// the server still lists it.
+    fn finish_prompts(
+        &mut self,
+        attempt: u64,
+        listing: McpListing<McpPrompt>,
+        cx: &mut Context<Self>,
+    ) {
+        if attempt != self.attempt || self.phase != McpPhase::Open {
+            return;
+        }
+        let names = listed_keys(&listing, |p| &p.name);
+        self.selected_prompt = keep_or_first(self.selected_prompt.take(), &names);
+        self.prompts = listing;
+        cx.notify();
+    }
+
+    /// Drops the listings in flight; a list shown already stays, as the tools do.
+    fn abandon_lists(&mut self) {
+        self.listing.clear();
+        self.resources.abandon();
+        self.prompts.abandon();
     }
 
     /// Adds a batch of the current session's events to the log; true when it ended the session.
@@ -492,6 +643,7 @@ impl McpModel {
         if closed {
             self.phase = McpPhase::Closed;
             self.session = None;
+            self.abandon_lists();
         }
         cx.notify();
         closed
@@ -507,6 +659,32 @@ impl Drop for McpModel {
             session.kill();
         }
     }
+}
+
+/// A list call's result as a listing: -32601 means the server does not offer it.
+fn listing_of<T, E: std::fmt::Display>(
+    result: Result<Result<Vec<T>, McpError>, E>,
+) -> McpListing<T> {
+    match result {
+        Ok(Ok(items)) => McpListing::Listed(items),
+        Ok(Err(McpError::Server { code: -32601, .. })) => McpListing::NotOffered,
+        Ok(Err(e)) => McpListing::Failed(e.to_string()),
+        Err(e) => McpListing::Failed(e.to_string()),
+    }
+}
+
+/// The keys of a listing's items, in order; empty unless it is Listed.
+fn listed_keys<T>(listing: &McpListing<T>, key: impl Fn(&T) -> &String) -> Vec<String> {
+    match listing {
+        McpListing::Listed(items) => items.iter().map(|i| key(i).clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `kept` while it is still among `keys`, else the first key.
+fn keep_or_first(kept: Option<String>, keys: &[String]) -> Option<String> {
+    kept.filter(|k| keys.contains(k))
+        .or_else(|| keys.first().cloned())
 }
 
 /// Whether two collection paths name the same folder, compared as written when either
