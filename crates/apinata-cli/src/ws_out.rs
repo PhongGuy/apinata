@@ -56,7 +56,7 @@ impl Printer {
 }
 
 /// Local wall-clock time to the millisecond, the stamp every line starts with.
-fn stamp(at: DateTime<Local>) -> String {
+pub(crate) fn stamp(at: DateTime<Local>) -> String {
     at.format("%H:%M:%S%.3f").to_string()
 }
 
@@ -177,7 +177,7 @@ fn closed(code: Option<u16>, reason: &str, by: ClosedBy) -> String {
 }
 
 /// `text` with control characters escaped (`\n`, `\t`, `\u{1}`), so every event stays one line.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control() {

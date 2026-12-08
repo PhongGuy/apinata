@@ -267,6 +267,7 @@ pub use grpc::session::{GrpcError, GrpcOptions, GrpcSession, GrpcState};
 pub use grpc::source::{ImportPath, ProtobufConfig, SchemaSource};
 pub use grpc::target::{
     GrpcMetadata, GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, prepare_grpc,
+    prepare_grpc_connection,
 };
 pub use grpc_edit::{GrpcMessage, GrpcMethodType};
 pub use header_check::{HeaderNameProblem, invalid_header_name};

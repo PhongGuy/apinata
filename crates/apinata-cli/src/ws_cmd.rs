@@ -120,15 +120,21 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         RequestKind::SocketIo => Some(
             "a Socket.IO request, not a WebSocket request; Socket.IO requests cannot be sent yet",
         ),
-        RequestKind::Grpc => {
-            Some("a gRPC request, not a WebSocket request; gRPC requests cannot be sent yet")
-        }
         _ => None,
     };
     if let Some(what) = pending {
         return Err((EXIT_USAGE, format!("{} is {what}", args.path.display())));
     }
     let word = apinata_core::shell_word(&args.path.to_string_lossy());
+    if file.kind() == RequestKind::Grpc {
+        return Err((
+            EXIT_USAGE,
+            format!(
+                "{} is a gRPC request, not a WebSocket request; call it with `apinata grpc {word}`",
+                args.path.display()
+            ),
+        ));
+    }
     if file.kind() == RequestKind::Mcp {
         return Err((
             EXIT_USAGE,

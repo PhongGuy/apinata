@@ -274,7 +274,7 @@ fn command_text(args: &SendArgs) -> anyhow::Result<String> {
                 bail!("{url} is an MCP request file; call it with `apinata mcp-call {word}`")
             }
             Ok(apinata_core::RequestKind::Grpc) => {
-                bail!("{url} is a gRPC request file; gRPC requests cannot be sent yet")
+                bail!("{url} is a gRPC request file; call it with `apinata grpc {word}`")
             }
             Ok(apinata_core::RequestKind::Websocket) => {
                 bail!("{url} is a WebSocket request file; connect to it with `apinata ws {word}`")

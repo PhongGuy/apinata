@@ -308,6 +308,10 @@ impl Executor {
         target: &GrpcTarget,
         options: GrpcOptions,
     ) -> Result<GrpcSession, GrpcError> {
+        // A connection-only target is refused before any token fetch, so nothing goes out.
+        if !target.has_method() {
+            return Err(GrpcError::Resolve(ResolveError::GrpcNoMethod));
+        }
         let deadline = Deadline::after(options.deadline);
         let authorized = self.authorize_call(target, &options, deadline).await?;
         let target = authorized.as_ref().unwrap_or(target);

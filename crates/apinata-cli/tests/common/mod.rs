@@ -155,6 +155,12 @@ pub mod raw_server;
 #[path = "../../../apinata-core/tests/common/ws_peer.rs"]
 pub mod ws_peer;
 
+#[path = "../../../apinata-core/tests/common/grpc_server.rs"]
+pub mod grpc_server;
+
+#[path = "../../../apinata-core/tests/common/reflection_server.rs"]
+pub mod reflection_server;
+
 /// A port that refuses every connection and that no other process can take: the socket is
 /// bound for the whole process but never listens.
 pub fn dead_port() -> u16 {
