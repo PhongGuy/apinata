@@ -636,8 +636,15 @@ async fn run<S>(
 {
     let shared = &ended.shared;
     let outcome = tokio::select! {
-        done = cancel.run(call(shared, &mut grpc, request, path, codec)) => done
-            .unwrap_or_else(|| Err(tonic::Status::cancelled("the call was cancelled"))),
+        done = cancel.run(call(shared, &mut grpc, request, path, codec)) => match done {
+            // A cancel also resets the request stream, so the call can fail with that reset in
+            // the same wake-up and win the race; a failure after the cancel is the cancel.
+            Some(Err(_)) | None if cancel.is_cancelled() => {
+                Err(tonic::Status::cancelled("the call was cancelled"))
+            }
+            Some(outcome) => outcome,
+            None => Err(tonic::Status::cancelled("the call was cancelled")),
+        },
         () = deadline.expired() => {
             Err(tonic::Status::deadline_exceeded("the deadline passed"))
         }
