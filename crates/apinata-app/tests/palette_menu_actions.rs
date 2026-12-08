@@ -65,6 +65,25 @@ fn new_mcp_request_opens_an_mcp_draft_at_the_root(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn new_grpc_request_opens_a_grpc_draft_at_the_root(cx: &mut TestAppContext) {
+    let col = support::two_requests();
+    let s = support::started(cx, &col);
+    run(
+        cx,
+        s.win,
+        "collection.new_grpc_request",
+        PaletteGroup::Collection,
+    );
+    let tabs = support::tab_names(cx, &s.ws);
+    let [draft] = tabs.as_slice() else {
+        panic!("{tabs:?}")
+    };
+    assert!(support::ip(draft).is_draft(), "{draft}");
+    let view = support::view_of(cx, &s.ws, &s.root, draft);
+    assert_eq!(view.kind, apinata_core::RequestKind::Grpc);
+}
+
+#[gpui_kit::test]
 fn new_graphql_request_without_a_collection_opens_a_scratch_draft(cx: &mut TestAppContext) {
     let col = support::two_requests();
     let s = support::started(cx, &col);
@@ -154,6 +173,10 @@ fn menus_take_the_registry_names() {
     assert_eq!(
         MenuEntry::NewMcpRequest.label(),
         named("collection.new_mcp_request")
+    );
+    assert_eq!(
+        MenuEntry::NewGrpcRequest.label(),
+        named("collection.new_grpc_request")
     );
     assert_eq!(
         apinata_app::env_picker::manage_global_environments(),

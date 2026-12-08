@@ -52,6 +52,7 @@ fn entries_follow_the_row_kind() {
             E::NewRequest,
             E::NewGraphqlRequest,
             E::NewMcpRequest,
+            E::NewGrpcRequest,
             E::NewFolder,
             E::PasteItem,
             E::SortByName,
@@ -78,6 +79,7 @@ fn entries_follow_the_row_kind() {
             E::NewRequest,
             E::NewGraphqlRequest,
             E::NewMcpRequest,
+            E::NewGrpcRequest,
             E::NewFolder,
             E::CloneItem,
             E::CopyItem,
@@ -135,8 +137,8 @@ fn entries_follow_the_row_kind() {
     );
     for kind in [NodeKind::Collection, NodeKind::Folder, NodeKind::Request] {
         for e in menu_entries(kind) {
-            // Postman, OpenAPI, HTML, GraphQL and MCP are product, format or protocol names, so
-            // they keep their capitals.
+            // Postman, OpenAPI, HTML, GraphQL, MCP and gRPC are product, format or protocol names,
+            // so they keep their capitals.
             let rest: String = e
                 .label()
                 .replace("Postman", "postman")
@@ -144,6 +146,7 @@ fn entries_follow_the_row_kind() {
                 .replace("HTML", "html")
                 .replace("GraphQL", "graphql")
                 .replace("MCP", "mcp")
+                .replace("gRPC", "grpc")
                 .chars()
                 .skip(1)
                 .collect();
@@ -521,4 +524,24 @@ fn new_mcp_request_opens_a_stdio_mcp_draft(cx: &mut TestAppContext) {
         (apinata_core::McpTransport::Stdio, "")
     );
     assert_eq!(MenuEntry::NewMcpRequest.label(), "New MCP request");
+}
+
+#[gpui_kit::test]
+fn new_grpc_request_opens_a_grpc_draft(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    choose(cx, &h, "", NodeKind::Collection, MenuEntry::NewGrpcRequest);
+    let tabs = tab_names(cx, &h.ws);
+    let [draft] = tabs.as_slice() else {
+        panic!("{tabs:?}")
+    };
+    assert_eq!(ip(draft).parent(), Some(ItemPath::root()));
+    let view = view_of(cx, &h.ws, &h.root, draft);
+    assert_eq!(view.kind, apinata_core::RequestKind::Grpc);
+    assert!(view.draft);
+    let grpc = view.grpc.as_ref().expect("a gRPC view");
+    assert_eq!(
+        grpc.messages,
+        [apinata_core::GrpcMessage::new("message 1", "{}")]
+    );
+    assert_eq!(MenuEntry::NewGrpcRequest.label(), "New gRPC request");
 }
