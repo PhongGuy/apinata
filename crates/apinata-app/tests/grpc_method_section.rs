@@ -1,0 +1,157 @@
+//! The Method section: source, Reflect or Reload, the method picker, the example and notes.
+
+use crate::support::*;
+
+use apinata_app::command::Edit;
+use apinata_app::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
+use apinata_app::grpc_model::{GrpcModel, SchemaInputs};
+use apinata_app::snapshot::GrpcView;
+use apinata_core::GrpcMethodType;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+struct Fixture {
+    _col: tempfile::TempDir,
+    _state: tempfile::TempDir,
+    win: AnyWindowHandle,
+    host: Entity<SectionHost<GrpcMethodSection>>,
+    section: Entity<GrpcMethodSection>,
+}
+
+// A section over `rel`'s view; for g.yml the model has compiled its proto first.
+fn fixture(cx: &mut TestAppContext, rel: &str, view: impl FnOnce(&mut GrpcView)) -> Fixture {
+    http_ready(cx);
+    let col = grpc_collection("grpc://127.0.0.1:1");
+    let (state, ws, root) = open_dir(cx, &col);
+    let model = cx.new(|_| GrpcModel::new(ws.clone()));
+    let inputs = ws.read_with(cx, |w, cx| {
+        SchemaInputs::of(&w.snapshot(&root, cx).expect("open"), &ip(rel)).expect("gRPC")
+    });
+    model.update(cx, |m, cx| m.note_inputs(&root, ip(rel), inputs, cx));
+    wait_real(cx, |cx| model.read_with(cx, |m, _| !m.is_loading()));
+    let mut grpc = view_of(cx, &ws, &root, rel)
+        .grpc
+        .clone()
+        .expect("a gRPC view");
+    view(&mut grpc);
+    let shown = model.clone();
+    let (win, host) = host_section(cx, move |w, cx| GrpcMethodSection::new(shown, w, cx));
+    let section = host.read_with(cx, |h, _| h.view.clone());
+    cx.update_window(win, |_, w, cx| {
+        section.update(cx, |s, cx| {
+            s.load(&grpc, &["protos/svc.proto".to_owned()], w, cx)
+        })
+    })
+    .unwrap();
+    Fixture {
+        _col: col,
+        _state: state,
+        win,
+        host,
+        section,
+    }
+}
+
+fn label(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) -> Option<String> {
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        w.try_find(id)
+            .map(|e| e.label().unwrap_or_default().to_owned())
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn choosing_a_method_sends_its_path_and_kind_as_one_edit(cx: &mut TestAppContext) {
+    let f = fixture(cx, "g.yml", |_| {});
+    f.section
+        .update(cx, |s, cx| s.choose("/demo.Demo/Watch", cx));
+    let edits = f.host.read_with(cx, |h, _| h.edits.clone());
+    let [Edit::GrpcMethod { path, kind }] = edits.as_slice() else {
+        panic!("{edits:?}")
+    };
+    assert_eq!(path, "/demo.Demo/Watch");
+    assert_eq!(*kind, Some(GrpcMethodType::ServerStreaming));
+}
+
+#[gpui_kit::test]
+fn choosing_a_source_sends_the_proto_path_or_none(cx: &mut TestAppContext) {
+    let f = fixture(cx, "r.yml", |_| {});
+    f.section
+        .update(cx, |s, cx| s.choose_source(Some("protos/svc.proto"), cx));
+    f.section.update(cx, |s, cx| s.choose_source(None, cx));
+    let edits = f.host.read_with(cx, |h, _| h.edits.clone());
+    assert!(
+        matches!(edits.as_slice(), [Edit::GrpcProtoPath(Some(p)), Edit::GrpcProtoPath(None)] if p == "protos/svc.proto"),
+        "{edits:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_proto_item_shows_its_file_the_example_and_reload(cx: &mut TestAppContext) {
+    let f = fixture(cx, "g.yml", |_| {});
+    assert_eq!(
+        label(cx, f.win, "grpc-source-label").as_deref(),
+        Some("protos/svc.proto")
+    );
+    assert_eq!(label(cx, f.win, "grpc-load").as_deref(), Some("Reload"));
+    assert!(
+        label(cx, f.win, "grpc-example")
+            .expect("an example")
+            .contains("\"id\"")
+    );
+    assert_eq!(label(cx, f.win, "grpc-method-note"), None);
+    assert_eq!(label(cx, f.win, "grpc-schema-note"), None);
+}
+
+#[gpui_kit::test]
+fn a_saved_method_missing_from_the_schema_is_kept_and_marked(cx: &mut TestAppContext) {
+    let f = fixture(cx, "g.yml", |v| v.method = "/demo.Demo/Gone".into());
+    assert_eq!(
+        label(cx, f.win, "grpc-method-note").as_deref(),
+        Some("Not in the loaded schema")
+    );
+    assert!(
+        f.host.read_with(cx, |h, _| h.edits.is_empty()),
+        "nothing is rewritten"
+    );
+}
+
+#[gpui_kit::test]
+fn a_reflection_item_offers_reflect_and_emits_load(cx: &mut TestAppContext) {
+    let f = fixture(cx, "r.yml", |_| {});
+    assert_eq!(
+        label(cx, f.win, "grpc-source-label").as_deref(),
+        Some("Server reflection")
+    );
+    assert_eq!(label(cx, f.win, "grpc-load").as_deref(), Some("Reflect"));
+    assert_eq!(
+        label(cx, f.win, "grpc-schema-note").as_deref(),
+        Some("Reflect to list the server's methods.")
+    );
+    let loads = Rc::new(RefCell::new(0));
+    let counted = loads.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&f.section, move |_, e: &GrpcMethodEvent, _| {
+            if *e == GrpcMethodEvent::Load {
+                *counted.borrow_mut() += 1;
+            }
+        })
+    });
+    frame(cx, f.win);
+    cx.update_window(f.win, |_, w, cx| w.click("grpc-load", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(*loads.borrow(), 1);
+}
+
+#[gpui_kit::test]
+fn an_item_with_scripts_says_they_do_not_run(cx: &mut TestAppContext) {
+    let f = fixture(cx, "g.yml", |v| v.runs_nothing = true);
+    assert_eq!(
+        label(cx, f.win, "grpc-runs-nothing").as_deref(),
+        Some("Scripts and assertions don't run on gRPC requests yet.")
+    );
+}
