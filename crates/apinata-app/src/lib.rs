@@ -121,6 +121,8 @@ pub mod mcp_model;
 pub mod mcp_output_view;
 pub mod mcp_prefs;
 pub mod mcp_process_section;
+pub mod mcp_prompts_section;
+pub mod mcp_resources_section;
 pub mod mcp_result;
 pub mod mcp_tools_section;
 pub mod menu_focus;

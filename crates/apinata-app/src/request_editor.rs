@@ -58,6 +58,8 @@ use crate::last_response::ResponseStore;
 use crate::mcp_model::{McpModel, McpPhase};
 use crate::mcp_output_view::McpOutputView;
 use crate::mcp_process_section::McpProcessSection;
+use crate::mcp_prompts_section::{McpPromptsEvent, McpPromptsSection};
+use crate::mcp_resources_section::{McpResourcesEvent, McpResourcesSection};
 use crate::mcp_tools_section::{McpToolsEvent, McpToolsSection};
 use crate::paste_notes;
 use crate::request_chrome::{Chrome, ChromePart};
@@ -150,6 +152,8 @@ pub enum Section {
     Messages,
     Tools,
     Process,
+    Resources,
+    Prompts,
 }
 
 // The sections a WebSocket request shows: its messages first, and nothing it never sends.
@@ -162,25 +166,30 @@ const WS_SECTIONS: [Section; 6] = [
     Section::Settings,
 ];
 
-// The sections an MCP request shows: its tools first, then what its HTTP connection carries.
-const MCP_SECTIONS: [Section; 5] = [
+// The sections an MCP request shows: what the server offers first, then what its HTTP
+// connection carries.
+const MCP_SECTIONS: [Section; 7] = [
     Section::Tools,
+    Section::Resources,
+    Section::Prompts,
     Section::Headers,
     Section::Auth,
     Section::Vars,
     Section::Docs,
 ];
 
-// The sections a stdio MCP request shows: its tools, then the process it starts.
-const MCP_STDIO_SECTIONS: [Section; 4] = [
+// The sections a stdio MCP request shows: what the server offers, then the process it starts.
+const MCP_STDIO_SECTIONS: [Section; 6] = [
     Section::Tools,
+    Section::Resources,
+    Section::Prompts,
     Section::Process,
     Section::Vars,
     Section::Docs,
 ];
 
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
-const SECTION_IDS: usize = Section::Process as usize + 1;
+const SECTION_IDS: usize = Section::Prompts as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -211,6 +220,8 @@ impl Section {
             Section::Messages => "Messages",
             Section::Tools => "Tools",
             Section::Process => "Process",
+            Section::Resources => "Resources",
+            Section::Prompts => "Prompts",
         }
     }
 
@@ -318,6 +329,8 @@ pub struct RequestEditor {
     // An MCP tab's session, its tools pane and its output view.
     mcp_model: Entity<McpModel>,
     mcp_tools: Entity<McpToolsSection>,
+    mcp_resources: Entity<McpResourcesSection>,
+    mcp_prompts: Entity<McpPromptsSection>,
     mcp_process: Entity<McpProcessSection>,
     mcp_output: Entity<McpOutputView>,
     // Whether the URL bar last showed a stdio item's command, and so its placeholder.
@@ -597,6 +610,8 @@ impl RequestEditor {
         let ws_log = cx.new(|cx| WsLogView::new(ws_model.clone(), window, cx));
         let mcp_model = cx.new(|_| McpModel::new(workspace.clone()));
         let mcp_tools = cx.new(|cx| McpToolsSection::new(mcp_model.clone(), window, cx));
+        let mcp_resources = cx.new(|cx| McpResourcesSection::new(mcp_model.clone(), window, cx));
+        let mcp_prompts = cx.new(|cx| McpPromptsSection::new(mcp_model.clone(), window, cx));
         let mcp_output = cx.new(|cx| McpOutputView::new(mcp_model.clone(), window, cx));
         let mcp_process = cx.new(|cx| McpProcessSection::new(window, cx));
         let history_target: HistoryTarget = {
@@ -834,6 +849,15 @@ impl RequestEditor {
             cx.subscribe(&mcp_tools, |this, _, e: &McpToolsEvent, cx| match e {
                 McpToolsEvent::Call => this.mcp_call(cx),
             }),
+            cx.subscribe(
+                &mcp_resources,
+                |this, _, e: &McpResourcesEvent, cx| match e {
+                    McpResourcesEvent::Read => this.mcp_read(cx),
+                },
+            ),
+            cx.subscribe(&mcp_prompts, |this, _, e: &McpPromptsEvent, cx| match e {
+                McpPromptsEvent::Get => this.mcp_get(cx),
+            }),
             cx.subscribe_in(&mcp_process, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -910,6 +934,8 @@ impl RequestEditor {
             ws_model,
             mcp_model,
             mcp_tools,
+            mcp_resources,
+            mcp_prompts,
             mcp_process,
             mcp_output,
             url_is_command: false,
@@ -1158,6 +1184,16 @@ impl RequestEditor {
         &self.mcp_tools
     }
 
+    /// The Resources section of an MCP tab.
+    pub fn mcp_resources(&self) -> &Entity<McpResourcesSection> {
+        &self.mcp_resources
+    }
+
+    /// The Prompts section of an MCP tab.
+    pub fn mcp_prompts(&self) -> &Entity<McpPromptsSection> {
+        &self.mcp_prompts
+    }
+
     /// The Process section of a stdio MCP tab.
     pub fn mcp_process(&self) -> &Entity<McpProcessSection> {
         &self.mcp_process
@@ -1185,6 +1221,21 @@ impl RequestEditor {
         self.mcp_call_tool(&root, item, cx);
     }
 
+    // Read from the Resources section; a resource needs no path, only an open session.
+    fn mcp_read(&mut self, cx: &mut Context<Self>) {
+        if self.target(cx).is_some() {
+            self.mcp_read_resource(cx);
+        }
+    }
+
+    // Get from the Prompts section, read against the tab's path at click time.
+    fn mcp_get(&mut self, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        self.mcp_get_prompt(&root, item, cx);
+    }
+
     // Send on a WebSocket tab: a closed tab connects, an open one sends the selected message,
     // and one connecting or closing waits.
     fn ws_send_from(&mut self, cx: &mut Context<Self>) {
@@ -1200,14 +1251,19 @@ impl RequestEditor {
         }
     }
 
-    // Send on an MCP tab: an idle or ended session connects, an open one calls the selected
-    // tool, and one connecting or closing waits.
+    // Send on an MCP tab: an idle or ended session connects, an open one acts on the shown
+    // section (reads a resource, gets a prompt, otherwise calls the tool), and one connecting
+    // or closing waits.
     fn mcp_send_from(&mut self, cx: &mut Context<Self>) {
         let Some((root, item)) = self.target(cx) else {
             return;
         };
         match self.mcp_model.read(cx).phase() {
-            McpPhase::Open => self.mcp_call_tool(&root, item, cx),
+            McpPhase::Open => match self.section {
+                Section::Resources => self.mcp_read_resource(cx),
+                Section::Prompts => self.mcp_get_prompt(&root, item, cx),
+                _ => self.mcp_call_tool(&root, item, cx),
+            },
             McpPhase::Approving | McpPhase::Connecting | McpPhase::Closing => {}
             _ => self.mcp_connect(&root, item, cx),
         }
@@ -2143,8 +2199,8 @@ impl RequestEditor {
         }
     }
 
-    // Every way of starting a WebSocket or MCP session, or an MCP call, goes through these
-    // three, which keep the tab once the model has taken the request.
+    // Every way of starting a WebSocket or MCP session, or an MCP call, read or get, goes
+    // through these, which keep the tab once the model has taken the request.
     fn ws_connect(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
         if self.ws_model.update(cx, |m, cx| m.connect(root, item, cx)) {
             self.keep_tab(cx);
@@ -2159,6 +2215,21 @@ impl RequestEditor {
 
     fn mcp_call_tool(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
         if self.mcp_model.update(cx, |m, cx| m.call(root, item, cx)) {
+            self.keep_tab(cx);
+        }
+    }
+
+    fn mcp_read_resource(&mut self, cx: &mut Context<Self>) {
+        if self.mcp_model.update(cx, |m, cx| m.read_resource(cx)) {
+            self.keep_tab(cx);
+        }
+    }
+
+    fn mcp_get_prompt(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        if self
+            .mcp_model
+            .update(cx, |m, cx| m.get_prompt(root, item, cx))
+        {
             self.keep_tab(cx);
         }
     }
@@ -4584,11 +4655,18 @@ impl RequestEditor {
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
             Section::Tools => ("mcp-tools-section", self.mcp_tools.clone().into()),
             Section::Process => ("mcp-process-section", self.mcp_process.clone().into()),
+            Section::Resources => ("mcp-resources-section", self.mcp_resources.clone().into()),
+            Section::Prompts => ("mcp-prompts-section", self.mcp_prompts.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
             self.section,
-            Section::Body | Section::Script | Section::Docs | Section::Messages | Section::Tools
+            Section::Body
+                | Section::Script
+                | Section::Docs
+                | Section::Messages
+                | Section::Tools
+                | Section::Prompts
         );
         let notice = (self.section == Section::Body)
             .then(|| self.content_type_notice(cx))
