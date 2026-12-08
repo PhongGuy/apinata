@@ -231,6 +231,16 @@ async fn a_blank_tool_name_exits_3_before_connecting() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_name_of_only_spaces_exits_3_before_connecting() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[], ""));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--tool", "   "], &[]).await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(ran.stderr.contains("--tool"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_variable_prints_its_hint_line_and_exits_2() {
     let url = http_peer().await;
     let dir = write_tree(&[

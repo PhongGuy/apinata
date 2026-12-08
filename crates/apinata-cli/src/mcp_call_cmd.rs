@@ -52,7 +52,7 @@ pub struct McpCallArgs {
     #[arg(long = "call", value_name = "TITLE")]
     pub call: Vec<String>,
     /// Call this tool after the saved calls.
-    #[arg(long, value_name = "NAME", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    #[arg(long, value_name = "NAME", value_parser = non_blank)]
     pub tool: Option<String>,
     /// The arguments for --tool, a JSON object; `{}` when left out.
     #[arg(long, value_name = "JSON", requires = "tool")]
@@ -62,6 +62,14 @@ pub struct McpCallArgs {
     pub json: bool,
     #[command(flatten)]
     pub network: NetworkArgs,
+}
+
+/// A tool name with something in it; a name of only spaces would reach the server and fail there.
+fn non_blank(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("a tool name cannot be blank".to_owned());
+    }
+    Ok(text.to_owned())
 }
 
 pub fn run(args: &McpCallArgs) -> ExitCode {
