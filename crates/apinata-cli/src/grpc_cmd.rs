@@ -45,7 +45,7 @@ pub struct GrpcArgs {
     #[arg(long, conflicts_with_all = ["message", "data", "max_time"])]
     pub list: bool,
     /// Send the saved message with this title; repeatable, sent in the order given.
-    #[arg(long = "message", value_name = "TITLE")]
+    #[arg(long = "message", value_name = "TITLE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub message: Vec<String>,
     /// Send this JSON after the titled messages; repeatable. Variables are expanded.
     #[arg(long = "data", value_name = "JSON")]
@@ -137,8 +137,8 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
     let auth_cancel = CancelHandle::new();
     runtime.block_on(async {
         // Ctrl+C is watched from the first poll: before the call starts it only ends the run
-        // (dropping the setup future aborts a token fetch or schema load); during the call it
-        // cancels it and the events still due are printed. A list has no call to name.
+        // (dropping the setup future aborts a token fetch or schema load), with no call to
+        // name; during the call it cancels it and the events still due are printed.
         let interrupted = async {
             let _ = tokio::signal::ctrl_c().await;
         };
@@ -149,11 +149,7 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
             started = start(args, file, collection, ctx, &executor, named, &auth_cancel) => Some(started),
         };
         let Some(started) = started else {
-            if args.list {
-                eprintln!("stopped: interrupted");
-            } else {
-                eprintln!("ended: interrupted (0 received)");
-            }
+            eprintln!("stopped: interrupted");
             return Ok(EXIT_INTERRUPTED);
         };
         let (session, chosen) = match started? {
@@ -195,17 +191,50 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
             drop(session); // aborts the call before the process exits
             return Ok(write_failed(&e));
         }
-        // A message that failed cancelled the call itself, so the CANCELLED status it caused
-        // is not the server's answer.
-        let name = if interrupted {
-            "interrupted"
-        } else {
-            let status = printer.status().filter(|_| !send_failed.get());
-            status.map_or("error", apinata_core::grpc_status_name)
+        let end = End {
+            status: printer.status(),
+            errored: printer.errored(),
+            send_failed: send_failed.get(),
+            interrupted,
+            received: printer.received(),
         };
-        eprintln!("ended: {name} ({} received)", printer.received());
+        eprintln!("{}", end.line());
         Ok(exit_code(&printer, interrupted))
     })
+}
+
+/// The gRPC status code a cancelled call ends with.
+const CANCELLED: i32 = 1;
+
+/// What the run saw by the time the call ended, for the `ended:` line.
+struct End {
+    status: Option<i32>,
+    errored: bool,
+    send_failed: bool,
+    interrupted: bool,
+    received: u64,
+}
+
+impl End {
+    /// `ended: NAME (N received)`: the status, `error` without one, or `interrupted`; a status
+    /// that came with an `Error` event adds `, a message failed`, as the exit code is then 2.
+    fn line(&self) -> String {
+        // A message that failed cancels the call, and only the CANCELLED that causes is ours;
+        // any other status reached the call first and is the server's real answer.
+        let ours = self.send_failed && self.status == Some(CANCELLED);
+        let status = self.status.filter(|_| !ours && !self.interrupted);
+        let name = match status {
+            _ if self.interrupted => "interrupted",
+            Some(code) => apinata_core::grpc_status_name(code),
+            None => "error",
+        };
+        let failed = if status.is_some() && self.errored {
+            ", a message failed"
+        } else {
+            ""
+        };
+        format!("ended: {name} ({} received{failed})", self.received)
+    }
 }
 
 /// How the run got past its setup: a method list already printed (with its exit code), or a
@@ -410,5 +439,46 @@ fn exit_code(printer: &Printer, interrupted: bool) -> u8 {
         0
     } else {
         EXIT_FAILED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::End;
+
+    fn end(status: Option<i32>, errored: bool, send_failed: bool) -> End {
+        End {
+            status,
+            errored,
+            send_failed,
+            interrupted: false,
+            received: 2,
+        }
+    }
+
+    #[test]
+    fn a_failed_message_on_a_call_that_ended_ok_says_so_on_the_ended_line() {
+        assert_eq!(
+            end(Some(0), true, false).line(),
+            "ended: OK (2 received, a message failed)"
+        );
+        assert_eq!(end(Some(0), false, false).line(), "ended: OK (2 received)");
+    }
+
+    #[test]
+    fn the_server_status_wins_over_a_message_that_failed_after_it() {
+        // The server ended OK before our cancel, so its status stands.
+        assert_eq!(
+            end(Some(0), true, true).line(),
+            "ended: OK (2 received, a message failed)"
+        );
+        assert_eq!(end(Some(0), false, true).line(), "ended: OK (2 received)");
+        assert_eq!(
+            end(Some(7), true, true).line(),
+            "ended: PERMISSION_DENIED (2 received, a message failed)"
+        );
+        // The CANCELLED our own cancel caused is not the server's answer.
+        assert_eq!(end(Some(1), true, true).line(), "ended: error (2 received)");
+        assert_eq!(end(None, true, true).line(), "ended: error (2 received)");
     }
 }

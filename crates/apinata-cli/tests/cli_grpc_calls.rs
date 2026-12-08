@@ -264,3 +264,16 @@ async fn a_call_past_max_time_ends_deadline_exceeded_with_exit_2() {
         r.stderr
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_message_title_is_refused_when_the_arguments_are_parsed() {
+    let s = grpc_server().await;
+    let m = messages(&[("", "{\"text\": \"untitled\"}")]);
+    let dir = collection(&s.url(false), "/echo.Echo/Unary", &m, "");
+    let r = grpc(&dir, &["--message", ""]).await;
+    assert_eq!(r.code, 3, "{}", r.stderr);
+    assert!(r.stderr.contains("'--message <TITLE>'"), "{}", r.stderr);
+    assert!(!r.stderr.contains("no saved message"), "{}", r.stderr);
+    assert_eq!(r.stdout, "");
+    assert_eq!(s.seen.all().len(), 0);
+}

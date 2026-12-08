@@ -74,3 +74,27 @@ async fn an_error_status_carries_its_message_and_trailing_metadata() {
         "{last}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shared_keys_come_first_in_the_documented_order() {
+    let s = grpc_server().await;
+    // An OK call shows headers; a failing one, trailers with metadata.
+    let mut all = Vec::new();
+    for text in ["hi", "fail"] {
+        let m = messages(&[("one", &format!("{{\"text\": \"{text}\"}}"))]);
+        let dir = collection(&s.url(false), "/echo.Echo/Unary", &m, "");
+        all.extend(events(&grpc(&dir, &["--json"]).await.stdout));
+    }
+    let shared = ["seq", "at", "data", "size", "truncated", "kind"];
+    for e in all {
+        let keys: Vec<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys[..shared.len()], shared, "{e}");
+        let own: &[&str] = match e["kind"].as_str().unwrap() {
+            "headers" => &["metadata"],
+            "sent" => &["index"],
+            "trailers" => &["status", "status_name", "message", "metadata"],
+            _ => &[],
+        };
+        assert_eq!(keys[shared.len()..], *own, "{e}");
+    }
+}

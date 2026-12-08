@@ -316,3 +316,47 @@ fn grpc_never_writes_through_the_exiting_macros() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_sign_in_is_shown_even_when_the_address_does_not_resolve() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(
+            json!({"error": "invalid_client", "error_description": "bad cs-77aa-SECRET"}),
+        ))
+        .mount(&provider)
+        .await;
+    let auth = format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs-77aa-SECRET\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        provider.uri()
+    );
+    let g = item("grpc://{{nope}}:1", "/echo.Echo/Unary", false, &auth, "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("g.yml", &g)]);
+    let cache = TempDir::new().unwrap();
+    let cache_path = cache.path().to_string_lossy().into_owned();
+    let envs = [
+        ("APINATA_TEST_TOKEN_CACHE", cache_path.as_str()),
+        ("APINATA_TEST_TOKEN_KEY", KEY),
+    ];
+    for args in [
+        &["--list"][..],
+        &["--list", "--json"][..],
+        &["--data", "{}"][..],
+    ] {
+        let r = grpc_with(&dir, args, &envs).await;
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert_eq!(r.stdout, "", "{args:?}");
+        assert!(
+            r.stderr.contains("401: invalid_client"),
+            "{args:?}: {}",
+            r.stderr
+        );
+        assert!(
+            !r.stderr.contains("cs-77aa-SECRET"),
+            "{args:?}: {}",
+            r.stderr
+        );
+        assert!(!r.stderr.contains("nope"), "{args:?}: {}", r.stderr);
+    }
+}
