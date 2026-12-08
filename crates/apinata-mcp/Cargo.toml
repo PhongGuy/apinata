@@ -27,13 +27,22 @@ url.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 hmac.workspace = true
+http.workspace = true
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
 md-5.workspace = true
 md4.workspace = true
+prost = { workspace = true, features = ["derive"] }
+prost-reflect.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 socket2 = { workspace = true }
 tokio = { workspace = true, features = ["net", "io-util", "time", "test-util"] }
 tokio-rustls.workspace = true
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
+tonic.workspace = true
+tonic-prost.workspace = true
+tonic-reflection = { workspace = true, features = ["server"] }
+tower = { workspace = true, features = ["util"] }
 wiremock.workspace = true
 
 # A single test executable keeps the link count (and the target dir) small.

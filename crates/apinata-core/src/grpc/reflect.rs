@@ -20,7 +20,7 @@ use crate::execute::Executor;
 use crate::grpc::event::grpc_status_name;
 use crate::grpc::protos;
 use crate::grpc::schema::{GrpcSchema, GrpcSchemaError, MAX_FILES, cut, server_text};
-use crate::grpc::session::add_metadata;
+use crate::grpc::session::{add_metadata, exec_error};
 use crate::grpc::source::{Kind, SchemaSource};
 use crate::grpc::target::GrpcTarget;
 use crate::grpc::transport::ExecService;
@@ -327,8 +327,12 @@ fn unexpected() -> GrpcSchemaError {
     failed("the server sent an answer of the wrong kind".to_owned())
 }
 
-/// A status as a reflection failure: its message, else its source's text, else its code's name.
+/// A status as a reflection failure: an executor refusal kept typed, else its message, else
+/// its source's text, else its code's name.
 fn from_status(status: &Status) -> GrpcSchemaError {
+    if let Some(e) = exec_error(status).filter(|e| e.is_refusal()) {
+        return GrpcSchemaError::Refused(e.clone());
+    }
     let message = if status.message().is_empty() {
         std::error::Error::source(status).map_or_else(
             || grpc_status_name(status.code() as i32).to_owned(),

@@ -12,6 +12,7 @@ use prost_reflect::prost_types::{
 use prost_reflect::{DescriptorPool, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor};
 use serde_json::{Map, Value};
 
+use crate::execute::ExecError;
 use crate::grpc_edit::GrpcMethodType;
 use crate::hidden_char::is_hidden_char;
 
@@ -100,9 +101,9 @@ pub enum GrpcSchemaError {
         file: String,
     },
     /// Two files share a name but differ.
-    #[error("two different files are named `{file}`")]
+    #[error("two different files are {}", shared_name(file))]
     Duplicate {
-        /// The shared name.
+        /// The shared name, empty when both have none.
         file: String,
     },
     /// The schema holds more files than allowed.
@@ -150,6 +151,9 @@ pub enum GrpcSchemaError {
         /// The status message or the server's reason.
         message: String,
     },
+    /// The executor refused to send the reflection request; nothing was sent.
+    #[error("{0}")]
+    Refused(ExecError),
     /// The server did not answer a reflection request within the timeout.
     #[error("the server did not answer a reflection request in time")]
     ReflectionTimeout,
@@ -183,6 +187,15 @@ pub enum GrpcSchemaError {
         /// A fixed reason, never text taken from a file.
         reason: String,
     },
+}
+
+/// How a duplicate's shared name reads: quoted, or `unnamed` when it is empty.
+fn shared_name(file: &str) -> String {
+    if file.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        format!("named `{file}`")
+    }
 }
 
 impl GrpcSchema {
@@ -324,9 +337,11 @@ impl GrpcSchema {
     /// whose payload type cannot be guessed, and well-known types such as `Timestamp`).
     pub fn example_json(&self, rpc: &str) -> Option<String> {
         let input = self.method(rpc)?.input();
+        // The outer object's `{`, newline and `}` are the only bytes no field is charged for.
         let mut walk = Walk {
             path: Vec::new(),
-            left: EXAMPLE_BUDGET,
+            levels: 0,
+            left: EXAMPLE_BUDGET - 3,
         };
         match kind_example(&Kind::Message(input), &mut walk) {
             Example::Value(value @ Value::Object(_)) => serde_json::to_string_pretty(&value).ok(),
@@ -358,6 +373,15 @@ fn check_pool(pool: &DescriptorPool) -> Result<(), GrpcSchemaError> {
                     server_text(field.full_name())
                 ));
             }
+        }
+    }
+    // An extension's JSON name is its full name in brackets, so each part must be a name.
+    for extension in pool.all_extensions() {
+        if !extension.full_name().split('.').all(is_identifier) {
+            return refuse(format!(
+                "extension `{}` has an unusable JSON name",
+                server_text(extension.full_name())
+            ));
         }
     }
     // Enum value names are written into examples, so they are held to the same rule.
@@ -417,23 +441,34 @@ enum Example {
     Omit,
 }
 
-/// The state of one example walk: the message types being expanded, and how many more bytes
-/// of output the example may grow by. Shared message types can fan out exponentially within a
-/// tiny descriptor, so the depth cap alone does not bound the size.
+/// The state of one example walk: the message types being expanded, how many JSON objects and
+/// arrays enclose the line being written, and how many more bytes of output the example may
+/// grow by. Shared message types can fan out exponentially within a tiny descriptor, so the
+/// depth cap alone does not bound the size.
 struct Walk {
     path: Vec<String>,
+    levels: usize,
     left: usize,
 }
 
 impl Walk {
-    /// Charges `field`'s cost against the budget; false once it is spent. The cost is an upper
-    /// bound on the pretty-printed bytes the field adds besides any message it expands.
+    /// Charges `field`'s own lines: its name with a scalar value, or with the open and close of
+    /// a container, each indented two spaces per enclosing level. False once the budget is spent.
     fn spend(&mut self, field: &FieldDescriptor) -> bool {
         let enum_name = match field.kind() {
             Kind::Enum(e) => e.values().next().map_or(0, |v| v.name().len()),
             _ => 0,
         };
-        let cost = 64 + field.json_name().len() + enum_name + 6 * self.path.len();
+        self.take(64 + field.json_name().len() + enum_name + 4 * self.levels)
+    }
+
+    /// Charges one list or map element, a level deeper than its field: a scalar with a map's
+    /// key, or the open and close of a message. False once the budget is spent.
+    fn spend_element(&mut self) -> bool {
+        self.take(64 + 4 * (self.levels + 1))
+    }
+
+    fn take(&mut self, cost: usize) -> bool {
         match self.left.checked_sub(cost) {
             Some(left) => {
                 self.left = left;
@@ -456,6 +491,7 @@ fn message_example(message: &MessageDescriptor, walk: &mut Walk) -> Value {
         return Value::Object(object);
     }
     walk.path.push(message.full_name().to_owned());
+    walk.levels += 1;
     for field in message.fields() {
         let later_oneof_member = field.containing_oneof().is_some_and(|oneof| {
             !oneof.is_synthetic() && oneof.fields().next().is_some_and(|first| first != field)
@@ -467,30 +503,49 @@ fn message_example(message: &MessageDescriptor, walk: &mut Walk) -> Value {
             object.insert(field.json_name().to_owned(), value);
         }
     }
+    walk.levels -= 1;
     walk.path.pop();
     Value::Object(object)
 }
 
 /// A field's example: a map is one zero-keyed entry, a list one element, and a type already on
-/// the path an empty container so recursive messages stay finite.
+/// the path an empty container so recursive messages stay finite. A list or map whose element
+/// no longer fits the budget is written empty.
 fn field_example(field: &FieldDescriptor, walk: &mut Walk) -> Option<Value> {
     if field.is_map() {
         let Kind::Message(entry) = field.kind() else {
             return None;
         };
+        if !walk.spend_element() {
+            return Some(Value::Object(Map::new()));
+        }
         let key = map_key_example(&entry.map_entry_key_field().kind());
-        return match kind_example(&entry.map_entry_value_field().kind(), walk) {
+        walk.levels += 1;
+        let value = kind_example(&entry.map_entry_value_field().kind(), walk);
+        walk.levels -= 1;
+        return match value {
             Example::Value(value) => Some(Value::Object(Map::from_iter([(key, value)]))),
             Example::Recursive => Some(Value::Object(Map::new())),
             Example::Omit => None,
         };
     }
-    match (kind_example(&field.kind(), walk), field.is_list()) {
-        (Example::Value(value), true) => Some(Value::Array(vec![value])),
-        (Example::Value(value), false) => Some(value),
-        (Example::Recursive, true) => Some(Value::Array(Vec::new())),
-        (Example::Recursive, false) => Some(Value::Object(Map::new())),
-        (Example::Omit, _) => None,
+    if field.is_list() {
+        if !walk.spend_element() {
+            return Some(Value::Array(Vec::new()));
+        }
+        walk.levels += 1;
+        let element = kind_example(&field.kind(), walk);
+        walk.levels -= 1;
+        return match element {
+            Example::Value(value) => Some(Value::Array(vec![value])),
+            Example::Recursive => Some(Value::Array(Vec::new())),
+            Example::Omit => None,
+        };
+    }
+    match kind_example(&field.kind(), walk) {
+        Example::Value(value) => Some(value),
+        Example::Recursive => Some(Value::Object(Map::new())),
+        Example::Omit => None,
     }
 }
 
@@ -649,6 +704,11 @@ pub(crate) fn option_too_deep(file: &FileDescriptorProto) -> bool {
         .flatten()
         .filter_map(|o| o.aggregate_value.as_deref())
         .any(|value| nests_deeper(value, MAX_OPTION_DEPTH))
+}
+
+/// Whether one option's source `text` nests more than [`MAX_OPTION_DEPTH`] brackets.
+pub(crate) fn option_text_too_deep(text: &str) -> bool {
+    nests_deeper(text, MAX_OPTION_DEPTH)
 }
 
 /// Every `uninterpreted_option` list in `file`; nested messages are walked with a work list.
@@ -828,6 +888,22 @@ service Ex { rpc Do(Req) returns (Res); }
         text.push_str("message M32 { string s = 1; }\nservice Ex { rpc Do(M0) returns (M32); }\n");
         let example = accepted_example(&schema_of(&text), "/ex.Ex/Do");
         assert!(example.len() < 256 * 1024, "{} bytes", example.len());
+    }
+
+    #[test]
+    fn repeated_and_map_fields_keep_the_example_within_its_budget() {
+        // Each level holds a list and a map of the next, so every element adds a nesting
+        // level of indentation on top of its field's.
+        let mut text = String::from("syntax = \"proto3\";\npackage ex;\n");
+        for i in 0..32 {
+            let next = i + 1;
+            text.push_str(&format!(
+                "message M{i} {{ repeated M{next} a = 1; map<string, M{next}> b = 2; }}\n"
+            ));
+        }
+        text.push_str("message M32 { string s = 1; }\nservice Ex { rpc Do(M0) returns (M32); }\n");
+        let example = accepted_example(&schema_of(&text), "/ex.Ex/Do");
+        assert!(example.len() <= EXAMPLE_BUDGET, "{} bytes", example.len());
     }
 
     #[test]

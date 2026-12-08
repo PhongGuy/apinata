@@ -206,3 +206,44 @@ async fn a_service_name_with_a_bidi_override_from_the_server_is_refused() {
         }
     );
 }
+
+#[tokio::test]
+async fn a_listing_refused_for_another_reason_is_a_reflection_error_not_no_reflection() {
+    let script = Arc::new(|_: &MessageRequest| Answer::ErrorCode(13, "broken".into()));
+    let server = hostile_server(script).await;
+    let e = reflect(&server.url, "", SchemaSource::reflection())
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Reflection {
+            message: "broken".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_answer_of_the_wrong_kind_for_an_import_is_refused() {
+    let e = asked_for_dep(|| Answer::Services(vec!["echo.Echo".into()])).await;
+    assert_eq!(
+        e,
+        GrpcSchemaError::Reflection {
+            message: "the server sent an answer of the wrong kind".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_editions_file_sent_for_an_import_is_named() {
+    let mut dep = file("dep.proto", &[]);
+    dep.syntax = Some("editions".into());
+    let e = schema(vec![echo_file(&["dep.proto"])], vec![dep])
+        .await
+        .expect_err("editions");
+    assert_eq!(
+        e,
+        GrpcSchemaError::Editions {
+            file: "dep.proto".into()
+        }
+    );
+}

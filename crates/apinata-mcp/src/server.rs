@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use apinata_core::import::{
@@ -55,6 +56,7 @@ use crate::graphql::{self, GraphqlSchemaArgs, GraphqlSchemaDoc};
 use crate::graphql_query::{
     self, GraphqlFormatArgs, GraphqlFormatDoc, GraphqlValidateArgs, GraphqlValidateDoc, Source,
 };
+use crate::grpc::{self, GrpcCallArgs, GrpcCallDoc};
 use crate::import_collection::{
     self, FETCH_LABEL, ImportCollectionArgs, ImportedCollections, RecordedSource,
 };
@@ -82,8 +84,9 @@ use crate::writes;
 use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, TimeoutStore,
-    repo_lock,
+    GlobalEnvironments, GrpcError, GrpcOptions, GrpcSchemaError, GrpcState, GrpcTarget,
+    KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, SchemaSource,
+    TimeoutStore, prepare_grpc, prepare_grpc_connection, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -105,6 +108,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "oauth2_token",
     "graphql_schema",
     "ws_exchange",
+    "grpc_call",
     "set_runtime_variable",
     "clear_runtime_variables",
     "git_commit",
@@ -189,6 +193,8 @@ pub struct ApinataServer {
     load_slot: Arc<Mutex<()>>,
     /// Two permits, one per `ws_exchange` call in flight; a third call is refused, not queued.
     ws_slots: Arc<tokio::sync::Semaphore>,
+    /// Two permits: a third concurrent `grpc_call` is refused at once.
+    grpc_slots: Arc<tokio::sync::Semaphore>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -311,6 +317,7 @@ impl ApinataServer {
             watcher: Arc::new(std::sync::Mutex::new(None)),
             load_slot: Arc::new(Mutex::new(())),
             ws_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            grpc_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             tool_router: Self::tool_router(),
         })
     }
@@ -1264,18 +1271,229 @@ impl ApinataServer {
         let url = seen.scrub(target.url());
         // Scripts and assertions belong to the HTTP flow; a WebSocket item keeps them but never
         // runs them.
-        let phases = [
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ];
-        let scripted = phases.iter().any(|p| !file.script(*p).trim().is_empty());
-        let warnings = if scripted || !file.assertions().is_empty() {
+        let warnings = if scripted_or_asserted(&file) {
             vec!["scripts, tests and assertions do not run on WebSocket requests".to_owned()]
         } else {
             Vec::new()
         };
         Ok(Json(collector.doc(url, &end, warnings)))
+    }
+
+    #[tool(
+        description = "Call a gRPC request's method, send its messages, collect the call's \
+                       events until it ends, and return them with the server's status. The \
+                       request is resolved against an environment and `vars` as send_request \
+                       would be; its schema comes from its proto file or, without one, from \
+                       server reflection. A unary or server-streaming method sends the first \
+                       saved message that is not blank; a client-streaming or bidirectional \
+                       method sends every saved message that is not blank, in file order. \
+                       `messages` (saved titles) and `data` (JSON texts) choose the messages \
+                       instead, titles first. `max_ms` is the call's deadline (30000 by \
+                       default, at most 60000). Reading stops after 100 received messages and \
+                       the call is cancelled; each event's data is cut to 64 KiB and events \
+                       past 1 MiB in all are counted in `dropped`. At most two calls run at \
+                       once. Only local hosts and hosts the user trusts are reached, for the \
+                       call and for reflection; others need the user's approval in the \
+                       Apinata app, as for send_request.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    pub(crate) async fn grpc_call(
+        &self,
+        Parameters(args): Parameters<GrpcCallArgs>,
+        ct: CancellationToken,
+    ) -> Result<Json<GrpcCallDoc>, String> {
+        let Ok(_slot) = Arc::clone(&self.grpc_slots).try_acquire_owned() else {
+            return Err(
+                "two grpc_call calls are already running; retry when one has finished; \
+                 nothing was sent"
+                    .to_owned(),
+            );
+        };
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
+        let overlay = self.overlay.clone();
+        let (env, vars, item) = (
+            args.environment.clone(),
+            args.vars.clone(),
+            args.path.clone(),
+        );
+        let (ctx, file, source) = self
+            .with_collection(move |c| {
+                let ctx = send::context(
+                    c,
+                    env.as_deref(),
+                    &vars,
+                    &options,
+                    store,
+                    runtime,
+                    tokens,
+                    overlay,
+                )?;
+                let file = send::request_file(c, &item)?;
+                let source = SchemaSource::for_item(&file, c, &ctx)
+                    .map_err(|e| format!("{e}; the call was not made"))?;
+                Ok((ctx, file, source))
+            })
+            .await
+            .map_err(|e| self.seen().scrub(&e))?;
+        // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
+        let mut early = Redactor::default();
+        early.add_values(assertion_sensitive_values(&file, &ctx));
+        self.remember(&early);
+        let fail = |e: String| self.seen().scrub(&e);
+        let resolve_failed = |e| fail(send::resolve_message(&e, &file, &ctx));
+        self.trust.refresh();
+        // Every target is checked after its learn, so a secret quoted in the refusal is
+        // scrubbed; auth can change the metadata, so each re-resolved target is checked again.
+        let unfronted = |target: &GrpcTarget| match grpc::fronted_metadata(target) {
+            Some(value) => Err(fail(format!(
+                "the Host metadata `{value}` differs from the URL's host; nothing was sent"
+            ))),
+            None => Ok(()),
+        };
+        let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
+        self.learn(target.hidden_values());
+        unfronted(&target)?;
+        // A refused host, wherever the call meets it, files one approval as a send does.
+        let refused = |e: &ExecError| {
+            let seen = self.seen();
+            seen.scrub(
+                &self
+                    .trust
+                    .refusal(e, &args.path, self.inbox.as_ref(), &seen),
+            )
+        };
+        // Argument mistakes are refused before any token fetch or reflection reaches a host.
+        let deadline = grpc::deadline(&args).map_err(fail)?;
+        grpc::named(&file, &args).map_err(fail)?;
+
+        // The token is made ready first, so reflection carries it; schema loading never
+        // fetches one. A client cancel fires core's handle, which stops a fetch in flight.
+        let cancel = CancelHandle::new();
+        let mut watcher = tokio::task::JoinSet::new();
+        {
+            let (ct, cancel) = (ct.clone(), cancel.clone());
+            watcher.spawn(async move {
+                ct.cancelled().await;
+                cancel.cancel();
+            });
+        }
+        let how = AuthorizeOptions::new();
+        if let Err(e) = self.exec.prepare_auth(&file, &ctx, &how, &cancel).await {
+            return Err(match e {
+                OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+                OAuth2Error::Exec(e) => refused(&e),
+                e => fail(send::oauth2_message(&e, &file, &ctx)),
+            });
+        }
+        let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
+        self.learn(target.hidden_values());
+        unfronted(&target)?;
+        let schema = tokio::select! {
+            biased;
+            () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
+            schema = self.exec.grpc_schema(&target, source) => schema,
+        }
+        .map_err(|e| match e {
+            GrpcSchemaError::Refused(e) => refused(&e),
+            e => fail(format!("{e}; the call was not made")),
+        })?;
+
+        let rpc = file.grpc_method();
+        let Some(kind) = schema.method_type(&rpc) else {
+            let unknown = GrpcError::UnknownMethod { method: rpc };
+            return Err(fail(format!("{unknown}; nothing was sent")));
+        };
+        let chosen = grpc::chosen(&file, &args, &rpc, kind).map_err(fail)?;
+        let call_target = prepare_grpc(&file, &ctx).map_err(resolve_failed)?;
+        self.learn(call_target.hidden_values());
+        unfronted(&call_target)?;
+        let grpc_options = GrpcOptions::new(schema)
+            .authorize(AuthorizeOptions::new())
+            .deadline(Some(deadline))
+            .cancel_handle(cancel.clone());
+        let session = self
+            .exec
+            .call_grpc(&call_target, grpc_options)
+            .await
+            .map_err(|e| {
+                fail(match e {
+                    GrpcError::Resolve(e) => send::resolve_message(&e, &file, &ctx),
+                    GrpcError::OAuth2(OAuth2Error::Exec(e)) => refused(&e),
+                    GrpcError::OAuth2(e) => send::oauth2_message(&e, &file, &ctx),
+                    e => format!("{e}; the call was not made"),
+                })
+            })?;
+
+        let seen = self.seen();
+        let mut collector = grpc::Collector::new(&seen);
+        // Sends run beside the reading. Only a message of ours that fails cancels the call,
+        // flagged first so the CANCELLED it causes is never reported as the server's status.
+        // An atomic, not a Cell: the tool's future must be Send.
+        let failed = AtomicBool::new(false);
+        let outcome = {
+            let sending = async {
+                if let Err(GrpcError::Message { .. } | GrpcError::Resolve(_)) =
+                    grpc::send_all(&session, &chosen, &ctx).await
+                {
+                    failed.store(true, Ordering::Relaxed);
+                    session.cancel().await;
+                }
+                std::future::pending::<()>().await
+            };
+            let reading = async {
+                let mut next = 0;
+                loop {
+                    // The state is read before the events, so the batch read after `Ended`
+                    // holds the terminal event.
+                    let ended = session.state() == GrpcState::Ended;
+                    let batch = session.events_since(next);
+                    next = batch.events.last().map_or(next, |e| e.seq + 1);
+                    if collector.batch(&batch) {
+                        session.cancel().await;
+                        return true;
+                    }
+                    if ended {
+                        return false;
+                    }
+                    session.changed().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = ct.cancelled() => None,
+                capped = reading => Some(capped),
+                () = sending => unreachable!("sending never finishes"),
+            }
+        };
+        let Some(capped) = outcome else {
+            session.cancel().await;
+            return Err("cancelled; the call was ended".to_owned());
+        };
+        // Only a refusal is a tool error; any other executor failure is the call's Error event.
+        if let Some(e) = session.exec_failure().filter(ExecError::is_refusal) {
+            return Err(refused(&e));
+        }
+        let status = collector.status();
+        let end = if capped {
+            "count"
+        } else if failed.load(Ordering::Relaxed) || status.is_none() {
+            "error"
+        } else {
+            "status"
+        };
+        let (url, method) = (seen.scrub(call_target.url()), seen.scrub(&rpc));
+        // As on a WebSocket item, saved scripts and assertions are kept but not run.
+        let warnings = if scripted_or_asserted(&file) {
+            vec!["scripts and assertions don't run on gRPC requests yet".to_owned()]
+        } else {
+            Vec::new()
+        };
+        Ok(Json(collector.doc(url, method, end, status, warnings)))
     }
 
     #[tool(
@@ -1829,7 +2047,7 @@ impl ApinataServer {
             }
             RequestKind::Grpc => {
                 return Err(format!(
-                    "`{item}` is a gRPC request; gRPC requests cannot be sent yet; nothing was sent"
+                    "`{item}` is a gRPC request; call it with grpc_call; nothing was sent"
                 ));
             }
             _ => {}
@@ -2952,6 +3170,16 @@ impl ServerHandler for ApinataServer {
 /// again: any tool that is not read-only and not known to write no collection file.
 fn announces_list_change(name: &str, read_only: bool) -> bool {
     !read_only && !NO_FILE_WRITES.contains(&name)
+}
+
+/// Whether the item carries a script in any phase or an assertion, which only the HTTP flow runs.
+fn scripted_or_asserted(file: &RequestFile) -> bool {
+    let phases = [
+        ScriptPhase::PreRequest,
+        ScriptPhase::PostResponse,
+        ScriptPhase::Tests,
+    ];
+    phases.iter().any(|p| !file.script(*p).trim().is_empty()) || !file.assertions().is_empty()
 }
 
 /// Marks a host refusal as one of a script's own requests, since the request itself was sent.

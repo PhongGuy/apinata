@@ -77,6 +77,7 @@ async fn the_server_lists_the_read_and_write_tools_of_the_spec() {
             "graphql_format",
             "graphql_schema",
             "graphql_validate",
+            "grpc_call",
             "import_collection",
             "import_request",
             "list_cookies",

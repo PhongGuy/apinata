@@ -25,11 +25,12 @@ source under MIT or Apache-2.0.
   request connects and disconnects from its tab, sends a saved message, all of them or
   typed text, and keeps a searchable log of what was sent and received, with a
   connection badge; `apinata ws` does the same from the command line, and an AI
-  assistant talks to WebSocket servers through the MCP server's `ws_exchange` tool.
-  `apinata mcp-call` connects to a saved MCP request, lists the server's tools,
-  resources and prompts, and calls its tools. gRPC, Socket.IO and MCP request files
-  load with their collection and appear in the sidebar, but cannot be opened in a
-  tab yet. `apinata grpc` calls gRPC methods from the command line, and Socket.IO
+  assistant talks to WebSocket servers through the MCP server's `ws_exchange` tool;
+  `grpc_call` does the same for gRPC methods. `apinata mcp-call` connects to a
+  saved MCP request, lists the server's tools, resources and prompts, and calls its
+  tools. gRPC, Socket.IO and MCP request files load with their collection and appear
+  in the sidebar, but cannot be opened in a tab yet. `apinata grpc` calls gRPC
+  methods from the command line and `grpc_call` from an AI assistant, and Socket.IO
   requests cannot be sent yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
   sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
