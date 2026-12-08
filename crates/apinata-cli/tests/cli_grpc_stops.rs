@@ -130,3 +130,41 @@ async fn ctrl_c_during_list_exits_130_without_an_ended_line() {
     assert!(!stderr.contains("ended:"), "{stderr}");
     assert_eq!(stderr.trim_end(), "stopped: interrupted");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_c_while_the_call_is_set_up_exits_130_without_an_ended_line() {
+    // A server that accepts and never answers holds the schema load, so no call starts.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = reflected(&format!("grpc://127.0.0.1:{port}"), "/echo.Echo/Unary");
+    let path = dir.path().join("g.yml");
+    let outcome = tokio::task::spawn_blocking(move || {
+        let mut child = apinata_std()
+            .arg("grpc")
+            .arg(&path)
+            .args(["--data", "{}"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (_held, _) = listener.accept().unwrap();
+        let killed = std::process::Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let status = child.wait().unwrap();
+        let mut stdout = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        (status.code(), stdout, stderr)
+    })
+    .await
+    .unwrap();
+    let (code, stdout, stderr) = outcome;
+    assert_eq!(code, Some(130), "{stderr}");
+    assert_eq!(stdout, "");
+    assert!(!stderr.contains("ended:"), "{stderr}");
+    assert_eq!(stderr.trim_end(), "stopped: interrupted");
+}

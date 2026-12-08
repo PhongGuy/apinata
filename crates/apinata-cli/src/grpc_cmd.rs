@@ -137,8 +137,8 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
     let auth_cancel = CancelHandle::new();
     runtime.block_on(async {
         // Ctrl+C is watched from the first poll: before the call starts it only ends the run
-        // (dropping the setup future aborts a token fetch or schema load); during the call it
-        // cancels it and the events still due are printed. A list has no call to name.
+        // (dropping the setup future aborts a token fetch or schema load), with no call to
+        // name; during the call it cancels it and the events still due are printed.
         let interrupted = async {
             let _ = tokio::signal::ctrl_c().await;
         };
@@ -149,11 +149,7 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
             started = start(args, file, collection, ctx, &executor, named, &auth_cancel) => Some(started),
         };
         let Some(started) = started else {
-            if args.list {
-                eprintln!("stopped: interrupted");
-            } else {
-                eprintln!("ended: interrupted (0 received)");
-            }
+            eprintln!("stopped: interrupted");
             return Ok(EXIT_INTERRUPTED);
         };
         let (session, chosen) = match started? {

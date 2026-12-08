@@ -1174,7 +1174,7 @@ failed, its status stands and the line says so, as in
 `ended: OK (2 received, a message failed)`. If `grpc` fails before the call starts, such as when the schema
 cannot be loaded, stderr ends with an `error:` line instead. A reader that goes
 away, as with `| head`, ends the run quietly with no `ended:` line, and Ctrl+C
-during `--list` prints `stopped: interrupted`. `grpc` exits 0 when the call ends with status OK and no message failed,
+during `--list`, or before the call has started, prints `stopped: interrupted`. `grpc` exits 0 when the call ends with status OK and no message failed,
 2 for any other status or failure, a failed message included, and 3 for a usage or collection error; the
 [exit code table](#exit-codes) has the details.
 
