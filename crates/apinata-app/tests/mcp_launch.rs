@@ -1,0 +1,139 @@
+//! The consent dialog's rows and question, and reading and remembering approvals.
+
+use crate::support::*;
+
+use apinata_app::mcp_launch::{
+    ALWAYS, CANCEL, LaunchAnswer, LaunchRow, ONCE, answer_of, approved, launch_ask, launch_rows,
+    launch_text, remember,
+};
+use apinata_core::{ContextOptions, McpTarget};
+use std::path::Path;
+use tempfile::TempDir;
+
+/// Writes a stdio item `m.yml` running `node server.js "--port 3000"` with `env` into `dir`
+/// and resolves it.
+fn target_at(dir: &Path, env: &[(&str, &str)], options: ContextOptions) -> McpTarget {
+    let mut item = String::from(
+        "info:\n  name: m\n  type: mcp\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n    - --port 3000\n",
+    );
+    if !env.is_empty() {
+        item.push_str("  env:\n");
+        for (name, value) in env {
+            let value = serde_json::to_string(value).unwrap();
+            item.push_str(&format!("    - name: {name}\n      value: {value}\n"));
+        }
+    }
+    std::fs::write(dir.join("opencollection.yml"), ROOT).unwrap();
+    std::fs::write(dir.join("m.yml"), item).unwrap();
+    let c = apinata_core::Collection::open(dir).expect("opens");
+    let file = c
+        .tree()
+        .requests()
+        .iter()
+        .find(|r| r.path().ends_with("m.yml"))
+        .expect("m.yml")
+        .clone();
+    let ctx = apinata_core::VarContext::new(&c, options).expect("context");
+    apinata_core::prepare_mcp(&file, &ctx, dir).expect("resolves")
+}
+
+fn target(env: &[(&str, &str)], options: ContextOptions) -> (TempDir, McpTarget) {
+    let dir = tempfile::tempdir().unwrap();
+    let t = target_at(dir.path(), env, options);
+    (dir, t)
+}
+
+#[test]
+fn rows_show_every_part_in_full_and_mark_secret_values() {
+    let long = "x".repeat(5000);
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-launch-value");
+    let (dir, t) = target(&[("API_TOKEN", "{{tok}}"), ("LONG", &long)], options);
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    assert_eq!(
+        launch_rows(t.launch().expect("stdio")),
+        vec![
+            LaunchRow::new("Program", "node", None),
+            LaunchRow::new("Argument 1", "server.js", None),
+            LaunchRow::new("Argument 2", "--port 3000", None),
+            LaunchRow::new("Working directory", &cwd.display().to_string(), None),
+            LaunchRow::new(
+                "Env API_TOKEN",
+                "s3cr3t-launch-value",
+                Some("secret, from {{tok}}")
+            ),
+            LaunchRow::new("Env LONG", &long, None),
+        ]
+    );
+}
+
+#[test]
+fn shown_text_escapes_breaks_and_hidden_characters_without_cutting() {
+    assert_eq!(launch_text("a\nb\r\tc"), "a\\nb\\r\\tc");
+    assert_eq!(
+        launch_text("a\\nb"),
+        "a\\\\nb",
+        "a typed backslash-n differs from a break"
+    );
+    assert_eq!(
+        launch_text("x\u{202e}y\u{200b}z\u{fe0f}"),
+        "x\u{fffd}y\u{fffd}z\u{fffd}"
+    );
+    let long = "y".repeat(10_000);
+    assert_eq!(launch_text(&long), long);
+}
+
+#[test]
+fn a_value_with_a_line_break_stays_one_row() {
+    let (_dir, t) = target(&[("A", "one\nProgram: evil")], ContextOptions::new());
+    let rows = launch_rows(t.launch().unwrap());
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    let a = rows.iter().find(|r| r.label == "Env A").expect("row A");
+    assert_eq!(a.value, "one\\nProgram: evil");
+}
+
+#[test]
+fn the_question_puts_dont_run_last_as_default_and_cancel() {
+    let ask = launch_ask(true);
+    let ids: Vec<&str> = ask.choices.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [ALWAYS, ONCE, CANCEL]);
+    assert_eq!((ask.default, ask.cancel), (2, 2));
+    assert_eq!(answer_of(&ask, 0), LaunchAnswer::Always);
+    assert_eq!(answer_of(&ask, 1), LaunchAnswer::Once);
+    assert_eq!(answer_of(&ask, 2), LaunchAnswer::Cancel);
+    assert_eq!(answer_of(&ask, 9), LaunchAnswer::Cancel);
+    let detail = ask.detail.as_ref().expect("detail").to_string();
+    assert!(detail.contains("files it reads"), "{detail}");
+    assert!(!detail.contains("Bruno"), "{detail}");
+
+    let without = launch_ask(false);
+    let ids: Vec<&str> = without.choices.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [ONCE, CANCEL]);
+    assert_eq!((without.default, without.cancel), (1, 1));
+    assert_eq!(answer_of(&without, 0), LaunchAnswer::Once);
+}
+
+#[test]
+fn always_is_read_back_and_a_changed_env_is_not_approved() {
+    let state = tempfile::tempdir().unwrap();
+    let trust = state.path().join("script-trust.json");
+    let (dir, t) = target(&[("A", "1")], ContextOptions::new());
+    assert!(approved(Some(&trust), dir.path(), &t).is_none());
+    assert!(approved(None, dir.path(), &t).is_none());
+    remember(&trust, dir.path(), &t).expect("remembered");
+    assert!(approved(Some(&trust), dir.path(), &t).is_some());
+    let changed = target_at(dir.path(), &[("A", "2")], ContextOptions::new());
+    assert!(approved(Some(&trust), dir.path(), &changed).is_none());
+    let other = tempfile::tempdir().unwrap();
+    assert!(approved(Some(&trust), other.path(), &t).is_none());
+}
+
+#[test]
+fn an_unreadable_trust_file_approves_nothing_and_is_left_alone() {
+    let state = tempfile::tempdir().unwrap();
+    let trust = state.path().join("script-trust.json");
+    std::fs::write(&trust, "{not json").unwrap();
+    let (dir, t) = target(&[], ContextOptions::new());
+    assert!(approved(Some(&trust), dir.path(), &t).is_none());
+    assert!(remember(&trust, dir.path(), &t).is_err());
+    assert_eq!(std::fs::read_to_string(&trust).unwrap(), "{not json");
+}
