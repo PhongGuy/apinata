@@ -2379,7 +2379,7 @@ impl RequestEditor {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 15] = [
+const LOADED_ALONE: [Field; 19] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2395,6 +2395,10 @@ const LOADED_ALONE: [Field; 15] = [
     Field::ScriptTests,
     Field::WsMessages,
     Field::WsSettings,
+    Field::McpCommand,
+    Field::McpArgs,
+    Field::McpCwd,
+    Field::McpEnv,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -2443,6 +2447,10 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::Script(phase, _) => Edit::Script(*phase, view.scripts.get(*phase).to_string()),
         Edit::WsMessages(_) => Edit::WsMessages(view.ws.as_ref()?.messages.clone()),
         Edit::WsSettings(_) => Edit::WsSettings(view.ws.as_ref()?.settings),
+        Edit::McpCommand(_) => Edit::McpCommand(view.mcp.as_ref()?.command.clone()),
+        Edit::McpArgs(_) => Edit::McpArgs(view.mcp.as_ref()?.args.clone()),
+        Edit::McpCwd(_) => Edit::McpCwd(view.mcp.as_ref()?.cwd.clone()),
+        Edit::McpEnv(_) => Edit::McpEnv(view.mcp.as_ref()?.env.clone()),
         _ => return None,
     })
 }

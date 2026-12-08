@@ -106,7 +106,7 @@ impl Unsupported {
                 "Socket.IO requests cannot be sent yet. The file is kept as it is."
             }
             Unsupported::Mcp => {
-                "Only MCP requests over HTTP can be opened yet. The file is kept as it is."
+                "This MCP request has no transport the app can use. The file is kept as it is."
             }
         }
     }
@@ -176,6 +176,8 @@ pub struct RequestView {
     pub blanks_credentials: bool,
     /// Settings and messages of a WebSocket request; `None` for HTTP and GraphQL.
     pub ws: Option<WsView>,
+    /// The launch fields of an MCP request with a known transport; `None` for other kinds.
+    pub mcp: Option<McpView>,
 }
 
 /// The WebSocket-only parts of a request, as the editor shows them.
@@ -184,6 +186,17 @@ pub struct RequestView {
 pub struct WsView {
     pub settings: apinata_core::WsSettings,
     pub messages: Vec<apinata_core::WsMessage>,
+}
+
+/// The MCP-only parts of a request, as the editor shows them.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs)]
+pub struct McpView {
+    pub transport: McpTransport,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<KeyValue>,
 }
 
 /// The code of each script phase, as the file holds it.
@@ -710,10 +723,8 @@ fn unopenable(request: &RequestFile) -> Option<Unsupported> {
     match request.kind() {
         RequestKind::Grpc => Some(Unsupported::Grpc),
         RequestKind::SocketIo => Some(Unsupported::SocketIo),
-        // Only an HTTP MCP item opens; a stdio one needs a local process the app does not start.
-        RequestKind::Mcp if request.mcp_transport() != Some(McpTransport::Http) => {
-            Some(Unsupported::Mcp)
-        }
+        // An MCP item opens once its transport is one the app can connect over.
+        RequestKind::Mcp if request.mcp_transport().is_none() => Some(Unsupported::Mcp),
         _ => None,
     }
 }
@@ -769,6 +780,14 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         settings: r.ws_settings(),
         messages: r.ws_messages(),
     });
+    let transport = (r.kind() == RequestKind::Mcp).then(|| r.mcp_transport());
+    let mcp = transport.flatten().map(|transport| McpView {
+        transport,
+        command: r.mcp_command(),
+        args: r.mcp_args(),
+        cwd: r.mcp_cwd(),
+        env: r.mcp_env(),
+    });
     RequestView {
         name: r.name().to_owned(),
         kind: r.kind(),
@@ -799,6 +818,7 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         snapshot,
         blanks_credentials,
         ws,
+        mcp,
     }
 }
 

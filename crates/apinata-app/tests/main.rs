@@ -421,6 +421,7 @@ mod mcp_call;
 mod mcp_connect;
 mod mcp_launch;
 mod mcp_launch_connect;
+mod mcp_launch_lifetime;
 mod mcp_log;
 mod mcp_output_view;
 mod mcp_pane;
