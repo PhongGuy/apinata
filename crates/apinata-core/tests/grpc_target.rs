@@ -288,6 +288,18 @@ fn a_connection_target_needs_no_method() {
 }
 
 #[test]
+fn a_connection_target_path_is_the_address_prefix_alone() {
+    for (url, prefix) in [
+        ("grpc://127.0.0.1:50051/api/v1", "/api/v1"),
+        ("grpc://127.0.0.1:50051", ""),
+    ] {
+        let (_d, c, ctx) = open(ROOT, url, "/pkg.Svc/Call", "", "", ContextOptions::new());
+        let t = prepare_grpc_connection(request(&c, "g.yml"), &ctx).expect(url);
+        assert_eq!(t.path(), prefix, "{url}");
+    }
+}
+
+#[test]
 fn a_connection_target_ignores_the_method_whatever_it_says() {
     let metadata = "  metadata:\n    - name: x-trace\n      value: abc\n";
     for method in ["/pkg.Svc/Call", "not-a-method"] {
