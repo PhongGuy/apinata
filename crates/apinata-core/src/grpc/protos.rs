@@ -1,7 +1,7 @@
 //! A gRPC schema compiled from the collection's `.proto` files with protox, every file read
 //! through the collection's file scope.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 
@@ -160,7 +160,6 @@ impl Loader<'_> {
             return Err(GrpcSchemaError::ProtoMissing { file: shown });
         };
         let mut done: HashMap<String, File> = HashMap::new();
-        let mut missing: HashSet<String> = HashSet::new();
         // Each frame is a file and the index of its next import, as protox's recursion holds
         // them, so the stack's height is protox's recursion depth.
         let mut stack: Vec<(String, File, usize)> = vec![(main_name.to_owned(), first, 0)];
@@ -172,11 +171,8 @@ impl Loader<'_> {
                 continue;
             };
             *next += 1;
-            // A name on the stack is a cycle protox reports; a missing one is its error too.
-            if done.contains_key(&dep)
-                || missing.contains(&dep)
-                || stack.iter().any(|(name, ..)| *name == dep)
-            {
+            // A name on the stack is a cycle protox reports.
+            if done.contains_key(&dep) || stack.iter().any(|(name, ..)| *name == dep) {
                 continue;
             }
             if stack.len() >= MAX_DEPTH {
@@ -185,13 +181,14 @@ impl Loader<'_> {
             if done.len() + stack.len() >= MAX_FILES {
                 return Err(GrpcSchemaError::TooManyFiles { max: MAX_FILES });
             }
-            match self.import(&dep)? {
-                Some(file) => stack.push((dep, file, 0)),
-                None => {
-                    missing.insert(dep);
-                }
-            }
+            // protox walks in this same order, so it reaches this import first and names it at
+            // its line; nothing past it needs reading.
+            let Some(file) = self.import(&dep)? else {
+                break;
+            };
+            stack.push((dep, file, 0));
         }
+        done.extend(stack.into_iter().map(|(name, file, _)| (name, file)));
         Ok(done)
     }
 

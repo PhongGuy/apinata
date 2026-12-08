@@ -505,3 +505,26 @@ async fn a_linked_import_dir_key_counts_disabled_and_blank_rows() {
         }
     );
 }
+
+#[tokio::test]
+async fn the_walk_stops_at_the_first_missing_import() {
+    // The second import would be refused for its size; stopping at the first one never
+    // reads it.
+    let main = "syntax = \"proto3\";\nimport \"gone.proto\";\nimport \"big.proto\";\n";
+    let big = format!("syntax = \"proto3\";\n//{}\n", "x".repeat(4 << 20));
+    let e = compile(
+        "",
+        "main.proto",
+        &[("main.proto", main), ("big.proto", &big)],
+    )
+    .await
+    .expect_err("missing");
+    assert_eq!(
+        e,
+        GrpcSchemaError::ProtoFile {
+            file: "main.proto".into(),
+            line: Some(2),
+            reason: "an import was not found".into()
+        }
+    );
+}
