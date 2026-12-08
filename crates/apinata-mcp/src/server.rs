@@ -2042,7 +2042,7 @@ impl ApinataServer {
             }
             RequestKind::Grpc => {
                 return Err(format!(
-                    "`{item}` is a gRPC request; gRPC requests cannot be sent yet; nothing was sent"
+                    "`{item}` is a gRPC request; call it with grpc_call; nothing was sent"
                 ));
             }
             _ => {}

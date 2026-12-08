@@ -1,5 +1,5 @@
-//! The MCP server never sends a gRPC item: send_request, ws_exchange and generate_code refuse
-//! it, run_folder skips it, and read_request shows it with its metadata and no HTTP sections.
+//! send_request, ws_exchange and generate_code refuse a gRPC item (send_request points at grpc_call),
+//! run_folder skips it, and read_request shows it with its metadata and no HTTP sections.
 
 use crate::common;
 
@@ -41,14 +41,13 @@ async fn served(mock: &MockServer) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn send_request_refuses_a_grpc_item() {
+async fn send_request_points_a_grpc_item_to_grpc_call() {
     let mock = mock().await;
     let server = start(&mock).await;
     let e = server.err("send_request", json!({"path": "rpc.yml"})).await;
-    assert!(
-        e.contains("`rpc.yml` is a gRPC request; gRPC requests cannot be sent yet")
-            && e.ends_with("nothing was sent"),
-        "{e}"
+    assert_eq!(
+        e,
+        "`rpc.yml` is a gRPC request; call it with grpc_call; nothing was sent"
     );
     assert!(served(&mock).await.is_empty());
 }
