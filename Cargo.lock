@@ -516,6 +516,7 @@ dependencies = [
  "mime",
  "minisign",
  "minisign-verify",
+ "nix",
  "notify-debouncer-full",
  "oas3",
  "p12-keystore",
