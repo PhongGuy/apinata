@@ -178,8 +178,18 @@ impl WsModel {
             }
             WsPhase::Open => {
                 self.phase = WsPhase::Closing;
-                if let Some(session) = self.session.clone() {
-                    close_detached(session, cx);
+                // Without the runtime no close can run or report back, so the tab ends the
+                // session itself rather than wait in Closing.
+                if let Some(session) = self.session.clone()
+                    && !close_detached(session, cx)
+                {
+                    self.session = None;
+                    self.drop_queue();
+                    self.phase = WsPhase::Closed {
+                        code: None,
+                        reason: String::new(),
+                        by: ClosedBy::Client,
+                    };
                 }
                 cx.notify();
             }
@@ -197,7 +207,7 @@ impl WsModel {
     ) {
         if attempt != self.attempt || self.phase != WsPhase::Connecting {
             if let Ok(session) = result {
-                close_detached(Arc::new(session), cx);
+                let _ = close_detached(Arc::new(session), cx);
             }
             return;
         }
@@ -601,9 +611,12 @@ async fn pump(this: WeakEntity<WsModel>, session: Arc<WsSession>, attempt: u64, 
     }
 }
 
-/// Closes `session` politely on the tokio runtime, owned by no one.
-fn close_detached(session: Arc<WsSession>, cx: &mut Context<WsModel>) {
-    if tokio_bridge::is_running(cx) {
+/// Closes `session` politely on the tokio runtime, owned by no one; false when the runtime is
+/// already gone and nothing could be started.
+fn close_detached(session: Arc<WsSession>, cx: &mut Context<WsModel>) -> bool {
+    let running = tokio_bridge::is_running(cx);
+    if running {
         tokio_bridge::spawn(cx, async move { session.close().await }).detach();
     }
+    running
 }

@@ -345,11 +345,14 @@ impl McpModel {
     }
 
     /// Calls the selected tool with its draft; false, doing nothing, unless Open with a
-    /// tool selected and no call in flight.
+    /// listed tool selected and no call in flight.
     pub fn call(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
         let Some(tool) = self.selected.clone() else {
             return false;
         };
+        if !self.tools.iter().any(|t| t.name == tool) {
+            return false;
+        }
         let text = self.args_for(&tool);
         self.start_call(root, item, tool, text, cx)
     }
@@ -531,6 +534,7 @@ impl McpModel {
         self.prompts = McpListing::Unlisted;
         self.hidden.clear();
         self.notice = None;
+        self.last_call = None;
         self.log.restart();
         self.phase = McpPhase::Connecting;
         self.root = Some(root.to_path_buf());
@@ -703,12 +707,12 @@ impl McpModel {
                     Ok(tools) => self.tools = tools,
                     Err(message) => self.tools_error = Some(message),
                 }
-                // A selection survives a reconnect while the server still lists that tool.
-                let kept =
-                    (self.selected.as_ref()).filter(|s| self.tools.iter().any(|t| &t.name == *s));
-                self.selected = kept
-                    .cloned()
-                    .or_else(|| self.tools.first().map(|t| t.name.clone()));
+                // A selection survives a reconnect while the server still lists that tool, and
+                // a failed or empty listing, which says nothing about it, leaves it alone.
+                if !self.tools.is_empty() {
+                    let names: Vec<String> = self.tools.iter().map(|t| t.name.clone()).collect();
+                    self.selected = keep_or_first(self.selected.take(), &names);
+                }
                 self.hidden = connected.hidden;
                 let session = Arc::new(connected.session);
                 if self.stdio {
@@ -753,7 +757,7 @@ impl McpModel {
     }
 
     /// Records the resource listing of the current open attempt, keeping the selection while
-    /// the server still lists it.
+    /// the server still lists it or lists nothing.
     fn finish_resources(
         &mut self,
         attempt: u64,
@@ -764,13 +768,15 @@ impl McpModel {
             return;
         }
         let uris = listed_keys(&listing, |r| &r.uri);
-        self.selected_resource = keep_or_first(self.selected_resource.take(), &uris);
+        if !uris.is_empty() {
+            self.selected_resource = keep_or_first(self.selected_resource.take(), &uris);
+        }
         self.resources = listing;
         cx.notify();
     }
 
     /// Records the prompt listing of the current open attempt, keeping the selection while
-    /// the server still lists it.
+    /// the server still lists it or lists nothing.
     fn finish_prompts(
         &mut self,
         attempt: u64,
@@ -781,7 +787,9 @@ impl McpModel {
             return;
         }
         let names = listed_keys(&listing, |p| &p.name);
-        self.selected_prompt = keep_or_first(self.selected_prompt.take(), &names);
+        if !names.is_empty() {
+            self.selected_prompt = keep_or_first(self.selected_prompt.take(), &names);
+        }
         self.prompts = listing;
         cx.notify();
     }
@@ -1187,10 +1195,13 @@ async fn pump(
     }
 }
 
-/// Closes `session` on the tokio runtime, owned by no one.
+/// Closes `session` on the tokio runtime, owned by no one. With the runtime already gone it
+/// is killed instead, which records Closed at once so the tab never waits in Closing.
 fn close_detached(session: Arc<McpSession>, cx: &mut Context<McpModel>) {
     if tokio_bridge::is_running(cx) {
         tokio_bridge::spawn(cx, async move { session.close().await }).detach();
+    } else {
+        session.kill();
     }
 }
 

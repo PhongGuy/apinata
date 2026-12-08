@@ -276,3 +276,13 @@ fn disconnect_while_connecting_drops_the_attempt(cx: &mut TestAppContext) {
             .read_with(cx, |m, _| m.tools().is_empty() && m.server().is_none())
     );
 }
+
+#[gpui_kit::test]
+fn a_disconnect_after_the_runtime_is_gone_still_reaches_closed(cx: &mut TestAppContext) {
+    let l = live(cx);
+    connect(cx, &l);
+    wait_open(cx, &l);
+    cx.update(apinata_app::tokio_bridge::shutdown);
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| phase(cx, &l.model) == McpPhase::Closed);
+}

@@ -694,6 +694,33 @@ pub(crate) fn write_entry(origin: Option<&Origin>, fields: Fields, order: &[&str
     Value::Mapping(map)
 }
 
+/// Like [`write_entry`], but a field that still reads as it did keeps the node it was read from,
+/// so a value the reader could not model (a mapping where text was expected) is never replaced
+/// by the default it read as. Only fields that changed, or keys the entry lacked, are written.
+pub(crate) fn write_entry_keeping(
+    origin: Option<&Origin>,
+    fields: Fields,
+    order: &[&str],
+) -> Value {
+    let Some(origin) = origin else {
+        return write_entry(None, fields, order);
+    };
+    if origin.read == fields {
+        return origin.raw.clone();
+    }
+    let kept = fields
+        .into_iter()
+        .map(|(key, value)| {
+            let unchanged = origin.read.iter().any(|(k, v)| *k == key && *v == value);
+            match origin.raw.get(key) {
+                Some(raw) if unchanged => (key, Some(raw.clone())),
+                _ => (key, value),
+            }
+        })
+        .collect();
+    write_entry(Some(origin), kept, order)
+}
+
 /// Structural equality that also respects mapping key order, which `Mapping`'s own `==` ignores
 /// but the written file does not.
 fn same_tree(a: &Mapping, b: &Mapping) -> bool {

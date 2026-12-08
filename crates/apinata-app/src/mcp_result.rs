@@ -78,7 +78,8 @@ fn block(content: &McpContent) -> (String, String) {
             ("Resource link".to_owned(), format!("{name} {uri}"))
         }
         McpContent::Other { kind, json } => (kind.clone(), json.clone()),
-        _ => ("Content".to_owned(), String::new()),
+        // A kind newer than this match still shows whole, as the server sent it.
+        unknown => ("Content".to_owned(), unknown.json()),
     }
 }
 

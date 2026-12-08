@@ -37,24 +37,46 @@ pub struct McpSeen {
 pub struct McpScript {
     /// `tools/list` always returns a next cursor, so a client pages forever.
     pub endless_pages: bool,
+    /// Every list fails, quoting the request's URI and `x-key` header.
+    pub lists_echo: bool,
     /// Declare only the tools capability.
     pub tools_only: bool,
     /// `prompts/list` fails with -32603.
     pub prompts_fail: bool,
     /// Resources are declared, but `resources/list` answers -32601.
     pub resources_missing: bool,
+    /// `tools/list` fails with -32603.
+    pub tools_fail: bool,
+    /// `tools/list` answers an empty list.
+    pub no_tools: bool,
+    /// `tools/list` drops `whoami` and gives `add` a third number, `c`.
+    pub tools_changed: bool,
 }
 
 /// A running fixture server: its MCP endpoint URL and what it saw.
 pub struct McpServer {
     pub url: String,
     pub seen: Arc<McpSeen>,
+    script: Arc<Mutex<McpScript>>,
+}
+
+impl McpServer {
+    /// Swaps the script; sessions opened from then on follow it, as after a server restart.
+    pub fn set_script(&self, script: McpScript) {
+        *self.script.lock().expect("lock") = script;
+    }
 }
 
 #[derive(Clone)]
 struct Fixture {
     seen: Arc<McpSeen>,
-    script: McpScript,
+    script: Arc<Mutex<McpScript>>,
+}
+
+impl Fixture {
+    fn script(&self) -> McpScript {
+        *self.script.lock().expect("lock")
+    }
 }
 
 fn object(value: Value) -> Arc<serde_json::Map<String, Value>> {
@@ -64,11 +86,14 @@ fn object(value: Value) -> Arc<serde_json::Map<String, Value>> {
     }
 }
 
-fn tools() -> Vec<Tool> {
-    let numbers =
+fn tools(changed: bool) -> Vec<Tool> {
+    let mut numbers =
         json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}});
+    if changed {
+        numbers["properties"]["c"] = json!({"type": "number"});
+    }
     let empty = json!({"type": "object"});
-    vec![
+    let mut tools = vec![
         Tool::new("add", "Adds a and b", object(numbers)),
         Tool::new("fail", "Returns a tool error", object(empty.clone())),
         Tool::new("slow", "Waits until cancelled", object(empty.clone())),
@@ -83,7 +108,21 @@ fn tools() -> Vec<Tool> {
             object(empty.clone()),
         ),
         Tool::new("big", "Returns 17 MiB of text", object(empty)),
-    ]
+    ];
+    if changed {
+        tools.retain(|t| t.name != "whoami");
+    }
+    tools
+}
+
+/// A list error that quotes the request's URI and `x-key` header back.
+fn echoed(context: &RequestContext<RoleServer>) -> ErrorData {
+    let parts = context.extensions.get::<hyper::http::request::Parts>();
+    let uri = parts.map(|p| p.uri.to_string()).unwrap_or_default();
+    let key = (parts.and_then(|p| p.headers.get("x-key")))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("none");
+    ErrorData::internal_error(format!("cannot list for {uri} with key {key}"), None)
 }
 
 /// The JSON-RPC error code a server-to-client request came back with, or `ok`.
@@ -98,7 +137,7 @@ async fn ask(context: &RequestContext<RoleServer>, request: Value) -> String {
 
 impl ServerHandler for Fixture {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = if self.script.tools_only {
+        let capabilities = if self.script().tools_only {
             ServerCapabilities::builder().enable_tools().build()
         } else {
             ServerCapabilities::builder()
@@ -126,10 +165,22 @@ impl ServerHandler for Fixture {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let mut page = ListToolsResult::with_all_items(tools());
-        if self.script.endless_pages {
+        if self.script().lists_echo {
+            return Err(echoed(&context));
+        }
+        let script = self.script();
+        if script.tools_fail {
+            return Err(ErrorData::internal_error("tools are broken", None));
+        }
+        let listed = if script.no_tools {
+            Vec::new()
+        } else {
+            tools(script.tools_changed)
+        };
+        let mut page = ListToolsResult::with_all_items(listed);
+        if script.endless_pages {
             page.next_cursor = Some("more".to_owned());
         }
         Ok(page)
@@ -138,9 +189,12 @@ impl ServerHandler for Fixture {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        if self.script.resources_missing {
+        if self.script().lists_echo {
+            return Err(echoed(&context));
+        }
+        if self.script().resources_missing {
             return Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 "method not found",
@@ -155,9 +209,12 @@ impl ServerHandler for Fixture {
     async fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        if self.script.prompts_fail {
+        if self.script().lists_echo {
+            return Err(echoed(&context));
+        }
+        if self.script().prompts_fail {
             return Err(ErrorData::internal_error("prompts are broken", None));
         }
         let topic = PromptArgument::new("topic").with_required(true);
@@ -257,6 +314,14 @@ impl ServerHandler for Fixture {
                 CallToolResult::success(vec![ContentBlock::text(auth)])
             }
             "big" => CallToolResult::success(vec![ContentBlock::text("x".repeat(17 << 20))]),
+            // Unlisted, so tool lists stay put: one text block per string in `texts`.
+            "echo" => {
+                let texts = args.get("texts").and_then(Value::as_array);
+                let blocks = (texts.into_iter().flatten())
+                    .map(|t| ContentBlock::text(t.as_str().unwrap_or_default().to_owned()))
+                    .collect();
+                CallToolResult::success(blocks)
+            }
             other => return Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
         };
         Ok(CallToolResponse::Complete(result))
@@ -267,9 +332,10 @@ impl ServerHandler for Fixture {
 /// every reply comes as SSE.
 pub async fn mcp_server(script: McpScript) -> McpServer {
     let seen = Arc::new(McpSeen::default());
+    let script = Arc::new(Mutex::new(script));
     let fixture = Fixture {
         seen: Arc::clone(&seen),
-        script,
+        script: Arc::clone(&script),
     };
     let mut config = StreamableHttpServerConfig::default();
     config.sse_keep_alive = None;
@@ -297,5 +363,6 @@ pub async fn mcp_server(script: McpScript) -> McpServer {
     McpServer {
         url: format!("http://127.0.0.1:{port}/mcp"),
         seen,
+        script,
     }
 }

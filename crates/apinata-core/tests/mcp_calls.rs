@@ -199,3 +199,97 @@ async fn sampling_roots_and_elicitation_get_method_not_found() {
         );
     }
 }
+
+#[test]
+fn each_content_block_reads_back_as_its_mcp_json() {
+    let cases = [
+        (
+            McpContent::Text {
+                text: "hi".to_owned(),
+            },
+            r#"{"type":"text","text":"hi"}"#,
+        ),
+        (
+            McpContent::Image {
+                mime_type: "image/png".to_owned(),
+                data: "AAA=".to_owned(),
+            },
+            r#"{"type":"image","mimeType":"image/png","data":"AAA="}"#,
+        ),
+        (
+            McpContent::Audio {
+                mime_type: "audio/wav".to_owned(),
+                data: "AAA=".to_owned(),
+            },
+            r#"{"type":"audio","mimeType":"audio/wav","data":"AAA="}"#,
+        ),
+        (
+            McpContent::Resource {
+                uri: "file:///a".to_owned(),
+                mime_type: Some("text/plain".to_owned()),
+                text: Some("body".to_owned()),
+            },
+            r#"{"type":"resource","resource":{"uri":"file:///a","mimeType":"text/plain","text":"body"}}"#,
+        ),
+        (
+            McpContent::Resource {
+                uri: "file:///b".to_owned(),
+                mime_type: None,
+                text: None,
+            },
+            r#"{"type":"resource","resource":{"uri":"file:///b"}}"#,
+        ),
+        (
+            McpContent::ResourceLink {
+                uri: "file:///c".to_owned(),
+                name: "c".to_owned(),
+            },
+            r#"{"type":"resource_link","uri":"file:///c","name":"c"}"#,
+        ),
+        (
+            McpContent::Other {
+                kind: "x-new".to_owned(),
+                json: r#"{"type":"x-new","n":1}"#.to_owned(),
+            },
+            r#"{"type":"x-new","n":1}"#,
+        ),
+    ];
+    for (content, json) in cases {
+        assert_eq!(content.json(), json, "{content:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_in_flight_ends_with_the_session_instead_of_running_on() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = std::sync::Arc::new(
+        open(&http_item(
+            &server.url,
+            "",
+            "settings:\n  callTimeout: 10000\n",
+        ))
+        .await,
+    );
+    let call = tokio::spawn({
+        let s = std::sync::Arc::clone(&s);
+        async move { s.call_tool("slow", "").await }
+    });
+    let sent = McpEventKind::Sent {
+        method: Some("tools/call".to_owned()),
+    };
+    bounded(async {
+        while !s.events_since(0).events.iter().any(|e| e.kind == sent) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    s.kill();
+    let started = std::time::Instant::now();
+    let err = bounded(call).await.expect("joined").expect_err("ended");
+    assert!(matches!(err, McpError::Closed), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}

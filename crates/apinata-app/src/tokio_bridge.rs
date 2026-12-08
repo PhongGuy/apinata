@@ -73,6 +73,13 @@ pub fn is_running(cx: &App) -> bool {
     cx.has_global::<GlobalTokio>()
 }
 
+/// Stops the runtime and forgets it, as app teardown does; [`is_running`] is false after.
+pub fn shutdown(cx: &mut App) {
+    if cx.has_global::<GlobalTokio>() {
+        cx.remove_global::<GlobalTokio>();
+    }
+}
+
 /// A handle to the app's tokio runtime. Panics if [`init`] was not called.
 pub fn handle(cx: &App) -> Handle {
     cx.global::<GlobalTokio>().handle.clone()

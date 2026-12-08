@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use apinata_core::McpDirection;
+use gpui_kit::component::Size;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::Tab;
@@ -11,8 +12,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
-    ScrollHandle, Subscription, TestSupportExt as _, Window, div, list, relative,
+    AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState, Pixels,
+    Point, ScrollHandle, Subscription, TestSupportExt as _, Window, div, list, px, relative,
 };
 
 use crate::log_feed::omitted_label;
@@ -27,10 +28,14 @@ pub struct McpOutputView {
     log: bool,
     /// One read-only editor per block of the shown outcome, with the block's label.
     blocks: Vec<(String, Entity<EditorState>)>,
+    /// Re-renders on each block editor's layout, since a block's height follows its rows.
+    block_subs: Vec<Subscription>,
     /// The outcome the blocks were built from.
     shown_call: Option<McpCallOutcome>,
     /// The result column's scroll position.
     scroll: ScrollHandle,
+    /// Whether the block editors wrap long lines, following the Preferences default.
+    wrap: bool,
     rows: ListState,
     /// The log's `(kept events, next seq, first event)` the list last took in.
     synced: (usize, u64, Option<(u64, SystemTime)>),
@@ -44,15 +49,23 @@ impl McpOutputView {
     pub fn new(model: Entity<McpModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows = ListState::new(0, ListAlignment::Top, style::WS_LOG_OVERDRAW);
         rows.set_follow_mode(FollowMode::Tail);
-        let subs = vec![cx.observe_in(&model, window, |this, _, window, cx| {
+        let mut subs = vec![cx.observe_in(&model, window, |this, _, window, cx| {
             this.sync(window, cx);
         })];
+        if let Some(app) = cx.try_global::<crate::app::AppState>() {
+            let settings = app.settings.clone();
+            subs.push(cx.observe_in(&settings, window, |this, _, window, cx| {
+                this.follow_wrap(window, cx);
+            }));
+        }
         let mut view = McpOutputView {
             model,
             log: false,
             blocks: Vec::new(),
+            block_subs: Vec::new(),
             shown_call: None,
             scroll: ScrollHandle::new(),
+            wrap: crate::settings::wrap_editors(cx),
             rows,
             synced: (0, 0, None),
             was_calling: false,
@@ -61,6 +74,16 @@ impl McpOutputView {
         };
         view.sync(window, cx);
         view
+    }
+
+    /// Whether the block editors wrap long lines.
+    pub fn wrap(&self) -> bool {
+        self.wrap
+    }
+
+    /// The result column's scroll handle.
+    pub fn result_scroll(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// Whether the Log tab is showing.
@@ -87,6 +110,7 @@ impl McpOutputView {
         let finished = m.last_call().is_some() && (changed || *m.phase() == McpPhase::Open);
         if self.was_calling && !calling && finished {
             self.log = false;
+            self.scroll.set_offset(Point::default());
         }
         if failed && !self.was_failed {
             self.log = true;
@@ -97,6 +121,7 @@ impl McpOutputView {
             let outcome = m.last_call().cloned();
             self.rebuild_blocks(outcome.as_ref(), window, cx);
             self.shown_call = outcome;
+            self.scroll.set_offset(Point::default());
         }
         self.follow_log(cx);
         cx.notify();
@@ -112,18 +137,36 @@ impl McpOutputView {
             Some(McpCallOutcome::Done { blocks, .. }) => blocks.as_slice(),
             _ => &[],
         };
-        let wrap = crate::settings::wrap_editors(cx);
+        let wrap = self.wrap;
         self.blocks = (blocks.iter())
             .map(|block| {
                 let json = block.label == "JSON" || block.label == "Structured content";
                 let state = cx.new(|cx| {
-                    let state = EditorState::new(window, cx).soft_wrap(wrap);
+                    let state = EditorState::new(window, cx)
+                        .soft_wrap(wrap)
+                        .scroll_beyond_last_line(Some(0));
                     if json { state.language("json") } else { state }
                 });
                 ui::sync_editor_text(&state, &block.body, window, cx);
                 (block.label.clone(), state)
             })
             .collect();
+        self.block_subs = (self.blocks.iter())
+            .map(|(_, state)| cx.observe(state, |_, _, cx| cx.notify()))
+            .collect();
+    }
+
+    // A Preferences change reaches the blocks already shown, as it does the other editors.
+    fn follow_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = crate::settings::wrap_editors(cx);
+        if want == self.wrap {
+            return;
+        }
+        self.wrap = want;
+        for (_, state) in &self.blocks {
+            state.update(cx, |e, cx| e.set_soft_wrap(want, window, cx));
+        }
+        cx.notify();
     }
 
     // The log only grows at the end and loses rows at the front, so the list is spliced at
@@ -207,7 +250,7 @@ impl McpOutputView {
         Some(line.into_any_element())
     }
 
-    fn result(&self, cx: &Context<Self>) -> AnyElement {
+    fn result(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let Some(outcome) = &self.shown_call else {
@@ -228,6 +271,7 @@ impl McpOutputView {
             McpCallOutcome::Failed { message, .. } => ("Failed", Some(message.clone())),
         };
         let ok = status == "OK";
+        let max = style::EDITOR_HEIGHT.to_pixels(window.rem_size());
         let blocks = self.blocks.iter().enumerate().map(|(ix, (label, state))| {
             v_flex()
                 .id(("mcp-block", ix))
@@ -244,8 +288,10 @@ impl McpOutputView {
                 )
                 .child(
                     div()
+                        .id(("mcp-block-editor", ix))
+                        .test_support()
                         .w_full()
-                        .h(style::EDITOR_HEIGHT)
+                        .h(block_height(state.read(cx), max, window))
                         .child(Editor::new(state).readonly(true).h_full()),
                 )
         });
@@ -336,7 +382,7 @@ impl McpOutputView {
 }
 
 impl Render for McpOutputView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The frame can come before the model's observer runs, so take in the log here too.
         self.follow_log(cx);
         if self.rows.item_count() != self.synced.0 {
@@ -396,7 +442,7 @@ impl Render for McpOutputView {
         let body = if self.log {
             self.log_pane(cx)
         } else {
-            self.result(cx)
+            self.result(window, cx)
         };
         v_flex()
             .id("mcp-output")
@@ -407,4 +453,18 @@ impl Render for McpOutputView {
             .child(header)
             .child(div().flex_1().min_h_0().w_full().child(body))
     }
+}
+
+// A block is as tall as its wrapped rows plus the editor's insets, up to `max`. Rows are
+// counted from the last layout, so wrap changes land a frame late; before any layout the
+// logical lines stand in.
+fn block_height(state: &EditorState, max: Pixels, window: &Window) -> Pixels {
+    let map = state.display_map();
+    let (rows, line) = match state.line_height() {
+        Some(line) => (map.wrap_row_count(), line),
+        None => (map.buffer_line_count(), window.line_height()),
+    };
+    // The kit's default editor size pads top and bottom inside a 1 px border.
+    let insets = Size::default().input_py() * 2. + px(2.);
+    (line * rows.max(1) as f32 + insets).min(max)
 }
