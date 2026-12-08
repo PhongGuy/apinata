@@ -195,6 +195,44 @@ pub enum McpContent {
     },
 }
 
+impl McpContent {
+    /// The block as compact MCP content JSON, so a viewer that does not know a kind can still
+    /// show it whole.
+    pub fn json(&self) -> String {
+        use serde_json::{Map, Value, json};
+        let value = match self {
+            McpContent::Text { text } => json!({"type": "text", "text": text}),
+            McpContent::Image { mime_type, data } => {
+                json!({"type": "image", "mimeType": mime_type, "data": data})
+            }
+            McpContent::Audio { mime_type, data } => {
+                json!({"type": "audio", "mimeType": mime_type, "data": data})
+            }
+            McpContent::Resource {
+                uri,
+                mime_type,
+                text,
+            } => {
+                // Absent fields stay out rather than reading as null.
+                let mut resource = Map::new();
+                resource.insert("uri".into(), Value::from(uri.as_str()));
+                if let Some(m) = mime_type {
+                    resource.insert("mimeType".into(), Value::from(m.as_str()));
+                }
+                if let Some(t) = text {
+                    resource.insert("text".into(), Value::from(t.as_str()));
+                }
+                json!({"type": "resource", "resource": resource})
+            }
+            McpContent::ResourceLink { uri, name } => {
+                json!({"type": "resource_link", "uri": uri, "name": name})
+            }
+            McpContent::Other { json, .. } => return json.clone(),
+        };
+        compact(&value)
+    }
+}
+
 /// What a tool call returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
