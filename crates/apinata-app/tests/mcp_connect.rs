@@ -197,6 +197,7 @@ fn a_failed_tool_listing_keeps_the_session_open_and_says_why(cx: &mut TestAppCon
         cx,
         mcp_fixture::McpScript {
             endless_pages: true,
+            ..Default::default()
         },
     );
     // A hundred pages outlast the 2 s call timeout of a debug build, so this item waits 30 s.

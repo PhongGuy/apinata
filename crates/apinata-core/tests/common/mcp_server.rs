@@ -10,9 +10,10 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt,
-    PromptArgument, Resource, ServerCapabilities, ServerConfig, ServerRequest, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+    Implementation, ListPromptsResult, ListResourcesResult, ListToolsResult,
+    PaginatedRequestParams, Prompt, PromptArgument, Resource, ServerCapabilities, ServerConfig,
+    ServerRequest, Tool,
 };
 use rmcp::service::{RequestContext, ServiceError};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -35,6 +36,12 @@ pub struct McpSeen {
 pub struct McpScript {
     /// `tools/list` always returns a next cursor, so a client pages forever.
     pub endless_pages: bool,
+    /// Declare only the tools capability.
+    pub tools_only: bool,
+    /// `prompts/list` fails with -32603.
+    pub prompts_fail: bool,
+    /// Resources are declared, but `resources/list` answers -32601.
+    pub resources_missing: bool,
 }
 
 /// A running fixture server: its MCP endpoint URL and what it saw.
@@ -90,11 +97,15 @@ async fn ask(context: &RequestContext<RoleServer>, request: Value) -> String {
 
 impl ServerHandler for Fixture {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder()
-            .enable_prompts()
-            .enable_resources()
-            .enable_tools()
-            .build();
+        let capabilities = if self.script.tools_only {
+            ServerCapabilities::builder().enable_tools().build()
+        } else {
+            ServerCapabilities::builder()
+                .enable_prompts()
+                .enable_resources()
+                .enable_tools()
+                .build()
+        };
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("fixture", "1.2.3"))
             .with_instructions("try add")
@@ -128,6 +139,13 @@ impl ServerHandler for Fixture {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        if self.script.resources_missing {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "method not found",
+                None,
+            ));
+        }
         let mut readme = Resource::new("file:///readme.md", "readme");
         readme.mime_type = Some("text/markdown".to_owned());
         Ok(ListResourcesResult::with_all_items(vec![readme]))
@@ -138,6 +156,9 @@ impl ServerHandler for Fixture {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
+        if self.script.prompts_fail {
+            return Err(ErrorData::internal_error("prompts are broken", None));
+        }
         let arg = PromptArgument::new("topic").with_required(true);
         let prompt = Prompt::new("summarise", Some("Summarises a topic"), Some(vec![arg]));
         Ok(ListPromptsResult::with_all_items(vec![prompt]))

@@ -210,6 +210,7 @@ async fn close_ends_the_session_once_and_later_requests_fail() {
 async fn a_server_that_pages_forever_is_cut_off_at_100_pages() {
     let server = mcp_server(McpScript {
         endless_pages: true,
+        ..Default::default()
     })
     .await;
     let s = open(&http_item(&server.url, "", "")).await;

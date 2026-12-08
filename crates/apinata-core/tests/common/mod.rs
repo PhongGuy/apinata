@@ -80,6 +80,7 @@ pub mod descriptors;
 pub mod grpc_server;
 pub mod hostile_reflection;
 pub mod mcp;
+pub mod mcp_json;
 pub mod mcp_server;
 pub mod mcp_stdio;
 pub mod potluck;

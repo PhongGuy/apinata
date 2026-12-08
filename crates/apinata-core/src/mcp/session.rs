@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::CallToolRequestParams;
-use rmcp::service::{Peer, RunningService, ServiceError};
+use rmcp::service::{ClientCacheConfig, Peer, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt as _};
@@ -22,7 +22,7 @@ use super::launch::{McpLaunch, process_key};
 use super::outgoing::McpOutgoing;
 use super::target::McpTarget;
 use super::types::{
-    McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
+    McpCallResult, McpError, McpOffers, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
     call_result_from, prompt_from, resource_from, tool_from,
 };
 use crate::execute::{ExecError, Executor};
@@ -309,6 +309,7 @@ impl Executor {
                 }
             },
         };
+        no_cache(&service).await;
         Ok(McpSession::started(service, target, log, None))
     }
 }
@@ -363,7 +364,17 @@ async fn connect_stdio(
             });
         }
     };
+    no_cache(&service).await;
     Ok(McpSession::started(service, target, log, Some(guard)))
+}
+
+/// Turns off rmcp's response cache, which would answer a list or read from a stale copy and
+/// hide what the server says now.
+async fn no_cache(service: &RunningService<RoleClient, Refuser>) {
+    service
+        .peer()
+        .set_response_cache_config(ClientCacheConfig::disabled())
+        .await;
 }
 
 impl McpSession {
@@ -380,6 +391,12 @@ impl McpSession {
                     Some(i) => (i.name.clone(), i.version.clone(), i.title.clone()),
                     None => (String::new(), String::new(), None),
                 };
+                let caps = &peer.capabilities;
+                let offers = McpOffers::new(
+                    caps.tools.is_some(),
+                    caps.resources.is_some(),
+                    caps.prompts.is_some(),
+                );
                 McpServerInfo::new(
                     name,
                     version,
@@ -387,6 +404,7 @@ impl McpSession {
                     peer.protocol_version.to_string(),
                     peer.instructions.clone(),
                 )
+                .with_offers(offers)
             }
             None => McpServerInfo::new(String::new(), String::new(), None, String::new(), None),
         };

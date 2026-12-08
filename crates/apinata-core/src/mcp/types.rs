@@ -65,6 +65,32 @@ pub struct McpServerInfo {
     pub protocol_version: String,
     /// The server's usage instructions, if it gave any.
     pub instructions: Option<String>,
+    /// Which lists the server declared in its capabilities.
+    pub offers: McpOffers,
+}
+
+/// Which lists the server declared in its capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpOffers {
+    /// The server declared tools.
+    pub tools: bool,
+    /// The server declared resources.
+    pub resources: bool,
+    /// The server declared prompts.
+    pub prompts: bool,
+}
+
+impl McpOffers {
+    /// Offers with each flag given.
+    #[must_use]
+    pub fn new(tools: bool, resources: bool, prompts: bool) -> McpOffers {
+        McpOffers {
+            tools,
+            resources,
+            prompts,
+        }
+    }
 }
 
 /// A tool the server offers.
@@ -196,7 +222,14 @@ impl McpServerInfo {
             title,
             protocol_version,
             instructions,
+            offers: McpOffers::new(true, true, true),
         }
+    }
+
+    /// The same info with the server's declared `offers`.
+    #[must_use]
+    pub fn with_offers(self, offers: McpOffers) -> McpServerInfo {
+        McpServerInfo { offers, ..self }
     }
 }
 

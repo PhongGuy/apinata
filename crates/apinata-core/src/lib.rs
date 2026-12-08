@@ -304,8 +304,8 @@ pub use mcp::outgoing::{McpOutgoing, mcp_call, mcp_call_text};
 pub use mcp::session::McpSession;
 pub use mcp::target::{McpTarget, prepare_mcp};
 pub use mcp::types::{
-    McpCallResult, McpContent, McpError, McpOptions, McpPrompt, McpPromptArgument, McpResource,
-    McpServerInfo, McpTool,
+    McpCallResult, McpContent, McpError, McpOffers, McpOptions, McpPrompt, McpPromptArgument,
+    McpResource, McpServerInfo, McpTool,
 };
 pub use mcp_edit::{McpCall, McpSettings, McpTransport};
 pub use method::{InvalidMethod, normalize_method};
