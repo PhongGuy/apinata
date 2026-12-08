@@ -157,3 +157,41 @@ fn a_disconnect_during_a_call_keeps_the_log_showing(cx: &mut TestAppContext) {
         "a dropped call leaves the old result behind"
     );
 }
+
+#[gpui_kit::test]
+fn the_block_editors_follow_the_wrap_setting_live(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup_at(cx, None);
+    let (_m, out) = parts(cx, &s, tab);
+    assert!(out.read_with(cx, |o, _| o.wrap()));
+    let settings = cx.update(|cx| cx.global::<apinata_app::app::AppState>().settings.clone());
+    settings.update(cx, |p, cx| p.update(cx, |s| s.wrap_editors = false));
+    frame(cx, s.win);
+    assert!(!out.read_with(cx, |o, _| o.wrap()));
+}
+
+#[gpui_kit::test]
+fn a_new_result_starts_at_the_top(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup_at(cx, None);
+    let (m, out) = parts(cx, &s, tab);
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.tools().is_empty()));
+    let call = |cx: &mut TestAppContext| {
+        assert!(m.update(cx, |m, cx| m.call(&root, ip("tools.yml"), cx)));
+        wait_real(cx, |cx| {
+            m.read_with(cx, |m, _| m.last_call().is_some() && !m.is_calling())
+        });
+        frame(cx, s.win);
+    };
+    call(cx);
+    let scroll = out.read_with(cx, |o, _| o.result_scroll().clone());
+    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-40.)));
+    frame(cx, s.win);
+    assert!(
+        scroll.offset().y < gpui_kit::px(0.),
+        "the column scrolled down before the next call"
+    );
+    // The same result again is still a new call, so it starts at the top too.
+    call(cx);
+    assert_eq!(scroll.offset().y, gpui_kit::px(0.));
+}

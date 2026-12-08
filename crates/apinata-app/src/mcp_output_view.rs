@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
+    AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState, Point,
     ScrollHandle, Subscription, TestSupportExt as _, Window, div, list, relative,
 };
 
@@ -31,6 +31,8 @@ pub struct McpOutputView {
     shown_call: Option<McpCallOutcome>,
     /// The result column's scroll position.
     scroll: ScrollHandle,
+    /// Whether the block editors wrap long lines, following the Preferences default.
+    wrap: bool,
     rows: ListState,
     /// The log's `(kept events, next seq, first event)` the list last took in.
     synced: (usize, u64, Option<(u64, SystemTime)>),
@@ -44,15 +46,22 @@ impl McpOutputView {
     pub fn new(model: Entity<McpModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows = ListState::new(0, ListAlignment::Top, style::WS_LOG_OVERDRAW);
         rows.set_follow_mode(FollowMode::Tail);
-        let subs = vec![cx.observe_in(&model, window, |this, _, window, cx| {
+        let mut subs = vec![cx.observe_in(&model, window, |this, _, window, cx| {
             this.sync(window, cx);
         })];
+        if let Some(app) = cx.try_global::<crate::app::AppState>() {
+            let settings = app.settings.clone();
+            subs.push(cx.observe_in(&settings, window, |this, _, window, cx| {
+                this.follow_wrap(window, cx);
+            }));
+        }
         let mut view = McpOutputView {
             model,
             log: false,
             blocks: Vec::new(),
             shown_call: None,
             scroll: ScrollHandle::new(),
+            wrap: crate::settings::wrap_editors(cx),
             rows,
             synced: (0, 0, None),
             was_calling: false,
@@ -61,6 +70,16 @@ impl McpOutputView {
         };
         view.sync(window, cx);
         view
+    }
+
+    /// Whether the block editors wrap long lines.
+    pub fn wrap(&self) -> bool {
+        self.wrap
+    }
+
+    /// The result column's scroll handle.
+    pub fn result_scroll(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// Whether the Log tab is showing.
@@ -87,6 +106,7 @@ impl McpOutputView {
         let finished = m.last_call().is_some() && (changed || *m.phase() == McpPhase::Open);
         if self.was_calling && !calling && finished {
             self.log = false;
+            self.scroll.set_offset(Point::default());
         }
         if failed && !self.was_failed {
             self.log = true;
@@ -97,6 +117,7 @@ impl McpOutputView {
             let outcome = m.last_call().cloned();
             self.rebuild_blocks(outcome.as_ref(), window, cx);
             self.shown_call = outcome;
+            self.scroll.set_offset(Point::default());
         }
         self.follow_log(cx);
         cx.notify();
@@ -112,7 +133,7 @@ impl McpOutputView {
             Some(McpCallOutcome::Done { blocks, .. }) => blocks.as_slice(),
             _ => &[],
         };
-        let wrap = crate::settings::wrap_editors(cx);
+        let wrap = self.wrap;
         self.blocks = (blocks.iter())
             .map(|block| {
                 let json = block.label == "JSON" || block.label == "Structured content";
@@ -124,6 +145,19 @@ impl McpOutputView {
                 (block.label.clone(), state)
             })
             .collect();
+    }
+
+    // A Preferences change reaches the blocks already shown, as it does the other editors.
+    fn follow_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = crate::settings::wrap_editors(cx);
+        if want == self.wrap {
+            return;
+        }
+        self.wrap = want;
+        for (_, state) in &self.blocks {
+            state.update(cx, |e, cx| e.set_soft_wrap(want, window, cx));
+        }
+        cx.notify();
     }
 
     // The log only grows at the end and loses rows at the front, so the list is spliced at
