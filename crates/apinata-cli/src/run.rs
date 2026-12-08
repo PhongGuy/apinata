@@ -10,9 +10,10 @@ use anyhow::{Context, anyhow, bail};
 use apinata_core::{
     AuthorizeOptions, CancelHandle, Collection, ContextOptions, CookieJar, Environment,
     EnvironmentChoice, EnvironmentFile, ExecOptions, ExecutionMode, Executor, FileAccess,
-    GlobalEnvironments, HttpVersion, ItemPath, IterationData, NetworkEntry, RequestResult,
-    RunEvent, RunOptions, RunPlan, ScriptFs, ScriptOptions, SecretStore, SelectError, SessionLog,
-    StreamBound, StreamEnd, StreamLimits, TagFilter, TokenCache, VarContext, check_write_folder,
+    GlobalEnvironments, HttpVersion, ItemPath, IterationData, NetworkEntry, PlanOptions,
+    RequestResult, RunEvent, RunOptions, RunPlan, ScriptFs, ScriptOptions, SecretStore,
+    SelectError, SessionLog, StreamBound, StreamEnd, StreamLimits, TagFilter, TokenCache,
+    VarContext, check_write_folder,
 };
 
 use crate::import::{default_keychain, platform_store, secret_store};
@@ -124,6 +125,15 @@ pub fn open(args: &RunArgs) -> anyhow::Result<Target> {
 /// [`open`] reading secret values from `keychain`, which `--no-keychain` replaces with a store
 /// that holds nothing. A secret `--env-var` supplies is never looked up.
 pub fn open_with(args: &RunArgs, keychain: Arc<dyn SecretStore>) -> anyhow::Result<Target> {
+    open_for(args, keychain, &PlanOptions::new())
+}
+
+/// [`open_with`] planning with `plan`, so `run` can keep the session kinds it sends.
+pub(crate) fn open_for(
+    args: &RunArgs,
+    keychain: Arc<dyn SecretStore>,
+    plan: &PlanOptions,
+) -> anyhow::Result<Target> {
     let store: Arc<dyn SecretStore> = if args.no_keychain {
         secret_store(true)
     } else {
@@ -158,7 +168,15 @@ pub fn open_with(args: &RunArgs, keychain: Arc<dyn SecretStore>) -> anyhow::Resu
         None => (args.env.as_deref(), args.no_env),
     };
     let mut target = collection_arg::with_hint(
-        open_at(args.target(), env, no_env, &args.env_var, &secrets, options),
+        open_at_with(
+            args.target(),
+            env,
+            no_env,
+            &args.env_var,
+            &secrets,
+            options,
+            plan,
+        ),
         "pass the collection as `apinata run <PATH>` or `apinata run --collection <DIR>`",
     )?;
     target.plan = target.plan.filter_tags(&tag_filter(args));
@@ -212,12 +230,33 @@ pub fn open_at(
     global_secrets: &BTreeSet<String>,
     options: ContextOptions,
 ) -> anyhow::Result<Target> {
+    open_at_with(
+        path,
+        env,
+        no_env,
+        env_var,
+        global_secrets,
+        options,
+        &PlanOptions::new(),
+    )
+}
+
+/// [`open_at`] planning with `plan`, which decides the session kinds the plan keeps.
+fn open_at_with(
+    path: &Path,
+    env: Option<&str>,
+    no_env: bool,
+    env_var: &[EnvVar],
+    global_secrets: &BTreeSet<String>,
+    options: ContextOptions,
+    plan: &PlanOptions,
+) -> anyhow::Result<Target> {
     let path =
         std::fs::canonicalize(path).with_context(|| format!("cannot open {}", path.display()))?;
     let root = find_root(&path)?;
     let collection = Collection::open(root)?;
     // Planning precedes the variable context, so a bad path is reported before a bad environment.
-    let plan = collection.plan(&path).map_err(|e| match e {
+    let plan = collection.plan_with(&path, plan).map_err(|e| match e {
         SelectError::Environment { .. } => anyhow!(
             "{} is an environment, not a request; choose it with --env <name>",
             path.display()
@@ -338,7 +377,8 @@ pub async fn run(
     show: Show,
     write_failed: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<ResultsReport> {
-    let mut target = open(args)?;
+    // Only `run` sends gRPC requests; `load` and the other commands keep skipping them.
+    let mut target = open_for(args, default_keychain(), &PlanOptions::new().grpc(true))?;
     // A run that would send nothing is a usage error, so a typo in a tag cannot pass CI.
     if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
         return Err(NothingToRun(message).into());

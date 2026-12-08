@@ -30,7 +30,8 @@ source under MIT or Apache-2.0.
   saved MCP request, lists the server's tools, resources and prompts, and calls its
   tools. gRPC, Socket.IO and MCP request files load with their collection and appear
   in the sidebar, but cannot be opened in a tab yet. `apinata grpc` calls gRPC
-  methods from the command line and `grpc_call` from an AI assistant, and Socket.IO
+  methods from the command line, `apinata run` runs gRPC requests with the rest of a
+  collection, `grpc_call` calls them from an AI assistant, and Socket.IO
   requests cannot be sent yet. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
   sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
