@@ -1,6 +1,8 @@
 //! `apinata mcp-call` against an MCP server over streamable HTTP on loopback: listing, saved
 //! and ad hoc calls, and which failures exit 2 and which exit 3.
 
+use std::path::Path;
+
 use crate::common::mcp_peer::{collection, http_block, http_peer, item, mcp_call};
 use crate::common::{ROOT, check, dead_port, get, write_tree};
 
@@ -314,4 +316,23 @@ async fn a_secret_the_server_echoes_is_masked_in_text_output() {
         "{}",
         ran.stdout
     );
+}
+
+// The exiting `out!` family would skip the session drop, so mcp-call writes only through
+// `out::try_write`.
+#[test]
+fn mcp_call_never_writes_through_the_exiting_macros() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for name in ["mcp_call_cmd.rs", "mcp_call_out.rs"] {
+        let text = std::fs::read_to_string(src.join(name)).expect(name);
+        for banned in ["outln!", "out!(", "out::write("] {
+            assert!(!text.contains(banned), "{name} uses {banned}");
+        }
+        for banned in ["println!", "print!("] {
+            let plain = text
+                .match_indices(banned)
+                .any(|(i, _)| i == 0 || text.as_bytes()[i - 1] != b'e');
+            assert!(!plain, "{name} uses {banned}");
+        }
+    }
 }

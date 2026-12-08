@@ -155,22 +155,3 @@ fn a_closed_stdout_exits_0_and_kills_a_lingering_server() {
     assert_eq!(status.code(), Some(0));
     wait_gone(pid_in(&marker), Duration::from_secs(5));
 }
-
-// The exiting `out!` family would skip the session drop, so mcp-call writes only through
-// `out::try_write`.
-#[test]
-fn mcp_call_never_writes_through_the_exiting_macros() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for name in ["mcp_call_cmd.rs", "mcp_call_out.rs"] {
-        let text = std::fs::read_to_string(src.join(name)).expect(name);
-        for banned in ["outln!", "out!(", "out::write("] {
-            assert!(!text.contains(banned), "{name} uses {banned}");
-        }
-        for banned in ["println!", "print!("] {
-            let plain = text
-                .match_indices(banned)
-                .any(|(i, _)| i == 0 || text.as_bytes()[i - 1] != b'e');
-            assert!(!plain, "{name} uses {banned}");
-        }
-    }
-}
