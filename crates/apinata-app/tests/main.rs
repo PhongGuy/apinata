@@ -423,6 +423,7 @@ mod mcp_log;
 mod mcp_output_view;
 mod mcp_pane;
 mod mcp_prefs;
+mod mcp_tab;
 mod mcp_tools_section;
 mod menu_focus;
 mod menu_hints;

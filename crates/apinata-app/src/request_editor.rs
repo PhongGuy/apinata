@@ -55,7 +55,7 @@ use crate::kv_table::{
     vars_heading,
 };
 use crate::last_response::ResponseStore;
-use crate::mcp_model::McpModel;
+use crate::mcp_model::{McpModel, McpPhase};
 use crate::mcp_output_view::McpOutputView;
 use crate::mcp_tools_section::{McpToolsEvent, McpToolsSection};
 use crate::paste_notes;
@@ -301,8 +301,9 @@ pub struct RequestEditor {
     mcp_tools: Entity<McpToolsSection>,
     mcp_output: Entity<McpOutputView>,
     ws_log: Entity<WsLogView>,
-    // The session's (live, open) as last drawn, so a flood of log rows never redraws the editor.
-    ws_shown: (bool, bool),
+    // The tab's session (live, open) as last drawn, WebSocket or MCP by the tab's kind, so a
+    // flood of log rows never redraws the editor.
+    session_shown: (bool, bool),
     // The Send, Cancel and Stop buttons swap inside this focus scope, and the last one drawn.
     slot_focus: FocusHandle,
     // Tracks the section body so a switch can tell the focused control is about to unmount.
@@ -600,9 +601,8 @@ impl RequestEditor {
                 this.mark_script_errors(cx);
                 cx.notify()
             }),
-            cx.observe(&ws_model, |this, model, cx| {
-                this.follow_ws_phase(&model, cx)
-            }),
+            cx.observe(&ws_model, |this, _, cx| this.follow_session_phase(cx)),
+            cx.observe(&mcp_model, |this, _, cx| this.follow_session_phase(cx)),
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
             }),
@@ -888,7 +888,7 @@ impl RequestEditor {
             mcp_tools,
             mcp_output,
             ws_log,
-            ws_shown: (false, false),
+            session_shown: (false, false),
             slot_focus: cx.focus_handle(),
             section_body_focus: cx.focus_handle(),
             slot_kind: Cell::new(0),
@@ -1046,6 +1046,7 @@ impl RequestEditor {
         // A session kind never sends a plain HTTP request; only a WebSocket sends a message.
         match self.kind(cx) {
             RequestKind::Websocket => return self.ws_send_from(cx),
+            RequestKind::Mcp => return self.mcp_send_from(cx),
             kind if kind.is_session() => return,
             _ => {}
         }
@@ -1078,6 +1079,15 @@ impl RequestEditor {
             }
             return;
         }
+        if self.kind(cx) == RequestKind::Mcp {
+            if !self.mcp_model.read(cx).is_live()
+                && let Some((root, item)) = self.target(cx)
+            {
+                self.mcp_model
+                    .update(cx, |m, cx| m.connect(&root, item, cx));
+            }
+            return;
+        }
         if self.kind(cx).is_session() {
             return;
         }
@@ -1091,6 +1101,10 @@ impl RequestEditor {
     pub fn cancel_running(&mut self, cx: &mut Context<Self>) -> bool {
         if self.ws_model.read(cx).is_live() {
             self.ws_model.update(cx, |m, cx| m.disconnect(cx));
+            return true;
+        }
+        if self.mcp_model.read(cx).is_live() {
+            self.mcp_model.update(cx, |m, cx| m.disconnect(cx));
             return true;
         }
         let model = self.send_model.read(cx);
@@ -1149,6 +1163,24 @@ impl RequestEditor {
         }
     }
 
+    // Send on an MCP tab: an idle or ended session connects, an open one calls the selected
+    // tool, and one connecting or closing waits.
+    fn mcp_send_from(&mut self, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        match self.mcp_model.read(cx).phase() {
+            McpPhase::Open => {
+                self.mcp_model.update(cx, |m, cx| m.call(&root, item, cx));
+            }
+            McpPhase::Connecting | McpPhase::Closing => {}
+            _ => {
+                self.mcp_model
+                    .update(cx, |m, cx| m.connect(&root, item, cx));
+            }
+        }
+    }
+
     // Send and Send all from the Messages section, read against the tab's path at click time.
     fn ws_send(&mut self, request: WsSendRequest, cx: &mut Context<Self>) {
         let Some((root, item)) = self.target(cx) else {
@@ -1160,21 +1192,29 @@ impl RequestEditor {
         });
     }
 
-    // Redraws the URL bar's Connect slot and the section's Send buttons only when the phase
-    // moves between idle, live and open.
-    fn follow_ws_phase(&mut self, model: &Entity<WsModel>, cx: &mut Context<Self>) {
-        let m = model.read(cx);
-        let shown = (m.is_live(), *m.phase() == WsPhase::Open);
-        if self.ws_shown != shown {
-            self.ws_shown = shown;
+    // Redraws the URL bar's Connect slot and the Messages section's Send buttons only when the
+    // session the tab's kind uses moves between idle, live and open.
+    fn follow_session_phase(&mut self, cx: &mut Context<Self>) {
+        let shown = match self.kind(cx) {
+            RequestKind::Mcp => {
+                let m = self.mcp_model.read(cx);
+                (m.is_live(), *m.phase() == McpPhase::Open)
+            }
+            _ => {
+                let m = self.ws_model.read(cx);
+                (m.is_live(), *m.phase() == WsPhase::Open)
+            }
+        };
+        if self.session_shown != shown {
+            self.session_shown = shown;
             (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
             cx.notify();
         }
     }
 
-    /// Whether the tab's WebSocket session is connecting, open or closing.
-    pub fn ws_live(&self, cx: &App) -> bool {
-        self.ws_model.read(cx).is_live()
+    /// Whether the tab's WebSocket or MCP session is connecting, open or closing.
+    pub fn session_live(&self, cx: &App) -> bool {
+        self.ws_model.read(cx).is_live() || self.mcp_model.read(cx).is_live()
     }
 
     /// The variables the request reads, once the actor has answered.
@@ -2784,7 +2824,7 @@ impl Render for RequestEditor {
             .pt(style::PANE_INSET)
             // Cancel's Escape binds only while a request runs, so idle Escape stays free.
             .key_context(
-                if self.send_model.read(cx).is_sending() || self.ws_shown.0 {
+                if self.send_model.read(cx).is_sending() || self.session_shown.0 {
                     RUNNING_KEY_CONTEXT
                 } else {
                     KEY_CONTEXT
@@ -3224,11 +3264,9 @@ impl RequestEditor {
                     .children(unverified)
                     .children(badge)
                     .children(lead)
-                    // A WebSocket request connects instead of sending and has no code to generate;
-                    // an MCP request has neither in this slot.
+                    // A session request connects instead of sending and has no code to generate.
                     .map(|d| match self.kind(cx) {
-                        RequestKind::Websocket => d.child(self.ws_connect_button(window, cx)),
-                        RequestKind::Mcp => d,
+                        kind if kind.is_session() => d.child(self.connect_button(kind, window, cx)),
                         _ => d
                             .child(self.send_button(window, cx))
                             .child(self.generate_code_button(cx)),
@@ -3823,7 +3861,16 @@ impl RequestEditor {
     }
 
     // Connect while the session is idle or ended, Disconnect while it is live, in Send's slot.
-    fn ws_connect_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn connect_button(
+        &self,
+        kind: RequestKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (disconnect, connect) = match kind {
+            RequestKind::Mcp => ("mcp-disconnect", "mcp-connect"),
+            _ => ("ws-disconnect", "ws-connect"),
+        };
         self.carry_focus(window, cx);
         let slot = h_flex()
             .id("send-slot")
@@ -3832,20 +3879,20 @@ impl RequestEditor {
             .flex_none()
             .w(style::SEND_SLOT_WIDTH)
             .justify_end();
-        let button = match self.ws_shown.0 {
-            true => Button::new("ws-disconnect")
+        let button = match self.session_shown.0 {
+            true => Button::new(disconnect)
                 .solid_ring(cx)
                 .label("Disconnect")
                 .tooltip_with_action("Disconnect", &CancelRequest, Some(RUNNING_KEY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.ws_model.update(cx, |m, cx| m.disconnect(cx));
+                    this.cancel_running(cx);
                 })),
-            false => Button::new("ws-connect")
+            false => Button::new(connect)
                 .solid_ring(cx)
                 .primary()
                 .label("Connect")
                 .tooltip_with_action("Connect", &SendRequest, Some(KEY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.ws_send_from(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx))),
         };
         slot.child(button.w_full()).into_any_element()
     }
@@ -3853,7 +3900,7 @@ impl RequestEditor {
     // Which button the send slot holds: 0 Send, 1 Cancel, 2 Stop, 3 Disconnect.
     fn slot_now(&self, cx: &App) -> u8 {
         let send = self.send_model.read(cx);
-        if self.ws_shown.0 {
+        if self.session_shown.0 {
             3
         } else if send.is_streaming() {
             2
