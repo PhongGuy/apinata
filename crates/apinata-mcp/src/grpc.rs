@@ -34,7 +34,8 @@ pub(crate) struct GrpcCallArgs {
     /// Variables that override every other source for this call.
     #[serde(default)]
     pub vars: BTreeMap<String, String>,
-    /// Titles of saved messages to send, in this order.
+    /// Which saved messages to send: a list of titles sends those in that order; `[]` sends
+    /// none. When absent and no `data` is given, the saved messages that are not blank.
     pub messages: Option<Vec<String>>,
     /// Message JSON texts to send after the titled ones.
     #[serde(default)]

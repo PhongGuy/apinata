@@ -84,6 +84,21 @@ async fn nothing_to_send_is_refused() {
 }
 
 #[tokio::test]
+async fn an_empty_message_list_sends_nothing_even_with_saved_messages() {
+    // `[]` is a choice of no messages, not a request for the saved defaults.
+    let s = grpc_server().await;
+    let server = start(&s.url(false), "/echo.Echo/ClientStream", AB, "").await;
+    let e = server
+        .err("grpc_call", json!({"path": "g.yml", "messages": []}))
+        .await;
+    assert!(
+        e.starts_with("this request has no messages to send") && e.ends_with("nothing was sent"),
+        "{e}"
+    );
+    assert!(s.seen.all().is_empty());
+}
+
+#[tokio::test]
 async fn max_ms_outside_its_range_is_refused() {
     let s = grpc_server().await;
     let server = start(&s.url(false), "/echo.Echo/Unary", AB, "").await;
