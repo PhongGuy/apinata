@@ -8,6 +8,7 @@ use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::snapshot::McpView;
 use apinata_app::tabs::TabId;
 use apinata_core::McpTransport;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
@@ -215,6 +216,53 @@ fn undoing_a_switch_waits_until_the_session_ends(cx: &mut TestAppContext) {
     });
     undo(cx, &s, &e);
     assert_eq!(mcp(cx, &s, "tools.yml").transport, McpTransport::Stdio);
+}
+
+fn toasts(cx: &mut TestAppContext, s: &Started) -> usize {
+    cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap()
+}
+
+// The words the held-undo toast reads out, if it is showing.
+fn held_note(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find("undo-held")
+            .and_then(|f| f.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn an_undo_held_by_a_live_session_says_to_disconnect(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = mcp_collection(&server.url);
+    let s = started(cx, &col);
+    let e = tab_of(cx, &s, "tools.yml");
+    assert!(switch(cx, &e, McpTransport::Stdio));
+    assert!(switch(cx, &e, McpTransport::Http));
+    let m = cx.read(|app| e.read(app).mcp_model().clone());
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Open)
+    });
+    let before = toasts(cx, &s);
+    assert_eq!(held_note(cx, &s), None);
+    undo(cx, &s, &e);
+    assert_eq!(
+        mcp(cx, &s, "tools.yml").transport,
+        McpTransport::Http,
+        "nothing undone"
+    );
+    assert_eq!(toasts(cx, &s), before + 1, "the refusal shows a toast");
+    assert_eq!(
+        held_note(cx, &s).as_deref(),
+        Some("Disconnect to undo changes to this request.")
+    );
+    m.update(cx, |m, cx| m.disconnect(cx));
 }
 
 // The segment `id` as assistive technology reads it: role, label, selected, disabled.
