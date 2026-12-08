@@ -186,8 +186,13 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
         // The printing side decides when the call is over: sending never finishes the select
         // on its own, so a closed stdout stops the sends too.
         let mut printer = Printer::new(args.json);
+        let send_failed = std::cell::Cell::new(false);
         let sending = async {
-            send_all(&session, &chosen, ctx).await;
+            // The flag is set before the cancel, so the ended line never sees its status alone.
+            if !send_all(&session, &chosen, ctx).await {
+                send_failed.set(true);
+                session.cancel().await;
+            }
             std::future::pending::<()>().await
         };
         let printed = tokio::select! {
@@ -198,9 +203,10 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
             drop(session); // aborts the call before the process exits
             return Ok(write_failed(&e));
         }
-        let name = printer
-            .status()
-            .map_or("error", apinata_core::grpc_status_name);
+        // A message that failed cancelled the call itself, so the CANCELLED status it caused
+        // is not the server's answer.
+        let status = printer.status().filter(|_| !send_failed.get());
+        let name = status.map_or("error", apinata_core::grpc_status_name);
         eprintln!("ended: {name} ({} received)", printer.received());
         Ok(exit_code(&printer, false))
     })
@@ -261,38 +267,40 @@ fn named(file: &RequestFile, args: &GrpcArgs) -> anyhow::Result<Option<Vec<Outgo
     Ok(Some(chosen))
 }
 
-/// Phase 2, once the schema gives the method's shape: `named`'s list, or the default set
-/// (the first saved message that is not blank, for a unary or server-streaming method); then
-/// the count check.
+/// Phase 2, once the schema gives the method's shape: `named`'s list, or the default set (the
+/// saved messages that are not blank, in file order; only the first for a unary or
+/// server-streaming method); then the count check.
 fn to_send(
     file: &RequestFile,
     rpc: &str,
     kind: GrpcMethodType,
     named: Option<Vec<Outgoing>>,
 ) -> anyhow::Result<Vec<Outgoing>> {
-    if matches!(
+    let streams_in = matches!(
         kind,
         GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming
-    ) {
-        let kind = kind.as_str();
-        return Err(anyhow!(
-            "{rpc} is a {kind} method; streaming requests are not supported yet"
-        ));
-    }
+    );
     let chosen = match named {
         Some(chosen) => chosen,
-        None => (file.grpc_messages().iter())
-            .position(|m| !m.message.trim().is_empty())
-            .map(Outgoing::Saved)
-            .into_iter()
-            .collect(),
+        None => {
+            let saved = file.grpc_messages();
+            let filled = (saved.iter().enumerate())
+                .filter(|(_, m)| !m.message.trim().is_empty())
+                .map(|(i, _)| Outgoing::Saved(i));
+            // A stream takes every filled message; a single-message method only the first.
+            if streams_in {
+                filled.collect()
+            } else {
+                filled.take(1).collect()
+            }
+        }
     };
     if chosen.is_empty() {
         return Err(anyhow!(
             "this request has no messages to send (blank saved messages are skipped); pass --data JSON"
         ));
     }
-    if chosen.len() > 1 {
+    if !streams_in && chosen.len() > 1 {
         let (kind, n) = (kind.as_str(), chosen.len());
         return Err(anyhow!(
             "{rpc} is a {kind} method and takes one message; {n} were chosen"
@@ -315,20 +323,20 @@ async fn follow(session: &GrpcSession, printer: &mut Printer) -> std::io::Result
     }
 }
 
-/// Sends each chosen message in order, then half-closes. The first failure (it is already an
-/// Error event) cancels the call, so nothing after it reaches the server.
-async fn send_all(session: &GrpcSession, chosen: &[Outgoing], vars: &VarContext) {
+/// Sends each chosen message in order, then half-closes; false at the first failure (it is
+/// already an Error event), which the caller answers by cancelling, so nothing after it is sent.
+async fn send_all(session: &GrpcSession, chosen: &[Outgoing], vars: &VarContext) -> bool {
     for message in chosen {
         let sent = match message {
             Outgoing::Saved(i) => session.send_saved(*i, vars).await,
             Outgoing::Data(json) => session.send_text(json.clone(), vars).await,
         };
         if sent.is_err() {
-            session.cancel().await;
-            return;
+            return false;
         }
     }
     session.half_close().await;
+    true
 }
 
 /// 0 when the call ended with status 0 and no Error event; 130 interrupted; else 2.
