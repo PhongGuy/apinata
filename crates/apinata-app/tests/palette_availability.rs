@@ -997,7 +997,7 @@ fn the_app_menu_greys_out_generate_code_for_a_websocket_tab(cx: &mut TestAppCont
     frame(cx, s.win);
     assert_eq!(
         generate_code_reason(cx, &s).as_deref(),
-        Some("A WebSocket request has no code to generate")
+        Some("WebSocket and MCP requests have no code to generate")
     );
     open_tab(cx, &s.ws, &s.root, "a.yml");
     frame(cx, s.win);
@@ -1031,6 +1031,46 @@ fn curl_and_code_refuse_a_websocket_tab_quietly(cx: &mut TestAppContext) {
     cx.run_until_parked();
     frame(cx, s.win);
     assert_eq!(toasts(cx), 0, "no error toast");
+    assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
+}
+
+#[gpui_kit::test]
+fn the_app_menu_greys_out_generate_code_for_an_mcp_tab(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = mcp_collection("http://127.0.0.1:9/mcp");
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "tools.yml");
+    frame(cx, s.win);
+    assert_eq!(
+        generate_code_reason(cx, &s).as_deref(),
+        Some(apinata_app::app_menu::NO_CODE)
+    );
+}
+
+#[gpui_kit::test]
+fn curl_and_code_refuse_an_mcp_tab_quietly(cx: &mut TestAppContext) {
+    use apinata_app::tab_area::{CopyAsCurl, GenerateCode};
+    use gpui_kit::component::WindowExt as _;
+    http_ready(cx);
+    let col = mcp_collection("http://127.0.0.1:9/mcp");
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "tools.yml");
+    frame(cx, s.win);
+    let area = cx.read(|cx| s.shell.read(cx).tab_area().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        area.update(cx, |a, cx| {
+            a.copy_active_as_curl(&CopyAsCurl, w, cx);
+            a.generate_active_code(&GenerateCode, w, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let toasts = cx
+        .update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap();
+    assert_eq!(toasts, 0, "no toast");
+    assert_eq!(cx.read_from_clipboard(), None, "no curl copied");
     assert!(!shown(cx, s.win, "generate-code-copy"), "no dialog");
 }
 

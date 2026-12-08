@@ -2765,8 +2765,8 @@ impl Shell {
         self.status.view()
     }
 
-    // Whether the active tab is a WebSocket request, which has no code to generate.
-    fn websocket_active(&self, cx: &App) -> bool {
+    // Whether the active tab is a WebSocket or MCP request, which has no code to generate.
+    fn session_active(&self, cx: &App) -> bool {
         let workspace = self.workspace.read(cx);
         let Some(entry) = workspace.tabs().active() else {
             return false;
@@ -2774,7 +2774,7 @@ impl Shell {
         let view = entry
             .item()
             .and_then(|item| workspace.request(&entry.root, item, cx));
-        view.is_some_and(|v| v.kind == apinata_core::RequestKind::Websocket)
+        view.is_some_and(|v| v.kind.is_session())
     }
 
     // Everything the title bar reads that does not notify it. The env selects are views of
@@ -2794,7 +2794,7 @@ impl Shell {
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
             scratch_only: workspace.user_collections().is_empty(),
-            websocket: self.websocket_active(cx),
+            session: self.session_active(cx),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
                 .map(|root| (workspace.collection_name(&root, cx), root))
@@ -3080,7 +3080,7 @@ impl Shell {
         let viewport = window.viewport_size().width;
         // With no user collection open the collection-only menu entries have nothing to act on.
         let scratch_only = self.workspace.read(cx).user_collections().is_empty();
-        let websocket = self.websocket_active(cx);
+        let session = self.session_active(cx);
         // Below this width even the selects' minimum overflows the bar, so they give way too.
         let cramped = viewport < style::resolve(style::TITLE_BAR_CRAMPED_BELOW, window);
         let narrow = viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window);
@@ -3166,7 +3166,7 @@ impl Shell {
                                     scratch_only,
                                     self.branch.is_some(),
                                     self.updates_configured(cx),
-                                    !websocket,
+                                    !session,
                                     &self.hinted_recents(cx),
                                     cx,
                                 ),
@@ -3209,7 +3209,7 @@ struct TitleInputs {
     // global select.
     widths: (bool, bool, bool),
     scratch_only: bool,
-    websocket: bool,
+    session: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
     recent: Vec<(PathBuf, SharedString)>,

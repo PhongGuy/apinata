@@ -1203,10 +1203,10 @@ impl TabArea {
         }
     }
 
-    // Whether tab `id` shows a WebSocket request.
-    fn is_websocket(&self, id: TabId, cx: &App) -> bool {
+    // Whether tab `id` shows a session request (WebSocket or MCP), which is never sent as HTTP.
+    fn is_session(&self, id: TabId, cx: &App) -> bool {
         self.editor(id)
-            .is_some_and(|e| e.read(cx).kind(cx) == RequestKind::Websocket)
+            .is_some_and(|e| e.read(cx).kind(cx).is_session())
     }
 
     /// Stops the active tab's open response or disconnects its live WebSocket session; with
@@ -1251,7 +1251,7 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
-        if self.is_websocket(entry.id, cx) {
+        if self.is_session(entry.id, cx) {
             return;
         }
         if let Some(item) = entry.item().cloned() {
@@ -1429,8 +1429,8 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
-        // A WebSocket request has no code, so it is refused here rather than with an error.
-        if self.is_websocket(entry.id, cx) {
+        // A session request has no code, so it is refused here rather than with an error.
+        if self.is_session(entry.id, cx) {
             return;
         }
         if let Some(item) = entry.item().cloned() {

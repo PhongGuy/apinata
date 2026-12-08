@@ -296,8 +296,8 @@ pub(crate) const COLLECTION_ONLY: [&str; 7] = [
     "collection.settings",
 ];
 
-/// Why Generate code is greyed out while a WebSocket tab is active.
-pub const NO_CODE: &str = "A WebSocket request has no code to generate";
+/// Why Generate code is greyed out while a WebSocket or MCP tab is active.
+pub const NO_CODE: &str = "WebSocket and MCP requests have no code to generate";
 
 /// Command ids of the entries that act on the current collection's git repository.
 const REPOSITORY_ONLY: [&str; 2] = ["collection.switch_branch", "collection.show_changes"];
