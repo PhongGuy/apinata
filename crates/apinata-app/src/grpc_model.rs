@@ -1,18 +1,25 @@
-//! A gRPC tab's schema: compiled from the collection's proto files on the app's tokio runtime,
-//! cached in memory and stamped with the inputs it was loaded from, so an edit marks it stale.
+//! A gRPC tab's schema: compiled from the collection's proto files, or reflected from the server
+//! on request, on the app's tokio runtime; cached in memory and stamped with the inputs it was
+//! loaded from, so an edit marks it stale.
 
 use std::path::Path;
 
 use apinata_core::{
-    GrpcMethodType, GrpcSchema, GrpcService, ItemPath, RequestFile, SchemaSource, VarContext,
+    CancelHandle, GrpcMethodType, GrpcSchema, GrpcService, ItemPath, SchemaSource, SecretMask,
+    prepare_grpc_connection,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::command::{Command, GrpcPrepared};
+use crate::executor;
+use crate::oauth2_signin;
 use crate::settings;
 use crate::snapshot::CollectionSnapshot;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
+
+/// Why a reflection in flight was dropped.
+pub const URL_CHANGED: &str = "The URL or environment changed while reflecting; reflect again.";
 
 /// What a schema is loaded from, compared against a loaded schema's stamp.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +126,7 @@ pub struct GrpcModel {
     state: SchemaState,
     /// The item's inputs as last noted or loaded.
     inputs: Option<SchemaInputs>,
-    /// The inputs the Loaded schema came from.
+    /// The inputs the Loaded schema, or the running load, came from.
     stamp: Option<SchemaInputs>,
     attempt: u64,
     loading: Option<Task<()>>,
@@ -139,8 +146,8 @@ impl GrpcModel {
     }
 
     /// Loads from the source the item names, stamping the result with `inputs`, which also
-    /// become the model's current inputs. False, doing nothing, while Loading or for a
-    /// reflection item.
+    /// become the model's current inputs. An item with no proto path reflects, so only a
+    /// request from the person calls this for one. False, doing nothing, while Loading.
     pub fn load(
         &mut self,
         root: &Path,
@@ -148,12 +155,13 @@ impl GrpcModel {
         inputs: SchemaInputs,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_loading() || inputs.proto_path.is_none() {
+        if self.is_loading() {
             return false;
         }
         self.attempt += 1;
         let attempt = self.attempt;
         self.inputs = Some(inputs.clone());
+        self.stamp = Some(inputs.clone());
         self.state = SchemaState::Loading;
         cx.notify();
         if !tokio_bridge::is_running(cx) {
@@ -163,7 +171,8 @@ impl GrpcModel {
         }
         let root = root.to_path_buf();
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let Some(result) = compile(&this, &root, item, cx).await else {
+            let reflect = inputs.proto_path.is_none();
+            let Some(result) = fetch(&this, &root, item, reflect, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| {
@@ -176,7 +185,8 @@ impl GrpcModel {
     }
 
     /// Records the item's current inputs; proto mode loads on the first ones and on a change
-    /// of proto path or import paths. Never reflects.
+    /// of proto path or import paths. Never reflects; a URL or environment change drops a
+    /// running reflection.
     pub fn note_inputs(
         &mut self,
         root: &Path,
@@ -202,15 +212,31 @@ impl GrpcModel {
             cx.notify();
             return;
         }
-        if let SchemaState::Loaded { stale, .. } = &mut self.state {
-            let now = self.stamp.as_ref().is_none_or(|s| {
-                s.proto_path != inputs.proto_path || s.import_paths != inputs.import_paths
-            });
+        let reflecting = self.stamp.as_ref().filter(|s| s.proto_path.is_none());
+        if self.is_loading() && reflecting.is_some_and(|s| !same_target(s, &inputs)) {
+            self.drop_load();
+            self.state = SchemaState::Failed {
+                message: URL_CHANGED.to_owned(),
+            };
+            cx.notify();
+            return;
+        }
+        if let SchemaState::Loaded { origin, stale, .. } = &mut self.state {
+            let now = self
+                .stamp
+                .as_ref()
+                .is_none_or(|s| is_stale(origin, s, &inputs));
             if *stale != now {
                 *stale = now;
                 cx.notify();
             }
         }
+    }
+
+    /// Drops a load in flight; Loading becomes None.
+    pub fn cancel_load(&mut self, cx: &mut Context<Self>) {
+        self.drop_load();
+        cx.notify();
     }
 
     /// The schema as it stands.
@@ -270,9 +296,10 @@ impl GrpcModel {
         }
         self.state = match result {
             Ok(Some((schema, origin, stamp))) => {
-                let stale = self.inputs.as_ref().is_some_and(|now| {
-                    now.proto_path != stamp.proto_path || now.import_paths != stamp.import_paths
-                });
+                let stale = self
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|now| is_stale(&origin, &stamp, now));
                 self.stamp = Some(stamp);
                 SchemaState::Loaded {
                     schema,
@@ -280,7 +307,7 @@ impl GrpcModel {
                     stale,
                 }
             }
-            // The draft turned to reflection before the compile began.
+            // A proto load whose draft turned to reflection before the compile began.
             Ok(None) => SchemaState::None,
             Err(message) => SchemaState::Failed { message },
         };
@@ -288,53 +315,87 @@ impl GrpcModel {
     }
 }
 
-/// Compiles `item`'s proto schema from its current draft; `Ok(None)` when the draft names no
-/// proto file. The outer `None` means the model went away.
-async fn compile(
+/// Whether `now` aims a reflection at a different server than `stamp`.
+fn same_target(stamp: &SchemaInputs, now: &SchemaInputs) -> bool {
+    stamp.url == now.url && stamp.environment == now.environment
+}
+
+/// Whether a schema from `origin`, loaded with `stamp`, no longer matches the item's `now`: a
+/// proto schema follows its files, a reflected one its server and the absence of a proto path.
+fn is_stale(origin: &SchemaOrigin, stamp: &SchemaInputs, now: &SchemaInputs) -> bool {
+    match origin {
+        SchemaOrigin::Protos { .. } => {
+            stamp.proto_path != now.proto_path || stamp.import_paths != now.import_paths
+        }
+        SchemaOrigin::Reflection { .. } => {
+            !same_target(stamp, now) || stamp.proto_path.is_some() != now.proto_path.is_some()
+        }
+    }
+}
+
+/// Loads `item`'s schema from its current draft: its proto files, or by reflection when it
+/// names none and `reflect` allows it, else `Ok(None)`. The outer `None` means the model went away.
+async fn fetch(
     this: &WeakEntity<GrpcModel>,
     root: &Path,
     item: ItemPath,
+    reflect: bool,
     cx: &mut AsyncApp,
 ) -> Option<Result<Option<(GrpcSchema, SchemaOrigin)>, String>> {
     let prepared = match prepare(this, root, item, cx).await? {
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
-    // File access comes from the app's settings, so the source is built here, not in the actor.
-    let (file, source) = match this
+    // File access and sign-in come from the app, so the source is built here, not in the actor.
+    let (context, how, exec) = this
         .update(cx, |_, cx| {
-            source_of(
-                &prepared,
-                &settings::with_send_settings(&prepared.context, cx),
-            )
+            let context = settings::with_send_settings(&prepared.context, cx);
+            let exec = executor::shared(cx).filter(|_| tokio_bridge::is_running(cx));
+            (context, oauth2_signin::authorize_options(cx), exec)
         })
-        .ok()?
-    {
-        Ok(built) => built,
-        Err(message) => return Some(Err(message)),
+        .ok()?;
+    let source = match SchemaSource::for_item_with(&prepared.file, &prepared.protobuf, &context) {
+        Ok(source) => source,
+        Err(e) => return Some(Err(e.to_string())),
     };
-    let origin = SchemaOrigin::Protos {
-        file: file.grpc_proto_path().unwrap_or_default(),
-    };
+    let file = prepared.file;
     let work = cx.update(|cx| {
-        tokio_bridge::spawn(cx, async move { GrpcSchema::from_protos(&source).await })
+        tokio_bridge::spawn(cx, async move {
+            if let Some(compiled) = GrpcSchema::from_protos(&source).await {
+                let origin = SchemaOrigin::Protos {
+                    file: file.grpc_proto_path().unwrap_or_default(),
+                };
+                return compiled
+                    .map(|s| Some((s, origin)))
+                    .map_err(|e| e.to_string());
+            }
+            if !reflect {
+                return Ok(None);
+            }
+            let Some(exec) = exec else {
+                return Err("the HTTP client is not ready".to_owned());
+            };
+            // Reflection carries the token, so it is made ready first; a proto compile never signs in.
+            let cancel = CancelHandle::new();
+            if let Err(e) = exec.prepare_auth(&file, &context, &how, &cancel).await {
+                let hidden = prepare_grpc_connection(&file, &context)
+                    .map(|t| t.hidden_values())
+                    .unwrap_or_default();
+                return Err(SecretMask::new(&hidden).redact(&e.to_string()));
+            }
+            let target = prepare_grpc_connection(&file, &context).map_err(|e| e.to_string())?;
+            let mask = SecretMask::new(&target.hidden_values());
+            let url = target.url().to_owned();
+            exec.grpc_schema(&target, source)
+                .await
+                .map(|s| Some((s, SchemaOrigin::Reflection { url })))
+                .map_err(|e| mask.redact(&e.to_string()))
+        })
     });
-    Some(match work.await {
-        Ok(Some(Ok(schema))) => Ok(Some((schema, origin))),
-        Ok(Some(Err(e))) => Err(e.to_string()),
-        Ok(None) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    })
-}
-
-/// The draft and the schema source it names under `context`.
-fn source_of(
-    prepared: &GrpcPrepared,
-    context: &VarContext,
-) -> Result<(RequestFile, SchemaSource), String> {
-    let source = SchemaSource::for_item_with(&prepared.file, &prepared.protobuf, context)
-        .map_err(|e| e.to_string())?;
-    Ok((prepared.file.clone(), source))
+    Some(
+        work.await
+            .unwrap_or_else(|_| Err("the schema load stopped".into())),
+    )
 }
 
 /// Asks the collection's actor for `item`'s current draft, variables and proto settings. The

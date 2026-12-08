@@ -1,11 +1,11 @@
 //! A tab's schema: proto files compile by themselves, reflection only when asked, stale marks,
 //! and loads dropped by an edit or a cancel.
 
-use crate::common::reflection_server::Offer;
+use crate::common::reflection_server::{Offer, RefServer, spawn};
 use crate::support::*;
 
 use apinata_app::command::{Command, Edit, Target};
-use apinata_app::grpc_model::{GrpcModel, SchemaInputs, SchemaOrigin, SchemaState};
+use apinata_app::grpc_model::{GrpcModel, SchemaInputs, SchemaOrigin, SchemaState, URL_CHANGED};
 use apinata_app::workspace::Workspace;
 use apinata_core::GrpcMethodType;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -165,4 +165,89 @@ fn reflection_never_starts_from_inputs(cx: &mut TestAppContext) {
         SchemaState::None
     ));
     assert!(server.seen.paths().is_empty(), "{:?}", server.seen.paths());
+}
+
+fn load(cx: &mut TestAppContext, t: &Tab, rel: &str) -> bool {
+    let inputs = inputs(cx, t, rel);
+    let root = t.root.clone();
+    t.model
+        .update(cx, |m, cx| m.load(&root, ip(rel), inputs, cx))
+}
+
+fn hanging(cx: &mut TestAppContext) -> RefServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(spawn(|_req: hyper::Request<hyper::body::Incoming>| {
+        std::future::pending::<Result<http::Response<tonic::body::Body>, std::convert::Infallible>>(
+        )
+    }))
+}
+
+#[gpui_kit::test]
+fn reflect_loads_the_servers_schema_and_a_url_edit_marks_it_stale(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_served(cx, Offer::V1);
+    let t = tab(cx, &server.url);
+    assert!(load(cx, &t, "r.yml"));
+    let state = settled(cx, &t);
+    let SchemaState::Loaded {
+        origin,
+        stale: false,
+        ..
+    } = state
+    else {
+        panic!("{state:?}")
+    };
+    assert!(matches!(origin, SchemaOrigin::Reflection { .. }));
+    let names: Vec<String> = t.model.read_with(cx, |m, _| {
+        m.services().into_iter().map(|s| s.name).collect()
+    });
+    assert_eq!(names, ["echo.Echo"]);
+    edit(cx, &t, "r.yml", Edit::Url("grpc://127.0.0.1:2".into()));
+    note(cx, &t, "r.yml");
+    let state = t.model.read_with(cx, |m, _| m.state().clone());
+    assert!(
+        matches!(state, SchemaState::Loaded { stale: true, .. }),
+        "{state:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_second_load_while_loading_is_refused_and_cancel_ends_it(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = hanging(cx);
+    let t = tab(cx, &server.url);
+    assert!(load(cx, &t, "r.yml"));
+    assert!(!load(cx, &t, "r.yml"), "one load at a time");
+    wait_real(cx, |_| !server.seen.paths().is_empty());
+    t.model.update(cx, |m, cx| m.cancel_load(cx));
+    assert!(matches!(
+        t.model.read_with(cx, |m, _| m.state().clone()),
+        SchemaState::None
+    ));
+    // A cancelled load never lands later.
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(matches!(
+        t.model.read_with(cx, |m, _| m.state().clone()),
+        SchemaState::None
+    ));
+}
+
+#[gpui_kit::test]
+fn a_url_edit_while_reflecting_drops_the_load(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = hanging(cx);
+    let t = tab(cx, &server.url);
+    assert!(load(cx, &t, "r.yml"));
+    wait_real(cx, |_| !server.seen.paths().is_empty());
+    edit(cx, &t, "r.yml", Edit::Url("grpc://127.0.0.1:2".into()));
+    note(cx, &t, "r.yml");
+    let state = t.model.read_with(cx, |m, _| m.state().clone());
+    assert!(
+        matches!(&state, SchemaState::Failed { message } if message == URL_CHANGED),
+        "{state:?}"
+    );
+    assert!(!t.model.read_with(cx, |m, _| m.is_loading()));
 }
