@@ -7,7 +7,7 @@ use crate::support::*;
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::grpc_model::{GrpcModel, SchemaInputs, SchemaOrigin, SchemaState, URL_CHANGED};
 use apinata_app::workspace::Workspace;
-use apinata_core::GrpcMethodType;
+use apinata_core::{GrpcMethodType, GrpcSchema};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -250,4 +250,121 @@ fn a_url_edit_while_reflecting_drops_the_load(cx: &mut TestAppContext) {
         "{state:?}"
     );
     assert!(!t.model.read_with(cx, |m, _| m.is_loading()));
+}
+
+fn for_send(cx: &mut TestAppContext, t: &Tab, rel: &str) -> Result<GrpcSchema, String> {
+    let inputs = inputs(cx, t, rel);
+    let root = t.root.clone();
+    let task = t
+        .model
+        .update(cx, |m, cx| m.schema_for_send(&root, ip(rel), inputs, cx));
+    await_task(cx, task)
+}
+
+// Awaits a background task while the foreground keeps running the model's own work.
+fn await_task<T: Send + 'static>(cx: &mut TestAppContext, task: gpui_kit::Task<T>) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.executor()
+        .spawn(async move {
+            let _ = tx.send(task.await);
+        })
+        .detach();
+    let mut got = None;
+    wait_real(cx, |_| {
+        if got.is_none() {
+            got = rx.try_recv().ok();
+        }
+        got.is_some()
+    });
+    got.expect("settled")
+}
+
+fn names(schema: &GrpcSchema) -> Vec<String> {
+    schema.services().into_iter().map(|s| s.name).collect()
+}
+
+#[gpui_kit::test]
+fn a_fresh_schema_is_handed_over_at_once(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let t = tab(cx, "grpc://127.0.0.1:1");
+    note(cx, &t, "g.yml");
+    assert!(matches!(
+        settled(cx, &t),
+        SchemaState::Loaded { stale: false, .. }
+    ));
+    let schema = for_send(cx, &t, "g.yml").expect("the loaded schema");
+    assert_eq!(names(&schema), ["demo.Demo"]);
+    assert!(!t.model.read_with(cx, |m, _| m.is_loading()));
+}
+
+#[gpui_kit::test]
+fn send_reflects_an_item_with_no_schema(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_served(cx, Offer::V1);
+    let t = tab(cx, &server.url);
+    let schema = for_send(cx, &t, "r.yml").expect("reflected");
+    assert_eq!(names(&schema), ["echo.Echo"]);
+    assert!(!server.seen.paths().is_empty());
+    let state = t.model.read_with(cx, |m, _| m.state().clone());
+    assert!(matches!(
+        state,
+        SchemaState::Loaded {
+            origin: SchemaOrigin::Reflection { .. },
+            ..
+        }
+    ));
+}
+
+#[gpui_kit::test]
+fn a_stale_schema_loads_again_for_send(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let first = grpc_served(cx, Offer::V1);
+    let second = grpc_served(cx, Offer::V1);
+    let t = tab(cx, &first.url);
+    assert!(load(cx, &t, "r.yml"));
+    assert!(matches!(settled(cx, &t), SchemaState::Loaded { .. }));
+    edit(cx, &t, "r.yml", Edit::Url(second.url.clone()));
+    note(cx, &t, "r.yml");
+    assert!(second.seen.paths().is_empty());
+    for_send(cx, &t, "r.yml").expect("reflected again");
+    assert!(
+        !second.seen.paths().is_empty(),
+        "the stale schema was not reused"
+    );
+}
+
+#[gpui_kit::test]
+fn send_joins_a_running_load(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_served(cx, Offer::V1);
+    let t = tab(cx, &server.url);
+    assert!(load(cx, &t, "r.yml"));
+    assert!(t.model.read_with(cx, |m, _| m.is_loading()));
+    let schema = for_send(cx, &t, "r.yml").expect("the running load's schema");
+    assert_eq!(names(&schema), ["echo.Echo"]);
+}
+
+#[gpui_kit::test]
+fn a_failed_load_fails_the_send(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_served(cx, Offer::Neither);
+    let t = tab(cx, &server.url);
+    let err = for_send(cx, &t, "r.yml").expect_err("no reflection");
+    assert!(err.contains("reflection"), "{err}");
+}
+
+#[gpui_kit::test]
+fn cancelling_the_load_fails_a_waiting_send(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = hanging(cx);
+    let t = tab(cx, &server.url);
+    let inputs = inputs(cx, &t, "r.yml");
+    let root = t.root.clone();
+    let task = t.model.update(cx, |m, cx| {
+        m.schema_for_send(&root, ip("r.yml"), inputs, cx)
+    });
+    wait_real(cx, |_| !server.seen.paths().is_empty());
+    t.model.update(cx, |m, cx| m.cancel_load(cx));
+    let err = await_task(cx, task).expect_err("cancelled");
+    assert_eq!(err, "the schema load was cancelled");
 }

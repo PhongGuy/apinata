@@ -130,6 +130,8 @@ pub struct GrpcModel {
     stamp: Option<SchemaInputs>,
     attempt: u64,
     loading: Option<Task<()>>,
+    /// Sends waiting on the running load; dropping them tells each the load was cancelled.
+    waiters: Vec<async_channel::Sender<Result<GrpcSchema, String>>>,
 }
 
 impl GrpcModel {
@@ -142,7 +144,37 @@ impl GrpcModel {
             stamp: None,
             attempt: 0,
             loading: None,
+            waiters: Vec::new(),
         }
+    }
+
+    /// The schema to call `item` with: at once when one is Loaded and not stale for `inputs`;
+    /// otherwise it loads (reflecting when the item names no proto file) or joins the running
+    /// load, and resolves when that load lands. Err carries the masked load failure, or
+    /// "the schema load was cancelled" when the load is dropped.
+    pub fn schema_for_send(
+        &mut self,
+        root: &Path,
+        item: ItemPath,
+        inputs: SchemaInputs,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<GrpcSchema, String>> {
+        if let (SchemaState::Loaded { schema, origin, .. }, Some(stamp)) =
+            (&self.state, &self.stamp)
+            && !is_stale(origin, stamp, &inputs)
+        {
+            return Task::ready(Ok(schema.clone()));
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        self.waiters.push(tx);
+        if !self.is_loading() {
+            self.load(root, item, inputs, cx);
+        }
+        cx.background_executor().spawn(async move {
+            rx.recv()
+                .await
+                .unwrap_or_else(|_| Err("the schema load was cancelled".to_owned()))
+        })
     }
 
     /// Loads from the source the item names, stamping the result with `inputs`, which also
@@ -170,9 +202,10 @@ impl GrpcModel {
             return true;
         }
         let root = root.to_path_buf();
+        let workspace = self.workspace.downgrade();
         self.loading = Some(cx.spawn(async move |this, cx| {
             let reflect = inputs.proto_path.is_none();
-            let Some(result) = fetch(&this, &root, item, reflect, cx).await else {
+            let Some(result) = fetch(&this, &workspace, &root, item, reflect, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| {
@@ -274,6 +307,7 @@ impl GrpcModel {
     /// Cancels a running load, so its result never lands; the state leaves Loading for None.
     fn drop_load(&mut self) {
         self.loading = None;
+        self.waiters.clear();
         self.attempt += 1;
         if self.is_loading() {
             self.state = SchemaState::None;
@@ -311,6 +345,14 @@ impl GrpcModel {
             Ok(None) => SchemaState::None,
             Err(message) => SchemaState::Failed { message },
         };
+        let outcome = match &self.state {
+            SchemaState::Loaded { schema, .. } => Ok(schema.clone()),
+            SchemaState::Failed { message } => Err(message.clone()),
+            _ => Err("no schema was loaded".to_owned()),
+        };
+        for waiter in self.waiters.drain(..) {
+            let _ = waiter.try_send(outcome.clone());
+        }
         cx.notify();
     }
 }
@@ -337,12 +379,13 @@ fn is_stale(origin: &SchemaOrigin, stamp: &SchemaInputs, now: &SchemaInputs) -> 
 /// names none and `reflect` allows it, else `Ok(None)`. The outer `None` means the model went away.
 async fn fetch(
     this: &WeakEntity<GrpcModel>,
+    workspace: &WeakEntity<Workspace>,
     root: &Path,
     item: ItemPath,
     reflect: bool,
     cx: &mut AsyncApp,
 ) -> Option<Result<Option<(GrpcSchema, SchemaOrigin)>, String>> {
-    let prepared = match prepare(this, root, item, cx).await? {
+    let prepared = match prepare_draft(workspace, root, item, cx).await? {
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
@@ -403,20 +446,18 @@ async fn fetch(
     )
 }
 
-/// Asks the collection's actor for `item`'s current draft, variables and proto settings. The
-/// outer `None` means the model went away.
-async fn prepare(
-    this: &WeakEntity<GrpcModel>,
+/// Asks `workspace`'s actor for `item`'s current draft, variables and proto settings.
+/// `None` when the app went away meanwhile.
+pub(crate) async fn prepare_draft(
+    workspace: &WeakEntity<Workspace>,
     root: &Path,
     item: ItemPath,
     cx: &mut AsyncApp,
 ) -> Option<Result<GrpcPrepared, String>> {
     let (reply, answer) = async_channel::bounded(1);
-    let sent = this
-        .update(cx, |m, cx| {
-            m.workspace.update(cx, |w, cx| {
-                w.send(root, Command::GrpcPrepare { item, reply }, cx)
-            })
+    let sent = workspace
+        .update(cx, |w, cx| {
+            w.send(root, Command::GrpcPrepare { item, reply }, cx)
         })
         .ok()?;
     if sent.is_none() {
