@@ -238,27 +238,8 @@ pub struct McpPromptResult {
 }
 
 // The data types are non-exhaustive, so other crates build them through these.
-impl McpPromptMessage {
-    /// A prompt message with every field given.
-    #[must_use]
-    pub fn new(role: McpRole, content: McpContent) -> McpPromptMessage {
-        McpPromptMessage { role, content }
-    }
-}
-
-impl McpPromptResult {
-    /// A prompt result with every field given.
-    #[must_use]
-    pub fn new(description: Option<String>, messages: Vec<McpPromptMessage>) -> McpPromptResult {
-        McpPromptResult {
-            description,
-            messages,
-        }
-    }
-}
-
 impl McpServerInfo {
-    /// Server info with every field given.
+    /// Server info with every field given; `offers` default to all true.
     #[must_use]
     pub fn new(
         name: String,
@@ -360,6 +341,25 @@ impl McpCallResult {
             is_error,
             content,
             structured_json,
+        }
+    }
+}
+
+impl McpPromptMessage {
+    /// A prompt message with every field given.
+    #[must_use]
+    pub fn new(role: McpRole, content: McpContent) -> McpPromptMessage {
+        McpPromptMessage { role, content }
+    }
+}
+
+impl McpPromptResult {
+    /// A prompt result with every field given.
+    #[must_use]
+    pub fn new(description: Option<String>, messages: Vec<McpPromptMessage>) -> McpPromptResult {
+        McpPromptResult {
+            description,
+            messages,
         }
     }
 }

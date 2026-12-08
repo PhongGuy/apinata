@@ -111,6 +111,15 @@ fn outgoing(
     })
 }
 
+/// A prompt request ready to send: its name and expanded arguments.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct McpPromptCall {
+    name: String,
+    args: Vec<(String, String)>,
+    hidden: Vec<String>,
+}
+
 // Debug shows sizes only, since the argument values may hold expanded secrets.
 impl fmt::Debug for McpPromptCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -120,15 +129,6 @@ impl fmt::Debug for McpPromptCall {
             .field("hidden", &self.hidden.len())
             .finish()
     }
-}
-
-/// A prompt request ready to send: its name and expanded arguments.
-#[derive(Clone)]
-#[non_exhaustive]
-pub struct McpPromptCall {
-    name: String,
-    args: Vec<(String, String)>,
-    hidden: Vec<String>,
 }
 
 impl McpPromptCall {
