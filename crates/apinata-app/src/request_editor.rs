@@ -297,13 +297,14 @@ pub struct RequestEditor {
     send_model: Entity<SendModel>,
     // A WebSocket tab's session and its log pane; dropping the editor closes the session.
     ws_model: Entity<WsModel>,
-    mcp_model: Entity<McpModel>,
-    mcp_tools: Entity<McpToolsSection>,
-    mcp_output: Entity<McpOutputView>,
     ws_log: Entity<WsLogView>,
     // The tab's session (live, open) as last drawn, WebSocket or MCP by the tab's kind, so a
     // flood of log rows never redraws the editor.
     session_shown: (bool, bool),
+    // An MCP tab's session, its tools pane and its output view.
+    mcp_model: Entity<McpModel>,
+    mcp_tools: Entity<McpToolsSection>,
+    mcp_output: Entity<McpOutputView>,
     // The Send, Cancel and Stop buttons swap inside this focus scope, and the last one drawn.
     slot_focus: FocusHandle,
     // Tracks the section body so a switch can tell the focused control is about to unmount.
@@ -1207,7 +1208,9 @@ impl RequestEditor {
         };
         if self.session_shown != shown {
             self.session_shown = shown;
-            (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+            if self.kind(cx) != RequestKind::Mcp {
+                (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+            }
             cx.notify();
         }
     }

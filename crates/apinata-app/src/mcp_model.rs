@@ -274,7 +274,7 @@ impl McpModel {
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         match self.phase {
             McpPhase::Connecting => {
-                // Dropping the task aborts the connect; a session that arrives later is closed.
+                // Dropping the task aborts the connect; a session that already arrived closes on drop.
                 self.connecting = None;
                 self.pump = None;
                 self.calling = None;

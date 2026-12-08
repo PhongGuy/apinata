@@ -7,12 +7,11 @@ use apinata_app::mcp_model::{McpModel, McpPhase, badge};
 use apinata_core::McpEventKind;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
-#[expect(dead_code, reason = "the call tests read the server and the workspace")]
 pub struct Live {
-    pub server: mcp_fixture::McpServer,
+    pub _server: mcp_fixture::McpServer,
     pub _col: tempfile::TempDir,
     pub _state: tempfile::TempDir,
-    pub ws: Entity<apinata_app::workspace::Workspace>,
+    pub _ws: Entity<apinata_app::workspace::Workspace>,
     pub root: std::path::PathBuf,
     pub model: Entity<McpModel>,
 }
@@ -26,10 +25,10 @@ pub fn live(cx: &mut TestAppContext) -> Live {
     let shared = ws.clone();
     let model = cx.new(|_| McpModel::new(shared));
     Live {
-        server,
+        _server: server,
         _col: col,
         _state: state,
-        ws,
+        _ws: ws,
         root,
         model,
     }
