@@ -3,12 +3,36 @@
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead as _, BufReader};
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::common::apinata_std;
 use crate::common::mcp_peer::{MARKER, collection, gone, item, mcp_call, stdio_block};
+
+/// Owns the spawned command so a panicking test still kills and reaps it.
+struct Reaped(Child);
+
+impl Deref for Reaped {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 fn pid_in(marker: &Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -40,13 +64,15 @@ fn ctrl_c_during_a_call_exits_130_and_kills_the_server() {
     let marker = marks.path().join("pid");
     let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
     let dir = collection(&item(&block, &[], ""));
-    let mut child = apinata_std()
-        .current_dir(dir.path())
-        .args(["mcp-call", "peer.yml", "--allow-stdio", "--tool", "hang"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawns");
+    let mut child = Reaped(
+        apinata_std()
+            .current_dir(dir.path())
+            .args(["mcp-call", "peer.yml", "--allow-stdio", "--tool", "hang"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawns"),
+    );
     let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
     let mut seen = String::new();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -105,13 +131,15 @@ fn a_closed_stdout_exits_0_and_kills_a_lingering_server() {
     let marker = marks.path().join("pid");
     let block = stdio_block("linger", &[(MARKER, &marker.to_string_lossy())]);
     let dir = collection(&item(&block, &[], ""));
-    let mut child = apinata_std()
-        .current_dir(dir.path())
-        .args(["mcp-call", "peer.yml", "--allow-stdio", "--list"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawns");
+    let mut child = Reaped(
+        apinata_std()
+            .current_dir(dir.path())
+            .args(["mcp-call", "peer.yml", "--allow-stdio", "--list"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawns"),
+    );
     drop(child.stdout.take());
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
