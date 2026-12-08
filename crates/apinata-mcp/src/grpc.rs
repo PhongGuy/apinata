@@ -16,6 +16,13 @@ use serde::{Deserialize, Serialize};
 use crate::redact::Redactor;
 use crate::ws::{in_range, stamp};
 
+/// Received messages after which reading stops and the call is cancelled.
+pub(crate) const RECEIVED_CAP: u64 = 100;
+/// The most of one event's `data` a result carries.
+const DATA_CAP: usize = 64 * 1024;
+/// The most a result's serialized `events` array may take.
+const EVENTS_CAP: usize = 1024 * 1024;
+
 /// Arguments of `grpc_call`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +224,8 @@ pub(crate) struct MetadataDoc {
 pub(crate) struct Collector<'a> {
     redactor: &'a Redactor,
     events: Vec<GrpcEventDoc>,
+    /// The serialized size of `events`, brackets and separators included.
+    bytes: usize,
     dropped: u64,
     sent: u64,
     received: u64,
@@ -229,6 +238,7 @@ impl<'a> Collector<'a> {
         Collector {
             redactor,
             events: Vec::new(),
+            bytes: 1,
             dropped: 0,
             sent: 0,
             received: 0,
@@ -236,7 +246,8 @@ impl<'a> Collector<'a> {
         }
     }
 
-    /// Counts, scrubs and keeps `batch`'s events; returns whether reading must stop early.
+    /// Counts, scrubs and keeps `batch`'s events while they fit in 1 MiB; returns true right
+    /// after the 100th received message, ignoring the rest of the batch.
     pub(crate) fn batch(&mut self, batch: &GrpcBatch) -> bool {
         self.dropped += batch.dropped;
         for event in &batch.events {
@@ -247,9 +258,24 @@ impl<'a> Collector<'a> {
                 _ => {}
             }
             let doc = self.event_doc(event);
-            self.events.push(doc);
+            self.keep(doc);
+            if matches!(event.kind, GrpcEventKind::Received) && self.received >= RECEIVED_CAP {
+                return true;
+            }
         }
         false
+    }
+
+    /// Keeps `doc` unless the serialized array, with its separator, would pass the cap.
+    fn keep(&mut self, doc: GrpcEventDoc) {
+        let len = serde_json::to_vec(&doc).map_or(usize::MAX, |v| v.len());
+        match self.bytes.checked_add(len + 1) {
+            Some(total) if total <= EVENTS_CAP => {
+                self.bytes = total;
+                self.events.push(doc);
+            }
+            _ => self.dropped += 1,
+        }
     }
 
     /// The last trailers' status code, if any arrived.
@@ -284,13 +310,16 @@ impl<'a> Collector<'a> {
 
     /// One event as its doc, with every text that leaves the tool scrubbed.
     fn event_doc(&self, event: &GrpcEvent) -> GrpcEventDoc {
+        let (data, truncated) = self
+            .redactor
+            .scrub_cut(&event.data, DATA_CAP, event.truncated);
         let mut doc = GrpcEventDoc {
             seq: event.seq,
             at: stamp(event.at),
             kind: String::new(),
-            data: self.redactor.scrub(&event.data),
+            data,
             size: event.size,
-            truncated: event.truncated,
+            truncated,
             index: None,
             metadata: None,
             status: None,

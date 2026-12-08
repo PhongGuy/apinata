@@ -193,6 +193,8 @@ pub struct ApinataServer {
     load_slot: Arc<Mutex<()>>,
     /// Two permits, one per `ws_exchange` call in flight; a third call is refused, not queued.
     ws_slots: Arc<tokio::sync::Semaphore>,
+    /// Two permits: a third concurrent `grpc_call` is refused at once.
+    grpc_slots: Arc<tokio::sync::Semaphore>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -315,6 +317,7 @@ impl ApinataServer {
             watcher: Arc::new(std::sync::Mutex::new(None)),
             load_slot: Arc::new(Mutex::new(())),
             ws_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            grpc_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             tool_router: Self::tool_router(),
         })
     }
@@ -1309,6 +1312,13 @@ impl ApinataServer {
         Parameters(args): Parameters<GrpcCallArgs>,
         ct: CancellationToken,
     ) -> Result<Json<GrpcCallDoc>, String> {
+        let Ok(_slot) = Arc::clone(&self.grpc_slots).try_acquire_owned() else {
+            return Err(
+                "two grpc_call calls are already running; retry when one has finished; \
+                 nothing was sent"
+                    .to_owned(),
+            );
+        };
         let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
         let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
         let overlay = self.overlay.clone();

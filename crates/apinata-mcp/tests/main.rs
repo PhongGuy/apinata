@@ -47,6 +47,7 @@ mod graphql_requests;
 mod graphql_schema;
 mod grpc_call;
 mod grpc_call_args;
+mod grpc_call_caps;
 mod grpc_item_guards;
 mod harness;
 mod hawk_auth;
