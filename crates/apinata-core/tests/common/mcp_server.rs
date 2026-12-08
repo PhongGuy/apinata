@@ -10,9 +10,11 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt,
-    PromptArgument, Resource, ServerCapabilities, ServerConfig, ServerRequest, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, ListPromptsResult,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument,
+    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, Role, ServerCapabilities, ServerConfig, ServerRequest, Tool,
 };
 use rmcp::service::{RequestContext, ServiceError};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -35,6 +37,12 @@ pub struct McpSeen {
 pub struct McpScript {
     /// `tools/list` always returns a next cursor, so a client pages forever.
     pub endless_pages: bool,
+    /// Declare only the tools capability.
+    pub tools_only: bool,
+    /// `prompts/list` fails with -32603.
+    pub prompts_fail: bool,
+    /// Resources are declared, but `resources/list` answers -32601.
+    pub resources_missing: bool,
 }
 
 /// A running fixture server: its MCP endpoint URL and what it saw.
@@ -90,11 +98,15 @@ async fn ask(context: &RequestContext<RoleServer>, request: Value) -> String {
 
 impl ServerHandler for Fixture {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder()
-            .enable_prompts()
-            .enable_resources()
-            .enable_tools()
-            .build();
+        let capabilities = if self.script.tools_only {
+            ServerCapabilities::builder().enable_tools().build()
+        } else {
+            ServerCapabilities::builder()
+                .enable_prompts()
+                .enable_resources()
+                .enable_tools()
+                .build()
+        };
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("fixture", "1.2.3"))
             .with_instructions("try add")
@@ -128,6 +140,13 @@ impl ServerHandler for Fixture {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        if self.script.resources_missing {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "method not found",
+                None,
+            ));
+        }
         let mut readme = Resource::new("file:///readme.md", "readme");
         readme.mime_type = Some("text/markdown".to_owned());
         Ok(ListResourcesResult::with_all_items(vec![readme]))
@@ -138,9 +157,61 @@ impl ServerHandler for Fixture {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let arg = PromptArgument::new("topic").with_required(true);
-        let prompt = Prompt::new("summarise", Some("Summarises a topic"), Some(vec![arg]));
+        if self.script.prompts_fail {
+            return Err(ErrorData::internal_error("prompts are broken", None));
+        }
+        let topic = PromptArgument::new("topic").with_required(true);
+        let style = PromptArgument::new("style").with_required(false);
+        let prompt = Prompt::new(
+            "summarise",
+            Some("Summarises a topic"),
+            Some(vec![topic, style]),
+        );
         Ok(ListPromptsResult::with_all_items(vec![prompt]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri != "file:///readme.md" {
+            let message = format!("no resource {}", request.uri);
+            return Err(ErrorData::invalid_params(message, None));
+        }
+        let readme =
+            ResourceContents::text("# Readme", "file:///readme.md").with_mime_type("text/markdown");
+        Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+            vec![readme],
+        )))
+    }
+
+    // `summarise` answers with the topic as the user, then the style as the assistant only
+    // when one was sent, so a test sees exactly which arguments arrived.
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        if request.name != "summarise" {
+            let message = format!("no prompt {}", request.name);
+            return Err(ErrorData::invalid_params(message, None));
+        }
+        let args = request.arguments.unwrap_or_default();
+        let arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
+        let topic = arg("topic").unwrap_or_default();
+        let mut messages = vec![PromptMessage::new_text(
+            Role::User,
+            format!("Summarise {topic}"),
+        )];
+        if let Some(style) = arg("style") {
+            messages.push(PromptMessage::new_text(
+                Role::Assistant,
+                format!("style {style}"),
+            ));
+        }
+        let result = GetPromptResult::new(messages).with_description("Summarises a topic");
+        Ok(GetPromptResponse::Complete(result))
     }
 
     async fn call_tool(

@@ -1,6 +1,6 @@
 //! A tab's MCP session: the connect attempt with its tool listing, the pump that copies the
-//! session's events into the tab's log, the tools and selection, the per-tool argument drafts
-//! with the one call in flight, and the phase the badge shows.
+//! session's events into the tab's log, the tools, resources and prompts with their selections,
+//! the argument drafts, the one tool call, read or get in flight, and the phase the badge shows.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,8 @@ use std::time::SystemTime;
 
 use apinata_core::{
     ItemPath, LaunchConsent, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions,
-    McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret, derived_secrets, replace_secrets,
+    McpPrompt, McpResource, McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret,
+    derived_secrets, replace_secrets,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
@@ -22,7 +23,7 @@ use crate::mcp_launch::{self, LaunchAnswer, answer_of};
 use crate::mcp_launch_dialog;
 use crate::mcp_launches;
 use crate::mcp_log::McpTabLog;
-use crate::mcp_result::{ResultBlock, result_blocks};
+use crate::mcp_result::{ResultBlock, content_blocks, prompt_blocks, result_blocks};
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
@@ -47,22 +48,57 @@ pub enum McpPhase {
     Failed(String),
 }
 
-/// How the last tool call ended.
+/// Where one of the session's optional lists stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpListing<T> {
+    /// Not asked for: no session yet, or the session ended before it answered.
+    Unlisted,
+    /// Asked for; waiting on the server.
+    Listing,
+    /// The server does not offer it: undeclared, or it answered -32601.
+    NotOffered,
+    /// What the server listed.
+    Listed(Vec<T>),
+    /// The listing failed, for this reason.
+    Failed(String),
+}
+
+impl<T> McpListing<T> {
+    /// A list still waiting on a session that ended is no longer asked for.
+    fn abandon(&mut self) {
+        if matches!(self, McpListing::Listing) {
+            *self = McpListing::Unlisted;
+        }
+    }
+}
+
+/// What a finished request was about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpSubject {
+    /// A tool call, by tool name.
+    Tool(String),
+    /// A resource read, by URI.
+    Resource(String),
+    /// A prompt get, by prompt name.
+    Prompt(String),
+}
+
+/// How the last tool call, resource read or prompt get ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpCallOutcome {
     /// The server answered; `is_error` marks a tool that reported its own failure.
     Done {
-        /// The tool that was called.
-        tool: String,
+        /// What was asked for.
+        subject: McpSubject,
         /// Whether the tool reported a failure.
         is_error: bool,
         /// The result's blocks, masked.
         blocks: Vec<ResultBlock>,
     },
-    /// The call never got an answer: a bad draft, a timeout or a broken session.
+    /// The request never got an answer: a bad draft, a timeout or a broken session.
     Failed {
-        /// The tool that was called.
-        tool: String,
+        /// What was asked for.
+        subject: McpSubject,
         /// Why, masked.
         message: String,
     },
@@ -110,10 +146,19 @@ pub struct McpModel {
     tools: Vec<McpTool>,
     tools_error: Option<String>,
     selected: Option<String>,
+    resources: McpListing<McpResource>,
+    prompts: McpListing<McpPrompt>,
+    /// The selected resource's URI and prompt's name, kept across reconnects.
+    selected_resource: Option<String>,
+    selected_prompt: Option<String>,
+    /// The resource and prompt listings in flight for the open session.
+    listing: Vec<Task<()>>,
     /// The values the connect target hides, kept to mask what tool calls bring back.
     hidden: Vec<String>,
     /// Argument text per tool name, as typed.
     drafts: HashMap<String, String>,
+    /// Argument text per prompt and argument name, as typed.
+    prompt_drafts: HashMap<(String, String), String>,
     calling: Option<Task<()>>,
     last_call: Option<McpCallOutcome>,
     /// The window holding the open consent question, closed when the attempt is dropped.
@@ -141,8 +186,14 @@ impl McpModel {
             tools: Vec::new(),
             tools_error: None,
             selected: None,
+            resources: McpListing::Unlisted,
+            prompts: McpListing::Unlisted,
+            selected_resource: None,
+            selected_prompt: None,
+            listing: Vec::new(),
             hidden: Vec::new(),
             drafts: HashMap::new(),
+            prompt_drafts: HashMap::new(),
             calling: None,
             last_call: None,
             asking: None,
@@ -188,6 +239,46 @@ impl McpModel {
         }
     }
 
+    /// The resources the open session listed, or why there are none.
+    pub fn resources(&self) -> &McpListing<McpResource> {
+        &self.resources
+    }
+
+    /// The prompts the open session listed, or why there are none.
+    pub fn prompts(&self) -> &McpListing<McpPrompt> {
+        &self.prompts
+    }
+
+    /// The selected resource's URI.
+    pub fn selected_resource(&self) -> Option<&str> {
+        self.selected_resource.as_deref()
+    }
+
+    /// Selects the resource at `uri`; ignored unless the session listed it.
+    pub fn select_resource(&mut self, uri: &str, cx: &mut Context<Self>) {
+        let listed =
+            matches!(&self.resources, McpListing::Listed(r) if r.iter().any(|r| r.uri == uri));
+        if listed && self.selected_resource.as_deref() != Some(uri) {
+            self.selected_resource = Some(uri.to_owned());
+            cx.notify();
+        }
+    }
+
+    /// The selected prompt's name.
+    pub fn selected_prompt(&self) -> Option<&str> {
+        self.selected_prompt.as_deref()
+    }
+
+    /// Selects the prompt `name`; ignored unless the session listed it.
+    pub fn select_prompt(&mut self, name: &str, cx: &mut Context<Self>) {
+        let listed =
+            matches!(&self.prompts, McpListing::Listed(p) if p.iter().any(|p| p.name == name));
+        if listed && self.selected_prompt.as_deref() != Some(name) {
+            self.selected_prompt = Some(name.to_owned());
+            cx.notify();
+        }
+    }
+
     /// The log of the tab's current session.
     pub fn log(&self) -> &McpTabLog {
         &self.log
@@ -222,7 +313,28 @@ impl McpModel {
         }
     }
 
-    /// Whether a tool call is in flight.
+    /// The draft of argument `arg` of prompt `prompt`; empty when untouched.
+    pub fn prompt_arg(&self, prompt: &str, arg: &str) -> String {
+        let key = (prompt.to_owned(), arg.to_owned());
+        self.prompt_drafts.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// Keeps `text` as the draft of argument `arg` of prompt `prompt`.
+    pub fn set_prompt_arg(
+        &mut self,
+        prompt: &str,
+        arg: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (prompt.to_owned(), arg.to_owned());
+        if self.prompt_drafts.get(&key) != Some(&text) {
+            self.prompt_drafts.insert(key, text);
+            cx.notify();
+        }
+    }
+
+    /// Whether a tool call, read or get is in flight.
     pub fn is_calling(&self) -> bool {
         self.calling.is_some()
     }
@@ -263,6 +375,93 @@ impl McpModel {
         true
     }
 
+    /// The open session, while nothing else is in flight.
+    fn idle_session(&self) -> Option<Arc<McpSession>> {
+        let idle = self.phase == McpPhase::Open && self.calling.is_none();
+        self.session.clone().filter(|_| idle)
+    }
+
+    /// Reads the selected resource; false, doing nothing, unless Open with one selected and no
+    /// request in flight.
+    pub fn read_resource(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(session), Some(uri)) = (self.idle_session(), self.selected_resource.clone())
+        else {
+            return false;
+        };
+        if !matches!(&self.resources, McpListing::Listed(r) if r.iter().any(|r| r.uri == uri)) {
+            return false;
+        }
+        let secrets = derived_secrets(&self.hidden);
+        let attempt = self.attempt;
+        let target = uri.clone();
+        let work = tokio_bridge::spawn(cx, async move { session.read_resource(&target).await });
+        self.calling = Some(cx.spawn(async move |this, cx| {
+            let subject = McpSubject::Resource(uri);
+            let outcome = match work.await {
+                Ok(Ok(content)) => McpCallOutcome::Done {
+                    subject,
+                    is_error: false,
+                    blocks: content_blocks(&content, &secrets),
+                },
+                Ok(Err(e)) => failed_outcome(subject, &e.to_string(), &secrets),
+                Err(e) => failed_outcome(subject, &e.to_string(), &secrets),
+            };
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+        }));
+        cx.notify();
+        true
+    }
+
+    /// Gets the selected prompt with its drafts; false, doing nothing, unless Open with one
+    /// selected and no request in flight. A blank required argument records a Failed outcome
+    /// at once and sends nothing.
+    pub fn get_prompt(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
+        let (Some(session), Some(name)) = (self.idle_session(), self.selected_prompt.clone())
+        else {
+            return false;
+        };
+        let McpListing::Listed(prompts) = &self.prompts else {
+            return false;
+        };
+        let Some(prompt) = prompts.iter().find(|p| p.name == name) else {
+            return false;
+        };
+        // Arguments go in the prompt's own order; a blank optional one is left out.
+        let mut args = Vec::new();
+        let mut missing = None;
+        for arg in &prompt.arguments {
+            let draft = self.prompt_arg(&name, &arg.name);
+            if !draft.trim().is_empty() {
+                args.push((arg.name.clone(), draft));
+            } else if arg.required {
+                missing = Some(format!("{} is required", arg.name));
+                break;
+            }
+        }
+        let attempt = self.attempt;
+        if let Some(message) = missing {
+            let subject = McpSubject::Prompt(name);
+            self.finish_call(attempt, McpCallOutcome::Failed { subject, message }, cx);
+            return true;
+        }
+        let job = PromptJob {
+            root: root.to_path_buf(),
+            item,
+            session,
+            name,
+            args,
+            hidden: self.hidden.clone(),
+        };
+        self.calling = Some(cx.spawn(async move |this, cx| {
+            let Some(outcome) = run_prompt(&this, job, cx).await else {
+                return;
+            };
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+        }));
+        cx.notify();
+        true
+    }
+
     /// Records a call's outcome unless the attempt it ran on has since been replaced.
     fn finish_call(&mut self, attempt: u64, outcome: McpCallOutcome, cx: &mut Context<Self>) {
         if attempt != self.attempt {
@@ -289,6 +488,9 @@ impl McpModel {
         self.calling = None;
         self.tools.clear();
         self.tools_error = None;
+        self.listing.clear();
+        self.resources = McpListing::Unlisted;
+        self.prompts = McpListing::Unlisted;
         self.hidden.clear();
         self.notice = None;
         self.log.restart();
@@ -349,6 +551,7 @@ impl McpModel {
             }
             McpPhase::Open => {
                 self.calling = None;
+                self.abandon_lists();
                 self.phase = McpPhase::Closing;
                 if let Some(session) = self.session.clone() {
                     close_detached(session, cx);
@@ -475,11 +678,81 @@ impl McpModel {
                 }
                 self.session = Some(Arc::clone(&session));
                 self.phase = McpPhase::Open;
+                self.start_lists(&session, attempt, cx);
                 self.pump =
                     Some(cx.spawn(async move |this, cx| pump(this, session, attempt, cx).await));
             }
         }
         cx.notify();
+    }
+
+    /// Lists the resources and prompts the server declares, each in its own task so a slow or
+    /// failing list holds up neither the tools nor the other list. Undeclared lists send nothing.
+    fn start_lists(&mut self, session: &Arc<McpSession>, attempt: u64, cx: &mut Context<Self>) {
+        let offers = session.server_info().offers;
+        self.resources = if offers.resources {
+            let s = Arc::clone(session);
+            let work = tokio_bridge::spawn(cx, async move { s.list_resources().await });
+            self.listing.push(cx.spawn(async move |this, cx| {
+                let listing = listing_of(work.await);
+                let _ = this.update(cx, |m, cx| m.finish_resources(attempt, listing, cx));
+            }));
+            McpListing::Listing
+        } else {
+            McpListing::NotOffered
+        };
+        self.prompts = if offers.prompts {
+            let s = Arc::clone(session);
+            let work = tokio_bridge::spawn(cx, async move { s.list_prompts().await });
+            self.listing.push(cx.spawn(async move |this, cx| {
+                let listing = listing_of(work.await);
+                let _ = this.update(cx, |m, cx| m.finish_prompts(attempt, listing, cx));
+            }));
+            McpListing::Listing
+        } else {
+            McpListing::NotOffered
+        };
+    }
+
+    /// Records the resource listing of the current open attempt, keeping the selection while
+    /// the server still lists it.
+    fn finish_resources(
+        &mut self,
+        attempt: u64,
+        listing: McpListing<McpResource>,
+        cx: &mut Context<Self>,
+    ) {
+        if attempt != self.attempt || self.phase != McpPhase::Open {
+            return;
+        }
+        let uris = listed_keys(&listing, |r| &r.uri);
+        self.selected_resource = keep_or_first(self.selected_resource.take(), &uris);
+        self.resources = listing;
+        cx.notify();
+    }
+
+    /// Records the prompt listing of the current open attempt, keeping the selection while
+    /// the server still lists it.
+    fn finish_prompts(
+        &mut self,
+        attempt: u64,
+        listing: McpListing<McpPrompt>,
+        cx: &mut Context<Self>,
+    ) {
+        if attempt != self.attempt || self.phase != McpPhase::Open {
+            return;
+        }
+        let names = listed_keys(&listing, |p| &p.name);
+        self.selected_prompt = keep_or_first(self.selected_prompt.take(), &names);
+        self.prompts = listing;
+        cx.notify();
+    }
+
+    /// Drops the listings in flight; a list shown already stays, as the tools do.
+    fn abandon_lists(&mut self) {
+        self.listing.clear();
+        self.resources.abandon();
+        self.prompts.abandon();
     }
 
     /// Adds a batch of the current session's events to the log; true when it ended the session.
@@ -492,6 +765,7 @@ impl McpModel {
         if closed {
             self.phase = McpPhase::Closed;
             self.session = None;
+            self.abandon_lists();
         }
         cx.notify();
         closed
@@ -507,6 +781,32 @@ impl Drop for McpModel {
             session.kill();
         }
     }
+}
+
+/// A list call's result as a listing: -32601 means the server does not offer it.
+fn listing_of<T, E: std::fmt::Display>(
+    result: Result<Result<Vec<T>, McpError>, E>,
+) -> McpListing<T> {
+    match result {
+        Ok(Ok(items)) => McpListing::Listed(items),
+        Ok(Err(McpError::Server { code: -32601, .. })) => McpListing::NotOffered,
+        Ok(Err(e)) => McpListing::Failed(e.to_string()),
+        Err(e) => McpListing::Failed(e.to_string()),
+    }
+}
+
+/// The keys of a listing's items, in order; empty unless it is Listed.
+fn listed_keys<T>(listing: &McpListing<T>, key: impl Fn(&T) -> &String) -> Vec<String> {
+    match listing {
+        McpListing::Listed(items) => items.iter().map(|i| key(i).clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `kept` while it is still among `keys`, else the first key.
+fn keep_or_first(kept: Option<String>, keys: &[String]) -> Option<String> {
+    kept.filter(|k| keys.contains(k))
+        .or_else(|| keys.first().cloned())
 }
 
 /// Whether two collection paths name the same folder, compared as written when either
@@ -692,20 +992,15 @@ async fn run_call(
         text,
         mut hidden,
     } = job;
-    let failed = |message: String, secrets: &[NamedSecret]| McpCallOutcome::Failed {
-        tool: tool.clone(),
-        message: replace_secrets(&message, secrets),
+    let subject = McpSubject::Tool(tool.clone());
+    let failed = |message: String, secrets: &[NamedSecret]| {
+        failed_outcome(subject.clone(), &message, secrets)
     };
-    let prepared = match prepare(this, &root, item, cx).await? {
-        Ok(prepared) => prepared,
+    let (file, context) = match resolve(this, &root, item, cx).await? {
+        Ok(resolved) => resolved,
         Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
     };
-    let context = this
-        .update(cx, |_, cx| {
-            settings::with_send_settings(&prepared.context, cx)
-        })
-        .ok()?;
-    let outgoing = match apinata_core::mcp_call_text(&prepared.file, &context, &tool, &text) {
+    let outgoing = match apinata_core::mcp_call_text(&file, &context, &tool, &text) {
         Ok(outgoing) => outgoing,
         Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
     };
@@ -715,13 +1010,93 @@ async fn run_call(
         cx.update(|cx| tokio_bridge::spawn(cx, async move { session.call(&outgoing).await }));
     Some(match work.await {
         Ok(Ok(result)) => McpCallOutcome::Done {
-            tool: tool.clone(),
+            subject: subject.clone(),
             is_error: result.is_error,
             blocks: result_blocks(&result, &secrets),
         },
         Ok(Err(e)) => failed(e.to_string(), &secrets),
         Err(e) => failed(e.to_string(), &secrets),
     })
+}
+
+/// One prompt get's inputs, taken from the model when the get starts.
+struct PromptJob {
+    root: PathBuf,
+    item: ItemPath,
+    session: Arc<McpSession>,
+    name: String,
+    args: Vec<(String, String)>,
+    hidden: Vec<String>,
+}
+
+/// Resolves the argument drafts against the item's current variables, then gets the prompt on
+/// the tokio runtime, masking as `run_call` does. `None` when the model went away meanwhile.
+async fn run_prompt(
+    this: &WeakEntity<McpModel>,
+    job: PromptJob,
+    cx: &mut AsyncApp,
+) -> Option<McpCallOutcome> {
+    let PromptJob {
+        root,
+        item,
+        session,
+        name,
+        args,
+        mut hidden,
+    } = job;
+    let subject = McpSubject::Prompt(name.clone());
+    let failed = |message: String, secrets: &[NamedSecret]| {
+        failed_outcome(subject.clone(), &message, secrets)
+    };
+    let (file, context) = match resolve(this, &root, item, cx).await? {
+        Ok(resolved) => resolved,
+        Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
+    };
+    let call = match apinata_core::mcp_prompt(&file, &context, &name, &args) {
+        Ok(call) => call,
+        Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
+    };
+    hidden.extend(call.hidden().iter().cloned());
+    let secrets = derived_secrets(&hidden);
+    let work =
+        cx.update(|cx| tokio_bridge::spawn(cx, async move { session.get_prompt(&call).await }));
+    Some(match work.await {
+        Ok(Ok(result)) => McpCallOutcome::Done {
+            subject: subject.clone(),
+            is_error: false,
+            blocks: prompt_blocks(&result, &secrets),
+        },
+        Ok(Err(e)) => failed(e.to_string(), &secrets),
+        Err(e) => failed(e.to_string(), &secrets),
+    })
+}
+
+/// A Failed outcome for `subject` with `message` masked.
+fn failed_outcome(subject: McpSubject, message: &str, secrets: &[NamedSecret]) -> McpCallOutcome {
+    McpCallOutcome::Failed {
+        subject,
+        message: replace_secrets(message, secrets),
+    }
+}
+
+/// `item`'s current draft with its variables and the app's send settings. The outer `None`
+/// means the model went away.
+async fn resolve(
+    this: &WeakEntity<McpModel>,
+    root: &Path,
+    item: ItemPath,
+    cx: &mut AsyncApp,
+) -> Option<Result<(apinata_core::RequestFile, apinata_core::VarContext), String>> {
+    let prepared = match prepare(this, root, item, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return Some(Err(message)),
+    };
+    let context = this
+        .update(cx, |_, cx| {
+            settings::with_send_settings(&prepared.context, cx)
+        })
+        .ok()?;
+    Some(Ok((prepared.file, context)))
 }
 
 /// Asks the collection's actor for `item`'s current draft and its variables. The outer `None`
@@ -778,5 +1153,32 @@ async fn pump(
 fn close_detached(session: Arc<McpSession>, cx: &mut Context<McpModel>) {
     if tokio_bridge::is_running(cx) {
         tokio_bridge::spawn(cx, async move { session.close().await }).detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_or_first;
+
+    fn keys(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn keep_or_first_keeps_a_selection_still_listed_past_the_first() {
+        let kept = keep_or_first(Some("b".to_owned()), &keys(&["a", "b", "c"]));
+        assert_eq!(kept.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn keep_or_first_falls_back_to_the_first_when_the_selection_is_gone() {
+        let kept = keep_or_first(Some("gone".to_owned()), &keys(&["a", "b"]));
+        assert_eq!(kept.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn keep_or_first_clears_when_the_list_is_empty() {
+        assert_eq!(keep_or_first(Some("a".to_owned()), &[]), None);
+        assert_eq!(keep_or_first(None, &[]), None);
     }
 }

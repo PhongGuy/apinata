@@ -1,7 +1,10 @@
-//! A tool call's result as labelled text blocks, with any echoed secret masked.
+//! A tool result, a read resource or a got prompt as labelled text blocks, with any echoed
+//! secret masked.
 
 use apinata_core::json_text::reindent_json;
-use apinata_core::{McpCallResult, McpContent, NamedSecret, replace_secrets};
+use apinata_core::{
+    McpCallResult, McpContent, McpPromptResult, McpRole, NamedSecret, replace_secrets,
+};
 
 use crate::body_text::format_size;
 
@@ -16,18 +19,47 @@ pub struct ResultBlock {
 
 /// The result's content blocks in order, then its structured content, each masked by `secrets`.
 pub fn result_blocks(result: &McpCallResult, secrets: &[NamedSecret]) -> Vec<ResultBlock> {
-    let mut blocks: Vec<(String, String)> = result.content.iter().map(block).collect();
+    let mut blocks = content_blocks(&result.content, secrets);
     if let Some(json) = &result.structured_json {
         let body = reindent_json(json).unwrap_or_else(|| json.clone());
-        blocks.push(("Structured content".to_owned(), body));
+        blocks.push(masked("Structured content".to_owned(), body, secrets));
     }
     blocks
-        .into_iter()
-        .map(|(label, body)| ResultBlock {
-            label: replace_secrets(&label, secrets),
-            body: replace_secrets(&body, secrets),
+}
+
+/// Each content block in order, masked by `secrets`.
+pub fn content_blocks(content: &[McpContent], secrets: &[NamedSecret]) -> Vec<ResultBlock> {
+    content
+        .iter()
+        .map(|c| {
+            let (label, body) = block(c);
+            masked(label, body, secrets)
         })
         .collect()
+}
+
+/// The prompt's description, if any, then each message labelled by its role and kind, all
+/// masked by `secrets`.
+pub fn prompt_blocks(result: &McpPromptResult, secrets: &[NamedSecret]) -> Vec<ResultBlock> {
+    let description =
+        (result.description.clone()).map(|d| masked("Description".to_owned(), d, secrets));
+    let messages = result.messages.iter().map(|m| {
+        let role = match m.role {
+            McpRole::User => "User",
+            McpRole::Assistant => "Assistant",
+            _ => "Message",
+        };
+        let (label, body) = block(&m.content);
+        masked(format!("{role} · {label}"), body, secrets)
+    });
+    description.into_iter().chain(messages).collect()
+}
+
+fn masked(label: String, body: String, secrets: &[NamedSecret]) -> ResultBlock {
+    ResultBlock {
+        label: replace_secrets(&label, secrets),
+        body: replace_secrets(&body, secrets),
+    }
 }
 
 fn block(content: &McpContent) -> (String, String) {

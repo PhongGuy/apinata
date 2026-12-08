@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
-use rmcp::model::CallToolRequestParams;
-use rmcp::service::{Peer, RunningService, ServiceError};
+use rmcp::model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams};
+use rmcp::service::{ClientCacheConfig, Peer, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt as _};
@@ -19,11 +19,12 @@ use super::client::{
 };
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::launch::{McpLaunch, process_key};
-use super::outgoing::McpOutgoing;
+use super::outgoing::{McpOutgoing, McpPromptCall};
 use super::target::McpTarget;
 use super::types::{
-    McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
-    call_result_from, prompt_from, resource_from, tool_from,
+    McpCallResult, McpContent, McpError, McpOffers, McpOptions, McpPrompt, McpPromptResult,
+    McpResource, McpServerInfo, McpTool, call_result_from, prompt_from, prompt_result_from,
+    resource_contents_from, resource_from, tool_from,
 };
 use crate::execute::{ExecError, Executor};
 
@@ -108,6 +109,35 @@ impl McpSession {
             .request(self.peer.list_all_prompts_with_max_pages(MAX_PAGES))
             .await?;
         Ok(list.items.into_iter().map(prompt_from).collect())
+    }
+
+    /// The contents of `uri`, each as [`McpContent::Resource`]; fails as
+    /// [`McpSession::list_tools`] does.
+    pub async fn read_resource(&self, uri: &str) -> Result<Vec<McpContent>, McpError> {
+        let params = ReadResourceRequestParams::new(uri);
+        let result = self.request(self.peer.read_resource(params)).await?;
+        Ok(result
+            .contents
+            .into_iter()
+            .map(resource_contents_from)
+            .collect())
+    }
+
+    /// Gets a resolved prompt after teaching the log its hidden values, so the sent row is
+    /// masked; fails as [`McpSession::list_tools`] does.
+    pub async fn get_prompt(&self, prompt: &McpPromptCall) -> Result<McpPromptResult, McpError> {
+        self.log.learn(prompt.hidden());
+        let mut params = GetPromptRequestParams::new(prompt.name());
+        if !prompt.args().is_empty() {
+            let map = prompt
+                .args()
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                .collect();
+            params = params.with_arguments(map);
+        }
+        let result = self.request(self.peer.get_prompt(params)).await?;
+        Ok(prompt_result_from(result))
     }
 
     /// Calls `name` with `args_json`, a JSON object or blank for none, within the call timeout.
@@ -309,6 +339,7 @@ impl Executor {
                 }
             },
         };
+        no_cache(&service).await;
         Ok(McpSession::started(service, target, log, None))
     }
 }
@@ -363,7 +394,17 @@ async fn connect_stdio(
             });
         }
     };
+    no_cache(&service).await;
     Ok(McpSession::started(service, target, log, Some(guard)))
+}
+
+/// Turns off rmcp's response cache, which would answer a list or read from a stale copy and
+/// hide what the server says now.
+async fn no_cache(service: &RunningService<RoleClient, Refuser>) {
+    service
+        .peer()
+        .set_response_cache_config(ClientCacheConfig::disabled())
+        .await;
 }
 
 impl McpSession {
@@ -380,6 +421,12 @@ impl McpSession {
                     Some(i) => (i.name.clone(), i.version.clone(), i.title.clone()),
                     None => (String::new(), String::new(), None),
                 };
+                let caps = &peer.capabilities;
+                let offers = McpOffers::new(
+                    caps.tools.is_some(),
+                    caps.resources.is_some(),
+                    caps.prompts.is_some(),
+                );
                 McpServerInfo::new(
                     name,
                     version,
@@ -387,6 +434,7 @@ impl McpSession {
                     peer.protocol_version.to_string(),
                     peer.instructions.clone(),
                 )
+                .with_offers(offers)
             }
             None => McpServerInfo::new(String::new(), String::new(), None, String::new(), None),
         };

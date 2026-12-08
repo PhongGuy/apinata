@@ -300,12 +300,12 @@ pub use load::{
 };
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};
 pub use mcp::launch::{LaunchConsent, McpEnvVar, McpLaunch};
-pub use mcp::outgoing::{McpOutgoing, mcp_call, mcp_call_text};
+pub use mcp::outgoing::{McpOutgoing, McpPromptCall, mcp_call, mcp_call_text, mcp_prompt};
 pub use mcp::session::McpSession;
 pub use mcp::target::{McpTarget, prepare_mcp};
 pub use mcp::types::{
-    McpCallResult, McpContent, McpError, McpOptions, McpPrompt, McpPromptArgument, McpResource,
-    McpServerInfo, McpTool,
+    McpCallResult, McpContent, McpError, McpOffers, McpOptions, McpPrompt, McpPromptArgument,
+    McpPromptMessage, McpPromptResult, McpResource, McpRole, McpServerInfo, McpTool,
 };
 pub use mcp_edit::{McpCall, McpSettings, McpTransport};
 pub use method::{InvalidMethod, normalize_method};

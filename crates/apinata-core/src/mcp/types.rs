@@ -3,7 +3,9 @@
 //! Nothing here exposes rmcp or serde: the public types hold plain strings, with JSON kept as
 //! compact text, and the conversions from rmcp's model are crate-private.
 
-use rmcp::model::{CallToolResult, ContentBlock, Prompt, Resource, ResourceContents, Tool};
+use rmcp::model::{
+    CallToolResult, ContentBlock, GetPromptResult, Prompt, Resource, ResourceContents, Role, Tool,
+};
 
 use crate::ExecError;
 use crate::mcp::launch::LaunchConsent;
@@ -65,6 +67,32 @@ pub struct McpServerInfo {
     pub protocol_version: String,
     /// The server's usage instructions, if it gave any.
     pub instructions: Option<String>,
+    /// Which lists the server declared in its capabilities.
+    pub offers: McpOffers,
+}
+
+/// Which lists the server declared in its capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpOffers {
+    /// The server declared tools.
+    pub tools: bool,
+    /// The server declared resources.
+    pub resources: bool,
+    /// The server declared prompts.
+    pub prompts: bool,
+}
+
+impl McpOffers {
+    /// Offers with each flag given.
+    #[must_use]
+    pub fn new(tools: bool, resources: bool, prompts: bool) -> McpOffers {
+        McpOffers {
+            tools,
+            resources,
+            prompts,
+        }
+    }
 }
 
 /// A tool the server offers.
@@ -179,9 +207,39 @@ pub struct McpCallResult {
     pub structured_json: Option<String>,
 }
 
+/// Who a prompt message speaks as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpRole {
+    /// The person or client asking.
+    User,
+    /// The model answering.
+    Assistant,
+}
+
+/// One message of a prompt the server returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpPromptMessage {
+    /// Who the message speaks as.
+    pub role: McpRole,
+    /// The message's single block.
+    pub content: McpContent,
+}
+
+/// What getting a prompt returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpPromptResult {
+    /// The server's description of the prompt, if it gave one.
+    pub description: Option<String>,
+    /// The prompt's messages, in order.
+    pub messages: Vec<McpPromptMessage>,
+}
+
 // The data types are non-exhaustive, so other crates build them through these.
 impl McpServerInfo {
-    /// Server info with every field given.
+    /// Server info with every field given; `offers` default to all true.
     #[must_use]
     pub fn new(
         name: String,
@@ -196,7 +254,14 @@ impl McpServerInfo {
             title,
             protocol_version,
             instructions,
+            offers: McpOffers::new(true, true, true),
         }
+    }
+
+    /// The same info with the server's declared `offers`.
+    #[must_use]
+    pub fn with_offers(self, offers: McpOffers) -> McpServerInfo {
+        McpServerInfo { offers, ..self }
     }
 }
 
@@ -276,6 +341,25 @@ impl McpCallResult {
             is_error,
             content,
             structured_json,
+        }
+    }
+}
+
+impl McpPromptMessage {
+    /// A prompt message with every field given.
+    #[must_use]
+    pub fn new(role: McpRole, content: McpContent) -> McpPromptMessage {
+        McpPromptMessage { role, content }
+    }
+}
+
+impl McpPromptResult {
+    /// A prompt result with every field given.
+    #[must_use]
+    pub fn new(description: Option<String>, messages: Vec<McpPromptMessage>) -> McpPromptResult {
+        McpPromptResult {
+            description,
+            messages,
         }
     }
 }
@@ -426,29 +510,51 @@ pub(crate) fn content_from(block: ContentBlock) -> McpContent {
             mime_type: a.mime_type,
             data: a.data,
         },
-        ContentBlock::Resource(embedded) => match embedded.resource {
-            ResourceContents::TextResourceContents {
-                uri,
-                mime_type,
-                text,
-                ..
-            } => McpContent::Resource {
-                uri,
-                mime_type,
-                text: Some(text),
-            },
-            ResourceContents::BlobResourceContents { uri, mime_type, .. } => McpContent::Resource {
-                uri,
-                mime_type,
-                text: None,
-            },
-            unknown => other(&unknown, "resource"),
-        },
+        ContentBlock::Resource(embedded) => resource_contents_from(embedded.resource),
         ContentBlock::ResourceLink(link) => McpContent::ResourceLink {
             uri: link.uri,
             name: link.name,
         },
         unknown => other(&unknown, "unknown"),
+    }
+}
+
+/// One resource's contents; a blob keeps its URI and type but no text.
+pub(crate) fn resource_contents_from(contents: ResourceContents) -> McpContent {
+    match contents {
+        ResourceContents::TextResourceContents {
+            uri,
+            mime_type,
+            text,
+            ..
+        } => McpContent::Resource {
+            uri,
+            mime_type,
+            text: Some(text),
+        },
+        ResourceContents::BlobResourceContents { uri, mime_type, .. } => McpContent::Resource {
+            uri,
+            mime_type,
+            text: None,
+        },
+        unknown => other(&unknown, "resource"),
+    }
+}
+
+pub(crate) fn prompt_result_from(result: GetPromptResult) -> McpPromptResult {
+    McpPromptResult {
+        description: result.description,
+        messages: result
+            .messages
+            .into_iter()
+            .map(|m| McpPromptMessage {
+                role: match m.role {
+                    Role::User => McpRole::User,
+                    Role::Assistant => McpRole::Assistant,
+                },
+                content: content_from(m.content),
+            })
+            .collect(),
     }
 }
 

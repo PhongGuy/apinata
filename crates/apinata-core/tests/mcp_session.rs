@@ -158,14 +158,10 @@ async fn the_lists_come_back_whole() {
 
     let prompts = s.list_prompts().await.expect("prompts");
     assert_eq!(prompts[0].name, "summarise");
-    assert_eq!(prompts[0].arguments.len(), 1);
-    assert_eq!(
-        (
-            prompts[0].arguments[0].name.as_str(),
-            prompts[0].arguments[0].required
-        ),
-        ("topic", true)
-    );
+    let args: Vec<_> = (prompts[0].arguments.iter())
+        .map(|a| (a.name.as_str(), a.required))
+        .collect();
+    assert_eq!(args, [("topic", true), ("style", false)]);
 }
 
 #[tokio::test]
@@ -210,6 +206,7 @@ async fn close_ends_the_session_once_and_later_requests_fail() {
 async fn a_server_that_pages_forever_is_cut_off_at_100_pages() {
     let server = mcp_server(McpScript {
         endless_pages: true,
+        ..Default::default()
     })
     .await;
     let s = open(&http_item(&server.url, "", "")).await;

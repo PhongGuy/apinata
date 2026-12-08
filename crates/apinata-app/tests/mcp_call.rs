@@ -3,7 +3,7 @@
 use crate::mcp_connect::{Live, connect, live, phase, wait_open};
 use crate::support::*;
 
-use apinata_app::mcp_model::{McpCallOutcome, McpPhase};
+use apinata_app::mcp_model::{McpCallOutcome, McpPhase, McpSubject};
 use apinata_app::mcp_result::ResultBlock;
 use apinata_core::McpEventKind;
 use gpui_kit::TestAppContext;
@@ -46,11 +46,11 @@ fn a_call_shows_the_result_as_blocks(cx: &mut TestAppContext) {
     let l = opened(cx);
     match call(cx, &l, "add", "{\"a\": 1, \"b\": 2}") {
         McpCallOutcome::Done {
-            tool,
+            subject,
             is_error,
             blocks,
         } => {
-            assert_eq!((tool.as_str(), is_error), ("add", false));
+            assert_eq!((subject, is_error), (McpSubject::Tool("add".into()), false));
             assert_eq!(
                 blocks[0],
                 ResultBlock {
@@ -85,10 +85,10 @@ fn a_tool_error_is_a_result_marked_as_an_error(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_bad_draft_sends_nothing_and_keeps_the_session(cx: &mut TestAppContext) {
     let l = opened(cx);
-    let McpCallOutcome::Failed { tool, .. } = call(cx, &l, "add", "[1, 2]") else {
+    let McpCallOutcome::Failed { subject, .. } = call(cx, &l, "add", "[1, 2]") else {
         panic!("arguments that are not an object fail");
     };
-    assert_eq!(tool, "add");
+    assert_eq!(subject, McpSubject::Tool("add".into()));
     let McpCallOutcome::Failed { message, .. } = call(cx, &l, "add", "{\"a\": {{missing_num}}}")
     else {
         panic!("an undefined variable fails");
@@ -105,10 +105,10 @@ fn a_timed_out_call_fails_and_the_next_one_runs(cx: &mut TestAppContext) {
     assert!(!start(cx, &l, "add", "{}"), "one call at a time");
     wait_real(cx, |cx| l.model.read_with(cx, |m, _| !m.is_calling()));
     let outcome = l.model.read_with(cx, |m, _| m.last_call().cloned());
-    let Some(McpCallOutcome::Failed { tool, message }) = outcome else {
+    let Some(McpCallOutcome::Failed { subject, message }) = outcome else {
         panic!("{outcome:?}");
     };
-    assert_eq!(tool, "slow");
+    assert_eq!(subject, McpSubject::Tool("slow".into()));
     assert!(message.contains("2000 ms"), "{message}");
     assert_eq!(phase(cx, &l.model), McpPhase::Open);
     assert!(matches!(
