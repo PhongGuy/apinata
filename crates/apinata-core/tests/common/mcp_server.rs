@@ -37,6 +37,8 @@ pub struct McpSeen {
 pub struct McpScript {
     /// `tools/list` always returns a next cursor, so a client pages forever.
     pub endless_pages: bool,
+    /// Every list fails, quoting the request's URI and `x-key` header.
+    pub lists_echo: bool,
     /// Declare only the tools capability.
     pub tools_only: bool,
     /// `prompts/list` fails with -32603.
@@ -86,6 +88,16 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+/// A list error that quotes the request's URI and `x-key` header back.
+fn echoed(context: &RequestContext<RoleServer>) -> ErrorData {
+    let parts = context.extensions.get::<hyper::http::request::Parts>();
+    let uri = parts.map(|p| p.uri.to_string()).unwrap_or_default();
+    let key = (parts.and_then(|p| p.headers.get("x-key")))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("none");
+    ErrorData::internal_error(format!("cannot list for {uri} with key {key}"), None)
+}
+
 /// The JSON-RPC error code a server-to-client request came back with, or `ok`.
 async fn ask(context: &RequestContext<RoleServer>, request: Value) -> String {
     let request: ServerRequest = serde_json::from_value(request).expect("a server request");
@@ -126,8 +138,11 @@ impl ServerHandler for Fixture {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        if self.script.lists_echo {
+            return Err(echoed(&context));
+        }
         let mut page = ListToolsResult::with_all_items(tools());
         if self.script.endless_pages {
             page.next_cursor = Some("more".to_owned());
@@ -138,8 +153,11 @@ impl ServerHandler for Fixture {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        if self.script.lists_echo {
+            return Err(echoed(&context));
+        }
         if self.script.resources_missing {
             return Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
@@ -155,8 +173,11 @@ impl ServerHandler for Fixture {
     async fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
+        if self.script.lists_echo {
+            return Err(echoed(&context));
+        }
         if self.script.prompts_fail {
             return Err(ErrorData::internal_error("prompts are broken", None));
         }
