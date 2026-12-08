@@ -105,6 +105,19 @@ pub(crate) struct ChildGuard {
     child: Box<dyn ChildWrapper>,
     stderr: Option<JoinHandle<()>>,
     tail: StderrTail,
+    /// The leader's status once reaped. Past that its process group id is free for reuse, so
+    /// where the exit can be seen before the reap, nothing is signalled after it.
+    reaped: Option<ExitStatus>,
+    /// Every group signal and the reap, in order, so tests can see what followed the reap.
+    #[cfg(test)]
+    events: Arc<std::sync::Mutex<Vec<GuardEvent>>>,
+}
+
+/// What the guard did to its child, recorded only in tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuardEvent {
+    Signal,
+    Reap,
 }
 
 impl ChildGuard {
@@ -112,7 +125,7 @@ impl ChildGuard {
     pub(crate) async fn exit_status(&mut self, within: Duration) -> Option<ExitStatus> {
         let deadline = Instant::now() + within;
         loop {
-            match self.child.try_wait() {
+            match self.poll_exit() {
                 Ok(Some(status)) => return Some(status),
                 Ok(None) if Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -139,17 +152,75 @@ impl ChildGuard {
     /// helpers it left behind die too, and waits up to `GRACE` more for it to go.
     pub(crate) async fn shutdown(mut self) {
         let _ = self.exit_status(GRACE).await;
-        let _ = self.child.start_kill();
+        self.kill_group();
         let _ = self.exit_status(GRACE).await;
     }
+
+    /// The leader's exit status, reaping it if it has ended. On Linux the exit is seen first
+    /// without a reap, so the group is killed while the zombie leader still pins its id; the
+    /// reap goes through the inner child, so its kill-on-drop knows the child is gone.
+    fn poll_exit(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        if let Some(status) = self.reaped {
+            return Ok(Some(status));
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let status = match self.child.id() {
+            Some(pid) if !leader_exited(pid)? => return Ok(None),
+            Some(_) => {
+                self.kill_group();
+                self.child.inner_mut().try_wait()?
+            }
+            None => self.child.try_wait()?,
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let status = self.child.try_wait()?;
+        if let Some(status) = status {
+            self.reaped = Some(status);
+            self.note(GuardEvent::Reap);
+        }
+        Ok(status)
+    }
+
+    /// Kills the child's whole process group (its job object on Windows), except on Linux once
+    /// the leader is reaped, when the group id may already name someone else's group.
+    fn kill_group(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.reaped.is_some() {
+            return;
+        }
+        self.note(GuardEvent::Signal);
+        let _ = self.child.start_kill();
+    }
+
+    #[cfg(test)]
+    fn note(&self, event: GuardEvent) {
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        events.push(event);
+    }
+
+    #[cfg(not(test))]
+    fn note(&self, _event: GuardEvent) {}
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.child.start_kill();
+        self.kill_group();
         if let Some(pump) = &self.stderr {
             pump.abort();
         }
+    }
+}
+
+/// Whether the child `pid` has exited, looked at without reaping it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn leader_exited(pid: u32) -> std::io::Result<bool> {
+    use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).map_err(std::io::Error::other)?);
+    let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+    match waitid(Id::Pid(pid), flags) {
+        Ok(WaitStatus::StillAlive) => Ok(false),
+        Ok(_) => Ok(true),
+        Err(errno) => Err(errno.into()),
     }
 }
 
@@ -191,6 +262,9 @@ pub(crate) fn spawn(
         child,
         stderr: pump,
         tail,
+        reaped: None,
+        #[cfg(test)]
+        events: Arc::default(),
     };
     // All three pipes were asked for, so they are there; the guard still kills the child if not.
     let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
@@ -597,6 +671,82 @@ mod tests {
             "{wrote:?}"
         );
         assert!(wrote.contains("\"ping\""), "{wrote:?}");
+    }
+}
+
+#[cfg(test)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod reap_tests {
+    use super::*;
+    use crate::mcp::event::McpLog;
+    use std::path::Path;
+
+    /// Runs `script` under sh in `cwd`; the transport keeps the child's stdin open.
+    fn sh(script: &str, cwd: &Path) -> (ChildGuard, ChildTransport<ChildStdout, ChildStdin>) {
+        let args = vec!["-c".to_owned(), script.to_owned()];
+        let launch = McpLaunch::new("/bin/sh".to_owned(), args, cwd.to_path_buf(), Vec::new());
+        let (transport, guard) = spawn(&launch, Arc::new(McpLog::new(10, 1 << 16))).unwrap();
+        (guard, transport)
+    }
+
+    /// Whether `pid` still runs: present in /proc and not a zombie.
+    fn running(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .map(|rest| !rest.trim_start().starts_with('Z'))
+            })
+            .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn a_helper_left_behind_dies_when_the_leader_exits() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut guard, _stdin) = sh("sleep 30 & echo $! > helper.pid; exit 0", dir.path());
+        assert!(
+            guard.exit_status(Duration::from_secs(5)).await.is_some(),
+            "the leader exited"
+        );
+        let pid: u32 = std::fs::read_to_string(dir.path().join("helper.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while running(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let survived = running(pid);
+        if survived {
+            // The helper is ours to clean up; it still runs, so its pid is still its own.
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+        assert!(!survived, "the helper outlived its leader");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_signalled_after_the_leader_is_reaped() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (mut guard, _stdin) = sh("exit 0", dir.path());
+        assert!(
+            guard.exit_status(Duration::from_secs(5)).await.is_some(),
+            "the leader exited"
+        );
+        let events = Arc::clone(&guard.events);
+        drop(guard);
+        let events = events.lock().unwrap().clone();
+        let reap = events.iter().position(|e| *e == GuardEvent::Reap);
+        let Some(reap) = reap else {
+            panic!("the leader was never reaped: {events:?}");
+        };
+        assert!(
+            !events[reap..].contains(&GuardEvent::Signal),
+            "a group signal followed the reap: {events:?}"
+        );
     }
 }
 

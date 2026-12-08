@@ -1,16 +1,17 @@
 //! A stdio MCP item's resolved command line, and the keyed digest that pins consent to it.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rand::{TryRngCore, rngs::OsRng};
 
 use crate::digest::hex;
 use crate::digest_key::mac;
 use crate::mcp::target::McpTarget;
-use crate::trust::{TrustError, with_lock, write_atomic};
+use crate::trust::{TrustError, key, with_lock, write_atomic};
 
 /// Domain separation for the launch encoding, so its digest can never match another use of a key.
 pub(crate) const LAUNCH_TAG: &str = "apinata-mcp-launch-v1";
@@ -176,26 +177,80 @@ pub(crate) fn digest(key: &LaunchKey, launch: &McpLaunch) -> String {
 #[non_exhaustive]
 pub struct LaunchConsent {
     fingerprint: String,
+    /// The collection key this consent belongs to, or `None` for the CLI flag, which no
+    /// forget can reach.
+    root: Option<String>,
+    /// The root's revocation generation when the consent was made.
+    generation: u64,
+}
+
+/// Each collection's revocation generation in this process. Forgetting a root's launches bumps
+/// it, which voids every consent made for that root before; other roots are untouched, so
+/// parallel tests never revoke each other.
+static GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn generations() -> std::sync::MutexGuard<'static, HashMap<String, u64>> {
+    GENERATIONS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `root`'s current revocation generation.
+fn generation(root: &str) -> u64 {
+    generations().get(root).copied().unwrap_or(0)
+}
+
+/// Voids every consent made so far for `collection`.
+pub(crate) fn revoke_consents(collection: &Path) {
+    *generations().entry(key(collection)).or_insert(0) += 1;
 }
 
 impl LaunchConsent {
     /// Consent for `target` as typed with `--allow-stdio`; `None` for an HTTP target or when
     /// no random key could be made.
     pub fn from_cli_flag(target: &McpTarget) -> Option<LaunchConsent> {
-        target.launch().and_then(LaunchConsent::approved)
+        let fingerprint = target.launch().and_then(fingerprint)?;
+        Some(LaunchConsent {
+            fingerprint,
+            root: None,
+            generation: 0,
+        })
     }
 
-    /// Consent for a launch the trust file records as approved; `None` without a process key.
-    pub(crate) fn approved(launch: &McpLaunch) -> Option<LaunchConsent> {
-        fingerprint(launch).map(|fingerprint| LaunchConsent { fingerprint })
-    }
-
-    /// Whether this consent covers `target`'s command line exactly; never without a process key.
-    pub(crate) fn matches(&self, target: &McpTarget) -> bool {
+    /// Consent for `target` approved for one run or one session in `collection`, revoked when
+    /// that collection's launches are forgotten; `None` for an HTTP target or without a
+    /// process key.
+    pub fn for_collection(collection: &Path, target: &McpTarget) -> Option<LaunchConsent> {
         target
             .launch()
-            .and_then(fingerprint)
-            .is_some_and(|f| f == self.fingerprint)
+            .and_then(|launch| LaunchConsent::approved(collection, launch))
+    }
+
+    /// Consent for a launch approved in `collection`; `None` without a process key.
+    pub(crate) fn approved(collection: &Path, launch: &McpLaunch) -> Option<LaunchConsent> {
+        let fingerprint = fingerprint(launch)?;
+        let root = key(collection);
+        let generation = generation(&root);
+        Some(LaunchConsent {
+            fingerprint,
+            root: Some(root),
+            generation,
+        })
+    }
+
+    /// Whether this consent covers `target`'s command line exactly and its root's launches
+    /// were not forgotten since; never without a process key.
+    pub(crate) fn matches(&self, target: &McpTarget) -> bool {
+        let current = self
+            .root
+            .as_deref()
+            .is_none_or(|root| generation(root) == self.generation);
+        current
+            && target
+                .launch()
+                .and_then(fingerprint)
+                .is_some_and(|f| f == self.fingerprint)
     }
 }
 
@@ -359,12 +414,37 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    /// Makes this thread's process key source fail until dropped, so a panic still restores
+    /// it. The switch is per thread: hold it across an await only on a current-thread runtime.
+    struct NoRandomness;
+
+    impl NoRandomness {
+        fn on() -> NoRandomness {
+            NO_RANDOMNESS.set(true);
+            NoRandomness
+        }
+    }
+
+    impl Drop for NoRandomness {
+        fn drop(&mut self) {
+            NO_RANDOMNESS.set(false);
+        }
+    }
+
     /// Runs `body` with this thread's process key source failing.
     fn without_randomness<R>(body: impl FnOnce() -> R) -> R {
-        NO_RANDOMNESS.set(true);
-        let out = body();
-        NO_RANDOMNESS.set(false);
-        out
+        let _off = NoRandomness::on();
+        body()
+    }
+
+    #[test]
+    fn a_panic_without_randomness_still_restores_it() {
+        let panicked = std::panic::catch_unwind(|| without_randomness(|| panic!("in the body")));
+        assert!(panicked.is_err(), "the body panicked");
+        assert!(
+            process_key().is_ok(),
+            "randomness stayed off after the panic"
+        );
     }
 
     fn stdio(program: &str) -> McpTarget {
@@ -395,6 +475,27 @@ mod tests {
         without_randomness(|| assert!(trust.launch_consent(dir.path(), &t).is_none()));
     }
 
+    #[test]
+    fn forgetting_launches_revokes_consents_already_handed_out_for_that_root() {
+        let (dir, other) = (
+            tempfile::TempDir::new().unwrap(),
+            tempfile::TempDir::new().unwrap(),
+        );
+        let mut trust = crate::ScriptTrust::empty(dir.path().join("script-trust.json"));
+        let t = stdio("node");
+        trust.approve_launch(dir.path(), &t).unwrap();
+        trust.approve_launch(other.path(), &t).unwrap();
+        let consent = trust.launch_consent(dir.path(), &t).expect("approved");
+        let kept = trust.launch_consent(other.path(), &t).expect("approved");
+        let session = LaunchConsent::for_collection(dir.path(), &t).expect("stdio");
+        let flag = LaunchConsent::from_cli_flag(&t).expect("stdio");
+        trust.forget_launches(dir.path());
+        assert!(!consent.matches(&t), "a trust-file consent outlived forget");
+        assert!(!session.matches(&t), "a session consent outlived forget");
+        assert!(kept.matches(&t), "another root's consent was revoked");
+        assert!(flag.matches(&t), "the flag consent has no root to forget");
+    }
+
     // A missing program would fail as Spawn, so the key error proves the spawn never ran.
     #[tokio::test]
     async fn without_randomness_connect_refuses_before_spawning() {
@@ -402,11 +503,11 @@ mod tests {
         let t = stdio("/nonexistent/apinata-no-such-mcp-server");
         let consent = LaunchConsent::from_cli_flag(&t).expect("stdio");
         let exec = Executor::new(ExecOptions::new()).unwrap();
-        NO_RANDOMNESS.set(true);
+        let off = NoRandomness::on();
         let refused = exec
             .connect_mcp(&t, McpOptions::new().consent(consent))
             .await;
-        NO_RANDOMNESS.set(false);
+        drop(off);
         let Err(err) = refused else {
             panic!("a launch without a process key connected");
         };

@@ -103,6 +103,11 @@ flate2 = { workspace = true, optional = true }
 # `O_NONBLOCK`, so a file is opened without waiting on a pipe and refused from its handle.
 libc = "0.2"
 
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# A safe `waitid` with `WNOWAIT`, to see a child's exit before reaping it; already in the tree
+# through process-wrap. Its `waitid` leaves out Apple, where the guard keeps the plain reap.
+nix = { version = "0.31", default-features = false, features = ["process"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { workspace = true, optional = true }
 

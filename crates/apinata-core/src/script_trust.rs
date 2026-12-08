@@ -4,7 +4,7 @@
 //! reviewed for that, and what those scripts loaded, keyed by canonical collection root.
 
 use crate::file_access::FileAccess;
-use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key};
+use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
 use crate::trust::{TrustError, key, symlink_target, write_atomic};
@@ -554,12 +554,14 @@ impl ScriptTrust {
         self.collections
             .get(&key(collection))
             .is_some_and(|e| e.launches.contains(&digest))
-            .then(|| LaunchConsent::approved(launch))
+            .then(|| LaunchConsent::approved(collection, launch))
             .flatten()
     }
 
-    /// Forgets every approved launch of `collection`; other trust is kept.
+    /// Forgets every approved launch of `collection` and revokes the consents already made
+    /// for it in this process; other trust is kept.
     pub fn forget_launches(&mut self, collection: &Path) {
+        revoke_consents(collection);
         if let Some(entry) = self.collections.get_mut(&key(collection)) {
             entry.launches.clear();
         }
