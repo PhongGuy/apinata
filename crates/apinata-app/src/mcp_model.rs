@@ -1,6 +1,6 @@
 //! A tab's MCP session: the connect attempt with its tool listing, the pump that copies the
-//! session's events into the tab's log, the tools and selection, the per-tool argument drafts
-//! with the one call in flight, and the phase the badge shows.
+//! session's events into the tab's log, the tools, resources and prompts with their selections,
+//! the argument drafts, the one tool call, read or get in flight, and the phase the badge shows.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use crate::mcp_launch::{self, LaunchAnswer, answer_of};
 use crate::mcp_launch_dialog;
 use crate::mcp_launches;
 use crate::mcp_log::McpTabLog;
-use crate::mcp_result::{ResultBlock, result_blocks};
+use crate::mcp_result::{ResultBlock, content_blocks, prompt_blocks, result_blocks};
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
@@ -72,22 +72,33 @@ impl<T> McpListing<T> {
     }
 }
 
-/// How the last tool call ended.
+/// What a finished request was about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpSubject {
+    /// A tool call, by tool name.
+    Tool(String),
+    /// A resource read, by URI.
+    Resource(String),
+    /// A prompt get, by prompt name.
+    Prompt(String),
+}
+
+/// How the last tool call, resource read or prompt get ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpCallOutcome {
     /// The server answered; `is_error` marks a tool that reported its own failure.
     Done {
-        /// The tool that was called.
-        tool: String,
+        /// What was asked for.
+        subject: McpSubject,
         /// Whether the tool reported a failure.
         is_error: bool,
         /// The result's blocks, masked.
         blocks: Vec<ResultBlock>,
     },
-    /// The call never got an answer: a bad draft, a timeout or a broken session.
+    /// The request never got an answer: a bad draft, a timeout or a broken session.
     Failed {
-        /// The tool that was called.
-        tool: String,
+        /// What was asked for.
+        subject: McpSubject,
         /// Why, masked.
         message: String,
     },
@@ -146,6 +157,8 @@ pub struct McpModel {
     hidden: Vec<String>,
     /// Argument text per tool name, as typed.
     drafts: HashMap<String, String>,
+    /// Argument text per prompt and argument name, as typed.
+    prompt_drafts: HashMap<(String, String), String>,
     calling: Option<Task<()>>,
     last_call: Option<McpCallOutcome>,
     /// The window holding the open consent question, closed when the attempt is dropped.
@@ -180,6 +193,7 @@ impl McpModel {
             listing: Vec::new(),
             hidden: Vec::new(),
             drafts: HashMap::new(),
+            prompt_drafts: HashMap::new(),
             calling: None,
             last_call: None,
             asking: None,
@@ -299,7 +313,28 @@ impl McpModel {
         }
     }
 
-    /// Whether a tool call is in flight.
+    /// The draft of argument `arg` of prompt `prompt`; empty when untouched.
+    pub fn prompt_arg(&self, prompt: &str, arg: &str) -> String {
+        let key = (prompt.to_owned(), arg.to_owned());
+        self.prompt_drafts.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// Keeps `text` as the draft of argument `arg` of prompt `prompt`.
+    pub fn set_prompt_arg(
+        &mut self,
+        prompt: &str,
+        arg: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (prompt.to_owned(), arg.to_owned());
+        if self.prompt_drafts.get(&key) != Some(&text) {
+            self.prompt_drafts.insert(key, text);
+            cx.notify();
+        }
+    }
+
+    /// Whether a tool call, read or get is in flight.
     pub fn is_calling(&self) -> bool {
         self.calling.is_some()
     }
@@ -332,6 +367,93 @@ impl McpModel {
                 hidden,
             };
             let Some(outcome) = run_call(&this, call, cx).await else {
+                return;
+            };
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+        }));
+        cx.notify();
+        true
+    }
+
+    /// The open session, while nothing else is in flight.
+    fn idle_session(&self) -> Option<Arc<McpSession>> {
+        let idle = self.phase == McpPhase::Open && self.calling.is_none();
+        self.session.clone().filter(|_| idle)
+    }
+
+    /// Reads the selected resource; false, doing nothing, unless Open with one selected and no
+    /// request in flight.
+    pub fn read_resource(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(session), Some(uri)) = (self.idle_session(), self.selected_resource.clone())
+        else {
+            return false;
+        };
+        if !listed_keys(&self.resources, |r| &r.uri).contains(&uri) {
+            return false;
+        }
+        let secrets = derived_secrets(&self.hidden);
+        let attempt = self.attempt;
+        let target = uri.clone();
+        let work = tokio_bridge::spawn(cx, async move { session.read_resource(&target).await });
+        self.calling = Some(cx.spawn(async move |this, cx| {
+            let subject = McpSubject::Resource(uri);
+            let outcome = match work.await {
+                Ok(Ok(content)) => McpCallOutcome::Done {
+                    subject,
+                    is_error: false,
+                    blocks: content_blocks(&content, &secrets),
+                },
+                Ok(Err(e)) => failed_outcome(subject, &e.to_string(), &secrets),
+                Err(e) => failed_outcome(subject, &e.to_string(), &secrets),
+            };
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+        }));
+        cx.notify();
+        true
+    }
+
+    /// Gets the selected prompt with its drafts; false, doing nothing, unless Open with one
+    /// selected and no request in flight. A blank required argument records a Failed outcome
+    /// at once and sends nothing.
+    pub fn get_prompt(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
+        let (Some(session), Some(name)) = (self.idle_session(), self.selected_prompt.clone())
+        else {
+            return false;
+        };
+        let McpListing::Listed(prompts) = &self.prompts else {
+            return false;
+        };
+        let Some(prompt) = prompts.iter().find(|p| p.name == name) else {
+            return false;
+        };
+        // Arguments go in the prompt's own order; a blank optional one is left out.
+        let mut args = Vec::new();
+        let mut missing = None;
+        for arg in &prompt.arguments {
+            let draft = self.prompt_arg(&name, &arg.name);
+            if !draft.trim().is_empty() {
+                args.push((arg.name.clone(), draft));
+            } else if arg.required {
+                missing = Some(format!("{} is required", arg.name));
+                break;
+            }
+        }
+        let attempt = self.attempt;
+        if let Some(message) = missing {
+            let subject = McpSubject::Prompt(name);
+            self.finish_call(attempt, McpCallOutcome::Failed { subject, message }, cx);
+            return true;
+        }
+        let job = PromptJob {
+            root: root.to_path_buf(),
+            item,
+            session,
+            name,
+            args,
+            hidden: self.hidden.clone(),
+        };
+        self.calling = Some(cx.spawn(async move |this, cx| {
+            let Some(outcome) = run_prompt(&this, job, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
@@ -870,20 +992,15 @@ async fn run_call(
         text,
         mut hidden,
     } = job;
-    let failed = |message: String, secrets: &[NamedSecret]| McpCallOutcome::Failed {
-        tool: tool.clone(),
-        message: replace_secrets(&message, secrets),
+    let subject = McpSubject::Tool(tool.clone());
+    let failed = |message: String, secrets: &[NamedSecret]| {
+        failed_outcome(subject.clone(), &message, secrets)
     };
-    let prepared = match prepare(this, &root, item, cx).await? {
-        Ok(prepared) => prepared,
+    let (file, context) = match resolve(this, &root, item, cx).await? {
+        Ok(resolved) => resolved,
         Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
     };
-    let context = this
-        .update(cx, |_, cx| {
-            settings::with_send_settings(&prepared.context, cx)
-        })
-        .ok()?;
-    let outgoing = match apinata_core::mcp_call_text(&prepared.file, &context, &tool, &text) {
+    let outgoing = match apinata_core::mcp_call_text(&file, &context, &tool, &text) {
         Ok(outgoing) => outgoing,
         Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
     };
@@ -893,13 +1010,93 @@ async fn run_call(
         cx.update(|cx| tokio_bridge::spawn(cx, async move { session.call(&outgoing).await }));
     Some(match work.await {
         Ok(Ok(result)) => McpCallOutcome::Done {
-            tool: tool.clone(),
+            subject: subject.clone(),
             is_error: result.is_error,
             blocks: result_blocks(&result, &secrets),
         },
         Ok(Err(e)) => failed(e.to_string(), &secrets),
         Err(e) => failed(e.to_string(), &secrets),
     })
+}
+
+/// One prompt get's inputs, taken from the model when the get starts.
+struct PromptJob {
+    root: PathBuf,
+    item: ItemPath,
+    session: Arc<McpSession>,
+    name: String,
+    args: Vec<(String, String)>,
+    hidden: Vec<String>,
+}
+
+/// Resolves the argument drafts against the item's current variables, then gets the prompt on
+/// the tokio runtime, masking as `run_call` does. `None` when the model went away meanwhile.
+async fn run_prompt(
+    this: &WeakEntity<McpModel>,
+    job: PromptJob,
+    cx: &mut AsyncApp,
+) -> Option<McpCallOutcome> {
+    let PromptJob {
+        root,
+        item,
+        session,
+        name,
+        args,
+        mut hidden,
+    } = job;
+    let subject = McpSubject::Prompt(name.clone());
+    let failed = |message: String, secrets: &[NamedSecret]| {
+        failed_outcome(subject.clone(), &message, secrets)
+    };
+    let (file, context) = match resolve(this, &root, item, cx).await? {
+        Ok(resolved) => resolved,
+        Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
+    };
+    let call = match apinata_core::mcp_prompt(&file, &context, &name, &args) {
+        Ok(call) => call,
+        Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
+    };
+    hidden.extend(call.hidden().iter().cloned());
+    let secrets = derived_secrets(&hidden);
+    let work =
+        cx.update(|cx| tokio_bridge::spawn(cx, async move { session.get_prompt(&call).await }));
+    Some(match work.await {
+        Ok(Ok(result)) => McpCallOutcome::Done {
+            subject: subject.clone(),
+            is_error: false,
+            blocks: prompt_blocks(&result, &secrets),
+        },
+        Ok(Err(e)) => failed(e.to_string(), &secrets),
+        Err(e) => failed(e.to_string(), &secrets),
+    })
+}
+
+/// A Failed outcome for `subject` with `message` masked.
+fn failed_outcome(subject: McpSubject, message: &str, secrets: &[NamedSecret]) -> McpCallOutcome {
+    McpCallOutcome::Failed {
+        subject,
+        message: replace_secrets(message, secrets),
+    }
+}
+
+/// `item`'s current draft with its variables and the app's send settings. The outer `None`
+/// means the model went away.
+async fn resolve(
+    this: &WeakEntity<McpModel>,
+    root: &Path,
+    item: ItemPath,
+    cx: &mut AsyncApp,
+) -> Option<Result<(apinata_core::RequestFile, apinata_core::VarContext), String>> {
+    let prepared = match prepare(this, root, item, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return Some(Err(message)),
+    };
+    let context = this
+        .update(cx, |_, cx| {
+            settings::with_send_settings(&prepared.context, cx)
+        })
+        .ok()?;
+    Some(Ok((prepared.file, context)))
 }
 
 /// Asks the collection's actor for `item`'s current draft and its variables. The outer `None`
