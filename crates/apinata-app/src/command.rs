@@ -59,6 +59,14 @@ pub enum Field {
     WsSettings,
     /// A WebSocket request's saved messages, as one list.
     WsMessages,
+    /// A stdio MCP request's command.
+    McpCommand,
+    /// A stdio MCP request's arguments.
+    McpArgs,
+    /// A stdio MCP request's working directory.
+    McpCwd,
+    /// A stdio MCP request's environment.
+    McpEnv,
 }
 
 /// A new value for one field of a target.
@@ -94,6 +102,14 @@ pub enum Edit {
     WsSettings(apinata_core::WsSettings),
     /// A WebSocket request's whole message list, so undo restores it as one value.
     WsMessages(Vec<apinata_core::WsMessage>),
+    /// A stdio MCP request's command.
+    McpCommand(String),
+    /// A stdio MCP request's whole argument list.
+    McpArgs(Vec<String>),
+    /// A stdio MCP request's working directory; `None` removes it.
+    McpCwd(Option<String>),
+    /// A stdio MCP request's whole environment table.
+    McpEnv(Vec<KeyValue>),
     Variables(Vec<EnvVariable>),
     Color(Option<String>),
     Extends(Option<String>),
@@ -201,6 +217,10 @@ impl Edit {
             Edit::Tags(_) => Field::Tags,
             Edit::WsSettings(_) => Field::WsSettings,
             Edit::WsMessages(_) => Field::WsMessages,
+            Edit::McpCommand(_) => Field::McpCommand,
+            Edit::McpArgs(_) => Field::McpArgs,
+            Edit::McpCwd(_) => Field::McpCwd,
+            Edit::McpEnv(_) => Field::McpEnv,
             Edit::Variables(_) => Field::Variables,
             Edit::Color(_) => Field::Color,
             Edit::Extends(_) => Field::Extends,

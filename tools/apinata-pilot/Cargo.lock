@@ -418,6 +418,7 @@ dependencies = [
  "miette",
  "mime",
  "minisign-verify",
+ "nix",
  "notify-debouncer-full",
  "p12-keystore",
  "percent-encoding",

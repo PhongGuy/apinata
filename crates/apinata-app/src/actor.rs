@@ -2212,6 +2212,10 @@ impl Actor {
                     Edit::Tags(v) => r.set_tags(v),
                     Edit::WsSettings(v) => r.set_ws_settings(v).map_err(failed)?,
                     Edit::WsMessages(v) => r.set_ws_messages(&v).map_err(failed)?,
+                    Edit::McpCommand(v) => r.set_mcp_command(&v).map_err(failed)?,
+                    Edit::McpArgs(v) => r.set_mcp_args(&v).map_err(failed)?,
+                    Edit::McpCwd(v) => r.set_mcp_cwd(v.as_deref()).map_err(failed)?,
+                    Edit::McpEnv(v) => r.set_mcp_env(v).map_err(failed)?,
                     Edit::Variables(_)
                     | Edit::Color(_)
                     | Edit::Extends(_)

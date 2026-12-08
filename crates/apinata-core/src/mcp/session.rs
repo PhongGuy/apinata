@@ -143,10 +143,12 @@ impl McpSession {
         let mut service = self.service.lock().await;
         if let Some(mut running) = service.take() {
             // The flag and the event go in first, so a request cut off by the close reads as
-            // closed and a shutdown that overruns still leaves the session marked ended.
-            self.closed.store(true, Ordering::Release);
-            self.log
-                .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
+            // closed and a shutdown that overruns still leaves the session marked ended. A
+            // kill that came first has already recorded the end.
+            if !self.closed.swap(true, Ordering::AcqRel) {
+                self.log
+                    .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
+            }
             let _ = running.close_with_timeout(self.call_timeout).await;
             // A stdio child gets a bounded chance to exit once its input ends; the guard is
             // taken out first so no lock is held while it winds down.
@@ -159,6 +161,29 @@ impl McpSession {
                 guard.shutdown().await;
             }
         }
+    }
+
+    /// Ends the session at once without waiting and without a runtime: marks it closed,
+    /// records Closed unless a close already did, and kills a stdio child's process group.
+    /// A later `close` still winds down the service but records nothing more.
+    pub fn kill(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.log
+                .record(McpDirection::Info, McpEventKind::Closed, String::new(), 0);
+        }
+        // Dropping the guard kills the group; the service lock is never touched, so a close
+        // that is mid-shutdown cannot hold this up.
+        let guard = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(guard);
+    }
+
+    /// Whether `close` or `kill` has ended the session.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 
     /// Runs one request under the call timeout and names its failure.

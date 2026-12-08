@@ -344,6 +344,18 @@ impl Render for McpOutputView {
         }
         let m = self.model.read(cx);
         let phase = badge(m.phase(), m.server());
+        // A note on the last connect, such as an approval that could not be kept, sits as one
+        // muted line above the badge row.
+        let notice = m.notice().map(|text| {
+            div()
+                .id("mcp-notice")
+                .test_support()
+                .px_2()
+                .text_size(style::TEXT_SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .aria_label(text.to_owned())
+                .child(text.to_owned())
+        });
         let this = cx.entity();
         let tab = |id: &'static str, text: &'static str| {
             Tab::new().child(
@@ -391,6 +403,7 @@ impl Render for McpOutputView {
             .test_support()
             .size_full()
             .min_h_0()
+            .children(notice)
             .child(header)
             .child(div().flex_1().min_h_0().w_full().child(body))
     }

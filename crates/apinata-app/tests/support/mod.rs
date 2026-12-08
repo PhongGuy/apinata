@@ -2577,3 +2577,69 @@ pub fn mcp_collection(url: &str) -> TempDir {
         ("a.yml", &request("a", "http://x/0")),
     ])
 }
+
+/// The env row that turns the app's stdio MCP fixture on.
+pub const STDIO_MODE: &str = "APINATA_APP_MCP_MODE";
+/// The env row naming a file the fixture writes its process id to as it starts.
+pub const STDIO_MARKER: &str = "APINATA_APP_MCP_MARKER";
+
+/// A stdio MCP item named Local running this test binary as the fixture, which writes its pid
+/// to `marker`, with `extra` env rows after the fixture's two.
+pub fn stdio_item(marker: &std::path::Path, extra: &[(&str, &str)]) -> String {
+    let q = |t: &str| serde_json::to_string(t).expect("quote");
+    let exe = std::env::current_exe().expect("exe");
+    let args = [
+        "mcp_stdio_child::serve",
+        "--exact",
+        "--test-threads=1",
+        "--quiet",
+    ]
+    .map(q)
+    .join(", ");
+    let mut text = format!(
+        "info:\n  name: Local\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: stdio\n  command: {}\n  args: [{args}]\n  env:\n    - name: {STDIO_MODE}\n      value: serve\n    - name: {STDIO_MARKER}\n      value: {}\n",
+        q(&exe.to_string_lossy()),
+        q(&marker.to_string_lossy())
+    );
+    for (name, value) in extra {
+        text.push_str(&format!("    - name: {name}\n      value: {}\n", q(value)));
+    }
+    text.push_str("\nsettings:\n  timeout: 10000\n  callTimeout: 2000\n");
+    text
+}
+
+/// A collection holding only `local.yml`, the fixture item writing its pid to `marker`.
+pub fn stdio_collection(marker: &std::path::Path, extra: &[(&str, &str)]) -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("local.yml", &stdio_item(marker, extra)),
+    ])
+}
+
+/// The pid the fixture wrote to `marker`, once it has.
+pub fn marker_pid(marker: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(marker).ok()?.trim().parse().ok()
+}
+
+/// Whether `pid` runs; a zombie has exited and counts as gone.
+#[cfg(target_os = "linux")]
+pub fn pid_alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .and_then(|(_, rest)| rest.chars().next())
+            .is_some_and(|state| state != 'Z')
+    })
+}
+
+/// Waits up to 10 s for `pid` to end.
+#[cfg(target_os = "linux")]
+pub fn pid_gone(pid: u32) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if !pid_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}

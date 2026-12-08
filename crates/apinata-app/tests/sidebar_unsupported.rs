@@ -1,6 +1,6 @@
-//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket and HTTP MCP rows
-//! open their item; Socket.IO, gRPC and stdio MCP rows stay closed with a tooltip. The file itself
-//! is never touched.
+//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket rows and MCP rows
+//! with a known transport open their item; Socket.IO, gRPC and unknown-transport MCP rows stay
+//! closed with a tooltip. The file itself is never touched.
 
 use crate::support;
 
@@ -208,9 +208,11 @@ fn a_socketio_request_offers_no_curl_code_or_conversion() {
     );
 }
 
-// A stdio MCP file loads as a request, but its row stays closed: only HTTP MCP items open.
-const MCP: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 6\n\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n";
-const MCP_NOTE: &str = "Only MCP requests over HTTP can be opened yet. The file is kept as it is.";
+// An MCP file with a transport the app does not know loads as a request, but its row stays closed.
+const MCP: &str =
+    "info:\n  name: Tools\n  type: mcp\n  seq: 6\n\nmcp:\n  transport: smtp\n  command: node\n";
+const MCP_NOTE: &str =
+    "This MCP request has no transport the app can use. The file is kept as it is.";
 
 fn with_mcp(cx: &mut TestAppContext) -> SidebarHarness {
     let mut files = sidebar_files();
@@ -219,7 +221,7 @@ fn with_mcp(cx: &mut TestAppContext) -> SidebarHarness {
 }
 
 #[gpui_kit::test]
-fn an_mcp_row_shows_its_tag_and_tooltip(cx: &mut TestAppContext) {
+fn an_unknown_transport_mcp_row_shows_its_tag_and_tooltip(cx: &mut TestAppContext) {
     let h = with_mcp(cx);
     assert_eq!(
         label(cx, h.win, marker_id("method", &row("tools.yml"))),
@@ -229,7 +231,7 @@ fn an_mcp_row_shows_its_tag_and_tooltip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn clicking_an_mcp_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+fn clicking_an_unknown_transport_mcp_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
     let h = with_mcp(cx);
     let events = sidebar_events(cx, &h.view);
     cx.update_window(h.win, |_, w, cx| w.click(row("tools.yml"), cx))

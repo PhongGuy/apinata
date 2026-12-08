@@ -255,7 +255,7 @@ fn a_stdio_item_is_refused_before_anything_runs(cx: &mut TestAppContext) {
     let (_col, _state, root, model) = offline(cx, "http://127.0.0.1:9/mcp");
     model.update(cx, |m, cx| m.connect(&root, ip("local.yml"), cx));
     let reason = failed(cx, &model);
-    assert!(reason.contains("has not been approved to run"), "{reason}");
+    assert!(reason.contains("needs approval in a window"), "{reason}");
 }
 
 #[gpui_kit::test]
