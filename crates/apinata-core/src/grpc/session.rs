@@ -1,5 +1,6 @@
 //! The handle a shell holds on a live gRPC call, and the task that runs the call.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -166,6 +167,13 @@ struct Shared {
     mask: Mutex<Arc<Redactor>>,
     /// The executor error that ended the call, kept typed so a caller can route a refusal.
     exec_failure: Mutex<Option<ExecError>>,
+    /// Messages logged as sent and received, counted as logged since the ring evicts events.
+    sent: AtomicU64,
+    received: AtomicU64,
+    /// The masked status and message of the logged trailers.
+    status: Mutex<Option<(i32, String)>>,
+    /// The masked text of the latest logged `Error` event.
+    last_error: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -177,6 +185,10 @@ impl Shared {
             hidden: Mutex::new(Vec::new()),
             mask: Mutex::new(Arc::new(Redactor::none())),
             exec_failure: Mutex::new(None),
+            sent: AtomicU64::new(0),
+            received: AtomicU64::new(0),
+            status: Mutex::new(None),
+            last_error: Mutex::new(None),
         })
     }
 
@@ -228,12 +240,38 @@ impl Shared {
             },
             other => other,
         };
+        let data = mask.redact(data);
+        // What a run reports is taken as events are kept, before the ring can drop them.
+        let tally = match &kind {
+            GrpcEventKind::Sent { .. } => Tally::Sent,
+            GrpcEventKind::Received => Tally::Received,
+            GrpcEventKind::Trailers {
+                status, message, ..
+            } => Tally::Status(*status, message.clone()),
+            GrpcEventKind::Error => Tally::Error(data.clone()),
+            _ => Tally::None,
+        };
         let seq = self
             .log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(SystemTime::now(), kind, mask.redact(data), size, last);
+            .push(SystemTime::now(), kind, data, size, last);
         if seq.is_some() {
+            match tally {
+                Tally::Sent => drop(self.sent.fetch_add(1, Ordering::Relaxed)),
+                Tally::Received => drop(self.received.fetch_add(1, Ordering::Relaxed)),
+                Tally::Status(code, message) => {
+                    *self.status.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((code, message));
+                }
+                Tally::Error(text) => {
+                    *self
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(text);
+                }
+                Tally::None => {}
+            }
             self.bump();
         }
         seq
@@ -256,6 +294,15 @@ impl Shared {
     fn bump(&self) {
         self.version.send_modify(|v| *v = v.wrapping_add(1));
     }
+}
+
+/// What a kept event adds to the run's counts.
+enum Tally {
+    Sent,
+    Received,
+    Status(i32, String),
+    Error(String),
+    None,
 }
 
 /// The request stream's sending end and the count of messages sent through it.
@@ -568,6 +615,30 @@ impl GrpcSession {
     /// The call's lifecycle state.
     pub fn state(&self) -> GrpcState {
         self.shared.state()
+    }
+
+    /// How many messages were logged as sent.
+    pub(crate) fn sent_count(&self) -> u64 {
+        self.shared.sent.load(Ordering::Relaxed)
+    }
+
+    /// How many reply messages were logged.
+    pub(crate) fn received_count(&self) -> u64 {
+        self.shared.received.load(Ordering::Relaxed)
+    }
+
+    /// The status and masked message the call ended with; `None` when no trailers arrived.
+    pub(crate) fn final_status(&self) -> Option<(i32, String)> {
+        (self.shared.status.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The masked text of the latest `Error` event, when one was logged.
+    pub(crate) fn last_error(&self) -> Option<String> {
+        (self.shared.last_error.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The executor error that ended the call, when one did: a refusal or a failed connect.

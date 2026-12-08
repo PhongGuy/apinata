@@ -82,7 +82,7 @@ pub(crate) fn classify(error: &RunError) -> LoadErrorKind {
         RunError::Resolve(_) => LoadErrorKind::Resolve,
         RunError::Script { .. } => LoadErrorKind::Script,
         RunError::Refused { .. } => LoadErrorKind::Refused,
-        RunError::Subscription { .. } => LoadErrorKind::Transport,
+        RunError::Subscription { .. } | RunError::Grpc { .. } => LoadErrorKind::Transport,
         RunError::Exec(e) if is_refusal(e) => LoadErrorKind::Refused,
         RunError::Exec(ExecError::Ntlm { .. }) => LoadErrorKind::Auth,
         RunError::Exec(_) => LoadErrorKind::Transport,
