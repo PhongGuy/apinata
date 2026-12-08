@@ -1,7 +1,7 @@
 //! `apinata grpc`: Ctrl+C and a reader that goes away. Unix only: the tests signal a child.
 #![cfg(unix)]
 
-use crate::cli_grpc::{collection, messages};
+use crate::cli_grpc::{collection, messages, reflected};
 use crate::common::apinata_std;
 use crate::common::grpc_server::grpc_server;
 use std::io::{BufRead, BufReader};
@@ -90,4 +90,43 @@ async fn a_reader_that_goes_away_ends_the_run_quietly_with_exit_0() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(!stderr.contains("error"), "{stderr}");
     assert!(!stderr.contains("ended:"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ctrl_c_during_list_exits_130_without_an_ended_line() {
+    // A server that accepts and never answers holds the reflection load open.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = reflected(&format!("grpc://127.0.0.1:{port}"), "/echo.Echo/Unary");
+    let path = dir.path().join("g.yml");
+    let outcome = tokio::task::spawn_blocking(move || {
+        let mut child = apinata_std()
+            .arg("grpc")
+            .arg(&path)
+            .arg("--list")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The connection arriving means the run is past setup and watching for Ctrl+C.
+        let (_held, _) = listener.accept().unwrap();
+        let killed = std::process::Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let status = child.wait().unwrap();
+        let mut stdout = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        (status.code(), stdout, stderr)
+    })
+    .await
+    .unwrap();
+    let (code, stdout, stderr) = outcome;
+    assert_eq!(code, Some(130), "{stderr}");
+    assert_eq!(stdout, "");
+    assert!(!stderr.contains("ended:"), "{stderr}");
+    assert_eq!(stderr.trim_end(), "stopped: interrupted");
 }

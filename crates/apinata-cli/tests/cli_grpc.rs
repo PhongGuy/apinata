@@ -249,6 +249,16 @@ async fn a_malformed_method_names_the_expected_shape_and_exits_2() {
     assert_eq!(s.seen.all().len(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_refuses_max_time_as_a_usage_error() {
+    let s = grpc_server().await;
+    let dir = collection(&s.url(false), "/echo.Echo/Unary", "", "");
+    let r = grpc(&dir, &["--list", "--max-time", "5"]).await;
+    assert_eq!(r.code, 3, "{}", r.stderr);
+    assert!(r.stderr.contains("--max-time"), "{}", r.stderr);
+    assert_eq!(r.stdout, "");
+}
+
 const TOKEN: &str = "tok-grpc-7d2e-SECRET";
 /// 32 zero bytes as base64: the key debug builds read instead of the keychain.
 const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";

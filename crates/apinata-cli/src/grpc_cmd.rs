@@ -42,7 +42,7 @@ pub struct GrpcArgs {
     #[arg(long)]
     pub no_keychain: bool,
     /// Print the schema's services and methods instead of calling.
-    #[arg(long, conflicts_with_all = ["message", "data"])]
+    #[arg(long, conflicts_with_all = ["message", "data", "max_time"])]
     pub list: bool,
     /// Send the saved message with this title; repeatable, sent in the order given.
     #[arg(long = "message", value_name = "TITLE")]
@@ -136,8 +136,9 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
     let ctx = &target.ctx;
     let auth_cancel = CancelHandle::new();
     runtime.block_on(async {
-        // Ctrl+C is watched from the first poll: before the call starts it only ends the run;
-        // during the call it cancels it and the events still due are printed.
+        // Ctrl+C is watched from the first poll: before the call starts it only ends the run
+        // (dropping the setup future aborts a token fetch or schema load); during the call it
+        // cancels it and the events still due are printed. A list has no call to name.
         let interrupted = async {
             let _ = tokio::signal::ctrl_c().await;
         };
@@ -148,8 +149,11 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
             started = start(args, file, collection, ctx, &executor, named, &auth_cancel) => Some(started),
         };
         let Some(started) = started else {
-            auth_cancel.cancel();
-            eprintln!("ended: interrupted (0 received)");
+            if args.list {
+                eprintln!("stopped: interrupted");
+            } else {
+                eprintln!("ended: interrupted (0 received)");
+            }
             return Ok(EXIT_INTERRUPTED);
         };
         let (session, chosen) = match started? {
