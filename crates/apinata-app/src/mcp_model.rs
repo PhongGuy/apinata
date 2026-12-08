@@ -8,13 +8,17 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use apinata_core::{
-    ItemPath, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions, McpServerInfo,
-    McpSession, McpTool, NamedSecret, derived_secrets, replace_secrets,
+    ItemPath, LaunchConsent, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions,
+    McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret, derived_secrets, replace_secrets,
 };
-use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 
+use crate::app::AppState;
 use crate::command::{Command, McpPrepared};
 use crate::executor;
+use crate::mcp_launch::{self, LaunchAnswer, answer_of};
+use crate::mcp_launch_dialog;
 use crate::mcp_log::McpTabLog;
 use crate::mcp_result::{ResultBlock, result_blocks};
 use crate::settings;
@@ -27,6 +31,8 @@ use crate::ws_model::badge_reason;
 pub enum McpPhase {
     /// Never connected, or a connect was dropped.
     Idle,
+    /// The person is being asked whether the item's local command may run.
+    Approving,
     /// The draft is being resolved, or the session is starting and listing its tools.
     Connecting,
     /// Tools can be called.
@@ -72,6 +78,14 @@ impl From<String> for ConnectFailure {
     }
 }
 
+/// How a connect attempt ended without a session.
+enum ConnectEnd {
+    /// It could not be opened.
+    Failed(ConnectFailure),
+    /// The person chose not to run the item's local command.
+    Declined,
+}
+
 /// What a good connect hands the model: the session, its tool listing, and the values the
 /// target hides.
 struct Connected {
@@ -98,6 +112,10 @@ pub struct McpModel {
     drafts: HashMap<String, String>,
     calling: Option<Task<()>>,
     last_call: Option<McpCallOutcome>,
+    /// The window holding the open consent question, closed when the attempt is dropped.
+    asking: Option<AnyWindowHandle>,
+    notice: Option<String>,
+    released: Option<Subscription>,
 }
 
 impl McpModel {
@@ -118,7 +136,16 @@ impl McpModel {
             drafts: HashMap::new(),
             calling: None,
             last_call: None,
+            asking: None,
+            notice: None,
+            released: None,
         }
+    }
+
+    /// A note about the last connect that is not a failure, such as an approval that could
+    /// not be remembered; cleared by the next connect.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     /// Where the session stands.
@@ -154,11 +181,11 @@ impl McpModel {
         &self.log
     }
 
-    /// Connecting, Open or Closing.
+    /// Approving, Connecting, Open or Closing.
     pub fn is_live(&self) -> bool {
         matches!(
             self.phase,
-            McpPhase::Connecting | McpPhase::Open | McpPhase::Closing
+            McpPhase::Approving | McpPhase::Connecting | McpPhase::Open | McpPhase::Closing
         )
     }
 
@@ -237,8 +264,8 @@ impl McpModel {
         cx.notify();
     }
 
-    /// Starts a session for `item` with a fresh log; false, doing nothing, while Connecting,
-    /// Open or Closing.
+    /// Starts a session for `item` with a fresh log; false, doing nothing, while Approving,
+    /// Connecting, Open or Closing.
     pub fn connect(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
         if self.is_live() {
             return false;
@@ -251,18 +278,27 @@ impl McpModel {
         self.tools.clear();
         self.tools_error = None;
         self.hidden.clear();
+        self.notice = None;
         self.log.restart();
         self.phase = McpPhase::Connecting;
+        // A tab closed during the question takes the question with it.
+        if self.released.is_none() {
+            self.released = Some(cx.on_release(|m: &mut McpModel, cx| {
+                if let Some(window) = m.asking.take() {
+                    close_question(window, cx);
+                }
+            }));
+        }
         cx.notify();
         let exec = executor::shared(cx).filter(|_| tokio_bridge::is_running(cx));
         let Some(exec) = exec else {
             let failure = "the HTTP client is not ready".to_owned().into();
-            self.finish_connect(attempt, Err(failure), cx);
+            self.finish_connect(attempt, Err(ConnectEnd::Failed(failure)), cx);
             return true;
         };
         let root = root.to_path_buf();
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let Some(result) = open_session(&this, &root, item, exec, cx).await else {
+            let Some(result) = open_session(&this, &root, item, exec, attempt, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_connect(attempt, result, cx));
@@ -270,10 +306,14 @@ impl McpModel {
         true
     }
 
-    /// Open: Closing, then Closed on the Closed event. Connecting: drops the attempt, Idle.
+    /// Open: Closing, then Closed on the Closed event. Approving or Connecting: closes any
+    /// question, drops the attempt, Idle.
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         match self.phase {
-            McpPhase::Connecting => {
+            McpPhase::Approving | McpPhase::Connecting => {
+                if let Some(window) = self.asking.take() {
+                    close_question(window, cx);
+                }
                 // Dropping the task aborts the connect; a session that already arrived closes on drop.
                 self.connecting = None;
                 self.pump = None;
@@ -295,12 +335,49 @@ impl McpModel {
         }
     }
 
+    /// Marks attempt `attempt` as asking in `window`; false, closing that question, when the
+    /// attempt is no longer the current Connecting one.
+    fn begin_approval(
+        &mut self,
+        attempt: u64,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if attempt != self.attempt || self.phase != McpPhase::Connecting {
+            close_question(window, cx);
+            return false;
+        }
+        self.phase = McpPhase::Approving;
+        self.asking = Some(window);
+        cx.notify();
+        true
+    }
+
+    /// Back from Approving to Connecting once answered; false when the attempt was replaced.
+    fn end_approval(&mut self, attempt: u64, cx: &mut Context<Self>) -> bool {
+        if attempt != self.attempt || self.phase != McpPhase::Approving {
+            return false;
+        }
+        self.phase = McpPhase::Connecting;
+        self.asking = None;
+        cx.notify();
+        true
+    }
+
+    /// Keeps `note` as the notice of attempt `attempt`, unless it has been replaced.
+    fn set_notice(&mut self, attempt: u64, note: String, cx: &mut Context<Self>) {
+        if attempt == self.attempt {
+            self.notice = Some(note);
+            cx.notify();
+        }
+    }
+
     /// Applies a connect result; one for an attempt other than the current Connecting one is
-    /// ignored and its session closed.
+    /// ignored and its session closed. Declined goes back to Idle with nothing logged.
     fn finish_connect(
         &mut self,
         attempt: u64,
-        result: Result<Connected, ConnectFailure>,
+        result: Result<Connected, ConnectEnd>,
         cx: &mut Context<Self>,
     ) {
         if attempt != self.attempt || self.phase != McpPhase::Connecting {
@@ -314,8 +391,9 @@ impl McpModel {
             task.detach();
         }
         match result {
+            Err(ConnectEnd::Declined) => self.phase = McpPhase::Idle,
             // No session ever logged, so the attempt and its whole error become the log's rows.
-            Err(failure) => {
+            Err(ConnectEnd::Failed(failure)) => {
                 let at = SystemTime::now();
                 let info = |seq, kind, data| {
                     McpEvent::new(seq, at, McpDirection::Info, kind, data, 0, false)
@@ -374,6 +452,7 @@ impl McpModel {
 pub fn badge(phase: &McpPhase, server: Option<&McpServerInfo>) -> String {
     match phase {
         McpPhase::Idle => "Not connected".into(),
+        McpPhase::Approving => "Waiting for approval".into(),
         McpPhase::Connecting => "Connecting…".into(),
         McpPhase::Open => match server {
             Some(info) => format!("Connected to {} {}", info.name, info.version),
@@ -385,18 +464,21 @@ pub fn badge(phase: &McpPhase, server: Option<&McpServerInfo>) -> String {
     }
 }
 
-/// Resolves the item's current draft, then on the tokio runtime starts the session and lists
-/// its tools. `None` when the model went away meanwhile.
+/// Resolves the item's current draft, asks before a local command runs, then on the tokio
+/// runtime starts the session and lists its tools. `None` when the model went away or the
+/// attempt was replaced meanwhile.
 async fn open_session(
     this: &WeakEntity<McpModel>,
     root: &Path,
     item: ItemPath,
     exec: Arc<apinata_core::Executor>,
+    attempt: u64,
     cx: &mut AsyncApp,
-) -> Option<Result<Connected, ConnectFailure>> {
+) -> Option<Result<Connected, ConnectEnd>> {
+    let failed = |message: String| ConnectEnd::Failed(message.into());
     let prepared = match prepare(this, root, item, cx).await? {
         Ok(prepared) => prepared,
-        Err(message) => return Some(Err(message.into())),
+        Err(message) => return Some(Err(failed(message))),
     };
     let context = this
         .update(cx, |_, cx| {
@@ -405,13 +487,20 @@ async fn open_session(
         .ok()?;
     let target = match apinata_core::prepare_mcp(&prepared.file, &context, root) {
         Ok(target) => target,
-        Err(e) => return Some(Err(e.to_string().into())),
+        Err(e) => return Some(Err(failed(e.to_string()))),
     };
+    let mut options = McpOptions::new();
+    if target.launch().is_some() {
+        match consent_for(this, root, &target, attempt, cx).await? {
+            Ok(consent) => options = options.consent(consent),
+            Err(end) => return Some(Err(end)),
+        }
+    }
     let url = target.url().map(str::to_owned);
     let hidden = target.hidden_values();
     let work = cx.update(|cx| {
         tokio_bridge::spawn(cx, async move {
-            let session = exec.connect_mcp(&target, McpOptions::new()).await?;
+            let session = exec.connect_mcp(&target, options).await?;
             // A failed listing leaves a usable session; its exchange is already in the log.
             let tools = session.list_tools().await.map_err(|e| e.to_string());
             Ok::<_, McpError>((session, tools))
@@ -423,12 +512,84 @@ async fn open_session(
             tools,
             hidden,
         }),
-        Ok(Err(e)) => Err(ConnectFailure {
+        Ok(Err(e)) => Err(ConnectEnd::Failed(ConnectFailure {
             url,
             message: e.to_string(),
-        }),
-        Err(e) => Err(e.to_string().into()),
+        })),
+        Err(e) => Err(failed(e.to_string())),
     })
+}
+
+/// The consent to start `target`: the recorded one, else the person's answer. `None` when the
+/// model went away or the attempt was replaced while asking.
+async fn consent_for(
+    this: &WeakEntity<McpModel>,
+    root: &Path,
+    target: &McpTarget,
+    attempt: u64,
+    cx: &mut AsyncApp,
+) -> Option<Result<LaunchConsent, ConnectEnd>> {
+    let launch = target.launch()?;
+    let failed = |message: &str| ConnectEnd::Failed(message.to_owned().into());
+    let (trust, window) = cx.update(|cx| {
+        let trust = cx
+            .try_global::<AppState>()
+            .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf));
+        (trust, crate::script_gate::dialog_window(cx))
+    });
+    if let Some(consent) = mcp_launch::approved(trust.as_deref(), root, target) {
+        return Some(Ok(consent));
+    }
+    let Some(window) = window else {
+        return Some(Err(failed("Connect needs approval in a window")));
+    };
+    // Always is offered only when there is a trust file to remember it in.
+    let ask = mcp_launch::launch_ask(trust.is_some());
+    let rows = mcp_launch::launch_rows(launch);
+    let question = ask.clone();
+    let answer = window
+        .update(cx, |_, w, cx| {
+            mcp_launch_dialog::open(question, rows, w, cx)
+        })
+        .ok()?;
+    if !this
+        .update(cx, |m, cx| m.begin_approval(attempt, window, cx))
+        .ok()?
+    {
+        return None;
+    }
+    let index = answer.recv().await.ok();
+    if !this.update(cx, |m, cx| m.end_approval(attempt, cx)).ok()? {
+        return None;
+    }
+    let picked = index.map_or(LaunchAnswer::Cancel, |i| answer_of(&ask, i));
+    let once = || {
+        LaunchConsent::for_collection(root, target)
+            .ok_or_else(|| failed("no random key could be made"))
+    };
+    Some(match (picked, trust) {
+        (LaunchAnswer::Always, Some(path)) => match mcp_launch::remember(&path, root, target) {
+            Ok(consent) => Ok(consent),
+            Err(e) => {
+                let note = format!(
+                    "The approval could not be remembered: {e}. It covers this connect only."
+                );
+                this.update(cx, |m, cx| m.set_notice(attempt, note, cx))
+                    .ok()?;
+                once()
+            }
+        },
+        (LaunchAnswer::Once | LaunchAnswer::Always, _) => once(),
+        (LaunchAnswer::Cancel, _) => Err(ConnectEnd::Declined),
+    })
+}
+
+/// Closes the consent question in `window` on the next effect cycle, so a click handler that
+/// holds the window is not re-entered and a question still opening closes after it opens.
+fn close_question(window: AnyWindowHandle, cx: &mut App) {
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, w, cx| w.close_dialog(cx));
+    });
 }
 
 /// One tool call's inputs, taken from the model when the call starts.

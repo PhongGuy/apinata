@@ -1174,7 +1174,7 @@ impl RequestEditor {
             McpPhase::Open => {
                 self.mcp_model.update(cx, |m, cx| m.call(&root, item, cx));
             }
-            McpPhase::Connecting | McpPhase::Closing => {}
+            McpPhase::Approving | McpPhase::Connecting | McpPhase::Closing => {}
             _ => {
                 self.mcp_model
                     .update(cx, |m, cx| m.connect(&root, item, cx));
