@@ -1,6 +1,6 @@
 //! The collection's Protobuf section: the proto files and import paths gRPC requests load.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use apinata_core::{ImportPath, ProtobufConfig, collection_relative};
 use gpui_kit::assets::IconName;
@@ -23,9 +23,13 @@ const REFUSED: &str = "Pick a file or folder inside the collection folder.";
 /// `picked` as `config.protobuf` stores it: relative to `root` with `/` separators, or `None`
 /// when it is the root itself or lies outside it.
 pub fn proto_relative(root: &Path, picked: &Path) -> Option<String> {
-    // The shared helper hands back the picked path unchanged when it is not inside the root.
+    // The shared helper hands back the picked path unchanged when it is not inside the root,
+    // and its prefix match is textual, so a `..` part can still lead out; only plain names pass.
     let rel = collection_relative(root, picked);
-    (!Path::new(&rel).is_absolute()).then(|| rel.replace('\\', "/"))
+    let plain = Path::new(&rel)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    plain.then(|| rel.replace('\\', "/"))
 }
 
 /// The Protobuf section.
