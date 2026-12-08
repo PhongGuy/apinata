@@ -9,11 +9,15 @@ use apinata_app::grpc_model::SchemaState;
 use apinata_app::request_editor::{GRPC_AUTH_MODES, RequestEditor, Section};
 use apinata_app::tabs::TabId;
 use apinata_core::RequestKind;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use tempfile::TempDir;
 
 fn opened(cx: &mut TestAppContext, url: &str, rel: &str) -> (TempDir, Started, TabId) {
-    let col = grpc_collection(url);
+    opened_in(cx, grpc_collection(url), rel)
+}
+
+fn opened_in(cx: &mut TestAppContext, col: TempDir, rel: &str) -> (TempDir, Started, TabId) {
     let s = started(cx, &col);
     let tab =
         s.ws.update(cx, |w, cx| w.open_item(&s.root, ip(rel), true, cx))
@@ -87,6 +91,37 @@ fn the_auth_picker_offers_only_grpc_modes(cx: &mut TestAppContext) {
             AuthMode::OAuth2
         ]
     );
+}
+
+#[gpui_kit::test]
+fn the_grpc_send_button_is_locked(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (_col, s, _tab) = opened(cx, "grpc://127.0.0.1:1", "g.yml");
+    frame(cx, s.win);
+    let locked = cx
+        .update_window(s.win, |_, w, _| {
+            w.within("grpc-send").try_find("locked").is_some()
+        })
+        .unwrap();
+    assert!(locked);
+}
+
+// An auth mode gRPC does not offer is kept and shown read-only, not dropped.
+#[gpui_kit::test]
+fn a_grpc_item_with_digest_auth_shows_it_read_only(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let url = "grpc://127.0.0.1:1";
+    let col = grpc_collection(url);
+    let digest = "  auth:\n    type: digest\n    username: u\n    password: p\n";
+    let item = grpc_item("Proto", url, "protos/svc.proto").replace("  auth: inherit\n", digest);
+    std::fs::write(col.path().join("g.yml"), item).expect("writes");
+    let (_col, s, tab) = opened_in(cx, col, "g.yml");
+    let e = editor(cx, &s, tab);
+    let auth = cx.read(|app| e.read(app).auth().clone());
+    let (mode, placeholder) =
+        cx.read(|app| (auth.read(app).mode(), auth.read(app).mode_placeholder()));
+    assert_eq!(mode, None);
+    assert_eq!(placeholder.as_deref(), Some("Digest Auth (read-only)"));
 }
 
 #[gpui_kit::test]
