@@ -155,3 +155,46 @@ fn an_item_with_scripts_says_they_do_not_run(cx: &mut TestAppContext) {
         Some("Scripts and assertions don't run on gRPC requests yet.")
     );
 }
+
+#[gpui_kit::test]
+fn the_source_and_method_pickers_are_named(cx: &mut TestAppContext) {
+    let f = fixture(cx, "g.yml", |_| {});
+    assert_eq!(label(cx, f.win, "grpc-source").as_deref(), Some("Source"));
+    assert_eq!(label(cx, f.win, "grpc-method").as_deref(), Some("Method"));
+}
+
+#[gpui_kit::test]
+fn a_proto_file_named_like_reflection_is_not_offered(cx: &mut TestAppContext) {
+    let f = fixture(cx, "r.yml", |_| {});
+    let view = GrpcView {
+        method: String::new(),
+        method_type: None,
+        proto_path: None,
+        messages: Vec::new(),
+        runs_nothing: false,
+    };
+    let protos = [
+        "Server reflection".to_owned(),
+        "protos/svc.proto".to_owned(),
+    ];
+    cx.update_window(f.win, |_, w, cx| {
+        f.section.update(cx, |s, cx| s.load(&view, &protos, w, cx))
+    })
+    .unwrap();
+    frame(cx, f.win);
+    cx.update_window(f.win, |_, w, cx| w.click("grpc-source", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let rows = cx
+        .update_window(f.win, |_, w, cx| {
+            w.render_frame(cx);
+            gpui_kit::base::test_support::snapshots(w)
+                .into_iter()
+                .filter(|e| e.visible())
+                .map(|e| format!("{:?}", e.path().last().unwrap()))
+                .filter(|id| id.contains("grpc-source-option-"))
+                .count()
+        })
+        .unwrap();
+    assert_eq!(rows, 2, "one reflection row and svc.proto");
+}

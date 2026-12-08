@@ -139,8 +139,15 @@ impl GrpcMethodSection {
         let Some(view) = &self.view else {
             return;
         };
+        // A proto file named like the reflection row would read back as reflection, so it is
+        // not offered.
         let mut sources = vec![REFLECTION.to_owned()];
-        sources.extend(self.proto_files.iter().cloned());
+        sources.extend(
+            self.proto_files
+                .iter()
+                .filter(|p| *p != REFLECTION)
+                .cloned(),
+        );
         let shown_source = view.proto_path.clone().unwrap_or_else(|| REFLECTION.into());
         if !sources.contains(&shown_source) {
             sources.push(shown_source.clone());
@@ -232,9 +239,15 @@ impl Render for GrpcMethodSection {
             .test_support()
             .aria_label(source_label)
             .w(style::FORM_STACK_WIDTH)
-            .child(Select::new(&self.source).id("grpc-source").small());
+            .child(
+                Select::new(&self.source)
+                    .id("grpc-source")
+                    .accessibility_label("Source")
+                    .small(),
+            );
         let method = Select::new(&self.method)
             .id("grpc-method")
+            .accessibility_label("Method")
             .search_placeholder("Search methods")
             .placeholder("Pick a method")
             .small();
