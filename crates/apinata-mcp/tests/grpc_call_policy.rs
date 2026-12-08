@@ -6,6 +6,8 @@ use crate::common::grpc_server::grpc_server;
 use crate::common::{ROOT, TestServer};
 use crate::grpc_call::{ECHO_PROTO, MESSAGES, data_of, grpc_item, start};
 use serde_json::json;
+use wiremock::matchers::{body_string_contains, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DEV: &str = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
 
@@ -178,4 +180,76 @@ async fn a_secret_in_a_fronted_host_metadata_is_masked() {
         "{e}"
     );
     assert!(s.seen.all().is_empty());
+}
+
+/// A collection whose `g.yml` sends `host` metadata from its OAuth 2 token. The cached token
+/// names the URL's host as `127.1`, a spelling no host text contains, and has expired; the
+/// refresh that auth makes names another host.
+async fn host_from_refreshed_token(proto: bool) -> (TestServer, impl Fn() -> bool) {
+    let s = grpc_server().await;
+    let idp = MockServer::start().await;
+    let token = |value: &str, expires: u64| json!({"access_token": value, "token_type": "Bearer", "expires_in": expires, "refresh_token": "rt"});
+    for (grant, body) in [
+        ("grant_type=client_credentials", token("127.1", 0)),
+        ("grant_type=refresh_token", token("other.test", 3600)),
+    ] {
+        Mock::given(path("/token"))
+            .and(body_string_contains(grant))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&idp)
+            .await;
+    }
+    Mock::given(path("/r"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&idp)
+        .await;
+    let uri = idp.uri();
+    let auth = format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{uri}/token\"\n    refreshTokenUrl: \"{uri}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n    settings:\n      autoFetchToken: true\n      autoRefreshToken: true\n"
+    );
+    let under = format!(
+        "{MESSAGES}  metadata:\n    - name: host\n      value: \"{{{{$oauth2.main.access_token}}}}\"\n{auth}"
+    );
+    let http = format!(
+        "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{uri}/r\"\n{auth}"
+    );
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("echo.proto", ECHO_PROTO),
+        (
+            "g.yml",
+            &grpc_item(&s.url(false), "/echo.Echo/Unary", proto, &under, ""),
+        ),
+        ("h.yml", &http),
+    ])
+    .await;
+    // A send through another item caches the expired token without touching the gRPC server.
+    server.ok("send_request", json!({"path": "h.yml"})).await;
+    // The idp mock is kept alive by the closure along with the gRPC server.
+    (server, move || {
+        let _ = &idp;
+        s.seen.all().is_empty()
+    })
+}
+
+#[tokio::test]
+async fn a_host_metadata_changed_by_the_token_refresh_is_refused_before_reflection() {
+    let (server, untouched) = host_from_refreshed_token(false).await;
+    let e = server.err("grpc_call", json!({"path": "g.yml"})).await;
+    assert_eq!(
+        e,
+        "the Host metadata `<secret>` differs from the URL's host; nothing was sent"
+    );
+    assert!(untouched(), "reflection or the call went out");
+}
+
+#[tokio::test]
+async fn a_host_metadata_changed_by_the_token_refresh_is_refused_before_the_call() {
+    let (server, untouched) = host_from_refreshed_token(true).await;
+    let e = server.err("grpc_call", json!({"path": "g.yml"})).await;
+    assert_eq!(
+        e,
+        "the Host metadata `<secret>` differs from the URL's host; nothing was sent"
+    );
+    assert!(untouched(), "the call went out");
 }

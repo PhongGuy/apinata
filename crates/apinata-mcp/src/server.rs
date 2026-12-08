@@ -84,9 +84,9 @@ use crate::writes;
 use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, GrpcError, GrpcOptions, GrpcSchemaError, GrpcState, KEYCHAIN_TIMEOUT,
-    LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, SchemaSource, TimeoutStore, prepare_grpc,
-    prepare_grpc_connection, repo_lock,
+    GlobalEnvironments, GrpcError, GrpcOptions, GrpcSchemaError, GrpcState, GrpcTarget,
+    KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, SchemaSource,
+    TimeoutStore, prepare_grpc, prepare_grpc_connection, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -1347,14 +1347,17 @@ impl ApinataServer {
         let fail = |e: String| self.seen().scrub(&e);
         let resolve_failed = |e| fail(send::resolve_message(&e, &file, &ctx));
         self.trust.refresh();
+        // Every target is checked after its learn, so a secret quoted in the refusal is
+        // scrubbed; auth can change the metadata, so each re-resolved target is checked again.
+        let unfronted = |target: &GrpcTarget| match grpc::fronted_metadata(target) {
+            Some(value) => Err(fail(format!(
+                "the Host metadata `{value}` differs from the URL's host; nothing was sent"
+            ))),
+            None => Ok(()),
+        };
         let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
         self.learn(target.hidden_values());
-        // Checked after the learn, so a secret quoted in the refusal is scrubbed.
-        if let Some(value) = grpc::fronted_metadata(&target) {
-            return Err(fail(format!(
-                "the Host metadata `{value}` differs from the URL's host; nothing was sent"
-            )));
-        }
+        unfronted(&target)?;
         // A refused host, wherever the call meets it, files one approval as a send does.
         let refused = |e: &ExecError| {
             let seen = self.seen();
@@ -1389,6 +1392,7 @@ impl ApinataServer {
         }
         let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
         self.learn(target.hidden_values());
+        unfronted(&target)?;
         let schema = tokio::select! {
             biased;
             () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
@@ -1407,6 +1411,7 @@ impl ApinataServer {
         let chosen = grpc::chosen(&file, &args, &rpc, kind).map_err(fail)?;
         let call_target = prepare_grpc(&file, &ctx).map_err(resolve_failed)?;
         self.learn(call_target.hidden_values());
+        unfronted(&call_target)?;
         let grpc_options = GrpcOptions::new(schema)
             .authorize(AuthorizeOptions::new())
             .deadline(Some(deadline))
