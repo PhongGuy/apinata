@@ -225,6 +225,7 @@ impl fmt::Debug for GrpcOutgoing {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct GrpcOutgoing {
+    index: usize,
     title: String,
     json: String,
     hidden: Vec<String>,
@@ -241,6 +242,11 @@ impl GrpcOutgoing {
         &self.json
     }
 
+    /// The saved message's zero-based index; 0 for a typed one.
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+
     /// The sensitive values expanded into the message, for the call's log to mask.
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
@@ -252,8 +258,8 @@ impl GrpcOutgoing {
 ///
 /// Fails with [`ResolveError::NotGrpc`] for any other kind, [`ResolveError::NoMessage`] past
 /// the last message, [`ResolveError::UndefinedVariable`] for an unknown variable and
-/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON and
-/// [`ResolveError::GrpcMessageNotObject`] when it is JSON but not an object.
+/// [`ResolveError::GrpcMessageJson`] when the expanded text is not JSON. Whether the JSON must
+/// be an object depends on the method's input type, so the call checks that when it sends.
 pub fn grpc_message(
     file: &RequestFile,
     vars: &VarContext,
@@ -280,7 +286,7 @@ pub(crate) fn outgoing_text(
     outgoing(file, vars, 0, "typed".to_owned(), text)
 }
 
-/// Expands `raw` and checks the result is a JSON object, a blank message becoming `{}`.
+/// Expands `raw` and checks the result is JSON, a blank message becoming `{}`.
 fn outgoing(
     file: &RequestFile,
     vars: &VarContext,
@@ -290,18 +296,16 @@ fn outgoing(
 ) -> Result<GrpcOutgoing, ResolveError> {
     let (text, hidden) = expand_text(file, vars, raw)?;
     // The check runs on the expanded text, and its error carries only the title, so a secret
-    // that breaks the JSON never reaches the message. Valid JSON must also be an object, which
-    // is the one JSON value a protobuf message maps from.
+    // that breaks the JSON never reaches the message.
     let json = if js::js_trim(&text).is_empty() {
         "{}".to_owned()
     } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() {
         return Err(ResolveError::GrpcMessageJson { index, title });
-    } else if !text.trim_start().starts_with('{') {
-        return Err(ResolveError::GrpcMessageNotObject { index, title });
     } else {
         text
     };
     Ok(GrpcOutgoing {
+        index,
         title,
         json,
         hidden,

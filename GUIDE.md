@@ -1144,6 +1144,11 @@ streaming method sends every saved message that is not blank, in file order.
 `--message TITLE` sends the saved message with that title and `--data JSON`
 sends that JSON, with variables expanded; both can be repeated, and then only
 those are sent: the titled messages in the order given, then each `--data`.
+A message is a JSON object, except for a method whose input is a well-known
+type written in JSON as something else: a `Timestamp` or `Duration` is a
+string such as `"2026-01-01T00:00:00Z"` or `"1.5s"`, a `FieldMask` a string of
+paths, a wrapper such as `Int64Value` a bare value, a `ListValue` an array and
+a `Value` any JSON, and the example message for such a method takes that form.
 A unary or server-streaming method takes exactly one message, so more than
 one exits 3, as does an empty or unknown title or a request with nothing to
 send. After

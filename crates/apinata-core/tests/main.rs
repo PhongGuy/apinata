@@ -289,6 +289,7 @@ mod grpc_snapshot;
 mod grpc_stream;
 mod grpc_target;
 mod grpc_walkers;
+mod grpc_well_known;
 mod grpc_wire;
 mod host_overrides;
 mod ignore_open;
