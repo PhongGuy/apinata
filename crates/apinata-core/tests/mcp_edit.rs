@@ -174,19 +174,95 @@ fn calls_are_a_list_in_the_fixed_entry_order_and_none_removes_it() {
     assert_eq!(edited(&out, |r| r.set_mcp_calls(&[]).expect("none")), BASE);
 }
 
-// Pins the Decision: a calls edit rewrites each entry from its four fields, and keeps keys
-// beside the list.
+// Unknown keys inside a call survive a calls edit, as keys beside the list do.
 #[test]
-fn a_calls_edit_drops_unknown_keys_inside_an_entry_only() {
+fn a_calls_edit_keeps_unknown_keys_inside_and_beside_entries() {
     let text = BASE.to_owned()
-        + "  calls:\n    - title: a\n      selected: false\n      tool: t\n      arguments: \"{}\"\n      extra: lost\n  extra: kept\n";
+        + "  calls:\n    - title: a\n      selected: false\n      tool: t\n      arguments: \"{}\"\n      extra: inside\n  extra: kept\n";
     let (_d, r) = loaded(&text);
     let mut calls = r.mcp_calls();
     calls.push(McpCall::new("b", "u", "{}"));
     let out = edited(&text, |r| r.set_mcp_calls(&calls).expect("calls"));
-    assert!(!out.contains("extra: lost"), "{out}");
+    assert!(out.contains("      extra: inside\n"), "{out}");
     assert!(out.contains("  extra: kept\n"), "{out}");
     assert!(out.contains("    - title: b\n"), "{out}");
+}
+
+/// Two saved calls, each with a key the app does not model.
+fn two() -> String {
+    BASE.to_owned()
+        + "  calls:\n    - title: a\n      selected: true\n      tool: add\n      arguments: '{\"a\": 1}'\n      extra: kept\n    - title: b\n      selected: false\n      tool: list\n      arguments: \"{}\"\n      note: x\n"
+}
+
+#[test]
+fn renaming_one_call_keeps_the_others_byte_for_byte_and_unknown_keys_everywhere() {
+    let text = two();
+    let (_d, r) = loaded(&text);
+    let mut calls = r.mcp_calls();
+    calls[0].title = "sum".into();
+    let out = edited(&text, |r| r.set_mcp_calls(&calls).expect("calls"));
+    assert_eq!(out, text.replace("    - title: a\n", "    - title: sum\n"));
+}
+
+#[test]
+fn a_selection_change_touches_only_the_selected_flags() {
+    let text = two();
+    let (_d, r) = loaded(&text);
+    let mut calls = r.mcp_calls();
+    calls[0].selected = false;
+    calls[1].selected = true;
+    let out = edited(&text, |r| r.set_mcp_calls(&calls).expect("calls"));
+    let want = text
+        .replace(
+            "      selected: true\n      tool: add",
+            "      selected: false\n      tool: add",
+        )
+        .replace(
+            "      selected: false\n      tool: list",
+            "      selected: true\n      tool: list",
+        );
+    assert_eq!(out, want);
+}
+
+#[test]
+fn deleting_and_adding_keep_the_other_entries_as_read() {
+    let text = two();
+    let (_d, r) = loaded(&text);
+    let mut calls = vec![r.mcp_calls()[1].clone()];
+    calls.push(McpCall::new("c", "echo", "{}"));
+    let out = edited(&text, |r| r.set_mcp_calls(&calls).expect("calls"));
+    let want = BASE.to_owned()
+        + "  calls:\n    - title: b\n      selected: false\n      tool: list\n      arguments: \"{}\"\n      note: x\n    - title: c\n      selected: false\n      tool: echo\n      arguments: \"{}\"\n";
+    assert_eq!(out, want);
+}
+
+#[test]
+fn a_changed_sparse_call_gains_the_missing_keys_before_its_unknown_ones() {
+    let text = BASE.to_owned() + "  calls:\n    - title: b\n      tool: list\n      note: x\n";
+    let (_d, r) = loaded(&text);
+    let mut calls = r.mcp_calls();
+    calls[0].selected = true;
+    let out = edited(&text, |r| r.set_mcp_calls(&calls).expect("calls"));
+    let want = BASE.to_owned()
+        + "  calls:\n    - title: b\n      selected: true\n      tool: list\n      arguments: \"\"\n      note: x\n";
+    assert_eq!(out, want);
+}
+
+#[test]
+fn an_equal_list_leaves_the_file_clean() {
+    let (_d, mut r) = loaded(&two());
+    let calls = r.mcp_calls();
+    r.set_mcp_calls(&calls).expect("calls");
+    assert!(!r.is_dirty());
+}
+
+#[test]
+fn a_read_call_compares_and_prints_like_a_built_one() {
+    let (_d, r) = loaded(&two());
+    let read = r.mcp_calls()[1].clone();
+    let built = McpCall::new("b", "list", "{}");
+    assert_eq!(read, built);
+    assert_eq!(format!("{read:?}"), format!("{built:?}"));
 }
 
 #[test]
