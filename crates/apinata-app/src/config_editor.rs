@@ -34,6 +34,7 @@ use crate::kv_table::{
 use crate::mock_server::MockState;
 use crate::network_section::NetworkSection;
 use crate::presets_section::PresetsSection;
+use crate::protobuf_section::ProtobufSection;
 use crate::request_editor::{AUTH_TYPING, RedoEdit, UndoEdit, load_auth, refresh_token_panel};
 use crate::script_section::{ScriptSection, SnippetChosen};
 use crate::script_settings::ScriptSettingsView;
@@ -90,6 +91,7 @@ pub enum ConfigSection {
     Hosts,
     Network,
     Presets,
+    Protobuf,
     Scripts,
 }
 
@@ -119,6 +121,7 @@ impl ConfigSection {
             ConfigSection::Hosts => "AI access",
             ConfigSection::Network => "Network",
             ConfigSection::Presets => "Presets",
+            ConfigSection::Protobuf => "Protobuf",
             ConfigSection::Scripts => "Script trust",
         }
     }
@@ -142,6 +145,7 @@ pub struct ConfigEditor {
     hosts: Option<Entity<TrustedHostsView>>,
     network: Option<Entity<NetworkSection>>,
     presets: Option<Entity<PresetsSection>>,
+    protobuf: Option<Entity<ProtobufSection>>,
     scripts: Option<Entity<ScriptSettingsView>>,
     header_base: Vec<KeyValue>,
     var_base: Vec<Variable>,
@@ -284,6 +288,10 @@ impl ConfigEditor {
         });
         let presets = (target == ConfigTarget::Collection)
             .then(|| cx.new(|cx| PresetsSection::new(window, cx)));
+        let protobuf = (target == ConfigTarget::Collection).then(|| {
+            let root = root.clone();
+            cx.new(|cx| ProtobufSection::new(root, window, cx))
+        });
         let mut subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
@@ -399,6 +407,17 @@ impl ConfigEditor {
                 }),
             );
         }
+        if let Some(protobuf) = &protobuf {
+            subs.push(cx.subscribe_in(
+                protobuf,
+                window,
+                |this, section, e: &SectionEdit, _, cx| {
+                    this.lagging = section.read(cx).lags(&e.edit);
+                    this.send(e.edit.clone(), Some(ConfigSection::Protobuf), cx);
+                    this.lagging = false;
+                },
+            ));
+        }
         let mut editor = ConfigEditor {
             workspace,
             compare: None,
@@ -415,6 +434,7 @@ impl ConfigEditor {
             hosts,
             network,
             presets,
+            protobuf,
             scripts,
             header_base: Vec::new(),
             var_base: Vec::new(),
@@ -516,6 +536,9 @@ impl ConfigEditor {
         if self.presets.is_some() {
             sections.push(ConfigSection::Presets);
         }
+        if self.protobuf.is_some() {
+            sections.push(ConfigSection::Protobuf);
+        }
         if self.scripts.is_some() {
             sections.push(ConfigSection::Scripts);
         }
@@ -530,6 +553,11 @@ impl ConfigEditor {
     /// The presets section, present only in the collection's settings.
     pub fn presets(&self) -> Option<&Entity<PresetsSection>> {
         self.presets.as_ref()
+    }
+
+    /// The protobuf section, present only in the collection's settings.
+    pub fn protobuf(&self) -> Option<&Entity<ProtobufSection>> {
+        self.protobuf.as_ref()
     }
 
     /// The trusted-hosts section, present only in the collection's settings.
@@ -917,6 +945,11 @@ impl ConfigEditor {
             && !self.busy(Field::Presets, cx)
         {
             section.update(cx, |s, cx| s.load(presets, window, cx));
+        }
+        if let (Some(section), Some(protobuf)) = (self.protobuf.clone(), &view.protobuf)
+            && !self.busy(Field::Protobuf, cx)
+        {
+            section.update(cx, |s, cx| s.load(protobuf, window, cx));
         }
         if let (Some(section), Some(network)) = (self.network.clone(), &view.network)
             && !self.busy(Field::Network, cx)
@@ -1338,6 +1371,10 @@ impl ConfigEditor {
                 Some(presets) => ("config-presets", presets.clone().into()),
                 None => ("config-docs", self.docs.clone().into()),
             },
+            ConfigSection::Protobuf => match &self.protobuf {
+                Some(protobuf) => ("config-protobuf", protobuf.clone().into()),
+                None => ("config-docs", self.docs.clone().into()),
+            },
             ConfigSection::Scripts => match &self.scripts {
                 Some(scripts) => ("config-scripts", scripts.clone().into()),
                 None => ("config-docs", self.docs.clone().into()),
@@ -1398,7 +1435,7 @@ impl ConfigEditor {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 9] = [
+const LOADED_ALONE: [Field; 10] = [
     Field::Headers,
     Field::Vars,
     Field::PostResponseVars,
@@ -1408,6 +1445,7 @@ const LOADED_ALONE: [Field; 9] = [
     Field::ScriptTests,
     Field::Presets,
     Field::Network,
+    Field::Protobuf,
 ];
 
 // The settings view's value of the field `edit` writes, as an edit; `None` for a kind that

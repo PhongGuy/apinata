@@ -506,6 +506,7 @@ mod profile;
 mod prompt_dialog;
 mod prompt_runner;
 mod prompt_send;
+mod protobuf_section;
 mod proxy_password_async;
 mod pull_renames;
 mod px_literals;
