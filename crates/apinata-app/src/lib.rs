@@ -85,6 +85,7 @@ pub mod graphql_hover;
 pub mod graphql_schema_store;
 pub mod graphql_section;
 pub mod graphql_variables;
+pub mod grpc_model;
 pub mod har_export;
 pub mod header_complete;
 pub mod history_key;
