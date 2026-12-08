@@ -875,12 +875,21 @@ impl RequestEditor {
             cx.subscribe(&mcp_prompts, |this, _, e: &McpPromptsEvent, cx| match e {
                 McpPromptsEvent::Get => this.mcp_get(cx),
             }),
-            cx.subscribe(&mcp_calls, |this, _, e: &McpCallsEvent, cx| match e {
-                McpCallsEvent::Select(i) => this.select_mcp_call(*i, cx),
-                McpCallsEvent::Run(i) => _ = this.run_mcp_call(*i, cx),
-                McpCallsEvent::Save => _ = this.save_mcp_call(cx),
-                McpCallsEvent::Rename(i, title) => this.rename_mcp_call(*i, title, cx),
-                McpCallsEvent::Delete(i) => this.delete_mcp_call(*i, cx),
+            // The section's indexes name the list it shows, so after an edit it shows the list
+            // just sent at once; waiting for the save would let a quick click hit another call.
+            cx.subscribe_in(&mcp_calls, window, |this, section, e, window, cx| {
+                match e {
+                    McpCallsEvent::Select(i) => this.select_mcp_call(*i, cx),
+                    McpCallsEvent::Run(i) => {
+                        this.run_mcp_call(*i, cx);
+                        return;
+                    }
+                    McpCallsEvent::Save => _ = this.save_mcp_call(cx),
+                    McpCallsEvent::Rename(i, title) => this.rename_mcp_call(*i, title, cx),
+                    McpCallsEvent::Delete(i) => this.delete_mcp_call(*i, cx),
+                }
+                let list = this.mcp_call_list(cx);
+                section.update(cx, |s, cx| s.load(&list, window, cx));
             }),
             cx.subscribe_in(&mcp_process, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);

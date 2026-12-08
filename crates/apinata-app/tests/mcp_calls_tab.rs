@@ -252,3 +252,63 @@ fn the_section_lists_the_calls_and_a_click_selects_one(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(calls(cx, &t)[1].selected);
 }
+
+// Clicks `id` on a fresh frame and flushes its events, but lets no edit land.
+fn click_now(cx: &mut TestAppContext, t: &Tab, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    cx.update_window(t.s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(id, cx)
+    })
+    .unwrap();
+}
+
+// Whether `id` is on a fresh frame, without letting an edit in flight land.
+fn shown_now(cx: &mut TestAppContext, t: &Tab, id: impl Into<gpui_kit::ElementId>) -> bool {
+    let id = id.into();
+    cx.update_window(t.s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_section_shows_a_delete_before_it_saves_so_clicks_act_on_what_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let t = setup(cx, true);
+    t.e.update(cx, |e, cx| e.show(Section::Calls, cx));
+    t.e.update(cx, |e, cx| e.select_mcp_call(0, cx));
+    frame(cx, t.s.win);
+    click_now(cx, &t, "mcp-call-delete");
+    assert!(
+        !shown_now(cx, &t, "mcp-call-delete"),
+        "the deleted call's Delete is gone at once"
+    );
+    assert!(!shown_now(cx, &t, ("mcp-call", 2usize)));
+    click_now(cx, &t, ("mcp-call", 0usize));
+    click_now(cx, &t, "mcp-call-delete");
+    cx.run_until_parked();
+    let left: Vec<String> = calls(cx, &t).into_iter().map(|c| c.title).collect();
+    assert_eq!(left, ["ghost"]);
+}
+
+#[gpui_kit::test]
+fn a_select_after_a_delete_selects_the_call_shown(cx: &mut TestAppContext) {
+    let t = setup(cx, true);
+    t.e.update(cx, |e, cx| e.show(Section::Calls, cx));
+    t.e.update(cx, |e, cx| e.select_mcp_call(1, cx));
+    frame(cx, t.s.win);
+    click_now(cx, &t, "mcp-call-delete");
+    assert!(
+        !shown_now(cx, &t, ("mcp-call", 2usize)),
+        "the list shows two calls"
+    );
+    click_now(cx, &t, ("mcp-call", 1usize));
+    cx.run_until_parked();
+    assert_eq!(
+        titles(cx, &t),
+        [("three".to_owned(), false), ("ghost".to_owned(), true)]
+    );
+}
