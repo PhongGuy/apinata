@@ -117,9 +117,9 @@ pub fn launch_ask(always: bool) -> Ask {
     };
     let mut choices = Vec::new();
     if always {
-        choices.push(choice(ALWAYS, "Always run"));
+        choices.push(choice(ALWAYS, "Always allow"));
     }
-    choices.push(choice(ONCE, "Run once"));
+    choices.push(choice(ONCE, "Allow once"));
     choices.push(choice(CANCEL, "Don't run"));
     let last = choices.len() - 1;
     Ask {

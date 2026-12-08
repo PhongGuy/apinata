@@ -96,6 +96,8 @@ fn the_question_puts_dont_run_last_as_default_and_cancel() {
     let ask = launch_ask(true);
     let ids: Vec<&str> = ask.choices.iter().map(|c| c.id).collect();
     assert_eq!(ids, [ALWAYS, ONCE, CANCEL]);
+    let labels: Vec<String> = ask.choices.iter().map(|c| c.label.to_string()).collect();
+    assert_eq!(labels, ["Always allow", "Allow once", "Don't run"]);
     assert_eq!((ask.default, ask.cancel), (2, 2));
     assert_eq!(answer_of(&ask, 0), LaunchAnswer::Always);
     assert_eq!(answer_of(&ask, 1), LaunchAnswer::Once);
