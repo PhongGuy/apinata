@@ -18,13 +18,14 @@ use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem as _, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, h_flex, h_resizable,
-    resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, WindowExt as _,
+    h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -1925,8 +1926,12 @@ impl RequestEditor {
         if field == Field::UrlParams && self.unit.locked(Side::Params, busy) {
             return;
         }
-        // A transport step is a switch like any other, so a live session holds it back too.
+        // A transport step is a switch like any other, so a live session holds it back too;
+        // a toast says so, since the step also blocks every earlier one behind it.
         if field == Field::McpTransport && !self.transport_switchable(cx) {
+            if self.mcp_model.read(cx).is_live() {
+                window.push_notification(held_toast(undo), cx);
+            }
             return;
         }
         let holds = |edit: &Edit| view_holds(&view, edit);
@@ -5177,4 +5182,29 @@ fn undefined_badge(names: &[SharedString], cx: &App) -> Option<AnyElement> {
         .tooltip(ui::text_tooltip("undefined-variables-tooltip", label))
         .child(button);
     Some(badge.into_any_element())
+}
+
+/// The words of the toast shown when a live MCP session holds back an undo or redo.
+fn held_text(undo: bool) -> &'static str {
+    if undo {
+        "Disconnect to undo changes to this request."
+    } else {
+        "Disconnect to redo changes to this request."
+    }
+}
+
+// A repeat press replaces the toast rather than stacking another. The labelled marker lets
+// tests read the reason, since the kit exposes no toast's text.
+fn held_toast(undo: bool) -> Notification {
+    struct HeldUndo;
+    let text = held_text(undo);
+    ui::info_toast(text)
+        .id::<HeldUndo>()
+        .content(move |_, _, _| {
+            div()
+                .id("undo-held")
+                .aria_label(text)
+                .test_support()
+                .into_any_element()
+        })
 }
