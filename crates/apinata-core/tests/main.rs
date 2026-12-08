@@ -283,6 +283,7 @@ mod grpc_load;
 mod grpc_message;
 mod grpc_metadata;
 mod grpc_protos;
+mod grpc_qa_server;
 mod grpc_reflect;
 mod grpc_reflect_bounds;
 mod grpc_reflect_hostile;
