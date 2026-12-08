@@ -1201,11 +1201,34 @@ fn the_image_is_published_only_on_tag_releases_and_attested_in_the_registry() {
     );
     assert!(str_of(&publish["run"]).contains(">>\"$GITHUB_OUTPUT\""));
     let all = steps(&rel, "image-publish");
-    let last = all.last().unwrap();
+    let at = all
+        .iter()
+        .position(|s| str_of(&s["uses"]).starts_with("actions/attest@"))
+        .expect("an attest step");
+    let last = &all[at];
     assert_eq!(
         str_of(&last["uses"]),
         "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
     );
+    // The attest action reads only Docker's credential file, which the push's own login
+    // does not write: a docker login just before it, token on stdin, and a logout after.
+    let login = &all[at - 1];
+    assert_eq!(
+        str_of(&login["run"]).trim(),
+        r#"printf '%s' "$REGISTRY_PASSWORD" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin"#
+    );
+    assert_eq!(
+        str_of(&login["env"]["REGISTRY_PASSWORD"]),
+        "${{ github.token }}"
+    );
+    assert_eq!(
+        str_of(&login["env"]["REGISTRY_USER"]),
+        "${{ github.actor }}"
+    );
+    assert_eq!(all.len(), at + 2, "only the logout follows the attestation");
+    let logout = &all[at + 1];
+    assert_eq!(str_of(&logout["if"]), "always()");
+    assert_eq!(str_of(&logout["run"]).trim(), "docker logout ghcr.io");
     assert_eq!(
         str_of(&last["with"]["subject-name"]),
         "ghcr.io/phongguy/apinata"
