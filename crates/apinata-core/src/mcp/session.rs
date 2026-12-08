@@ -76,6 +76,13 @@ impl McpSession {
         self.log.since(seq)
     }
 
+    /// Returns once the log holds an event with seq at least `seq`, or at once when the
+    /// session has ended. Many waiters may wait at once.
+    pub async fn changed(&self, seq: u64) {
+        let mut rx = self.log.subscribe();
+        let _ = rx.wait_for(|&(next, closed)| next > seq || closed).await;
+    }
+
     /// Every tool the server offers, following its pages up to 100.
     ///
     /// Fails with [`McpError::TooManyPages`] past that, [`McpError::TimedOut`] past the call

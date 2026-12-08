@@ -230,3 +230,27 @@ async fn a_server_that_pages_forever_is_cut_off_at_100_pages() {
         100
     );
 }
+
+#[tokio::test]
+async fn changed_wakes_on_a_new_event_and_returns_at_once_once_closed() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = Arc::new(open(&http_item(&server.url, "", "")).await);
+    // Let any trailing opening rows land before choosing the seq to wait on.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let next = s.events_since(0).events.last().map_or(0, |e| e.seq + 1);
+    // Nothing has happened past `next` yet, so the wait is still pending.
+    let early = tokio::time::timeout(std::time::Duration::from_millis(100), s.changed(next)).await;
+    assert!(early.is_err(), "no event at {next} yet");
+    let waiter = {
+        let s = Arc::clone(&s);
+        tokio::spawn(async move { s.changed(next).await })
+    };
+    s.list_tools().await.expect("tools");
+    bounded(waiter).await.expect("the waiter woke");
+    // A seq already in the log returns at once.
+    bounded(s.changed(0)).await;
+    s.close().await;
+    let end = s.events_since(0).events.last().map_or(0, |e| e.seq + 1);
+    // Closed: nothing will ever reach `end + 5`, yet the wait returns.
+    bounded(s.changed(end + 5)).await;
+}
