@@ -1,7 +1,7 @@
 //! The MCP-only parts of a request file: how the server is launched, its settings and the saved
 //! tool calls.
 
-use crate::document::{Fields, Origin, as_seq, write_entry};
+use crate::document::{Fields, Origin, as_seq, write_entry_keeping};
 use crate::edit::KeyValue;
 use crate::error::EditError;
 use crate::js;
@@ -53,7 +53,8 @@ impl McpSettings {
 }
 
 /// One saved tool call as the editor shows it. It remembers the YAML it was read from, so an
-/// untouched call is written back as read and a changed one keeps its unknown keys.
+/// untouched call is written back as read and a changed one keeps its unknown keys and every
+/// field it did not change, even one that is not the type the editor reads.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct McpCall {
@@ -277,7 +278,8 @@ impl RequestFile {
     }
 
     /// Replace `mcp.calls`. An untouched entry is written back as read; a changed one keeps its
-    /// unknown keys, with the four known keys in the reference order. An empty slice removes the
+    /// unknown keys and the nodes of fields it did not change, with missing known keys added in
+    /// the reference order. An empty slice removes the
     /// key, and an equal list writes nothing.
     pub fn set_mcp_calls(&mut self, calls: &[McpCall]) -> Result<(), EditError> {
         self.require_mcp("calls")?;
@@ -286,7 +288,7 @@ impl RequestFile {
         }
         let entries = calls
             .iter()
-            .map(|c| write_entry(c.origin.as_ref(), c.fields(), order::MCP_CALL_ENTRY))
+            .map(|c| write_entry_keeping(c.origin.as_ref(), c.fields(), order::MCP_CALL_ENTRY))
             .collect();
         self.set_mcp_list("calls", entries);
         Ok(())
