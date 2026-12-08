@@ -83,6 +83,7 @@ use crate::style;
 use crate::tab_area::GenerateCode;
 use crate::tabs::TabId;
 use crate::tabs::TabKind;
+use crate::theme::{SelectedStyle, selected_look};
 use crate::token_panel::{Locate, TokenPanel};
 use crate::ui::{self, IdItem, IdSelect, RingRoom as _, RingSides};
 use crate::url_unit::{Side, UrlParamsUnit};
@@ -5076,6 +5077,9 @@ impl RequestEditor {
             .view(cx)
             .and_then(|v| v.mcp.as_ref().map(|m| m.transport));
         let locked = !self.transport_switchable(cx);
+        // The pressed look of an on toggle: a neutral step barely shows in some themes. It
+        // stays while locked, so a live session still shows which transport it runs on.
+        let (on_text, on_fill) = selected_look(cx.theme(), SelectedStyle::Toggle);
         let segment = |id: &'static str, label: &'static str, to: McpTransport| {
             let current = shown == Some(to);
             div()
@@ -5087,9 +5091,7 @@ impl RequestEditor {
                 .flex_none()
                 .px(style::SPACE_1)
                 .rounded(cx.theme().radius)
-                .when(current, |d| {
-                    d.bg(cx.theme().secondary).text_color(cx.theme().foreground)
-                })
+                .when(current, |d| d.text_color(on_text).bg(on_fill))
                 .when(!current, |d| d.text_color(cx.theme().muted_foreground))
                 .when(!locked && !current, |d| {
                     d.cursor_pointer()
