@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams};
 use rmcp::service::{ClientCacheConfig, Peer, RunningService, ServiceError};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -19,11 +19,12 @@ use super::client::{
 };
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::launch::{McpLaunch, process_key};
-use super::outgoing::McpOutgoing;
+use super::outgoing::{McpOutgoing, McpPromptCall};
 use super::target::McpTarget;
 use super::types::{
-    McpCallResult, McpError, McpOffers, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
-    call_result_from, prompt_from, resource_from, tool_from,
+    McpCallResult, McpContent, McpError, McpOffers, McpOptions, McpPrompt, McpPromptResult,
+    McpResource, McpServerInfo, McpTool, call_result_from, prompt_from, prompt_result_from,
+    resource_contents_from, resource_from, tool_from,
 };
 use crate::execute::{ExecError, Executor};
 
@@ -108,6 +109,35 @@ impl McpSession {
             .request(self.peer.list_all_prompts_with_max_pages(MAX_PAGES))
             .await?;
         Ok(list.items.into_iter().map(prompt_from).collect())
+    }
+
+    /// The contents of `uri`, each as [`McpContent::Resource`]; fails as
+    /// [`McpSession::list_tools`] does.
+    pub async fn read_resource(&self, uri: &str) -> Result<Vec<McpContent>, McpError> {
+        let params = ReadResourceRequestParams::new(uri);
+        let result = self.request(self.peer.read_resource(params)).await?;
+        Ok(result
+            .contents
+            .into_iter()
+            .map(resource_contents_from)
+            .collect())
+    }
+
+    /// Gets a resolved prompt after teaching the log its hidden values, so the sent row is
+    /// masked; fails as [`McpSession::list_tools`] does.
+    pub async fn get_prompt(&self, prompt: &McpPromptCall) -> Result<McpPromptResult, McpError> {
+        self.log.learn(prompt.hidden());
+        let mut params = GetPromptRequestParams::new(prompt.name());
+        if !prompt.args().is_empty() {
+            let map = prompt
+                .args()
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                .collect();
+            params = params.with_arguments(map);
+        }
+        let result = self.request(self.peer.get_prompt(params)).await?;
+        Ok(prompt_result_from(result))
     }
 
     /// Calls `name` with `args_json`, a JSON object or blank for none, within the call timeout.

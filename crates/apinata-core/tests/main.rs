@@ -399,6 +399,7 @@ mod mcp_launch;
 mod mcp_load;
 mod mcp_offers;
 mod mcp_outgoing;
+mod mcp_read_get;
 mod mcp_session;
 mod mcp_snapshot;
 mod mcp_stdio;

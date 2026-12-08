@@ -11,9 +11,10 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-    Implementation, ListPromptsResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, Prompt, PromptArgument, Resource, ServerCapabilities, ServerConfig,
-    ServerRequest, Tool,
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, ListPromptsResult,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument,
+    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, Role, ServerCapabilities, ServerConfig, ServerRequest, Tool,
 };
 use rmcp::service::{RequestContext, ServiceError};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -159,9 +160,58 @@ impl ServerHandler for Fixture {
         if self.script.prompts_fail {
             return Err(ErrorData::internal_error("prompts are broken", None));
         }
-        let arg = PromptArgument::new("topic").with_required(true);
-        let prompt = Prompt::new("summarise", Some("Summarises a topic"), Some(vec![arg]));
+        let topic = PromptArgument::new("topic").with_required(true);
+        let style = PromptArgument::new("style").with_required(false);
+        let prompt = Prompt::new(
+            "summarise",
+            Some("Summarises a topic"),
+            Some(vec![topic, style]),
+        );
         Ok(ListPromptsResult::with_all_items(vec![prompt]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri != "file:///readme.md" {
+            let message = format!("no resource {}", request.uri);
+            return Err(ErrorData::invalid_params(message, None));
+        }
+        let readme =
+            ResourceContents::text("# Readme", "file:///readme.md").with_mime_type("text/markdown");
+        Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+            vec![readme],
+        )))
+    }
+
+    // `summarise` answers with the topic as the user, then the style as the assistant only
+    // when one was sent, so a test sees exactly which arguments arrived.
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        if request.name != "summarise" {
+            let message = format!("no prompt {}", request.name);
+            return Err(ErrorData::invalid_params(message, None));
+        }
+        let args = request.arguments.unwrap_or_default();
+        let arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
+        let topic = arg("topic").unwrap_or_default();
+        let mut messages = vec![PromptMessage::new_text(
+            Role::User,
+            format!("Summarise {topic}"),
+        )];
+        if let Some(style) = arg("style") {
+            messages.push(PromptMessage::new_text(
+                Role::Assistant,
+                format!("style {style}"),
+            ));
+        }
+        let result = GetPromptResult::new(messages).with_description("Summarises a topic");
+        Ok(GetPromptResponse::Complete(result))
     }
 
     async fn call_tool(

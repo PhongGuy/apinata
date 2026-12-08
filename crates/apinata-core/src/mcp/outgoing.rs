@@ -1,4 +1,5 @@
-//! Resolving a saved or typed MCP tool call to checked JSON arguments.
+//! Resolving a saved or typed MCP tool call to checked JSON arguments, and a prompt's typed
+//! arguments to expanded text.
 
 use std::fmt;
 
@@ -106,6 +107,70 @@ fn outgoing(
     Ok(McpOutgoing {
         tool,
         args_json,
+        hidden,
+    })
+}
+
+// Debug shows sizes only, since the argument values may hold expanded secrets.
+impl fmt::Debug for McpPromptCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpPromptCall")
+            .field("name", &self.name)
+            .field("args", &self.args.len())
+            .field("hidden", &self.hidden.len())
+            .finish()
+    }
+}
+
+/// A prompt request ready to send: its name and expanded arguments.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct McpPromptCall {
+    name: String,
+    args: Vec<(String, String)>,
+    hidden: Vec<String>,
+}
+
+impl McpPromptCall {
+    /// The prompt to get.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The arguments as name and expanded value, in the order given.
+    pub fn args(&self) -> &[(String, String)] {
+        &self.args
+    }
+
+    /// The sensitive values expanded into the arguments, for the session log to mask.
+    pub fn hidden(&self) -> &[String] {
+        &self.hidden
+    }
+}
+
+/// Expands each argument value of prompt `name`.
+///
+/// Fails with [`ResolveError::NotMcp`] for another kind and [`ResolveError::UndefinedVariable`]
+/// for an unknown variable.
+pub fn mcp_prompt(
+    file: &RequestFile,
+    vars: &VarContext,
+    name: &str,
+    args: &[(String, String)],
+) -> Result<McpPromptCall, ResolveError> {
+    if file.kind() != RequestKind::Mcp {
+        return Err(ResolveError::NotMcp { kind: file.kind() });
+    }
+    let mut hidden = Vec::new();
+    let mut expanded = Vec::with_capacity(args.len());
+    for (key, raw) in args {
+        let (value, found) = expand_text(file, vars, raw)?;
+        hidden.extend(found);
+        expanded.push((key.clone(), value));
+    }
+    Ok(McpPromptCall {
+        name: name.to_owned(),
+        args: expanded,
         hidden,
     })
 }

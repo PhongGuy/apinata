@@ -158,14 +158,10 @@ async fn the_lists_come_back_whole() {
 
     let prompts = s.list_prompts().await.expect("prompts");
     assert_eq!(prompts[0].name, "summarise");
-    assert_eq!(prompts[0].arguments.len(), 1);
-    assert_eq!(
-        (
-            prompts[0].arguments[0].name.as_str(),
-            prompts[0].arguments[0].required
-        ),
-        ("topic", true)
-    );
+    let args: Vec<_> = (prompts[0].arguments.iter())
+        .map(|a| (a.name.as_str(), a.required))
+        .collect();
+    assert_eq!(args, [("topic", true), ("style", false)]);
 }
 
 #[tokio::test]
