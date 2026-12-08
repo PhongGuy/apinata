@@ -339,6 +339,7 @@ mod graphql_variable_tools;
 mod graphql_variables;
 mod grpc_edits;
 mod grpc_messages;
+mod grpc_messages_section;
 mod grpc_method_section;
 mod grpc_model;
 mod grpc_open;
