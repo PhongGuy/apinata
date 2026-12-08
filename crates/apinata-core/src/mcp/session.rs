@@ -19,6 +19,7 @@ use super::client::{
 };
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::launch::{McpLaunch, process_key};
+use super::outgoing::McpOutgoing;
 use super::target::McpTarget;
 use super::types::{
     McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
@@ -120,6 +121,13 @@ impl McpSession {
         // Dropping the call on timeout makes rmcp send `notifications/cancelled` for it.
         let result = self.request(self.peer.call_tool(params)).await?;
         Ok(call_result_from(result))
+    }
+
+    /// Calls a resolved call's tool as [`McpSession::call_tool`] does, after teaching the log
+    /// the sensitive values expanded into its arguments so the sent row is masked.
+    pub async fn call(&self, call: &McpOutgoing) -> Result<McpCallResult, McpError> {
+        self.log.learn(call.hidden());
+        self.call_tool(call.tool(), call.args_json()).await
     }
 
     /// Ends the session, waiting at most the call timeout for it to wind down; a stdio child

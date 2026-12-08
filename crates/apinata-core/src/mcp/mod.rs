@@ -4,6 +4,7 @@ pub(crate) mod child;
 pub(crate) mod client;
 pub(crate) mod event;
 pub(crate) mod launch;
+pub(crate) mod outgoing;
 pub(crate) mod session;
 pub(crate) mod target;
 pub(crate) mod types;

@@ -141,6 +141,7 @@ pub fn unary(expression: &str, operator: &str) -> String {
     format!("    - expression: {expression}\n      operator: {operator}\n")
 }
 
+pub mod mcp_peer;
 #[path = "../../../apinata-core/tests/common/sse_server.rs"]
 pub mod sse_server;
 pub mod ws_server;

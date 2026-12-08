@@ -6,7 +6,7 @@ use std::fmt::Arguments;
 use std::io::Write;
 
 /// Exit code for an unwritable stdout; the usage and setup code of the exit-code table.
-const EXIT_WRITE: i32 = 3;
+const EXIT_WRITE: u8 = 3;
 
 /// Write formatted text and flush it, so a prompt shows and an error surfaces at this call.
 pub fn write(args: Arguments<'_>) {
@@ -24,12 +24,27 @@ pub fn write_bytes(bytes: &[u8]) {
     }
 }
 
-fn give_up(e: &std::io::Error) -> ! {
+/// [`write`] that hands the failure back, for a command that must clean up before it exits.
+pub fn try_write(args: Arguments<'_>) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_fmt(args).and_then(|()| stdout.flush())
+}
+
+/// The exit code for a failed stdout write: 0 for a closed pipe, else 3.
+pub fn exit_code_for(e: &std::io::Error) -> u8 {
     if e.kind() == std::io::ErrorKind::BrokenPipe {
-        std::process::exit(0);
+        0
+    } else {
+        EXIT_WRITE
     }
-    eprintln!("error: cannot write output: {e}");
-    std::process::exit(EXIT_WRITE);
+}
+
+fn give_up(e: &std::io::Error) -> ! {
+    let code = exit_code_for(e);
+    if code != 0 {
+        eprintln!("error: cannot write output: {e}");
+    }
+    std::process::exit(i32::from(code));
 }
 
 /// `print!` for stdout that exits instead of panicking when the write fails.
@@ -41,4 +56,19 @@ macro_rules! out {
 macro_rules! outln {
     () => { $crate::out::write(format_args!("\n")) };
     ($($arg:tt)*) => { $crate::out::write(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_code_for;
+    use std::io;
+
+    #[test]
+    fn a_closed_pipe_exits_0_and_any_other_write_failure_exits_3() {
+        assert_eq!(
+            exit_code_for(&io::Error::from(io::ErrorKind::BrokenPipe)),
+            0
+        );
+        assert_eq!(exit_code_for(&io::Error::other("disk full")), 3);
+    }
 }

@@ -1,4 +1,4 @@
-//! The CLI never sends or spawns an MCP item: `send`, `ws`, `run` and `gen` refuse or skip it,
+//! The CLI never sends or spawns an MCP item outside `mcp-call`: `send`, `ws`, `run` and `gen` refuse or skip it,
 //! its HTTP-only fields cannot be edited, nothing reaches its host and its command never runs.
 
 use crate::cli_item::Copy;
@@ -57,7 +57,7 @@ fn send_refuses_an_mcp_file_by_name() {
         .assert()
         .code(3)
         .stderr(contains(
-            "tools.yml is an MCP request file; MCP requests cannot be sent yet",
+            "tools.yml is an MCP request file; call it with `apinata mcp-call tools.yml`",
         ));
     assert!(untouched(&l));
 }
@@ -78,7 +78,7 @@ fn ws_refuses_an_mcp_item_as_a_usage_error() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "is an MCP request, not a WebSocket request; MCP requests cannot be sent yet"
+            "is an MCP request, not a WebSocket request; call it with `apinata mcp-call "
         ),
         "{stderr}"
     );

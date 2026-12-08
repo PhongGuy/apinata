@@ -299,6 +299,7 @@ pub use load::{
 };
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};
 pub use mcp::launch::{LaunchConsent, McpEnvVar, McpLaunch};
+pub use mcp::outgoing::{McpOutgoing, mcp_call, mcp_call_text};
 pub use mcp::session::McpSession;
 pub use mcp::target::{McpTarget, prepare_mcp};
 pub use mcp::types::{

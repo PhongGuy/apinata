@@ -27,6 +27,8 @@ mod item_request;
 mod load_cmd;
 mod ls_cmd;
 mod mcp;
+mod mcp_call_cmd;
+mod mcp_call_out;
 mod mock_cmd;
 mod network;
 mod network_notice;
@@ -124,6 +126,13 @@ enum Command {
         3  usage or collection error, not a WebSocket request, or an unknown --message title\n  \
         130  stopped with Ctrl+C")]
     Ws(Box<ws_cmd::WsArgs>),
+    /// Connect to an MCP request and list its server's tools, resources and prompts, or call its tools.
+    #[command(after_help = "Exit codes:\n    \
+        0  listed, and every call returned a result that is not a tool error\n    \
+        2  the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error\n    \
+        3  usage or collection error, not an MCP request, a secret or bad shape in the command, bad --args or saved arguments, an unknown --call title, or a stdio request without --allow-stdio\n  \
+        130  stopped with Ctrl+C")]
+    McpCall(Box<mcp_call_cmd::McpCallArgs>),
     /// Print a shell completion script to stdout.
     #[command(
         after_help = "Install (bash, zsh, fish; elvish and powershell source the output):\n  \
@@ -1827,6 +1836,7 @@ fn main() -> ExitCode {
         }
         Command::Send(args) => return send::run(*args),
         Command::Ws(args) => return ws_cmd::run(&args),
+        Command::McpCall(args) => return mcp_call_cmd::run(&args),
         Command::Mcp(args) => return mcp::serve(&args),
         Command::Mock(args) => return mock_cmd::run(&args),
         Command::Capture(args) => return capture_cmd::run(&args),
