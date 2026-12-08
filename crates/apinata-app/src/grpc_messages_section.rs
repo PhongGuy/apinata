@@ -281,7 +281,6 @@ impl Render for GrpcMessagesSection {
                 .child("No saved messages.")
         });
         v_flex()
-            .id("grpc-messages")
             .w_full()
             .gap(style::SPACE_4)
             .children(empty)
