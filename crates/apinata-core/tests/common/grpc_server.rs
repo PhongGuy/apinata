@@ -135,7 +135,8 @@ impl GrpcServer {
 /// "no such thing" with metadata `x-why: gone` as a trailers-only reply, `nap` waits 300 ms
 /// and `sleep` 30 s first. Every unary reply carries `x-head: h`. `ServerStream` sends `count`
 /// replies `text0..`; with `text` `abort` it sends one and ends ABORTED "stopped".
-/// `ClientStream` joins every `text` with `,`. `Bidi` echoes each message as it arrives. A
+/// `ClientStream` joins every `text` with `,`, but answers PERMISSION_DENIED "denied" at once,
+/// reading no further, when a message's `text` is `deny`. `Bidi` echoes each message as it arrives. A
 /// path under `/moved/` is a plain 307 to `/echo.Echo/Unary`; any other path is UNIMPLEMENTED.
 async fn route(
     req: hyper::Request<Incoming>,
@@ -194,6 +195,9 @@ async fn route(
                 let mut stream = r.into_inner();
                 let mut texts = Vec::new();
                 while let Some(m) = stream.message().await? {
+                    if m.text == "deny" {
+                        return Err(Status::permission_denied("denied"));
+                    }
                     texts.push(m.text);
                 }
                 Ok::<_, Status>(Response::new(EchoReply {

@@ -188,8 +188,12 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
         let mut printer = Printer::new(args.json);
         let send_failed = std::cell::Cell::new(false);
         let sending = async {
-            // The flag is set before the cancel, so the ended line never sees its status alone.
-            if !send_all(&session, &chosen, ctx).await {
+            // Only a message of ours that failed cancels the call, flagged before the cancel so
+            // the ended line never shows the status that causes; a call the server already
+            // ended just stops the sends and keeps its own status.
+            if let Err(GrpcError::Message { .. } | GrpcError::Resolve(_)) =
+                send_all(&session, &chosen, ctx).await
+            {
                 send_failed.set(true);
                 session.cancel().await;
             }
@@ -323,20 +327,21 @@ async fn follow(session: &GrpcSession, printer: &mut Printer) -> std::io::Result
     }
 }
 
-/// Sends each chosen message in order, then half-closes; false at the first failure (it is
-/// already an Error event), which the caller answers by cancelling, so nothing after it is sent.
-async fn send_all(session: &GrpcSession, chosen: &[Outgoing], vars: &VarContext) -> bool {
+/// Sends each chosen message in order, then half-closes; stops at the first failure and
+/// returns it, so nothing after it is sent.
+async fn send_all(
+    session: &GrpcSession,
+    chosen: &[Outgoing],
+    vars: &VarContext,
+) -> Result<(), GrpcError> {
     for message in chosen {
-        let sent = match message {
-            Outgoing::Saved(i) => session.send_saved(*i, vars).await,
-            Outgoing::Data(json) => session.send_text(json.clone(), vars).await,
+        match message {
+            Outgoing::Saved(i) => session.send_saved(*i, vars).await?,
+            Outgoing::Data(json) => session.send_text(json.clone(), vars).await?,
         };
-        if sent.is_err() {
-            return false;
-        }
     }
     session.half_close().await;
-    true
+    Ok(())
 }
 
 /// 0 when the call ended with status 0 and no Error event; 130 interrupted; else 2.

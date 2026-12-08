@@ -1,5 +1,6 @@
 //! `apinata grpc` client and bidi streams: every chosen message, in order, then half-close;
-//! a message that does not fit stops the call; secrets never reach stdout.
+//! a message that does not fit stops the call; a server's early status is kept; secrets never
+//! reach stdout.
 
 use crate::cli_grpc::{collection, grpc, grpc_with, messages};
 use crate::cli_grpc_calls::lines;
@@ -90,6 +91,33 @@ async fn a_message_that_does_not_fit_the_type_stops_the_call_with_exit_2() {
     // The call ended because a message failed, not because the server chose a status.
     assert!(
         r.stderr.trim_end().ends_with("ended: error (0 received)"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_ends_the_stream_early_keeps_its_status_on_the_ended_line() {
+    let s = grpc_server().await;
+    // Far more than the server's flow-control window and the send queue hold, so the sends
+    // still pending when the server answers fail because the call has ended.
+    let big = format!("{{\"text\": \"{}\"}}", "x".repeat(200_000));
+    let mut list = vec![("deny", "{\"text\": \"deny\"}")];
+    list.extend(std::iter::repeat_n(("big", big.as_str()), 24));
+    let dir = collection(
+        &s.url(false),
+        "/echo.Echo/ClientStream",
+        &messages(&list),
+        "",
+    );
+    let r = grpc(&dir, &[]).await;
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    let l = lines(&r.stdout);
+    assert!(!l.iter().any(|x| x.starts_with("! ")), "{}", r.stderr);
+    assert!(
+        r.stderr
+            .trim_end()
+            .ends_with("ended: PERMISSION_DENIED (0 received)"),
         "{}",
         r.stderr
     );
