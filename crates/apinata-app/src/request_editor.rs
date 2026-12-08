@@ -56,6 +56,7 @@ use crate::kv_table::{
 };
 use crate::last_response::ResponseStore;
 use crate::mcp_model::McpModel;
+use crate::mcp_output_view::McpOutputView;
 use crate::mcp_tools_section::{McpToolsEvent, McpToolsSection};
 use crate::paste_notes;
 use crate::request_chrome::{Chrome, ChromePart};
@@ -298,6 +299,7 @@ pub struct RequestEditor {
     ws_model: Entity<WsModel>,
     mcp_model: Entity<McpModel>,
     mcp_tools: Entity<McpToolsSection>,
+    mcp_output: Entity<McpOutputView>,
     ws_log: Entity<WsLogView>,
     // The session's (live, open) as last drawn, so a flood of log rows never redraws the editor.
     ws_shown: (bool, bool),
@@ -575,6 +577,7 @@ impl RequestEditor {
         let ws_log = cx.new(|cx| WsLogView::new(ws_model.clone(), window, cx));
         let mcp_model = cx.new(|_| McpModel::new(workspace.clone()));
         let mcp_tools = cx.new(|cx| McpToolsSection::new(mcp_model.clone(), window, cx));
+        let mcp_output = cx.new(|cx| McpOutputView::new(mcp_model.clone(), window, cx));
         let history_target: HistoryTarget = {
             let ws = workspace.clone();
             Rc::new(move |cx| target_of(&ws, tab, cx))
@@ -883,6 +886,7 @@ impl RequestEditor {
             ws_model,
             mcp_model,
             mcp_tools,
+            mcp_output,
             ws_log,
             ws_shown: (false, false),
             slot_focus: cx.focus_handle(),
@@ -1113,6 +1117,11 @@ impl RequestEditor {
     /// The Tools section of an MCP tab.
     pub fn mcp_tools(&self) -> &Entity<McpToolsSection> {
         &self.mcp_tools
+    }
+
+    /// The output pane of an MCP tab: its result and its log.
+    pub fn mcp_output(&self) -> &Entity<McpOutputView> {
+        &self.mcp_output
     }
 
     // Call from the Tools section, read against the tab's path at click time.
@@ -3074,10 +3083,10 @@ impl Render for RequestEditor {
             .test_support()
             .size_full()
             .ring_room(RingSides::TOP)
-            // An MCP tab has no HTTP response to show, so its pane stays empty.
+            // Session kinds swap the HTTP response for their own log pane.
             .map(|d| match kind {
                 RequestKind::Websocket => d.child(ui::cached(&self.ws_log)),
-                RequestKind::Mcp => d,
+                RequestKind::Mcp => d.child(ui::cached(&self.mcp_output)),
                 _ => d.child(ui::cached(&self.response)),
             });
         root.child(

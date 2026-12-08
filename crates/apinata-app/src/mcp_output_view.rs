@@ -1,0 +1,373 @@
+//! The output pane of an MCP tab: the session badge, the last call's result as labelled
+//! read-only blocks, and the session log as rows.
+
+use std::time::SystemTime;
+
+use apinata_core::McpDirection;
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::tab::Tab;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
+    Subscription, TestSupportExt as _, Window, div, list, relative,
+};
+
+use crate::log_feed::omitted_label;
+use crate::mcp_log::mcp_row;
+use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, badge};
+use crate::style::{self, SPACE_1, SPACE_2};
+use crate::ui;
+
+/// An MCP tab's output pane over its [`McpModel`], with a Result tab and a Log tab.
+pub struct McpOutputView {
+    model: Entity<McpModel>,
+    log: bool,
+    /// One read-only editor per block of the shown outcome, with the block's label.
+    blocks: Vec<(String, Entity<EditorState>)>,
+    /// The outcome the blocks were built from.
+    shown_call: Option<McpCallOutcome>,
+    rows: ListState,
+    /// The log's `(kept events, next seq, first event)` the list last took in.
+    synced: (usize, u64, Option<(u64, SystemTime)>),
+    was_calling: bool,
+    was_failed: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl McpOutputView {
+    /// A pane showing `model`'s badge, last result and log, on the Result tab.
+    pub fn new(model: Entity<McpModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let rows = ListState::new(0, ListAlignment::Top, style::WS_LOG_OVERDRAW);
+        rows.set_follow_mode(FollowMode::Tail);
+        let subs = vec![cx.observe_in(&model, window, |this, _, window, cx| {
+            this.sync(window, cx);
+        })];
+        let mut view = McpOutputView {
+            model,
+            log: false,
+            blocks: Vec::new(),
+            shown_call: None,
+            rows,
+            synced: (0, 0, None),
+            was_calling: false,
+            was_failed: false,
+            _subs: subs,
+        };
+        view.sync(window, cx);
+        view
+    }
+
+    /// Whether the Log tab is showing.
+    pub fn showing_log(&self) -> bool {
+        self.log
+    }
+
+    /// Shows the Log tab when `log`, else the Result tab.
+    pub fn show_log(&mut self, log: bool, cx: &mut Context<Self>) {
+        if self.log != log {
+            self.log = log;
+            cx.notify();
+        }
+    }
+
+    // A call that just finished brings its result forward, a connect that just failed brings
+    // the log forward, and the blocks are rebuilt only when the outcome changes.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let calling = m.is_calling();
+        let failed = matches!(m.phase(), McpPhase::Failed(_));
+        let outcome = m.last_call().cloned();
+        if self.was_calling && !calling && outcome.is_some() {
+            self.log = false;
+        }
+        if failed && !self.was_failed {
+            self.log = true;
+        }
+        (self.was_calling, self.was_failed) = (calling, failed);
+        if outcome != self.shown_call {
+            self.rebuild_blocks(outcome.as_ref(), window, cx);
+            self.shown_call = outcome;
+        }
+        self.follow_log(cx);
+        cx.notify();
+    }
+
+    fn rebuild_blocks(
+        &mut self,
+        outcome: Option<&McpCallOutcome>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let blocks = match outcome {
+            Some(McpCallOutcome::Done { blocks, .. }) => blocks.as_slice(),
+            _ => &[],
+        };
+        let wrap = crate::settings::wrap_editors(cx);
+        self.blocks = (blocks.iter())
+            .map(|block| {
+                let json = block.label == "JSON" || block.label == "Structured content";
+                let state = cx.new(|cx| {
+                    let state = EditorState::new(window, cx).soft_wrap(wrap);
+                    if json { state.language("json") } else { state }
+                });
+                ui::sync_editor_text(&state, &block.body, window, cx);
+                (block.label.clone(), state)
+            })
+            .collect();
+    }
+
+    // The log only grows at the end and loses rows at the front, so the list is spliced at
+    // both ends; a log that started over (a reconnect) resets it.
+    fn follow_log(&mut self, cx: &mut Context<Self>) {
+        let log = self.model.read(cx).log();
+        let len = log.events().len();
+        let next = log.next_seq();
+        let first = log.events().next().map(|e| (e.seq, e.at));
+        let (was_len, was_next, was_first) = self.synced;
+        if (len, next, first) == self.synced {
+            return;
+        }
+        let continued = next >= was_next
+            && match (was_first, first) {
+                (None, _) => true,
+                (Some(old), Some(new)) => new == old || new.0 > old.0,
+                (Some(_), None) => false,
+            };
+        if continued {
+            let added = log.events().filter(|e| e.seq >= was_next).count();
+            let gone = (was_len + added).saturating_sub(len).min(was_len);
+            self.rows.splice(0..gone, 0);
+            let end = was_len - gone;
+            self.rows.splice(end..end, added);
+        } else {
+            self.rows.reset(len);
+        }
+        self.synced = (len, next, first);
+    }
+
+    fn row(model: &Entity<McpModel>, ix: usize, cx: &mut App) -> Option<AnyElement> {
+        let event = model.read(cx).log().events().nth(ix)?;
+        let row = mcp_row(event);
+        let theme = cx.theme();
+        let (muted, border, mono) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.mono_font_family.clone(),
+        );
+        let tone = match event.direction {
+            McpDirection::Incoming => theme.foreground,
+            McpDirection::Outgoing => theme.primary.opacity(0.8),
+            _ => muted,
+        };
+        let line = h_flex()
+            .id(("mcp-row", ix))
+            .test_support()
+            .aria_label(row.label.clone())
+            .w_full()
+            .h(style::EVENT_ROW_HEIGHT)
+            .min_w_0()
+            .px_2()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(border)
+            .text_size(style::TEXT_SMALL)
+            .font_family(mono)
+            .child(div().flex_none().text_color(tone).child(row.marker))
+            .child(div().flex_none().text_color(muted).child(row.time))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tone)
+                    .child(row.label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(tone)
+                    .child(row.preview),
+            )
+            .when(row.truncated, |l| {
+                l.child(div().flex_none().text_color(muted).child("cut"))
+            })
+            .child(div().flex_none().text_color(muted).child(row.size));
+        Some(line.into_any_element())
+    }
+
+    fn result(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let Some(outcome) = &self.shown_call else {
+            let text = "Call a tool to see its result";
+            return div()
+                .id("mcp-result-empty")
+                .test_support()
+                .p_2()
+                .text_color(muted)
+                .aria_label(text)
+                .child(text)
+                .into_any_element();
+        };
+        let (status, message) = match outcome {
+            McpCallOutcome::Done { is_error, .. } => {
+                (if *is_error { "Tool error" } else { "OK" }, None)
+            }
+            McpCallOutcome::Failed { message, .. } => ("Failed", Some(message.clone())),
+        };
+        let ok = status == "OK";
+        let blocks = self.blocks.iter().enumerate().map(|(ix, (label, state))| {
+            v_flex()
+                .id(("mcp-block", ix))
+                .test_support()
+                .aria_label(label.clone())
+                .w_full()
+                .flex_1()
+                .min_h(style::EDITOR_MIN_HEIGHT)
+                .gap(SPACE_1)
+                .child(
+                    div()
+                        .text_size(style::TEXT_SMALL)
+                        .text_color(muted)
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .child(Editor::new(state).readonly(true).h_full()),
+                )
+        });
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .gap(SPACE_2)
+            .p_2()
+            .child(
+                div()
+                    .id("mcp-result-status")
+                    .test_support()
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(!ok, |d| d.text_color(danger))
+                    .aria_label(status)
+                    .child(status),
+            )
+            .children(message.map(|message| {
+                div()
+                    .id("mcp-result-message")
+                    .test_support()
+                    .text_color(danger)
+                    .aria_label(message.clone())
+                    .child(message)
+            }))
+            .children(blocks)
+            .into_any_element()
+    }
+
+    fn log_pane(&self, cx: &Context<Self>) -> AnyElement {
+        let m = self.model.read(cx);
+        let dropped = usize::try_from(m.log().dropped()).unwrap_or(usize::MAX);
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let model = self.model.clone();
+        let rows = list(self.rows.clone(), move |ix, _, cx| {
+            Self::row(&model, ix, cx).unwrap_or_else(|| div().into_any_element())
+        })
+        .size_full();
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .gap_1()
+            .p_2()
+            .when(dropped > 0, |v| {
+                let label = omitted_label(dropped, "event");
+                v.child(
+                    div()
+                        .id("mcp-log-dropped")
+                        .test_support()
+                        .text_size(style::TEXT_SMALL)
+                        .text_color(muted)
+                        .aria_label(label.clone())
+                        .child(label),
+                )
+            })
+            .child(
+                div()
+                    .id("mcp-log-rows")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(rows),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for McpOutputView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame can come before the model's observer runs, so take in the log here too.
+        self.follow_log(cx);
+        if self.rows.item_count() != self.synced.0 {
+            self.rows.reset(self.synced.0);
+        }
+        let m = self.model.read(cx);
+        let phase = badge(m.phase(), m.server());
+        let this = cx.entity();
+        let tab = |id: &'static str, text: &'static str| {
+            Tab::new().child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .line_height(relative(style::TAB_LINE_HEIGHT))
+                    .aria_label(text)
+                    .child(text),
+            )
+        };
+        let header = h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .px_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    ui::tab_strip("mcp-output-tabs", cx)
+                        .selected_index(usize::from(self.log))
+                        .child(tab("mcp-tab-result", "Result"))
+                        .child(tab("mcp-tab-log", "Log"))
+                        .on_click(move |ix, _, cx| {
+                            this.update(cx, |v, cx| v.show_log(*ix == 1, cx));
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .id("mcp-badge")
+                    .test_support()
+                    .flex_none()
+                    .text_size(style::TEXT_SMALL)
+                    .font_weight(FontWeight::MEDIUM)
+                    .aria_label(phase.clone())
+                    .child(phase),
+            );
+        let body = if self.log {
+            self.log_pane(cx)
+        } else {
+            self.result(cx)
+        };
+        v_flex()
+            .id("mcp-output")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .child(header)
+            .child(div().flex_1().min_h_0().w_full().child(body))
+    }
+}
