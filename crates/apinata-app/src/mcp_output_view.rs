@@ -5,13 +5,14 @@ use std::time::SystemTime;
 
 use apinata_core::McpDirection;
 use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
-    Subscription, TestSupportExt as _, Window, div, list, relative,
+    ScrollHandle, Subscription, TestSupportExt as _, Window, div, list, relative,
 };
 
 use crate::log_feed::omitted_label;
@@ -28,6 +29,8 @@ pub struct McpOutputView {
     blocks: Vec<(String, Entity<EditorState>)>,
     /// The outcome the blocks were built from.
     shown_call: Option<McpCallOutcome>,
+    /// The result column's scroll position.
+    scroll: ScrollHandle,
     rows: ListState,
     /// The log's `(kept events, next seq, first event)` the list last took in.
     synced: (usize, u64, Option<(u64, SystemTime)>),
@@ -49,6 +52,7 @@ impl McpOutputView {
             log: false,
             blocks: Vec::new(),
             shown_call: None,
+            scroll: ScrollHandle::new(),
             rows,
             synced: (0, 0, None),
             was_calling: false,
@@ -73,20 +77,24 @@ impl McpOutputView {
     }
 
     // A call that just finished brings its result forward, a connect that just failed brings
-    // the log forward, and the blocks are rebuilt only when the outcome changes.
+    // the log forward, and the blocks are rebuilt only when the outcome changes. A call only
+    // finishes while Open, so one dropped by a disconnect leaves the pane where it was.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let calling = m.is_calling();
         let failed = matches!(m.phase(), McpPhase::Failed(_));
-        let outcome = m.last_call().cloned();
-        if self.was_calling && !calling && outcome.is_some() {
+        let changed = m.last_call() != self.shown_call.as_ref();
+        let finished = m.last_call().is_some() && (changed || *m.phase() == McpPhase::Open);
+        if self.was_calling && !calling && finished {
             self.log = false;
         }
         if failed && !self.was_failed {
             self.log = true;
         }
         (self.was_calling, self.was_failed) = (calling, failed);
-        if outcome != self.shown_call {
+        // Result bodies are uncapped, so the outcome is cloned only when it is new.
+        if changed {
+            let outcome = m.last_call().cloned();
             self.rebuild_blocks(outcome.as_ref(), window, cx);
             self.shown_call = outcome;
         }
@@ -226,8 +234,7 @@ impl McpOutputView {
                 .test_support()
                 .aria_label(label.clone())
                 .w_full()
-                .flex_1()
-                .min_h(style::EDITOR_MIN_HEIGHT)
+                .flex_none()
                 .gap(SPACE_1)
                 .child(
                     div()
@@ -238,8 +245,7 @@ impl McpOutputView {
                 .child(
                     div()
                         .w_full()
-                        .flex_1()
-                        .min_h_0()
+                        .h(style::EDITOR_HEIGHT)
                         .child(Editor::new(state).readonly(true).h_full()),
                 )
         });
@@ -257,15 +263,33 @@ impl McpOutputView {
                     .aria_label(status)
                     .child(status),
             )
-            .children(message.map(|message| {
+            .child(
+                // Each block keeps a readable height, so many blocks scroll instead of clipping.
                 div()
-                    .id("mcp-result-message")
-                    .test_support()
-                    .text_color(danger)
-                    .aria_label(message.clone())
-                    .child(message)
-            }))
-            .children(blocks)
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("mcp-result-scroll")
+                            .test_support()
+                            .size_full()
+                            .gap(SPACE_2)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(message.map(|message| {
+                                div()
+                                    .id("mcp-result-message")
+                                    .test_support()
+                                    .text_color(danger)
+                                    .aria_label(message.clone())
+                                    .child(message)
+                            }))
+                            .children(blocks),
+                    )
+                    .vertical_scrollbar(&self.scroll),
+            )
             .into_any_element()
     }
 
