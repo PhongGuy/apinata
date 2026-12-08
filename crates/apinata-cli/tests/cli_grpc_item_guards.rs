@@ -1,5 +1,5 @@
-//! The CLI never sends a gRPC item: `send`, `ws`, `run` and `gen` refuse or skip it, its
-//! HTTP-only fields cannot be edited, and nothing reaches its host.
+//! The CLI's other commands never send a gRPC item: `send` and `ws` point at `apinata grpc`,
+//! `run` and `gen` skip it, its HTTP-only fields cannot be edited, and nothing reaches its host.
 
 use crate::cli_item::Copy;
 use crate::common::{ROOT, apinata, apinata_std, check, get, run_json, write_tree};
@@ -32,7 +32,7 @@ fn untouched(listener: &TcpListener) -> bool {
 }
 
 #[test]
-fn send_refuses_a_grpc_file_by_name() {
+fn send_refuses_a_grpc_file_and_points_at_apinata_grpc() {
     let (l, port) = silent();
     let dir = write_tree(&[("rpc.yml", &item(port))]);
     apinata()
@@ -41,26 +41,24 @@ fn send_refuses_a_grpc_file_by_name() {
         .assert()
         .code(3)
         .stderr(contains(
-            "rpc.yml is a gRPC request file; gRPC requests cannot be sent yet",
+            "rpc.yml is a gRPC request file; call it with `apinata grpc rpc.yml`",
         ));
     assert!(untouched(&l));
 }
 
 #[test]
-fn ws_refuses_a_grpc_item_as_a_usage_error() {
+fn ws_refuses_a_grpc_item_and_points_at_apinata_grpc() {
     let (l, port) = silent();
     let dir = write_tree(&[("opencollection.yml", ROOT), ("rpc.yml", &item(port))]);
-    let out = apinata_std()
-        .arg("ws")
-        .arg(dir.path().join("rpc.yml"))
-        .output()
-        .unwrap();
+    let path = dir.path().join("rpc.yml");
+    let out = apinata_std().arg("ws").arg(&path).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let word = apinata_core::shell_word(&path.to_string_lossy());
     assert!(
-        stderr.contains(
-            "is a gRPC request, not a WebSocket request; gRPC requests cannot be sent yet"
-        ),
+        stderr.contains(&format!(
+            "is a gRPC request, not a WebSocket request; call it with `apinata grpc {word}`"
+        )),
         "{stderr}"
     );
     assert!(untouched(&l));
