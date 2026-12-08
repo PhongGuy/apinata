@@ -137,7 +137,9 @@ impl Shared {
 // Only a plain origin is accepted: anything the proxy would have to drop or guess at
 // (credentials, a query, a fragment) is refused up front.
 fn parse_upstream(raw: &str) -> Result<Reverse, CaptureError> {
-    let bad = |why: &str| CaptureError::BadUpstream(format!("bad upstream {raw:?}: {why}"));
+    // The URL is echoed without its userinfo, so a refused password never reaches the terminal.
+    let shown = crate::redact_url(raw);
+    let bad = |why: &str| CaptureError::BadUpstream(format!("bad upstream {shown:?}: {why}"));
     let url = Url::parse(raw).map_err(|e| bad(&e.to_string()))?;
     let https = match url.scheme() {
         "http" => false,

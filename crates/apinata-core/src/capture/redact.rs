@@ -16,8 +16,8 @@ pub(crate) enum Side {
     Response,
 }
 
-/// `x` redacted by name. Bodies must already be decoded. A JSON or form body that does not
-/// parse, and any multipart body, becomes size only.
+/// `x` redacted by name. Bodies must already be decoded. A JSON, form or JSON-lines body that
+/// does not parse, and any multipart body, becomes size only.
 pub(crate) fn redact(mut x: HarExchange) -> HarExchange {
     x.url = redact_url(&x.url);
     for list in [&mut x.request_headers, &mut x.response_headers] {
@@ -50,7 +50,8 @@ fn redact_url(url: &str) -> String {
 }
 
 // The fragment gets the query's pass too, since an implicit-flow redirect carries its
-// tokens there (`#access_token=...`); a plain anchor has no pairs and is kept.
+// tokens there (`#access_token=...`), and a hash route (`#/callback?token=...`) carries a
+// query of its own after its path; a plain anchor has no pairs and is kept.
 fn redact_url_pairs(url: &str) -> String {
     let (rest, fragment) = match url.split_once('#') {
         Some((rest, fragment)) => (rest, Some(fragment)),
@@ -62,7 +63,14 @@ fn redact_url_pairs(url: &str) -> String {
     };
     if let Some(fragment) = fragment {
         out.push('#');
-        out.push_str(&redact_pairs(fragment, is_query));
+        match fragment.split_once('?') {
+            Some((route, query)) => {
+                out.push_str(route);
+                out.push('?');
+                out.push_str(&redact_pairs(query, is_query));
+            }
+            None => out.push_str(&redact_pairs(fragment, is_query)),
+        }
     }
     out
 }
@@ -130,18 +138,28 @@ fn redact_body(x: &mut HarExchange, side: Side) {
     let content_type = headers
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case("content-type"));
-    let (is_json, is_form, is_multipart) = match content_type.map(|(_, v)| v.parse::<Mime>()) {
-        Some(Ok(mime)) => (
+    let mime = match content_type.map(|(_, v)| v.parse::<Mime>()) {
+        Some(Ok(mime)) => Some(mime),
+        Some(Err(_)) => return size_only(x, side, "its content type could not be read"),
+        None if serde_json::from_slice::<Value>(body).is_ok() => None,
+        None => return,
+    };
+    let (is_json, is_form, is_multipart, is_ndjson, is_event_stream) = match &mime {
+        Some(mime) => (
             mime.subtype() == mime::JSON || mime.suffix() == Some(mime::JSON),
             mime.type_() == mime::APPLICATION && mime.subtype() == mime::WWW_FORM_URLENCODED,
             mime.type_() == mime::MULTIPART,
+            mime.type_() == mime::APPLICATION && NDJSON_SUBTYPES.contains(&mime.subtype().as_str()),
+            mime.type_() == mime::TEXT && mime.subtype() == mime::EVENT_STREAM,
         ),
-        Some(Err(_)) => return size_only(x, side, "its content type could not be read"),
-        None if serde_json::from_slice::<Value>(body).is_ok() => (true, false, false),
-        None => return,
+        None => (true, false, false, false, false),
     };
     let redacted = if is_multipart {
         return size_only(x, side, "it is a multipart body");
+    } else if is_ndjson {
+        redact_lines(body, redact_ndjson_line)
+    } else if is_event_stream {
+        redact_lines(body, redact_event_line)
     } else if is_json {
         serde_json::from_slice::<Value>(body).ok().map(|mut v| {
             redact_json(&mut v);
@@ -159,6 +177,58 @@ fn redact_body(x: &mut HarExchange, side: Side) {
         (Some(bytes), Side::Response) => x.response_body = bytes,
         (None, _) => size_only(x, side, "it could not be parsed to redact its credentials"),
     }
+}
+
+/// Subtypes of `application/` that carry one JSON value per line.
+const NDJSON_SUBTYPES: [&str; 6] = [
+    "x-ndjson",
+    "ndjson",
+    "jsonl",
+    "x-jsonl",
+    "jsonlines",
+    "x-jsonlines",
+];
+
+// A streamed body is redacted line by line, so its framing survives; one line that cannot
+// be redacted makes the whole body size only.
+fn redact_lines(body: &[u8], line: fn(&str) -> Option<String>) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(body).ok()?;
+    let lines = text.split('\n').map(line).collect::<Option<Vec<_>>>()?;
+    Some(lines.join("\n").into_bytes())
+}
+
+fn redact_ndjson_line(line: &str) -> Option<String> {
+    if line.trim().is_empty() {
+        return Some(line.to_owned());
+    }
+    redact_json_text(line)
+}
+
+// Only `data:` lines carry a payload; one that looks like JSON must parse to be kept, while
+// plain text is kept as other text bodies are.
+fn redact_event_line(line: &str) -> Option<String> {
+    let Some(payload) = line.strip_prefix("data:") else {
+        return Some(line.to_owned());
+    };
+    let (space, payload) = match payload.strip_prefix(' ') {
+        Some(rest) => (" ", rest),
+        None => ("", payload),
+    };
+    if !payload.trim_start().starts_with(['{', '[']) {
+        return Some(line.to_owned());
+    }
+    redact_json_text(payload).map(|json| format!("data:{space}{json}"))
+}
+
+// One JSON text redacted and written back compact, keeping a trailing CR of a CRLF line.
+fn redact_json_text(text: &str) -> Option<String> {
+    let mut value = serde_json::from_str::<Value>(text).ok()?;
+    redact_json(&mut value);
+    let mut out = serde_json::to_string(&value).ok()?;
+    if text.ends_with('\r') {
+        out.push('\r');
+    }
+    Some(out)
 }
 
 fn redact_json(value: &mut Value) {
@@ -396,6 +466,80 @@ mod tests {
         )];
         let text = har_log(&[redact(implicit)]);
         assert!(!text.contains(T), "redirectURL: {text}");
+    }
+
+    #[test]
+    fn a_hash_route_loses_its_credential_query_values() {
+        let mut x = HarExchange::new(
+            "GET",
+            format!("https://app.test/#/callback?access_token={T}&state=s"),
+        );
+        x.response_headers = vec![(
+            "Location".into(),
+            format!("https://app.test/#!/cb?id_token={T}&tab=2"),
+        )];
+        let x = redact(x);
+        assert_eq!(
+            x.url, "https://app.test/#/callback?access_token=[redacted]&state=s",
+            "hash route"
+        );
+        assert_eq!(
+            header(&x.response_headers, "Location"),
+            "https://app.test/#!/cb?id_token=[redacted]&tab=2",
+            "location hash route"
+        );
+    }
+
+    #[test]
+    fn a_hash_route_without_credentials_is_kept() {
+        for url in [
+            "https://app.test/#/users?page=2&sort=name",
+            "https://app.test/#/docs/token-guide",
+            "https://app.test/#section-2",
+        ] {
+            assert_eq!(redact(HarExchange::new("GET", url)).url, url, "{url}");
+        }
+    }
+
+    #[test]
+    fn ndjson_lines_lose_their_credential_fields() {
+        for kind in ["application/x-ndjson", "application/jsonl; charset=utf-8"] {
+            let body = format!("{{\"id\":1,\"token\":\"{T}\"}}\n\n{{\"id\":2,\"name\":\"ann\"}}\n");
+            let x = redact(with_body(kind, &body));
+            assert_eq!(
+                String::from_utf8(x.request_body).unwrap(),
+                "{\"id\":1,\"token\":\"[redacted]\"}\n\n{\"id\":2,\"name\":\"ann\"}\n",
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ndjson_line_that_does_not_parse_records_the_body_as_its_size() {
+        let body = format!("{{\"id\":1}}\n{{\"password\":\"{T}\"");
+        let x = redact(with_body("application/x-ndjson", &body));
+        assert!(x.request_body.is_empty(), "size only");
+        assert_eq!(x.request_size, Some(body.len() as u64), "full length");
+    }
+
+    #[test]
+    fn event_stream_data_lines_lose_their_credential_fields() {
+        let body = format!(
+            "event: login\ndata: {{\"access_token\":\"{T}\",\"id\":7}}\n\ndata:{{\"api_key\":\"{T}\"}}\nid: 3\ndata: plain text stays\n\n"
+        );
+        let x = redact(with_body("text/event-stream", &body));
+        assert_eq!(
+            String::from_utf8(x.request_body).unwrap(),
+            "event: login\ndata: {\"access_token\":\"[redacted]\",\"id\":7}\n\ndata:{\"api_key\":\"[redacted]\"}\nid: 3\ndata: plain text stays\n\n",
+            "event stream"
+        );
+    }
+
+    #[test]
+    fn an_event_stream_json_line_that_does_not_parse_records_the_body_as_its_size() {
+        let body = format!("data: {{\"ok\":true}}\n\ndata: {{\"token\":\"{T}\"");
+        let x = redact(with_body("text/event-stream", &body));
+        assert!(x.request_body.is_empty(), "size only");
     }
 
     #[test]
