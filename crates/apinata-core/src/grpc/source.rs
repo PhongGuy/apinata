@@ -34,6 +34,26 @@ pub struct ImportPath {
     pub enabled: bool,
 }
 
+impl ProtobufConfig {
+    /// A `config.protobuf` with these proto files and import paths, in order.
+    pub fn new(proto_files: Vec<String>, import_paths: Vec<ImportPath>) -> ProtobufConfig {
+        ProtobufConfig {
+            proto_files,
+            import_paths,
+        }
+    }
+}
+
+impl ImportPath {
+    /// An import path relative to the collection root, searched only when `enabled`.
+    pub fn new(path: impl Into<String>, enabled: bool) -> ImportPath {
+        ImportPath {
+            path: path.into(),
+            enabled,
+        }
+    }
+}
+
 /// Reads `config.protobuf` from a root document; anything not a list reads as no entries.
 pub(crate) fn read_protobuf(doc: &Document) -> ProtobufConfig {
     let block = doc.get(&["config", "protobuf"]);
@@ -119,8 +139,12 @@ impl SchemaSource {
         SchemaSource::for_item_with(file, &collection.file().protobuf(), vars)
     }
 
-    /// [`for_item`](Self::for_item) with the collection's `config.protobuf` already read.
-    pub(crate) fn for_item_with(
+    /// [`for_item`](Self::for_item) with `protobuf` in place of the collection file's
+    /// `config.protobuf`.
+    ///
+    /// # Errors
+    /// As [`for_item`](Self::for_item).
+    pub fn for_item_with(
         file: &RequestFile,
         protobuf: &ProtobufConfig,
         vars: &VarContext,

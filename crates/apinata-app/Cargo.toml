@@ -64,6 +64,12 @@ zip.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "server", "transport-streamable-http-server", "transport-io"] }
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
+tonic.workspace = true
+tonic-prost.workspace = true
+tonic-reflection = { workspace = true, features = ["server"] }
+prost = { workspace = true, features = ["derive"] }
+prost-reflect.workspace = true
+tower = { workspace = true, features = ["util"] }
 
 # Packaging config without secrets; `cargo xtask packager-config` completes it per build.
 [package.metadata.packager]

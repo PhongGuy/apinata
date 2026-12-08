@@ -188,7 +188,7 @@ fn requests_of_a_type_the_app_cannot_send_are_named_as_skipped(cx: &mut TestAppC
         // each named as the sidebar names it.
         [
             "Chat (WebSocket) was skipped: WebSocket requests are not run",
-            "Say hello (gRPC) was skipped: gRPC requests cannot be sent yet",
+            "Say hello (gRPC) was skipped: gRPC requests are not run",
         ]
     );
 }
