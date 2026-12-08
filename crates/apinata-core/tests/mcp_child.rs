@@ -233,3 +233,46 @@ async fn close_is_bounded_when_the_child_ignores_the_end_of_its_input() {
         assert!(gone(pid).await, "{pid} outlived close");
     }
 }
+
+fn closed_rows(session: &McpSession) -> usize {
+    session
+        .events_since(0)
+        .events
+        .iter()
+        .filter(|e| e.kind == McpEventKind::Closed)
+        .count()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn kill_from_a_thread_without_a_runtime_ends_the_child_and_its_children() {
+    let item = stdio_fixture("serve", &[], ContextOptions::new());
+    let session = std::sync::Arc::new(open_stdio(&item).await);
+    let pids = pids(&session).await;
+    assert!(!session.is_closed());
+    let killer = std::sync::Arc::clone(&session);
+    std::thread::spawn(move || killer.kill())
+        .join()
+        .expect("kill did not panic");
+    for pid in pids {
+        assert!(gone(pid).await, "{pid} outlived kill");
+    }
+    assert_eq!(closed_rows(&session), 1);
+    assert!(session.is_closed());
+    assert!(matches!(
+        bounded(session.list_tools()).await,
+        Err(McpError::Closed)
+    ));
+    bounded(session.close()).await;
+    session.kill();
+    assert_eq!(closed_rows(&session), 1, "Closed is recorded once");
+}
+
+#[tokio::test]
+async fn kill_after_close_records_nothing_more() {
+    let item = stdio_fixture("serve", &[], ContextOptions::new());
+    let session = open_stdio(&item).await;
+    bounded(session.close()).await;
+    session.kill();
+    assert_eq!(closed_rows(&session), 1);
+}
