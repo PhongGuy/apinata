@@ -7,7 +7,7 @@ use crate::git_support;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use apinata_core::{GitError, GitState, collection_status_with, stage};
+use apinata_core::{GIT_TIMEOUT, GitError, GitState, collection_status_with, stage};
 use git_support::Sandbox;
 
 /// Records each call's argv and environment beside itself, answers `rev-parse` with `col/`
@@ -120,6 +120,14 @@ fn a_hanging_git_is_stopped_at_the_time_limit() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn the_sandbox_gives_each_git_call_more_time_than_the_product_limit() {
+    assert!(git_support::TEST_GIT_TIMEOUT > GIT_TIMEOUT);
+    let options = format!("{:?}", Sandbox::new().options());
+    let limit = format!("timeout: {:?}", git_support::TEST_GIT_TIMEOUT);
+    assert!(options.contains(&limit), "{options}");
 }
 
 #[test]
