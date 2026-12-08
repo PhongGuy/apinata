@@ -101,9 +101,9 @@ pub enum GrpcSchemaError {
         file: String,
     },
     /// Two files share a name but differ.
-    #[error("two different files are named `{file}`")]
+    #[error("two different files are {}", shared_name(file))]
     Duplicate {
-        /// The shared name.
+        /// The shared name, empty when both have none.
         file: String,
     },
     /// The schema holds more files than allowed.
@@ -187,6 +187,15 @@ pub enum GrpcSchemaError {
         /// A fixed reason, never text taken from a file.
         reason: String,
     },
+}
+
+/// How a duplicate's shared name reads: quoted, or `unnamed` when it is empty.
+fn shared_name(file: &str) -> String {
+    if file.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        format!("named `{file}`")
+    }
 }
 
 impl GrpcSchema {

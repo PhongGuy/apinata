@@ -496,6 +496,15 @@ fn a_json_name_with_a_hidden_character_or_over_128_characters_is_refused() {
 }
 
 #[test]
+fn two_different_nameless_files_are_called_unnamed() {
+    let mut other = file("", &[]);
+    other.package = Some("other".into());
+    let e = build(vec![file("", &[]), other]).expect_err("dup");
+    assert_eq!(e, GrpcSchemaError::Duplicate { file: "".into() });
+    assert_eq!(e.to_string(), "two different files are unnamed");
+}
+
+#[test]
 fn an_extension_name_with_a_hidden_character_is_refused() {
     use prost_reflect::prost_types::descriptor_proto::ExtensionRange;
     use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
