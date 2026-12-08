@@ -532,6 +532,8 @@ impl Shell {
                             format!("Approval requests will not appear until restart: {message}");
                         window.push_notification(Notification::warning(text), cx);
                     }
+                    // Each tab's MCP model closes its own sessions.
+                    ApprovalsEvent::LaunchesForgotten(_) => {}
                 },
             ));
             // Closing the window is one more way out of a prompt, so it dismisses.

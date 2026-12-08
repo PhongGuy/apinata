@@ -198,6 +198,8 @@ pub fn start_with_trash(
         std::rc::Rc::default();
     let team_slot = std::rc::Rc::clone(&quit_workspace);
     cx.on_app_quit(move |cx| {
+        // Children are killed first and synchronously: the quit waits only briefly.
+        crate::mcp_launches::kill_all(cx);
         let mut writes: Vec<Task<()>> = vec![
             quit_settings.update(cx, |p, cx| p.flush(cx)),
             quit_session.update(cx, |p, cx| p.flush(cx)),

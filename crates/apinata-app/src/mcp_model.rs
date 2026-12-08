@@ -3,7 +3,7 @@
 //! with the one call in flight, and the phase the badge shows.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -15,10 +15,12 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 
 use crate::app::AppState;
+use crate::approvals::ApprovalsEvent;
 use crate::command::{Command, McpPrepared};
 use crate::executor;
 use crate::mcp_launch::{self, LaunchAnswer, answer_of};
 use crate::mcp_launch_dialog;
+use crate::mcp_launches;
 use crate::mcp_log::McpTabLog;
 use crate::mcp_result::{ResultBlock, result_blocks};
 use crate::settings;
@@ -116,6 +118,11 @@ pub struct McpModel {
     asking: Option<AnyWindowHandle>,
     notice: Option<String>,
     released: Option<Subscription>,
+    /// The collection of the last connect, and whether its target started a local command.
+    root: Option<PathBuf>,
+    stdio: bool,
+    /// Follows forgotten command approvals, so a revoked command's session closes.
+    forgotten: Option<Subscription>,
 }
 
 impl McpModel {
@@ -139,6 +146,9 @@ impl McpModel {
             asking: None,
             notice: None,
             released: None,
+            root: None,
+            stdio: false,
+            forgotten: None,
         }
     }
 
@@ -281,6 +291,18 @@ impl McpModel {
         self.notice = None;
         self.log.restart();
         self.phase = McpPhase::Connecting;
+        self.root = Some(root.to_path_buf());
+        self.stdio = false;
+        if self.forgotten.is_none()
+            && let Some(state) = cx.try_global::<AppState>()
+        {
+            let approvals = state.approvals.clone();
+            self.forgotten = Some(cx.subscribe(&approvals, |m, _, e: &ApprovalsEvent, cx| {
+                if let ApprovalsEvent::LaunchesForgotten(root) = e {
+                    m.launches_forgotten(root, cx);
+                }
+            }));
+        }
         // A tab closed during the question takes the question with it.
         if self.released.is_none() {
             self.released = Some(cx.on_release(|m: &mut McpModel, cx| {
@@ -364,6 +386,24 @@ impl McpModel {
         true
     }
 
+    /// Closes a live stdio session, or the question about one, when `root` is its collection.
+    fn launches_forgotten(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let live = matches!(
+            self.phase,
+            McpPhase::Approving | McpPhase::Connecting | McpPhase::Open
+        );
+        if live && self.stdio && self.root.as_deref().is_some_and(|r| same_root(r, root)) {
+            self.disconnect(cx);
+        }
+    }
+
+    /// Marks attempt `attempt` as one that starts a local command.
+    fn mark_stdio(&mut self, attempt: u64) {
+        if attempt == self.attempt {
+            self.stdio = true;
+        }
+    }
+
     /// Keeps `note` as the notice of attempt `attempt`, unless it has been replaced.
     fn set_notice(&mut self, attempt: u64, note: String, cx: &mut Context<Self>) {
         if attempt == self.attempt {
@@ -423,6 +463,9 @@ impl McpModel {
                     .or_else(|| self.tools.first().map(|t| t.name.clone()));
                 self.hidden = connected.hidden;
                 let session = Arc::new(connected.session);
+                if self.stdio {
+                    mcp_launches::track(&session, cx);
+                }
                 self.session = Some(Arc::clone(&session));
                 self.phase = McpPhase::Open;
                 self.pump =
@@ -445,6 +488,26 @@ impl McpModel {
         }
         cx.notify();
         closed
+    }
+}
+
+impl Drop for McpModel {
+    // A closed tab ends its local command at once; an HTTP session closes as it drops.
+    fn drop(&mut self) {
+        if self.stdio
+            && let Some(session) = &self.session
+        {
+            session.kill();
+        }
+    }
+}
+
+/// Whether two collection paths name the same folder, compared as written when either
+/// cannot be resolved.
+fn same_root(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 
@@ -491,6 +554,7 @@ async fn open_session(
     };
     let mut options = McpOptions::new();
     if target.launch().is_some() {
+        this.update(cx, |m, _| m.mark_stdio(attempt)).ok()?;
         match consent_for(this, root, &target, attempt, cx).await? {
             Ok(consent) => options = options.consent(consent),
             Err(end) => return Some(Err(end)),

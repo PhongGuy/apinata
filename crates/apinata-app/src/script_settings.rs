@@ -32,6 +32,9 @@ pub const OUTSIDE_FILES_NOTE: &str = "Off: a request can only send or sign with 
 /// What the packages and file access boxes grant, under them.
 pub const CAPABILITIES_NOTE: &str = "Turn these on only for a collection you trust. Its scripts can then run code from its node_modules folder and read any file in it except names starting with a dot.";
 
+/// What forgetting the approved commands does, under its button.
+pub const FORGET_NOTE: &str = "Local commands of MCP requests in this collection ask for approval again. Their open sessions close.";
+
 /// The option labels in order, for tests that pin the wording.
 pub fn choice_labels() -> [&'static str; 3] {
     CHOICES.map(|(label, _)| label)
@@ -129,6 +132,25 @@ impl ScriptSettingsView {
 }
 
 impl ScriptSettingsView {
+    /// Forgets every local command approved for this collection, then, even when the write
+    /// failed, closes the sessions started under them.
+    pub fn forget_launches(&mut self, cx: &mut Context<Self>) {
+        let written = ScriptTrust::update(&self.trust_file, |store| {
+            store.forget_launches(&self.root);
+        });
+        match written {
+            Ok(()) => self.reload(cx),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+        if let Some(state) = cx.try_global::<AppState>() {
+            let (approvals, root) = (state.approvals.clone(), self.root.clone());
+            cx.defer(move |cx| approvals.update(cx, |a, cx| a.note_launches_forgotten(&root, cx)));
+        }
+    }
+
     // Written under the store's lock like a decision; a send reads it fresh from the file.
     fn set_files(&mut self, access: FileAccess, cx: &mut Context<Self>) {
         self.write(cx, |store, root| {
@@ -256,6 +278,7 @@ impl Render for ScriptSettingsView {
         let files_view = this.clone();
         let packages_view = this.clone();
         let fs_view = this.clone();
+        let forget_view = this.clone();
         let group = ui::segmented(
             "script-decision",
             CHOICES.map(|(label, _)| label),
@@ -309,6 +332,18 @@ impl Render for ScriptSettingsView {
                 el.child(self.write_folder_rows(cx))
             })
             .child(ui::form_note("script-capabilities-note", CAPABILITIES_NOTE))
+            .child(
+                h_flex().child(
+                    Button::new("forget-launches")
+                        .solid_ring(cx)
+                        .label("Forget approved commands")
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            let _ = forget_view.update(cx, |v, cx| v.forget_launches(cx));
+                        }),
+                ),
+            )
+            .child(ui::form_note("forget-launches-note", FORGET_NOTE))
             .when_some(self.error.clone(), |el, error| {
                 el.child(ui::form_note("config-scripts-error", untrusted_text(&error)).danger())
             })

@@ -76,6 +76,8 @@ pub enum Outcome {
 pub enum ApprovalsEvent {
     /// Watching the inbox or the trust file could not start; carries the error for display.
     WatchFailed(String),
+    /// The approved local commands of the collection at this root were forgotten.
+    LaunchesForgotten(PathBuf),
 }
 
 /// The queue of approval prompts over one inbox directory and one trust file.
@@ -167,6 +169,12 @@ impl Approvals {
         }
         self.refresh(cx);
         cx.notify();
+    }
+
+    /// Tells every view that `root`'s approved local commands were forgotten, so sessions
+    /// started under them close.
+    pub fn note_launches_forgotten(&mut self, root: &Path, cx: &mut Context<Self>) {
+        cx.emit(ApprovalsEvent::LaunchesForgotten(root.to_path_buf()));
     }
 
     /// The inbox directory this model reads.
