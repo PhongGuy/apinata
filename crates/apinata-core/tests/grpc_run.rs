@@ -6,10 +6,12 @@ use crate::common::grpc_server::grpc_server;
 use crate::common::{ROOT, dead_port, request, write_tree};
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, Outcome, PlanOptions,
-    RequestResult, RunError, RunOptions, RunReport, VarContext, run, send_one,
+    RequestResult, ResolvedRequest, RunError, RunOptions, RunReport, StreamLimits, VarContext,
+    Warning, run, send_one,
 };
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// `echo.proto` as source, matching `echo_descriptor_set()`.
@@ -228,5 +230,210 @@ async fn send_one_still_refuses_a_grpc_item() {
     .await;
     assert_eq!(r.outcome, Outcome::Errored);
     assert!(r.grpc.is_none());
+    assert!(s.seen.all().is_empty());
+}
+
+#[tokio::test]
+async fn only_blank_messages_error_before_anything_is_sent() {
+    let s = grpc_server().await;
+    let dir = tree(&[("g.yml", item("g", 1, &s.url(false), UNARY, &["", " "], ""))]);
+    let r = one(&dir, RunOptions::new(), ExecOptions::new()).await;
+    assert_eq!(r.outcome, Outcome::Errored);
+    match &r.error {
+        Some(RunError::Grpc { message }) => assert_eq!(
+            message,
+            "this request has no messages to send (blank saved messages are skipped)"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(r.grpc.is_none());
+    assert!(s.seen.all().is_empty(), "nothing may reach the server");
+}
+
+#[tokio::test]
+async fn an_undefined_variable_errors_as_a_resolve_error() {
+    let s = grpc_server().await;
+    let dir = tree(&[
+        (
+            "u.yml",
+            item("u", 1, "{{host}}", UNARY, &["{\"text\":\"hi\"}"], ""),
+        ),
+        (
+            "m.yml",
+            item(
+                "m",
+                2,
+                &s.url(false),
+                UNARY,
+                &["{\"text\":\"{{nope}}\"}"],
+                "",
+            ),
+        ),
+    ]);
+    let report = run_grpc(
+        dir.path(),
+        RunOptions::new(),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    for r in &report.results {
+        assert_eq!(r.outcome, Outcome::Errored, "{}", r.path.as_str());
+        assert!(
+            matches!(r.error, Some(RunError::Resolve(_))),
+            "{:?}",
+            r.error
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_stream_time_limit_is_the_call_deadline() {
+    let s = grpc_server().await;
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &s.url(false), UNARY, &["{\"text\":\"sleep\"}"], ""),
+    )]);
+    let opts = RunOptions::new()
+        .stream(StreamLimits::new().max_duration(Some(Duration::from_millis(300))));
+    let r = tokio::time::timeout(Duration::from_secs(10), one(&dir, opts, ExecOptions::new()))
+        .await
+        .expect("the deadline ends the call");
+    assert_eq!(r.outcome, Outcome::Failed);
+    assert_eq!(
+        r.grpc.expect("summary").status_name.as_deref(),
+        Some("DEADLINE_EXCEEDED")
+    );
+}
+
+#[tokio::test]
+async fn the_run_wide_timeout_is_the_call_deadline() {
+    let s = grpc_server().await;
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &s.url(false), UNARY, &["{\"text\":\"sleep\"}"], ""),
+    )]);
+    let exec = ExecOptions::new().timeout_cap(Some(Duration::from_millis(300)));
+    let r = tokio::time::timeout(Duration::from_secs(10), one(&dir, RunOptions::new(), exec))
+        .await
+        .expect("the deadline ends the call");
+    assert_eq!(r.outcome, Outcome::Failed);
+    assert_eq!(
+        r.grpc.expect("summary").status_name.as_deref(),
+        Some("DEADLINE_EXCEEDED")
+    );
+}
+
+#[tokio::test]
+async fn cancelling_the_run_cancels_the_call() {
+    let s = grpc_server().await;
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &s.url(false), UNARY, &["{\"text\":\"sleep\"}"], ""),
+    )]);
+    let cancel = CancelHandle::new();
+    let stopper = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stopper.cancel();
+    });
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        run_grpc(dir.path(), RunOptions::new(), ExecOptions::new(), cancel),
+    )
+    .await
+    .expect("cancel ends the run");
+    assert_eq!(report.results[0].outcome, Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn bail_stops_after_a_failed_grpc_item() {
+    let s = grpc_server().await;
+    let dir = tree(&[
+        (
+            "a.yml",
+            item("a", 1, &s.url(false), UNARY, &["{\"text\":\"fail\"}"], ""),
+        ),
+        (
+            "b.yml",
+            item("b", 2, &s.url(false), UNARY, &["{\"text\":\"hi\"}"], ""),
+        ),
+    ]);
+    let report = run_grpc(
+        dir.path(),
+        RunOptions::new().bail(true),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    let outcomes: Vec<Outcome> = report.results.iter().map(|r| r.outcome).collect();
+    assert_eq!(outcomes, [Outcome::Failed, Outcome::Skipped]);
+}
+
+#[tokio::test]
+async fn assertions_or_scripts_on_the_item_add_the_not_run_warning() {
+    let s = grpc_server().await;
+    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+    let scripted =
+        "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
+    let dir = tree(&[
+        (
+            "a.yml",
+            item(
+                "a",
+                1,
+                &s.url(false),
+                UNARY,
+                &["{\"text\":\"hi\"}"],
+                asserted,
+            ),
+        ),
+        (
+            "b.yml",
+            item(
+                "b",
+                2,
+                &s.url(false),
+                UNARY,
+                &["{\"text\":\"hi\"}"],
+                scripted,
+            ),
+        ),
+    ]);
+    let report = run_grpc(
+        dir.path(),
+        RunOptions::new(),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    for r in &report.results {
+        assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+        assert_eq!(r.warnings, [Warning::GrpcChecksNotRun]);
+        assert!(r.assertions.is_empty() && r.tests.is_empty());
+    }
+    assert_eq!(
+        Warning::GrpcChecksNotRun.to_string(),
+        "scripts and assertions don't run on gRPC requests yet"
+    );
+}
+
+#[tokio::test]
+async fn a_run_with_a_guard_refuses_grpc_items_before_connecting() {
+    let s = grpc_server().await;
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &s.url(false), UNARY, &["{\"text\":\"hi\"}"], ""),
+    )]);
+    let guard = Arc::new(|_: &ResolvedRequest| None::<String>);
+    let r = one(&dir, RunOptions::new().guard(guard), ExecOptions::new()).await;
+    assert_eq!(r.outcome, Outcome::Errored);
+    match &r.error {
+        Some(RunError::Refused { message }) => assert_eq!(
+            message,
+            "gRPC requests cannot be checked by this run's guard, so this one was not sent"
+        ),
+        other => panic!("{other:?}"),
+    }
     assert!(s.seen.all().is_empty());
 }

@@ -1360,6 +1360,11 @@ impl Executor {
         (result, pac.into_warnings(), failed)
     }
 
+    /// The run-wide timeout cap, which also bounds a run's gRPC calls.
+    pub(crate) fn run_timeout_cap(&self) -> Option<Duration> {
+        self.timeout_cap
+    }
+
     /// The request's own timeout, lowered to the run-wide cap when that is shorter or the
     /// request has none.
     fn effective_timeout(&self, req: &ResolvedRequest) -> Option<Duration> {

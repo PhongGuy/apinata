@@ -1926,6 +1926,18 @@ async fn send_grpc(
     protobuf: &ProtobufConfig,
 ) -> RequestResult {
     let mut result = RequestResult::new(path, request, Outcome::Errored);
+    // The guard judges a resolved HTTP request, which a gRPC call never has, so it fails closed.
+    if opts.guard.is_some() {
+        result.error = Some(RunError::Refused {
+            message:
+                "gRPC requests cannot be checked by this run's guard, so this one was not sent"
+                    .to_owned(),
+        });
+        return result;
+    }
+    if grpc_checks_set(request) {
+        result.warnings.push(Warning::GrpcChecksNotRun);
+    }
     let (call_cancel, _call_guard) = cancel.child_until_dropped();
     let started = match start_grpc(request, ctx, exec, opts, cancel, protobuf, call_cancel).await {
         Ok(started) => started,
@@ -1947,10 +1959,12 @@ async fn send_grpc(
     } = started;
     let error = send_chosen(&session, &chosen, ctx).await;
     // Waiting watches the run's cancel, which also cancels the call through its child handle.
-    let interrupted = match error {
-        Some(_) => false,
-        None => cancel.run(session.ended()).await.is_none(),
-    };
+    // The child handle may end the call before the wait sees the cancel, so the run's own
+    // flag decides whether this row was cancelled.
+    if error.is_none() {
+        cancel.run(session.ended()).await;
+    }
+    let interrupted = cancel.is_cancelled();
     if interrupted {
         session.cancel().await;
     }
@@ -2051,7 +2065,14 @@ async fn start_grpc(
         }));
     }
     let hidden = target.hidden_values();
+    // The lower of the run-wide timeout and the stream time limit bounds the whole call.
+    let stream_limit = (opts.stream.as_ref()).and_then(|s| s.limits.max_duration);
+    let deadline = match (exec.run_timeout_cap(), stream_limit) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     let options = GrpcOptions::new(schema)
+        .deadline(deadline)
         .authorize(opts.authorize_options().clone())
         .cancel_handle(call_cancel);
     let began = Instant::now();
@@ -2089,6 +2110,18 @@ async fn send_chosen(
     }
     session.half_close().await;
     None
+}
+
+/// Whether the item has its own assertions or a non-blank script, none of which run on gRPC.
+fn grpc_checks_set(request: &RequestFile) -> bool {
+    !request.assertions().is_empty()
+        || [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+        ]
+        .into_iter()
+        .any(|p| !request.script(p).trim().is_empty())
 }
 
 /// A call or send failure as a run error; a resolve failure keeps its hint.

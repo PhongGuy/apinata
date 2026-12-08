@@ -182,6 +182,8 @@ pub enum Warning {
     NtlmProxyUnauthorized,
     /// The named `settings` key has a value that is not understood, so its safe default applies.
     SettingIgnored(&'static str),
+    /// A gRPC request in a run has its own assertions or scripts, which are not run on it.
+    GrpcChecksNotRun,
 }
 
 impl fmt::Display for Warning {
@@ -223,6 +225,7 @@ impl fmt::Display for Warning {
             Warning::AwsProfileUnavailable => {
                 "the AWS profile could not be read; the auth fields were used"
             }
+            Warning::GrpcChecksNotRun => "scripts and assertions don't run on gRPC requests yet",
             Warning::NtlmProxyUnauthorized => {
                 "NTLM through an HTTP proxy ended in 401: the credentials may be wrong, or the \
                  proxy may not keep one connection to the server for the handshake; use https \
