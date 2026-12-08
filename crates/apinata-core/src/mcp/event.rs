@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use tokio::sync::watch;
+
 use crate::session_log::Redactor;
 use crate::ws::event::{DISPLAY_CAP, EVENT_OVERHEAD};
 
@@ -138,6 +140,8 @@ pub(crate) struct McpLog {
     hidden: Mutex<Vec<String>>,
     /// The mask built from `hidden`, swapped whole so masking never holds a lock.
     mask: Mutex<Arc<Redactor>>,
+    /// The next seq and whether the log is closed, published after every append for waiters.
+    tick: watch::Sender<(u64, bool)>,
 }
 
 /// The bytes an event holds against the byte bound.
@@ -159,7 +163,13 @@ impl McpLog {
             max_bytes,
             hidden: Mutex::new(Vec::new()),
             mask: Mutex::new(Arc::new(Redactor::none())),
+            tick: watch::Sender::new((0, false)),
         }
+    }
+
+    /// A receiver of the log's `(next seq, closed)` state.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<(u64, bool)> {
+        self.tick.subscribe()
     }
 
     /// Adds `values` (empties skipped, duplicates ignored) to what every later event is masked with.
@@ -226,6 +236,8 @@ impl McpLog {
                 ring.bytes -= event_bytes(&old);
             }
         }
+        // Published under the ring lock so a waiter never sees state ahead of the ring.
+        self.tick.send_replace((ring.next_seq, ring.closed));
         Some(seq)
     }
 

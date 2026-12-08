@@ -1022,17 +1022,22 @@ impl RunnerModel {
                 }
                 let snapshot = m.workspace.read(cx).snapshot(&m.root, cx);
                 let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
-                // A row the app cannot send names its kind; a WebSocket request opens but never runs.
+                // A row the app cannot send names its kind; WebSocket and MCP requests open but
+                // never run.
                 let skip_note = |r: &crate::snapshot::Row| match r.unsupported {
                     Some(kind) => Some(kind.skip_note(&r.name)),
                     None => {
                         let view = snapshot.as_ref()?.content.requests.get(&r.path)?;
-                        (view.kind == apinata_core::RequestKind::Websocket).then(|| {
-                            format!(
+                        match view.kind {
+                            apinata_core::RequestKind::Websocket => Some(format!(
                                 "{} (WebSocket) was skipped: WebSocket requests are not run",
                                 r.name
-                            )
-                        })
+                            )),
+                            apinata_core::RequestKind::Mcp => {
+                                Some(crate::snapshot::Unsupported::Mcp.skip_note(&r.name))
+                            }
+                            _ => None,
+                        }
                     }
                 };
                 let (mut errors, mut skipped) = (Vec::new(), Vec::new());

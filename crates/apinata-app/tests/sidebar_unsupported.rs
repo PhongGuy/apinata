@@ -1,6 +1,6 @@
-//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. A WebSocket row opens its
-//! item; Socket.IO, MCP and gRPC rows have a tooltip and cannot be sent yet. The file itself is
-//! never touched.
+//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket and HTTP MCP rows
+//! open their item; Socket.IO, gRPC and stdio MCP rows stay closed with a tooltip. The file itself
+//! is never touched.
 
 use crate::support;
 
@@ -208,9 +208,9 @@ fn a_socketio_request_offers_no_curl_code_or_conversion() {
     );
 }
 
-// An MCP file loads as a request, but its row stays closed until MCP items can be called.
+// A stdio MCP file loads as a request, but its row stays closed: only HTTP MCP items open.
 const MCP: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 6\n\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n";
-const MCP_NOTE: &str = "MCP requests cannot be sent yet. The file is kept as it is.";
+const MCP_NOTE: &str = "Only MCP requests over HTTP can be opened yet. The file is kept as it is.";
 
 fn with_mcp(cx: &mut TestAppContext) -> SidebarHarness {
     let mut files = sidebar_files();
@@ -258,7 +258,7 @@ fn mcp_names_its_kind_and_its_skip() {
     );
     assert_eq!(
         kind.skip_note("Tools"),
-        "Tools (MCP) was skipped: MCP requests cannot be sent yet"
+        "Tools (MCP) was skipped: MCP requests are not run"
     );
 }
 

@@ -1174,7 +1174,8 @@ impl TabArea {
             close_others: active
                 .is_some_and(|a| tabs.entries().iter().any(|e| e.id != a.id && !e.pinned)),
             reopen_closed: tabs.has_closed(),
-            stop: editor.is_some_and(|e| e.read(cx).is_streaming(cx) || e.read(cx).ws_live(cx)),
+            stop: editor
+                .is_some_and(|e| e.read(cx).is_streaming(cx) || e.read(cx).session_live(cx)),
             cancel: editor.is_some_and(|e| e.read(cx).send_model().read(cx).is_sending()),
             discard: active.is_some_and(|a| self.discardable(a, cx)),
             save_all: tabs.entries().iter().any(|e| self.is_dirty(e, cx)),
@@ -1203,14 +1204,14 @@ impl TabArea {
         }
     }
 
-    // Whether tab `id` shows a WebSocket request.
-    fn is_websocket(&self, id: TabId, cx: &App) -> bool {
+    // Whether tab `id` shows a session request (WebSocket or MCP), which is never sent as HTTP.
+    fn is_session(&self, id: TabId, cx: &App) -> bool {
         self.editor(id)
-            .is_some_and(|e| e.read(cx).kind(cx) == RequestKind::Websocket)
+            .is_some_and(|e| e.read(cx).kind(cx).is_session())
     }
 
-    /// Stops the active tab's open response or disconnects its live WebSocket session; with
-    /// neither it does nothing.
+    /// Stops the active tab's open response or disconnects its live WebSocket or MCP session;
+    /// with neither it does nothing.
     pub fn stop_active(&mut self, _: &StopActive, _: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.read(cx).tabs().active().map(|e| e.id) else {
             return;
@@ -1221,6 +1222,11 @@ impl TabArea {
         let ws = editor.read(cx).ws_model().clone();
         if ws.read(cx).is_live() {
             ws.update(cx, |m, cx| m.disconnect(cx));
+            return;
+        }
+        let mcp = editor.read(cx).mcp_model().clone();
+        if mcp.read(cx).is_live() {
+            mcp.update(cx, |m, cx| m.disconnect(cx));
             return;
         }
         let model = editor.read(cx).send_model().clone();
@@ -1251,7 +1257,7 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
-        if self.is_websocket(entry.id, cx) {
+        if self.is_session(entry.id, cx) {
             return;
         }
         if let Some(item) = entry.item().cloned() {
@@ -1429,8 +1435,8 @@ impl TabArea {
         let Some(entry) = self.workspace.read(cx).tabs().active().cloned() else {
             return;
         };
-        // A WebSocket request has no code, so it is refused here rather than with an error.
-        if self.is_websocket(entry.id, cx) {
+        // A session request has no code, so it is refused here rather than with an error.
+        if self.is_session(entry.id, cx) {
             return;
         }
         if let Some(item) = entry.item().cloned() {

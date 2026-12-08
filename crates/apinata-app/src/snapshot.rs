@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use apinata_core::{
     Assertion, AuthSpec, BodySpec, Collection, CollectionNetwork, EnvError, EnvVariable,
-    Environment, Folder, InheritedVariable, ItemPath, KeyValue, Param, PostResponseVar,
-    RequestFile, RequestKind, RequestSettings, ScriptPhase, Sibling, Variable,
+    Environment, Folder, InheritedVariable, ItemPath, KeyValue, McpTransport, Param,
+    PostResponseVar, RequestFile, RequestKind, RequestSettings, ScriptPhase, Sibling, Variable,
 };
 
 use crate::auth_section::inherit_text;
@@ -92,7 +92,10 @@ impl Unsupported {
     /// The runner's note for the request `name` it left out of a run.
     pub fn skip_note(self, name: &str) -> String {
         let kind = self.kind_name();
-        format!("{name} ({kind}) was skipped: {kind} requests cannot be sent yet")
+        match self {
+            Unsupported::Mcp => format!("{name} ({kind}) was skipped: {kind} requests are not run"),
+            _ => format!("{name} ({kind}) was skipped: {kind} requests cannot be sent yet"),
+        }
     }
 
     /// What its row's tooltip and the note on opening it say.
@@ -102,7 +105,9 @@ impl Unsupported {
             Unsupported::SocketIo => {
                 "Socket.IO requests cannot be sent yet. The file is kept as it is."
             }
-            Unsupported::Mcp => "MCP requests cannot be sent yet. The file is kept as it is.",
+            Unsupported::Mcp => {
+                "Only MCP requests over HTTP can be opened yet. The file is kept as it is."
+            }
         }
     }
 }
@@ -653,7 +658,7 @@ impl Walk<'_> {
                     self.folder(sub, depth + 1);
                 }
                 // A request kind the app cannot open yet lists as a row with no view.
-                Sibling::Request(request) if unopenable(request.kind()).is_some() => {
+                Sibling::Request(request) if unopenable(request).is_some() => {
                     self.rows.push(Row {
                         disk: mark(
                             self.changed,
@@ -665,7 +670,7 @@ impl Walk<'_> {
                         name: request.name().to_owned(),
                         depth,
                         dirty: request.is_dirty(),
-                        unsupported: unopenable(request.kind()),
+                        unsupported: unopenable(request),
                     });
                 }
                 Sibling::Request(request) => {
@@ -700,12 +705,15 @@ impl Walk<'_> {
     }
 }
 
-/// The unsupported kind a request of `kind` lists as, or `None` when the app opens it.
-fn unopenable(kind: RequestKind) -> Option<Unsupported> {
-    match kind {
+/// The unsupported kind `request` lists as, or `None` when the app opens it.
+fn unopenable(request: &RequestFile) -> Option<Unsupported> {
+    match request.kind() {
         RequestKind::Grpc => Some(Unsupported::Grpc),
         RequestKind::SocketIo => Some(Unsupported::SocketIo),
-        RequestKind::Mcp => Some(Unsupported::Mcp),
+        // Only an HTTP MCP item opens; a stdio one needs a local process the app does not start.
+        RequestKind::Mcp if request.mcp_transport() != Some(McpTransport::Http) => {
+            Some(Unsupported::Mcp)
+        }
         _ => None,
     }
 }
@@ -750,9 +758,9 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         own => own,
     };
     let auth_header = effective.sets_header().map(str::to_owned);
-    // A WebSocket request keeps no params block, so none are derived from its URL query.
+    // A session request keeps no params block, so none are derived from its URL query.
     let websocket = r.kind() == RequestKind::Websocket;
-    let (params, query_mismatch) = if websocket {
+    let (params, query_mismatch) = if r.kind().is_session() {
         (Vec::new(), None)
     } else {
         (r.shown_params(), r.query_mismatch())

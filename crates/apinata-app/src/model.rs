@@ -47,8 +47,8 @@ pub struct CollectionModel {
     stopped: bool,
     received: u64,
     notices: Vec<Notice>,
-    /// Ids of sent commands other than `Plan`, `WsPrepare`, `SecretValues`, `Search`,
-    /// `RevealSecret` and the orphan commands that no snapshot has acknowledged yet.
+    /// Ids of sent commands other than `Plan`, `WsPrepare`, `McpPrepare`, `SecretValues`,
+    /// `Search`, `RevealSecret` and the orphan commands that no snapshot has acknowledged yet.
     unacked: VecDeque<u64>,
     /// The last command id that wrote each field, while above `acked`.
     fields: HashMap<(Target, Field), u64>,
@@ -164,6 +164,7 @@ impl CollectionModel {
             command,
             Command::Plan { .. }
                 | Command::WsPrepare { .. }
+                | Command::McpPrepare { .. }
                 | Command::PlanSaved { .. }
                 | Command::PlanSavedItems { .. }
                 | Command::SecretValues { .. }
@@ -252,8 +253,9 @@ impl CollectionModel {
         self.fields.contains_key(&(target.clone(), field))
     }
 
-    /// How many commands other than `Plan`, `WsPrepare`, `SecretValues`, `Search`,
-    /// `RevealSecret` and the orphan commands await acknowledgement; 0 after an open failure.
+    /// How many commands other than `Plan`, `WsPrepare`, `McpPrepare`, `SecretValues`,
+    /// `Search`, `RevealSecret` and the orphan commands await acknowledgement; 0 after an open
+    /// failure.
     pub fn pending(&self) -> u64 {
         self.unacked.len() as u64
     }

@@ -752,6 +752,6 @@ fn an_mcp_request_is_named_as_skipped(cx: &mut TestAppContext) {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
         skipped,
-        ["Tools (MCP) was skipped: MCP requests cannot be sent yet"]
+        ["Tools (MCP) was skipped: MCP requests are not run"]
     );
 }
