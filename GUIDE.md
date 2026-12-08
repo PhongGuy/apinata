@@ -2370,6 +2370,7 @@ set and the licence texts under `/usr/share/licenses/apinata`, and nothing
 else. It has no shell and no `git`, so the `apinata git` commands do not work
 in it. Check that this project's release workflow built an image with
 `gh attestation verify oci://ghcr.io/phongguy/apinata:<v> --repo PhongGuy/apinata`.
+Images carry an attestation from the release after 0.4.0 on.
 
 - **Secrets:** a container has no keychain. Pass a secret through the
   environment and name it in `--env-var` without a value, so it never appears
