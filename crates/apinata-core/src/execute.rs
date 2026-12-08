@@ -357,7 +357,7 @@ impl CutBody {
 }
 
 /// Why a request could not be sent or its response not read.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExecError {
     /// The HTTP client could not be built.
@@ -557,6 +557,22 @@ pub enum ExecError {
 }
 
 impl ExecError {
+    /// True when the executor refused to send because of the host, proxy or PAC policy, a host
+    /// override behind a proxy, a secret in the host or proxy, or certificate checks turned off
+    /// for a non-local hop: nothing was sent.
+    pub fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::HostNotAllowed { .. }
+                | Self::ProxyNotAllowed { .. }
+                | Self::PacNotAllowed { .. }
+                | Self::HostOverrideViaProxy { .. }
+                | Self::SecretInHost { .. }
+                | Self::SecretInProxy
+                | Self::InsecureNotAllowed { .. }
+        )
+    }
+
     /// Builds a `Connect` error for the hop at `url`.
     pub fn connect(
         url: impl Into<String>,

@@ -164,6 +164,8 @@ struct Shared {
     hidden: Mutex<Vec<String>>,
     /// The mask built from `hidden`, swapped whole so masking never holds a lock.
     mask: Mutex<Arc<Redactor>>,
+    /// The executor error that ended the call, kept typed so a caller can route a refusal.
+    exec_failure: Mutex<Option<ExecError>>,
 }
 
 impl Shared {
@@ -174,6 +176,7 @@ impl Shared {
             version: watch::Sender::new(0),
             hidden: Mutex::new(Vec::new()),
             mask: Mutex::new(Arc::new(Redactor::none())),
+            exec_failure: Mutex::new(None),
         })
     }
 
@@ -554,6 +557,17 @@ impl GrpcSession {
     pub fn state(&self) -> GrpcState {
         self.shared.state()
     }
+
+    /// The executor error that ended the call, when one did: a refusal or a failed connect.
+    /// `None` while the call runs, when the server or a deadline ended it, and when the
+    /// connection was lost mid-call (a transport error, not an executor one).
+    pub fn exec_failure(&self) -> Option<ExecError> {
+        self.shared
+            .exec_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// Puts the target's metadata on `map`, keeping every entry of a repeated name.
@@ -627,6 +641,12 @@ async fn run<S>(
         }
         Err(status) => match transport_failure(&status) {
             Some(text) => {
+                if let Some(e) = exec_error(&status) {
+                    *shared
+                        .exec_failure
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
+                }
                 shared.record(GrpcEventKind::Error, &text, 0, true);
             }
             None => {
@@ -685,17 +705,29 @@ where
 /// The text of a transport failure under `status`: an executor error's own text, or a lost
 /// connection's with its URL redacted. `None` for a status the server or tonic gave.
 fn transport_failure(status: &tonic::Status) -> Option<String> {
+    if let Some(exec) = exec_error(status) {
+        return Some(exec.to_string());
+    }
     let mut source = std::error::Error::source(status);
     while let Some(e) = source {
-        if let Some(exec) = e.downcast_ref::<ExecError>() {
-            return Some(exec.to_string());
-        }
         if let Some(lost) = e.downcast_ref::<reqwest::Error>() {
             let mut text = format!("the connection was lost: {lost}");
             if let Some(url) = lost.url() {
                 text = text.replace(url.as_str(), &redact_url(url.as_str()));
             }
             return Some(text);
+        }
+        source = e.source();
+    }
+    None
+}
+
+/// The executor error somewhere in `status`'s source chain, when the executor ended it.
+pub(crate) fn exec_error(status: &tonic::Status) -> Option<&ExecError> {
+    let mut source = std::error::Error::source(status);
+    while let Some(e) = source {
+        if let Some(exec) = e.downcast_ref::<ExecError>() {
+            return Some(exec);
         }
         source = e.source();
     }

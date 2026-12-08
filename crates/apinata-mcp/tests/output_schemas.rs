@@ -2,9 +2,11 @@
 //! that checks results against the schema never rejects a real answer.
 
 use crate::common;
+use crate::common::grpc_server::grpc_server;
 use crate::common::raw_server::raw_server;
 use crate::common::ws_peer::{Frame, Script, Then, peer};
 use crate::git_support;
+use crate::grpc_call::{ECHO_PROTO, MESSAGES, grpc_item};
 use crate::read_request::WS_ITEM;
 use crate::ws_exchange::ws_item;
 
@@ -695,6 +697,14 @@ async fn every_tool_result_matches_its_output_schema() {
         json!({"path": "w.yml", "messages": [], "until": {"idle_ms": 500}}),
     )
     .await;
+
+    let g = grpc_server().await;
+    server.write("echo.proto", ECHO_PROTO);
+    server.write(
+        "g.yml",
+        &grpc_item(&g.url(false), "/echo.Echo/Unary", true, MESSAGES, ""),
+    );
+    ex.run(&server, "grpc_call", json!({"path": "g.yml"})).await;
 
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();
     let missed: Vec<&String> = listed.difference(&ex.seen).collect();

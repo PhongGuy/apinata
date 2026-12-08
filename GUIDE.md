@@ -1842,8 +1842,9 @@ not.
 gRPC, Socket.IO and MCP request files load with their collection and are listed
 in the sidebar, but the app cannot open them in a tab or send them yet: opening
 one says so, a run skips it with a note, and the file is kept as it is. From the
-command line, `apinata grpc` calls gRPC methods and `apinata mcp-call` calls MCP
-servers. Socket.IO files cannot be sent anywhere yet.
+command line, `apinata grpc` calls gRPC methods, as the MCP server's `grpc_call`
+tool does, and `apinata mcp-call` calls MCP servers. Socket.IO files cannot be
+sent anywhere yet.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
@@ -2206,6 +2207,7 @@ Sending, examples and exports:
 
 - `send_request`: send one request and return its response.
 - `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
+- `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
 - `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.

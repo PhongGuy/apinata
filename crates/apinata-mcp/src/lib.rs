@@ -17,6 +17,7 @@ mod generate;
 mod git;
 mod graphql;
 mod graphql_query;
+mod grpc;
 mod import_collection;
 mod imports;
 mod items;
