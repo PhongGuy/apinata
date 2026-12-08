@@ -41,11 +41,8 @@ fn a_second_holder_waits_then_is_busy_and_succeeds_once_the_first_drops() {
     );
     assert!(started.elapsed() >= SHORT, "busy only after the wait");
 
-    // A sibling test may be mid-spawn with a copy of the dropped descriptor until its exec, so
-    // the release can lag the drop; take the lock with the lock's own wait, not a bare try.
     drop(first);
-    let again = repo_lock(&repo, Duration::from_secs(30), &options).expect("free after the drop");
-    assert!(again.is_held(), "a repository takes a real lock");
+    held(&repo, &options);
 }
 
 #[test]
@@ -166,4 +163,40 @@ fn another_process_holding_the_lock_makes_this_one_busy_until_it_exits() {
     std::fs::write(sb.path().join("release"), "").unwrap();
     assert!(child.wait().unwrap().success());
     held(&repo, &options);
+}
+
+// A process forked by another thread while the lock is held keeps a copy of the lock's
+// descriptor until it execs. Dropping the guard must still free the lock at once, so a caller
+// that tries without waiting is not refused by someone else's half-spawned child.
+#[cfg(unix)]
+#[test]
+fn a_drop_frees_the_lock_while_a_forked_child_still_has_its_descriptor() {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::process::CommandExt as _;
+
+    let sb = Sandbox::new();
+    let repo = committed(&sb);
+    let options = sb.options();
+    let first = held(&repo, &options);
+
+    // The child signals once forked, then lingers before its exec with every inherited
+    // descriptor, the lock's among them, still open.
+    let (mut forked, signal) = std::io::pipe().unwrap();
+    let mut cmd = Command::new("true");
+    // SAFETY: the hook only writes to a pipe and sleeps, both safe between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            (&signal).write_all(b"x")?;
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(())
+        });
+    }
+    let spawner = std::thread::spawn(move || cmd.status().unwrap());
+    let mut byte = [0u8];
+    forked.read_exact(&mut byte).unwrap();
+
+    drop(first);
+    let again = repo_lock(&repo, Duration::ZERO, &options).expect("free right after the drop");
+    assert!(again.is_held());
+    assert!(spawner.join().unwrap().success());
 }

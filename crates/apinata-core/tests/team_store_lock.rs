@@ -157,3 +157,44 @@ fn two_processes_updating_at_once_keep_every_change() {
     let bound = TeamStore::load(&file).unwrap().bindings().len();
     assert_eq!(bound, 40, "every update survives");
 }
+
+// A process forked by another thread while the lock is held keeps a copy of the lock's
+// descriptor until it execs. Finishing the update must still free the lock at once, so the next
+// update is not refused by someone else's half-spawned child.
+#[cfg(unix)]
+#[test]
+fn an_update_frees_the_lock_while_a_forked_child_still_has_its_descriptor() {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::process::CommandExt as _;
+
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("team.json");
+
+    // The child signals once forked, then lingers before its exec with every inherited
+    // descriptor, the lock's among them, still open.
+    let (mut forked, signal) = std::io::pipe().unwrap();
+    let mut cmd = Command::new("true");
+    // SAFETY: the hook only writes to a pipe and sleeps, both safe between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            (&signal).write_all(b"x")?;
+            std::thread::sleep(Duration::from_secs(4));
+            Ok(())
+        });
+    }
+    let mut spawner = None;
+    TeamStore::update(&file, |_| {
+        spawner = Some(std::thread::spawn(move || cmd.status().unwrap()));
+        let mut byte = [0u8];
+        forked.read_exact(&mut byte).unwrap();
+    })
+    .unwrap();
+
+    let started = Instant::now();
+    TeamStore::update(&file, |t| t.put_account(account())).expect("free right after the update");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "the lock was held by the child's copy"
+    );
+    assert!(spawner.unwrap().join().unwrap().success());
+}

@@ -70,7 +70,8 @@ pub fn mask_credential_value(value: &str) -> String {
 }
 
 /// `value` with the word after each Bearer or Basic scheme (any case, a whole word followed by
-/// spaces) replaced by `[redacted]`, unless that word is a single `{{var}}` placeholder.
+/// spaces or tabs) replaced by `[redacted]`, unless that word is a single `{{var}}` placeholder.
+/// The word ends at whitespace, a comma or a quote.
 pub fn mask_credential_shape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
@@ -79,14 +80,14 @@ pub fn mask_credential_shape(value: &str) -> String {
         let scheme = SCHEMES.iter().find_map(|s| {
             let head = rest.get(..s.len())?;
             let after = &rest[s.len()..];
-            let spaced = after.len() - after.trim_start_matches(' ').len();
+            let spaced = after.len() - after.trim_start_matches([' ', '\t']).len();
             (!prev_word_char && head.eq_ignore_ascii_case(s) && spaced > 0)
                 .then_some(s.len() + spaced)
         });
         if let Some(lead) = scheme {
             let after = &rest[lead..];
             let end = after
-                .find(|c: char| c.is_whitespace() || c == ',')
+                .find(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | '\''))
                 .unwrap_or(after.len());
             let word = &after[..end];
             out.push_str(&rest[..lead]);
@@ -240,17 +241,19 @@ fn with_scalar_text(value: &mut Value, f: impl FnOnce(&mut String)) {
 }
 
 // Masks a stdio item's `command` and `args` as one run of words, so a credential flag ending
-// the command still hides the first arg. The command splits and rejoins on single spaces, so
-// unmasked text stays byte for byte. Whether anything changed.
+// the command still hides the first arg. The command splits on spaces and tabs and keeps each
+// separator, so unmasked text stays byte for byte. Whether anything changed.
 fn mask_launch_words(request: &mut yaml_serde::Mapping) -> bool {
     let mut changed = false;
-    let mut flagged = false;
+    let mut carry = Carry::Nothing;
     if let Some(Value::String(command)) = request.get_mut("command") {
-        let words: Vec<String> = command
-            .split(' ')
-            .map(|word| mask_launch_word(word, &mut flagged))
-            .collect();
-        let masked = mask_credential_shape(&words.join(" "));
+        let mut words = String::with_capacity(command.len());
+        for piece in command.split_inclusive([' ', '\t']) {
+            let word = piece.trim_end_matches([' ', '\t']);
+            words.push_str(&mask_launch_word(word, &mut carry));
+            words.push_str(&piece[word.len()..]);
+        }
+        let masked = mask_credential_shape(&words);
         if *command != masked {
             *command = masked;
             changed = true;
@@ -259,7 +262,7 @@ fn mask_launch_words(request: &mut yaml_serde::Mapping) -> bool {
     if let Some(Value::Sequence(args)) = request.get_mut("args") {
         for arg in args {
             with_scalar_text(arg, |text| {
-                let masked = mask_credential_shape(&mask_launch_word(text, &mut flagged));
+                let masked = mask_credential_shape(&mask_launch_word(text, &mut carry));
                 if *text != masked {
                     *text = masked;
                     changed = true;
@@ -270,42 +273,82 @@ fn mask_launch_words(request: &mut yaml_serde::Mapping) -> bool {
     changed
 }
 
-// One command-line word with the name rules applied, then any credential in a query string it
-// holds (`https://h/mcp?token=x`, `--url=...?api_key=x`).
-fn mask_launch_word(word: &str, flagged: &mut bool) -> String {
-    mask_credential_query(&mask_launch_name(word, flagged))
+// What a command-line word tells the next one: that it is a credential value (after `--token`,
+// `X-Api-Key:` or a lone Bearer scheme there), or a header name (after `-H` or `--header`).
+#[derive(Clone, Copy, PartialEq)]
+enum Carry {
+    Nothing,
+    Value,
+    HeaderName,
 }
 
-// The whole word when the word before it was a credential flag (`--token x`, `X-Api-Key: x`),
-// else the value of a credential-named `Name: value` header or `NAME=value` token. `flagged`
-// carries whether this word is such a flag on to the next.
-fn mask_launch_name(word: &str, flagged: &mut bool) -> String {
+// One command-line word with the name rules applied, then any credential in a query string it
+// holds (`https://h/mcp?token=x`, `--url=...?api_key=x`).
+fn mask_launch_word(word: &str, carry: &mut Carry) -> String {
+    mask_credential_query(&mask_launch_name(word, carry))
+}
+
+// The word masked by what the word before it carried, else the value of a credential-named
+// `Name: value` header or `NAME=value` token. Quotes around the word or a value stay in place.
+// `carry` passes on what this word tells the next.
+fn mask_launch_name(word: &str, carry: &mut Carry) -> String {
     if word.is_empty() {
         return String::new();
     }
-    if std::mem::take(flagged) {
-        return mask_credential_value(word);
+    let (open, inner, close) = peel_quotes(word);
+    match std::mem::replace(carry, Carry::Nothing) {
+        Carry::Value if is_scheme(inner) => {
+            *carry = Carry::Value;
+            return word.to_owned();
+        }
+        Carry::Value => return format!("{open}{}{close}", mask_credential_value(inner)),
+        // A bare credential header name after a header flag makes the next word its value.
+        Carry::HeaderName if !inner.contains([':', '=']) && is_credential_name(inner) => {
+            *carry = Carry::Value;
+            return word.to_owned();
+        }
+        _ => {}
     }
-    if let Some((name, value)) = word.split_once(':')
+    if let Some((name, value)) = inner.split_once(':')
         && !name.contains('=')
         && is_credential_name(name)
     {
         let lead = value.len() - value.trim_start().len();
-        *flagged = value[lead..].is_empty();
+        let rest = &value[lead..];
+        if rest.is_empty() || is_scheme(rest) {
+            *carry = Carry::Value;
+        }
         return format!(
-            "{name}:{}{}",
+            "{open}{name}:{}{}{close}",
             &value[..lead],
-            mask_credential_value(&value[lead..])
+            mask_credential_value(rest)
         );
     }
-    if let Some((name, value)) = word.split_once('=') {
-        return match is_credential_name(name.trim_start_matches('-')) {
-            true => format!("{name}={}", mask_credential_value(value)),
-            false => word.to_owned(),
-        };
+    if let Some((name, value)) = inner.split_once('=') {
+        if !is_credential_name(name.trim_start_matches('-')) {
+            return word.to_owned();
+        }
+        let (v_open, v_inner, v_close) = peel_quotes(value);
+        return format!(
+            "{open}{name}={v_open}{}{v_close}{close}",
+            mask_credential_value(v_inner)
+        );
     }
-    *flagged = word.starts_with('-') && is_credential_name(word.trim_start_matches('-'));
+    if inner.starts_with('-') && is_credential_name(inner.trim_start_matches('-')) {
+        *carry = Carry::Value;
+    } else if matches!(inner, "-H" | "--header") {
+        *carry = Carry::HeaderName;
+    }
     word.to_owned()
+}
+
+// `word` split into its leading quotes, the text between and its trailing quotes.
+fn peel_quotes(word: &str) -> (&str, &str, &str) {
+    let quote = |c: char| matches!(c, '"' | '\'');
+    let after_open = word.trim_start_matches(quote);
+    let open = &word[..word.len() - after_open.len()];
+    let inner = after_open.trim_end_matches(quote);
+    (open, inner, &after_open[inner.len()..])
 }
 
 // Whether `value` holds text beyond `{{var}}` placeholders, spaces and a lone scheme word.

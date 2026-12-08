@@ -26,6 +26,16 @@ impl RepoLock {
     }
 }
 
+// Unlock before closing: a child forked by another thread shares the open file until its exec,
+// and closing only our descriptor would leave the lock held through that copy.
+impl Drop for RepoLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
+}
+
 /// Another holder kept the repository lock for the whole wait.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("another tool is changing this collection; try again")]
