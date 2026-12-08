@@ -1,20 +1,33 @@
 //! The Prompts section of an MCP tab: the prompts the open session listed, the selected one's
-//! description, and Get.
+//! description and argument editors, and Get.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
+use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
 use crate::mcp_model::{McpListing, McpModel, McpPhase};
 use crate::mcp_resources_section::{empty_line, list_column, listing_empty_text, pick_row};
-use crate::style::{self, SPACE_2};
-use crate::ui::{LockButton as _, SolidRing as _};
+use crate::style::{self, SPACE_1, SPACE_2};
+use crate::ui::{self, LockButton as _, SolidRing as _};
+use apinata_core::McpPromptArgument;
 
 /// Lists an MCP tab's prompts and gets the selected one.
 pub struct McpPromptsSection {
     model: Entity<McpModel>,
+    cells: Vec<ArgCell>,
+    // The prompt and argument names the cells were built for.
+    cells_for: Option<(String, Vec<String>)>,
     _subs: Vec<Subscription>,
+}
+
+// One argument's editor; its text mirrors the model's draft for that argument.
+struct ArgCell {
+    name: String,
+    required: bool,
+    state: Entity<EditorState>,
+    _change: Subscription,
 }
 
 /// Asks the editor to get the selected prompt with its drafts.
@@ -29,9 +42,126 @@ impl EventEmitter<McpPromptsEvent> for McpPromptsSection {}
 impl McpPromptsSection {
     /// A section showing `model`'s prompts.
     pub fn new(model: Entity<McpModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subs = vec![cx.observe_in(&model, window, |_, _, _, cx| cx.notify())];
-        McpPromptsSection { model, _subs: subs }
+        let subs = vec![cx.observe_in(&model, window, |this, _, window, cx| this.sync(window, cx))];
+        let mut section = McpPromptsSection {
+            model,
+            cells: Vec::new(),
+            cells_for: None,
+            _subs: subs,
+        };
+        section.sync(window, cx);
+        section
     }
+
+    /// The text in argument editor `ix`, if the selected prompt has that argument.
+    pub fn arg_text(&self, ix: usize, cx: &App) -> Option<String> {
+        (self.cells.get(ix)).map(|c| c.state.read(cx).value().to_string())
+    }
+
+    // Rebuilds the cells only when the prompt or its argument names change, never on a draft
+    // change, so the focused editor survives typing; drafts are copied in when they differ.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (prompt, args, drafts) = {
+            let m = self.model.read(cx);
+            let prompt = m.selected_prompt().map(str::to_owned);
+            let args = selected_args(m);
+            let drafts: Vec<String> = (args.iter())
+                .map(|a| (prompt.as_deref()).map_or_else(String::new, |p| m.prompt_arg(p, &a.name)))
+                .collect();
+            (prompt, args, drafts)
+        };
+        let key = (prompt.clone()).map(|p| (p, args.iter().map(|a| a.name.clone()).collect()));
+        if self.cells_for != key {
+            let mut cells = Vec::with_capacity(args.len());
+            for a in &args {
+                cells.push(self.cell(prompt.clone(), a, window, cx));
+            }
+            self.cells = cells;
+            self.cells_for = key;
+        }
+        for (cell, draft) in self.cells.iter().zip(&drafts) {
+            ui::sync_editor_text(&cell.state, draft, window, cx);
+        }
+        cx.notify();
+    }
+
+    // An editor for `arg` of `prompt` that writes its text to the model only when it differs
+    // from the draft, so a draft copied in never echoes back.
+    fn cell(
+        &self,
+        prompt: Option<String>,
+        arg: &McpPromptArgument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ArgCell {
+        let wrap = crate::settings::wrap_editors(cx);
+        let state = cx.new(|cx| EditorState::new(window, cx).soft_wrap(wrap));
+        let name = arg.name.clone();
+        let change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
+            let (InputEvent::Change, Some(prompt)) = (event, prompt.as_deref()) else {
+                return;
+            };
+            let text = state.read(cx).value().to_string();
+            this.model.update(cx, |m, cx| {
+                if m.prompt_arg(prompt, &name) != text {
+                    m.set_prompt_arg(prompt, &name, text, cx);
+                }
+            });
+        });
+        ArgCell {
+            name: arg.name.clone(),
+            required: arg.required,
+            state,
+            _change: change,
+        }
+    }
+
+    // The argument editors, or a muted line when the prompt takes none.
+    fn arg_cells(&self, cx: &Context<Self>) -> Div {
+        if self.cells.is_empty() {
+            return v_flex().child(
+                div()
+                    .id("mcp-prompt-no-args")
+                    .test_support()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("This prompt takes no arguments"),
+            );
+        }
+        let cells = self.cells.iter().enumerate().map(|(ix, c)| {
+            let heading = if c.required {
+                format!("{} (required)", c.name)
+            } else {
+                c.name.clone()
+            };
+            v_flex()
+                .w_full()
+                .gap(SPACE_1)
+                .child(
+                    div()
+                        .text_size(style::TEXT_SMALL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(heading),
+                )
+                .child(
+                    div()
+                        .id(("mcp-prompt-arg", ix))
+                        .test_support()
+                        .w_full()
+                        .child(Editor::new(&c.state)),
+                )
+        });
+        v_flex().w_full().gap(SPACE_2).children(cells)
+    }
+}
+
+// The selected prompt's arguments in the server's order; empty when nothing is selected.
+fn selected_args(m: &McpModel) -> Vec<McpPromptArgument> {
+    let (McpListing::Listed(prompts), Some(name)) = (m.prompts(), m.selected_prompt()) else {
+        return Vec::new();
+    };
+    (prompts.iter().find(|p| p.name == name))
+        .map(|p| p.arguments.clone())
+        .unwrap_or_default()
 }
 
 impl Render for McpPromptsSection {
@@ -73,21 +203,27 @@ impl Render for McpPromptsSection {
             .label(if calling { "Getting…" } else { "Get" })
             .lock_filled(!gettable, cx)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(McpPromptsEvent::Get)));
-        let detail = v_flex().flex_1().min_w_0().gap(SPACE_2).child(
-            h_flex()
-                .w_full()
-                .gap(SPACE_2)
-                .child(
-                    div()
-                        .id("mcp-prompt-description")
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(cx.theme().muted_foreground)
-                        .children(description),
-                )
-                .child(get),
-        );
+        let args = self.arg_cells(cx);
+        let detail = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(SPACE_2)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_2)
+                    .child(
+                        div()
+                            .id("mcp-prompt-description")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .children(description),
+                    )
+                    .child(get),
+            )
+            .child(args);
         h_flex()
             .id("mcp-prompts")
             .items_stretch()

@@ -429,6 +429,7 @@ mod mcp_log;
 mod mcp_output_view;
 mod mcp_pane;
 mod mcp_prefs;
+mod mcp_prompt_args;
 mod mcp_stdio_child;
 mod mcp_stdio_fixture;
 mod mcp_stdio_tab;
