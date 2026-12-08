@@ -4,8 +4,9 @@
 
 use std::time::SystemTime;
 
-use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind, GrpcService};
-use serde_json::json;
+use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind, GrpcService, grpc_status_name};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
 
 use crate::out::try_write;
 use crate::ws_out::{escape, eviction_line, stamp};
@@ -47,7 +48,12 @@ impl Printer {
                 GrpcEventKind::Error => self.errored = true,
                 _ => {}
             }
-            try_write(format_args!("{}\n", text_line(event)))?;
+            let line = if self.json {
+                json_line(event)
+            } else {
+                text_line(event)
+            };
+            try_write(format_args!("{line}\n"))?;
         }
         Ok(())
     }
@@ -91,6 +97,52 @@ impl Printer {
         }
         Ok(())
     }
+}
+
+/// One event as a JSON object: the shared keys in a fixed order, then the kind's own fields.
+fn json_line(event: &GrpcEvent) -> String {
+    let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
+    let mut line = json!({
+        "seq": event.seq,
+        "at": at.to_string(),
+        "data": event.data,
+        "size": event.size,
+        "truncated": event.truncated,
+    });
+    let (kind, extra) = match &event.kind {
+        GrpcEventKind::Connecting => ("connecting", json!({})),
+        GrpcEventKind::Headers { metadata } => {
+            ("headers", json!({ "metadata": metadata_json(metadata) }))
+        }
+        GrpcEventKind::Sent { index } => ("sent", json!({ "index": index })),
+        GrpcEventKind::Received => ("received", json!({})),
+        GrpcEventKind::Trailers {
+            status,
+            message,
+            metadata,
+        } => (
+            "trailers",
+            json!({
+                "status": status,
+                "status_name": grpc_status_name(*status),
+                "message": message,
+                "metadata": metadata_json(metadata),
+            }),
+        ),
+        _ => ("error", json!({})),
+    };
+    line["kind"] = Value::from(kind);
+    if let (Value::Object(line), Value::Object(extra)) = (&mut line, extra) {
+        line.extend(extra);
+    }
+    line.to_string()
+}
+
+/// Metadata as `[{"name": .., "value": ..}]`, keeping repeated names apart.
+fn metadata_json(metadata: &[(String, String)]) -> Value {
+    (metadata.iter())
+        .map(|(name, value)| json!({ "name": name, "value": value }))
+        .collect()
 }
 
 /// One event as `stamp marker text`, with a cut payload marked by its wire size.

@@ -61,6 +61,7 @@ mod cli_graphql_validate;
 mod cli_grpc;
 mod cli_grpc_calls;
 mod cli_grpc_item_guards;
+mod cli_grpc_json;
 mod cli_grpc_streams;
 mod cli_har;
 mod cli_http_version;
