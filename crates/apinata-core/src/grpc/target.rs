@@ -86,6 +86,11 @@ impl GrpcTarget {
         &self.path
     }
 
+    /// Whether the target names a method; false for [`prepare_grpc_connection`]'s.
+    pub fn has_method(&self) -> bool {
+        !self.rpc.is_empty()
+    }
+
     /// The streaming shape the item names, if any.
     pub fn method_type(&self) -> Option<GrpcMethodType> {
         self.method_type
@@ -318,6 +323,32 @@ pub fn prepare_grpc(file: &RequestFile, vars: &VarContext) -> Result<GrpcTarget,
         return Err(ResolveError::NotGrpc { kind: file.kind() });
     }
     let method = rpc_path(&file.grpc_method())?;
+    resolve_target(file, vars, Some(method))
+}
+
+/// Resolves a gRPC item's connection side (URL rules, TLS, metadata, auth) without reading
+/// its method, for loading a schema before a method is picked.
+///
+/// Fails as [`prepare_grpc`] does, except that it never returns [`ResolveError::GrpcNoMethod`]
+/// or [`ResolveError::GrpcInvalidMethod`]. The target cannot be called: `call_grpc` refuses it.
+pub fn prepare_grpc_connection(
+    file: &RequestFile,
+    vars: &VarContext,
+) -> Result<GrpcTarget, ResolveError> {
+    if file.kind() != RequestKind::Grpc {
+        return Err(ResolveError::NotGrpc { kind: file.kind() });
+    }
+    resolve_target(file, vars, None)
+}
+
+/// The shared body of both prepares; without a method the RPC is empty and the path is the
+/// URL's prefix alone.
+fn resolve_target(
+    file: &RequestFile,
+    vars: &VarContext,
+    method: Option<String>,
+) -> Result<GrpcTarget, ResolveError> {
+    let method = method.unwrap_or_default();
     let hint = |e: ResolveError| e.with_hint(|name| vars.undefined_hint(file, name));
     let prepared = prepare_unchecked(file, vars).map_err(hint)?;
     let auth_header = admit_auth(&prepared)?;
