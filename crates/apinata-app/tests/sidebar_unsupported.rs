@@ -332,3 +332,19 @@ fn a_grpc_request_offers_no_curl_code_or_conversion() {
         Some(MenuEntry::CloneItem)
     );
 }
+
+#[gpui_kit::test]
+fn mcp_rows_of_either_transport_show_the_mcp_tag_and_no_tooltip(cx: &mut TestAppContext) {
+    let mut files = sidebar_files();
+    files.push(("local.yml", MCP_STDIO.to_string()));
+    files.push(("remote.yml", mcp_item("http://127.0.0.1:9/mcp")));
+    let h = open_sidebar_with(cx, files);
+    for rel in ["local.yml", "remote.yml"] {
+        assert_eq!(
+            label(cx, h.win, marker_id("method", &row(rel))),
+            "MCP",
+            "{rel}"
+        );
+        assert_eq!(tooltip(cx, h.win, rel), None, "{rel}");
+    }
+}

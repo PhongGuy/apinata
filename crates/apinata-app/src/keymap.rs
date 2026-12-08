@@ -49,6 +49,8 @@ actions!(
         NewRequest,
         /// Opens a draft GraphQL request in the current collection.
         NewGraphqlRequest,
+        /// Opens a draft MCP request in the current collection.
+        NewMcpRequest,
         /// Hides or shows the sidebar.
         ToggleSidebar,
         /// Flips the response pane between below and beside the request.

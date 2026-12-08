@@ -51,6 +51,7 @@ fn entries_follow_the_row_kind() {
         [
             E::NewRequest,
             E::NewGraphqlRequest,
+            E::NewMcpRequest,
             E::NewFolder,
             E::PasteItem,
             E::SortByName,
@@ -76,6 +77,7 @@ fn entries_follow_the_row_kind() {
         [
             E::NewRequest,
             E::NewGraphqlRequest,
+            E::NewMcpRequest,
             E::NewFolder,
             E::CloneItem,
             E::CopyItem,
@@ -133,14 +135,15 @@ fn entries_follow_the_row_kind() {
     );
     for kind in [NodeKind::Collection, NodeKind::Folder, NodeKind::Request] {
         for e in menu_entries(kind) {
-            // Postman, OpenAPI, HTML and GraphQL are product or format names, so they keep their
-            // capitals.
+            // Postman, OpenAPI, HTML, GraphQL and MCP are product, format or protocol names, so
+            // they keep their capitals.
             let rest: String = e
                 .label()
                 .replace("Postman", "postman")
                 .replace("OpenAPI", "openapi")
                 .replace("HTML", "html")
                 .replace("GraphQL", "graphql")
+                .replace("MCP", "mcp")
                 .chars()
                 .skip(1)
                 .collect();
@@ -498,4 +501,24 @@ fn a_right_clicked_row_is_marked_while_its_menu_is_open(cx: &mut TestAppContext)
         !shown(cx, h.win, target),
         "closing the menu clears the mark"
     );
+}
+
+#[gpui_kit::test]
+fn new_mcp_request_opens_a_stdio_mcp_draft(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    choose(cx, &h, "", NodeKind::Collection, MenuEntry::NewMcpRequest);
+    let tabs = tab_names(cx, &h.ws);
+    let [draft] = tabs.as_slice() else {
+        panic!("{tabs:?}")
+    };
+    assert_eq!(ip(draft).parent(), Some(ItemPath::root()));
+    let view = view_of(cx, &h.ws, &h.root, draft);
+    assert_eq!(view.kind, apinata_core::RequestKind::Mcp);
+    assert!(view.draft);
+    let mcp = view.mcp.as_ref().expect("an MCP view");
+    assert_eq!(
+        (mcp.transport, mcp.command.as_str()),
+        (apinata_core::McpTransport::Stdio, "")
+    );
+    assert_eq!(MenuEntry::NewMcpRequest.label(), "New MCP request");
 }
