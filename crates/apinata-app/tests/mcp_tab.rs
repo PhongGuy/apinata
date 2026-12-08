@@ -1,4 +1,4 @@
-//! The MCP tab end to end: the connect slot, Ctrl+Enter and Stop.
+//! The MCP tab end to end: the connect slot, Ctrl+Enter, Stop and keeping a preview.
 
 use crate::support::*;
 
@@ -115,4 +115,42 @@ fn closing_the_tab_drops_the_session(cx: &mut TestAppContext) {
         frame(cx, s.win);
         weak.upgrade().is_none()
     });
+}
+
+// Each open tab as its item and whether it is the preview.
+fn tabs(cx: &mut TestAppContext, s: &Started) -> Vec<(String, bool)> {
+    s.ws.read_with(cx, |w, _| {
+        (w.tabs().entries().iter())
+            .filter_map(|e| Some((e.item()?.as_str().to_owned(), e.preview)))
+            .collect()
+    })
+}
+
+// Connecting a preview tab keeps it, so previewing another item opens beside it and the
+// session stays up.
+fn connect_keeps_the_preview(cx: &mut TestAppContext, connect: fn(&mut TestAppContext, &Started)) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    assert_eq!(tabs(cx, &s), [("tools.yml".to_owned(), true)]);
+    connect(cx, &s);
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Open);
+    s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("a.yml"), true, cx));
+    frame(cx, s.win);
+    assert_eq!(
+        tabs(cx, &s),
+        [("tools.yml".to_owned(), false), ("a.yml".to_owned(), true)]
+    );
+    assert_eq!(phase(cx, &m), McpPhase::Open, "the session survives");
+}
+
+#[gpui_kit::test]
+fn connecting_with_the_send_shortcut_keeps_a_preview_tab(cx: &mut TestAppContext) {
+    connect_keeps_the_preview(cx, |cx, s| {
+        act(cx, s, |a, w, cx| a.send_active(&SendActive, w, cx))
+    });
+}
+
+#[gpui_kit::test]
+fn connecting_with_the_button_keeps_a_preview_tab(cx: &mut TestAppContext) {
+    connect_keeps_the_preview(cx, |cx, s| click(cx, s.win, "mcp-connect"));
 }
