@@ -1,0 +1,31 @@
+opencollection: 1.0.0
+
+info:
+  name: plain
+config:
+  protobuf:
+    protoFiles:
+      - type: file
+        path: protos/a.proto
+      - type: file
+        path: b/c.proto
+    importPaths:
+      - path: vendor
+      - path: old
+        disabled: true
+  proxy:
+    inherit: true
+    config:
+      protocol: http
+      hostname: ""
+      port: ""
+      auth:
+        username: ""
+        password: ""
+      bypassProxy: ""
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

@@ -2248,12 +2248,14 @@ impl Actor {
                     Edit::GrpcProtoPath(v) => {
                         r.set_grpc_proto_path(v.as_deref()).map_err(failed)?
                     }
+                    Edit::GrpcMessages(v) => r.set_grpc_messages(&v).map_err(failed)?,
                     Edit::McpTransport(v) => r.set_mcp_transport(v).map_err(failed)?,
                     Edit::McpCalls(v) => r.set_mcp_calls(&v).map_err(failed)?,
                     Edit::Variables(_)
                     | Edit::Color(_)
                     | Edit::Extends(_)
                     | Edit::Presets(_)
+                    | Edit::Protobuf(_)
                     | Edit::Proxy(_)
                     | Edit::ClientCertificates(_)
                     | Edit::HostOverrides(_)
@@ -2277,10 +2279,10 @@ impl Actor {
             }
             Target::Collection => {
                 let f = self.collection.file_mut();
-                if let Edit::Presets(v) = &edit {
-                    f.set_presets(v);
-                } else {
-                    config_edit!(f, edit, unsupported, failed);
+                match edit {
+                    Edit::Presets(v) => f.set_presets(&v),
+                    Edit::Protobuf(v) => f.set_protobuf(&v),
+                    edit => config_edit!(f, edit, unsupported, failed),
                 }
             }
             Target::Environment(name) => {

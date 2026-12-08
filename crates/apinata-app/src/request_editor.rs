@@ -47,6 +47,7 @@ use crate::default_headers_section::DefaultHeadersSection;
 use crate::edit_history::EditHistory;
 use crate::edit_track::{self, LoadStamps, same_value};
 use crate::graphql_section::{GraphqlSection, SchemaAction};
+use crate::grpc_messages_section::GrpcMessagesSection;
 use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
 use crate::grpc_model::{GrpcModel, SchemaInputs};
 use crate::history_key::history_key;
@@ -199,8 +200,9 @@ const MCP_STDIO_SECTIONS: [Section; 7] = [
 ];
 
 // The sections a gRPC request shows: its method first, then what its call carries.
-const GRPC_SECTIONS: [Section; 5] = [
+const GRPC_SECTIONS: [Section; 6] = [
     Section::Method,
+    Section::Messages,
     Section::Headers,
     Section::Auth,
     Section::Vars,
@@ -352,6 +354,7 @@ pub struct RequestEditor {
     assertions: Entity<AssertionsSection>,
     settings: Entity<SettingsSection>,
     ws_messages: Entity<WsMessagesSection>,
+    grpc_messages: Entity<GrpcMessagesSection>,
     ws_settings: Entity<WsSettingsSection>,
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
@@ -637,6 +640,7 @@ impl RequestEditor {
         let inherited_headers = cx.new(|cx| InheritedHeadersSection::new(window, cx));
         let docs = cx.new(|cx| DocsSection::new(window, cx));
         let ws_messages = cx.new(|cx| WsMessagesSection::new(window, cx));
+        let grpc_messages = cx.new(|cx| GrpcMessagesSection::new(window, cx));
         let ws_settings = cx.new(|cx| WsSettingsSection::new(window, cx));
         let script = cx.new(|cx| {
             ScriptSection::new(
@@ -691,6 +695,7 @@ impl RequestEditor {
             }),
             cx.observe(&ws_model, |this, _, cx| this.follow_session_phase(cx)),
             cx.observe(&mcp_model, |this, _, cx| this.follow_session_phase(cx)),
+            cx.observe(&grpc_model, |this, _, cx| this.feed_grpc_method(cx)),
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
             }),
@@ -896,6 +901,14 @@ impl RequestEditor {
                     on_edit(this, e, lags, cx)
                 },
             ),
+            cx.subscribe_in(
+                &grpc_messages,
+                window,
+                move |this, section, e: &SectionEdit, _, cx| {
+                    let lags = section.read(cx).lags(&e.edit);
+                    on_edit(this, e, lags, cx)
+                },
+            ),
             cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
                 this.ws_send(*e, cx)
             }),
@@ -1004,6 +1017,7 @@ impl RequestEditor {
             assertions,
             settings,
             ws_messages,
+            grpc_messages,
             ws_settings,
             docs,
             script,
@@ -1382,6 +1396,21 @@ impl RequestEditor {
         &self.grpc_method
     }
 
+    // Tells the message cards the chosen method's kind and input example. The file's methodType
+    // wins; without one, the loaded schema's kind is used. Unknown stays None.
+    fn feed_grpc_method(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.view(cx) else {
+            return;
+        };
+        let Some(grpc) = view.grpc.as_ref() else {
+            return;
+        };
+        let model = self.grpc_model.read(cx);
+        let kind = grpc.method_type.or_else(|| model.method_kind(&grpc.method));
+        let example = model.example_for(&grpc.method);
+        (self.grpc_messages).update(cx, |s, cx| s.set_method(kind, example, cx));
+    }
+
     // Loads the schema the item names, stamped with its current inputs: Reflect or Reload.
     fn grpc_load(&mut self, cx: &mut Context<Self>) {
         let Some((root, item)) = self.target(cx) else {
@@ -1657,6 +1686,11 @@ impl RequestEditor {
     /// The Messages section of a WebSocket tab.
     pub fn ws_messages(&self) -> &Entity<WsMessagesSection> {
         &self.ws_messages
+    }
+
+    /// The Messages section of a gRPC tab.
+    pub fn grpc_messages(&self) -> &Entity<GrpcMessagesSection> {
+        &self.grpc_messages
     }
 
     /// The Settings section of a WebSocket tab.
@@ -2768,6 +2802,10 @@ impl RequestEditor {
                     .unwrap_or_default();
                 (self.grpc_method).update(cx, |s, cx| s.load(g, &protos, window, cx));
             }
+            if !self.busy(Field::GrpcMessages, cx) {
+                (self.grpc_messages).update(cx, |s, cx| s.load(&g.messages, window, cx));
+            }
+            self.feed_grpc_method(cx);
             if let Some(inputs) = snapshot.and_then(|s| SchemaInputs::of(&s, &item)) {
                 let item = item.clone();
                 (self.grpc_model).update(cx, |m, cx| m.note_inputs(&root, item, inputs, cx));
@@ -2801,7 +2839,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 23] = [
+const LOADED_ALONE: [Field; 24] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2823,6 +2861,7 @@ const LOADED_ALONE: [Field; 23] = [
     Field::McpEnv,
     Field::GrpcMethod,
     Field::GrpcProtoPath,
+    Field::GrpcMessages,
     Field::McpTransport,
     Field::McpCalls,
 ];
@@ -2885,6 +2924,7 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
             }
         }
         Edit::GrpcProtoPath(_) => Edit::GrpcProtoPath(view.grpc.as_ref()?.proto_path.clone()),
+        Edit::GrpcMessages(_) => Edit::GrpcMessages(view.grpc.as_ref()?.messages.clone()),
         Edit::McpTransport(_) => Edit::McpTransport(view.mcp.as_ref()?.transport),
         Edit::McpCalls(_) => Edit::McpCalls(view.mcp.as_ref()?.calls.clone()),
         _ => return None,
@@ -4930,6 +4970,9 @@ impl RequestEditor {
                 ("settings", self.ws_settings.clone().into())
             }
             Section::Settings => ("settings", self.settings.clone().into()),
+            Section::Messages if self.kind(cx) == RequestKind::Grpc => {
+                ("grpc-messages", self.grpc_messages.clone().into())
+            }
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
             Section::Tools => ("mcp-tools-section", self.mcp_tools.clone().into()),
             Section::Process => ("mcp-process-section", self.mcp_process.clone().into()),
