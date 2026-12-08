@@ -24,8 +24,8 @@ use async_channel::{Receiver, Sender};
 
 use crate::auth_secrets;
 use crate::command::{
-    Command, Edit, EnvOp, Envelope, Field, HeldSecret, MOVE_SLOT, McpPrepared, NetworkOp, Notice,
-    NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
+    Command, Edit, EnvOp, Envelope, Field, GrpcPrepared, HeldSecret, MOVE_SLOT, McpPrepared,
+    NetworkOp, Notice, NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
 };
 use crate::context_cache::ContextCache;
 use crate::env_table;
@@ -511,6 +511,10 @@ impl Actor {
                 let _ = reply.try_send(self.mcp_prepare(&item));
                 Ok(())
             }
+            Command::GrpcPrepare { item, reply } => {
+                let _ = reply.try_send(self.grpc_prepare(&item));
+                Ok(())
+            }
             Command::PlanSaved { item, reply } => {
                 let _ = reply.try_send(self.plan_saved(&item));
                 Ok(())
@@ -788,6 +792,23 @@ impl Actor {
         Ok(McpPrepared { file, context })
     }
 
+    /// The draft of the gRPC request at `item` with its context and the collection's protobuf
+    /// settings, read directly as for MCP.
+    fn grpc_prepare(&mut self, item: &ItemPath) -> Result<GrpcPrepared, String> {
+        let file = (self.collection.request(item).cloned())
+            .ok_or_else(|| format!("no request at {item}"))?;
+        if file.kind() != apinata_core::RequestKind::Grpc {
+            return Err(format!("{item} is not a gRPC request"));
+        }
+        let context = self.draft_context(Some(item)).map_err(|e| e.to_string())?;
+        let protobuf = self.collection.file().protobuf();
+        Ok(GrpcPrepared {
+            file,
+            context,
+            protobuf,
+        })
+    }
+
     /// A run plan for `item` from the files on disk, with a context built for this plan
     /// alone: the actor's drafts and cached context stay as they are.
     fn plan_saved(&mut self, item: &ItemPath) -> Result<Planned, PlanError> {
@@ -989,6 +1010,10 @@ impl Actor {
                 reply,
             },
             Command::McpPrepare { item, reply } => Command::McpPrepare {
+                item: p(item),
+                reply,
+            },
+            Command::GrpcPrepare { item, reply } => Command::GrpcPrepare {
                 item: p(item),
                 reply,
             },
@@ -2216,6 +2241,13 @@ impl Actor {
                     Edit::McpArgs(v) => r.set_mcp_args(&v).map_err(failed)?,
                     Edit::McpCwd(v) => r.set_mcp_cwd(v.as_deref()).map_err(failed)?,
                     Edit::McpEnv(v) => r.set_mcp_env(v).map_err(failed)?,
+                    Edit::GrpcMethod { path, kind } => {
+                        r.set_grpc_method(&path).map_err(failed)?;
+                        r.set_grpc_method_type(kind).map_err(failed)?
+                    }
+                    Edit::GrpcProtoPath(v) => {
+                        r.set_grpc_proto_path(v.as_deref()).map_err(failed)?
+                    }
                     Edit::McpTransport(v) => r.set_mcp_transport(v).map_err(failed)?,
                     Edit::McpCalls(v) => r.set_mcp_calls(&v).map_err(failed)?,
                     Edit::Variables(_)
@@ -2709,6 +2741,7 @@ fn shapes_context(command: &Command) -> bool {
         | Command::Plan { .. }
         | Command::WsPrepare { .. }
         | Command::McpPrepare { .. }
+        | Command::GrpcPrepare { .. }
         | Command::PlanSaved { .. }
         | Command::PlanSavedItems { .. }
         | Command::FileTexts { .. }

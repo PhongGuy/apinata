@@ -1,6 +1,6 @@
 //! The editor of one request tab: breadcrumb, method, URL and the section tables.
 
-use crate::ui::SolidRing as _;
+use crate::ui::{LockButton as _, SolidRing as _};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,8 @@ use crate::default_headers_section::DefaultHeadersSection;
 use crate::edit_history::EditHistory;
 use crate::edit_track::{self, LoadStamps, same_value};
 use crate::graphql_section::{GraphqlSection, SchemaAction};
+use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
+use crate::grpc_model::{GrpcModel, SchemaInputs};
 use crate::history_key::history_key;
 use crate::inherited_headers_section::{InheritedHeadersSection, OpenSource};
 use crate::keymap::{SHELL_CONTEXT, SaveActive};
@@ -158,6 +160,7 @@ pub enum Section {
     Resources,
     Prompts,
     Calls,
+    Method,
 }
 
 // The sections a WebSocket request shows: its messages first, and nothing it never sends.
@@ -194,8 +197,28 @@ const MCP_STDIO_SECTIONS: [Section; 7] = [
     Section::Docs,
 ];
 
+// The sections a gRPC request shows: its method first, then what its call carries.
+const GRPC_SECTIONS: [Section; 5] = [
+    Section::Method,
+    Section::Headers,
+    Section::Auth,
+    Section::Vars,
+    Section::Docs,
+];
+
+/// The auth modes a gRPC request offers; any other mode an item holds turns read-only.
+pub const GRPC_AUTH_MODES: [AuthMode; 7] = [
+    AuthMode::None,
+    AuthMode::Inherit,
+    AuthMode::Basic,
+    AuthMode::Bearer,
+    AuthMode::ApiKey,
+    AuthMode::Wsse,
+    AuthMode::OAuth2,
+];
+
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
-const SECTION_IDS: usize = Section::Calls as usize + 1;
+const SECTION_IDS: usize = Section::Method as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -228,6 +251,7 @@ impl Section {
             Section::Process => "Process",
             Section::Resources => "Resources",
             Section::Prompts => "Prompts",
+            Section::Method => "Method",
             Section::Calls => "Calls",
         }
     }
@@ -237,25 +261,29 @@ impl Section {
         match kind {
             RequestKind::Websocket => &WS_SECTIONS,
             RequestKind::Mcp => &MCP_SECTIONS,
+            RequestKind::Grpc => &GRPC_SECTIONS,
             _ => &Section::ALL,
         }
     }
 
-    /// The tab's label on a request of `kind`: a GraphQL request's body is its query.
+    /// The tab's label on a request of `kind`: a GraphQL request's body is its query, and a
+    /// gRPC request's headers are its metadata.
     pub fn label_for(self, kind: RequestKind) -> &'static str {
         match (self, kind) {
             (Section::Body, RequestKind::Graphql) => "Query",
+            (Section::Headers, RequestKind::Grpc) => "Metadata",
             _ => self.label(),
         }
     }
 
     /// The section a new editor opens on: a GraphQL request's query, a WebSocket request's
-    /// messages, an MCP request's tools, otherwise its params.
+    /// messages, an MCP request's tools, a gRPC request's method, otherwise its params.
     pub fn first_for(kind: RequestKind) -> Section {
         match kind {
             RequestKind::Graphql => Section::Body,
             RequestKind::Websocket => Section::Messages,
             RequestKind::Mcp => Section::Tools,
+            RequestKind::Grpc => Section::Method,
             _ => Section::Params,
         }
     }
@@ -341,6 +369,11 @@ pub struct RequestEditor {
     mcp_calls: Entity<McpCallsSection>,
     mcp_process: Entity<McpProcessSection>,
     mcp_output: Entity<McpOutputView>,
+    // A gRPC tab's schema and its Method section.
+    grpc_model: Entity<GrpcModel>,
+    grpc_method: Entity<GrpcMethodSection>,
+    // Whether the auth picker last offered only the gRPC modes.
+    grpc_auth: bool,
     // Whether the URL bar last showed a stdio item's command, and so its placeholder.
     url_is_command: bool,
     // The Send, Cancel and Stop buttons swap inside this focus scope, and the last one drawn.
@@ -631,6 +664,8 @@ impl RequestEditor {
         let mcp_calls = cx.new(|cx| McpCallsSection::new(mcp_model.clone(), window, cx));
         let mcp_output = cx.new(|cx| McpOutputView::new(mcp_model.clone(), window, cx));
         let mcp_process = cx.new(|cx| McpProcessSection::new(window, cx));
+        let grpc_model = cx.new(|_| GrpcModel::new(workspace.clone()));
+        let grpc_method = cx.new(|cx| GrpcMethodSection::new(grpc_model.clone(), window, cx));
         let history_target: HistoryTarget = {
             let ws = workspace.clone();
             Rc::new(move |cx| target_of(&ws, tab, cx))
@@ -875,6 +910,14 @@ impl RequestEditor {
             cx.subscribe(&mcp_prompts, |this, _, e: &McpPromptsEvent, cx| match e {
                 McpPromptsEvent::Get => this.mcp_get(cx),
             }),
+            cx.subscribe_in(
+                &grpc_method,
+                window,
+                move |this, _, e: &SectionEdit, _, cx| on_edit(this, e, false, cx),
+            ),
+            cx.subscribe(&grpc_method, |this, _, e: &GrpcMethodEvent, cx| match e {
+                GrpcMethodEvent::Load => this.grpc_load(cx),
+            }),
             // The section's indexes name the list it shows, so after an edit it shows the list
             // just sent at once; waiting for the save would let a quick click hit another call.
             cx.subscribe_in(&mcp_calls, window, |this, section, e, window, cx| {
@@ -972,6 +1015,9 @@ impl RequestEditor {
             mcp_calls,
             mcp_process,
             mcp_output,
+            grpc_model,
+            grpc_method,
+            grpc_auth: false,
             url_is_command: false,
             ws_log,
             session_shown: (false, false),
@@ -1323,6 +1369,29 @@ impl RequestEditor {
             Some(view) => Section::for_kind(view.kind),
             None => Section::for_kind(RequestKind::Http),
         }
+    }
+
+    /// The schema of a gRPC tab.
+    pub fn grpc_model(&self) -> &Entity<GrpcModel> {
+        &self.grpc_model
+    }
+
+    /// The Method section of a gRPC tab.
+    pub fn grpc_method(&self) -> &Entity<GrpcMethodSection> {
+        &self.grpc_method
+    }
+
+    // Loads the schema the item names, stamped with its current inputs: Reflect or Reload.
+    fn grpc_load(&mut self, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        let snapshot = self.workspace.read(cx).snapshot(&root, cx);
+        let Some(inputs) = snapshot.and_then(|s| SchemaInputs::of(&s, &item)) else {
+            return;
+        };
+        self.grpc_model
+            .update(cx, |m, cx| m.load(&root, item, inputs, cx));
     }
 
     /// The output pane of an MCP tab: its result and its log.
@@ -2640,6 +2709,17 @@ impl RequestEditor {
             let names = snap.dotenv_names(&Target::Request(item.clone()));
             self.auth.update(cx, |a, cx| a.set_dotenv(names, cx));
         }
+        // gRPC offers fewer auth modes; the picker follows the shown kind.
+        let grpc = view.kind == RequestKind::Grpc;
+        if grpc != self.grpc_auth {
+            self.grpc_auth = grpc;
+            let modes: &[AuthMode] = if grpc {
+                &GRPC_AUTH_MODES
+            } else {
+                &AuthMode::ALL
+            };
+            self.auth.update(cx, |a, cx| a.set_modes(modes, window, cx));
+        }
         if !self.busy(Field::Auth, cx) {
             let inherited = Some(view.inherited_auth.clone().into());
             self.auth.update(cx, |s, cx| s.set_inherited(inherited, cx));
@@ -2670,6 +2750,22 @@ impl RequestEditor {
         {
             (self.ws_settings).update(cx, |s, cx| s.load(w.settings, window, cx));
         }
+        // A pick in flight is not undone by a load; the model hears the inputs either way, so
+        // a proto schema compiles once the tab first sees them.
+        if let Some(g) = view.grpc.as_ref() {
+            let snapshot = self.workspace.read(cx).snapshot(&root, cx);
+            if !self.busy(Field::GrpcMethod, cx) && !self.busy(Field::GrpcProtoPath, cx) {
+                let protos = (snapshot.as_ref())
+                    .and_then(|s| s.content.collection.protobuf.as_ref())
+                    .map(|p| p.proto_files.clone())
+                    .unwrap_or_default();
+                (self.grpc_method).update(cx, |s, cx| s.load(g, &protos, window, cx));
+            }
+            if let Some(inputs) = snapshot.and_then(|s| SchemaInputs::of(&s, &item)) {
+                let item = item.clone();
+                (self.grpc_model).update(cx, |m, cx| m.note_inputs(&root, item, inputs, cx));
+            }
+        }
         if let Some(m) = view.mcp.as_ref()
             && !self.busy(Field::McpCalls, cx)
         {
@@ -2698,7 +2794,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 21] = [
+const LOADED_ALONE: [Field; 23] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2718,6 +2814,8 @@ const LOADED_ALONE: [Field; 21] = [
     Field::McpArgs,
     Field::McpCwd,
     Field::McpEnv,
+    Field::GrpcMethod,
+    Field::GrpcProtoPath,
     Field::McpTransport,
     Field::McpCalls,
 ];
@@ -2772,6 +2870,14 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::McpArgs(_) => Edit::McpArgs(view.mcp.as_ref()?.args.clone()),
         Edit::McpCwd(_) => Edit::McpCwd(view.mcp.as_ref()?.cwd.clone()),
         Edit::McpEnv(_) => Edit::McpEnv(view.mcp.as_ref()?.env.clone()),
+        Edit::GrpcMethod { .. } => {
+            let grpc = view.grpc.as_ref()?;
+            Edit::GrpcMethod {
+                path: grpc.method.clone(),
+                kind: grpc.method_type,
+            }
+        }
+        Edit::GrpcProtoPath(_) => Edit::GrpcProtoPath(view.grpc.as_ref()?.proto_path.clone()),
         Edit::McpTransport(_) => Edit::McpTransport(view.mcp.as_ref()?.transport),
         Edit::McpCalls(_) => Edit::McpCalls(view.mcp.as_ref()?.calls.clone()),
         _ => return None,
@@ -3547,6 +3653,9 @@ impl RequestEditor {
                 kind_tag("ws-tag", "WS", cx)
             }
             ChromePart::Method if self.kind(cx) == RequestKind::Mcp => self.transport_switch(cx),
+            ChromePart::Method if self.kind(cx) == RequestKind::Grpc => {
+                kind_tag("grpc-tag", "gRPC", cx)
+            }
             ChromePart::Method if !self.custom_open => div()
                 .w_full()
                 .child(
@@ -3602,6 +3711,7 @@ impl RequestEditor {
                     .children(lead)
                     // A session request connects instead of sending and has no code to generate.
                     .map(|d| match self.kind(cx) {
+                        RequestKind::Grpc => d.child(grpc_send(cx)),
                         kind if kind.is_session() => d.child(self.connect_button(kind, window, cx)),
                         _ => d
                             .child(self.send_button(window, cx))
@@ -4818,6 +4928,7 @@ impl RequestEditor {
             Section::Process => ("mcp-process-section", self.mcp_process.clone().into()),
             Section::Resources => ("mcp-resources-section", self.mcp_resources.clone().into()),
             Section::Prompts => ("mcp-prompts-section", self.mcp_prompts.clone().into()),
+            Section::Method => ("grpc-method-section", self.grpc_method.clone().into()),
             Section::Calls => ("mcp-calls-section", self.mcp_calls.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
@@ -4881,6 +4992,25 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || s.verify_tls != d.verify_tls
         || s.http_version != d.http_version
         || s.disable_cookies
+}
+
+// The send slot of a gRPC request, which cannot be sent yet.
+fn grpc_send(cx: &App) -> AnyElement {
+    let button = Button::new("grpc-send")
+        .solid_ring(cx)
+        .primary()
+        .w_full()
+        .label("Send")
+        .lock_filled(true, cx)
+        .tooltip("Sending gRPC requests isn't available yet");
+    h_flex()
+        .id("send-slot")
+        .test_support()
+        .flex_none()
+        .w(style::SEND_SLOT_WIDTH)
+        .justify_end()
+        .child(button)
+        .into_any_element()
 }
 
 impl RequestEditor {

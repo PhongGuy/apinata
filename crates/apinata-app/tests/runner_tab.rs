@@ -554,7 +554,7 @@ fn a_request_the_app_cannot_send_shows_as_a_muted_skip_note(cx: &mut TestAppCont
     run_to_end(cx, &s, ItemPath::root());
     assert_eq!(
         label(cx, &s, ("run-skipped", 0usize)).as_deref(),
-        Some("Say hello (gRPC) was skipped: gRPC requests cannot be sent yet")
+        Some("Say hello (gRPC) was skipped: gRPC requests are not run")
     );
     assert!(!present(cx, s.win, ("run-load-error", 0usize)));
 }

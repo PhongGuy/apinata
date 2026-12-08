@@ -1,5 +1,5 @@
-//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket rows and MCP rows
-//! with a known transport open their item; Socket.IO, gRPC and unknown-transport MCP rows stay
+//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket, gRPC and MCP
+//! rows with a known transport open their item; Socket.IO and unknown-transport MCP rows stay
 //! closed with a tooltip. The file itself is never touched.
 
 use crate::support;
@@ -12,7 +12,6 @@ use support::*;
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 // A graphql file core cannot read stays an opaque row, but GraphQL is sendable.
 const BROKEN_GRAPHQL: &str = "info:\n  name: Query\n  type: graphql\n  seq: 4\n";
-const GRPC_NOTE: &str = "gRPC requests cannot be sent yet. The file is kept as it is.";
 
 fn harness(cx: &mut TestAppContext) -> SidebarHarness {
     let mut files = sidebar_files();
@@ -71,31 +70,9 @@ fn websocket_and_grpc_rows_show_a_kind_tag(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn hovering_a_grpc_row_says_it_cannot_be_sent_yet(cx: &mut TestAppContext) {
+fn a_grpc_row_has_no_tooltip(cx: &mut TestAppContext) {
     let h = harness(cx);
-    assert_eq!(tooltip(cx, h.win, "ws.yml"), None);
-    assert_eq!(tooltip(cx, h.win, "rpc.yml").as_deref(), Some(GRPC_NOTE));
-    assert_eq!(tooltip(cx, h.win, "query.yml"), None);
-}
-
-#[gpui_kit::test]
-fn enter_on_a_grpc_row_says_it_cannot_be_sent(cx: &mut TestAppContext) {
-    let h = harness(cx);
-    let tree = h.view.read_with(cx, |s, _| s.tree().clone());
-    tree.update(cx, |t, cx| {
-        let ix = t.index_of(&row("rpc.yml"));
-        t.set_selected_index(ix, cx)
-    });
-    focus_tree(cx, &h);
-    frame(cx, h.win);
-    cx.update_window(h.win, |_, w, cx| w.press("enter", cx))
-        .unwrap();
-    cx.run_until_parked();
-    assert_eq!(note(cx, h.win).as_deref(), Some(GRPC_NOTE));
-    assert_eq!(
-        std::fs::read_to_string(h.root.join("rpc.yml")).unwrap(),
-        GRPC
-    );
+    assert_eq!(tooltip(cx, h.win, "rpc.yml"), None);
 }
 
 #[gpui_kit::test]
@@ -281,11 +258,11 @@ fn an_mcp_request_offers_no_curl_code_or_conversion() {
     );
 }
 
-// A full gRPC file loads as a request, but its row stays closed until gRPC items can be called.
+// A full gRPC file loads as a request and opens.
 const GRPC_FULL: &str = "info:\n  name: Full\n  type: grpc\n  seq: 7\n\ngrpc:\n  url: localhost:50051\n  method: /helloworld.Greeter/SayHello\n  methodType: unary\n  message:\n    - title: message 1\n      message: \"{}\"\n  auth: inherit\n";
 
 #[gpui_kit::test]
-fn clicking_a_full_grpc_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+fn clicking_a_full_grpc_row_opens_it_and_leaves_the_file(cx: &mut TestAppContext) {
     let mut files = sidebar_files();
     files.push(("full.yml", GRPC_FULL.to_string()));
     let h = open_sidebar_with(cx, files);
@@ -293,18 +270,17 @@ fn clicking_a_full_grpc_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
         label(cx, h.win, marker_id("method", &row("full.yml"))),
         "gRPC"
     );
-    assert_eq!(tooltip(cx, h.win, "full.yml").as_deref(), Some(GRPC_NOTE));
     let events = sidebar_events(cx, &h.view);
     cx.update_window(h.win, |_, w, cx| w.click(row("full.yml"), cx))
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(note(cx, h.win).as_deref(), Some(GRPC_NOTE));
+    assert_eq!(note(cx, h.win), None);
     assert!(
-        !events
+        events
             .borrow()
             .iter()
             .any(|e| matches!(e, apinata_app::sidebar::SidebarEvent::OpenItem { .. })),
-        "no tab opens"
+        "the row opens"
     );
     assert_eq!(
         std::fs::read_to_string(h.root.join("full.yml")).unwrap(),

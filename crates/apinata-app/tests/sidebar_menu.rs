@@ -275,7 +275,7 @@ fn a_create_under_a_filter_clears_it_and_renames_at_once(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn delete_asks_first_for_folders_and_opaque_items(cx: &mut TestAppContext) {
     let mut files = sidebar_files();
-    files.push(("rpc.yml", GREETER.to_string()));
+    files.push(("rpc.yml", CHATTER.to_string()));
     let h = open_sidebar_with(cx, files);
     choose(cx, &h, "users", NodeKind::Folder, MenuEntry::Delete);
     assert!(confirm_open(cx));

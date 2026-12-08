@@ -43,6 +43,24 @@ const MAX_SERVICE_NAME: usize = 100;
 /// The gRPC code a reflection `ErrorResponse` uses for a method it does not offer.
 const UNIMPLEMENTED: i32 = Code::Unimplemented as i32;
 
+impl GrpcSchema {
+    /// The schema a proto source compiles to; None for a reflection source. Needs a tokio
+    /// runtime, since the compile runs on its blocking pool.
+    ///
+    /// # Errors
+    /// The proto errors [`Executor::grpc_schema`] lists for a proto source, inside the `Some`.
+    pub async fn from_protos(source: &SchemaSource) -> Option<Result<GrpcSchema, GrpcSchemaError>> {
+        match source.kind() {
+            Kind::Reflection => None,
+            Kind::Protos {
+                scope,
+                file,
+                import_paths,
+            } => Some(protos::compile(scope.clone(), file.clone(), import_paths.clone()).await),
+        }
+    }
+}
+
 impl Executor {
     /// Builds the schema `source` names; reflection asks `target`'s server, sending the
     /// target's metadata and auth.
@@ -62,15 +80,8 @@ impl Executor {
         target: &GrpcTarget,
         source: SchemaSource,
     ) -> Result<GrpcSchema, GrpcSchemaError> {
-        match source.kind() {
-            Kind::Reflection => {}
-            Kind::Protos {
-                scope,
-                file,
-                import_paths,
-            } => {
-                return protos::compile(scope.clone(), file.clone(), import_paths.clone()).await;
-            }
+        if let Some(compiled) = GrpcSchema::from_protos(&source).await {
+            return compiled;
         }
         // v1alpha is only a fallback for a server that refuses v1 outright; any other v1
         // failure is the answer.

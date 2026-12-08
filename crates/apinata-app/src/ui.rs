@@ -57,7 +57,11 @@ use crate::zoom;
 
 /// The four-character-or-shorter label for an HTTP method, case-insensitive. Known
 /// methods get their usual abbreviation; anything else keeps its first four characters.
+/// A gRPC request's kind label keeps its own casing.
 pub fn short_method(method: &str) -> SharedString {
+    if method == "gRPC" {
+        return method.to_owned().into();
+    }
     let upper = method.to_uppercase();
     match upper.as_str() {
         "GET" | "POST" | "PUT" | "HEAD" => upper.into(),

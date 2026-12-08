@@ -139,7 +139,7 @@ impl GrpcServer {
 /// reading no further, when a message's `text` is `deny`. `Bidi` echoes each message as it arrives. A
 /// path under `/moved/` is a plain 307 to `/echo.Echo/Unary`, a unary call under `/raw.Raw/`
 /// answers with its request's bytes unchanged, and any other path is UNIMPLEMENTED.
-async fn route(
+pub async fn route(
     req: hyper::Request<Incoming>,
     seen: Seen,
 ) -> Result<http::Response<tonic::body::Body>, Infallible> {

@@ -232,8 +232,8 @@ pub fn ws_collection(url: &str) -> TempDir {
     ])
 }
 
-/// A gRPC request file, a kind the app keeps as an opaque row.
-pub const GREETER: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
+/// A Socket.IO item, which the app lists as an opaque row.
+pub const CHATTER: &str = "info:\n  name: Chatter\n  type: socketio\n  seq: 3\n";
 
 pub fn sidebar_files() -> Vec<(&'static str, String)> {
     vec![
@@ -2099,7 +2099,7 @@ pub fn multi_files() -> Vec<(&'static str, String)> {
         ("d.yml", request("D", "http://x/d")),
         ("f/folder.yml", folder("F")),
         ("f/x.yml", request("X", "http://x/x")),
-        ("w.yml", GREETER.to_string()),
+        ("w.yml", CHATTER.to_string()),
     ]
 }
 
@@ -2576,6 +2576,45 @@ pub fn mcp_collection(url: &str) -> TempDir {
         ("local.yml", MCP_STDIO),
         ("a.yml", &request("a", "http://x/0")),
     ])
+}
+
+/// `demo.Demo`: `Get` (unary) and `Watch` (server streaming) over `common` types.
+pub const GRPC_SVC: &str = "syntax = \"proto3\";\npackage demo;\nimport \"common/types.proto\";\nservice Demo {\n  rpc Get(common.Req) returns (common.Res);\n  rpc Watch(common.Req) returns (stream common.Res);\n}\n";
+/// `common.Req` and `common.Res`, each with a string `id`.
+pub const GRPC_TYPES: &str = "syntax = \"proto3\";\npackage common;\nmessage Req { string id = 1; }\nmessage Res { string id = 1; }\n";
+/// The collection root listing `protos/svc.proto`, with `vendor` as its one import path.
+pub const GRPC_ROOT: &str = "opencollection: 1.0.0\ninfo:\n  name: c\nconfig:\n  protobuf:\n    protoFiles:\n      - type: file\n        path: protos/svc.proto\n    importPaths:\n      - path: vendor\n";
+
+/// A gRPC item `name` at `url` calling `/demo.Demo/Get`, naming `proto` (blank: reflection).
+pub fn grpc_item(name: &str, url: &str, proto: &str) -> String {
+    let line = if proto.is_empty() {
+        String::new()
+    } else {
+        format!("  protoFilePath: {proto}\n")
+    };
+    format!(
+        "info:\n  name: {name}\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: \"{url}\"\n  method: /demo.Demo/Get\n  methodType: unary\n{line}  auth: inherit\n"
+    )
+}
+
+/// `g.yml` from `protos/svc.proto`, `r.yml` reflecting `url`, and the proto files.
+pub fn grpc_collection(url: &str) -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", GRPC_ROOT),
+        ("g.yml", &grpc_item("Proto", url, "protos/svc.proto")),
+        ("r.yml", &grpc_item("Reflect", url, "")),
+        ("protos/svc.proto", GRPC_SVC),
+        ("vendor/common/types.proto", GRPC_TYPES),
+    ])
+}
+
+/// Starts core's reflection fixture, offering `offer`, on the app's tokio runtime.
+pub fn grpc_served(
+    cx: &mut gpui_kit::TestAppContext,
+    offer: crate::common::reflection_server::Offer,
+) -> crate::common::reflection_server::RefServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(crate::common::reflection_server::reflection_server(offer))
 }
 
 /// The env row that turns the app's stdio MCP fixture on.
