@@ -3,11 +3,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, GrpcBatch, GrpcError, GrpcEventKind, GrpcMethodType, GrpcOptions, GrpcSession,
-    GrpcState, ItemPath, SecretMask, default_grpc_messages, grpc_message, prepare_grpc,
-    prepare_grpc_connection,
+    GrpcState, ItemPath, SecretMask, default_grpc_messages, grpc_message, grpc_status_name,
+    prepare_grpc, prepare_grpc_connection,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -18,6 +19,7 @@ use crate::oauth2_signin;
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
+use crate::ws_model::badge_reason;
 
 /// Why a unary or server-streaming call sent nothing.
 pub const NO_MESSAGE: &str = "No message to send (blank messages are skipped).";
@@ -53,6 +55,8 @@ pub struct GrpcCallModel {
     attempt: u64,
     session: Option<Arc<GrpcSession>>,
     starting: Option<Task<()>>,
+    /// Stops the start attempt's work on the runtime, an OAuth 2 step included.
+    cancel: Option<CancelHandle>,
     pump: Option<Task<()>>,
     kind: Option<GrpcMethodType>,
     send_error: Option<String>,
@@ -78,6 +82,7 @@ impl GrpcCallModel {
             attempt: 0,
             session: None,
             starting: None,
+            cancel: None,
             pump: None,
             kind: None,
             send_error: None,
@@ -101,6 +106,7 @@ impl GrpcCallModel {
         self.phase = GrpcCallPhase::Starting;
         cx.notify();
         let cancel = CancelHandle::new();
+        self.cancel = Some(cancel.clone());
         let snapshot = self.workspace.read(cx).snapshot(root, cx);
         let Some(inputs) = snapshot.and_then(|s| SchemaInputs::of(&s, &item)) else {
             self.finish_start(attempt, Err("the gRPC request is not open".into()), cx);
@@ -145,6 +151,7 @@ impl GrpcCallModel {
         if let Some(task) = self.starting.take() {
             task.detach();
         }
+        self.cancel = None;
         match result {
             Err(message) => self.phase = GrpcCallPhase::Failed(message),
             Ok(started) => {
@@ -158,6 +165,32 @@ impl GrpcCallModel {
             }
         }
         cx.notify();
+    }
+
+    /// Starting: drops the attempt, fires its cancel handle, back to Idle. Open or HalfClosed:
+    /// cancels the live call, which ends CANCELLED. Otherwise nothing.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        match self.phase {
+            GrpcCallPhase::Starting => {
+                // The bumped attempt drops a start result that still lands from the runtime.
+                self.starting = None;
+                if let Some(cancel) = self.cancel.take() {
+                    cancel.cancel();
+                }
+                self.attempt += 1;
+                self.phase = GrpcCallPhase::Idle;
+                cx.notify();
+            }
+            GrpcCallPhase::Open | GrpcCallPhase::HalfClosed => {
+                // The pump logs the CANCELLED status the session records and ends the call.
+                if let Some(session) = self.session.clone()
+                    && tokio_bridge::is_running(cx)
+                {
+                    tokio_bridge::spawn(cx, async move { session.cancel().await }).detach();
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Where the call stands.
@@ -231,6 +264,32 @@ impl GrpcCallModel {
     }
 }
 
+/// "Not sent", "Starting", "Open", "Waiting for the reply" (HalfClosed), the status name with
+/// ": message" when there is one, or "Failed: " plus the reason cut as `ws_model::badge_reason` cuts.
+pub fn call_badge(phase: &GrpcCallPhase) -> String {
+    match phase {
+        GrpcCallPhase::Idle => "Not sent".to_owned(),
+        GrpcCallPhase::Starting => "Starting".to_owned(),
+        GrpcCallPhase::Open => "Open".to_owned(),
+        GrpcCallPhase::HalfClosed => "Waiting for the reply".to_owned(),
+        GrpcCallPhase::Ended { status, message } if message.is_empty() => {
+            grpc_status_name(*status).to_owned()
+        }
+        GrpcCallPhase::Ended { status, message } => {
+            format!("{}: {message}", grpc_status_name(*status))
+        }
+        GrpcCallPhase::Failed(reason) => format!("Failed: {}", badge_reason(reason)),
+    }
+}
+
+/// The call's deadline: `request_timeout` for a unary call, none for the streaming kinds.
+pub fn call_deadline(kind: GrpcMethodType, request_timeout: Option<Duration>) -> Option<Duration> {
+    match kind {
+        GrpcMethodType::Unary => request_timeout,
+        _ => None,
+    }
+}
+
 /// Waits for the schema, resolves the draft and its message, then starts the call on the tokio
 /// runtime and sends a single-message kind's message. `None` when the model went away.
 #[allow(clippy::too_many_arguments)]
@@ -252,10 +311,11 @@ async fn open_call(
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
-    let (context, how) = this
+    let (context, how, timeout) = this
         .update(cx, |_, cx| {
             let context = settings::with_send_settings(&prepared.context, cx);
-            (context, oauth2_signin::authorize_options(cx))
+            let timeout = settings::request_timeout(cx);
+            (context, oauth2_signin::authorize_options(cx), timeout)
         })
         .ok()?;
     let file = prepared.file;
@@ -296,6 +356,7 @@ async fn open_call(
     let mask = SecretMask::new(&target.hidden_values());
     let options = GrpcOptions::new(schema)
         .authorize(how)
+        .deadline(call_deadline(kind, timeout))
         .cancel_handle(cancel);
     let work = cx.update(|cx| {
         tokio_bridge::spawn(cx, async move {
