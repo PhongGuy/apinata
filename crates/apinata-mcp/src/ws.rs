@@ -4,7 +4,7 @@
 //! stops and turns each batch it hands over into capped, scrubbed event docs.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use apinata_core::{
     ClosedBy, RequestFile, WsBatch, WsDirection, WsEnd, WsEvent, WsEventKind, WsStops,
@@ -88,13 +88,25 @@ pub(crate) fn stops(until: &Until) -> Result<WsStops, String> {
 }
 
 /// `value`, or `default` when absent, if it lies in 1 to `max`.
-fn in_range(name: &str, value: Option<u64>, default: u64, max: u64) -> Result<u64, String> {
+pub(crate) fn in_range(
+    name: &str,
+    value: Option<u64>,
+    default: u64,
+    max: u64,
+) -> Result<u64, String> {
     match value.unwrap_or(default) {
         v @ 1.. if v <= max => Ok(v),
         v => Err(format!(
             "`{name}` is {v}; it must be 1 to {max}; nothing was sent"
         )),
     }
+}
+
+/// An event's time as RFC 3339 in UTC with milliseconds, the shape every event doc carries.
+pub(crate) fn stamp(at: SystemTime) -> String {
+    DateTime::<Utc>::from(at)
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 /// The indexes of the saved messages `pick` names, in sending order. An unknown title is an
@@ -300,10 +312,9 @@ impl<'a> Collector<'a> {
         let (data, truncated) = self
             .redactor
             .scrub_cut(&event.data, DATA_CAP, event.truncated);
-        let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
         let mut doc = WsEventDoc {
             seq: event.seq,
-            at: at.to_string(),
+            at: stamp(event.at),
             direction: direction.to_owned(),
             kind: String::new(),
             data,
