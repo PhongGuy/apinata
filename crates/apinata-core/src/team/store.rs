@@ -19,11 +19,21 @@ static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 /// How long an update waits for another process to finish with the team file.
 const TEAM_LOCK_WAIT: Duration = Duration::from_secs(2);
 
+/// The held lock file. Dropping it unlocks before the close: a child forked by another thread
+/// shares the open file until its exec, and closing alone would leave the lock held through it.
+struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Takes the cross-process lock on `team.json.lock` beside the file `path` really names, so the
 /// app and the CLI never interleave updates. The lock file is never `path` itself, since the
 /// atomic rename replaces that inode. A filesystem without locks yields `None`: the caller goes
 /// on under the in-process mutex alone, and that is reported once.
-fn lock_file(path: &Path) -> Result<Option<File>, TeamError> {
+fn lock_file(path: &Path) -> Result<Option<FileLock>, TeamError> {
     let target = crate::trust::symlink_target(path);
     let parent = target
         .parent()
@@ -39,7 +49,7 @@ fn lock_file(path: &Path) -> Result<Option<File>, TeamError> {
         .open(&lock)
         .map_err(store_error)?;
     match poll_lock(&file, TEAM_LOCK_WAIT, Duration::from_millis(20)) {
-        Polled::Held => Ok(Some(file)),
+        Polled::Held => Ok(Some(FileLock(file))),
         Polled::Busy => Err(TeamError::Busy),
         Polled::Unsupported(e) => {
             static UNSUPPORTED: Once = Once::new();
