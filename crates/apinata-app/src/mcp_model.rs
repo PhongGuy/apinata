@@ -92,6 +92,8 @@ enum ConnectEnd {
 /// target hides.
 struct Connected {
     session: McpSession,
+    /// Whether the session runs a local child, which quit must be able to reach.
+    stdio: bool,
     tools: Result<Vec<McpTool>, String>,
     hidden: Vec<String>,
 }
@@ -421,8 +423,13 @@ impl McpModel {
         cx: &mut Context<Self>,
     ) {
         if attempt != self.attempt || self.phase != McpPhase::Connecting {
+            // Tracked first, so a quit during the close still kills the child.
             if let Ok(connected) = result {
-                close_detached(Arc::new(connected.session), cx);
+                let session = Arc::new(connected.session);
+                if connected.stdio {
+                    mcp_launches::track(&session, cx);
+                }
+                close_detached(session, cx);
             }
             return;
         }
@@ -562,6 +569,7 @@ async fn open_session(
     }
     let url = target.url().map(str::to_owned);
     let hidden = target.hidden_values();
+    let stdio = target.launch().is_some();
     let work = cx.update(|cx| {
         tokio_bridge::spawn(cx, async move {
             let session = exec.connect_mcp(&target, options).await?;
@@ -573,6 +581,7 @@ async fn open_session(
     Some(match work.await {
         Ok(Ok((session, tools))) => Ok(Connected {
             session,
+            stdio,
             tools,
             hidden,
         }),
