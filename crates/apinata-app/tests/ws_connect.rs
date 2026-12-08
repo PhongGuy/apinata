@@ -286,3 +286,13 @@ fn a_connect_result_after_disconnect_is_closed_and_ignored(cx: &mut TestAppConte
             .contains(&"1000".to_owned())
     });
 }
+
+#[gpui_kit::test]
+fn a_disconnect_after_the_runtime_is_gone_still_reaches_closed(cx: &mut TestAppContext) {
+    let l = live(cx, Then::Echo, "/ws");
+    connect(cx, &l);
+    wait_phase(cx, &l, |p| *p == WsPhase::Open);
+    cx.update(apinata_app::tokio_bridge::shutdown);
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    wait_phase(cx, &l, |p| matches!(p, WsPhase::Closed { .. }));
+}
