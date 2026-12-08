@@ -44,6 +44,7 @@ mod percent_text;
 mod resolve_hint;
 mod response_view;
 mod results_report;
+mod results_report_grpc;
 mod results_report_response;
 mod results_report_retry;
 mod script_support;

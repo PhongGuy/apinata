@@ -96,6 +96,9 @@ pub(crate) struct ResultRow {
     /// The response itself; present only when the caller asked for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseRow>,
+    /// How a gRPC call went; absent on every other kind of row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<GrpcRow>,
     #[serde(skip)]
     pub unset_var_lines: Vec<String>,
     #[serde(skip)]
@@ -106,6 +109,35 @@ pub(crate) struct ResultRow {
     /// Core's verdict on whether the request passed with no check at all.
     #[serde(skip)]
     pub no_tests: bool,
+}
+
+/// A gRPC call's method, final status and message counts; `message` is absent when empty.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GrpcRow {
+    pub method: String,
+    pub status: Option<i32>,
+    pub status_name: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    pub sent: u64,
+    pub received: u64,
+}
+
+impl GrpcRow {
+    /// The status as `NAME` or `NAME: message`, or `no status` when no trailers arrived.
+    pub(crate) fn status_line(&self) -> String {
+        match (self.status_name.as_deref(), self.message.as_str()) {
+            (None, _) => "no status".to_owned(),
+            (Some(name), "") => name.to_owned(),
+            (Some(name), message) => format!("{name}: {message}"),
+        }
+    }
+
+    /// Whether the call ended with status OK.
+    pub(crate) fn ok(&self) -> bool {
+        self.status == Some(0)
+    }
 }
 
 /// One cookie a hop or a script set, without its value: `stored` when the jar kept it,
@@ -405,6 +437,19 @@ impl From<&crate::RequestResult> for ResultRow {
             _ => Outcome::Errored,
         };
         let response = result.response.as_ref();
+        // A gRPC call has no HTTP response, so its row takes the time and status line from the call.
+        let grpc = result.grpc.as_ref().map(|g| GrpcRow {
+            method: g.method.clone(),
+            status: g.status,
+            status_name: g.status_name.clone(),
+            message: result.redact(&g.message),
+            sent: g.sent,
+            received: g.received,
+        });
+        let grpc_duration =
+            (result.grpc.as_ref()).map(|g| (g.duration.as_secs_f64() * 1000.0).round() as u64);
+        let grpc_text =
+            (grpc.as_ref()).map(|g| format!("gRPC {}; {} received", g.status_line(), g.received));
         ResultRow {
             iteration_index: result.iteration,
             path: result.path.as_str().to_owned(),
@@ -415,7 +460,8 @@ impl From<&crate::RequestResult> for ResultRow {
             attempts: result.attempts(),
             // Rounds half up like bruno-cli's Math.round, since the time is never negative.
             duration_ms: response
-                .map(|r| (r.response_time().as_secs_f64() * 1000.0).round() as u64),
+                .map(|r| (r.response_time().as_secs_f64() * 1000.0).round() as u64)
+                .or(grpc_duration),
             // Script-derived text is redacted as the session log redacts it.
             error: result.error.as_ref().map(|e| result.redact(&e.to_string())),
             // Worded as `error_text` words a failure: the hinted line for a connect failure.
@@ -471,7 +517,8 @@ impl From<&crate::RequestResult> for ResultRow {
                 })
                 .map(ToString::to_string)
                 .collect(),
-            status_text: response.map(|r| r.status_text().to_owned()),
+            status_text: response.map(|r| r.status_text().to_owned()).or(grpc_text),
+            grpc,
             unverified: result.is_unverified(),
             no_tests: result.has_no_checks(),
         }
@@ -764,6 +811,7 @@ pub(crate) fn sample() -> Report {
             cookies: vec![],
             tls_unverified: false,
             response: None,
+            grpc: None,
             unset_var_lines: vec![],
             status_text: None,
             unverified: false,

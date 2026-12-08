@@ -144,6 +144,17 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
             .cases
             .push(verdict_case("[status]".into(), "fail", reason));
     }
+    // A gRPC call is judged by its final status alone, so that verdict gets a case of its own.
+    if let Some(g) = &r.grpc {
+        let (status, message) = if g.ok() {
+            ("pass", String::new())
+        } else {
+            ("fail", format!("gRPC status {}", g.status_line()))
+        };
+        suite
+            .cases
+            .push(verdict_case("[grpc status]".into(), status, &message));
+    }
     if r.outcome == Outcome::Skipped {
         suite.skip_message = Some(skip_message);
     }
