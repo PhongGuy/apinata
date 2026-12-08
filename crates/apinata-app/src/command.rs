@@ -67,6 +67,8 @@ pub enum Field {
     McpCwd,
     /// A stdio MCP request's environment.
     McpEnv,
+    /// An MCP request's transport.
+    McpTransport,
 }
 
 /// A new value for one field of a target.
@@ -110,6 +112,8 @@ pub enum Edit {
     McpCwd(Option<String>),
     /// A stdio MCP request's whole environment table.
     McpEnv(Vec<KeyValue>),
+    /// An MCP request's transport; the other transport's fields stay in the file.
+    McpTransport(apinata_core::McpTransport),
     Variables(Vec<EnvVariable>),
     Color(Option<String>),
     Extends(Option<String>),
@@ -221,6 +225,7 @@ impl Edit {
             Edit::McpArgs(_) => Field::McpArgs,
             Edit::McpCwd(_) => Field::McpCwd,
             Edit::McpEnv(_) => Field::McpEnv,
+            Edit::McpTransport(_) => Field::McpTransport,
             Edit::Variables(_) => Field::Variables,
             Edit::Color(_) => Field::Color,
             Edit::Extends(_) => Field::Extends,

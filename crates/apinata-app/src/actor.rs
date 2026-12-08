@@ -2216,6 +2216,7 @@ impl Actor {
                     Edit::McpArgs(v) => r.set_mcp_args(&v).map_err(failed)?,
                     Edit::McpCwd(v) => r.set_mcp_cwd(v.as_deref()).map_err(failed)?,
                     Edit::McpEnv(v) => r.set_mcp_env(v).map_err(failed)?,
+                    Edit::McpTransport(v) => r.set_mcp_transport(v).map_err(failed)?,
                     Edit::Variables(_)
                     | Edit::Color(_)
                     | Edit::Extends(_)

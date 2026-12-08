@@ -427,8 +427,16 @@ enum PartInputs {
     // The method shown (the select's setters do not notify, so a reload's method must),
     // whether the custom field stands in for the picker, and whether a refused verb marks
     // it (the icon appears or clears without the part notifying).
-    // The request kind leads: a WebSocket request shows its tag in the picker's place.
-    Method(RequestKind, Option<SharedString>, bool, bool),
+    // The request kind leads: a WebSocket request shows its tag in the picker's place. An MCP
+    // request's switch follows its shown transport and whether the switch is locked.
+    Method(
+        RequestKind,
+        Option<SharedString>,
+        bool,
+        bool,
+        Option<McpTransport>,
+        bool,
+    ),
     Breadcrumb(Option<Crumbs>),
     // Whether the URL is locked, whether it holds a stdio command, and the variable set
     // (identity and revision) it tints from.
@@ -1512,6 +1520,31 @@ impl RequestEditor {
         added
     }
 
+    /// An MCP tab whose session is Idle, Closed or Failed, with no edit of the command, the URL
+    /// or the transport in flight.
+    pub fn transport_switchable(&self, cx: &App) -> bool {
+        if self.kind(cx) != RequestKind::Mcp {
+            return false;
+        }
+        let ended = matches!(
+            self.mcp_model.read(cx).phase(),
+            McpPhase::Idle | McpPhase::Closed | McpPhase::Failed(_)
+        );
+        // The URL bar picks command or URL from the view when it sends, so a flip while its
+        // edit is on the way would file the typed text under the wrong transport.
+        let fields = [Field::McpCommand, Field::UrlParams, Field::McpTransport];
+        ended && !fields.iter().any(|&f| self.busy(f, cx))
+    }
+
+    /// Sends `Edit::McpTransport(to)`; false, sending nothing, unless `transport_switchable`.
+    pub fn switch_mcp_transport(&mut self, to: McpTransport, cx: &mut Context<Self>) -> bool {
+        if !self.transport_switchable(cx) {
+            return false;
+        }
+        self.send_edit(Edit::McpTransport(to), None, cx);
+        true
+    }
+
     /// Sends the URL `text`, unless the params side has an edit in flight. On a stdio MCP tab
     /// the bar holds the command, which has no params to keep in step.
     pub fn edit_url(&mut self, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2542,7 +2575,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 19] = [
+const LOADED_ALONE: [Field; 20] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2562,6 +2595,7 @@ const LOADED_ALONE: [Field; 19] = [
     Field::McpArgs,
     Field::McpCwd,
     Field::McpEnv,
+    Field::McpTransport,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -2614,6 +2648,7 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::McpArgs(_) => Edit::McpArgs(view.mcp.as_ref()?.args.clone()),
         Edit::McpCwd(_) => Edit::McpCwd(view.mcp.as_ref()?.cwd.clone()),
         Edit::McpEnv(_) => Edit::McpEnv(view.mcp.as_ref()?.env.clone()),
+        Edit::McpTransport(_) => Edit::McpTransport(view.mcp.as_ref()?.transport),
         _ => return None,
     })
 }
@@ -3343,6 +3378,9 @@ impl RequestEditor {
                 self.method(cx),
                 self.custom_open,
                 self.custom_error.is_some(),
+                self.view(cx)
+                    .and_then(|v| v.mcp.as_ref().map(|m| m.transport)),
+                !self.transport_switchable(cx),
             ),
             ChromePart::Breadcrumb => PartInputs::Breadcrumb(self.crumbs_shown(cx)),
             ChromePart::Url => PartInputs::Url(
@@ -3383,9 +3421,7 @@ impl RequestEditor {
             ChromePart::Method if self.kind(cx) == RequestKind::Websocket => {
                 kind_tag("ws-tag", "WS", cx)
             }
-            ChromePart::Method if self.kind(cx) == RequestKind::Mcp => {
-                kind_tag("mcp-tag", "MCP", cx)
-            }
+            ChromePart::Method if self.kind(cx) == RequestKind::Mcp => self.transport_switch(cx),
             ChromePart::Method if !self.custom_open => div()
                 .w_full()
                 .child(
@@ -4718,6 +4754,54 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || s.verify_tls != d.verify_tls
         || s.http_version != d.http_version
         || s.disable_cookies
+}
+
+impl RequestEditor {
+    // The MCP method slot: a stdio and an HTTP segment, the shown transport highlighted. While
+    // the switch is locked the segments ignore clicks and the slot says why on hover.
+    fn transport_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shown = self
+            .view(cx)
+            .and_then(|v| v.mcp.as_ref().map(|m| m.transport));
+        let locked = !self.transport_switchable(cx);
+        let segment = |id: &'static str, label: &'static str, to: McpTransport| {
+            let current = shown == Some(to);
+            div()
+                .id(id)
+                .test_support()
+                .flex_none()
+                .px(style::SPACE_1)
+                .rounded(cx.theme().radius)
+                .when(current, |d| {
+                    d.bg(cx.theme().secondary).text_color(cx.theme().foreground)
+                })
+                .when(!current, |d| d.text_color(cx.theme().muted_foreground))
+                .when(!locked && !current, |d| {
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_mcp_transport(to, cx);
+                        }))
+                })
+                .child(label)
+        };
+        div()
+            .id("mcp-tag")
+            .test_support()
+            .w_full()
+            .h(style::ROW_HEIGHT)
+            .flex()
+            .items_center()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(segment("mcp-transport-stdio", "stdio", McpTransport::Stdio))
+            .child(segment("mcp-transport-http", "HTTP", McpTransport::Http))
+            .when(locked, |d| {
+                d.tooltip(ui::text_tooltip(
+                    "mcp-transport-tip",
+                    "Disconnect to change the transport",
+                ))
+            })
+            .into_any_element()
+    }
 }
 
 // The method slot of a session request: a fixed tag, since it has no method to pick.
