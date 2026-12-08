@@ -84,9 +84,9 @@ use crate::writes;
 use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, KEYCHAIN_TIMEOUT, LazyKeychain,
-    LoadError, REPO_LOCK_WAIT, SchemaSource, TimeoutStore, prepare_grpc, prepare_grpc_connection,
-    repo_lock,
+    GlobalEnvironments, GrpcError, GrpcOptions, GrpcSchemaError, GrpcState, KEYCHAIN_TIMEOUT,
+    LazyKeychain, LoadError, REPO_LOCK_WAIT, SchemaSource, TimeoutStore, prepare_grpc,
+    prepare_grpc_connection, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -1355,6 +1355,21 @@ impl ApinataServer {
         self.trust.refresh();
         let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
         self.learn(target.hidden_values());
+        // Checked after the learn, so a secret quoted in the refusal is scrubbed.
+        if let Some(value) = grpc::fronted_metadata(&target) {
+            return Err(fail(format!(
+                "the Host metadata `{value}` differs from the URL's host; nothing was sent"
+            )));
+        }
+        // A refused host, wherever the call meets it, files one approval as a send does.
+        let refused = |e: &ExecError| {
+            let seen = self.seen();
+            seen.scrub(
+                &self
+                    .trust
+                    .refusal(e, &args.path, self.inbox.as_ref(), &seen),
+            )
+        };
         // Argument mistakes are refused before any token fetch or reflection reaches a host.
         let deadline = grpc::deadline(&args).map_err(fail)?;
         grpc::named(&file, &args).map_err(fail)?;
@@ -1374,6 +1389,7 @@ impl ApinataServer {
         if let Err(e) = self.exec.prepare_auth(&file, &ctx, &how, &cancel).await {
             return Err(match e {
                 OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+                OAuth2Error::Exec(e) => refused(&e),
                 e => fail(send::oauth2_message(&e, &file, &ctx)),
             });
         }
@@ -1384,7 +1400,10 @@ impl ApinataServer {
             () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
             schema = self.exec.grpc_schema(&target, source) => schema,
         }
-        .map_err(|e| fail(format!("{e}; the call was not made")))?;
+        .map_err(|e| match e {
+            GrpcSchemaError::Refused(e) => refused(&e),
+            e => fail(format!("{e}; the call was not made")),
+        })?;
 
         let rpc = file.grpc_method();
         let Some(kind) = schema.method_type(&rpc) else {
@@ -1405,6 +1424,7 @@ impl ApinataServer {
             .map_err(|e| {
                 fail(match e {
                     GrpcError::Resolve(e) => send::resolve_message(&e, &file, &ctx),
+                    GrpcError::OAuth2(OAuth2Error::Exec(e)) => refused(&e),
                     GrpcError::OAuth2(e) => send::oauth2_message(&e, &file, &ctx),
                     e => format!("{e}; the call was not made"),
                 })
@@ -1455,6 +1475,10 @@ impl ApinataServer {
             session.cancel().await;
             return Err("cancelled; the call was ended".to_owned());
         };
+        // Only a refusal is a tool error; any other executor failure is the call's Error event.
+        if let Some(e) = session.exec_failure().filter(ExecError::is_refusal) {
+            return Err(refused(&e));
+        }
         let status = collector.status();
         let end = if capped {
             "count"

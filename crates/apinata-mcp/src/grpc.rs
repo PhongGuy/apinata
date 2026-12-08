@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use apinata_core::{
-    GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind, GrpcMethodType, GrpcSession, RequestFile,
-    VarContext, grpc_status_name,
+    GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind, GrpcMetadataValue, GrpcMethodType, GrpcSession,
+    GrpcTarget, RequestFile, VarContext, grpc_status_name, normalize_host,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,24 @@ pub(crate) struct GrpcCallArgs {
 /// `max_ms` as a duration, refused outside 1 to 60000.
 pub(crate) fn deadline(args: &GrpcCallArgs) -> Result<Duration, String> {
     in_range("max_ms", args.max_ms, 30_000, 60_000).map(Duration::from_millis)
+}
+
+/// A `host` metadata value naming another host than `target.origin()`, if any.
+///
+/// The counterpart of a fronted `Host` header on a send: the policy judges the URL's host,
+/// so a call must not quietly present itself to the server as another one.
+pub(crate) fn fronted_metadata(target: &GrpcTarget) -> Option<String> {
+    let url_host = normalize_host(target.origin());
+    target
+        .metadata()
+        .iter()
+        .filter(|entry| entry.name == "host")
+        .find_map(|entry| match &entry.value {
+            GrpcMetadataValue::Text(value) if normalize_host(value) != url_host => {
+                Some(value.clone())
+            }
+            _ => None,
+        })
 }
 
 /// One message to send: a saved message by index, or JSON text.
