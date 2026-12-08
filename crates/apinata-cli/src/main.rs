@@ -18,6 +18,8 @@ mod gen_cmd;
 mod git_cmd;
 mod graphql_cmd;
 mod graphql_query_cmd;
+mod grpc_cmd;
+mod grpc_out;
 mod har_cmd;
 mod hosts_cmd;
 mod import;
@@ -61,6 +63,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Exit code for a usage, input or setup error, such as a collection that cannot be opened.
 const EXIT_USAGE: u8 = 3;
+
+/// Exit code for a socket-style session (`ws`, `grpc`) that failed to start or ended badly.
+const EXIT_FAILED: u8 = 2;
+
+/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
+const EXIT_INTERRUPTED: u8 = 130;
 
 /// `n` with `noun` in the singular for exactly one and with a regular `s` otherwise.
 pub(crate) fn plural(n: usize, noun: &str) -> String {
@@ -126,6 +134,13 @@ enum Command {
         3  usage or collection error, not a WebSocket request, or an unknown --message title\n  \
         130  stopped with Ctrl+C")]
     Ws(Box<ws_cmd::WsArgs>),
+    /// Call a gRPC request's method with its saved messages and print each event, or list the methods.
+    #[command(after_help = "Exit codes:\n    \
+        0  the call ended with status OK, or the methods were listed\n    \
+        2  the call ended with another status or failed, a variable did not resolve, or the schema could not be loaded\n    \
+        3  usage or collection error, not a gRPC request, an unknown --message title, or the wrong number of messages\n  \
+        130  stopped with Ctrl+C")]
+    Grpc(Box<grpc_cmd::GrpcArgs>),
     /// Connect to an MCP request and list its server's tools, resources and prompts, or call its tools.
     #[command(after_help = "Exit codes:\n    \
         0  listed, and every call returned a result that is not a tool error\n    \
@@ -1836,6 +1851,7 @@ fn main() -> ExitCode {
         }
         Command::Send(args) => return send::run(*args),
         Command::Ws(args) => return ws_cmd::run(&args),
+        Command::Grpc(args) => return grpc_cmd::run(&args),
         Command::McpCall(args) => return mcp_call_cmd::run(&args),
         Command::Mcp(args) => return mcp::serve(&args),
         Command::Mock(args) => return mock_cmd::run(&args),

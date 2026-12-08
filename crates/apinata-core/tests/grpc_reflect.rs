@@ -3,10 +3,12 @@
 
 use crate::common::reflection_server::{Offer, V1, V1ALPHA, reflection_server};
 use crate::common::{ROOT, bounded, executor, request};
+use crate::grpc_call::{echo, plain};
 use crate::grpc_target::open;
 use crate::network_support::closed_port;
 use apinata_core::{
-    ContextOptions, GrpcMethodType, GrpcSchema, GrpcSchemaError, SchemaSource, prepare_grpc,
+    ContextOptions, GrpcError, GrpcMethodType, GrpcSchema, GrpcSchemaError, ResolveError,
+    SchemaSource, prepare_grpc, prepare_grpc_connection,
 };
 
 /// The schema `source` gives for `g.yml` at `url`, `under` written beneath its method.
@@ -90,4 +92,22 @@ async fn reflection_sends_the_items_metadata() {
 #[test]
 fn the_reflection_source_says_so() {
     assert!(SchemaSource::reflection().is_reflection());
+}
+
+#[tokio::test]
+async fn a_target_without_a_method_is_reflected_but_cannot_be_called() {
+    let server = reflection_server(Offer::V1).await;
+    let (_dir, c, ctx) = open(ROOT, &server.url, "", "", "", ContextOptions::new());
+    let target = prepare_grpc_connection(request(&c, "g.yml"), &ctx).expect("connection");
+    let schema = bounded(executor().grpc_schema(&target, SchemaSource::reflection()))
+        .await
+        .expect("schema");
+    assert_eq!(names(&schema), ["echo.Echo"]);
+    let refused = plain().call_grpc(&target, echo()).await;
+    assert!(
+        matches!(refused, Err(GrpcError::Resolve(ResolveError::GrpcNoMethod))),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(server.seen.paths(), [V1]);
 }

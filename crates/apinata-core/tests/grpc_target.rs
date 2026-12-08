@@ -4,7 +4,7 @@
 use crate::common::{ROOT, request, write_tree};
 use apinata_core::{
     Collection, ContextOptions, GrpcMethodType, GrpcTarget, RequestKind, ResolveError, VarContext,
-    prepare_grpc,
+    prepare_grpc, prepare_grpc_connection,
 };
 use tempfile::TempDir;
 
@@ -64,6 +64,19 @@ fn schemes_map_to_plaintext_or_tls() {
         t.url().starts_with("grpcs://api.example.com:8443"),
         "{}",
         t.url()
+    );
+}
+
+#[test]
+fn the_shown_url_drops_a_lone_root_slash_but_keeps_a_path() {
+    let shown = |url: &str| call(url, "").expect("resolves").url().to_owned();
+    assert_eq!(shown("grpc://127.0.0.1:50051"), "grpc://127.0.0.1:50051");
+    assert_eq!(shown("grpc://127.0.0.1:50051/"), "grpc://127.0.0.1:50051");
+    assert_eq!(shown("grpcs://api.example.com"), "grpcs://api.example.com");
+    assert_eq!(shown("localhost:50051"), "grpc://localhost:50051");
+    assert_eq!(
+        shown("grpcs://api.example.com:8443/x"),
+        "grpcs://api.example.com:8443/x"
     );
 }
 
@@ -250,5 +263,57 @@ fn a_padded_method_is_read_without_its_padding() {
     assert_eq!(
         with(" /pkg.Svc/Call ").expect("trimmed").path(),
         "/pkg.Svc/Call"
+    );
+}
+
+#[test]
+fn a_connection_target_needs_no_method() {
+    let (_d, c, ctx) = open(
+        ROOT,
+        "grpc://127.0.0.1:50051/api",
+        "",
+        "",
+        "",
+        ContextOptions::new(),
+    );
+    let file = request(&c, "g.yml");
+    assert!(matches!(
+        prepare_grpc(file, &ctx),
+        Err(ResolveError::GrpcNoMethod)
+    ));
+    let t = prepare_grpc_connection(file, &ctx).expect("connection");
+    assert_eq!(t.origin(), "http://127.0.0.1:50051");
+    assert!(!t.uses_tls());
+    assert!(!t.has_method());
+}
+
+#[test]
+fn a_connection_target_ignores_the_method_whatever_it_says() {
+    let metadata = "  metadata:\n    - name: x-trace\n      value: abc\n";
+    for method in ["/pkg.Svc/Call", "not-a-method"] {
+        let (_d, c, ctx) = open(
+            ROOT,
+            "grpcs://api.example.com",
+            method,
+            metadata,
+            "",
+            ContextOptions::new(),
+        );
+        let t = prepare_grpc_connection(request(&c, "g.yml"), &ctx).expect(method);
+        assert_eq!(t.origin(), "https://api.example.com", "{method}");
+        assert!(t.uses_tls(), "{method}");
+        assert!(!t.has_method(), "{method}");
+        assert!(t.metadata().iter().any(|m| m.name == "x-trace"), "{method}");
+    }
+    assert!(call("grpc://127.0.0.1:1", "").expect("call").has_method());
+}
+
+#[test]
+fn an_unresolved_variable_in_the_connection_is_undefined_variable() {
+    let (_d, c, ctx) = open(ROOT, "grpc://{{host}}:1", "", "", "", ContextOptions::new());
+    let e = prepare_grpc_connection(request(&c, "g.yml"), &ctx).unwrap_err();
+    assert!(
+        matches!(&e, ResolveError::UndefinedVariable { name, .. } if name == "host"),
+        "{e:?}"
     );
 }

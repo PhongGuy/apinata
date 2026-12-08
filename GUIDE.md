@@ -28,6 +28,7 @@ and a quick start, see the [README](README.md).
   - [Running in CI](#running-in-ci)
   - [Sending one request](#sending-one-request)
   - [WebSocket connections](#websocket-connections)
+  - [gRPC calls](#grpc-calls)
   - [MCP requests](#mcp-requests)
   - [Code generation](#code-generation)
   - [GraphQL schema](#graphql-schema)
@@ -551,6 +552,7 @@ the command never exits with that code.
 | `run` | all passed | an assertion or test failed, or a reply matched `--fail-on-status` | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
+| `grpc` | the call ended with status OK, or the methods were listed | - | the call ended with another status or failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an unknown `--message` title, nothing to send, or the wrong number of messages |
 | `mcp-call` | listed, and every call returned a result that is not a tool error | - | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
@@ -577,7 +579,7 @@ the command never exits with that code.
 
 One more code exists. `130` is a `git clone`, `git branches --fetch`,
 `git pull` or `git push` stopped with Ctrl+C, a `team sign-in` stopped with
-Ctrl+C, a `ws` or `mcp-call` stopped with Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
+Ctrl+C, a `ws`, `grpc` or `mcp-call` stopped with Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
 value) exits 3 for every command, not clap's usual 2. `--help` and `--version`
 exit 0.
 
@@ -1118,6 +1120,66 @@ before the connection opened. The codes are in the
 apinata ws ./my-api/chat.yml --env local
 apinata ws ./my-api/chat.yml --no-messages --text '{"type":"ping"}' --count 1
 apinata ws ./my-api/feed.yml --follow --json > feed.jsonl
+```
+
+### gRPC calls
+
+`apinata grpc REQUEST` calls the method of a saved gRPC request and prints the
+call until it ends. The URL, metadata and messages resolve as `run` would
+resolve them, with `--env`, `--no-env`, `--env-var` and `--no-keychain`, and
+the proxy and certificate flags work as for other commands. `--http-version`
+is refused, since gRPC always runs over HTTP/2. An OAuth 2.0 token is fetched
+first, so it is sent with the schema request too.
+
+The method's schema comes from the request's `.proto` file, read with the
+collection's import paths, or from the server's reflection when the request
+names no file. The method's shape (unary, client, server or bidirectional
+streaming) is taken from that schema, not from the saved request. `--list`
+prints each method the schema offers as `PATH KIND`, one per line, and calls
+nothing; it works even when the request has no method chosen yet.
+
+With no `--message` or `--data`, a unary or server-streaming method sends the
+first saved message that is not blank, and a client or bidirectional
+streaming method sends every saved message that is not blank, in file order.
+`--message TITLE` sends the saved message with that title and `--data JSON`
+sends that JSON, with variables expanded; both can be repeated, and then only
+those are sent: the titled messages in the order given, then each `--data`.
+A unary or server-streaming method takes exactly one message, so more than
+one exits 3, as does an unknown title or a request with nothing to send. After
+the last message the request stream is closed. A message that does not
+resolve or does not fit the method's input type stops the sends and cancels
+the call, so nothing after it reaches the server. Scripts and assertions
+saved on the request do not run, and `grpc` says so on stderr.
+
+`--max-time S` is the call's deadline, sent to the server; without it the
+call runs until the server ends it or you press Ctrl+C. Ctrl+C at any point
+stops `grpc`, cancels the call and exits 130.
+
+Each event is one line on stdout: the local time, a marker and the text. `*`
+is a call event (`connecting` with the URL and method, `headers`, and
+`status` with the status name, its message and any trailing metadata), `>` a
+message sent, `<` a message received and `!` an error. A cut message ends
+with `[cut, N bytes]`. With `--json` each event is one JSON object instead,
+with `seq`, `at`, `data`, `size`, `truncated` and `kind` (`connecting`,
+`headers`, `sent`, `received`, `trailers` or `error`), plus the fields of its
+kind, and `--list --json` prints one object of services and their methods. If
+events arrive faster than they can be kept and the oldest are dropped, one
+line says how many (`{"dropped": N}` with `--json`). Once the call has
+started, the last line on stderr names how it ended and how many messages arrived: the status, such as
+`ended: OK (3 received)`, the status the server sent even if it ended the
+call early, `ended: error (N received)` when a message of ours failed to send
+or the call failed without a status, or `ended: interrupted (N received)`
+after Ctrl+C. If `grpc` fails before the call starts, such as when the schema
+cannot be loaded, stderr ends with an `error:` line instead. A reader that goes
+away, as with `| head`, ends the run quietly with no `ended:` line, and Ctrl+C
+during `--list` prints `stopped: interrupted`. `grpc` exits 0 when the call ends with status OK, 2 for any
+other status or failure, and 3 for a usage or collection error; the
+[exit code table](#exit-codes) has the details.
+
+```sh
+apinata grpc ./my-api/greet.yml --list
+apinata grpc ./my-api/greet.yml --env local --message hello
+apinata grpc ./my-api/chat.yml --data '{"text":"hi"}' --json > chat.jsonl
 ```
 
 ### MCP requests
@@ -1778,9 +1840,10 @@ it is open, Ctrl+Enter sends the selected message again; Enter in the URL field 
 not.
 
 gRPC, Socket.IO and MCP request files load with their collection and are listed
-in the sidebar, but they cannot be opened in a tab or sent yet: opening one says
-so, a run skips it with a note, and the file is kept as it is. The CLI and the
-MCP server refuse to send them too.
+in the sidebar, but the app cannot open them in a tab or send them yet: opening
+one says so, a run skips it with a note, and the file is kept as it is. From the
+command line, `apinata grpc` calls gRPC methods and `apinata mcp-call` calls MCP
+servers. Socket.IO files cannot be sent anywhere yet.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
