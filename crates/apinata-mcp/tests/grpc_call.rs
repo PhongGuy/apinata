@@ -144,3 +144,28 @@ async fn an_item_without_a_proto_file_is_called_through_reflection() {
         (&json!("status"), &json!("UNIMPLEMENTED"))
     );
 }
+
+#[tokio::test]
+async fn a_script_on_the_item_is_named_in_warnings_and_the_call_still_runs() {
+    let s = grpc_server().await;
+    let top = "runtime:\n  scripts:\n    - type: tests\n      code: \"test('x', () => {})\"\n";
+    let server = start(&s.url(false), "/echo.Echo/Unary", MESSAGES, top).await;
+    let r = server.ok("grpc_call", json!({"path": "g.yml"})).await;
+    assert_eq!(r["end"], "status");
+    assert_eq!(
+        r["warnings"],
+        json!(["scripts and assertions don't run on gRPC requests yet"])
+    );
+}
+
+#[tokio::test]
+async fn assertions_alone_on_the_item_are_named_in_warnings() {
+    let s = grpc_server().await;
+    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+    let server = start(&s.url(false), "/echo.Echo/Unary", MESSAGES, top).await;
+    let r = server.ok("grpc_call", json!({"path": "g.yml"})).await;
+    assert_eq!(
+        r["warnings"],
+        json!(["scripts and assertions don't run on gRPC requests yet"])
+    );
+}

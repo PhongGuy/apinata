@@ -85,7 +85,7 @@ use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
     GlobalEnvironments, GrpcError, GrpcOptions, GrpcSchemaError, GrpcState, KEYCHAIN_TIMEOUT,
-    LazyKeychain, LoadError, REPO_LOCK_WAIT, SchemaSource, TimeoutStore, prepare_grpc,
+    LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, SchemaSource, TimeoutStore, prepare_grpc,
     prepare_grpc_connection, repo_lock,
 };
 
@@ -1271,13 +1271,7 @@ impl ApinataServer {
         let url = seen.scrub(target.url());
         // Scripts and assertions belong to the HTTP flow; a WebSocket item keeps them but never
         // runs them.
-        let phases = [
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ];
-        let scripted = phases.iter().any(|p| !file.script(*p).trim().is_empty());
-        let warnings = if scripted || !file.assertions().is_empty() {
+        let warnings = if scripted_or_asserted(&file) {
             vec!["scripts, tests and assertions do not run on WebSocket requests".to_owned()]
         } else {
             Vec::new()
@@ -1488,7 +1482,13 @@ impl ApinataServer {
             "status"
         };
         let (url, method) = (seen.scrub(call_target.url()), seen.scrub(&rpc));
-        Ok(Json(collector.doc(url, method, end, status, Vec::new())))
+        // As on a WebSocket item, saved scripts and assertions are kept but not run.
+        let warnings = if scripted_or_asserted(&file) {
+            vec!["scripts and assertions don't run on gRPC requests yet".to_owned()]
+        } else {
+            Vec::new()
+        };
+        Ok(Json(collector.doc(url, method, end, status, warnings)))
     }
 
     #[tool(
@@ -3165,6 +3165,16 @@ impl ServerHandler for ApinataServer {
 /// again: any tool that is not read-only and not known to write no collection file.
 fn announces_list_change(name: &str, read_only: bool) -> bool {
     !read_only && !NO_FILE_WRITES.contains(&name)
+}
+
+/// Whether the item carries a script in any phase or an assertion, which only the HTTP flow runs.
+fn scripted_or_asserted(file: &RequestFile) -> bool {
+    let phases = [
+        ScriptPhase::PreRequest,
+        ScriptPhase::PostResponse,
+        ScriptPhase::Tests,
+    ];
+    phases.iter().any(|p| !file.script(*p).trim().is_empty()) || !file.assertions().is_empty()
 }
 
 /// Marks a host refusal as one of a script's own requests, since the request itself was sent.
