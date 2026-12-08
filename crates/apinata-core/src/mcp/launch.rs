@@ -414,12 +414,37 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    /// Makes this thread's process key source fail until dropped, so a panic still restores
+    /// it. The switch is per thread: hold it across an await only on a current-thread runtime.
+    struct NoRandomness;
+
+    impl NoRandomness {
+        fn on() -> NoRandomness {
+            NO_RANDOMNESS.set(true);
+            NoRandomness
+        }
+    }
+
+    impl Drop for NoRandomness {
+        fn drop(&mut self) {
+            NO_RANDOMNESS.set(false);
+        }
+    }
+
     /// Runs `body` with this thread's process key source failing.
     fn without_randomness<R>(body: impl FnOnce() -> R) -> R {
-        NO_RANDOMNESS.set(true);
-        let out = body();
-        NO_RANDOMNESS.set(false);
-        out
+        let _off = NoRandomness::on();
+        body()
+    }
+
+    #[test]
+    fn a_panic_without_randomness_still_restores_it() {
+        let panicked = std::panic::catch_unwind(|| without_randomness(|| panic!("in the body")));
+        assert!(panicked.is_err(), "the body panicked");
+        assert!(
+            process_key().is_ok(),
+            "randomness stayed off after the panic"
+        );
     }
 
     fn stdio(program: &str) -> McpTarget {
@@ -478,11 +503,11 @@ mod tests {
         let t = stdio("/nonexistent/apinata-no-such-mcp-server");
         let consent = LaunchConsent::from_cli_flag(&t).expect("stdio");
         let exec = Executor::new(ExecOptions::new()).unwrap();
-        NO_RANDOMNESS.set(true);
+        let off = NoRandomness::on();
         let refused = exec
             .connect_mcp(&t, McpOptions::new().consent(consent))
             .await;
-        NO_RANDOMNESS.set(false);
+        drop(off);
         let Err(err) = refused else {
             panic!("a launch without a process key connected");
         };
