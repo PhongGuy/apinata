@@ -1,5 +1,6 @@
 //! Resolving a WebSocket item to its handshake target and its saved messages.
 
+use std::fmt;
 use std::time::Duration;
 
 use crate::context::VarContext;
@@ -63,13 +64,24 @@ impl WsTarget {
 }
 
 /// A saved message with its data resolved against the variables in force at send time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WsOutgoing {
     title: Option<String>,
     message_type: String,
     data: String,
     hidden: Vec<String>,
+}
+
+// The payload and hidden values may be secrets, so Debug shows only the payload length.
+impl fmt::Debug for WsOutgoing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsOutgoing")
+            .field("title", &self.title)
+            .field("message_type", &self.message_type)
+            .field("data_len", &self.data.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl WsOutgoing {
@@ -218,5 +230,18 @@ mod tests {
             let hidden = target.hidden_values();
             assert!(hidden.iter().any(|h| h == value), "{value}: {hidden:?}");
         }
+    }
+
+    #[test]
+    fn debug_of_an_outgoing_message_shows_neither_payload_nor_hidden_values() {
+        let out = WsOutgoing::new(
+            Some("login".to_string()),
+            "json".to_string(),
+            "{\"token\":\"s3cr3t-payload\"}".to_string(),
+            vec!["s3cr3t-hidden".to_string()],
+        );
+        let shown = format!("{out:?}");
+        assert!(!shown.contains("s3cr3t"), "{shown}");
+        assert!(shown.contains("login") && shown.contains("json"), "{shown}");
     }
 }
