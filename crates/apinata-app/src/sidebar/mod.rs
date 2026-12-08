@@ -1777,14 +1777,15 @@ impl Sidebar {
                 self.workspace
                     .update(cx, |w, cx| w.new_draft(&root, path, cx));
             }
-            MenuEntry::NewGraphqlRequest | MenuEntry::NewMcpRequest => {
-                let kind = if entry == MenuEntry::NewMcpRequest {
-                    RequestKind::Mcp
-                } else {
-                    RequestKind::Graphql
-                };
-                self.workspace
-                    .update(cx, |w, cx| w.new_draft_of_kind(&root, path, kind, cx));
+            MenuEntry::NewGraphqlRequest => {
+                self.workspace.update(cx, |w, cx| {
+                    w.new_draft_of_kind(&root, path, RequestKind::Graphql, cx)
+                });
+            }
+            MenuEntry::NewMcpRequest => {
+                self.workspace.update(cx, |w, cx| {
+                    w.new_draft_of_kind(&root, path, RequestKind::Mcp, cx)
+                });
             }
             MenuEntry::SortByName => self.send_sort(&root, path, cx),
             MenuEntry::NewFolder => self.send_tracked(
