@@ -257,6 +257,14 @@ impl ServerHandler for Fixture {
                 CallToolResult::success(vec![ContentBlock::text(auth)])
             }
             "big" => CallToolResult::success(vec![ContentBlock::text("x".repeat(17 << 20))]),
+            // Unlisted, so tool lists stay put: one text block per string in `texts`.
+            "echo" => {
+                let texts = args.get("texts").and_then(Value::as_array);
+                let blocks = (texts.into_iter().flatten())
+                    .map(|t| ContentBlock::text(t.as_str().unwrap_or_default().to_owned()))
+                    .collect();
+                CallToolResult::success(blocks)
+            }
             other => return Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
         };
         Ok(CallToolResponse::Complete(result))
