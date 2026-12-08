@@ -1,21 +1,28 @@
-//! `apinata grpc`: load a gRPC request's schema through core and list its methods.
+//! `apinata grpc`: load a gRPC request's schema through core, then list its methods or call
+//! the item's method and print the call until it ends.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    AuthorizeOptions, CancelHandle, ContextOptions, ExecOptions, Executor, RequestKind,
-    SchemaSource, SecretMask, prepare_grpc_connection,
+    AuthorizeOptions, CancelHandle, ContextOptions, ExecOptions, Executor, GrpcError,
+    GrpcMethodType, GrpcOptions, GrpcSession, GrpcState, RequestFile, RequestKind, SchemaSource,
+    ScriptPhase, SecretMask, VarContext, prepare_grpc, prepare_grpc_connection,
 };
 
 use crate::grpc_out::Printer;
 use crate::import::secret_store;
 use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var, run as run_cmd};
 
-/// Exit code for a schema that could not be loaded, or a variable that did not resolve.
+/// Exit code for a call that did not end OK, a schema that could not be loaded, or a variable
+/// that did not resolve.
 const EXIT_FAILED: u8 = 2;
+
+/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
+const EXIT_INTERRUPTED: u8 = 130;
 
 // --http-version stays parseable so it can be refused with a reason, but gRPC always runs
 // over HTTP/2, so the help does not offer it.
@@ -39,8 +46,17 @@ pub struct GrpcArgs {
     #[arg(long)]
     pub no_keychain: bool,
     /// Print the schema's services and methods instead of calling.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["message", "data"])]
     pub list: bool,
+    /// Send the saved message with this title; repeatable, sent in the order given.
+    #[arg(long = "message", value_name = "TITLE")]
+    pub message: Vec<String>,
+    /// Send this JSON after the titled messages; repeatable. Variables are expanded.
+    #[arg(long = "data", value_name = "JSON")]
+    pub data: Vec<String>,
+    /// The call's deadline in seconds.
+    #[arg(long, value_name = "S", value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    pub max_time: Option<u64>,
     /// Print one JSON object per event instead of text lines.
     #[arg(long)]
     pub json: bool,
@@ -49,7 +65,7 @@ pub struct GrpcArgs {
 }
 
 pub fn run(args: &GrpcArgs) -> ExitCode {
-    ExitCode::from(match list(args) {
+    ExitCode::from(match execute(args) {
         Ok(code) => code,
         Err((code, message)) => {
             eprintln!("error: {message}");
@@ -65,8 +81,9 @@ fn usage(e: anyhow::Error) -> Failure {
     (EXIT_USAGE, format!("{e:#}"))
 }
 
-/// Check the item, load its schema and print the methods; the exit code on success.
-fn list(args: &GrpcArgs) -> Result<u8, Failure> {
+/// Check the item, load its schema, then print the methods or make the call; the exit code
+/// once output started.
+fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
     if args.network.http_version.is_some() {
         let message = "--http-version does not apply to gRPC requests, which always use HTTP/2";
         return Err((EXIT_USAGE, message.to_owned()));
@@ -104,10 +121,12 @@ fn list(args: &GrpcArgs) -> Result<u8, Failure> {
             ),
         ));
     }
-    if !args.list {
-        let message = "pass --list; calling a method is not available yet";
-        return Err((EXIT_USAGE, message.to_owned()));
-    }
+    // Titles are checked before anything connects, so a typo costs no round trip.
+    let named = if args.list {
+        None
+    } else {
+        named(file, args).map_err(usage)?
+    };
 
     let mut exec = ExecOptions::new().network(network::settings(&args.network));
     if let Some(check) = crate::network_notice::check() {
@@ -123,7 +142,7 @@ fn list(args: &GrpcArgs) -> Result<u8, Failure> {
         let e = e.with_hint(|name| ctx.undefined_hint(file, name));
         (EXIT_FAILED, e.to_string())
     };
-    let schema = runtime.block_on(async {
+    runtime.block_on(async {
         // The token is fetched first so reflection carries it; schema loading never fetches one.
         let how = AuthorizeOptions::new();
         if let Err(e) = (executor.prepare_auth(file, ctx, &how, &CancelHandle::new())).await {
@@ -138,16 +157,190 @@ fn list(args: &GrpcArgs) -> Result<u8, Failure> {
         let schema_failed =
             |e: apinata_core::GrpcSchemaError| (EXIT_FAILED, mask.redact(&e.to_string()));
         let source = SchemaSource::for_item(file, collection, ctx).map_err(schema_failed)?;
-        (executor.grpc_schema(&grpc_target, source).await).map_err(schema_failed)
-    })?;
-    match Printer::new(args.json).methods(&schema.services()) {
-        Ok(()) => Ok(0),
-        Err(e) => {
-            let code = out::exit_code_for(&e);
-            if code != 0 {
-                eprintln!("error: cannot write output: {e}");
-            }
-            Ok(code)
+        let schema = (executor.grpc_schema(&grpc_target, source).await).map_err(schema_failed)?;
+        if args.list {
+            let listed = Printer::new(args.json).methods(&schema.services());
+            return Ok(listed.map_or_else(|e| write_failed(&e), |()| 0));
         }
+
+        // The method's shape comes from the schema, which is what the server will honour.
+        let rpc = file.grpc_method();
+        let Some(kind) = schema.method_type(&rpc) else {
+            return Err((
+                EXIT_FAILED,
+                GrpcError::UnknownMethod { method: rpc }.to_string(),
+            ));
+        };
+        let chosen = to_send(file, &rpc, kind, named).map_err(usage)?;
+        if !file.assertions().is_empty() || scripted(file) {
+            eprintln!("note: scripts and assertions don't run on gRPC requests yet");
+        }
+        let call_target = prepare_grpc(file, ctx).map_err(failed)?;
+        let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
+        options = options.deadline(args.max_time.map(Duration::from_secs));
+        let session = (executor.call_grpc(&call_target, options).await).map_err(|e| {
+            let mask = SecretMask::new(&call_target.hidden_values());
+            (EXIT_FAILED, mask.redact(&e.to_string()))
+        })?;
+
+        // The printing side decides when the call is over: sending never finishes the select
+        // on its own, so a closed stdout stops the sends too.
+        let mut printer = Printer::new(args.json);
+        let sending = async {
+            send_all(&session, &chosen, ctx).await;
+            std::future::pending::<()>().await
+        };
+        let printed = tokio::select! {
+            printed = follow(&session, &mut printer) => printed,
+            () = sending => Ok(()),
+        };
+        if let Err(e) = printed {
+            drop(session); // aborts the call before the process exits
+            return Ok(write_failed(&e));
+        }
+        let name = printer
+            .status()
+            .map_or("error", apinata_core::grpc_status_name);
+        eprintln!("ended: {name} ({} received)", printer.received());
+        Ok(exit_code(&printer, false))
+    })
+}
+
+/// The exit code for a failed stdout write, saying why unless the reader just went away.
+fn write_failed(e: &std::io::Error) -> u8 {
+    let code = out::exit_code_for(e);
+    if code != 0 {
+        eprintln!("error: cannot write output: {e}");
+    }
+    code
+}
+
+/// True when any script phase of the item has code in it.
+fn scripted(file: &RequestFile) -> bool {
+    let phases = [
+        ScriptPhase::PreRequest,
+        ScriptPhase::PostResponse,
+        ScriptPhase::Tests,
+    ];
+    phases
+        .into_iter()
+        .any(|p| !file.script(p).trim().is_empty())
+}
+
+/// What to send.
+enum Outgoing {
+    Saved(usize),
+    Data(String),
+}
+
+/// Phase 1, before the runtime starts: the `--message` titles (an unknown title is an error
+/// listing the titles) then each `--data`; `None` when neither flag was given.
+fn named(file: &RequestFile, args: &GrpcArgs) -> anyhow::Result<Option<Vec<Outgoing>>> {
+    if args.message.is_empty() && args.data.is_empty() {
+        return Ok(None);
+    }
+    let messages = file.grpc_messages();
+    let mut chosen = Vec::with_capacity(args.message.len() + args.data.len());
+    for title in &args.message {
+        let Some(index) = messages.iter().position(|m| &m.title == title) else {
+            // An untitled message cannot be named, so it is left out of the list.
+            let titles: Vec<String> = (messages.iter())
+                .filter(|m| !m.title.is_empty())
+                .map(|m| format!("{:?}", m.title))
+                .collect();
+            let known = if titles.is_empty() {
+                "this request has no titled messages".to_owned()
+            } else {
+                format!("the titles are: {}", titles.join(", "))
+            };
+            return Err(anyhow!("no saved message is titled {title:?}; {known}"));
+        };
+        chosen.push(Outgoing::Saved(index));
+    }
+    chosen.extend(args.data.iter().cloned().map(Outgoing::Data));
+    Ok(Some(chosen))
+}
+
+/// Phase 2, once the schema gives the method's shape: `named`'s list, or the default set
+/// (saved message 0 for a unary or server-streaming method); then the count check.
+fn to_send(
+    file: &RequestFile,
+    rpc: &str,
+    kind: GrpcMethodType,
+    named: Option<Vec<Outgoing>>,
+) -> anyhow::Result<Vec<Outgoing>> {
+    if matches!(
+        kind,
+        GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming
+    ) {
+        let kind = kind.as_str();
+        return Err(anyhow!(
+            "{rpc} is a {kind} method; streaming requests are not supported yet"
+        ));
+    }
+    let chosen = match named {
+        Some(chosen) => chosen,
+        None => {
+            let first = file.grpc_messages().into_iter().next();
+            let filled = first.is_some_and(|m| !m.message.trim().is_empty());
+            if filled {
+                vec![Outgoing::Saved(0)]
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    if chosen.is_empty() {
+        return Err(anyhow!(
+            "this request has no messages to send (blank saved messages are skipped); pass --data JSON"
+        ));
+    }
+    if chosen.len() > 1 {
+        let (kind, n) = (kind.as_str(), chosen.len());
+        return Err(anyhow!(
+            "{rpc} is a {kind} method and takes one message; {n} were chosen"
+        ));
+    }
+    Ok(chosen)
+}
+
+/// Prints every event from the printer's next seq on until the call has ended. The state is
+/// read before the events, so the last batch read after `Ended` holds the terminal event.
+/// A failed stdout write ends it at once with that error.
+async fn follow(session: &GrpcSession, printer: &mut Printer) -> std::io::Result<()> {
+    loop {
+        let ended = session.state() == GrpcState::Ended;
+        printer.batch(&session.events_since(printer.next_seq()))?;
+        if ended {
+            return Ok(());
+        }
+        session.changed().await;
+    }
+}
+
+/// Sends each chosen message in order, then half-closes. The first failure (it is already an
+/// Error event) cancels the call, so nothing after it reaches the server.
+async fn send_all(session: &GrpcSession, chosen: &[Outgoing], vars: &VarContext) {
+    for message in chosen {
+        let sent = match message {
+            Outgoing::Saved(i) => session.send_saved(*i, vars).await,
+            Outgoing::Data(json) => session.send_text(json.clone(), vars).await,
+        };
+        if sent.is_err() {
+            session.cancel().await;
+            return;
+        }
+    }
+    session.half_close().await;
+}
+
+/// 0 when the call ended with status 0 and no Error event; 130 interrupted; else 2.
+fn exit_code(printer: &Printer, interrupted: bool) -> u8 {
+    if interrupted {
+        EXIT_INTERRUPTED
+    } else if printer.status() == Some(0) && !printer.errored() {
+        0
+    } else {
+        EXIT_FAILED
     }
 }
