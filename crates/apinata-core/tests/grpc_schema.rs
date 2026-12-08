@@ -494,3 +494,40 @@ fn a_json_name_with_a_hidden_character_or_over_128_characters_is_refused() {
         "json_name is any visible text"
     );
 }
+
+#[test]
+fn an_extension_name_with_a_hidden_character_is_refused() {
+    use prost_reflect::prost_types::descriptor_proto::ExtensionRange;
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{DescriptorProto, FieldDescriptorProto};
+    let with_extension = |name: &str| {
+        let mut f = file("ext.proto", &[]);
+        f.syntax = Some("proto2".into());
+        f.package = Some("ext".into());
+        f.message_type.push(DescriptorProto {
+            name: Some("Base".into()),
+            extension_range: vec![ExtensionRange {
+                start: Some(100),
+                end: Some(200),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        f.extension.push(FieldDescriptorProto {
+            name: Some(name.into()),
+            number: Some(100),
+            label: Some(Label::Optional as i32),
+            r#type: Some(Type::String as i32),
+            extendee: Some(".ext.Base".into()),
+            ..Default::default()
+        });
+        build(vec![f])
+    };
+    assert_eq!(
+        with_extension("x\u{202e}y").expect_err("refused"),
+        GrpcSchemaError::Descriptor {
+            message: "extension `ext.x y` has an unusable JSON name".into()
+        }
+    );
+    assert!(with_extension("ok_ext").is_ok());
+}

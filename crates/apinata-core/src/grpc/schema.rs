@@ -366,6 +366,15 @@ fn check_pool(pool: &DescriptorPool) -> Result<(), GrpcSchemaError> {
             }
         }
     }
+    // An extension's JSON name is its full name in brackets, so each part must be a name.
+    for extension in pool.all_extensions() {
+        if !extension.full_name().split('.').all(is_identifier) {
+            return refuse(format!(
+                "extension `{}` has an unusable JSON name",
+                server_text(extension.full_name())
+            ));
+        }
+    }
     // Enum value names are written into examples, so they are held to the same rule.
     let enum_values = pool
         .all_enums()
