@@ -1,0 +1,273 @@
+//! The `grpc_call` tool's arguments, message choice, sending and result.
+//!
+//! The tool in `server.rs` drives the call; this module picks what to send, sends it, and
+//! turns each batch of the session's events into scrubbed event docs and counters.
+
+use std::collections::BTreeMap;
+
+use apinata_core::{
+    GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind, GrpcMethodType, GrpcSession, RequestFile,
+    VarContext, grpc_status_name,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::redact::Redactor;
+use crate::ws::stamp;
+
+/// Arguments of `grpc_call`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrpcCallArgs {
+    /// The gRPC request's item path, relative to the collection root.
+    pub path: String,
+    /// The environment to resolve variables from; the collection's default when absent.
+    pub environment: Option<String>,
+    /// Variables that override every other source for this call.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+}
+
+/// One message to send: a saved message by index, or JSON text.
+pub(crate) enum Outgoing {
+    Saved(usize),
+    // Built once the `data` argument exists.
+    #[allow(dead_code)]
+    Data(String),
+}
+
+/// The default choice: the saved messages that are not blank, in file order, all of them for
+/// a method that streams its input and only the first otherwise. Nothing to send is an error.
+pub(crate) fn chosen(file: &RequestFile, kind: GrpcMethodType) -> Result<Vec<Outgoing>, String> {
+    let streams_in = matches!(
+        kind,
+        GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming
+    );
+    let saved = file.grpc_messages();
+    let filled = (saved.iter().enumerate())
+        .filter(|(_, m)| !m.message.trim().is_empty())
+        .map(|(i, _)| Outgoing::Saved(i));
+    let chosen: Vec<Outgoing> = if streams_in {
+        filled.collect()
+    } else {
+        filled.take(1).collect()
+    };
+    if chosen.is_empty() {
+        return Err(
+            "this request has no messages to send (blank saved messages are skipped); \
+             nothing was sent"
+                .to_owned(),
+        );
+    }
+    Ok(chosen)
+}
+
+/// Sends each chosen message in order, then half-closes; stops at the first failure and
+/// returns it, so nothing after it is sent.
+pub(crate) async fn send_all(
+    session: &GrpcSession,
+    chosen: &[Outgoing],
+    vars: &VarContext,
+) -> Result<(), GrpcError> {
+    for message in chosen {
+        match message {
+            Outgoing::Saved(i) => session.send_saved(*i, vars).await?,
+            Outgoing::Data(json) => session.send_text(json.clone(), vars).await?,
+        };
+    }
+    session.half_close().await;
+    Ok(())
+}
+
+/// The result of `grpc_call`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct GrpcCallDoc {
+    /// The URL called, with secrets scrubbed.
+    pub url: String,
+    /// The method as `/package.Service/Method`.
+    pub method: String,
+    /// Why the call ended: `status` (the server's status arrived), `count` (100 messages were
+    /// received and the call was cancelled) or `error`.
+    pub end: String,
+    /// The status code, when `end` is `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
+    /// The status code's name, such as `OK`, when `end` is `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_name: Option<String>,
+    /// The call's events in order.
+    pub events: Vec<GrpcEventDoc>,
+    /// Messages sent.
+    pub sent: u64,
+    /// Messages received.
+    pub received: u64,
+    /// Events not in `events`.
+    pub dropped: u64,
+    /// Notes about the call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// One event of the call.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct GrpcEventDoc {
+    /// Position in the call, from 0.
+    pub seq: u64,
+    /// When it happened, RFC 3339 UTC with milliseconds.
+    pub at: String,
+    /// `connecting`, `headers`, `sent`, `received`, `trailers` or `error`.
+    pub kind: String,
+    /// The payload as text (a message as JSON), scrubbed.
+    pub data: String,
+    /// The payload's size on the wire in bytes.
+    pub size: u64,
+    /// Whether `data` was cut.
+    pub truncated: bool,
+    /// The saved message's index, on `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    /// The metadata, on `headers` and `trailers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Vec<MetadataDoc>>,
+    /// The status code, on `trailers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
+    /// The status code's name, on `trailers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_name: Option<String>,
+    /// The status message, on `trailers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// One metadata entry; a repeated name is a separate entry.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct MetadataDoc {
+    /// The metadata name.
+    pub name: String,
+    /// The value, scrubbed.
+    pub value: String,
+}
+
+/// The read loop's sink: scrubbed event docs, counters and the last status seen.
+pub(crate) struct Collector<'a> {
+    redactor: &'a Redactor,
+    events: Vec<GrpcEventDoc>,
+    dropped: u64,
+    sent: u64,
+    received: u64,
+    status: Option<i32>,
+}
+
+impl<'a> Collector<'a> {
+    /// An empty sink that scrubs every text with `redactor`.
+    pub(crate) fn new(redactor: &'a Redactor) -> Collector<'a> {
+        Collector {
+            redactor,
+            events: Vec::new(),
+            dropped: 0,
+            sent: 0,
+            received: 0,
+            status: None,
+        }
+    }
+
+    /// Counts, scrubs and keeps `batch`'s events; returns whether reading must stop early.
+    pub(crate) fn batch(&mut self, batch: &GrpcBatch) -> bool {
+        self.dropped += batch.dropped;
+        for event in &batch.events {
+            match &event.kind {
+                GrpcEventKind::Sent { .. } => self.sent += 1,
+                GrpcEventKind::Received => self.received += 1,
+                GrpcEventKind::Trailers { status, .. } => self.status = Some(*status),
+                _ => {}
+            }
+            let doc = self.event_doc(event);
+            self.events.push(doc);
+        }
+        false
+    }
+
+    /// The last trailers' status code, if any arrived.
+    pub(crate) fn status(&self) -> Option<i32> {
+        self.status
+    }
+
+    /// The result; `url`, `method` and `warnings` arrive scrubbed. `status` is reported only
+    /// when `end` is `status`.
+    pub(crate) fn doc(
+        self,
+        url: String,
+        method: String,
+        end: &str,
+        status: Option<i32>,
+        warnings: Vec<String>,
+    ) -> GrpcCallDoc {
+        let status = status.filter(|_| end == "status");
+        GrpcCallDoc {
+            url,
+            method,
+            end: end.to_owned(),
+            status,
+            status_name: status.map(|s| grpc_status_name(s).to_owned()),
+            events: self.events,
+            sent: self.sent,
+            received: self.received,
+            dropped: self.dropped,
+            warnings,
+        }
+    }
+
+    /// One event as its doc, with every text that leaves the tool scrubbed.
+    fn event_doc(&self, event: &GrpcEvent) -> GrpcEventDoc {
+        let mut doc = GrpcEventDoc {
+            seq: event.seq,
+            at: stamp(event.at),
+            kind: String::new(),
+            data: self.redactor.scrub(&event.data),
+            size: event.size,
+            truncated: event.truncated,
+            index: None,
+            metadata: None,
+            status: None,
+            status_name: None,
+            message: None,
+        };
+        doc.kind = match &event.kind {
+            GrpcEventKind::Connecting => "connecting",
+            GrpcEventKind::Headers { metadata } => {
+                doc.metadata = Some(self.metadata(metadata));
+                "headers"
+            }
+            GrpcEventKind::Sent { index } => {
+                doc.index = Some(*index);
+                "sent"
+            }
+            GrpcEventKind::Received => "received",
+            GrpcEventKind::Trailers {
+                status,
+                message,
+                metadata,
+            } => {
+                doc.metadata = Some(self.metadata(metadata));
+                doc.status = Some(*status);
+                doc.status_name = Some(grpc_status_name(*status).to_owned());
+                doc.message = Some(self.redactor.scrub(message));
+                "trailers"
+            }
+            _ => "error",
+        }
+        .to_owned();
+        doc
+    }
+
+    /// Metadata pairs as docs with each value scrubbed.
+    fn metadata(&self, pairs: &[(String, String)]) -> Vec<MetadataDoc> {
+        (pairs.iter())
+            .map(|(name, value)| MetadataDoc {
+                name: name.clone(),
+                value: self.redactor.scrub(value),
+            })
+            .collect()
+    }
+}

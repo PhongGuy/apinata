@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use apinata_core::import::{
@@ -55,6 +56,7 @@ use crate::graphql::{self, GraphqlSchemaArgs, GraphqlSchemaDoc};
 use crate::graphql_query::{
     self, GraphqlFormatArgs, GraphqlFormatDoc, GraphqlValidateArgs, GraphqlValidateDoc, Source,
 };
+use crate::grpc::{self, GrpcCallArgs, GrpcCallDoc};
 use crate::import_collection::{
     self, FETCH_LABEL, ImportCollectionArgs, ImportedCollections, RecordedSource,
 };
@@ -82,7 +84,8 @@ use crate::writes;
 use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, TimeoutStore,
+    GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, KEYCHAIN_TIMEOUT, LazyKeychain,
+    LoadError, REPO_LOCK_WAIT, SchemaSource, TimeoutStore, prepare_grpc, prepare_grpc_connection,
     repo_lock,
 };
 
@@ -105,6 +108,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "oauth2_token",
     "graphql_schema",
     "ws_exchange",
+    "grpc_call",
     "set_runtime_variable",
     "clear_runtime_variables",
     "git_commit",
@@ -1276,6 +1280,178 @@ impl ApinataServer {
             Vec::new()
         };
         Ok(Json(collector.doc(url, &end, warnings)))
+    }
+
+    #[tool(
+        description = "Call a gRPC request's method, send its messages, collect the call's \
+                       events until it ends, and return them with the server's status. The \
+                       request is resolved against an environment and `vars` as send_request \
+                       would be; its schema comes from its proto file or, without one, from \
+                       server reflection. A unary or server-streaming method sends the first \
+                       saved message that is not blank; a client-streaming or bidirectional \
+                       method sends every saved message that is not blank, in file order. \
+                       `messages` (saved titles) and `data` (JSON texts) choose the messages \
+                       instead, titles first. `max_ms` is the call's deadline (30000 by \
+                       default, at most 60000). Reading stops after 100 received messages and \
+                       the call is cancelled; each event's data is cut to 64 KiB and events \
+                       past 1 MiB in all are counted in `dropped`. At most two calls run at \
+                       once. Only local hosts and hosts the user trusts are reached, for the \
+                       call and for reflection; others need the user's approval in the \
+                       Apinata app, as for send_request.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    pub(crate) async fn grpc_call(
+        &self,
+        Parameters(args): Parameters<GrpcCallArgs>,
+        ct: CancellationToken,
+    ) -> Result<Json<GrpcCallDoc>, String> {
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
+        let overlay = self.overlay.clone();
+        let (env, vars, item) = (
+            args.environment.clone(),
+            args.vars.clone(),
+            args.path.clone(),
+        );
+        let (ctx, file, source) = self
+            .with_collection(move |c| {
+                let ctx = send::context(
+                    c,
+                    env.as_deref(),
+                    &vars,
+                    &options,
+                    store,
+                    runtime,
+                    tokens,
+                    overlay,
+                )?;
+                let file = send::request_file(c, &item)?;
+                let source = SchemaSource::for_item(&file, c, &ctx)
+                    .map_err(|e| format!("{e}; the call was not made"))?;
+                Ok((ctx, file, source))
+            })
+            .await
+            .map_err(|e| self.seen().scrub(&e))?;
+        // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
+        let mut early = Redactor::default();
+        early.add_values(assertion_sensitive_values(&file, &ctx));
+        self.remember(&early);
+        let fail = |e: String| self.seen().scrub(&e);
+        let resolve_failed = |e| fail(send::resolve_message(&e, &file, &ctx));
+        self.trust.refresh();
+        let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
+        self.learn(target.hidden_values());
+
+        // The token is made ready first, so reflection carries it; schema loading never
+        // fetches one. A client cancel fires core's handle, which stops a fetch in flight.
+        let cancel = CancelHandle::new();
+        let mut watcher = tokio::task::JoinSet::new();
+        {
+            let (ct, cancel) = (ct.clone(), cancel.clone());
+            watcher.spawn(async move {
+                ct.cancelled().await;
+                cancel.cancel();
+            });
+        }
+        let how = AuthorizeOptions::new();
+        if let Err(e) = self.exec.prepare_auth(&file, &ctx, &how, &cancel).await {
+            return Err(match e {
+                OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+                e => fail(send::oauth2_message(&e, &file, &ctx)),
+            });
+        }
+        let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
+        self.learn(target.hidden_values());
+        let schema = tokio::select! {
+            biased;
+            () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
+            schema = self.exec.grpc_schema(&target, source) => schema,
+        }
+        .map_err(|e| fail(format!("{e}; the call was not made")))?;
+
+        let rpc = file.grpc_method();
+        let Some(kind) = schema.method_type(&rpc) else {
+            let unknown = GrpcError::UnknownMethod { method: rpc };
+            return Err(fail(format!("{unknown}; nothing was sent")));
+        };
+        let chosen = grpc::chosen(&file, kind).map_err(fail)?;
+        let call_target = prepare_grpc(&file, &ctx).map_err(resolve_failed)?;
+        self.learn(call_target.hidden_values());
+        let grpc_options = GrpcOptions::new(schema)
+            .authorize(AuthorizeOptions::new())
+            .deadline(Some(Duration::from_secs(30)))
+            .cancel_handle(cancel.clone());
+        let session = self
+            .exec
+            .call_grpc(&call_target, grpc_options)
+            .await
+            .map_err(|e| {
+                fail(match e {
+                    GrpcError::Resolve(e) => send::resolve_message(&e, &file, &ctx),
+                    GrpcError::OAuth2(e) => send::oauth2_message(&e, &file, &ctx),
+                    e => format!("{e}; the call was not made"),
+                })
+            })?;
+
+        let seen = self.seen();
+        let mut collector = grpc::Collector::new(&seen);
+        // Sends run beside the reading. Only a message of ours that fails cancels the call,
+        // flagged first so the CANCELLED it causes is never reported as the server's status.
+        // An atomic, not a Cell: the tool's future must be Send.
+        let failed = AtomicBool::new(false);
+        let outcome = {
+            let sending = async {
+                if let Err(GrpcError::Message { .. } | GrpcError::Resolve(_)) =
+                    grpc::send_all(&session, &chosen, &ctx).await
+                {
+                    failed.store(true, Ordering::Relaxed);
+                    session.cancel().await;
+                }
+                std::future::pending::<()>().await
+            };
+            let reading = async {
+                let mut next = 0;
+                loop {
+                    // The state is read before the events, so the batch read after `Ended`
+                    // holds the terminal event.
+                    let ended = session.state() == GrpcState::Ended;
+                    let batch = session.events_since(next);
+                    next = batch.events.last().map_or(next, |e| e.seq + 1);
+                    if collector.batch(&batch) {
+                        session.cancel().await;
+                        return true;
+                    }
+                    if ended {
+                        return false;
+                    }
+                    session.changed().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = ct.cancelled() => None,
+                capped = reading => Some(capped),
+                () = sending => unreachable!("sending never finishes"),
+            }
+        };
+        let Some(capped) = outcome else {
+            session.cancel().await;
+            return Err("cancelled; the call was ended".to_owned());
+        };
+        let status = collector.status();
+        let end = if capped {
+            "count"
+        } else if failed.load(Ordering::Relaxed) || status.is_none() {
+            "error"
+        } else {
+            "status"
+        };
+        let (url, method) = (seen.scrub(call_target.url()), seen.scrub(&rpc));
+        Ok(Json(collector.doc(url, method, end, status, Vec::new())))
     }
 
     #[tool(
