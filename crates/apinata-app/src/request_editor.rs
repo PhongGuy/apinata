@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 use apinata_core::import::{ImportNote, ParsedRequest, RequestFormat, parse_request};
 use apinata_core::{
     AuthSpec, BodySpec, CollectionNetwork, EnvVariable, GlobalEnvironments, HeaderSource, ItemPath,
-    KeyValue, McpTransport, Param, ParamKind, PostResponseVar, RequestKind, RequestResult,
+    KeyValue, McpCall, McpTransport, Param, ParamKind, PostResponseVar, RequestKind, RequestResult,
     RequestSettings, ScriptPhase, Snippet, Timeout, TlsVerify, VarValue, Variable, VariableSet,
 };
 use gpui_kit::assets::IconName;
@@ -55,6 +55,8 @@ use crate::kv_table::{
     vars_heading,
 };
 use crate::last_response::ResponseStore;
+use crate::mcp_calls;
+use crate::mcp_calls_section::{McpCallsEvent, McpCallsSection};
 use crate::mcp_model::{McpModel, McpPhase};
 use crate::mcp_output_view::McpOutputView;
 use crate::mcp_process_section::McpProcessSection;
@@ -154,6 +156,7 @@ pub enum Section {
     Process,
     Resources,
     Prompts,
+    Calls,
 }
 
 // The sections a WebSocket request shows: its messages first, and nothing it never sends.
@@ -168,10 +171,11 @@ const WS_SECTIONS: [Section; 6] = [
 
 // The sections an MCP request shows: what the server offers first, then what its HTTP
 // connection carries.
-const MCP_SECTIONS: [Section; 7] = [
+const MCP_SECTIONS: [Section; 8] = [
     Section::Tools,
     Section::Resources,
     Section::Prompts,
+    Section::Calls,
     Section::Headers,
     Section::Auth,
     Section::Vars,
@@ -179,17 +183,18 @@ const MCP_SECTIONS: [Section; 7] = [
 ];
 
 // The sections a stdio MCP request shows: what the server offers, then the process it starts.
-const MCP_STDIO_SECTIONS: [Section; 6] = [
+const MCP_STDIO_SECTIONS: [Section; 7] = [
     Section::Tools,
     Section::Resources,
     Section::Prompts,
+    Section::Calls,
     Section::Process,
     Section::Vars,
     Section::Docs,
 ];
 
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
-const SECTION_IDS: usize = Section::Prompts as usize + 1;
+const SECTION_IDS: usize = Section::Calls as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -222,6 +227,7 @@ impl Section {
             Section::Process => "Process",
             Section::Resources => "Resources",
             Section::Prompts => "Prompts",
+            Section::Calls => "Calls",
         }
     }
 
@@ -331,6 +337,7 @@ pub struct RequestEditor {
     mcp_tools: Entity<McpToolsSection>,
     mcp_resources: Entity<McpResourcesSection>,
     mcp_prompts: Entity<McpPromptsSection>,
+    mcp_calls: Entity<McpCallsSection>,
     mcp_process: Entity<McpProcessSection>,
     mcp_output: Entity<McpOutputView>,
     // Whether the URL bar last showed a stdio item's command, and so its placeholder.
@@ -620,6 +627,7 @@ impl RequestEditor {
         let mcp_tools = cx.new(|cx| McpToolsSection::new(mcp_model.clone(), window, cx));
         let mcp_resources = cx.new(|cx| McpResourcesSection::new(mcp_model.clone(), window, cx));
         let mcp_prompts = cx.new(|cx| McpPromptsSection::new(mcp_model.clone(), window, cx));
+        let mcp_calls = cx.new(|cx| McpCallsSection::new(mcp_model.clone(), window, cx));
         let mcp_output = cx.new(|cx| McpOutputView::new(mcp_model.clone(), window, cx));
         let mcp_process = cx.new(|cx| McpProcessSection::new(window, cx));
         let history_target: HistoryTarget = {
@@ -866,6 +874,13 @@ impl RequestEditor {
             cx.subscribe(&mcp_prompts, |this, _, e: &McpPromptsEvent, cx| match e {
                 McpPromptsEvent::Get => this.mcp_get(cx),
             }),
+            cx.subscribe(&mcp_calls, |this, _, e: &McpCallsEvent, cx| match e {
+                McpCallsEvent::Select(i) => this.select_mcp_call(*i, cx),
+                McpCallsEvent::Run(i) => _ = this.run_mcp_call(*i, cx),
+                McpCallsEvent::Save => _ = this.save_mcp_call(cx),
+                McpCallsEvent::Rename(i, title) => this.rename_mcp_call(*i, title, cx),
+                McpCallsEvent::Delete(i) => this.delete_mcp_call(*i, cx),
+            }),
             cx.subscribe_in(&mcp_process, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -944,6 +959,7 @@ impl RequestEditor {
             mcp_tools,
             mcp_resources,
             mcp_prompts,
+            mcp_calls,
             mcp_process,
             mcp_output,
             url_is_command: false,
@@ -1202,6 +1218,85 @@ impl RequestEditor {
         &self.mcp_prompts
     }
 
+    /// The Calls section of an MCP tab.
+    pub fn mcp_calls(&self) -> &Entity<McpCallsSection> {
+        &self.mcp_calls
+    }
+
+    /// Saves the selected tool's draft, as typed, as a new selected call; false without a
+    /// selected tool.
+    pub fn save_mcp_call(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((tool, arguments)) = ({
+            let m = self.mcp_model.read(cx);
+            m.selected_tool().map(|t| (t.to_owned(), m.args_for(t)))
+        }) else {
+            return false;
+        };
+        let (next, _) = mcp_calls::save_as(&self.mcp_call_list(cx), &tool, &arguments);
+        self.send_edit(Edit::McpCalls(next), None, cx);
+        true
+    }
+
+    /// Makes call `index` the selected one and loads its arguments into its tool's draft.
+    pub fn select_mcp_call(&mut self, index: usize, cx: &mut Context<Self>) {
+        let list = self.mcp_call_list(cx);
+        let Some(call) = list.get(index).cloned() else {
+            return;
+        };
+        self.send_edit(Edit::McpCalls(mcp_calls::select(&list, index)), None, cx);
+        (self.mcp_model).update(cx, |m, cx| m.load_call(&call.tool, &call.arguments, cx));
+    }
+
+    /// Calls call `index`'s tool with its arguments; false unless the session is open and free.
+    pub fn run_mcp_call(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some((root, item)) = self.target(cx) else {
+            return false;
+        };
+        let Some(call) = self.mcp_call_list(cx).get(index).cloned() else {
+            return false;
+        };
+        let ran = self.mcp_model.update(cx, |m, cx| {
+            m.run_saved(&root, item, &call.tool, &call.arguments, cx)
+        });
+        if ran {
+            self.keep_tab(cx);
+        }
+        ran
+    }
+
+    /// Retitles call `index`; a blank title falls back to its tool name.
+    pub fn rename_mcp_call(&mut self, index: usize, title: &str, cx: &mut Context<Self>) {
+        let list = self.mcp_call_list(cx);
+        let next = mcp_calls::rename(&list, index, title);
+        if next != list {
+            self.send_edit(Edit::McpCalls(next), None, cx);
+        }
+    }
+
+    /// Deletes call `index`.
+    pub fn delete_mcp_call(&mut self, index: usize, cx: &mut Context<Self>) {
+        let list = self.mcp_call_list(cx);
+        if index < list.len() {
+            self.send_edit(Edit::McpCalls(mcp_calls::remove(&list, index)), None, cx);
+        }
+    }
+
+    // The saved calls as far as the editor knows: the list last sent while it is in flight,
+    // else the view's, so a second edit sent before the first lands builds on it.
+    fn mcp_call_list(&mut self, cx: &App) -> Vec<McpCall> {
+        let Some(view) = self.view(cx) else {
+            return Vec::new();
+        };
+        let read = |e: &Edit| view_edit(&view, e);
+        let probe = Edit::McpCalls(Vec::new());
+        let busy = self.busy(Field::McpCalls, cx);
+        edit_track::rebase(&mut self.history, busy, &read, &probe);
+        match edit_track::prior_of(&self.history, &read, &probe) {
+            Some(Edit::McpCalls(list)) => list,
+            _ => Vec::new(),
+        }
+    }
+
     /// The Process section of a stdio MCP tab.
     pub fn mcp_process(&self) -> &Entity<McpProcessSection> {
         &self.mcp_process
@@ -1270,6 +1365,11 @@ impl RequestEditor {
             McpPhase::Open => match self.section {
                 Section::Resources => self.mcp_read_resource(cx),
                 Section::Prompts => self.mcp_get_prompt(&root, item, cx),
+                Section::Calls => {
+                    if let Some(i) = mcp_calls::selected(&self.mcp_call_list(cx)) {
+                        self.run_mcp_call(i, cx);
+                    }
+                }
                 _ => self.mcp_call_tool(&root, item, cx),
             },
             McpPhase::Approving | McpPhase::Connecting | McpPhase::Closing => {}
@@ -2552,6 +2652,11 @@ impl RequestEditor {
         {
             (self.ws_settings).update(cx, |s, cx| s.load(w.settings, window, cx));
         }
+        if let Some(m) = view.mcp.as_ref()
+            && !self.busy(Field::McpCalls, cx)
+        {
+            (self.mcp_calls).update(cx, |s, cx| s.load(&m.calls, window, cx));
+        }
         // The two scripts load together, so an edit in flight in either holds both back; the
         // tests load on their own.
         let mut phases = Vec::new();
@@ -2575,7 +2680,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 20] = [
+const LOADED_ALONE: [Field; 21] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2596,6 +2701,7 @@ const LOADED_ALONE: [Field; 20] = [
     Field::McpCwd,
     Field::McpEnv,
     Field::McpTransport,
+    Field::McpCalls,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -2649,6 +2755,7 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::McpCwd(_) => Edit::McpCwd(view.mcp.as_ref()?.cwd.clone()),
         Edit::McpEnv(_) => Edit::McpEnv(view.mcp.as_ref()?.env.clone()),
         Edit::McpTransport(_) => Edit::McpTransport(view.mcp.as_ref()?.transport),
+        Edit::McpCalls(_) => Edit::McpCalls(view.mcp.as_ref()?.calls.clone()),
         _ => return None,
     })
 }
@@ -4693,6 +4800,7 @@ impl RequestEditor {
             Section::Process => ("mcp-process-section", self.mcp_process.clone().into()),
             Section::Resources => ("mcp-resources-section", self.mcp_resources.clone().into()),
             Section::Prompts => ("mcp-prompts-section", self.mcp_prompts.clone().into()),
+            Section::Calls => ("mcp-calls-section", self.mcp_calls.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(

@@ -419,6 +419,8 @@ mod log_feed;
 mod mask_template;
 mod mcp_actions;
 mod mcp_call;
+mod mcp_calls;
+mod mcp_calls_tab;
 mod mcp_connect;
 mod mcp_launch;
 mod mcp_launch_connect;

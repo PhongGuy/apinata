@@ -1,0 +1,229 @@
+//! The Calls section of an MCP tab: the item's saved calls listed beside the selected one's
+//! title, with Run, Save arguments as call and Delete. The section edits nothing itself; it
+//! raises an `McpCallsEvent` and the editor builds and sends the next list.
+
+use apinata_core::McpCall;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
+
+use crate::mcp_calls;
+use crate::mcp_list_ui::{empty_line, list_column, pick_row};
+use crate::mcp_model::{McpModel, McpPhase};
+use crate::style::{self, SPACE_2};
+use crate::ui::{self, LockButton as _, SolidRing as _};
+
+/// Lists an MCP tab's saved calls and edits the selected one's title.
+pub struct McpCallsSection {
+    model: Entity<McpModel>,
+    calls: Vec<McpCall>,
+    title: Entity<InputState>,
+    // The call index and title the title field was last filled from.
+    title_shown: Option<(usize, String)>,
+    _subs: Vec<Subscription>,
+}
+
+/// Asks the editor to change the saved calls or run one; indexes name a call in the list the
+/// section last loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCallsEvent {
+    /// Make this call the selected one and load its arguments.
+    Select(usize),
+    /// Run this call.
+    Run(usize),
+    /// Save the selected tool's arguments as a new call.
+    Save,
+    /// Retitle this call.
+    Rename(usize, String),
+    /// Delete this call.
+    Delete(usize),
+}
+
+impl EventEmitter<McpCallsEvent> for McpCallsSection {}
+
+impl McpCallsSection {
+    /// An empty section following `model` for Run and Save; `load` fills it.
+    pub fn new(model: Entity<McpModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        // Core trims titles, so a title goes out only once typing is done: on Enter or when
+        // the field loses focus, never per keystroke.
+        let subs = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.commit_title(cx);
+                }
+            }),
+        ];
+        McpCallsSection {
+            model,
+            calls: Vec::new(),
+            title,
+            title_shown: None,
+            _subs: subs,
+        }
+    }
+
+    /// Shows `calls`; keeps the title being typed when only another call changed.
+    pub fn load(&mut self, calls: &[McpCall], window: &mut Window, cx: &mut Context<Self>) {
+        self.calls = calls.to_vec();
+        let shown = mcp_calls::selected(&self.calls).map(|i| (i, self.calls[i].title.clone()));
+        if let Some(shown) = &shown
+            && self.title_shown.as_ref() != Some(shown)
+        {
+            ui::sync_input_text(&self.title, &shown.1, window, cx);
+        }
+        self.title_shown = shown;
+        cx.notify();
+    }
+
+    // Renames the call the field was filled from, while it still holds that title, so a
+    // commit that lands after the list moved on never retitles another call.
+    fn commit_title(&mut self, cx: &mut Context<Self>) {
+        let Some((index, title)) = self.title_shown.clone() else {
+            return;
+        };
+        let text = self.title.read(cx).value().to_string();
+        let same = self.calls.get(index).is_some_and(|c| c.title == title);
+        if same && text != title {
+            // The field now stands for the title sent, so its echo leaves later typing alone.
+            let next = mcp_calls::rename(&self.calls, index, &text);
+            self.title_shown = Some((index, next[index].title.clone()));
+            cx.emit(McpCallsEvent::Rename(index, text));
+        }
+    }
+
+    // Save arguments as call, enabled once a tool is picked.
+    fn save_button(&self, cx: &mut Context<Self>) -> Button {
+        let picked = self.model.read(cx).selected_tool().is_some();
+        Button::new("mcp-call-save")
+            .solid_ring(cx)
+            .small()
+            .label("Save arguments as call")
+            .tooltip(if picked {
+                "Save the selected tool's arguments as a new call"
+            } else {
+                "Pick a tool first"
+            })
+            .lock(!picked, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.commit_title(cx);
+                cx.emit(McpCallsEvent::Save);
+            }))
+    }
+
+    // The selected call's title, its tool, and Run and Delete.
+    fn detail(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let m = self.model.read(cx);
+        let calling = m.is_calling();
+        let runnable = *m.phase() == McpPhase::Open && !calling;
+        let tool = self.calls[index].tool.clone();
+        let run = Button::new("mcp-call-run")
+            .solid_ring(cx)
+            .primary()
+            .small()
+            .label(if calling { "Running…" } else { "Run" })
+            .tooltip(if runnable {
+                "Call the tool with these arguments"
+            } else {
+                "Connect first"
+            })
+            .lock_filled(!runnable, cx)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(McpCallsEvent::Run(index))));
+        let delete = Button::new("mcp-call-delete")
+            .solid_ring(cx)
+            .ghost()
+            .small()
+            .label("Delete")
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(McpCallsEvent::Delete(index))));
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(SPACE_2)
+            .child(ui::form_row(
+                "mcp-call-title-row",
+                "Title",
+                h_flex()
+                    .w_full()
+                    .gap(SPACE_2)
+                    .child(ui::padded_input(
+                        Input::new(&self.title)
+                            .id("mcp-call-title")
+                            .w(style::WIDE_INPUT_WIDTH)
+                            .bg(ui::field_fill(false, cx)),
+                        &self.title,
+                    ))
+                    .child(div().flex_1())
+                    .child(run)
+                    .child(delete),
+            ))
+            .child(ui::form_row(
+                "mcp-call-tool-row",
+                "Tool",
+                div()
+                    .id("mcp-call-tool")
+                    .test_support()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(tool),
+            ))
+    }
+}
+
+impl Render for McpCallsSection {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let save = self.save_button(cx);
+        if self.calls.is_empty() {
+            return v_flex()
+                .items_start()
+                .gap(SPACE_2)
+                .child(empty_line(
+                    "mcp-calls-empty",
+                    "No saved calls yet. Pick a tool, then save its arguments here.".to_owned(),
+                    cx,
+                ))
+                .child(save)
+                .into_any_element();
+        }
+        let selected = mcp_calls::selected(&self.calls);
+        let rows: Vec<Div> = (self.calls.iter().enumerate())
+            .map(|(ix, c)| {
+                pick_row(
+                    ("mcp-call", ix),
+                    &c.title,
+                    &c.title,
+                    selected == Some(ix),
+                    cx.listener(move |this, _, _, cx| {
+                        this.commit_title(cx);
+                        cx.emit(McpCallsEvent::Select(ix));
+                    }),
+                    cx,
+                )
+            })
+            .collect();
+        let detail = match selected {
+            Some(index) => self.detail(index, cx),
+            None => v_flex().flex_1().min_w_0().child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Pick a saved call to run or rename it."),
+            ),
+        };
+        h_flex()
+            .id("mcp-calls")
+            .items_stretch()
+            .w_full()
+            .flex_1()
+            .gap(style::SPACE_4)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap(SPACE_2)
+                    .child(list_column("mcp-calls-list", rows))
+                    .child(save),
+            )
+            .child(detail)
+            .into_any_element()
+    }
+}
