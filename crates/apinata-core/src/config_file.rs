@@ -353,6 +353,11 @@ impl CollectionFile {
         )
     }
 
+    /// The collection's `config.protobuf`: its proto files and import paths.
+    pub fn protobuf(&self) -> crate::grpc::source::ProtobufConfig {
+        crate::grpc::source::read_protobuf(&self.inner.doc)
+    }
+
     /// The collection's `config.proxy` and `config.clientCertificates`.
     pub fn network(&self) -> CollectionNetwork {
         read_network(&self.inner.doc)

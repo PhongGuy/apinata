@@ -553,7 +553,7 @@ impl GrpcSession {
 }
 
 /// Puts the target's metadata on `map`, keeping every entry of a repeated name.
-fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result<(), GrpcError> {
+pub(crate) fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result<(), GrpcError> {
     for entry in target.metadata() {
         let invalid = || GrpcError::InvalidMetadata {
             name: entry.name.clone(),
