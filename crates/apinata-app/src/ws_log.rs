@@ -237,7 +237,7 @@ fn label(kind: &WsEventKind) -> String {
 }
 
 /// The first line of `data`, cut to `PREVIEW_CHARS` characters with an ellipsis.
-fn preview(data: &str) -> String {
+pub(crate) fn preview(data: &str) -> String {
     let line = data.lines().next().unwrap_or("");
     match line.char_indices().nth(PREVIEW_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
