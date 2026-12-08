@@ -8,12 +8,10 @@ use apinata_core::Collection;
 use apinata_core::watch::{Change, CollectionWatcher};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::{EXIT_USAGE, RunArgs, run, run_once};
+use crate::{EXIT_INTERRUPTED, EXIT_USAGE, RunArgs, run, run_once};
 
 /// Quiet time awaited after a change, on top of the watcher's own debounce.
 const QUIET: Duration = Duration::from_millis(300);
-/// The exit code when interrupted before any run finished.
-const EXIT_INTERRUPTED: u8 = 130;
 
 /// SIGINT, registered before the first run so an early signal is not lost.
 pub(crate) struct Interrupt {

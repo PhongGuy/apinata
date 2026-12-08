@@ -37,7 +37,7 @@ impl Printer {
     }
 
     /// The stderr `connected:` line, or the `server` object.
-    pub fn server(&mut self, info: &McpServerInfo) -> std::io::Result<()> {
+    pub fn server(&self, info: &McpServerInfo) -> std::io::Result<()> {
         if self.json {
             return self.object(&Line::Server {
                 name: &info.name,
@@ -54,7 +54,7 @@ impl Printer {
         Ok(())
     }
 
-    pub fn tools(&mut self, tools: &[McpTool]) -> std::io::Result<()> {
+    pub fn tools(&self, tools: &[McpTool]) -> std::io::Result<()> {
         if self.json {
             let tools = tools.iter().map(|t| ToolDto {
                 name: &t.name,
@@ -72,7 +72,7 @@ impl Printer {
         self.section("tools", rows)
     }
 
-    pub fn resources(&mut self, resources: &[McpResource]) -> std::io::Result<()> {
+    pub fn resources(&self, resources: &[McpResource]) -> std::io::Result<()> {
         if self.json {
             let resources = resources.iter().map(|r| ResourceDto {
                 uri: &r.uri,
@@ -94,7 +94,7 @@ impl Printer {
         self.section("resources", rows)
     }
 
-    pub fn prompts(&mut self, prompts: &[McpPrompt]) -> std::io::Result<()> {
+    pub fn prompts(&self, prompts: &[McpPrompt]) -> std::io::Result<()> {
         if self.json {
             let prompts = prompts.iter().map(|p| PromptDto {
                 name: &p.name,
@@ -120,7 +120,7 @@ impl Printer {
     /// A call's header, its blocks and its structured output; a tool error also says so on
     /// stderr. In JSON a tool error is only its `result` object's `is_error`.
     pub fn result(
-        &mut self,
+        &self,
         title: Option<&str>,
         tool: &str,
         result: &McpCallResult,
@@ -186,7 +186,7 @@ impl Printer {
 
     /// The stderr `error:` line, or the `error` object, for a failed list or call.
     pub fn step_error(
-        &mut self,
+        &self,
         step: Step,
         title: Option<&str>,
         tool: Option<&str>,
@@ -215,7 +215,7 @@ impl Printer {
         eprintln!("{}", replace_secrets(line, &self.secrets));
     }
 
-    fn section(&mut self, name: &str, rows: impl Iterator<Item = String>) -> std::io::Result<()> {
+    fn section(&self, name: &str, rows: impl Iterator<Item = String>) -> std::io::Result<()> {
         let mut text = format!("{name}:\n");
         let before = text.len();
         for line in rows {

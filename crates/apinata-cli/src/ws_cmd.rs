@@ -8,20 +8,16 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ClosedBy, ContextOptions, ExecOptions, Executor, RequestFile, RequestKind, ScriptPhase,
-    VarContext, WsEnd, WsError, WsOptions, WsSession, WsStops, derived_secrets, prepare_ws,
-    replace_secrets,
+    ClosedBy, ContextOptions, RequestFile, RequestKind, ScriptPhase, VarContext, WsEnd, WsError,
+    WsOptions, WsSession, WsStops, derived_secrets, prepare_ws, replace_secrets,
 };
 
 use crate::import::secret_store;
 use crate::ws_out::Printer;
-use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var, run as run_cmd};
-
-/// Exit code for a session that failed to open or ended badly.
-const EXIT_FAILED: u8 = 2;
-
-/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
-const EXIT_INTERRUPTED: u8 = 130;
+use crate::{
+    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var,
+    run as run_cmd,
+};
 
 // --http-version stays parseable so it can be refused with a reason, but a WebSocket
 // handshake has no HTTP version to pick, so the help does not offer it.
@@ -167,15 +163,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     }
     let ws_target = prepare_ws(file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
-    let mut exec = ExecOptions::new().network(network::settings(&args.network));
-    if let Some(check) = crate::network_notice::check() {
-        exec = exec.network_check(check);
-    }
-    let executor = Executor::new(exec).map_err(|e| usage(anyhow!(e)))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| usage(anyhow!(e)))?;
+    let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     runtime.block_on(async {
         // Ctrl+C is watched from before the handshake: its first poll in the select below
         // installs the handler, so an interrupt at any point ends with 130 and a polite close.

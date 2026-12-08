@@ -128,3 +128,19 @@ fn read(path: &Path) -> anyhow::Result<String> {
     std::fs::read_to_string(path)
         .with_context(|| format!("cannot read client certificate config {}", path.display()))
 }
+
+/// The executor the network flags describe and the single-threaded runtime a one-shot
+/// connection command drives it on.
+pub fn executor_and_runtime(
+    args: &NetworkArgs,
+) -> anyhow::Result<(apinata_core::Executor, tokio::runtime::Runtime)> {
+    let mut exec = apinata_core::ExecOptions::new().network(settings(args));
+    if let Some(check) = crate::network_notice::check() {
+        exec = exec.network_check(check);
+    }
+    let executor = apinata_core::Executor::new(exec)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok((executor, runtime))
+}

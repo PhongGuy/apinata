@@ -7,19 +7,16 @@ use std::process::ExitCode;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ContextOptions, ExecOptions, Executor, LaunchConsent, McpLaunch, McpOptions, McpOutgoing,
-    McpSession, RequestFile, RequestKind, ResolveError, derived_secrets, mcp_call, mcp_call_text,
-    prepare_mcp, shell_word,
+    ContextOptions, LaunchConsent, McpLaunch, McpOptions, McpOutgoing, McpSession, RequestFile,
+    RequestKind, ResolveError, derived_secrets, mcp_call, mcp_call_text, prepare_mcp, shell_word,
 };
 
 use crate::import::secret_store;
 use crate::mcp_call_out::{Printer, Step};
-use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var, run as run_cmd};
-
-/// Exit code for a failed connect, list or call, a tool error or an unresolved variable.
-const EXIT_FAILED: u8 = 2;
-/// Exit code for Ctrl+C.
-const EXIT_INTERRUPTED: u8 = 130;
+use crate::{
+    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var,
+    run as run_cmd,
+};
 
 // --http-version stays parseable so it can be refused with a reason; an MCP session picks
 // its own transport, so the help does not offer it.
@@ -158,7 +155,7 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
             .iter()
             .flat_map(|c| c.outgoing.hidden().iter().cloned()),
     );
-    let mut printer = Printer::new(args.json, derived_secrets(&hidden));
+    let printer = Printer::new(args.json, derived_secrets(&hidden));
 
     // A stdio item shows what it would run before the gate, so a refusal says what it refused.
     let mut mcp_options = McpOptions::new();
@@ -178,15 +175,7 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         mcp_options = mcp_options.consent(consent);
     }
 
-    let mut exec = ExecOptions::new().network(network::settings(&args.network));
-    if let Some(check) = crate::network_notice::check() {
-        exec = exec.network_check(check);
-    }
-    let executor = Executor::new(exec).map_err(|e| usage(anyhow!(e)))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| usage(anyhow!(e)))?;
+    let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     Ok(runtime.block_on(async {
         // Ctrl+C is watched from before connecting: the first poll in the select below installs
         // the handler, so an interrupt at any stage drops the session and ends with 130.
@@ -210,7 +199,7 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         let code = tokio::select! {
             biased;
             () = &mut interrupted => None,
-            code = steps(&session, &plan, &mut printer) => Some(code),
+            code = steps(&session, &plan, &printer) => Some(code),
         };
         // Dropping the session kills a stdio child's process group before the 130 is returned.
         let Some(code) = code else {
@@ -311,7 +300,7 @@ fn chosen_calls(file: &RequestFile, titles: &[String]) -> anyhow::Result<Vec<usi
 
 /// Runs every step, then closes the session. A failed step only turns the code to 2; a failed
 /// stdout write stops at once and leaves the session to be dropped, which kills a stdio child.
-async fn steps(session: &McpSession, plan: &Plan, printer: &mut Printer) -> u8 {
+async fn steps(session: &McpSession, plan: &Plan, printer: &Printer) -> u8 {
     match try_steps(session, plan, printer).await {
         Ok(code) => {
             session.close().await;
@@ -327,11 +316,7 @@ async fn steps(session: &McpSession, plan: &Plan, printer: &mut Printer) -> u8 {
     }
 }
 
-async fn try_steps(
-    session: &McpSession,
-    plan: &Plan,
-    printer: &mut Printer,
-) -> std::io::Result<u8> {
+async fn try_steps(session: &McpSession, plan: &Plan, printer: &Printer) -> std::io::Result<u8> {
     let mut code = 0;
     printer.server(session.server_info())?;
     if plan.list {
