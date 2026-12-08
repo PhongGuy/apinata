@@ -20,7 +20,8 @@ pub struct McpToolsSection {
     schema: Entity<EditorState>,
     args: Entity<EditorState>,
     keys: Entity<EditorKeys>,
-    // The tool whose schema the schema editor was last filled from.
+    // The raw schema the schema editor was last filled from, so a reconnect that changes the
+    // selected tool's schema refills it as a new pick does.
     schema_for: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -84,22 +85,25 @@ impl McpToolsSection {
         self.args.read(cx).value().to_string()
     }
 
-    // Shows the selected tool's schema and draft; the schema is refilled only when the
-    // selection moves, the draft whenever it differs from the editor.
+    /// The text in the schema editor.
+    pub fn schema_text(&self, cx: &App) -> String {
+        self.schema.read(cx).value().to_string()
+    }
+
+    // Shows the selected tool's schema and draft; the schema is refilled only when the listed
+    // schema shown changes, the draft whenever it differs from the editor.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let selected = m.selected_tool().map(str::to_owned);
         let draft = selected.as_deref().map(|t| m.args_for(t));
-        if self.schema_for != selected {
-            let schema = selected
-                .as_deref()
-                .and_then(|name| m.tools().iter().find(|t| t.name == name))
-                .map(|t| {
-                    reindent_json(&t.input_schema_json)
-                        .unwrap_or_else(|| t.input_schema_json.clone())
-                })
+        let raw = (selected.as_deref())
+            .and_then(|name| m.tools().iter().find(|t| t.name == name))
+            .map(|t| t.input_schema_json.clone());
+        if self.schema_for != raw {
+            let schema = (raw.as_deref())
+                .map(|raw| reindent_json(raw).unwrap_or_else(|| raw.to_owned()))
                 .unwrap_or_default();
-            self.schema_for = selected;
+            self.schema_for = raw;
             ui::sync_editor_text(&self.schema, &schema, window, cx);
         }
         if let Some(draft) = draft {
