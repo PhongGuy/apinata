@@ -552,7 +552,7 @@ the command never exits with that code.
 | `run` | all passed | an assertion or test failed, or a reply matched `--fail-on-status` | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
-| `grpc` | the call ended with status OK, or the methods were listed | - | the call ended with another status or failed, a variable did not resolve, or the schema could not be loaded | usage or collection error, not a gRPC request, an unknown `--message` title, or the wrong number of messages |
+| `grpc` | the call ended with status OK, or the methods were listed | - | the call ended with another status or failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an unknown `--message` title, nothing to send, or the wrong number of messages |
 | `mcp-call` | listed, and every call returned a result that is not a tool error | - | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
@@ -1164,13 +1164,15 @@ with `seq`, `at`, `data`, `size`, `truncated` and `kind` (`connecting`,
 `headers`, `sent`, `received`, `trailers` or `error`), plus the fields of its
 kind, and `--list --json` prints one object of services and their methods. If
 events arrive faster than they can be kept and the oldest are dropped, one
-line says how many (`{"dropped": N}` with `--json`). The last line on stderr
-names how the call ended and how many messages arrived: the status, such as
+line says how many (`{"dropped": N}` with `--json`). Once the call has
+started, the last line on stderr names how it ended and how many messages arrived: the status, such as
 `ended: OK (3 received)`, the status the server sent even if it ended the
 call early, `ended: error (N received)` when a message of ours failed to send
 or the call failed without a status, or `ended: interrupted (N received)`
 after Ctrl+C. If `grpc` fails before the call starts, such as when the schema
-cannot be loaded, stderr ends with an `error:` line instead. `grpc` exits 0 when the call ends with status OK, 2 for any
+cannot be loaded, stderr ends with an `error:` line instead. A reader that goes
+away, as with `| head`, ends the run quietly with no `ended:` line, and Ctrl+C
+during `--list` prints `stopped: interrupted`. `grpc` exits 0 when the call ends with status OK, 2 for any
 other status or failure, and 3 for a usage or collection error; the
 [exit code table](#exit-codes) has the details.
 
@@ -1838,9 +1840,10 @@ it is open, Ctrl+Enter sends the selected message again; Enter in the URL field 
 not.
 
 gRPC, Socket.IO and MCP request files load with their collection and are listed
-in the sidebar, but they cannot be opened in a tab or sent yet: opening one says
-so, a run skips it with a note, and the file is kept as it is. The CLI and the
-MCP server refuse to send them too.
+in the sidebar, but the app cannot open them in a tab or send them yet: opening
+one says so, a run skips it with a note, and the file is kept as it is. From the
+command line, `apinata grpc` calls gRPC methods and `apinata mcp-call` calls MCP
+servers. Socket.IO files cannot be sent anywhere yet.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
