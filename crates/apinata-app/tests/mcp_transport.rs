@@ -273,3 +273,68 @@ fn the_segments_read_as_tabs_with_the_shown_one_selected(cx: &mut TestAppContext
         m.read_with(cx, |m, _| *m.phase() == McpPhase::Closed)
     });
 }
+
+// The solid fills painted over exactly the segment `id`'s box.
+fn fills_over(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Vec<gpui_kit::Hsla> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let scale = w.scale_factor();
+        let b = w.find(id).bounds();
+        let (l, t) = (b.left().as_f32() * scale, b.top().as_f32() * scale);
+        let (r, bt) = (b.right().as_f32() * scale, b.bottom().as_f32() * scale);
+        crate::support::whole_quads(w)
+            .into_iter()
+            .filter(|q| {
+                let (x, y) = (q.bounds.origin.x.0, q.bounds.origin.y.0);
+                let (x2, y2) = (x + q.bounds.size.width.0, y + q.bounds.size.height.0);
+                (x - l).abs() < 1.
+                    && (y - t).abs() < 1.
+                    && (x2 - r).abs() < 1.
+                    && (y2 - bt).abs() < 1.
+            })
+            .filter_map(|q| q.background.as_solid())
+            .filter(|c| c.a > 0.)
+            .collect()
+    })
+    .unwrap()
+}
+
+// The shown transport wears the pressed fill other selected switches use, the other segment
+// none, and a live session keeps that fill so the locked switch still says which one is on.
+#[gpui_kit::test]
+fn the_shown_segment_is_filled_and_stays_filled_while_locked(cx: &mut TestAppContext) {
+    use apinata_app::theme::{SelectedStyle, selected_look};
+    use gpui_kit::component::ActiveTheme as _;
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = mcp_collection(&server.url);
+    let s = started(cx, &col);
+    let e = tab_of(cx, &s, "tools.yml");
+    let (_, on) = cx.update(|cx| selected_look(cx.theme(), SelectedStyle::Toggle));
+    assert_eq!(
+        fills_over(cx, &s, "mcp-transport-http"),
+        vec![on],
+        "idle: HTTP is shown"
+    );
+    assert_eq!(
+        fills_over(cx, &s, "mcp-transport-stdio"),
+        vec![],
+        "idle: stdio is not"
+    );
+    let m = cx.read(|app| e.read(app).mcp_model().clone());
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Open)
+    });
+    assert_eq!(
+        fills_over(cx, &s, "mcp-transport-http"),
+        vec![on],
+        "live: still marked"
+    );
+    assert_eq!(fills_over(cx, &s, "mcp-transport-stdio"), vec![], "live");
+    m.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Closed)
+    });
+}
