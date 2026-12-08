@@ -231,6 +231,35 @@ async fn a_blank_tool_name_exits_3_before_connecting() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_variable_prints_its_hint_line_and_exits_2() {
+    let url = http_peer().await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: base\n    value: b\n",
+        ),
+        (
+            "peer.yml",
+            &item(
+                &http_block(&url),
+                &[("say", "echo", r#"{"note": "{{base}}"}"#)],
+                "",
+            ),
+        ),
+    ]);
+    let ran = mcp_call(dir.path(), &["peer.yml", "--call", "say"], &[]).await;
+    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("\nhint: base is defined in environment dev; pass --env dev"),
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains("connected:"), "{}", ran.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blank_call_title_does_not_pick_an_untitled_call() {
     let url = http_peer().await;
     let dir = collection(&item(&http_block(&url), &[("", "add", "{}")], ""));
