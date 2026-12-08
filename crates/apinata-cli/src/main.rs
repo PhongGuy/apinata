@@ -64,6 +64,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 /// Exit code for a usage, input or setup error, such as a collection that cannot be opened.
 const EXIT_USAGE: u8 = 3;
 
+/// Exit code for a socket-style session (`ws`, `grpc`) that failed to start or ended badly.
+const EXIT_FAILED: u8 = 2;
+
+/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
+const EXIT_INTERRUPTED: u8 = 130;
+
 /// `n` with `noun` in the singular for exactly one and with a regular `s` otherwise.
 pub(crate) fn plural(n: usize, noun: &str) -> String {
     if n == 1 {

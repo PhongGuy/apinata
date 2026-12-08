@@ -8,21 +8,17 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    AuthorizeOptions, CancelHandle, ContextOptions, ExecOptions, Executor, GrpcError,
+    AuthorizeOptions, CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GrpcError,
     GrpcMethodType, GrpcOptions, GrpcSession, GrpcState, RequestFile, RequestKind, SchemaSource,
     ScriptPhase, SecretMask, VarContext, prepare_grpc, prepare_grpc_connection,
 };
 
 use crate::grpc_out::Printer;
 use crate::import::secret_store;
-use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var, run as run_cmd};
-
-/// Exit code for a call that did not end OK, a schema that could not be loaded, or a variable
-/// that did not resolve.
-const EXIT_FAILED: u8 = 2;
-
-/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
-const EXIT_INTERRUPTED: u8 = 130;
+use crate::{
+    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var,
+    run as run_cmd,
+};
 
 // --http-version stays parseable so it can be refused with a reason, but gRPC always runs
 // over HTTP/2, so the help does not offer it.
@@ -138,50 +134,28 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
         .build()
         .map_err(|e| usage(anyhow!(e)))?;
     let ctx = &target.ctx;
-    let failed = |e: apinata_core::ResolveError| {
-        let e = e.with_hint(|name| ctx.undefined_hint(file, name));
-        (EXIT_FAILED, e.to_string())
-    };
+    let auth_cancel = CancelHandle::new();
     runtime.block_on(async {
-        // The token is fetched first so reflection carries it; schema loading never fetches one.
-        let how = AuthorizeOptions::new();
-        if let Err(e) = (executor.prepare_auth(file, ctx, &how, &CancelHandle::new())).await {
-            // The connection side names the values to hide even before a token exists.
-            let hidden = prepare_grpc_connection(file, ctx)
-                .map(|t| t.hidden_values())
-                .unwrap_or_default();
-            return Err((EXIT_FAILED, SecretMask::new(&hidden).redact(&e.to_string())));
-        }
-        let grpc_target = prepare_grpc_connection(file, ctx).map_err(failed)?;
-        let mask = SecretMask::new(&grpc_target.hidden_values());
-        let schema_failed =
-            |e: apinata_core::GrpcSchemaError| (EXIT_FAILED, mask.redact(&e.to_string()));
-        let source = SchemaSource::for_item(file, collection, ctx).map_err(schema_failed)?;
-        let schema = (executor.grpc_schema(&grpc_target, source).await).map_err(schema_failed)?;
-        if args.list {
-            let listed = Printer::new(args.json).methods(&schema.services());
-            return Ok(listed.map_or_else(|e| write_failed(&e), |()| 0));
-        }
-
-        // The method's shape comes from the schema, which is what the server will honour.
-        let rpc = file.grpc_method();
-        let Some(kind) = schema.method_type(&rpc) else {
-            return Err((
-                EXIT_FAILED,
-                GrpcError::UnknownMethod { method: rpc }.to_string(),
-            ));
+        // Ctrl+C is watched from the first poll: before the call starts it only ends the run;
+        // during the call it cancels it and the events still due are printed.
+        let interrupted = async {
+            let _ = tokio::signal::ctrl_c().await;
         };
-        let chosen = to_send(file, &rpc, kind, named).map_err(usage)?;
-        if !file.assertions().is_empty() || scripted(file) {
-            eprintln!("note: scripts and assertions don't run on gRPC requests yet");
-        }
-        let call_target = prepare_grpc(file, ctx).map_err(failed)?;
-        let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
-        options = options.deadline(args.max_time.map(Duration::from_secs));
-        let session = (executor.call_grpc(&call_target, options).await).map_err(|e| {
-            let mask = SecretMask::new(&call_target.hidden_values());
-            (EXIT_FAILED, mask.redact(&e.to_string()))
-        })?;
+        tokio::pin!(interrupted);
+        let started = tokio::select! {
+            biased;
+            () = &mut interrupted => None,
+            started = start(args, file, collection, ctx, &executor, named, &auth_cancel) => Some(started),
+        };
+        let Some(started) = started else {
+            auth_cancel.cancel();
+            eprintln!("ended: interrupted (0 received)");
+            return Ok(EXIT_INTERRUPTED);
+        };
+        let (session, chosen) = match started? {
+            Started::Listed(code) => return Ok(code),
+            Started::Called(session, chosen) => (*session, chosen),
+        };
 
         // The printing side decides when the call is over: sending never finishes the select
         // on its own, so a closed stdout stops the sends too.
@@ -200,8 +174,18 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
             std::future::pending::<()>().await
         };
         let printed = tokio::select! {
-            printed = follow(&session, &mut printer) => printed,
-            () = sending => Ok(()),
+            biased;
+            () = &mut interrupted => None,
+            printed = follow(&session, &mut printer) => Some(printed),
+            () = sending => Some(Ok(())),
+        };
+        let interrupted = printed.is_none();
+        let printed = match printed {
+            Some(printed) => printed,
+            None => {
+                session.cancel().await;
+                follow(&session, &mut printer).await
+            }
         };
         if let Err(e) = printed {
             drop(session); // aborts the call before the process exits
@@ -209,11 +193,80 @@ fn execute(args: &GrpcArgs) -> Result<u8, Failure> {
         }
         // A message that failed cancelled the call itself, so the CANCELLED status it caused
         // is not the server's answer.
-        let status = printer.status().filter(|_| !send_failed.get());
-        let name = status.map_or("error", apinata_core::grpc_status_name);
+        let name = if interrupted {
+            "interrupted"
+        } else {
+            let status = printer.status().filter(|_| !send_failed.get());
+            status.map_or("error", apinata_core::grpc_status_name)
+        };
         eprintln!("ended: {name} ({} received)", printer.received());
-        Ok(exit_code(&printer, false))
+        Ok(exit_code(&printer, interrupted))
     })
+}
+
+/// How the run got past its setup: a method list already printed (with its exit code), or a
+/// live call with the messages to send on it.
+enum Started {
+    Listed(u8),
+    Called(Box<GrpcSession>, Vec<Outgoing>),
+}
+
+/// Makes the token ready, loads the schema, then prints the list or starts the call.
+async fn start(
+    args: &GrpcArgs,
+    file: &RequestFile,
+    collection: &Collection,
+    ctx: &VarContext,
+    executor: &Executor,
+    named: Option<Vec<Outgoing>>,
+    auth_cancel: &CancelHandle,
+) -> Result<Started, Failure> {
+    let failed = |e: apinata_core::ResolveError| {
+        let e = e.with_hint(|name| ctx.undefined_hint(file, name));
+        (EXIT_FAILED, e.to_string())
+    };
+    // The token is fetched first so reflection carries it; schema loading never fetches one.
+    let how = AuthorizeOptions::new();
+    if let Err(e) = (executor.prepare_auth(file, ctx, &how, auth_cancel)).await {
+        // The connection side names the values to hide even before a token exists.
+        let hidden = prepare_grpc_connection(file, ctx)
+            .map(|t| t.hidden_values())
+            .unwrap_or_default();
+        return Err((EXIT_FAILED, SecretMask::new(&hidden).redact(&e.to_string())));
+    }
+    let grpc_target = prepare_grpc_connection(file, ctx).map_err(failed)?;
+    let mask = SecretMask::new(&grpc_target.hidden_values());
+    let schema_failed =
+        |e: apinata_core::GrpcSchemaError| (EXIT_FAILED, mask.redact(&e.to_string()));
+    let source = SchemaSource::for_item(file, collection, ctx).map_err(schema_failed)?;
+    let schema = (executor.grpc_schema(&grpc_target, source).await).map_err(schema_failed)?;
+    if args.list {
+        let listed = Printer::new(args.json).methods(&schema.services());
+        return Ok(Started::Listed(
+            listed.map_or_else(|e| write_failed(&e), |()| 0),
+        ));
+    }
+
+    // The method's shape comes from the schema, which is what the server will honour.
+    let rpc = file.grpc_method();
+    let Some(kind) = schema.method_type(&rpc) else {
+        return Err((
+            EXIT_FAILED,
+            GrpcError::UnknownMethod { method: rpc }.to_string(),
+        ));
+    };
+    let chosen = to_send(file, &rpc, kind, named).map_err(usage)?;
+    if !file.assertions().is_empty() || scripted(file) {
+        eprintln!("note: scripts and assertions don't run on gRPC requests yet");
+    }
+    let call_target = prepare_grpc(file, ctx).map_err(failed)?;
+    let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
+    options = options.deadline(args.max_time.map(Duration::from_secs));
+    let session = (executor.call_grpc(&call_target, options).await).map_err(|e| {
+        let mask = SecretMask::new(&call_target.hidden_values());
+        (EXIT_FAILED, mask.redact(&e.to_string()))
+    })?;
+    Ok(Started::Called(Box::new(session), chosen))
 }
 
 /// The exit code for a failed stdout write, saying why unless the reader just went away.

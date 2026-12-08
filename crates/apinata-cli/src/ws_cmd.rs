@@ -15,13 +15,10 @@ use apinata_core::{
 
 use crate::import::secret_store;
 use crate::ws_out::Printer;
-use crate::{EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var, run as run_cmd};
-
-/// Exit code for a session that failed to open or ended badly.
-const EXIT_FAILED: u8 = 2;
-
-/// Exit code for Ctrl+C, the shell's 128 plus SIGINT.
-const EXIT_INTERRUPTED: u8 = 130;
+use crate::{
+    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var,
+    run as run_cmd,
+};
 
 // --http-version stays parseable so it can be refused with a reason, but a WebSocket
 // handshake has no HTTP version to pick, so the help does not offer it.
