@@ -552,7 +552,7 @@ the command never exits with that code.
 | `run` | all passed | an assertion or test failed, or a reply matched `--fail-on-status` | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
-| `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an unknown `--message` title, nothing to send, or the wrong number of messages |
+| `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an empty or unknown `--message` title, nothing to send, or the wrong number of messages |
 | `mcp-call` | listed, and every call returned a result that is not a tool error | - | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
@@ -1145,7 +1145,8 @@ streaming method sends every saved message that is not blank, in file order.
 sends that JSON, with variables expanded; both can be repeated, and then only
 those are sent: the titled messages in the order given, then each `--data`.
 A unary or server-streaming method takes exactly one message, so more than
-one exits 3, as does an unknown title or a request with nothing to send. After
+one exits 3, as does an empty or unknown title or a request with nothing to
+send. After
 the last message the request stream is closed. A message that does not
 resolve or does not fit the method's input type stops the sends and cancels
 the call, so nothing after it reaches the server. Scripts and assertions

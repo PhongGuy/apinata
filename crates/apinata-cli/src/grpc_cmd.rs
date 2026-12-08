@@ -45,7 +45,7 @@ pub struct GrpcArgs {
     #[arg(long, conflicts_with_all = ["message", "data", "max_time"])]
     pub list: bool,
     /// Send the saved message with this title; repeatable, sent in the order given.
-    #[arg(long = "message", value_name = "TITLE")]
+    #[arg(long = "message", value_name = "TITLE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub message: Vec<String>,
     /// Send this JSON after the titled messages; repeatable. Variables are expanded.
     #[arg(long = "data", value_name = "JSON")]
