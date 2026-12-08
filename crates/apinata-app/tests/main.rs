@@ -337,6 +337,7 @@ mod graphql_schema_store;
 mod graphql_section;
 mod graphql_variable_tools;
 mod graphql_variables;
+mod grpc_call;
 mod grpc_edits;
 mod grpc_log;
 mod grpc_messages;

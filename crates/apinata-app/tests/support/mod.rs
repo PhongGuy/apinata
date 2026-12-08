@@ -2617,6 +2617,112 @@ pub fn grpc_served(
     handle.block_on(crate::common::reflection_server::reflection_server(offer))
 }
 
+/// `echo.Echo` as core's `grpc_server` serves it, for proto-mode calls.
+pub const ECHO_PROTO: &str = "syntax = \"proto3\";\npackage echo;\nmessage EchoRequest { string text = 1; int32 count = 2; }\nmessage EchoReply { string text = 1; }\nservice Echo {\n  rpc Unary(EchoRequest) returns (EchoReply);\n  rpc ServerStream(EchoRequest) returns (stream EchoReply);\n  rpc ClientStream(stream EchoRequest) returns (EchoReply);\n  rpc Bidi(stream EchoRequest) returns (stream EchoReply);\n}\n";
+
+/// A gRPC item calling `/echo.Echo/<method>` at `url` from `protos/echo.proto` (blank `proto`:
+/// reflection), with one card per message, titled `message N`.
+pub fn echo_item(
+    name: &str,
+    url: &str,
+    method: &str,
+    kind: &str,
+    proto: &str,
+    messages: &[&str],
+) -> String {
+    let proto = if proto.is_empty() {
+        String::new()
+    } else {
+        format!("  protoFilePath: {proto}\n")
+    };
+    let mut text = format!(
+        "info:\n  name: {name}\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: \"{url}\"\n  method: /echo.Echo/{method}\n  methodType: {kind}\n{proto}  auth: inherit\n"
+    );
+    if !messages.is_empty() {
+        text.push_str("  message:\n");
+        for (i, m) in messages.iter().enumerate() {
+            text.push_str(&format!(
+                "    - title: message {}\n      message: '{m}'\n",
+                i + 1
+            ));
+        }
+    }
+    text
+}
+
+/// Echo items at `url`: unary `hi`, `fail`, `sleep`, a blank message and an unknown method;
+/// a server stream of three; a client stream and a bidi stream of two; `reflect.yml`.
+pub fn echo_collection(url: &str) -> TempDir {
+    let p = "protos/echo.proto";
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        (p, ECHO_PROTO),
+        (
+            "unary.yml",
+            &echo_item("Unary", url, "Unary", "unary", p, &["{\"text\":\"hi\"}"]),
+        ),
+        (
+            "fail.yml",
+            &echo_item("Fail", url, "Unary", "unary", p, &["{\"text\":\"fail\"}"]),
+        ),
+        (
+            "sleep.yml",
+            &echo_item("Sleep", url, "Unary", "unary", p, &["{\"text\":\"sleep\"}"]),
+        ),
+        (
+            "blank.yml",
+            &echo_item("Blank", url, "Unary", "unary", p, &[""]),
+        ),
+        (
+            "nope.yml",
+            &echo_item("Nope", url, "Nope", "unary", p, &["{}"]),
+        ),
+        (
+            "stream.yml",
+            &echo_item(
+                "Stream",
+                url,
+                "ServerStream",
+                "server-streaming",
+                p,
+                &["{\"text\":\"t\",\"count\":3}"],
+            ),
+        ),
+        (
+            "client.yml",
+            &echo_item(
+                "Client",
+                url,
+                "ClientStream",
+                "client-streaming",
+                p,
+                &["{\"text\":\"a\"}", "{\"text\":\"b\"}"],
+            ),
+        ),
+        (
+            "bidi.yml",
+            &echo_item(
+                "Bidi",
+                url,
+                "Bidi",
+                "bidi-streaming",
+                p,
+                &["{\"text\":\"one\"}", "{\"text\":\"two\"}"],
+            ),
+        ),
+        (
+            "reflect.yml",
+            &echo_item("Reflect", url, "Unary", "unary", "", &["{\"text\":\"hi\"}"]),
+        ),
+    ])
+}
+
+/// Starts core's echo server (`echo.Echo`, plaintext) on the app's tokio runtime.
+pub fn grpc_echo(cx: &mut gpui_kit::TestAppContext) -> crate::common::grpc_server::GrpcServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(crate::common::grpc_server::grpc_server())
+}
+
 /// The env row that turns the app's stdio MCP fixture on.
 pub const STDIO_MODE: &str = "APINATA_APP_MCP_MODE";
 /// The env row naming a file the fixture writes its process id to as it starts.

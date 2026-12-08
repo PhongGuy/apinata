@@ -85,6 +85,7 @@ pub mod graphql_hover;
 pub mod graphql_schema_store;
 pub mod graphql_section;
 pub mod graphql_variables;
+pub mod grpc_call_model;
 pub mod grpc_log;
 pub mod grpc_messages;
 pub mod grpc_messages_section;
