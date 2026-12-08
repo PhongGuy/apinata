@@ -312,3 +312,31 @@ fn a_select_after_a_delete_selects_the_call_shown(cx: &mut TestAppContext) {
         [("three".to_owned(), false), ("ghost".to_owned(), true)]
     );
 }
+
+#[gpui_kit::test]
+fn an_undo_of_a_delete_shows_the_restored_list_before_it_saves(cx: &mut TestAppContext) {
+    let t = setup(cx, true);
+    t.e.update(cx, |e, cx| e.show(Section::Calls, cx));
+    t.e.update(cx, |e, cx| e.select_mcp_call(0, cx));
+    frame(cx, t.s.win);
+    click_now(cx, &t, "mcp-call-delete");
+    cx.run_until_parked();
+    assert_eq!(calls(cx, &t).len(), 2);
+    let e = t.e.clone();
+    cx.update_window(t.s.win, |_, w, cx| e.update(cx, |e, cx| e.undo_edit(w, cx)))
+        .unwrap();
+    assert!(
+        shown_now(cx, &t, ("mcp-call", 2usize)),
+        "the undone list shows its three calls at once"
+    );
+    click_now(cx, &t, ("mcp-call", 2usize));
+    cx.run_until_parked();
+    assert_eq!(
+        titles(cx, &t),
+        [
+            ("three".to_owned(), false),
+            ("broken".to_owned(), false),
+            ("ghost".to_owned(), true)
+        ]
+    );
+}

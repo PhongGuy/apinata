@@ -1865,19 +1865,19 @@ impl RequestEditor {
     /// cell) by sending its earlier value. Does nothing when there is none, when the field
     /// was changed from outside (which forgets that field's steps), or when the params side
     /// is locked by a URL edit in flight.
-    pub fn undo_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.step_history(true, cx);
+    pub fn undo_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(true, window, cx);
     }
 
     /// Redoes the edit [`Self::undo_edit`] took back, under the same conditions.
-    pub fn redo_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.step_history(false, cx);
+    pub fn redo_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(false, window, cx);
     }
 
     // Applies the history's next value as an ordinary, unrecorded edit. While the field has
     // an edit in flight the view lags, so the history trusts its own last sent value;
     // otherwise the view must still hold what the step left. The tables follow the echo.
-    fn step_history(&mut self, undo: bool, cx: &mut Context<Self>) {
+    fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.history.next_field(undo) else {
             return;
         };
@@ -1916,6 +1916,12 @@ impl RequestEditor {
             edit,
         };
         self.send_command(command, section, cx);
+        // Like the section's own edits, a calls step shows the list it sent at once, so a
+        // click before the step lands acts on the row shown.
+        if field == Field::McpCalls {
+            let list = self.mcp_call_list(cx);
+            (self.mcp_calls).update(cx, |s, cx| s.load(&list, window, cx));
+        }
     }
 
     /// Takes `text` when `RequestFormat::detect` recognises it: parses it, sends `ApplyImport` for
