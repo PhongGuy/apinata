@@ -185,3 +185,79 @@ async fn grpc_through_the_global_manual_proxy_is_refused_too() {
     assert!(proxy.seen.lines().is_empty());
     assert!(server.seen.all().is_empty());
 }
+
+/// Runs only inside the child of the tests below, where the environment names a proxy and the
+/// executor follows the system proxy.
+#[tokio::test]
+#[ignore = "run by the parent tests with a proxy in the environment"]
+async fn child_grpc_with_system_proxy_env() {
+    let server = grpc_server().await;
+    let exec = Executor::new(
+        ExecOptions::new().network(NetworkSettings::new().proxy(GlobalProxy::System)),
+    )
+    .expect("executor");
+    let (_d, ctx, s) = start(
+        &exec,
+        &server.url(false),
+        "/echo.Echo/Unary",
+        "",
+        ContextOptions::new(),
+    )
+    .await;
+    let s = s.expect("opens");
+    let _ = s.send_saved(0, &ctx).await;
+    let events = finish(&s).await;
+    let end = events.last().expect("end");
+    assert_eq!(end.kind, GrpcEventKind::Error, "{events:?}");
+    assert!(
+        end.data
+            .contains("a grpc:// call cannot pass through an HTTP proxy"),
+        "{}",
+        end.data
+    );
+    assert!(server.seen.all().is_empty());
+}
+
+/// Re-runs the child with `vars` naming `proxy` and every other proxy variable removed, so
+/// the process-wide environment of the test run is never touched.
+fn run_child_with_proxy_env(vars: &[&str], proxy: &str) {
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("exe"));
+    cmd.args([
+        "grpc_call_tls::child_grpc_with_system_proxy_env",
+        "--exact",
+        "--ignored",
+    ]);
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        cmd.env_remove(name);
+    }
+    for name in vars {
+        cmd.env(name, proxy);
+    }
+    let out = cmd.output().expect("child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{vars:?}: {stdout}");
+    assert!(
+        stdout.contains("1 passed"),
+        "{vars:?} did not run: {stdout}"
+    );
+}
+
+/// The OS proxy settings (macOS, Windows) feed the same system matcher as the environment and
+/// cannot be set portably in a test, so the environment stands for the whole system route.
+#[tokio::test]
+async fn grpc_through_an_environment_proxy_is_refused() {
+    for vars in [&["HTTP_PROXY"][..], &["ALL_PROXY"][..], &["http_proxy"][..]] {
+        let proxy = http_proxy(None).await;
+        run_child_with_proxy_env(vars, &format!("http://127.0.0.1:{}", proxy.port));
+        assert!(proxy.seen.lines().is_empty(), "{vars:?}");
+    }
+}
