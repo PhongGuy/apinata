@@ -6,13 +6,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 
 use miette::Diagnostic as _;
+use prost_reflect::prost_types::FileDescriptorProto;
 use protox::Compiler;
 use protox::file::{File, FileResolver, GoogleFileResolver};
 
 use crate::file_access::{FileReadError, FileScope};
 use crate::grpc::schema::{
-    GrpcSchema, GrpcSchemaError, MAX_DEPTH, MAX_FILES, OPTION_TOO_DEEP, option_too_deep,
-    server_text,
+    GrpcSchema, GrpcSchemaError, MAX_DEPTH, MAX_FILES, OPTION_TOO_DEEP, option_text_too_deep,
+    option_too_deep, server_text,
 };
 use crate::grpc::source::Named;
 
@@ -259,7 +260,15 @@ impl Loader<'_> {
         self.texts.insert(name.to_owned(), (shown.clone(), text));
         let file = parsed.map_err(|e| protox_error(&e, &self.texts))?;
         if option_too_deep(file.file_descriptor_proto()) {
-            return Err(refused(OPTION_TOO_DEEP));
+            let line = self
+                .texts
+                .get(name)
+                .and_then(|(_, text)| deep_option_line(file.file_descriptor_proto(), text));
+            return Err(GrpcSchemaError::ProtoFile {
+                file: shown,
+                line,
+                reason: OPTION_TOO_DEEP.to_owned(),
+            });
         }
         Ok(Some(file))
     }
@@ -278,6 +287,43 @@ impl FileResolver for Served {
             .ok_or_else(|| protox::Error::file_not_found(name))
     }
 }
+
+/// The 1-based line of the first option statement in `file` whose own source text nests too
+/// deeply, found through the parser's source locations; None when it recorded none.
+fn deep_option_line(file: &FileDescriptorProto, text: &str) -> Option<u32> {
+    // A location's span is a 0-based line and byte column, then an end line when it differs,
+    // then the end column.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let offset = |line: i32, col: i32| -> Option<usize> {
+        let start = *starts.get(usize::try_from(line).ok()?)?;
+        start.checked_add(usize::try_from(col).ok()?)
+    };
+    file.source_code_info
+        .as_ref()?
+        .location
+        .iter()
+        .find_map(|loc| {
+            let [.., UNINTERPRETED_OPTION, _] = loc.path[..] else {
+                return None;
+            };
+            let (line, start, end) = match loc.span[..] {
+                [line, col, end_col] => (line, offset(line, col)?, offset(line, end_col)?),
+                [line, col, end_line, end_col] => {
+                    (line, offset(line, col)?, offset(end_line, end_col)?)
+                }
+                _ => return None,
+            };
+            let statement = text.get(start..end)?;
+            option_text_too_deep(statement)
+                .then(|| u32::try_from(line).ok()?.checked_add(1))
+                .flatten()
+        })
+}
+
+/// The field number of `uninterpreted_option` in every options message.
+const UNINTERPRETED_OPTION: i32 = 999;
 
 /// Whether the first statement, past whitespace and comments, is `edition`.
 fn declares_edition(text: &str) -> bool {

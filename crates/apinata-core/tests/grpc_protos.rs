@@ -293,7 +293,7 @@ async fn a_deeply_nested_option_value_is_refused() {
         e,
         GrpcSchemaError::ProtoFile {
             file: "o.proto".into(),
-            line: None,
+            line: Some(5),
             reason: "an option value is nested too deeply".into()
         }
     );
@@ -502,6 +502,26 @@ async fn a_linked_import_dir_key_counts_disabled_and_blank_rows() {
         e,
         GrpcSchemaError::Outside {
             key: "config.protobuf.importPaths[2].path".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_deeply_nested_field_option_names_its_line() {
+    let text = format!(
+        "syntax = \"proto2\";\nimport \"google/protobuf/descriptor.proto\";\nmessage R {{ optional R r = 1; }}\nextend google.protobuf.FieldOptions {{ optional R fopt = 50000; }}\nmessage M {{\n  optional string a = 1;\n  optional string b = 2 [(fopt) = {{ {}{} }}];\n}}\n",
+        "r { ".repeat(40),
+        " }".repeat(40)
+    );
+    let e = compile("", "o.proto", &[("o.proto", &text)])
+        .await
+        .expect_err("nested");
+    assert_eq!(
+        e,
+        GrpcSchemaError::ProtoFile {
+            file: "o.proto".into(),
+            line: Some(7),
+            reason: "an option value is nested too deeply".into()
         }
     );
 }

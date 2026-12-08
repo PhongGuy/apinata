@@ -655,6 +655,11 @@ pub(crate) fn option_too_deep(file: &FileDescriptorProto) -> bool {
         .any(|value| nests_deeper(value, MAX_OPTION_DEPTH))
 }
 
+/// Whether one option's source `text` nests more than [`MAX_OPTION_DEPTH`] brackets.
+pub(crate) fn option_text_too_deep(text: &str) -> bool {
+    nests_deeper(text, MAX_OPTION_DEPTH)
+}
+
 /// Every `uninterpreted_option` list in `file`; nested messages are walked with a work list.
 fn option_lists(file: &FileDescriptorProto) -> Vec<&[UninterpretedOption]> {
     macro_rules! opts {
