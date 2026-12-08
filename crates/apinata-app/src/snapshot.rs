@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use apinata_core::{
     Assertion, AuthSpec, BodySpec, Collection, CollectionNetwork, EnvError, EnvVariable,
-    Environment, Folder, InheritedVariable, ItemPath, KeyValue, McpTransport, Param,
-    PostResponseVar, RequestFile, RequestKind, RequestSettings, ScriptPhase, Sibling, Variable,
+    Environment, Folder, GrpcMessage, GrpcMethodType, InheritedVariable, ItemPath, KeyValue,
+    McpTransport, Param, PostResponseVar, RequestFile, RequestKind, RequestSettings, ScriptPhase,
+    Sibling, Variable,
 };
 
 use crate::auth_section::inherit_text;
@@ -178,6 +179,8 @@ pub struct RequestView {
     pub ws: Option<WsView>,
     /// The launch fields of an MCP request with a known transport; `None` for other kinds.
     pub mcp: Option<McpView>,
+    /// The method, proto file and messages of a gRPC request; `None` for other kinds.
+    pub grpc: Option<GrpcView>,
 }
 
 /// The WebSocket-only parts of a request, as the editor shows them.
@@ -197,6 +200,18 @@ pub struct McpView {
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<KeyValue>,
+}
+
+/// The gRPC-only parts of a request, as the editor shows them.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs)]
+pub struct GrpcView {
+    pub method: String,
+    pub method_type: Option<GrpcMethodType>,
+    pub proto_path: Option<String>,
+    pub messages: Vec<GrpcMessage>,
+    /// Whether the item holds scripts or assertions, which a gRPC call does not run.
+    pub runs_nothing: bool,
 }
 
 /// The code of each script phase, as the file holds it.
@@ -251,6 +266,9 @@ pub struct ConfigView {
     pub network: Option<CollectionNetwork>,
     /// The request presets for new requests; only the collection has them.
     pub presets: Option<apinata_core::CollectionPresets>,
+    /// The proto files and import paths gRPC items compile against; only the collection has
+    /// them.
+    pub protobuf: Option<apinata_core::ProtobufConfig>,
 }
 
 /// An environment's editable state; secret values stay in the store, never here.
@@ -721,7 +739,6 @@ impl Walk<'_> {
 /// The unsupported kind `request` lists as, or `None` when the app opens it.
 fn unopenable(request: &RequestFile) -> Option<Unsupported> {
     match request.kind() {
-        RequestKind::Grpc => Some(Unsupported::Grpc),
         RequestKind::SocketIo => Some(Unsupported::SocketIo),
         // An MCP item opens once its transport is one the app can connect over.
         RequestKind::Mcp if request.mcp_transport().is_none() => Some(Unsupported::Mcp),
@@ -788,6 +805,18 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         cwd: r.mcp_cwd(),
         env: r.mcp_env(),
     });
+    let scripts = ScriptCode::of(|p| r.script(p));
+    let assertions = r.assertions();
+    let grpc = (r.kind() == RequestKind::Grpc).then(|| GrpcView {
+        method: r.grpc_method(),
+        method_type: r.grpc_method_type(),
+        proto_path: r.grpc_proto_path(),
+        messages: r.grpc_messages(),
+        runs_nothing: !assertions.is_empty()
+            || [&scripts.pre_request, &scripts.post_response, &scripts.tests]
+                .iter()
+                .any(|code| !code.trim().is_empty()),
+    });
     RequestView {
         name: r.name().to_owned(),
         kind: r.kind(),
@@ -803,11 +832,11 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         inherited_headers: crate::inherited_headers_section::inherited_rows(collection, path),
         vars: r.vars(),
         post_response_vars: r.post_response_vars(),
-        assertions: r.assertions(),
+        assertions,
         settings: r.settings(),
         omitted_headers: r.omitted_headers(),
         docs: r.docs(),
-        scripts: ScriptCode::of(|p| r.script(p)),
+        scripts,
         tags: r.tags(),
         seq: r.seq(),
         dirty: r.is_dirty(),
@@ -819,6 +848,7 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         blanks_credentials,
         ws,
         mcp,
+        grpc,
     }
 }
 
@@ -841,6 +871,7 @@ fn folder_view(f: &Folder, path: &ItemPath, collection: &Collection) -> ConfigVi
             reloaded: 0,
             network: None,
             presets: None,
+            protobuf: None,
         },
         None => ConfigView {
             name: Some(f.name().to_owned()),
@@ -857,6 +888,7 @@ fn folder_view(f: &Folder, path: &ItemPath, collection: &Collection) -> ConfigVi
             reloaded: 0,
             network: None,
             presets: None,
+            protobuf: None,
         },
     }
 }
@@ -867,6 +899,7 @@ fn collection_view(c: &Collection) -> ConfigView {
     ConfigView {
         presets: Some(file.presets()),
         network: Some(network),
+        protobuf: Some(file.protobuf()),
         name: file.name().map(str::to_owned),
         headers: file.headers(),
         auth: file.auth(),

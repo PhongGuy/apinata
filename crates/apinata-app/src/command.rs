@@ -9,8 +9,8 @@ use apinata_core::import::{
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
     Assertion, AuthSpec, BodySpec, ClientCertificate, CollectionProxy, DropTarget, EnvVariable,
-    GlobalEnvironments, ItemPath, KeyValue, Param, PostResponseVar, RequestKind, RequestSettings,
-    RunPlan, ScriptPhase, VarContext, Variable, VariableSet,
+    GlobalEnvironments, GrpcMethodType, ItemPath, KeyValue, Param, PostResponseVar, ProtobufConfig,
+    RequestKind, RequestSettings, RunPlan, ScriptPhase, VarContext, Variable, VariableSet,
 };
 
 /// The document a command addresses.
@@ -67,6 +67,10 @@ pub enum Field {
     McpCwd,
     /// A stdio MCP request's environment.
     McpEnv,
+    /// A gRPC request's method path and type, written together.
+    GrpcMethod,
+    /// A gRPC request's proto file.
+    GrpcProtoPath,
 }
 
 /// A new value for one field of a target.
@@ -110,6 +114,13 @@ pub enum Edit {
     McpCwd(Option<String>),
     /// A stdio MCP request's whole environment table.
     McpEnv(Vec<KeyValue>),
+    /// Set a gRPC request's method path and its type in one edit.
+    GrpcMethod {
+        path: String,
+        kind: Option<GrpcMethodType>,
+    },
+    /// Set or clear a gRPC request's proto file.
+    GrpcProtoPath(Option<String>),
     Variables(Vec<EnvVariable>),
     Color(Option<String>),
     Extends(Option<String>),
@@ -221,6 +232,8 @@ impl Edit {
             Edit::McpArgs(_) => Field::McpArgs,
             Edit::McpCwd(_) => Field::McpCwd,
             Edit::McpEnv(_) => Field::McpEnv,
+            Edit::GrpcMethod { .. } => Field::GrpcMethod,
+            Edit::GrpcProtoPath(_) => Field::GrpcProtoPath,
             Edit::Variables(_) => Field::Variables,
             Edit::Color(_) => Field::Color,
             Edit::Extends(_) => Field::Extends,
@@ -418,6 +431,17 @@ pub struct McpPrepared {
     pub context: VarContext,
 }
 
+/// A gRPC request as the tab holds it now, with its variable context and the collection's
+/// protobuf settings.
+pub struct GrpcPrepared {
+    /// The request's current draft.
+    pub file: apinata_core::RequestFile,
+    /// The variables for the selected environment.
+    pub context: VarContext,
+    /// The collection's proto files and import paths.
+    pub protobuf: ProtobufConfig,
+}
+
 /// What a mock server serves: the saved collection and the context its URLs resolve in.
 pub struct MockSource {
     /// The collection as saved on disk.
@@ -524,6 +548,15 @@ pub enum Command {
         item: ItemPath,
         /// Where the result goes.
         reply: async_channel::Sender<Result<McpPrepared, String>>,
+    },
+    /// Hand a gRPC tab its current draft, variable context and the collection's protobuf
+    /// settings. Refused with "no request at <item>" when absent, "<item> is not a gRPC
+    /// request" for another kind, or the context failure's text.
+    GrpcPrepare {
+        /// The gRPC request.
+        item: ItemPath,
+        /// Where the result goes.
+        reply: async_channel::Sender<Result<GrpcPrepared, String>>,
     },
     /// Like `Plan`, but from a fresh open of the saved files, so open drafts never run.
     PlanSaved {

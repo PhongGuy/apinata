@@ -12,6 +12,8 @@
     clippy::unwrap_used
 )]
 
+#[path = "grpc_common/mod.rs"]
+mod common;
 #[path = "../../apinata-core/tests/git_support/mod.rs"]
 mod git_support;
 #[path = "changes_helpers/mod.rs"]
@@ -335,6 +337,8 @@ mod graphql_schema_store;
 mod graphql_section;
 mod graphql_variable_tools;
 mod graphql_variables;
+mod grpc_edits;
+mod grpc_open;
 mod har_export;
 mod harness;
 mod header_complete;

@@ -16,7 +16,6 @@ use support::*;
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 // A graphql file core cannot read is opaque, but it is not a kind the app cannot send.
 const BROKEN_GRAPHQL: &str = "info:\n  name: Query\n  type: graphql\n  seq: 4\n";
-const GRPC_NOTE: &str = "gRPC requests cannot be sent yet. The file is kept as it is.";
 
 fn zoo() -> tempfile::TempDir {
     write_tree(&[
@@ -47,7 +46,7 @@ fn entries_name_each_request_with_its_collection_and_folder(cx: &mut TestAppCont
     let want = [
         ("Fetch lion", "c", "lion.yml", None),
         ("Fetch zebra", "c / users", "users/zebra.yml", None),
-        ("Greeter", "c", "rpc.yml", Some(Unsupported::Grpc)),
+        ("Greeter", "c", "rpc.yml", None),
         ("Socket", "c", "ws.yml", None),
     ]
     .map(|(a, b, c, d)| (a.to_owned(), b.to_owned(), c.to_owned(), d));
@@ -146,15 +145,15 @@ fn choosing_a_websocket_request_opens_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn choosing_a_grpc_request_says_it_cannot_be_sent(cx: &mut TestAppContext) {
+fn choosing_a_grpc_request_opens_it(cx: &mut TestAppContext) {
     let col = zoo();
     let s = started(cx, &col);
     search(cx, s.win, "Greeter");
     cx.simulate_keystrokes(s.win, "enter");
     frame(cx, s.win);
     cx.run_until_parked();
-    assert_eq!(note(cx, s.win).as_deref(), Some(GRPC_NOTE));
-    assert!(tab_names(cx, &s.ws).is_empty(), "no tab opens");
+    assert_eq!(note(cx, s.win), None);
+    assert_eq!(tab_names(cx, &s.ws), ["rpc.yml"]);
 }
 
 #[gpui_kit::test]
