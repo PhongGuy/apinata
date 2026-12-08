@@ -224,9 +224,21 @@ impl McpSession {
         if self.closed.load(Ordering::Acquire) {
             return Err(McpError::Closed);
         }
+        // The request ends with the session: once the log records Closed, a request still
+        // waiting fails at once instead of running on to its timeout. An answer that is
+        // already in wins the tie.
+        let mut ended = self.log.subscribe();
+        let work = async {
+            tokio::select! {
+                biased;
+                result = work => Some(result),
+                _ = ended.wait_for(|&(_, closed)| closed) => None,
+            }
+        };
         match tokio::time::timeout(self.call_timeout, work).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(e)) => Err(map_service_error(
+            Ok(None) => Err(McpError::Closed),
+            Ok(Some(Ok(value))) => Ok(value),
+            Ok(Some(Err(e))) => Err(map_service_error(
                 e,
                 self.closed.load(Ordering::Acquire),
                 &self.log.mask(),

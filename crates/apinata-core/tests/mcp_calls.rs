@@ -199,3 +199,38 @@ async fn sampling_roots_and_elicitation_get_method_not_found() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_call_in_flight_ends_with_the_session_instead_of_running_on() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = std::sync::Arc::new(
+        open(&http_item(
+            &server.url,
+            "",
+            "settings:\n  callTimeout: 10000\n",
+        ))
+        .await,
+    );
+    let call = tokio::spawn({
+        let s = std::sync::Arc::clone(&s);
+        async move { s.call_tool("slow", "").await }
+    });
+    let sent = McpEventKind::Sent {
+        method: Some("tools/call".to_owned()),
+    };
+    bounded(async {
+        while !s.events_since(0).events.iter().any(|e| e.kind == sent) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    s.kill();
+    let started = std::time::Instant::now();
+    let err = bounded(call).await.expect("joined").expect_err("ended");
+    assert!(matches!(err, McpError::Closed), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
