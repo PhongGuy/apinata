@@ -1244,7 +1244,11 @@ impl RequestEditor {
         let Some(call) = list.get(index).cloned() else {
             return;
         };
-        self.send_edit(Edit::McpCalls(mcp_calls::select(&list, index)), None, cx);
+        // Picking the selected call again still reloads its arguments but writes nothing.
+        let next = mcp_calls::select(&list, index);
+        if next != list {
+            self.send_edit(Edit::McpCalls(next), None, cx);
+        }
         (self.mcp_model).update(cx, |m, cx| m.load_call(&call.tool, &call.arguments, cx));
     }
 
@@ -4816,6 +4820,7 @@ impl RequestEditor {
                 | Section::Messages
                 | Section::Tools
                 | Section::Prompts
+                | Section::Calls
         );
         let notice = (self.section == Section::Body)
             .then(|| self.content_type_notice(cx))

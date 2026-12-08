@@ -127,6 +127,8 @@ impl McpCallsSection {
             .label(if calling { "Running…" } else { "Run" })
             .tooltip(if runnable {
                 "Call the tool with these arguments"
+            } else if calling {
+                "A call is running"
             } else {
                 "Connect first"
             })
@@ -137,7 +139,10 @@ impl McpCallsSection {
             .ghost()
             .small()
             .label("Delete")
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(McpCallsEvent::Delete(index))));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.commit_title(cx);
+                cx.emit(McpCallsEvent::Delete(index));
+            }));
         v_flex()
             .flex_1()
             .min_w_0()
