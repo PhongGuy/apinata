@@ -232,8 +232,6 @@ pub fn ws_collection(url: &str) -> TempDir {
     ])
 }
 
-/// A minimal gRPC request file.
-pub const GREETER: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 3\n";
 /// A Socket.IO item, which the app lists as an opaque row.
 pub const CHATTER: &str = "info:\n  name: Chatter\n  type: socketio\n  seq: 3\n";
 

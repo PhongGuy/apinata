@@ -1,5 +1,5 @@
 //! The palette lists every request of the open collections and opens the chosen one; a
-//! WebSocket or gRPC request is listed with its kind tag, and a gRPC one says it cannot be sent yet.
+//! WebSocket or gRPC request is listed with its kind tag and opens.
 
 use crate::support;
 
