@@ -428,6 +428,7 @@ mod mcp_pane;
 mod mcp_prefs;
 mod mcp_stdio_child;
 mod mcp_stdio_fixture;
+mod mcp_stdio_tab;
 mod mcp_tab;
 mod mcp_tools_section;
 mod menu_focus;

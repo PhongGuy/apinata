@@ -10,8 +10,8 @@ use std::sync::{Arc, Weak};
 use apinata_core::import::{ImportNote, ParsedRequest, RequestFormat, parse_request};
 use apinata_core::{
     AuthSpec, BodySpec, CollectionNetwork, EnvVariable, GlobalEnvironments, HeaderSource, ItemPath,
-    KeyValue, Param, ParamKind, PostResponseVar, RequestKind, RequestResult, RequestSettings,
-    ScriptPhase, Snippet, Timeout, TlsVerify, VarValue, Variable, VariableSet,
+    KeyValue, McpTransport, Param, ParamKind, PostResponseVar, RequestKind, RequestResult,
+    RequestSettings, ScriptPhase, Snippet, Timeout, TlsVerify, VarValue, Variable, VariableSet,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
@@ -57,6 +57,7 @@ use crate::kv_table::{
 use crate::last_response::ResponseStore;
 use crate::mcp_model::{McpModel, McpPhase};
 use crate::mcp_output_view::McpOutputView;
+use crate::mcp_process_section::McpProcessSection;
 use crate::mcp_tools_section::{McpToolsEvent, McpToolsSection};
 use crate::paste_notes;
 use crate::request_chrome::{Chrome, ChromePart};
@@ -125,6 +126,9 @@ pub const CUSTOM_METHOD_ROW: &str = "Custom…";
 /// The URL bar's hint while empty; a pasted curl command becomes the request.
 pub const URL_PLACEHOLDER: &str = "Enter URL or paste a curl command";
 
+/// The URL bar's placeholder on a stdio MCP tab, where it holds the command.
+pub const COMMAND_PLACEHOLDER: &str = "Command to run, such as npx";
+
 /// The methods the method picker always offers.
 const METHODS: [&str; 9] = [
     "GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TRACE", "QUERY",
@@ -145,6 +149,7 @@ pub enum Section {
     Settings,
     Messages,
     Tools,
+    Process,
 }
 
 // The sections a WebSocket request shows: its messages first, and nothing it never sends.
@@ -166,8 +171,16 @@ const MCP_SECTIONS: [Section; 5] = [
     Section::Docs,
 ];
 
+// The sections a stdio MCP request shows: its tools, then the process it starts.
+const MCP_STDIO_SECTIONS: [Section; 4] = [
+    Section::Tools,
+    Section::Process,
+    Section::Vars,
+    Section::Docs,
+];
+
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
-const SECTION_IDS: usize = Section::Tools as usize + 1;
+const SECTION_IDS: usize = Section::Process as usize + 1;
 
 impl Section {
     /// Every section, in tab order.
@@ -197,6 +210,7 @@ impl Section {
             Section::Settings => "Settings",
             Section::Messages => "Messages",
             Section::Tools => "Tools",
+            Section::Process => "Process",
         }
     }
 
@@ -304,7 +318,10 @@ pub struct RequestEditor {
     // An MCP tab's session, its tools pane and its output view.
     mcp_model: Entity<McpModel>,
     mcp_tools: Entity<McpToolsSection>,
+    mcp_process: Entity<McpProcessSection>,
     mcp_output: Entity<McpOutputView>,
+    // Whether the URL bar last showed a stdio item's command, and so its placeholder.
+    url_is_command: bool,
     // The Send, Cancel and Stop buttons swap inside this focus scope, and the last one drawn.
     slot_focus: FocusHandle,
     // Tracks the section body so a switch can tell the focused control is about to unmount.
@@ -400,17 +417,18 @@ enum PartInputs {
     // The request kind leads: a WebSocket request shows its tag in the picker's place.
     Method(RequestKind, Option<SharedString>, bool, bool),
     Breadcrumb(Option<Crumbs>),
-    // Whether the URL is locked, and the variable set (identity and revision) it tints from.
-    Url(bool, Option<(Same<VariableSet>, u64)>),
+    // Whether the URL is locked, whether it holds a stdio command, and the variable set
+    // (identity and revision) it tints from.
+    Url(bool, bool, Option<(Same<VariableSet>, u64)>),
     // The request kind (a WebSocket request has no Send), whether Save shows, which of Send,
     // Cancel and Stop the slot holds, whether the buttons last laid out on their own line,
     // and the undefined names the badge lists.
     Buttons(RequestKind, bool, u8, bool, Vec<SharedString>),
-    // The request kind, the shown section, and each section's count and mode mark.
+    // The request kind, the shown section, and each strip section with its count and mode mark.
     Sections(
         RequestKind,
         Section,
-        Vec<(Option<usize>, Option<SharedString>)>,
+        Vec<(Section, Option<usize>, Option<SharedString>)>,
     ),
 }
 
@@ -580,6 +598,7 @@ impl RequestEditor {
         let mcp_model = cx.new(|_| McpModel::new(workspace.clone()));
         let mcp_tools = cx.new(|cx| McpToolsSection::new(mcp_model.clone(), window, cx));
         let mcp_output = cx.new(|cx| McpOutputView::new(mcp_model.clone(), window, cx));
+        let mcp_process = cx.new(|cx| McpProcessSection::new(window, cx));
         let history_target: HistoryTarget = {
             let ws = workspace.clone();
             Rc::new(move |cx| target_of(&ws, tab, cx))
@@ -815,6 +834,10 @@ impl RequestEditor {
             cx.subscribe(&mcp_tools, |this, _, e: &McpToolsEvent, cx| match e {
                 McpToolsEvent::Call => this.mcp_call(cx),
             }),
+            cx.subscribe_in(&mcp_process, window, move |this, section, e, _, cx| {
+                let lags = section.read(cx).lags(&e.edit);
+                on_edit(this, e, lags, cx)
+            }),
             cx.subscribe_in(&ws_settings, window, move |this, section, e, _, cx| {
                 let lags = section.read(cx).lags(&e.edit);
                 on_edit(this, e, lags, cx)
@@ -887,7 +910,9 @@ impl RequestEditor {
             ws_model,
             mcp_model,
             mcp_tools,
+            mcp_process,
             mcp_output,
+            url_is_command: false,
             ws_log,
             session_shown: (false, false),
             slot_focus: cx.focus_handle(),
@@ -1132,6 +1157,20 @@ impl RequestEditor {
     /// The Tools section of an MCP tab.
     pub fn mcp_tools(&self) -> &Entity<McpToolsSection> {
         &self.mcp_tools
+    }
+
+    /// The Process section of a stdio MCP tab.
+    pub fn mcp_process(&self) -> &Entity<McpProcessSection> {
+        &self.mcp_process
+    }
+
+    /// The sections this tab shows: a stdio MCP item's are Tools, Process, Vars and Docs.
+    pub fn sections(&self, cx: &App) -> &'static [Section] {
+        match self.view(cx) {
+            Some(view) if is_stdio(&view) => &MCP_STDIO_SECTIONS,
+            Some(view) => Section::for_kind(view.kind),
+            None => Section::for_kind(RequestKind::Http),
+        }
     }
 
     /// The output pane of an MCP tab: its result and its log.
@@ -1425,8 +1464,13 @@ impl RequestEditor {
         added
     }
 
-    /// Sends the URL `text`, unless the params side has an edit in flight.
+    /// Sends the URL `text`, unless the params side has an edit in flight. On a stdio MCP tab
+    /// the bar holds the command, which has no params to keep in step.
     pub fn edit_url(&mut self, text: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.view(cx).is_some_and(|v| is_stdio(&v)) {
+            self.send_edit(Edit::McpCommand(text.to_string()), None, cx);
+            return;
+        }
         let in_flight = self.in_flight(cx);
         if !self.unit.edit(Side::Url, in_flight) {
             return;
@@ -2242,6 +2286,7 @@ impl RequestEditor {
         self.script.update(cx, |s, cx| s.end_typing(window, cx));
         self.settings.update(cx, |s, cx| s.end_typing(window, cx));
         (self.ws_settings).update(cx, |s, cx| s.end_typing(window, cx));
+        (self.mcp_process).update(cx, |s, cx| s.end_typing(window, cx));
         let graphql = self.graphql.read(cx);
         let editors = [
             self.body.read(cx).code().clone(),
@@ -2269,7 +2314,7 @@ impl RequestEditor {
         self.clear_stale_error(&root, &item, &view, cx);
         // A late snapshot or a reload can change the kind; a section the new kind lacks gives
         // way to the kind's first, so the strip and the body always agree.
-        if !Section::for_kind(view.kind).contains(&self.section) {
+        if !self.sections(cx).contains(&self.section) {
             self.show(Section::first_for(view.kind), cx);
         }
         self.note_loaded(&root, cx);
@@ -2284,7 +2329,29 @@ impl RequestEditor {
         }
         self.checkpoint = Some((view.dirty, view.reloaded));
         (self.graphql).update(cx, |s, cx| s.set_schema_url(view.url.clone(), cx));
-        if !self.in_flight(cx) {
+        let stdio = view
+            .mcp
+            .as_ref()
+            .filter(|m| m.transport == McpTransport::Stdio);
+        if stdio.is_some() != self.url_is_command {
+            self.url_is_command = stdio.is_some();
+            let holder = if self.url_is_command {
+                COMMAND_PLACEHOLDER
+            } else {
+                URL_PLACEHOLDER
+            };
+            (self.url).update(cx, |i, cx| i.set_placeholder(holder, window, cx));
+        }
+        if let Some(m) = stdio {
+            if !self.busy(Field::McpCommand, cx) {
+                ui::sync_input_text(&self.url, &m.command, window, cx);
+            }
+            // The three load together, so an edit in flight in any holds them all back.
+            let fields = [Field::McpArgs, Field::McpCwd, Field::McpEnv];
+            if !fields.iter().any(|f| self.busy(*f, cx)) {
+                (self.mcp_process).update(cx, |s, cx| s.load(m, window, cx));
+            }
+        } else if !self.in_flight(cx) {
             ui::sync_input_text(&self.url, &view.url, window, cx);
             self.base = view.params.clone();
             let rows = param_rows(&self.base);
@@ -2376,6 +2443,13 @@ impl RequestEditor {
             s.load_phases(&view.scripts, &phases, window, cx)
         });
     }
+}
+
+// Whether `view` is a stdio MCP item, whose URL bar holds its command.
+fn is_stdio(view: &RequestView) -> bool {
+    view.mcp
+        .as_ref()
+        .is_some_and(|m| m.transport == McpTransport::Stdio)
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
@@ -3184,6 +3258,7 @@ impl RequestEditor {
             ChromePart::Breadcrumb => PartInputs::Breadcrumb(self.crumbs_shown(cx)),
             ChromePart::Url => PartInputs::Url(
                 self.locked(Side::Url, cx),
+                self.url_is_command,
                 self.variables.as_ref().map(|v| (Same::of(v), v.revision())),
             ),
             ChromePart::Buttons => PartInputs::Buttons(
@@ -3196,9 +3271,9 @@ impl RequestEditor {
             ChromePart::Sections => PartInputs::Sections(
                 self.kind(cx),
                 self.section,
-                Section::for_kind(self.kind(cx))
+                self.sections(cx)
                     .iter()
-                    .map(|&s| (self.section_count(s, cx), self.section_mark(s, cx)))
+                    .map(|&s| (s, self.section_count(s, cx), self.section_mark(s, cx)))
                     .collect(),
             ),
         }
@@ -3491,13 +3566,15 @@ impl RequestEditor {
             this.update(cx, |e, cx| e.paste_url(&text, window, cx))
                 .unwrap_or(false)
         };
+        // A command is no URL, so a pasted curl line stays as typed text.
+        let command = self.url_is_command;
         VarField::new(
             "url-vars",
             &self.url,
             ui::padded_input(
                 ui::lock_input(Input::new(&self.url), &self.url, url_locked, window, cx)
                     .id("url")
-                    .on_paste(on_paste)
+                    .when(!command, |i| i.on_paste(on_paste))
                     .bg(ui::field_fill(url_locked, cx))
                     .font_family(cx.theme().mono_font_family.clone())
                     .w_full(),
@@ -4245,7 +4322,7 @@ impl RequestEditor {
         // The strip holds the kind's sections, so clicks, the menu, fades and reveal speak in
         // strip positions; each tab's ids and focus marker stay keyed by its section.
         let kind = self.kind(cx);
-        let list = Section::for_kind(kind);
+        let list = self.sections(cx);
         let selected = self.strip_position(cx);
         let tabs = list.iter().map(|&s| {
             let ix = s as usize;
@@ -4396,13 +4473,13 @@ impl RequestEditor {
 
     /// Shows the section `step` places from the current one, wrapping at either end. Every
     /// section of the request's kind is always in the strip, so the cycle is
-    /// [`Section::for_kind`].
+    /// [`Self::sections`].
     ///
     /// When focus sat inside the section being left, it moves to the section body, which stays
     /// mounted, since the focused control unmounts and key dispatch would lose its path.
     pub fn step_section(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let inside = self.section_body_focus.contains_focused(window, cx);
-        let n = Section::for_kind(self.kind(cx)).len() as isize;
+        let n = self.sections(cx).len() as isize;
         let at = self.strip_position(cx) as isize;
         let ix = (at + step).rem_euclid(n) as usize;
         self.show_section(ix, cx);
@@ -4417,7 +4494,7 @@ impl RequestEditor {
 
     /// Shows `section` under the URL bar.
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
-        let list = Section::for_kind(self.kind(cx));
+        let list = self.sections(cx);
         if let Some(ix) = list.iter().position(|s| *s == section) {
             self.show_section(ix, cx);
         }
@@ -4425,7 +4502,7 @@ impl RequestEditor {
 
     // Shows the section at strip position `ix` of this request's kind.
     fn show_section(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(&section) = Section::for_kind(self.kind(cx)).get(ix) else {
+        let Some(&section) = self.sections(cx).get(ix) else {
             return;
         };
         if self.section != section {
@@ -4437,7 +4514,7 @@ impl RequestEditor {
 
     // Where the shown section sits in the strip; the first tab when the kind has no such section.
     fn strip_position(&self, cx: &App) -> usize {
-        Section::for_kind(self.kind(cx))
+        self.sections(cx)
             .iter()
             .position(|s| *s == self.section)
             .unwrap_or(0)
@@ -4488,6 +4565,7 @@ impl RequestEditor {
             Section::Settings => ("settings", self.settings.clone().into()),
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
             Section::Tools => ("mcp-tools-section", self.mcp_tools.clone().into()),
+            Section::Process => ("mcp-process-section", self.mcp_process.clone().into()),
         };
         // Code-editing sections grow into the pane so their editors can fill it.
         let fills = matches!(
