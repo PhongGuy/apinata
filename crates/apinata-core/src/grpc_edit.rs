@@ -218,3 +218,23 @@ fn scalar_text(value: &Value) -> Option<String> {
         _ => None,
     }
 }
+
+/// The saved messages a call sends by default, as indexes into `file.grpc_messages()`: the
+/// first non-blank one for a unary or server-streaming method, every non-blank one in file
+/// order for a client or bidi method.
+pub fn default_grpc_messages(file: &RequestFile, kind: GrpcMethodType) -> Vec<usize> {
+    let streams_in = matches!(
+        kind,
+        GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming
+    );
+    let saved = file.grpc_messages();
+    let filled = (saved.iter().enumerate())
+        .filter(|(_, m)| !m.message.trim().is_empty())
+        .map(|(i, _)| i);
+    // A stream takes every filled message; a single-message method only the first.
+    if streams_in {
+        filled.collect()
+    } else {
+        filled.take(1).collect()
+    }
+}

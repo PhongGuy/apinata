@@ -7,12 +7,13 @@ use crate::context::VarContext;
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::error::{FileError, ResolveError, UndefinedHint};
 use crate::execute::{ExecError, Executor, SendTag};
+use crate::grpc::source::ProtobufConfig;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{ResolvedRequest, Warning, prepare, resolve_prepared};
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
@@ -49,6 +50,27 @@ pub struct RunPlan {
     untested_dropped: usize,
     /// How many requests of one iteration may be in flight at once; 1 runs them in turn.
     parallel: usize,
+    /// The collection's proto files and import paths, kept when the plan holds gRPC members.
+    protobuf: ProtobufConfig,
+}
+
+/// Which kinds a run plan keeps as members; by default every session kind is skipped.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct PlanOptions {
+    grpc: bool,
+}
+
+impl PlanOptions {
+    /// Options that keep no session kind.
+    pub fn new() -> PlanOptions {
+        PlanOptions::default()
+    }
+
+    /// Keep gRPC items as members, to be called by the run; other session kinds stay skipped.
+    pub fn grpc(self, on: bool) -> PlanOptions {
+        PlanOptions { grpc: on }
+    }
 }
 
 /// The most requests a parallel run keeps in flight at once.
@@ -119,6 +141,10 @@ fn parallel_blocker(
     ctx: &VarContext,
     scripts: bool,
 ) -> Option<ParallelBlocker> {
+    // A gRPC call runs no scripts and captures nothing, so it shares no state.
+    if request.kind() == RequestKind::Grpc {
+        return None;
+    }
     if !ctx.post_response_vars_for(request).is_empty() {
         return Some(ParallelBlocker::PostResponseVars);
     }
@@ -145,14 +171,16 @@ fn parallel_blocker(
 
 /// Whether `request` checks something itself: an enabled assertion or a `test(...)` call.
 fn has_tests(request: &RequestFile) -> bool {
-    request.assertions().iter().any(|a| a.enabled())
-        || [
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ]
-        .into_iter()
-        .any(|phase| crate::js_scan::calls_test(&request.script(phase)))
+    // A gRPC call's checks do not run yet, so it never counts as tested.
+    request.kind() != RequestKind::Grpc
+        && (request.assertions().iter().any(|a| a.enabled())
+            || [
+                ScriptPhase::PreRequest,
+                ScriptPhase::PostResponse,
+                ScriptPhase::Tests,
+            ]
+            .into_iter()
+            .any(|phase| crate::js_scan::calls_test(&request.script(phase))))
 }
 
 impl RunPlan {
@@ -313,6 +341,7 @@ impl std::fmt::Debug for RunPlan {
             .field("requests", &paths)
             .field("load_errors", &self.load_errors.len())
             .field("skipped_files", &self.skipped_files.len())
+            .field("protobuf", &self.protobuf)
             .finish_non_exhaustive()
     }
 }
@@ -345,6 +374,11 @@ impl Collection {
     /// Plan a run of `target`: the root, a folder or a request file, spelled as the root is.
     /// A target that failed to load selects nothing; its error is kept in the plan.
     pub fn plan(&self, target: &Path) -> Result<RunPlan, SelectError> {
+        self.plan_with(target, &PlanOptions::new())
+    }
+
+    /// `plan` with `options`; `plan(t)` is `plan_with(t, &PlanOptions::new())`.
+    pub fn plan_with(&self, target: &Path, options: &PlanOptions) -> Result<RunPlan, SelectError> {
         let selected = self.select(target)?;
         let mut load_errors: Vec<FileError> = self
             .load_errors()
@@ -352,12 +386,13 @@ impl Collection {
             .filter(|e| affects(e.path(), target))
             .cloned()
             .collect();
-        // A session request (WebSocket, Socket.IO, MCP or gRPC) is not run and is listed as
-        // skipped, never as a load error. A loaded file whose name cannot be an item path
+        // A session request (WebSocket, Socket.IO, MCP, and gRPC unless the options keep it) is
+        // not run and is listed as skipped, never as a load error. A loaded file whose name cannot be an item path
         // (non-UTF-8, or holding `:` or `\`) is not run either, and is reported after the
         // collection's own load errors.
-        let (sessions, selected): (Vec<_>, Vec<_>) =
-            selected.into_iter().partition(|r| r.kind().is_session());
+        let (sessions, selected): (Vec<_>, Vec<_>) = (selected.into_iter()).partition(|r| {
+            r.kind().is_session() && !(options.grpc && r.kind() == RequestKind::Grpc)
+        });
         let skipped_files = sessions
             .into_iter()
             .map(|r| {
@@ -388,6 +423,11 @@ impl Collection {
             root: self.root().to_path_buf(),
             untested_dropped: 0,
             parallel: 1,
+            protobuf: if options.grpc {
+                self.file().protobuf()
+            } else {
+                ProtobufConfig::default()
+            },
         })
     }
 
@@ -413,6 +453,7 @@ impl Collection {
                 root: self.root().to_path_buf(),
                 untested_dropped: 0,
                 parallel: 1,
+                protobuf: ProtobufConfig::default(),
             };
         };
         plan.requests
@@ -2784,6 +2825,7 @@ mod tests {
             root: PathBuf::new(),
             untested_dropped: 0,
             parallel: 1,
+            protobuf: ProtobufConfig::default(),
         }
     }
 

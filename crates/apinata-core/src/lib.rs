@@ -269,7 +269,7 @@ pub use grpc::target::{
     GrpcMetadata, GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, prepare_grpc,
     prepare_grpc_connection,
 };
-pub use grpc_edit::{GrpcMessage, GrpcMethodType};
+pub use grpc_edit::{GrpcMessage, GrpcMethodType, default_grpc_messages};
 pub use header_check::{HeaderNameProblem, invalid_header_name};
 pub use header_hints::{header_description, header_names, header_values};
 pub use hidden_char::{is_hidden_char, is_variation_selector};
@@ -343,9 +343,9 @@ pub use resolve::{
 pub use response::{CookieOrigin, HOP_BODY_LIMIT, Hop, Response, SentRequest};
 pub use results_report::{ResponseDetail, ResultsReport};
 pub use runner::{
-    MAX_PARALLEL, Outcome, ParallelBlocker, ParallelError, RecheckRefused, RequestResult, RunError,
-    RunEvent, RunOptions, RunPlan, RunReport, RunStop, SelectError, StatusRule, Summary,
-    recheck_assertions, rerun_slots, run, send_one,
+    MAX_PARALLEL, Outcome, ParallelBlocker, ParallelError, PlanOptions, RecheckRefused,
+    RequestResult, RunError, RunEvent, RunOptions, RunPlan, RunReport, RunStop, SelectError,
+    StatusRule, Summary, recheck_assertions, rerun_slots, run, send_one,
 };
 pub use runtime_vars::{RuntimeVar, RuntimeVars};
 pub use schema_test::schema_test_script;

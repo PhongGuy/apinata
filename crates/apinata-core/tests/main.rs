@@ -469,6 +469,7 @@ mod runner_body_files;
 mod runner_choose;
 mod runner_fail_on_status;
 mod runner_failed;
+mod runner_grpc_plan;
 mod runner_iterations;
 mod runner_parallel;
 mod runner_parallel_plan;
