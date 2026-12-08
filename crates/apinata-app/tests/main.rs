@@ -417,6 +417,7 @@ mod locked_eyes;
 mod locked_hint;
 mod log_feed;
 mod mask_template;
+mod mcp_call;
 mod mcp_connect;
 mod mcp_log;
 mod mcp_prefs;

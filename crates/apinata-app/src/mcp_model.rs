@@ -1,19 +1,22 @@
 //! A tab's MCP session: the connect attempt with its tool listing, the pump that copies the
-//! session's events into the tab's log, the tools and selection, and the phase the badge shows.
+//! session's events into the tab's log, the tools and selection, the per-tool argument drafts
+//! with the one call in flight, and the phase the badge shows.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use apinata_core::{
     ItemPath, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions, McpServerInfo,
-    McpSession, McpTool,
+    McpSession, McpTool, NamedSecret, derived_secrets, replace_secrets,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::command::{Command, McpPrepared};
 use crate::executor;
 use crate::mcp_log::McpTabLog;
+use crate::mcp_result::{ResultBlock, result_blocks};
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
@@ -34,6 +37,27 @@ pub enum McpPhase {
     Closed,
     /// The session could not be opened, for this reason.
     Failed(String),
+}
+
+/// How the last tool call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCallOutcome {
+    /// The server answered; `is_error` marks a tool that reported its own failure.
+    Done {
+        /// The tool that was called.
+        tool: String,
+        /// Whether the tool reported a failure.
+        is_error: bool,
+        /// The result's blocks, masked.
+        blocks: Vec<ResultBlock>,
+    },
+    /// The call never got an answer: a bad draft, a timeout or a broken session.
+    Failed {
+        /// The tool that was called.
+        tool: String,
+        /// Why, masked.
+        message: String,
+    },
 }
 
 /// Why a connect attempt failed, with the URL it tried once one was resolved.
@@ -70,6 +94,10 @@ pub struct McpModel {
     selected: Option<String>,
     /// The values the connect target hides, kept to mask what tool calls bring back.
     hidden: Vec<String>,
+    /// Argument text per tool name, as typed.
+    drafts: HashMap<String, String>,
+    calling: Option<Task<()>>,
+    last_call: Option<McpCallOutcome>,
 }
 
 impl McpModel {
@@ -87,6 +115,9 @@ impl McpModel {
             tools_error: None,
             selected: None,
             hidden: Vec::new(),
+            drafts: HashMap::new(),
+            calling: None,
+            last_call: None,
         }
     }
 
@@ -136,6 +167,76 @@ impl McpModel {
         self.tools_error.as_deref()
     }
 
+    /// The argument text typed for `tool`; `{}` until set.
+    pub fn args_for(&self, tool: &str) -> String {
+        self.drafts
+            .get(tool)
+            .cloned()
+            .unwrap_or_else(|| "{}".to_owned())
+    }
+
+    /// Keeps `text` as `tool`'s argument draft.
+    pub fn set_args(&mut self, tool: &str, text: String, cx: &mut Context<Self>) {
+        if self.drafts.get(tool) != Some(&text) {
+            self.drafts.insert(tool.to_owned(), text);
+            cx.notify();
+        }
+    }
+
+    /// Whether a tool call is in flight.
+    pub fn is_calling(&self) -> bool {
+        self.calling.is_some()
+    }
+
+    /// How the last call ended.
+    pub fn last_call(&self) -> Option<&McpCallOutcome> {
+        self.last_call.as_ref()
+    }
+
+    /// Calls the selected tool with its draft; false, doing nothing, unless Open with a
+    /// tool selected and no call in flight.
+    pub fn call(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
+        let (Some(tool), Some(session)) = (self.selected.clone(), self.session.clone()) else {
+            return false;
+        };
+        if self.phase != McpPhase::Open || self.calling.is_some() {
+            return false;
+        }
+        let text = self.args_for(&tool);
+        let hidden = self.hidden.clone();
+        let attempt = self.attempt;
+        let root = root.to_path_buf();
+        self.calling = Some(cx.spawn(async move |this, cx| {
+            let call = CallJob {
+                root,
+                item,
+                session,
+                tool,
+                text,
+                hidden,
+            };
+            let Some(outcome) = run_call(&this, call, cx).await else {
+                return;
+            };
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+        }));
+        cx.notify();
+        true
+    }
+
+    /// Records a call's outcome unless the attempt it ran on has since been replaced.
+    fn finish_call(&mut self, attempt: u64, outcome: McpCallOutcome, cx: &mut Context<Self>) {
+        if attempt != self.attempt {
+            return;
+        }
+        // This runs inside the call task itself, so it is let finish rather than cancelled.
+        if let Some(task) = self.calling.take() {
+            task.detach();
+        }
+        self.last_call = Some(outcome);
+        cx.notify();
+    }
+
     /// Starts a session for `item` with a fresh log; false, doing nothing, while Connecting,
     /// Open or Closing.
     pub fn connect(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
@@ -146,6 +247,7 @@ impl McpModel {
         let attempt = self.attempt;
         self.session = None;
         self.pump = None;
+        self.calling = None;
         self.tools.clear();
         self.tools_error = None;
         self.hidden.clear();
@@ -175,12 +277,14 @@ impl McpModel {
                 // Dropping the task aborts the connect; a session that arrives later is closed.
                 self.connecting = None;
                 self.pump = None;
+                self.calling = None;
                 self.session = None;
                 self.attempt += 1;
                 self.phase = McpPhase::Idle;
                 cx.notify();
             }
             McpPhase::Open => {
+                self.calling = None;
                 self.phase = McpPhase::Closing;
                 if let Some(session) = self.session.clone() {
                     close_detached(session, cx);
@@ -324,6 +428,65 @@ async fn open_session(
             message: e.to_string(),
         }),
         Err(e) => Err(e.to_string().into()),
+    })
+}
+
+/// One tool call's inputs, taken from the model when the call starts.
+struct CallJob {
+    root: std::path::PathBuf,
+    item: ItemPath,
+    session: Arc<McpSession>,
+    tool: String,
+    text: String,
+    hidden: Vec<String>,
+}
+
+/// Resolves the draft against the item's current variables, then sends it on the tokio
+/// runtime. A draft that fails to resolve never reaches the session. Every block and message
+/// is masked with the connect target's and the arguments' hidden values. `None` when the model
+/// went away meanwhile.
+async fn run_call(
+    this: &WeakEntity<McpModel>,
+    job: CallJob,
+    cx: &mut AsyncApp,
+) -> Option<McpCallOutcome> {
+    let CallJob {
+        root,
+        item,
+        session,
+        tool,
+        text,
+        mut hidden,
+    } = job;
+    let failed = |message: String, secrets: &[NamedSecret]| McpCallOutcome::Failed {
+        tool: tool.clone(),
+        message: replace_secrets(&message, secrets),
+    };
+    let prepared = match prepare(this, &root, item, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
+    };
+    let context = this
+        .update(cx, |_, cx| {
+            settings::with_send_settings(&prepared.context, cx)
+        })
+        .ok()?;
+    let outgoing = match apinata_core::mcp_call_text(&prepared.file, &context, &tool, &text) {
+        Ok(outgoing) => outgoing,
+        Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
+    };
+    hidden.extend(outgoing.hidden().iter().cloned());
+    let secrets = derived_secrets(&hidden);
+    let work =
+        cx.update(|cx| tokio_bridge::spawn(cx, async move { session.call(&outgoing).await }));
+    Some(match work.await {
+        Ok(Ok(result)) => McpCallOutcome::Done {
+            tool: tool.clone(),
+            is_error: result.is_error,
+            blocks: result_blocks(&result, &secrets),
+        },
+        Ok(Err(e)) => failed(e.to_string(), &secrets),
+        Err(e) => failed(e.to_string(), &secrets),
     })
 }
 
