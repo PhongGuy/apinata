@@ -247,7 +247,9 @@ async fn start(
         ));
     }
 
-    // The method's shape comes from the schema, which is what the server will honour.
+    // A blank or malformed method fails here with its own fix, before the schema is asked
+    // about it; the method's shape then comes from the schema, which the server honours.
+    let call_target = prepare_grpc(file, ctx).map_err(failed)?;
     let rpc = file.grpc_method();
     let Some(kind) = schema.method_type(&rpc) else {
         return Err((
@@ -259,7 +261,6 @@ async fn start(
     if !file.assertions().is_empty() || scripted(file) {
         eprintln!("note: scripts and assertions don't run on gRPC requests yet");
     }
-    let call_target = prepare_grpc(file, ctx).map_err(failed)?;
     let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
     options = options.deadline(args.max_time.map(Duration::from_secs));
     let session = (executor.call_grpc(&call_target, options).await).map_err(|e| {

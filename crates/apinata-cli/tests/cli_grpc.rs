@@ -215,6 +215,40 @@ async fn list_works_on_an_item_with_no_method_or_a_malformed_one() {
     assert!(r.stderr.contains("nope"), "{}", r.stderr);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blank_method_says_the_request_has_none_and_exits_2() {
+    let s = grpc_server().await;
+    let dir = collection(&s.url(false), "''", &messages(&[("one", "{}")]), "");
+    let r = grpc(&dir, &[]).await;
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("error: the gRPC request has no method"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.seen.all().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_method_names_the_expected_shape_and_exits_2() {
+    let s = grpc_server().await;
+    let dir = collection(
+        &s.url(false),
+        "not-a-method",
+        &messages(&[("one", "{}")]),
+        "",
+    );
+    let r = grpc(&dir, &[]).await;
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("`not-a-method` is not a gRPC method; it reads /package.Service/Method"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.seen.all().len(), 0);
+}
+
 const TOKEN: &str = "tok-grpc-7d2e-SECRET";
 /// 32 zero bytes as base64: the key debug builds read instead of the keychain.
 const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
