@@ -1187,10 +1187,13 @@ async fn pump(
     }
 }
 
-/// Closes `session` on the tokio runtime, owned by no one.
+/// Closes `session` on the tokio runtime, owned by no one. With the runtime already gone it
+/// is killed instead, which records Closed at once so the tab never waits in Closing.
 fn close_detached(session: Arc<McpSession>, cx: &mut Context<McpModel>) {
     if tokio_bridge::is_running(cx) {
         tokio_bridge::spawn(cx, async move { session.close().await }).detach();
+    } else {
+        session.kill();
     }
 }
 
