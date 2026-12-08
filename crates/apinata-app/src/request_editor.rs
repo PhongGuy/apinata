@@ -14,6 +14,7 @@ use apinata_core::{
     RequestSettings, ScriptPhase, Snippet, Timeout, TlsVerify, VarValue, Variable, VariableSet,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -1806,6 +1807,10 @@ impl RequestEditor {
         };
         let busy = self.busy(field, cx);
         if field == Field::UrlParams && self.unit.locked(Side::Params, busy) {
+            return;
+        }
+        // A transport step is a switch like any other, so a live session holds it back too.
+        if field == Field::McpTransport && !self.transport_switchable(cx) {
             return;
         }
         let holds = |edit: &Edit| view_holds(&view, edit);
@@ -4865,8 +4870,9 @@ fn custom_settings(s: &RequestSettings) -> bool {
 }
 
 impl RequestEditor {
-    // The MCP method slot: a stdio and an HTTP segment, the shown transport highlighted. While
-    // the switch is locked the segments ignore clicks and the slot says why on hover.
+    // The MCP method slot: a stdio and an HTTP segment, the shown transport highlighted and
+    // read as the selected tab. While the switch is locked the segments ignore clicks, read as
+    // disabled, and the slot says why on hover.
     fn transport_switch(&self, cx: &mut Context<Self>) -> AnyElement {
         let shown = self
             .view(cx)
@@ -4877,6 +4883,9 @@ impl RequestEditor {
             div()
                 .id(id)
                 .test_support()
+                .role(Role::Tab)
+                .aria_label(format!("{label} transport"))
+                .aria_selected(current)
                 .flex_none()
                 .px(style::SPACE_1)
                 .rounded(cx.theme().radius)
@@ -4891,6 +4900,7 @@ impl RequestEditor {
                         }))
                 })
                 .child(label)
+                .a11y_disabled(locked)
         };
         div()
             .id("mcp-tag")

@@ -181,3 +181,95 @@ fn clicking_a_segment_switches_and_the_tag_stays(cx: &mut TestAppContext) {
     assert!(shown(cx, s.win, "mcp-tag"));
     assert!(shown(cx, s.win, "mcp-transport-http"));
 }
+
+fn undo(cx: &mut TestAppContext, s: &Started, e: &Entity<RequestEditor>) {
+    cx.update_window(s.win, |_, w, cx| e.update(cx, |e, cx| e.undo_edit(w, cx)))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn undoing_a_switch_waits_until_the_session_ends(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = mcp_collection(&server.url);
+    let s = started(cx, &col);
+    let e = tab_of(cx, &s, "tools.yml");
+    assert!(switch(cx, &e, McpTransport::Stdio));
+    assert!(switch(cx, &e, McpTransport::Http));
+    let m = cx.read(|app| e.read(app).mcp_model().clone());
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Open)
+    });
+    undo(cx, &s, &e);
+    assert_eq!(
+        mcp(cx, &s, "tools.yml").transport,
+        McpTransport::Http,
+        "undo must not flip the transport under a live session"
+    );
+    m.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Closed)
+    });
+    undo(cx, &s, &e);
+    assert_eq!(mcp(cx, &s, "tools.yml").transport, McpTransport::Stdio);
+}
+
+// The segment `id` as assistive technology reads it: role, label, selected, disabled.
+fn segment(
+    cx: &mut TestAppContext,
+    s: &Started,
+    id: &'static str,
+) -> (
+    Option<gpui_kit::Role>,
+    Option<String>,
+    Option<bool>,
+    Option<bool>,
+) {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let el = w.find(id);
+        (
+            el.role(),
+            el.label().map(str::to_owned),
+            el.selected(),
+            el.disabled(),
+        )
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_segments_read_as_tabs_with_the_shown_one_selected(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = mcp_collection(&server.url);
+    let s = started(cx, &col);
+    let e = tab_of(cx, &s, "tools.yml");
+    let tab = Some(gpui_kit::Role::Tab);
+    let http = segment(cx, &s, "mcp-transport-http");
+    let stdio = segment(cx, &s, "mcp-transport-stdio");
+    assert_eq!(
+        (http.0, http.1.as_deref(), http.2),
+        (tab, Some("HTTP transport"), Some(true))
+    );
+    assert_eq!(
+        (stdio.0, stdio.1.as_deref(), stdio.2),
+        (tab, Some("stdio transport"), Some(false))
+    );
+    assert_ne!(stdio.3, Some(true), "idle: the switch takes clicks");
+    let m = cx.read(|app| e.read(app).mcp_model().clone());
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Open)
+    });
+    assert_eq!(segment(cx, &s, "mcp-transport-stdio").3, Some(true));
+    assert_eq!(segment(cx, &s, "mcp-transport-http").3, Some(true));
+    m.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.phase() == McpPhase::Closed)
+    });
+}
