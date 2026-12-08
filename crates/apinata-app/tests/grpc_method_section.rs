@@ -198,3 +198,29 @@ fn a_proto_file_named_like_reflection_is_not_offered(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(rows, 2, "one reflection row and svc.proto");
 }
+
+#[gpui_kit::test]
+fn reconfirming_the_saved_method_without_a_schema_writes_nothing(cx: &mut TestAppContext) {
+    let f = fixture(cx, "r.yml", |v| {
+        assert_eq!(
+            v.method_type,
+            Some(GrpcMethodType::Unary),
+            "the file names its type"
+        )
+    });
+    frame(cx, f.win);
+    cx.update_window(f.win, |_, w, cx| w.click("grpc-method", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, f.win);
+    cx.update_window(f.win, |_, w, cx| {
+        w.click("grpc-method-option-/demo.Demo/Get", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let edits = f.host.read_with(cx, |h, _| h.edits.clone());
+    assert!(
+        edits.is_empty(),
+        "the saved method and its type stay: {edits:?}"
+    );
+}

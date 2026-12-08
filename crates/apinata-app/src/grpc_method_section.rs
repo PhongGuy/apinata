@@ -73,9 +73,11 @@ impl GrpcMethodSection {
                 window,
                 |this, _, event: &SelectEvent<SearchableVec<IdItem>>, _, cx| {
                     if let SelectEvent::Confirm(Some(path)) = event {
+                        // Without a kind from the schema, the saved method keeps the type it has.
                         let kind = this.model.read(cx).method_kind(path);
-                        let same = (this.view.as_ref())
-                            .is_some_and(|v| v.method == path.as_ref() && v.method_type == kind);
+                        let same = (this.view.as_ref()).is_some_and(|v| {
+                            v.method == path.as_ref() && (kind.is_none() || v.method_type == kind)
+                        });
                         if !same {
                             this.choose(path, cx);
                         }

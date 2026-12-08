@@ -2602,15 +2602,14 @@ impl RequestEditor {
         // A pick in flight is not undone by a load; the model hears the inputs either way, so
         // a proto schema compiles once the tab first sees them.
         if let Some(g) = view.grpc.as_ref() {
+            let snapshot = self.workspace.read(cx).snapshot(&root, cx);
             if !self.busy(Field::GrpcMethod, cx) && !self.busy(Field::GrpcProtoPath, cx) {
-                let snapshot = self.workspace.read(cx).snapshot(&root, cx);
                 let protos = (snapshot.as_ref())
                     .and_then(|s| s.content.collection.protobuf.as_ref())
                     .map(|p| p.proto_files.clone())
                     .unwrap_or_default();
                 (self.grpc_method).update(cx, |s, cx| s.load(g, &protos, window, cx));
             }
-            let snapshot = self.workspace.read(cx).snapshot(&root, cx);
             if let Some(inputs) = snapshot.and_then(|s| SchemaInputs::of(&s, &item)) {
                 let item = item.clone();
                 (self.grpc_model).update(cx, |m, cx| m.note_inputs(&root, item, inputs, cx));

@@ -356,7 +356,12 @@ async fn fetch(
         .ok()?;
     let source = match SchemaSource::for_item_with(&prepared.file, &prepared.protobuf, &context) {
         Ok(source) => source,
-        Err(e) => return Some(Err(e.to_string())),
+        Err(e) => {
+            let hidden = prepare_grpc_connection(&prepared.file, &context)
+                .map(|t| t.hidden_values())
+                .unwrap_or_default();
+            return Some(Err(SecretMask::new(&hidden).redact(&e.to_string())));
+        }
     };
     let file = prepared.file;
     let work = cx.update(|cx| {
