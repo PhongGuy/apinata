@@ -1,0 +1,58 @@
+[
+  {
+    "id": "protobuf-add-file",
+    "collection": "plain",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-add-import",
+    "collection": "plain",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-add-both",
+    "collection": "plain",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-edit-keeps-neighbours",
+    "collection": "full",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-disable-import",
+    "collection": "full",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-enable-import",
+    "collection": "full",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-clear-files",
+    "collection": "full",
+    "files": [
+      "opencollection.yml"
+    ]
+  },
+  {
+    "id": "protobuf-clear-all",
+    "collection": "full",
+    "files": [
+      "opencollection.yml"
+    ]
+  }
+]

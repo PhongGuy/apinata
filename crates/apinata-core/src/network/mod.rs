@@ -21,6 +21,7 @@ pub(crate) use hosts::{
     OverrideResolve, label_for, overridden, resolve_host_overrides, write_host_overrides,
 };
 pub(crate) use identity::{load_identity, read_ca};
+pub(crate) use model::CONFIG;
 pub use model::{
     CertificateKind, ClientCertificate, CollectionNetwork, CollectionProxy, ProxyAuth, ProxyConfig,
 };

@@ -443,6 +443,7 @@ mod process_env;
 mod prompt_labels;
 mod prompt_resolve;
 mod prompt_runner;
+mod protobuf_config;
 mod query_mismatch;
 mod redaction_baseline;
 mod reload_drafts;

@@ -1,0 +1,33 @@
+opencollection: 1.0.0
+
+info:
+  name: full
+config:
+  protobuf:
+    protoFiles:
+      - type: file
+        path: protos/a.proto
+    importPaths:
+      - path: vendor
+      - path: old
+  proxy:
+    inherit: true
+    config:
+      protocol: http
+      hostname: ""
+      port: ""
+      auth:
+        username: ""
+        password: ""
+      bypassProxy: ""
+  clientCertificates:
+    - domain: "*.example.com"
+      type: pem
+      certificateFilePath: certs/client.pem
+      privateKeyFilePath: certs/client.key
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git
