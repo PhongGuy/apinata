@@ -128,6 +128,26 @@ fn a_chain_of_64_files_builds_and_65_is_too_deep() {
 }
 
 #[test]
+fn a_short_path_onto_a_measured_chain_is_still_too_deep() {
+    // The 60-file chain is measured first, so the 10 files reaching it later never walk a
+    // path past 64 themselves; only the depth they add up to is over.
+    let mut files = chain(60);
+    let name = |i: usize| format!("r{i}.proto");
+    for i in 0..10 {
+        let next = if i + 1 < 10 {
+            name(i + 1)
+        } else {
+            "echo.proto".to_owned()
+        };
+        files.push(file(&name(i), &[&next]));
+    }
+    assert_eq!(
+        build(files).expect_err("too deep"),
+        GrpcSchemaError::TooDeep { max: 64 }
+    );
+}
+
+#[test]
 fn import_cycles_are_refused() {
     let e = build(vec![
         echo_file(&["a.proto"]),
@@ -347,6 +367,44 @@ fn a_map_entry_without_a_usable_key_or_value_is_refused_without_a_panic() {
 }
 
 #[test]
+fn a_map_keyed_by_an_enum_or_a_message_is_refused() {
+    use crate::common::descriptors::{echo_with_map, entry_field};
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{
+        EnumDescriptorProto, EnumValueDescriptorProto, FieldDescriptorProto,
+    };
+    let opt = Label::Optional;
+    let value = entry_field("value", 2, opt, Type::String);
+    let enum_key = FieldDescriptorProto {
+        type_name: Some(".echo.Color".into()),
+        ..entry_field("key", 1, opt, Type::Enum)
+    };
+    let message_key = FieldDescriptorProto {
+        type_name: Some(".echo.EchoRequest".into()),
+        ..entry_field("key", 1, opt, Type::Message)
+    };
+    for (kind, key) in [("enum", enum_key), ("message", message_key)] {
+        let mut echo = echo_with_map(vec![key, value.clone()]);
+        echo.enum_type.push(EnumDescriptorProto {
+            name: Some("Color".into()),
+            value: vec![EnumValueDescriptorProto {
+                name: Some("RED".into()),
+                number: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            build(vec![echo]).map(|s| s.example_json("/echo.Echo/Unary")),
+            Err(GrpcSchemaError::Descriptor {
+                message: BAD_MAP_ENTRY.into()
+            }),
+            "{kind} key"
+        );
+    }
+}
+
+#[test]
 fn service_method_and_package_names_that_are_not_identifiers_are_refused() {
     let named = |package: &str, service: &str, method: &str| {
         let mut echo = echo_file(&[]);
@@ -435,4 +493,50 @@ fn a_json_name_with_a_hidden_character_or_over_128_characters_is_refused() {
         with_json_name("text-with dash").is_ok(),
         "json_name is any visible text"
     );
+}
+
+#[test]
+fn two_different_nameless_files_are_called_unnamed() {
+    let mut other = file("", &[]);
+    other.package = Some("other".into());
+    let e = build(vec![file("", &[]), other]).expect_err("dup");
+    assert_eq!(e, GrpcSchemaError::Duplicate { file: "".into() });
+    assert_eq!(e.to_string(), "two different files are unnamed");
+}
+
+#[test]
+fn an_extension_name_with_a_hidden_character_is_refused() {
+    use prost_reflect::prost_types::descriptor_proto::ExtensionRange;
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{DescriptorProto, FieldDescriptorProto};
+    let with_extension = |name: &str| {
+        let mut f = file("ext.proto", &[]);
+        f.syntax = Some("proto2".into());
+        f.package = Some("ext".into());
+        f.message_type.push(DescriptorProto {
+            name: Some("Base".into()),
+            extension_range: vec![ExtensionRange {
+                start: Some(100),
+                end: Some(200),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        f.extension.push(FieldDescriptorProto {
+            name: Some(name.into()),
+            number: Some(100),
+            label: Some(Label::Optional as i32),
+            r#type: Some(Type::String as i32),
+            extendee: Some(".ext.Base".into()),
+            ..Default::default()
+        });
+        build(vec![f])
+    };
+    assert_eq!(
+        with_extension("x\u{202e}y").expect_err("refused"),
+        GrpcSchemaError::Descriptor {
+            message: "extension `ext.x y` has an unusable JSON name".into()
+        }
+    );
+    assert!(with_extension("ok_ext").is_ok());
 }
