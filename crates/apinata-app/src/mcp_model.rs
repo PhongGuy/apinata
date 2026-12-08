@@ -347,13 +347,51 @@ impl McpModel {
     /// Calls the selected tool with its draft; false, doing nothing, unless Open with a
     /// tool selected and no call in flight.
     pub fn call(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
-        let (Some(tool), Some(session)) = (self.selected.clone(), self.session.clone()) else {
+        let Some(tool) = self.selected.clone() else {
+            return false;
+        };
+        let text = self.args_for(&tool);
+        self.start_call(root, item, tool, text, cx)
+    }
+
+    /// Puts `arguments` in `tool`'s draft, and selects `tool` when the session listed it.
+    pub fn load_call(&mut self, tool: &str, arguments: &str, cx: &mut Context<Self>) {
+        self.set_args(tool, arguments.to_owned(), cx);
+        self.select_tool(tool, cx);
+    }
+
+    /// `load_call`, then calls `tool` with that draft even when unlisted; false, doing
+    /// nothing, unless Open with the request slot free.
+    pub fn run_saved(
+        &mut self,
+        root: &Path,
+        item: ItemPath,
+        tool: &str,
+        arguments: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.phase != McpPhase::Open || self.calling.is_some() {
+            return false;
+        }
+        self.load_call(tool, arguments, cx);
+        self.start_call(root, item, tool.to_owned(), arguments.to_owned(), cx)
+    }
+
+    // Calls `tool` with `text` over the open session, unless another request holds the slot.
+    fn start_call(
+        &mut self,
+        root: &Path,
+        item: ItemPath,
+        tool: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.session.clone() else {
             return false;
         };
         if self.phase != McpPhase::Open || self.calling.is_some() {
             return false;
         }
-        let text = self.args_for(&tool);
         let hidden = self.hidden.clone();
         let attempt = self.attempt;
         let root = root.to_path_buf();

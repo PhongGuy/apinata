@@ -115,6 +115,8 @@ pub mod live_stream;
 pub mod load_model;
 pub mod load_view;
 pub mod log_feed;
+pub mod mcp_calls;
+pub mod mcp_calls_section;
 pub mod mcp_launch;
 pub mod mcp_launch_dialog;
 pub mod mcp_launches;

@@ -1,12 +1,13 @@
 //! The MCP-only parts of a request file: how the server is launched, its settings and the saved
 //! tool calls.
 
-use crate::document::as_seq;
+use crate::document::{Fields, Origin, as_seq, write_entry};
 use crate::edit::KeyValue;
 use crate::error::EditError;
 use crate::js;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
+use std::fmt;
 use yaml_serde::Value;
 
 const DEFAULT_TIMEOUT: u64 = 10_000;
@@ -51,8 +52,9 @@ impl McpSettings {
     }
 }
 
-/// One saved tool call as the editor shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One saved tool call as the editor shows it. It remembers the YAML it was read from, so an
+/// untouched call is written back as read and a changed one keeps its unknown keys.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct McpCall {
     /// The title.
@@ -63,6 +65,7 @@ pub struct McpCall {
     pub tool: String,
     /// The arguments as written, a JSON object in text.
     pub arguments: String,
+    origin: Option<Origin>,
 }
 
 impl McpCall {
@@ -77,7 +80,41 @@ impl McpCall {
             selected: false,
             tool: tool.into(),
             arguments: arguments.into(),
+            origin: None,
         }
+    }
+
+    /// All four keys in writer order. A sparse entry's origin records the defaults it read as,
+    /// so it still counts as untouched and is written back raw.
+    fn fields(&self) -> Fields {
+        vec![
+            ("title", Some(Value::from(self.title.as_str()))),
+            ("selected", Some(Value::Bool(self.selected))),
+            ("tool", Some(Value::from(self.tool.as_str()))),
+            ("arguments", Some(Value::from(self.arguments.as_str()))),
+        ]
+    }
+}
+
+/// Compares the public fields only; where a call was read from does not matter.
+impl PartialEq for McpCall {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.title, self.selected, &self.tool, &self.arguments)
+            == (&other.title, other.selected, &other.tool, &other.arguments)
+    }
+}
+
+impl Eq for McpCall {}
+
+/// Prints the public fields only, so a read call and an equal built one look the same.
+impl fmt::Debug for McpCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpCall")
+            .field("title", &self.title)
+            .field("selected", &self.selected)
+            .field("tool", &self.tool)
+            .field("arguments", &self.arguments)
+            .finish()
     }
 }
 
@@ -157,6 +194,7 @@ impl RequestFile {
                     text(entry, "arguments"),
                 );
                 call.selected = entry.get("selected") == Some(&Value::Bool(true));
+                call.origin = Some(Origin::new(entry.clone(), call.fields()));
                 call
             })
             .collect()
@@ -238,8 +276,9 @@ impl RequestFile {
         Ok(())
     }
 
-    /// Replace `mcp.calls`, each entry written from its four fields in the reference order; an
-    /// empty slice removes the key, and an equal list writes nothing.
+    /// Replace `mcp.calls`. An untouched entry is written back as read; a changed one keeps its
+    /// unknown keys, with the four known keys in the reference order. An empty slice removes the
+    /// key, and an equal list writes nothing.
     pub fn set_mcp_calls(&mut self, calls: &[McpCall]) -> Result<(), EditError> {
         self.require_mcp("calls")?;
         if calls == self.mcp_calls() {
@@ -247,16 +286,7 @@ impl RequestFile {
         }
         let entries = calls
             .iter()
-            .map(|c| {
-                let values = [
-                    Value::from(c.title.as_str()),
-                    Value::Bool(c.selected),
-                    Value::from(c.tool.as_str()),
-                    Value::from(c.arguments.as_str()),
-                ];
-                let keys = order::MCP_CALL_ENTRY.iter().map(|k| Value::from(*k));
-                Value::Mapping(keys.zip(values).collect())
-            })
+            .map(|c| write_entry(c.origin.as_ref(), c.fields(), order::MCP_CALL_ENTRY))
             .collect();
         self.set_mcp_list("calls", entries);
         Ok(())

@@ -200,6 +200,7 @@ pub struct McpView {
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<KeyValue>,
+    pub calls: Vec<apinata_core::McpCall>,
 }
 
 /// The gRPC-only parts of a request, as the editor shows them.
@@ -804,6 +805,7 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         args: r.mcp_args(),
         cwd: r.mcp_cwd(),
         env: r.mcp_env(),
+        calls: r.mcp_calls(),
     });
     let scripts = ScriptCode::of(|p| r.script(p));
     let assertions = r.assertions();

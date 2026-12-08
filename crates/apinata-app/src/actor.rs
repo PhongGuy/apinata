@@ -2248,6 +2248,8 @@ impl Actor {
                     Edit::GrpcProtoPath(v) => {
                         r.set_grpc_proto_path(v.as_deref()).map_err(failed)?
                     }
+                    Edit::McpTransport(v) => r.set_mcp_transport(v).map_err(failed)?,
+                    Edit::McpCalls(v) => r.set_mcp_calls(&v).map_err(failed)?,
                     Edit::Variables(_)
                     | Edit::Color(_)
                     | Edit::Extends(_)

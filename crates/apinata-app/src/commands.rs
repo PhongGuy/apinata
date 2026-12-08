@@ -20,8 +20,8 @@ use crate::env_table::ENV_TABLE_CONTEXT as ENV_TABLE;
 use crate::export::ShowLastExportReport;
 use crate::history_palette::OpenHistory;
 use crate::keymap::{
-    DIALOG_CONTEXT, DiscardChanges, FocusResponse, FocusUrl, NewGraphqlRequest, NewRequest,
-    NextSection, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
+    DIALOG_CONTEXT, DiscardChanges, FocusResponse, FocusUrl, NewGraphqlRequest, NewMcpRequest,
+    NewRequest, NextSection, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
     PreviousSection, RedoActive, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
     ToggleConsole, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
@@ -315,6 +315,13 @@ pub fn registry() -> Vec<Command> {
             "New GraphQL request",
             Collection,
             shell(NewGraphqlRequest),
+            &[],
+        ),
+        command(
+            "collection.new_mcp_request",
+            "New MCP request",
+            Collection,
+            shell(NewMcpRequest),
             &[],
         ),
         command(
