@@ -89,4 +89,5 @@ async fn a_reader_that_goes_away_ends_the_run_quietly_with_exit_0() {
     assert!(first.contains("* connecting"), "{first}");
     assert_eq!(code, Some(0), "{stderr}");
     assert!(!stderr.contains("error"), "{stderr}");
+    assert!(!stderr.contains("ended:"), "{stderr}");
 }
