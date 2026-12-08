@@ -248,6 +248,22 @@ fn a_changed_sparse_call_gains_the_missing_keys_before_its_unknown_ones() {
     assert_eq!(out, want);
 }
 
+// A hand-written mapping `arguments` and a non-bool `selected` read as defaults; an edit to
+// another field of the same entry, or to a sibling, keeps both nodes as written.
+#[test]
+fn an_edit_keeps_fields_it_did_not_change_as_written() {
+    let text = BASE.to_owned()
+        + "  calls:\n    - title: a\n      selected: yes\n      tool: add\n      arguments:\n        a: 1\n    - title: b\n      selected: 1\n      tool: list\n      arguments:\n        - x\n";
+    let (_d, r) = loaded(&text);
+    let mut calls = r.mcp_calls();
+    calls[0].title = "sum".into();
+    calls[1].selected = true;
+    let out = edited(&text, |r| r.set_mcp_calls(&calls).expect("calls"));
+    let want = BASE.to_owned()
+        + "  calls:\n    - title: sum\n      selected: yes\n      tool: add\n      arguments:\n        a: 1\n    - title: b\n      selected: true\n      tool: list\n      arguments:\n        - x\n";
+    assert_eq!(out, want);
+}
+
 #[test]
 fn an_equal_list_leaves_the_file_clean() {
     let (_d, mut r) = loaded(&two());
