@@ -420,6 +420,7 @@ mod mask_template;
 mod mcp_call;
 mod mcp_connect;
 mod mcp_log;
+mod mcp_pane;
 mod mcp_prefs;
 mod menu_focus;
 mod menu_hints;

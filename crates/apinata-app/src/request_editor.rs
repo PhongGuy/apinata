@@ -153,6 +153,14 @@ const WS_SECTIONS: [Section; 6] = [
     Section::Settings,
 ];
 
+// The sections an MCP request shows: what its HTTP connection carries, and nothing it sends.
+const MCP_SECTIONS: [Section; 4] = [
+    Section::Headers,
+    Section::Auth,
+    Section::Vars,
+    Section::Docs,
+];
+
 // One section id per variant, so each tab keeps its id and focus marker whatever strip it is in.
 const SECTION_IDS: usize = Section::Messages as usize + 1;
 
@@ -190,6 +198,7 @@ impl Section {
     pub fn for_kind(kind: RequestKind) -> &'static [Section] {
         match kind {
             RequestKind::Websocket => &WS_SECTIONS,
+            RequestKind::Mcp => &MCP_SECTIONS,
             _ => &Section::ALL,
         }
     }
@@ -203,11 +212,12 @@ impl Section {
     }
 
     /// The section a new editor opens on: a GraphQL request's query, a WebSocket request's
-    /// messages, otherwise its params.
+    /// messages, an MCP request's headers, otherwise its params.
     pub fn first_for(kind: RequestKind) -> Section {
         match kind {
             RequestKind::Graphql => Section::Body,
             RequestKind::Websocket => Section::Messages,
+            RequestKind::Mcp => Section::Headers,
             _ => Section::Params,
         }
     }
@@ -753,7 +763,7 @@ impl RequestEditor {
                 &response_body,
                 window,
                 |this, _, e: &crate::body_view::SchemaTest, window, cx| {
-                    if this.kind(cx) == RequestKind::Websocket {
+                    if this.kind(cx).is_session() {
                         return;
                     }
                     let tests = this.script.read(cx).code(ScriptPhase::Tests).cloned();
@@ -1015,9 +1025,11 @@ impl RequestEditor {
 
     // Sends as `send` does; a sign-in dialog the send opens hands focus to `opener` on closing.
     fn send_from(&mut self, opener: Option<WeakFocusHandle>, cx: &mut Context<Self>) {
-        if self.kind(cx) == RequestKind::Websocket {
-            self.ws_send_from(cx);
-            return;
+        // A session kind never sends a plain HTTP request; only a WebSocket sends a message.
+        match self.kind(cx) {
+            RequestKind::Websocket => return self.ws_send_from(cx),
+            kind if kind.is_session() => return,
+            _ => {}
         }
         // A hover card left open would sit over the response that is about to arrive.
         self.graphql.update(cx, |g, cx| g.close_hovers(cx));
@@ -1046,6 +1058,9 @@ impl RequestEditor {
             if idle && let Some((root, item)) = self.target(cx) {
                 self.ws_model.update(cx, |m, cx| m.connect(&root, item, cx));
             }
+            return;
+        }
+        if self.kind(cx).is_session() {
             return;
         }
         if !self.send_model.read(cx).is_sending() {
@@ -1306,7 +1321,7 @@ impl RequestEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.kind(cx) == RequestKind::Websocket {
+        if self.kind(cx).is_session() {
             return false;
         }
         let view = self.script.clone();
@@ -2988,8 +3003,8 @@ impl Render for RequestEditor {
         };
         // Until the tab first sends or restores a result, the response is a strip beside a
         // full request column, with no resizable group.
-        let websocket = self.kind(cx) == RequestKind::Websocket;
-        if !websocket && !self.send_model.read(cx).ever_shown() {
+        let kind = self.kind(cx);
+        if !kind.is_session() && !self.send_model.read(cx).ever_shown() {
             self.applied_ratio = None;
             // Side by side the strip takes the request column's top ring room, so both panes
             // start on one line.
@@ -3027,9 +3042,11 @@ impl Render for RequestEditor {
             .test_support()
             .size_full()
             .ring_room(RingSides::TOP)
-            .map(|d| match websocket {
-                true => d.child(ui::cached(&self.ws_log)),
-                false => d.child(ui::cached(&self.response)),
+            // An MCP tab has no HTTP response to show, so its pane stays empty.
+            .map(|d| match kind {
+                RequestKind::Websocket => d.child(ui::cached(&self.ws_log)),
+                RequestKind::Mcp => d,
+                _ => d.child(ui::cached(&self.response)),
             });
         root.child(
             div().flex_1().min_h_0().min_w_0().child(
@@ -3107,7 +3124,12 @@ impl RequestEditor {
                 Some(crumbs) => self.breadcrumb(crumbs, window, cx),
                 None => Empty.into_any_element(),
             },
-            ChromePart::Method if self.kind(cx) == RequestKind::Websocket => ws_tag(cx),
+            ChromePart::Method if self.kind(cx) == RequestKind::Websocket => {
+                kind_tag("ws-tag", "WS", cx)
+            }
+            ChromePart::Method if self.kind(cx) == RequestKind::Mcp => {
+                kind_tag("mcp-tag", "MCP", cx)
+            }
             ChromePart::Method if !self.custom_open => div()
                 .w_full()
                 .child(
@@ -3161,9 +3183,11 @@ impl RequestEditor {
                     .children(unverified)
                     .children(badge)
                     .children(lead)
-                    // A WebSocket request connects instead of sending and has no code to generate.
+                    // A WebSocket request connects instead of sending and has no code to generate;
+                    // an MCP request has neither in this slot.
                     .map(|d| match self.kind(cx) {
                         RequestKind::Websocket => d.child(self.ws_connect_button(window, cx)),
+                        RequestKind::Mcp => d,
                         _ => d
                             .child(self.send_button(window, cx))
                             .child(self.generate_code_button(cx)),
@@ -4264,7 +4288,7 @@ impl RequestEditor {
     pub fn focus_response(&self, window: &mut Window, cx: &mut App) {
         // Before the first send the pane is a bare strip with nothing to focus, so focus stays
         // where it was.
-        if self.kind(cx) == RequestKind::Websocket || !self.send_model.read(cx).ever_shown() {
+        if self.kind(cx).is_session() || !self.send_model.read(cx).ever_shown() {
             return;
         }
         self.response
@@ -4323,7 +4347,8 @@ impl RequestEditor {
     // Each section sits in a wrapper whose id scopes the ids of its controls; Vars heads its
     // table Pre-request and adds the Post-response block under it.
     fn section_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let websocket = self.kind(cx) == RequestKind::Websocket;
+        // MCP, like WebSocket, has no HTTP settings and no post-response variables.
+        let session = self.kind(cx).is_session();
         let (id, view): (&'static str, AnyView) = match self.section {
             Section::Params => {
                 return div()
@@ -4347,8 +4372,8 @@ impl RequestEditor {
                     .children(self.content_type_notice(cx))
                     .child(self.headers.clone())
                     .child(self.inherited_headers.clone())
-                    // The default-header switches write an HTTP setting a WebSocket file lacks.
-                    .when(!websocket, |d| {
+                    // The default-header switches write an HTTP setting a session file lacks.
+                    .when(!session, |d| {
                         d.child(div().mt(style::SPACE_3).child(self.default_headers.clone()))
                     })
                     .into_any_element();
@@ -4358,7 +4383,9 @@ impl RequestEditor {
             Section::Script => ("script", self.script.clone().into()),
             Section::Assertions => ("assertions", self.assertions.clone().into()),
             Section::Docs => ("docs", self.docs.clone().into()),
-            Section::Settings if websocket => ("settings", self.ws_settings.clone().into()),
+            Section::Settings if self.kind(cx) == RequestKind::Websocket => {
+                ("settings", self.ws_settings.clone().into())
+            }
             Section::Settings => ("settings", self.settings.clone().into()),
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
         };
@@ -4377,8 +4404,8 @@ impl RequestEditor {
             .when(fills, |d| d.flex().flex_col().flex_1())
             .children(notice)
             .child(view);
-        // Core refuses post-response variables on a WebSocket request, so it shows none.
-        if self.section != Section::Vars || websocket {
+        // A session request has no response step to set post-response variables from.
+        if self.section != Section::Vars || session {
             return body.into_any_element();
         }
         v_flex()
@@ -4419,10 +4446,10 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || s.disable_cookies
 }
 
-// The method slot of a WebSocket request: a fixed tag, since it has no method to pick.
-fn ws_tag(cx: &App) -> AnyElement {
+// The method slot of a session request: a fixed tag, since it has no method to pick.
+fn kind_tag(id: &'static str, label: &'static str, cx: &App) -> AnyElement {
     div()
-        .id("ws-tag")
+        .id(id)
         .test_support()
         .w_full()
         .h(style::ROW_HEIGHT)
@@ -4430,8 +4457,8 @@ fn ws_tag(cx: &App) -> AnyElement {
         .items_center()
         .px(style::SPACE_2)
         .font_family(cx.theme().mono_font_family.clone())
-        .text_color(ui::method_class("WS").color(cx))
-        .child("WS")
+        .text_color(ui::method_class(label).color(cx))
+        .child(label)
         .into_any_element()
 }
 
