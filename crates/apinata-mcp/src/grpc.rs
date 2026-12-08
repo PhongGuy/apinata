@@ -4,6 +4,7 @@
 //! turns each batch of the session's events into scrubbed event docs and counters.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use apinata_core::{
     GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind, GrpcMethodType, GrpcSession, RequestFile,
@@ -13,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::redact::Redactor;
-use crate::ws::stamp;
+use crate::ws::{in_range, stamp};
 
 /// Arguments of `grpc_call`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -26,38 +27,101 @@ pub(crate) struct GrpcCallArgs {
     /// Variables that override every other source for this call.
     #[serde(default)]
     pub vars: BTreeMap<String, String>,
+    /// Titles of saved messages to send, in this order.
+    pub messages: Option<Vec<String>>,
+    /// Message JSON texts to send after the titled ones.
+    #[serde(default)]
+    pub data: Vec<String>,
+    /// The call's deadline in milliseconds (30000 when absent).
+    #[schemars(range(min = 1, max = 60000))]
+    pub max_ms: Option<u64>,
+}
+
+/// `max_ms` as a duration, refused outside 1 to 60000.
+pub(crate) fn deadline(args: &GrpcCallArgs) -> Result<Duration, String> {
+    in_range("max_ms", args.max_ms, 30_000, 60_000).map(Duration::from_millis)
 }
 
 /// One message to send: a saved message by index, or JSON text.
 pub(crate) enum Outgoing {
     Saved(usize),
-    // Built once the `data` argument exists.
-    #[allow(dead_code)]
     Data(String),
 }
 
-/// The default choice: the saved messages that are not blank, in file order, all of them for
-/// a method that streams its input and only the first otherwise. Nothing to send is an error.
-pub(crate) fn chosen(file: &RequestFile, kind: GrpcMethodType) -> Result<Vec<Outgoing>, String> {
+/// The messages the caller named: each title's saved message (even a blank one), then each
+/// `data` text. `None` when neither argument was given; an unknown title is an error.
+pub(crate) fn named(
+    file: &RequestFile,
+    args: &GrpcCallArgs,
+) -> Result<Option<Vec<Outgoing>>, String> {
+    if args.messages.is_none() && args.data.is_empty() {
+        return Ok(None);
+    }
+    let saved = file.grpc_messages();
+    let titles = args.messages.as_deref().unwrap_or_default();
+    let mut chosen = Vec::with_capacity(titles.len() + args.data.len());
+    for title in titles {
+        let Some(index) = saved.iter().position(|m| &m.title == title) else {
+            // An untitled message cannot be named, so it is left out of the list.
+            let known: Vec<String> = (saved.iter())
+                .filter(|m| !m.title.is_empty())
+                .map(|m| format!("`{}`", m.title))
+                .collect();
+            let known = if known.is_empty() {
+                "this request has no titled messages".to_owned()
+            } else {
+                format!("the titles are {}", known.join(", "))
+            };
+            return Err(format!(
+                "no message titled `{title}`; {known}; nothing was sent"
+            ));
+        };
+        chosen.push(Outgoing::Saved(index));
+    }
+    chosen.extend(args.data.iter().cloned().map(Outgoing::Data));
+    Ok(Some(chosen))
+}
+
+/// What `rpc` sends: the named messages, or by default the saved messages that are not
+/// blank, in file order, all of them for a method that streams its input and only the first
+/// otherwise. Nothing to send, or more than one message for a single-message method, is an
+/// error.
+pub(crate) fn chosen(
+    file: &RequestFile,
+    args: &GrpcCallArgs,
+    rpc: &str,
+    kind: GrpcMethodType,
+) -> Result<Vec<Outgoing>, String> {
     let streams_in = matches!(
         kind,
         GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming
     );
-    let saved = file.grpc_messages();
-    let filled = (saved.iter().enumerate())
-        .filter(|(_, m)| !m.message.trim().is_empty())
-        .map(|(i, _)| Outgoing::Saved(i));
-    let chosen: Vec<Outgoing> = if streams_in {
-        filled.collect()
-    } else {
-        filled.take(1).collect()
+    let chosen = match named(file, args)? {
+        Some(chosen) => chosen,
+        None => {
+            let saved = file.grpc_messages();
+            let filled = (saved.iter().enumerate())
+                .filter(|(_, m)| !m.message.trim().is_empty())
+                .map(|(i, _)| Outgoing::Saved(i));
+            if streams_in {
+                filled.collect()
+            } else {
+                filled.take(1).collect()
+            }
+        }
     };
     if chosen.is_empty() {
         return Err(
             "this request has no messages to send (blank saved messages are skipped); \
-             nothing was sent"
+             pass data; nothing was sent"
                 .to_owned(),
         );
+    }
+    if !streams_in && chosen.len() > 1 {
+        let (kind, n) = (kind.as_str(), chosen.len());
+        return Err(format!(
+            "{rpc} is a {kind} method and takes one message; {n} were chosen; nothing was sent"
+        ));
     }
     Ok(chosen)
 }

@@ -1345,6 +1345,9 @@ impl ApinataServer {
         self.trust.refresh();
         let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
         self.learn(target.hidden_values());
+        // Argument mistakes are refused before any token fetch or reflection reaches a host.
+        let deadline = grpc::deadline(&args).map_err(fail)?;
+        grpc::named(&file, &args).map_err(fail)?;
 
         // The token is made ready first, so reflection carries it; schema loading never
         // fetches one. A client cancel fires core's handle, which stops a fetch in flight.
@@ -1378,12 +1381,12 @@ impl ApinataServer {
             let unknown = GrpcError::UnknownMethod { method: rpc };
             return Err(fail(format!("{unknown}; nothing was sent")));
         };
-        let chosen = grpc::chosen(&file, kind).map_err(fail)?;
+        let chosen = grpc::chosen(&file, &args, &rpc, kind).map_err(fail)?;
         let call_target = prepare_grpc(&file, &ctx).map_err(resolve_failed)?;
         self.learn(call_target.hidden_values());
         let grpc_options = GrpcOptions::new(schema)
             .authorize(AuthorizeOptions::new())
-            .deadline(Some(Duration::from_secs(30)))
+            .deadline(Some(deadline))
             .cancel_handle(cancel.clone());
         let session = self
             .exec
