@@ -78,6 +78,27 @@ async fn a_bad_upstream_is_refused() {
 }
 
 #[tokio::test]
+async fn a_refused_upstream_does_not_repeat_its_password() {
+    for url in [
+        "https://user:S3cr3t-pw@0.0.0.0",
+        "https://user:S3cr3t-pw@a.test/?q=1",
+        "ftp://user:S3cr3t-pw@a.test",
+        "https://user:S3cr3t-pw@a b",
+    ] {
+        let err = capture::start(CaptureOptions::new().port(0).upstream(url), |_| {})
+            .await
+            .err()
+            .expect("refused");
+        let text = err.to_string();
+        assert!(!text.contains("S3cr3t-pw"), "{url}: {text}");
+        assert!(
+            text.contains("a.test") || text.contains("0.0.0.0") || text.contains("a b"),
+            "{url}: host kept: {text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn forward_mode_tells_an_origin_form_client_how_to_use_it() {
     let r = run(CaptureOptions::new()).await;
     let reply = raw(
