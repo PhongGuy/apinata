@@ -171,10 +171,17 @@ impl WsSession {
         };
         if !matches!(end, WsEnd::Closed { .. }) {
             self.close().await;
-            // Only why the session ended matters now, ending at its Closed event.
+            // Only why the session ended matters now, plus any ack outcome, ending at its Closed event.
             let mut tail = self.events_since(next);
-            tail.events
-                .retain(|e| matches!(e.kind, WsEventKind::Closed { .. } | WsEventKind::Error));
+            tail.events.retain(|e| {
+                matches!(
+                    e.kind,
+                    WsEventKind::Closed { .. }
+                        | WsEventKind::Error
+                        | WsEventKind::AckTimedOut { .. }
+                        | WsEventKind::AckUnanswered { .. }
+                )
+            });
             if let Some(i) = tail
                 .events
                 .iter()
