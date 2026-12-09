@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ClosedBy, ContextOptions, RequestFile, RequestKind, ScriptPhase, VarContext, WsEnd, WsError,
-    WsOptions, WsSession, WsStops, derived_secrets, prepare_ws, replace_secrets,
+    ClosedBy, ContextOptions, ExecError, RequestFile, RequestKind, ScriptPhase, VarContext, WsEnd,
+    WsError, WsOptions, WsSession, WsStops, derived_secrets, prepare_ws, replace_secrets,
 };
 
 use crate::import::secret_store;
@@ -184,6 +184,28 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     let ws_target = prepare_ws(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
+    let send =
+        async |session: &WsSession| send_all(session, &chosen, &args.text, &target.ctx).await;
+    drive(
+        &runtime,
+        executor.connect_ws(&ws_target, WsOptions::new()),
+        ws_target.request().sensitive_values(),
+        send,
+        stops(args.count, args.idle, args.max_time, args.follow),
+        args.json,
+    )
+}
+
+/// Connects, sends and prints a session until it ends, with Ctrl+C watched throughout; the exit
+/// code, or the handshake error masked with every `hidden` value.
+pub(crate) fn drive(
+    runtime: &tokio::runtime::Runtime,
+    connect: impl Future<Output = Result<WsSession, ExecError>>,
+    hidden: &[String],
+    send: impl AsyncFnOnce(&WsSession),
+    stops: WsStops,
+    json: bool,
+) -> Result<u8, Failure> {
     runtime.block_on(async {
         // Ctrl+C is watched from before the handshake: its first poll in the select below
         // installs the handler, so an interrupt at any point ends with 130 and a polite close.
@@ -194,7 +216,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         let connected = tokio::select! {
             biased;
             () = &mut interrupted => None,
-            r = executor.connect_ws(&ws_target, WsOptions::new()) => Some(r),
+            r = connect => Some(r),
         };
         let Some(connected) = connected else {
             eprintln!("ended: interrupted (0 received)");
@@ -202,20 +224,21 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         };
         // Session events are masked in core; only a handshake error needs hiding here.
         let session = connected.map_err(|e| {
-            let secrets = derived_secrets(ws_target.request().sensitive_values());
             let line = e.hinted_line().unwrap_or_else(|| e.to_string());
-            (EXIT_FAILED, replace_secrets(&line, &secrets))
+            (
+                EXIT_FAILED,
+                replace_secrets(&line, &derived_secrets(hidden)),
+            )
         })?;
         // Sends share the Ctrl+C watch; an interrupt there hands collect a cancel that is
         // already due, so it closes politely and reports what arrived so far.
         let sent_all = tokio::select! {
             biased;
             () = &mut interrupted => false,
-            () = send_all(&session, &chosen, &args.text, &target.ctx) => true,
+            () = send(&session) => true,
         };
-        let mut printer = Printer::new(args.json);
+        let mut printer = Printer::new(json);
         let sink = |b: &_| printer.batch(b);
-        let stops = stops(args.count, args.idle, args.max_time, args.follow);
         let end = if sent_all {
             session.collect(stops, sink, &mut interrupted).await
         } else {

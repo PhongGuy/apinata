@@ -43,13 +43,14 @@ async fn the_real_server_opens_connects_welcomes_and_refuses_a_bad_token() {
     ws.send(Message::text(auth)).await.expect("connect");
     let connected = text(&mut ws).await;
     assert!(connected.starts_with("40/chat,{\"sid\":"), "{connected}");
+    // An emit sent as soon as the connect is acknowledged is still answered after the welcome.
+    ws.send(Message::text("42/chat,7[\"ack me\",{\"n\":1}]"))
+        .await
+        .expect("emit");
     assert_eq!(
         text(&mut ws).await,
         format!("42/chat,[\"welcome\",{{\"token\":\"{CHAT_TOKEN}\"}}]")
     );
-    ws.send(Message::text("42/chat,7[\"ack me\",{\"n\":1}]"))
-        .await
-        .expect("emit");
     assert_eq!(text(&mut ws).await, "43/chat,7[{\"n\":1}]");
 
     let mut refused = raw(server.port).await.expect("upgrade");

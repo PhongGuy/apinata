@@ -17,7 +17,8 @@ pub struct WsStops {
     /// Stop after this many received messages or events.
     pub count: Option<usize>,
     /// Stop after this long without a received message or event, held while a Socket.IO
-    /// ack is pending.
+    /// ack is pending. Pair it with `max`: an `Ack` row the event log drops never releases
+    /// the hold, so idle alone would then wait until the session closes.
     pub idle: Option<Duration>,
     /// Stop after this long in total.
     pub max: Option<Duration>,
@@ -35,7 +36,8 @@ impl WsStops {
         self
     }
 
-    /// Stop after `gap` without a received message.
+    /// Stop after `gap` without a received message; pair it with [`WsStops::max()`], as the
+    /// `idle` field says.
     pub fn idle(mut self, gap: Duration) -> WsStops {
         self.idle = Some(gap);
         self
