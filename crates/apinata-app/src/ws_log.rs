@@ -211,7 +211,8 @@ pub struct WsRow {
     pub size: String,
     /// Whether the data was cut before it reached the log.
     pub truncated: bool,
-    /// Whether the row reports a failure: an error, a refused connect, a missing ack, or an error disconnect.
+    /// Whether the row reports a failure: an error, a refused connect, a missing ack, or an error
+    /// disconnect.
     pub error: bool,
 }
 
