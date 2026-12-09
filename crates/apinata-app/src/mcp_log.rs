@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use apinata_core::{McpBatch, McpDirection, McpEvent, McpEventKind};
 
-use crate::body_text::format_size;
+use crate::body_text::{beautify_json, format_size};
 use crate::log_feed::clock_label;
 use crate::ws_log::{LOG_BYTES, LOG_EVENTS, WsRow, preview};
 
@@ -112,6 +112,11 @@ pub fn mcp_row(event: &McpEvent) -> WsRow {
         size,
         truncated: event.truncated,
     }
+}
+
+/// The full text of `event` for an expanded row: its data, pretty-printed when it is JSON.
+pub fn mcp_expanded(event: &McpEvent) -> String {
+    beautify_json(&event.data).unwrap_or_else(|_| event.data.clone())
 }
 
 fn label(kind: &McpEventKind) -> String {

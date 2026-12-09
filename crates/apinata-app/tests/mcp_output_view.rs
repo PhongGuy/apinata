@@ -345,3 +345,110 @@ fn turning_wrap_off_shrinks_a_wrapped_block_and_it_stays_put(cx: &mut TestAppCon
         one_line
     );
 }
+
+// The text an expanded log row shows for `ix`: the event's data, pretty-printed when JSON.
+fn full_text(cx: &mut TestAppContext, m: &Entity<McpModel>, ix: usize) -> String {
+    m.read_with(cx, |m, _| {
+        let data = m.log().events().nth(ix).expect("event").data.clone();
+        apinata_app::body_text::beautify_json(&data).unwrap_or(data)
+    })
+}
+
+#[gpui_kit::test]
+fn a_log_row_expands_to_its_full_text_and_closes_again(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup_at(cx, None);
+    let (m, out) = parts(cx, &s, tab);
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.tools().is_empty()));
+    out.update(cx, |o, cx| o.show_log(true, cx));
+    // The log follows its end, so the newest JSON body wider than any row is in view.
+    let ix = m.read_with(cx, |m, _| {
+        (m.log().events().collect::<Vec<_>>())
+            .iter()
+            .rposition(|e| e.data.len() > 80)
+            .expect("a long event")
+    });
+    assert!(!shown(cx, s.win, ("mcp-row-body", ix)));
+    click(cx, s.win, ("mcp-row", ix));
+    assert_eq!(
+        label(cx, s.win, ("mcp-row-body", ix)),
+        Some(full_text(cx, &m, ix))
+    );
+    click(cx, s.win, ("mcp-row", ix));
+    assert!(!shown(cx, s.win, ("mcp-row-body", ix)));
+}
+
+// A space, slash and plus, so the URL carries it encoded and the header carries it raw.
+const BADGE_SECRET: &str = "Badge S3cret/41+qrs";
+
+#[gpui_kit::test]
+fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    let server = handle.block_on(wiremock::MockServer::start());
+    let refusal = format!(
+        "the credentials {BADGE_SECRET} were refused by this server, so no session was opened"
+    );
+    handle.block_on(
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(400).set_body_string(refusal))
+            .mount(&server),
+    );
+    let item = format!(
+        "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"{}/mcp?key={{{{token}}}}\"\n  headers:\n    - name: x-key\n      value: \"{{{{token}}}}\"\n  auth: inherit\n\nsettings:\n  timeout: 10000\n",
+        server.uri()
+    );
+    let dev = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("tools.yml", &item),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let store = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&store, &c.secret_key("dev", "token"), BADGE_SECRET).unwrap();
+    let s = started_with_store(cx, &col, std::sync::Arc::new(store));
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.select_environment(&root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let tab =
+        s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("tools.yml"), true, cx))
+            .expect("opens");
+    frame(cx, s.win);
+    let (m, out) = parts(cx, &s, tab);
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| out.read_with(cx, |o, _| o.showing_log()));
+    let reason = m.read_with(cx, |m, _| match m.phase() {
+        apinata_app::mcp_model::McpPhase::Failed(reason) => reason.clone(),
+        other => panic!("{other:?}"),
+    });
+    assert!(reason.contains("[redacted]"), "{reason}");
+    let badge = label(cx, s.win, "mcp-badge").unwrap_or_default();
+    assert!(badge.ends_with('…'), "the badge cuts a long error: {badge}");
+
+    // Hovering the cut badge shows the whole error, as masked as the session made it.
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.hover("mcp-badge", cx))
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    let tip = label(cx, s.win, "mcp-badge-tooltip").expect("the badge has a tooltip");
+    assert_eq!(tip, reason);
+    assert!(!tip.contains(BADGE_SECRET), "{tip}");
+
+    // Every expanded log row, the masked URL and the error alike, keeps the secret hidden.
+    let rows = m.read_with(cx, |m, _| m.log().events().len());
+    assert!(rows >= 2, "the attempt and its error are logged");
+    for ix in 0..rows {
+        click(cx, s.win, ("mcp-row", ix));
+        let body = label(cx, s.win, ("mcp-row-body", ix)).expect("expanded");
+        assert_eq!(body, full_text(cx, &m, ix));
+        assert!(!body.contains(BADGE_SECRET), "{body}");
+        assert!(!body.contains("S3cret"), "{body}");
+    }
+    let error = label(cx, s.win, ("mcp-row-body", rows - 1)).unwrap_or_default();
+    assert!(error.contains("[redacted]"), "{error}");
+}
