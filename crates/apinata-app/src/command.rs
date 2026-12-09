@@ -59,6 +59,16 @@ pub enum Field {
     WsSettings,
     /// A WebSocket request's saved messages, as one list.
     WsMessages,
+    /// A Socket.IO request's namespace.
+    SioNamespace,
+    /// A Socket.IO request's Engine.IO path.
+    SioPath,
+    /// A Socket.IO request's connect auth payload.
+    SioConnectAuth,
+    /// A Socket.IO request's timeout and keep-alive interval.
+    SioSettings,
+    /// A Socket.IO request's saved events, as one list.
+    SioMessages,
     /// A stdio MCP request's command.
     McpCommand,
     /// A stdio MCP request's arguments.
@@ -114,6 +124,16 @@ pub enum Edit {
     WsSettings(apinata_core::WsSettings),
     /// A WebSocket request's whole message list, so undo restores it as one value.
     WsMessages(Vec<apinata_core::WsMessage>),
+    /// A Socket.IO request's namespace.
+    SioNamespace(String),
+    /// A Socket.IO request's Engine.IO path.
+    SioPath(String),
+    /// A Socket.IO request's connect auth payload; `None` removes it.
+    SioConnectAuth(Option<String>),
+    /// A Socket.IO request's settings.
+    SioSettings(apinata_core::SioSettings),
+    /// A Socket.IO request's whole event list, so undo restores it as one value.
+    SioMessages(Vec<apinata_core::SioMessage>),
     /// A stdio MCP request's command.
     McpCommand(String),
     /// A stdio MCP request's whole argument list.
@@ -244,6 +264,11 @@ impl Edit {
             Edit::Tags(_) => Field::Tags,
             Edit::WsSettings(_) => Field::WsSettings,
             Edit::WsMessages(_) => Field::WsMessages,
+            Edit::SioNamespace(_) => Field::SioNamespace,
+            Edit::SioPath(_) => Field::SioPath,
+            Edit::SioConnectAuth(_) => Field::SioConnectAuth,
+            Edit::SioSettings(_) => Field::SioSettings,
+            Edit::SioMessages(_) => Field::SioMessages,
             Edit::McpCommand(_) => Field::McpCommand,
             Edit::McpArgs(_) => Field::McpArgs,
             Edit::McpCwd(_) => Field::McpCwd,
@@ -556,6 +581,15 @@ pub enum Command {
     /// context failure's text.
     WsPrepare {
         /// The WebSocket request.
+        item: ItemPath,
+        /// Where the result goes.
+        reply: async_channel::Sender<Result<WsPrepared, String>>,
+    },
+    /// Hand a Socket.IO tab its current draft and variable context. Refused with "no request
+    /// at <item>" when absent, "<item> is not a Socket.IO request" for another kind, or the
+    /// context failure's text.
+    SioPrepare {
+        /// The Socket.IO request.
         item: ItemPath,
         /// Where the result goes.
         reply: async_channel::Sender<Result<WsPrepared, String>>,

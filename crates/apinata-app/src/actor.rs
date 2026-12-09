@@ -503,6 +503,10 @@ impl Actor {
                 let _ = reply.try_send(self.plan(&item));
                 Ok(())
             }
+            Command::SioPrepare { item, reply } => {
+                let _ = reply.try_send(self.sio_prepare(&item));
+                Ok(())
+            }
             Command::WsPrepare { item, reply } => {
                 let _ = reply.try_send(self.ws_prepare(&item));
                 Ok(())
@@ -781,6 +785,18 @@ impl Actor {
         Ok(WsPrepared { file, context })
     }
 
+    /// The draft of the Socket.IO request at `item` with its context, read directly as for
+    /// WebSocket; the kind check is exact so no other kind reaches a Socket.IO session.
+    fn sio_prepare(&mut self, item: &ItemPath) -> Result<WsPrepared, String> {
+        let file = (self.collection.request(item).cloned())
+            .ok_or_else(|| format!("no request at {item}"))?;
+        if file.kind() != apinata_core::RequestKind::SocketIo {
+            return Err(format!("{item} is not a Socket.IO request"));
+        }
+        let context = self.draft_context(Some(item)).map_err(|e| e.to_string())?;
+        Ok(WsPrepared { file, context })
+    }
+
     /// The draft of the MCP request at `item` with its context, read directly as for WebSocket.
     fn mcp_prepare(&mut self, item: &ItemPath) -> Result<McpPrepared, String> {
         let file = (self.collection.request(item).cloned())
@@ -1006,6 +1022,10 @@ impl Actor {
                 reply,
             },
             Command::WsPrepare { item, reply } => Command::WsPrepare {
+                item: p(item),
+                reply,
+            },
+            Command::SioPrepare { item, reply } => Command::SioPrepare {
                 item: p(item),
                 reply,
             },
@@ -2237,6 +2257,13 @@ impl Actor {
                     Edit::Tags(v) => r.set_tags(v),
                     Edit::WsSettings(v) => r.set_ws_settings(v).map_err(failed)?,
                     Edit::WsMessages(v) => r.set_ws_messages(&v).map_err(failed)?,
+                    Edit::SioNamespace(v) => r.set_sio_namespace(&v).map_err(failed)?,
+                    Edit::SioPath(v) => r.set_sio_path(&v).map_err(failed)?,
+                    Edit::SioConnectAuth(v) => {
+                        r.set_sio_connect_auth(v.as_deref()).map_err(failed)?
+                    }
+                    Edit::SioSettings(v) => r.set_sio_settings(v).map_err(failed)?,
+                    Edit::SioMessages(v) => r.set_sio_messages(&v).map_err(failed)?,
                     Edit::McpCommand(v) => r.set_mcp_command(&v).map_err(failed)?,
                     Edit::McpArgs(v) => r.set_mcp_args(&v).map_err(failed)?,
                     Edit::McpCwd(v) => r.set_mcp_cwd(v.as_deref()).map_err(failed)?,
@@ -2742,6 +2769,7 @@ fn shapes_context(command: &Command) -> bool {
         Command::DiscardStale(_)
         | Command::Plan { .. }
         | Command::WsPrepare { .. }
+        | Command::SioPrepare { .. }
         | Command::McpPrepare { .. }
         | Command::GrpcPrepare { .. }
         | Command::PlanSaved { .. }

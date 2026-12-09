@@ -70,6 +70,8 @@ tonic-reflection = { workspace = true, features = ["server"] }
 prost = { workspace = true, features = ["derive"] }
 prost-reflect.workspace = true
 tower = { workspace = true, features = ["util"] }
+socketioxide.workspace = true
+bytes.workspace = true
 
 # Packaging config without secrets; `cargo xtask packager-config` completes it per build.
 [package.metadata.packager]
