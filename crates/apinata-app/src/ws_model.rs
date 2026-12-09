@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use apinata_core::{
-    ClosedBy, ExecError, ItemPath, SecretMask, VarContext, WsBatch, WsDirection, WsError, WsEvent,
-    WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
+    ClosedBy, EmitSource, ExecError, ItemPath, SecretMask, VarContext, WsBatch, WsDirection,
+    WsError, WsEvent, WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -42,6 +42,13 @@ pub enum WsPhase {
     /// The connection could not be opened, for this short reason.
     Failed(String),
 }
+
+/// What a raw send on a Socket.IO session leaves as the send error.
+pub const SIO_EVENTS_ONLY: &str = "A Socket.IO session sends saved events only";
+/// What an emit on a WebSocket session leaves as the send error.
+pub const EMIT_NEEDS_SIO: &str = "Only a Socket.IO session emits events";
+/// What Emit all leaves when no saved event has a name.
+pub const NO_EVENT: &str = "No saved event has a name";
 
 /// Characters of a failure or close reason the badge shows before cutting it.
 const BADGE_REASON_CHARS: usize = 36;
@@ -112,9 +119,30 @@ pub struct WsModel {
 
 /// One send asked of the queue; saved messages are read from the draft when their turn comes.
 enum SendJob {
-    Selected { root: PathBuf, item: ItemPath },
-    All { root: PathBuf, item: ItemPath },
+    Selected {
+        root: PathBuf,
+        item: ItemPath,
+    },
+    All {
+        root: PathBuf,
+        item: ItemPath,
+    },
     Text(String),
+    Emit {
+        root: PathBuf,
+        item: ItemPath,
+        index: usize,
+    },
+    EmitAll {
+        root: PathBuf,
+        item: ItemPath,
+    },
+}
+
+impl SendJob {
+    fn is_emit(&self) -> bool {
+        matches!(self, SendJob::Emit { .. } | SendJob::EmitAll { .. })
+    }
 }
 
 impl WsModel {
@@ -290,19 +318,43 @@ impl WsModel {
         self.enqueue(SendJob::Text(text), cx);
     }
 
+    /// Queues saved event `index` of `item`'s current draft.
+    pub fn emit(&mut self, root: &Path, item: ItemPath, index: usize, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        self.enqueue(SendJob::Emit { root, item, index }, cx);
+    }
+
+    /// Queues every saved event with a non-blank name, in file order.
+    pub fn emit_all(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        self.enqueue(SendJob::EmitAll { root, item }, cx);
+    }
+
     /// Why the last send sent nothing: "Connect first" when not Open, "Select a message first",
-    /// "No message has data", or the resolution error. Cleared when a send goes out.
+    /// "No message has data", `NO_EVENT`, `SIO_EVENTS_ONLY`, `EMIT_NEEDS_SIO`, or the resolution
+    /// error (masked on a Socket.IO session). Cleared when a send goes out.
     pub fn send_error(&self) -> Option<&str> {
         self.send_error.as_deref()
     }
 
+    // A Socket.IO session only emits saved events and a WebSocket one only sends frames, so a
+    // job of the other kind is refused before it reaches the queue.
     fn enqueue(&mut self, job: SendJob, cx: &mut Context<Self>) {
-        let queued = match &self.sends {
-            Some(sends) if self.phase == WsPhase::Open => sends.try_send(job).is_ok(),
-            _ => false,
+        let error = match &self.sends {
+            Some(_) if self.sio != job.is_emit() && self.phase == WsPhase::Open => {
+                Some(if self.sio {
+                    SIO_EVENTS_ONLY
+                } else {
+                    EMIT_NEEDS_SIO
+                })
+            }
+            Some(sends) if self.phase == WsPhase::Open => {
+                sends.try_send(job).is_err().then_some("Connect first")
+            }
+            _ => Some("Connect first"),
         };
-        if !queued {
-            self.set_send_error(Some("Connect first".into()), cx);
+        if let Some(error) = error {
+            self.set_send_error(Some(error.into()), cx);
         }
     }
 
@@ -512,6 +564,12 @@ async fn run_job(
     let outgoing = match job {
         SendJob::Selected { root, item } => resolve_saved(this, &root, item, false, cx).await?,
         SendJob::All { root, item } => resolve_saved(this, &root, item, true, cx).await?,
+        SendJob::Emit { root, item, index } => {
+            return emit_saved(this, session, &root, item, Some(index), cx).await;
+        }
+        SendJob::EmitAll { root, item } => {
+            return emit_saved(this, session, &root, item, None, cx).await;
+        }
         SendJob::Text(text) => {
             let Some(context) = context.cloned() else {
                 return report(this, Err("Connect first".into()), cx);
@@ -535,6 +593,63 @@ async fn run_job(
             .update(|cx| tokio_bridge::spawn(cx, async move { session.send(message).await }))
             .await;
         report(this, sent_outcome(sent), cx)?;
+    }
+    Some(())
+}
+
+/// Emits saved event `index`, or every event with a name, from `item`'s current draft, so an
+/// edit made after Connect is what goes out. Core resolves each emit and logs a bad one; its
+/// error, masked, stops the job. `None` when the model went away.
+async fn emit_saved(
+    this: &WeakEntity<WsModel>,
+    session: &Arc<WsSession>,
+    root: &Path,
+    item: ItemPath,
+    index: Option<usize>,
+    cx: &mut AsyncApp,
+) -> Option<()> {
+    let mask = this.read_with(cx, |m, _| m.mask.clone()).ok()?;
+    let masked = |message: String| match &mask {
+        Some(mask) => mask.redact(&message),
+        None => message,
+    };
+    let prepared = match prepare(this, root, item, true, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return report(this, Err(masked(message)), cx),
+    };
+    let context = this
+        .update(cx, |_, cx| {
+            settings::with_send_settings(&prepared.context, cx)
+        })
+        .ok()?;
+    let indices: Vec<usize> = match index {
+        Some(index) => vec![index],
+        None => (prepared.file.sio_messages().iter().enumerate())
+            .filter(|(_, m)| !m.event.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect(),
+    };
+    if indices.is_empty() {
+        return report(this, Err(NO_EVENT.into()), cx);
+    }
+    let file = Arc::new(prepared.file);
+    for index in indices {
+        let (session, file, context) = (Arc::clone(session), Arc::clone(&file), context.clone());
+        let sent = cx
+            .update(|cx| {
+                tokio_bridge::spawn(cx, async move {
+                    session
+                        .emit_from(&file, EmitSource::Saved(index), &context)
+                        .await
+                })
+            })
+            .await;
+        let outcome = sent_outcome(sent).map_err(masked);
+        let refused = outcome.is_err();
+        report(this, outcome, cx)?;
+        if refused {
+            break;
+        }
     }
     Some(())
 }
