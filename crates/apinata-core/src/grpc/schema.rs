@@ -12,6 +12,7 @@ use prost_reflect::prost_types::{
 use prost_reflect::{DescriptorPool, FieldDescriptor, Kind, MessageDescriptor, MethodDescriptor};
 use serde_json::{Map, Value};
 
+use crate::connect_hint::ReachFailure;
 use crate::execute::ExecError;
 use crate::grpc_edit::GrpcMethodType;
 use crate::hidden_char::is_hidden_char;
@@ -150,6 +151,8 @@ pub enum GrpcSchemaError {
     Reflection {
         /// The status message or the server's reason.
         message: String,
+        /// The short line when the server could not be reached at all.
+        reach: Option<ReachFailure>,
     },
     /// The executor refused to send the reflection request; nothing was sent.
     #[error("{0}")]
@@ -187,6 +190,16 @@ pub enum GrpcSchemaError {
         /// A fixed reason, never text taken from a file.
         reason: String,
     },
+}
+
+impl GrpcSchemaError {
+    /// The short line for a reflection that could not reach the server; `None` otherwise.
+    pub fn reach_failure(&self) -> Option<&ReachFailure> {
+        match self {
+            GrpcSchemaError::Reflection { reach, .. } => reach.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// How a duplicate's shared name reads: quoted, or `unnamed` when it is empty.

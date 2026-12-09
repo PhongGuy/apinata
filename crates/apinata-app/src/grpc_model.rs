@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use apinata_core::{
-    CancelHandle, GrpcMethodType, GrpcSchema, GrpcService, ItemPath, SchemaSource, SecretMask,
-    prepare_grpc_connection,
+    CancelHandle, GrpcMethodType, GrpcSchema, GrpcSchemaError, GrpcService, ItemPath, SchemaSource,
+    SecretMask, prepare_grpc_connection,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -132,6 +132,37 @@ pub struct GrpcModel {
     loading: Option<Task<()>>,
     /// Sends waiting on the running load; dropping them tells each the load was cancelled.
     waiters: Vec<async_channel::Sender<Result<GrpcSchema, String>>>,
+    /// The whole error behind a Failed state's short line, when the line is a summary.
+    detail: Option<String>,
+}
+
+/// A failed load: the line to show and, when that line summarises it, the whole masked error.
+struct LoadFailure {
+    message: String,
+    detail: Option<String>,
+}
+
+impl From<String> for LoadFailure {
+    fn from(message: String) -> LoadFailure {
+        LoadFailure {
+            message,
+            detail: None,
+        }
+    }
+}
+
+impl LoadFailure {
+    /// `e` masked: a server that could not be reached becomes its short line, the rest as is.
+    fn of(e: &GrpcSchemaError, mask: &SecretMask) -> LoadFailure {
+        let full = mask.redact(&e.to_string());
+        match e.reach_failure() {
+            Some(reach) => LoadFailure {
+                message: mask.redact(&reach.to_string()),
+                detail: Some(full),
+            },
+            None => full.into(),
+        }
+    }
 }
 
 impl GrpcModel {
@@ -145,6 +176,7 @@ impl GrpcModel {
             attempt: 0,
             loading: None,
             waiters: Vec::new(),
+            detail: None,
         }
     }
 
@@ -198,7 +230,7 @@ impl GrpcModel {
         self.state = SchemaState::Loading;
         cx.notify();
         if !tokio_bridge::is_running(cx) {
-            let failure = Err("the HTTP client is not ready".to_owned());
+            let failure = Err("the HTTP client is not ready".to_owned().into());
             self.finish_load(attempt, failure, cx);
             return true;
         }
@@ -255,6 +287,7 @@ impl GrpcModel {
             self.state = SchemaState::Failed {
                 message: URL_CHANGED.to_owned(),
             };
+            self.detail = None;
             cx.notify();
             return;
         }
@@ -279,6 +312,14 @@ impl GrpcModel {
     /// The schema as it stands.
     pub fn state(&self) -> &SchemaState {
         &self.state
+    }
+
+    /// The whole masked error behind a Failed state whose message is a short summary.
+    pub fn failure_detail(&self) -> Option<&str> {
+        match self.state {
+            SchemaState::Failed { .. } => self.detail.as_deref(),
+            _ => None,
+        }
     }
 
     /// Whether a load is running.
@@ -322,7 +363,7 @@ impl GrpcModel {
     fn finish_load(
         &mut self,
         attempt: u64,
-        result: Result<Option<(GrpcSchema, SchemaOrigin, SchemaInputs)>, String>,
+        result: Result<Option<(GrpcSchema, SchemaOrigin, SchemaInputs)>, LoadFailure>,
         cx: &mut Context<Self>,
     ) {
         if attempt != self.attempt {
@@ -347,7 +388,12 @@ impl GrpcModel {
             }
             // A proto load whose draft turned to reflection before the compile began.
             Ok(None) => SchemaState::None,
-            Err(message) => SchemaState::Failed { message },
+            Err(failure) => {
+                self.detail = failure.detail;
+                SchemaState::Failed {
+                    message: failure.message,
+                }
+            }
         };
         let outcome = match &self.state {
             SchemaState::Loaded { schema, .. } => Ok(schema.clone()),
@@ -388,10 +434,10 @@ async fn fetch(
     item: ItemPath,
     reflect: bool,
     cx: &mut AsyncApp,
-) -> Option<Result<Option<(GrpcSchema, SchemaOrigin)>, String>> {
+) -> Option<Result<Option<(GrpcSchema, SchemaOrigin)>, LoadFailure>> {
     let prepared = match prepare_draft(workspace, root, item, cx).await? {
         Ok(prepared) => prepared,
-        Err(message) => return Some(Err(message)),
+        Err(message) => return Some(Err(message.into())),
     };
     // File access and sign-in come from the app, so the source is built here, not in the actor.
     let (context, how, exec) = this
@@ -407,7 +453,7 @@ async fn fetch(
             let hidden = prepare_grpc_connection(&prepared.file, &context)
                 .map(|t| t.hidden_values())
                 .unwrap_or_default();
-            return Some(Err(SecretMask::new(&hidden).redact(&e.to_string())));
+            return Some(Err(SecretMask::new(&hidden).redact(&e.to_string()).into()));
         }
     };
     let file = prepared.file;
@@ -419,13 +465,13 @@ async fn fetch(
                 };
                 return compiled
                     .map(|s| Some((s, origin)))
-                    .map_err(|e| e.to_string());
+                    .map_err(|e| e.to_string().into());
             }
             if !reflect {
                 return Ok(None);
             }
             let Some(exec) = exec else {
-                return Err("the HTTP client is not ready".to_owned());
+                return Err("the HTTP client is not ready".to_owned().into());
             };
             // Reflection carries the token, so it is made ready first; a proto compile never signs in.
             let cancel = CancelHandle::new();
@@ -433,7 +479,7 @@ async fn fetch(
                 let hidden = prepare_grpc_connection(&file, &context)
                     .map(|t| t.hidden_values())
                     .unwrap_or_default();
-                return Err(SecretMask::new(&hidden).redact(&e.to_string()));
+                return Err(SecretMask::new(&hidden).redact(&e.to_string()).into());
             }
             let target = prepare_grpc_connection(&file, &context).map_err(|e| e.to_string())?;
             let mask = SecretMask::new(&target.hidden_values());
@@ -441,12 +487,12 @@ async fn fetch(
             exec.grpc_schema(&target, source)
                 .await
                 .map(|s| Some((s, SchemaOrigin::Reflection { url })))
-                .map_err(|e| mask.redact(&e.to_string()))
+                .map_err(|e| LoadFailure::of(&e, &mask))
         })
     });
     Some(
         work.await
-            .unwrap_or_else(|_| Err("the schema load stopped".into())),
+            .unwrap_or_else(|_| Err("the schema load stopped".to_owned().into())),
     )
 }
 

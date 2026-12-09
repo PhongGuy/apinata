@@ -1533,6 +1533,28 @@ pub fn text_tooltip(
     })
 }
 
+/// As [`text_tooltip`], for a long text such as a whole error: it wraps at a fixed width
+/// instead of running on one line past the window's edge.
+pub fn wrapped_text_tooltip(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    let (id, text): (SharedString, SharedString) = (id.into(), text.into());
+    self::tooltip(move |window, cx| {
+        let (id, text) = (id.clone(), text.clone());
+        Tooltip::element(move |_, _| {
+            div()
+                .id(id.clone())
+                .test_support()
+                .aria_label(text.clone())
+                .whitespace_normal()
+                .child(text.clone())
+        })
+        .max_w(crate::style::WRAPPED_TOOLTIP_WIDTH)
+        .build(window, cx)
+    })
+}
+
 /// As [`text_tooltip`], but placed on `placement`'s side of the bounds `anchor` was last painted
 /// at instead of under the pointer, through the kit's tooltip positioner.
 pub fn text_tooltip_beside(

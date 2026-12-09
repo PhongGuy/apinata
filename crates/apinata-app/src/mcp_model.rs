@@ -23,10 +23,11 @@ use crate::mcp_launch_dialog::{self, Question};
 use crate::mcp_launches;
 use crate::mcp_log::McpTabLog;
 use crate::mcp_result::{ResultBlock, content_blocks, prompt_blocks, result_blocks};
+use crate::response_pane::sentence_case;
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
-use crate::ws_model::badge_reason;
+use crate::ws_model::cut_reason;
 
 /// Where the tab's session stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,15 +104,21 @@ pub enum McpCallOutcome {
     },
 }
 
-/// Why a connect attempt failed, with the URL it tried once one was resolved.
+/// Why a connect attempt failed, with the URL it tried once one was resolved, and a short
+/// line when the server could not be reached at all.
 struct ConnectFailure {
     url: Option<String>,
     message: String,
+    summary: Option<String>,
 }
 
 impl From<String> for ConnectFailure {
     fn from(message: String) -> ConnectFailure {
-        ConnectFailure { url: None, message }
+        ConnectFailure {
+            url: None,
+            message,
+            summary: None,
+        }
     }
 }
 
@@ -713,7 +720,9 @@ impl McpModel {
                     failure.message.clone(),
                 ));
                 self.log.absorb(&McpBatch::new(events, 0));
-                self.phase = McpPhase::Failed(failure.message);
+                // The log keeps the whole error; the badge reads the short line when there is one.
+                let shown = failure.summary.unwrap_or(failure.message);
+                self.phase = McpPhase::Failed(sentence_case(&shown));
             }
             Ok(connected) => {
                 match connected.tools {
@@ -879,6 +888,10 @@ pub(crate) fn same_root(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Characters of a failure the badge shows before cutting it: room for a short
+/// "Couldn't reach host:port: cause" line, with the whole error in the log.
+const FAILURE_BADGE_CHARS: usize = 64;
+
 /// The badge text of a phase, naming the server once connected.
 pub fn badge(phase: &McpPhase, server: Option<&McpServerInfo>) -> String {
     match phase {
@@ -891,7 +904,7 @@ pub fn badge(phase: &McpPhase, server: Option<&McpServerInfo>) -> String {
         },
         McpPhase::Closing => "Closing…".into(),
         McpPhase::Closed => "Closed".into(),
-        McpPhase::Failed(reason) => badge_reason(reason),
+        McpPhase::Failed(reason) => cut_reason(reason, FAILURE_BADGE_CHARS),
     }
 }
 
@@ -949,6 +962,7 @@ async fn open_session(
         Ok(Err(e)) => Err(ConnectEnd::Failed(ConnectFailure {
             url,
             message: e.to_string(),
+            summary: e.reach_failure().map(ToString::to_string),
         })),
         Err(e) => Err(failed(e.to_string())),
     })

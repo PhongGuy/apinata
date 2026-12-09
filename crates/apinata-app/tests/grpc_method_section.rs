@@ -18,18 +18,33 @@ struct Fixture {
     win: AnyWindowHandle,
     host: Entity<SectionHost<GrpcMethodSection>>,
     section: Entity<GrpcMethodSection>,
+    model: Entity<GrpcModel>,
+    root: std::path::PathBuf,
+    inputs: SchemaInputs,
 }
 
 // A section over `rel`'s view; for g.yml the model has compiled its proto first.
 fn fixture(cx: &mut TestAppContext, rel: &str, view: impl FnOnce(&mut GrpcView)) -> Fixture {
     http_ready(cx);
-    let col = grpc_collection("grpc://127.0.0.1:1");
+    fixture_at(cx, "grpc://127.0.0.1:1", rel, view)
+}
+
+// `fixture` over a collection whose items aim at `url`; the HTTP client must be ready.
+fn fixture_at(
+    cx: &mut TestAppContext,
+    url: &str,
+    rel: &str,
+    view: impl FnOnce(&mut GrpcView),
+) -> Fixture {
+    let col = grpc_collection(url);
     let (state, ws, root) = open_dir(cx, &col);
     let model = cx.new(|_| GrpcModel::new(ws.clone()));
     let inputs = ws.read_with(cx, |w, cx| {
         SchemaInputs::of(&w.snapshot(&root, cx).expect("open"), &ip(rel)).expect("gRPC")
     });
-    model.update(cx, |m, cx| m.note_inputs(&root, ip(rel), inputs, cx));
+    model.update(cx, |m, cx| {
+        m.note_inputs(&root, ip(rel), inputs.clone(), cx)
+    });
     wait_real(cx, |cx| model.read_with(cx, |m, _| !m.is_loading()));
     let mut grpc = view_of(cx, &ws, &root, rel)
         .grpc
@@ -51,7 +66,31 @@ fn fixture(cx: &mut TestAppContext, rel: &str, view: impl FnOnce(&mut GrpcView))
         win,
         host,
         section,
+        model,
+        root,
+        inputs,
     }
+}
+
+// Loads the fixture's item now, as Reflect or Reload does, and waits for the load to settle.
+fn load_now(cx: &mut TestAppContext, f: &Fixture, rel: &str) {
+    let (root, inputs) = (f.root.clone(), f.inputs.clone());
+    f.model
+        .update(cx, |m, cx| m.load(&root, ip(rel), inputs, cx));
+    wait_real(cx, |cx| f.model.read_with(cx, |m, _| !m.is_loading()));
+}
+
+fn tooltip(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    on: &'static str,
+    tip: &'static str,
+) -> Option<String> {
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.hover(on, cx)).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    label(cx, win, tip)
 }
 
 fn label(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) -> Option<String> {
@@ -230,5 +269,54 @@ fn reconfirming_the_saved_method_without_a_schema_writes_nothing(cx: &mut TestAp
     assert!(
         edits.is_empty(),
         "the saved method and its type stay: {edits:?}"
+    );
+}
+
+// A reflection that cannot reach the server says so in one short line naming the gRPC server,
+// and hovering the line shows the transport's whole error.
+#[gpui_kit::test]
+fn a_refused_reflection_shows_a_short_line_naming_the_server(cx: &mut TestAppContext) {
+    let f = fixture(cx, "r.yml", |_| {});
+    // The window QA used, narrower than the whole error on one line.
+    gpui_kit::VisualTestContext::from_window(f.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)));
+    load_now(cx, &f, "r.yml");
+    assert_eq!(
+        label(cx, f.win, "grpc-schema-note").as_deref(),
+        Some("Couldn't reach 127.0.0.1:1: connection refused")
+    );
+    let full = tooltip(cx, f.win, "grpc-schema-note", "grpc-schema-note-tooltip")
+        .expect("the short line has the full error on hover");
+    assert!(full.contains("could not connect"), "{full}");
+    assert_inside_window(cx, f.win, "grpc-schema-note-tooltip");
+}
+
+// The element `id` lies wholly inside the window, so none of its text is cut off.
+fn assert_inside_window(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) {
+    cx.update_window(win, |_, w, _| {
+        let whole = gpui_kit::Bounds::new(gpui_kit::Point::default(), w.viewport_size());
+        let tip = w.find(id).bounds();
+        assert!(
+            tip.left() >= whole.left()
+                && tip.right() <= whole.right()
+                && tip.top() >= whole.top()
+                && tip.bottom() <= whole.bottom(),
+            "{id} at {tip:?} leaves the window {whole:?}"
+        );
+    })
+    .unwrap();
+}
+
+// Any other failure reads in sentence case, like the notes around it.
+#[gpui_kit::test]
+fn a_failed_load_reads_in_sentence_case(cx: &mut TestAppContext) {
+    use crate::common::reflection_server::Offer;
+    http_ready(cx);
+    let server = grpc_served(cx, Offer::Neither);
+    let f = fixture_at(cx, &server.url, "r.yml", |_| {});
+    load_now(cx, &f, "r.yml");
+    assert_eq!(
+        label(cx, f.win, "grpc-schema-note").as_deref(),
+        Some("The server doesn't offer reflection; add the .proto files in collection settings")
     );
 }

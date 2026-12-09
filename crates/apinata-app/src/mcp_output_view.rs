@@ -496,7 +496,7 @@ impl Render for McpOutputView {
                     .font_weight(FontWeight::MEDIUM)
                     .aria_label(phase.clone())
                     .when_some(full_error, |d, full| {
-                        d.tooltip(ui::text_tooltip("mcp-badge-tooltip", full))
+                        d.tooltip(ui::wrapped_text_tooltip("mcp-badge-tooltip", full))
                     })
                     .child(phase),
             );
