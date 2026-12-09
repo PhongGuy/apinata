@@ -38,6 +38,23 @@ impl PercentView {
         (!view.changed.is_empty()).then_some(view)
     }
 
+    /// This view decoded once more, mapped back to the first source, a byte counting as changed
+    /// when either decoding changed it; `None` when the second decoding changes nothing.
+    pub(crate) fn again(&self, plus: bool) -> Option<PercentView> {
+        let next = PercentView::decode(&self.bytes, plus)?;
+        let source = (next.source.iter())
+            .map(|r| self.source[r.start].start..self.source[r.end - 1].end)
+            .collect();
+        let changed = (0..next.bytes.len())
+            .filter(|&i| next.decodes(i..i + 1) || self.decodes(next.source[i].clone()))
+            .collect();
+        Some(PercentView {
+            bytes: next.bytes,
+            source,
+            changed,
+        })
+    }
+
     /// Whether a span of decoded bytes holds one that decoding changed, so a match in it is
     /// not a copy written plainly.
     pub(crate) fn decodes(&self, span: Range<usize>) -> bool {
@@ -62,5 +79,11 @@ mod tests {
         assert_eq!(view.to_source(1..4), (1, 6));
         assert!(view.decodes(1..2) && view.decodes(3..4) && !view.decodes(4..6));
         assert!(PercentView::decode(b"a+b", false).is_none());
+        let twice = (PercentView::decode(b"x%252By", false))
+            .and_then(|once| once.again(false))
+            .expect("decoded twice");
+        assert_eq!(twice.bytes, b"x+y");
+        assert_eq!(twice.to_source(1..2), (1, 6));
+        assert!(twice.decodes(1..2) && !twice.decodes(2..3));
     }
 }

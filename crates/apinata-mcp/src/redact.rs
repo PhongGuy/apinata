@@ -479,6 +479,21 @@ mod tests {
             .to_owned()
     }
 
+    // A decoded copy can start or end inside a raw char; the marker then takes the whole char.
+    #[test]
+    fn a_decoded_copy_with_edges_inside_a_char_is_scrubbed_without_a_panic() {
+        let r = redactor(&["abcd%C3"]);
+        assert_eq!(
+            r.scrub("\"\\u0041\" %61bcd\u{e9}"),
+            format!("\"\\u0041\" {SECRET}")
+        );
+        let r = redactor(&["%A9xyz"]);
+        assert_eq!(
+            r.scrub("\"\\u0041\" \u{e9}%78yz"),
+            format!("\"\\u0041\" {SECRET}")
+        );
+    }
+
     // A URL builder splits a value at `&` and `=` and encodes each part on its own.
     #[test]
     fn a_value_split_and_encoded_part_by_part_in_a_url_is_scrubbed() {
