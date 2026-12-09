@@ -79,18 +79,22 @@ impl Forms {
         // short secret such as `acted` cannot match inside it; none free means no parking.
         let parked = self.stand_in(text);
         let mark = parked.map_or(REDACTED.to_owned(), String::from);
-        let out =
-            self.needles.iter().fold(
-                self.escapes_masked(text, &mark),
-                |t, (form, kind)| match kind {
-                    FormKind::Text => apinata_core::replace_ascii_ci(&t, form, &mark),
-                    FormKind::Base64Fragment => {
-                        apinata_core::replace_base64_fragment(&t, form, &mark)
-                    }
-                    _ => t.replace(form.as_str(), &mark),
-                },
-            );
+        // A punycoded host label holding a secret goes whole first, as no form matches it.
         let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
+        let labelled = apinata_core::redact_punycode_labels(text, &values, &mark);
+        let out =
+            self.needles
+                .iter()
+                .fold(
+                    self.escapes_masked(&labelled, &mark),
+                    |t, (form, kind)| match kind {
+                        FormKind::Text => apinata_core::replace_ascii_ci(&t, form, &mark),
+                        FormKind::Base64Fragment => {
+                            apinata_core::replace_base64_fragment(&t, form, &mark)
+                        }
+                        _ => t.replace(form.as_str(), &mark),
+                    },
+                );
         let out = apinata_core::redact_base64_runs(&out, &values, REDACTED);
         match parked {
             Some(c) => out.replace(c, REDACTED),

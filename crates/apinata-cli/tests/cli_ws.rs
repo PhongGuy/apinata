@@ -255,3 +255,34 @@ fn a_secret_lowercased_in_a_failed_connect_host_is_redacted() {
         assert!(!text.to_ascii_lowercase().contains("mytenant"), "{text}");
     }
 }
+
+// A non-ASCII secret inside a host label turns the whole label to punycode, which holds no
+// copy of the secret's own punycode.
+#[test]
+fn a_non_ascii_secret_inside_a_failed_connect_host_label_is_redacted() {
+    let env = "name: local\nvariables:\n  - name: tenant\n    secret: true\n";
+    let dir = collection("ws://x{{tenant}}.invalid/", "", "");
+    std::fs::create_dir(dir.path().join("environments")).unwrap();
+    std::fs::write(dir.path().join("environments/local.yml"), env).unwrap();
+    let out = apinata_std()
+        .arg("ws")
+        .arg(dir.path().join("w.yml"))
+        .args([
+            "--env",
+            "local",
+            "--env-var",
+            "tenant=bj\u{f8}rn",
+            "--no-messages",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(stderr.contains("[redacted]"), "{stderr}");
+    for text in [&stdout, &stderr] {
+        let lower = text.to_lowercase();
+        assert!(!lower.contains("xn--"), "{text}");
+        assert!(!lower.contains("bj\u{f8}rn"), "{text}");
+    }
+}
