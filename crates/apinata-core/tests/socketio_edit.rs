@@ -107,6 +107,34 @@ fn settings_write_both_keys_and_keep_unknown_ones() {
 }
 
 #[test]
+fn changing_the_ack_timeout_alone_leaves_an_absent_timeout_absent() {
+    let out = edited(BASE, |r| {
+        r.set_sio_settings(SioSettings::new(0, 2500))
+            .expect("settings")
+    });
+    assert_eq!(out, BASE.to_owned() + "\nsettings:\n  ackTimeout: 2500\n");
+    let with_ack = BASE.to_owned() + "\nsettings:\n  ackTimeout: 1500\n";
+    let out = edited(&with_ack, |r| {
+        r.set_sio_settings(SioSettings::new(0, 2500))
+            .expect("settings")
+    });
+    assert_eq!(out, BASE.to_owned() + "\nsettings:\n  ackTimeout: 2500\n");
+}
+
+#[test]
+fn a_present_timeout_is_kept_when_only_the_ack_timeout_changes() {
+    let with_both = BASE.to_owned() + "\nsettings:\n  timeout: 0\n  ackTimeout: 1500\n";
+    let out = edited(&with_both, |r| {
+        r.set_sio_settings(SioSettings::new(0, 2500))
+            .expect("settings")
+    });
+    assert_eq!(
+        out,
+        BASE.to_owned() + "\nsettings:\n  timeout: 0\n  ackTimeout: 2500\n"
+    );
+}
+
+#[test]
 fn messages_are_a_list_in_the_fixed_entry_order_and_none_removes_it() {
     let mut hello = SioMessage::new("hello", "chat message", "[\"hi\", {\"room\": 1}]");
     hello.selected = true;

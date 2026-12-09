@@ -161,18 +161,19 @@ impl RequestFile {
         Ok(())
     }
 
-    /// Write both settings keys in the reference order unless they already read as `settings`,
-    /// so a file without a block never gains one by accident; other keys are kept.
+    /// Write each settings key that is in the file or changes, in the fixed order; a key absent
+    /// from the file and left at what it reads as stays absent. Other keys are kept.
     pub fn set_sio_settings(&mut self, settings: SioSettings) -> Result<(), EditError> {
         self.require_sio("socketio settings")?;
-        if settings == self.sio_settings() {
-            return Ok(());
-        }
+        let current = self.sio_settings();
         let pairs = [
-            ("timeout", settings.timeout),
-            ("ackTimeout", settings.ack_timeout),
+            ("timeout", settings.timeout, current.timeout),
+            ("ackTimeout", settings.ack_timeout, current.ack_timeout),
         ];
-        for (key, value) in pairs {
+        for (key, value, old) in pairs {
+            if value == old {
+                continue;
+            }
             self.document_mut().set(
                 &["settings", key],
                 Value::Number(value.into()),
