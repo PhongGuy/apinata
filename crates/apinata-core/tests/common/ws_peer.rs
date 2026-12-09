@@ -87,7 +87,7 @@ impl Seen {
         self.0.lock().expect("seen").clone()
     }
 
-    fn push(&self, line: String) {
+    pub fn push(&self, line: String) {
         self.0.lock().expect("seen").push(line);
     }
 
