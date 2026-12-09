@@ -2,10 +2,12 @@
 //! refusals that send nothing.
 
 use crate::sio_connect::{SioLive, connect_open, events, sio_live};
+use crate::support::ws_script::Then;
 use crate::support::*;
+use crate::ws_connect;
 
 use apinata_app::command::{Command, Edit, Target};
-use apinata_app::ws_model::{NO_EVENT, SIO_EVENTS_ONLY};
+use apinata_app::ws_model::{EMIT_NEEDS_SIO, NO_EVENT, SIO_EVENTS_ONLY, WsPhase};
 use apinata_core::{SioMessage, WsEvent, WsEventKind};
 use gpui_kit::TestAppContext;
 
@@ -129,7 +131,11 @@ fn refusals_send_nothing_and_say_why(cx: &mut TestAppContext) {
             .any(|e| e.kind == WsEventKind::Error)
     });
     // Core logs the row before `emit_from` returns; the model learns the refusal after.
-    wait_real(cx, |cx| send_error(cx, &l).is_some());
+    wait_real(cx, |cx| {
+        send_error(cx, &l).is_some_and(|e| e != SIO_EVENTS_ONLY)
+    });
+    let refused = send_error(cx, &l).unwrap();
+    assert!(refused.starts_with("cannot emit \"echo\""), "{refused}");
     set_messages(cx, &l, vec![SioMessage::new("none", "  ", "[]")]);
     l.model
         .update(cx, |m, cx| m.emit_all(&l.root, ip("chat.yml"), cx));
@@ -138,4 +144,55 @@ fn refusals_send_nothing_and_say_why(cx: &mut TestAppContext) {
         emitted(&events(cx, &l.model)).is_empty(),
         "nothing went out"
     );
+}
+
+#[gpui_kit::test]
+fn a_refused_event_stops_the_rest_of_emit_all(cx: &mut TestAppContext) {
+    let l = sio_live(cx);
+    connect_open(cx, &l);
+    set_messages(
+        cx,
+        &l,
+        vec![
+            SioMessage::new("bad", "echo", "{\"a\": 1}"),
+            SioMessage::new("good", "echo", "[\"x\"]"),
+        ],
+    );
+    l.model
+        .update(cx, |m, cx| m.emit_all(&l.root, ip("chat.yml"), cx));
+    wait_real(cx, |cx| {
+        send_error(cx, &l).is_some_and(|e| e.starts_with("cannot emit"))
+    });
+    // Jobs run in order, so had Emit all gone on, its "good" would be logged before "later".
+    set_messages(
+        cx,
+        &l,
+        vec![
+            SioMessage::new("bad", "echo", "{\"a\": 1}"),
+            SioMessage::new("later", "echo", "[\"x\"]"),
+        ],
+    );
+    emit(cx, &l, 1);
+    wait_real(cx, |cx| {
+        emitted(&events(cx, &l.model))
+            .iter()
+            .any(|(title, ..)| title.as_deref() == Some("later"))
+    });
+    assert_eq!(
+        emitted(&events(cx, &l.model)),
+        [(Some("later".to_owned()), "echo".to_owned(), None)]
+    );
+}
+
+#[gpui_kit::test]
+fn a_websocket_session_refuses_an_emit(cx: &mut TestAppContext) {
+    let l = ws_connect::live(cx, Then::Echo, "/ws");
+    ws_connect::connect(cx, &l);
+    ws_connect::wait_phase(cx, &l, |p| *p == WsPhase::Open);
+    l.model
+        .update(cx, |m, cx| m.emit(&l.root, ip("echo.yml"), 0, cx));
+    let error = l
+        .model
+        .read_with(cx, |m, _| m.send_error().map(str::to_owned));
+    assert_eq!(error.as_deref(), Some(EMIT_NEEDS_SIO));
 }
