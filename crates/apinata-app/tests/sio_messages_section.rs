@@ -176,3 +176,18 @@ fn emit_buttons_show_only_while_open(cx: &mut TestAppContext) {
     assert!(!present(cx, win, ("sio-message-emit", 0usize)));
     assert!(!present(cx, win, "sio-emit-all"));
 }
+
+#[gpui_kit::test]
+fn emit_all_hides_while_there_are_no_events(cx: &mut TestAppContext) {
+    let (win, host) = section(cx, Vec::new());
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    s.update(cx, |s, cx| s.set_open(true, cx));
+    frame(cx, win);
+    assert!(!present(cx, win, "sio-emit-all"), "nothing to emit");
+    click(cx, win, "sio-message-add");
+    let added = last(cx, &host).expect("added");
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&added, w, cx)))
+        .unwrap();
+    frame(cx, win);
+    assert!(present(cx, win, "sio-emit-all"), "an event to emit");
+}

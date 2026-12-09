@@ -275,8 +275,9 @@ impl SioMessagesSection {
 
 impl Render for SioMessagesSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Emit all sends the events in order and stops at the first one core refuses.
-        let emit_all = self.open.then(|| {
+        // Emit all sends the events in order and stops at the first one core refuses. With no
+        // saved event there is nothing to send, so it stays hidden.
+        let emit_all = (self.open && !self.messages.is_empty()).then(|| {
             h_flex().child(div().flex_1()).child(
                 Button::new("sio-emit-all")
                     .solid_ring(cx)
