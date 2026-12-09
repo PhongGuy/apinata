@@ -95,6 +95,8 @@ impl Unsupported {
         let kind = self.kind_name();
         match self {
             Unsupported::Mcp => format!("{name} ({kind}) was skipped: {kind} requests are not run"),
+            // A gRPC file is unsupported only when core could not read it.
+            Unsupported::Grpc => format!("{name} ({kind}) was skipped: its file could not be read"),
             _ => format!("{name} ({kind}) was skipped: {kind} requests cannot be sent yet"),
         }
     }
@@ -102,7 +104,9 @@ impl Unsupported {
     /// What its row's tooltip and the note on opening it say.
     pub fn notice(self) -> &'static str {
         match self {
-            Unsupported::Grpc => "gRPC requests cannot be sent yet. The file is kept as it is.",
+            Unsupported::Grpc => {
+                "This gRPC request could not be read, so it cannot be sent. The file is kept as it is."
+            }
             Unsupported::SocketIo => {
                 "Socket.IO requests cannot be sent yet. The file is kept as it is."
             }
