@@ -111,6 +111,7 @@ pub fn mcp_row(event: &McpEvent) -> WsRow {
         preview: preview(&event.data),
         size,
         truncated: event.truncated,
+        error: false,
     }
 }
 

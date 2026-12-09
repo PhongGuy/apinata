@@ -128,6 +128,7 @@ pub fn grpc_row(event: &GrpcEvent) -> WsRow {
         preview,
         size,
         truncated: event.truncated,
+        error: false,
     }
 }
 

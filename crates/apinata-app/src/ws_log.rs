@@ -130,7 +130,7 @@ impl WsLog {
     pub fn matches(&self, ix: usize, needle: &str) -> bool {
         self.rows.get(ix).is_some_and(|(_, e)| {
             needle.is_empty()
-                || label(&e.kind).to_lowercase().contains(needle)
+                || label(e).to_lowercase().contains(needle)
                 || e.data.to_lowercase().contains(needle)
         })
     }
@@ -138,6 +138,38 @@ impl WsLog {
     /// Kept row `ix`, oldest first, with its generation.
     pub fn entry(&self, ix: usize) -> Option<(u64, &WsEvent)> {
         self.rows.get(ix).map(|(g, e)| (*g, e))
+    }
+
+    /// The kept event of generation `generation` with seq `seq`, if not yet evicted.
+    pub fn emit_of(&self, generation: u64, seq: u64) -> Option<&WsEvent> {
+        // Rows stay in (generation, seq) order, since Clear and eviction only drop from the front.
+        let ix = self
+            .rows
+            .partition_point(|(g, e)| (*g, e.seq) < (generation, seq));
+        self.rows
+            .get(ix)
+            .filter(|(g, e)| (*g, e.seq) == (generation, seq))
+            .map(|(_, e)| e)
+    }
+
+    /// Kept row `ix` as the pane draws it; an ack names its emit's title and event, or its seq.
+    pub fn row(&self, ix: usize) -> Option<WsRow> {
+        let (generation, event) = self.entry(ix)?;
+        let mut row = ws_row(event);
+        if let WsEventKind::Ack { of_seq, .. } = event.kind {
+            let emit = self
+                .emit_of(generation, of_seq)
+                .and_then(|e| match &e.kind {
+                    WsEventKind::Emitted { title, event, .. } => {
+                        Some(emitted_name(title.as_deref(), event))
+                    }
+                    _ => None,
+                });
+            row.label.push_str(" for ");
+            row.label
+                .push_str(&emit.unwrap_or_else(|| format!("#{of_seq}")));
+        }
+        Some(row)
     }
 
     /// Rows ever appended; with [`WsLog::evicted`] it numbers rows across evictions.
@@ -166,6 +198,8 @@ pub struct WsRow {
     pub size: String,
     /// Whether the data was cut before it reached the log.
     pub truncated: bool,
+    /// Whether the row reports a failure: an error, a refused connect, a missing ack, or an error disconnect.
+    pub error: bool,
 }
 
 /// The row for `event`: direction marker, clock time, kind label, one-line preview and wire size.
@@ -176,20 +210,37 @@ pub fn ws_row(event: &WsEvent) -> WsRow {
         _ => "·",
     };
     let size = match event.kind {
-        WsEventKind::Sent { .. } | WsEventKind::Received { .. } => format_size(event.size),
+        WsEventKind::Sent { .. }
+        | WsEventKind::Received { .. }
+        | WsEventKind::Emitted { .. }
+        | WsEventKind::Event { .. }
+        | WsEventKind::Ack { .. } => format_size(event.size),
         _ => String::new(),
+    };
+    let error = match &event.kind {
+        WsEventKind::Error
+        | WsEventKind::ConnectError { .. }
+        | WsEventKind::AckTimedOut { .. }
+        | WsEventKind::AckUnanswered { .. } => true,
+        WsEventKind::Disconnected { reason } => reason.is_error(),
+        _ => false,
     };
     WsRow {
         marker,
         time: clock_label(event.at),
-        label: label(&event.kind),
-        // A close row's label already carries the reason that core also stores as its data.
-        preview: match event.kind {
-            WsEventKind::Closed { .. } => String::new(),
+        label: label(event),
+        // A close row's label already carries the reason that core also stores as its data, and
+        // a connect row's namespace is its label; a refused connect shows the server's message.
+        preview: match &event.kind {
+            WsEventKind::Closed { .. }
+            | WsEventKind::Connected { .. }
+            | WsEventKind::Disconnected { .. } => String::new(),
+            WsEventKind::ConnectError { message } => preview(message),
             _ => preview(&event.data),
         },
         size,
         truncated: event.truncated,
+        error,
     }
 }
 
@@ -198,8 +249,8 @@ pub fn expanded(event: &WsEvent) -> String {
     beautify_json(&event.data).unwrap_or_else(|_| event.data.clone())
 }
 
-fn label(kind: &WsEventKind) -> String {
-    match kind {
+fn label(event: &WsEvent) -> String {
+    match &event.kind {
         WsEventKind::Connecting => "Connecting".to_owned(),
         WsEventKind::Opened { protocol, .. } => match protocol {
             Some(p) => format!("Connected ({p})"),
@@ -232,7 +283,45 @@ fn label(kind: &WsEventKind) -> String {
             };
             format!("{text}, by {who}")
         }
-        _ => "Error".to_owned(),
+        WsEventKind::Error => "Error".to_owned(),
+        WsEventKind::Connected { .. } => format!("Connected {}", event.data),
+        WsEventKind::ConnectError { .. } => "Connect error".to_owned(),
+        WsEventKind::Emitted {
+            title,
+            event,
+            ack_id,
+        } => {
+            let name = emitted_name(title.as_deref(), event);
+            match ack_id {
+                Some(id) => format!("{name} (ack {id})"),
+                None => name,
+            }
+        }
+        WsEventKind::Event {
+            event,
+            ack_requested,
+            ..
+        } => {
+            if *ack_requested {
+                format!("\"{event}\" (ack requested)")
+            } else {
+                format!("\"{event}\"")
+            }
+        }
+        WsEventKind::Ack { id, .. } => format!("ack {id}"),
+        WsEventKind::AckTimedOut { id, .. } => format!("ack {id} timed out"),
+        WsEventKind::AckUnanswered { id, .. } => format!("ack {id} unanswered"),
+        WsEventKind::Disconnected { reason } => format!("Disconnected: {}", reason.as_str()),
+        // A kind core adds later reads as a plain event, never as a failure.
+        _ => "Event".to_owned(),
+    }
+}
+
+/// An emitted event's name with its saved title in front, as `[title] "event"`.
+fn emitted_name(title: Option<&str>, event: &str) -> String {
+    match title {
+        Some(t) => format!("[{t}] \"{event}\""),
+        None => format!("\"{event}\""),
     }
 }
 
