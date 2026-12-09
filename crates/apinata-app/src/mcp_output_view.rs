@@ -25,7 +25,7 @@ use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, badge};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui;
 use crate::ui::SolidRing as _;
-use crate::ws_log_view::{Pretty, capped, expanded_body};
+use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header};
 
 /// An MCP tab's output pane over its [`McpModel`], with a Result tab and a Log tab.
 pub struct McpOutputView {
@@ -223,6 +223,7 @@ impl McpOutputView {
                 return;
             };
             expanded.insert(seq, capped(mcp_expanded(event)));
+            hold_header(&self.rows, ix);
         }
         self.rows.remeasure_items(ix..ix + 1);
         cx.notify();

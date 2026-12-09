@@ -227,3 +227,31 @@ async fn a_secret_in_the_url_or_a_header_never_reaches_the_output() {
         p.seen.lines()
     );
 }
+
+// The URL parser lowercases the host, so the connect error names it in another case.
+#[test]
+fn a_secret_lowercased_in_a_failed_connect_host_is_redacted() {
+    let env = "name: local\nvariables:\n  - name: tenant\n    secret: true\n";
+    let dir = collection("ws://{{tenant}}.invalid/", "", "");
+    std::fs::create_dir(dir.path().join("environments")).unwrap();
+    std::fs::write(dir.path().join("environments/local.yml"), env).unwrap();
+    let out = apinata_std()
+        .arg("ws")
+        .arg(dir.path().join("w.yml"))
+        .args([
+            "--env",
+            "local",
+            "--env-var",
+            "tenant=MyTenant",
+            "--no-messages",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(stderr.contains("[redacted]"), "{stderr}");
+    for text in [&stdout, &stderr] {
+        assert!(!text.to_ascii_lowercase().contains("mytenant"), "{text}");
+    }
+}

@@ -132,3 +132,51 @@ async fn a_secret_an_assertion_prints_as_its_actual_value_is_redacted() {
         }
     }
 }
+
+// The URL parser lowercases the host, so a failed send names it in another case than the secret.
+#[test]
+fn a_secret_lowercased_in_a_failed_send_host_is_redacted_in_every_output() {
+    let request = "info:\n  name: R\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"http://{{token}}.invalid/\"\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/local.yml", ENV),
+        ("r.yml", request),
+    ]);
+    let out_dir = tempfile::TempDir::new().unwrap();
+    let files = ["r.json", "r.xml", "r.html"].map(|f| out_dir.path().join(f));
+    for format in ["text", "json"] {
+        let out = apinata()
+            .arg("run")
+            .arg(dir.path())
+            .args(["--env", "local", "--verbose", "--format", format])
+            .args(["--env-var", "token=MyTenant"])
+            .arg("--reporter-json")
+            .arg(&files[0])
+            .arg("--reporter-junit")
+            .arg(&files[1])
+            .arg("--reporter-html")
+            .arg(&files[2])
+            .output()
+            .expect("runs");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_ne!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+        let mut shown = vec![("stdout".to_owned(), stdout), ("stderr".to_owned(), stderr)];
+        for file in &files {
+            shown.push((
+                file.display().to_string(),
+                fs::read_to_string(file).unwrap(),
+            ));
+        }
+        assert!(
+            shown.iter().any(|(_, text)| text.contains("[redacted]")),
+            "{format}: {shown:?}"
+        );
+        for (name, text) in &shown {
+            assert!(
+                !text.to_ascii_lowercase().contains("mytenant"),
+                "{format} {name}: {text}"
+            );
+        }
+    }
+}

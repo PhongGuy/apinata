@@ -175,3 +175,36 @@ fn other_kinds_read_nothing_and_refuse_every_setter() {
     }
     assert!(!r.is_dirty());
 }
+
+/// Add a second message, then hand back the list as it was loaded, the way undo does.
+fn add_then_undo(text: &str) {
+    let (_dir, path) = staged(text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    let loaded = r.grpc_messages();
+    let mut added = loaded.clone();
+    added.push(GrpcMessage::new("message 2", "{}"));
+    r.set_grpc_messages(&added).expect("adds");
+    assert!(r.is_dirty());
+    r.set_grpc_messages(&loaded).expect("undoes");
+    assert!(
+        !r.is_dirty(),
+        "undo back to the loaded list leaves the file clean"
+    );
+    r.save().expect("saves");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn undoing_an_added_message_keeps_a_plain_string_message() {
+    add_then_undo(&source("synthetic/grpc-plain-message.yml"));
+}
+
+#[test]
+fn undoing_an_added_message_keeps_a_blank_string_message() {
+    let text = source("synthetic/grpc-plain-message.yml").replace(r#"'{"a": 1}'"#, "''");
+    assert!(
+        text.contains("message: ''"),
+        "fixture shape changed:\n{text}"
+    );
+    add_then_undo(&text);
+}

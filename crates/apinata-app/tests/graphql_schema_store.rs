@@ -363,3 +363,37 @@ fn compiled_builds_once_off_the_ui_thread_and_is_shared(cx: &mut TestAppContext)
         Lookup::NoSchema
     ));
 }
+
+#[gpui_kit::test]
+fn a_failed_schema_load_masks_a_secret_the_url_parser_lowercased_in_the_host(
+    cx: &mut TestAppContext,
+) {
+    http_ready(cx);
+    // The parser lowercases the host, so the error names it in another case than the secret.
+    let url = "http://{{tenant}}.invalid/graphql";
+    let dev = "name: dev\nvariables:\n  - name: tenant\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("a.yml", &gql("a", url)),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let store = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&store, &c.secret_key("dev", "tenant"), "MyTenant").unwrap();
+    let (_state, ws, root) = open_dir_with(cx, &col, Arc::new(store));
+    ws.update(cx, |w, cx| {
+        w.select_environment(&root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let (win, _) = editor_for(cx, &ws, &root, "a.yml", false);
+    query_tab(cx, win);
+    cx.update_window(win, |_, w, cx| w.click("graphql-schema-load", cx))
+        .unwrap();
+    wait_real(cx, |cx| failed(cx, url).is_some());
+    let mut shown = vec![failed(cx, url).unwrap()];
+    shown.extend(cx.update(|cx| apinata_app::graphql_schema_store::detail(cx, url)));
+    assert!(shown.iter().any(|s| s.contains("[redacted]")), "{shown:?}");
+    for text in &shown {
+        assert!(!text.to_ascii_lowercase().contains("mytenant"), "{text}");
+    }
+}
