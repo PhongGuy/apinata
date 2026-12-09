@@ -164,7 +164,7 @@ fn the_source_and_method_pickers_are_named(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_proto_file_named_like_reflection_is_not_offered(cx: &mut TestAppContext) {
+fn a_proto_file_named_like_reflection_is_offered_as_a_file(cx: &mut TestAppContext) {
     let f = fixture(cx, "r.yml", |_| {});
     let view = GrpcView {
         method: String::new(),
@@ -193,10 +193,18 @@ fn a_proto_file_named_like_reflection_is_not_offered(cx: &mut TestAppContext) {
                 .filter(|e| e.visible())
                 .map(|e| format!("{:?}", e.path().last().unwrap()))
                 .filter(|id| id.contains("grpc-source-option-"))
-                .count()
+                .collect::<Vec<_>>()
         })
         .unwrap();
-    assert_eq!(rows, 2, "one reflection row and svc.proto");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for key in [
+        "reflection",
+        "file-Server reflection",
+        "file-protos/svc.proto",
+    ] {
+        let id = format!("grpc-source-option-{key}\"");
+        assert!(rows.iter().any(|r| r.contains(&id)), "{id} in {rows:?}");
+    }
 }
 
 #[gpui_kit::test]
