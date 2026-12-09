@@ -131,6 +131,7 @@ mod session_log;
 mod shell_word;
 mod shown;
 mod sigv4;
+mod sio;
 mod sio_edit;
 pub mod sse;
 mod stream;
