@@ -15,13 +15,14 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::expand_text;
 use crate::session_log::Redactor;
+use crate::sio::target::{EmitSource, SioOutgoing, sio_emit};
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{
-    ClosedBy, EventRing, RING_BYTES, RING_EVENTS, WsBatch, WsDirection, WsEventKind, WsState,
-    hex_preview,
+    ClosedBy, EventRing, NAME_CAP, PREVIEW_CAP, RING_BYTES, RING_EVENTS, WsBatch, WsDirection,
+    WsEventKind, WsState, cut, hex_preview,
 };
 use crate::ws::target::{WsOutgoing, ws_message};
 
@@ -62,6 +63,11 @@ impl WsOptions {
         self.send_wait = wait;
         self
     }
+
+    /// How long a send may take before the connection is closed.
+    pub(crate) fn send_wait(&self) -> Duration {
+        self.send_wait
+    }
 }
 
 impl Default for WsOptions {
@@ -86,12 +92,22 @@ pub enum WsError {
     /// The message could not be resolved.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+    /// A raw message was sent on a Socket.IO session.
+    #[error("a Socket.IO session sends events with emit, not raw messages")]
+    SocketIoRaw,
+    /// An emit was asked of a plain WebSocket session.
+    #[error("only a Socket.IO session can emit events")]
+    NotSocketIo,
 }
 
 /// What the handle asks of the task that owns the socket.
 pub(crate) enum Command {
     Send {
         outgoing: WsOutgoing,
+        reply: oneshot::Sender<Result<u64, WsError>>,
+    },
+    Emit {
+        outgoing: SioOutgoing,
         reply: oneshot::Sender<Result<u64, WsError>>,
     },
     Close,
@@ -181,6 +197,33 @@ impl Shared {
                 reason: mask.redact(&reason),
                 by,
             },
+            WsEventKind::Connected { sid } => WsEventKind::Connected {
+                sid: cut(&mask.redact(&sid), NAME_CAP),
+            },
+            WsEventKind::ConnectError { message } => WsEventKind::ConnectError {
+                message: cut(&mask.redact(&message), PREVIEW_CAP),
+            },
+            WsEventKind::Emitted {
+                title,
+                event,
+                ack_id,
+            } => WsEventKind::Emitted {
+                title: title.map(|t| cut(&mask.redact(&t), NAME_CAP)),
+                event: cut(&mask.redact(&event), NAME_CAP),
+                ack_id,
+            },
+            // The preview comes from the masked data, never from what the caller passed.
+            WsEventKind::Event {
+                event,
+                ack_requested,
+                attachments,
+                ..
+            } => WsEventKind::Event {
+                event: cut(&mask.redact(&event), NAME_CAP),
+                args_preview: cut(&data, PREVIEW_CAP),
+                ack_requested,
+                attachments,
+            },
             other => other,
         };
         let seq = self
@@ -237,23 +280,52 @@ impl std::fmt::Debug for WsSession {
 impl WsSession {
     /// Sends `message` and returns the seq of its `Sent` event.
     ///
-    /// Fails with [`WsError::Closed`] when the connection is gone, and with
-    /// [`WsError::TimedOut`] when the send outlasted the send timeout.
+    /// Fails with [`WsError::SocketIoRaw`] on a Socket.IO session, with [`WsError::Closed`] when
+    /// the connection is gone, and with [`WsError::TimedOut`] when the send outlasted the send timeout.
     pub async fn send(&self, message: WsOutgoing) -> Result<u64, WsError> {
-        let (reply, answer) = oneshot::channel();
-        let command = Command::Send {
+        self.refuse_raw()?;
+        self.ask(|reply| Command::Send {
             outgoing: message,
             reply,
-        };
+        })
+        .await
+    }
+
+    /// Resolves `source` against the session's item (`sio_emit`) and emits it; returns the seq of its
+    /// `Emitted` event. `NotSocketIo` on a WebSocket session; a resolution failure sends nothing and,
+    /// while the session is live, lands as an `Error` event, then returns `WsError::Resolve`.
+    pub async fn emit(&self, source: EmitSource, vars: &VarContext) -> Result<u64, WsError> {
+        if self.file.kind() != RequestKind::SocketIo {
+            return Err(WsError::NotSocketIo);
+        }
+        let outgoing = sio_emit(&self.file, vars, &source).map_err(|e| self.unresolved(e, vars))?;
+        self.ask(|reply| Command::Emit { outgoing, reply }).await
+    }
+
+    /// Hands the task a command carrying a reply channel and waits for its answer.
+    async fn ask(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<u64, WsError>>) -> Command,
+    ) -> Result<u64, WsError> {
+        let (reply, answer) = oneshot::channel();
         self.commands
-            .send(command)
+            .send(command(reply))
             .await
             .map_err(|_| WsError::Closed)?;
         answer.await.unwrap_or(Err(WsError::Closed))
     }
 
+    /// A Socket.IO session speaks only in events, so raw messages stop here.
+    fn refuse_raw(&self) -> Result<(), WsError> {
+        if self.file.kind() == RequestKind::SocketIo {
+            return Err(WsError::SocketIoRaw);
+        }
+        Ok(())
+    }
+
     /// Resolves `text` against the session's item and sends it as an untitled `text` message.
     pub async fn send_text(&self, text: String, vars: &VarContext) -> Result<u64, WsError> {
+        self.refuse_raw()?;
         let resolved = expand_text(&self.file, vars, &text)
             .map(|(data, hidden)| WsOutgoing::new(None, "text".to_owned(), data, hidden));
         self.send_resolved(resolved, vars).await
@@ -261,6 +333,7 @@ impl WsSession {
 
     /// Resolves saved message `index` (`ws_message`) and sends it.
     pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, WsError> {
+        self.refuse_raw()?;
         self.send_resolved(ws_message(&self.file, vars, index), vars)
             .await
     }
@@ -275,14 +348,20 @@ impl WsSession {
     ) -> Result<u64, WsError> {
         match resolved {
             Ok(message) => self.send(message).await,
-            Err(_) if self.state() == WsState::Closed => Err(WsError::Closed),
-            Err(e) => {
-                let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
-                self.shared
-                    .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
-                Err(WsError::Resolve(e))
-            }
+            Err(e) => Err(self.unresolved(e, vars)),
         }
+    }
+
+    /// The error for a message that failed to resolve: `Closed` once the session is, else the
+    /// hinted resolution error, also recorded as an `Error` event so `Closed` stays last.
+    fn unresolved(&self, e: ResolveError, vars: &VarContext) -> WsError {
+        if self.state() == WsState::Closed {
+            return WsError::Closed;
+        }
+        let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
+        self.shared
+            .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
+        WsError::Resolve(e)
     }
 
     /// Closes the connection and returns once it is closed; at once if it already is.
@@ -370,13 +449,13 @@ where
     let session = handle(Arc::clone(&shared), commands, file);
     // The guard exists before the task does, so even a task dropped unpolled marks Closed.
     let closed = ClosedOnExit(shared);
-    tokio::spawn(run(ws, closed, rx, keep_alive, options.send_wait));
+    tokio::spawn(run(ws, closed, rx, keep_alive, options.send_wait()));
     session
 }
 
 /// Marks the session Closed when the socket task ends by any path, a panic included,
 /// so `close()` and `changed()` never wait on a task that is gone.
-struct ClosedOnExit(Arc<Shared>);
+pub(crate) struct ClosedOnExit(pub(crate) Arc<Shared>);
 
 impl Drop for ClosedOnExit {
     fn drop(&mut self) {
@@ -415,6 +494,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     shared.set_state(WsState::Closing);
                     close(&mut ws, 1000).await;
                     break (Some(1000), String::new(), ClosedBy::Client);
+                }
+                // The handle emits only on a Socket.IO session, whose task is another one.
+                Some(Command::Emit { reply, .. }) => {
+                    let _ = reply.send(Err(WsError::NotSocketIo));
                 }
                 Some(Command::Send { outgoing, reply }) => {
                     let frame = Message::text(outgoing.data().to_owned());
@@ -531,7 +614,7 @@ fn record_cut_write(shared: &Shared, what: &str) {
 }
 
 /// How a bounded write ended.
-enum Write {
+pub(crate) enum Write {
     Done,
     Failed(tungstenite::Error),
     TimedOut,
@@ -542,7 +625,7 @@ enum Write {
 /// Writes `frame` within `send_wait` while still listening to the handle; sends that arrive
 /// meanwhile wait in `queued`. A close gives the write `CLOSE_GRACE` to finish, then queues the
 /// close to run next, or abandons a write the peer stopped reading.
-async fn write<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     frame: Message,
     send_wait: Duration,
@@ -556,8 +639,8 @@ async fn write<S: AsyncRead + AsyncWrite + Unpin>(
             biased;
             sent = &mut sending => return finished(sent),
             command = commands.recv() => match command {
-                Some(send @ Command::Send { .. }) => queued.push_back(send),
                 None | Some(Command::Close) => break,
+                Some(other) => queued.push_back(other),
             },
         }
     }
@@ -1836,5 +1919,82 @@ mod tests {
         assert!(before.len() > 900, "{}", before.len());
         let handed = received_data(&seen);
         assert_eq!(handed[..before.len()], before[..]);
+    }
+
+    #[test]
+    fn socketio_rows_are_masked_then_cut() {
+        use crate::ws::event::{NAME_CAP, PREVIEW_CAP};
+        let shared = Shared::new(&WsOptions::new());
+        shared.learn(&["s3cret-token".to_owned()]);
+        let args = format!("[\"s3cret-token\",\"{}\"]", "x".repeat(1000));
+        let event = WsEventKind::Event {
+            event: format!("got s3cret-token {}", "é".repeat(200)),
+            args_preview: String::new(),
+            ack_requested: true,
+            attachments: 0,
+        };
+        shared
+            .record(WsDirection::Incoming, event, args, 9)
+            .expect("open");
+        let emitted = WsEventKind::Emitted {
+            title: Some("t s3cret-token".to_owned()),
+            event: "e s3cret-token".to_owned(),
+            ack_id: Some(3),
+        };
+        shared
+            .record(WsDirection::Outgoing, emitted, "[]".to_owned(), 2)
+            .expect("open");
+        let refused = WsEventKind::ConnectError {
+            message: format!("s3cret-token {}", "m".repeat(400)),
+        };
+        shared
+            .record(WsDirection::Info, refused, "{}".to_owned(), 0)
+            .expect("open");
+        let connected = WsEventKind::Connected {
+            sid: "s3cret-token".to_owned(),
+        };
+        shared
+            .record(WsDirection::Info, connected, "/chat".to_owned(), 0)
+            .expect("open");
+
+        let events = shared.ring.lock().expect("ring").since(0).events;
+        let WsEventKind::Event {
+            event,
+            args_preview,
+            ack_requested,
+            ..
+        } = &events[0].kind
+        else {
+            panic!("{:?}", events[0].kind);
+        };
+        assert!(
+            event.starts_with("got [redacted] é") && event.len() <= NAME_CAP,
+            "{event}"
+        );
+        assert!(
+            args_preview.starts_with("[\"[redacted]\",\"xxx"),
+            "{args_preview}"
+        );
+        assert!(args_preview.len() <= PREVIEW_CAP);
+        assert!(*ack_requested);
+        assert!(events[0].data.starts_with("[\"[redacted]\""));
+        assert_eq!(
+            events[1].kind,
+            WsEventKind::Emitted {
+                title: Some("t [redacted]".to_owned()),
+                event: "e [redacted]".to_owned(),
+                ack_id: Some(3),
+            }
+        );
+        let WsEventKind::ConnectError { message } = &events[2].kind else {
+            panic!("{:?}", events[2].kind);
+        };
+        assert!(message.starts_with("[redacted] mmm") && message.len() <= PREVIEW_CAP);
+        assert_eq!(
+            events[3].kind,
+            WsEventKind::Connected {
+                sid: "[redacted]".to_owned()
+            }
+        );
     }
 }

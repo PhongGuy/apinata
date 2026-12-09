@@ -322,6 +322,13 @@ impl ResolvedRequest {
         &self.method
     }
 
+    /// Replaces the URL that is sent, keeping the host checks made for the original; only the
+    /// path and query may differ.
+    pub(crate) fn set_sent_url(&mut self, url: String) {
+        self.url_text.clone_from(&url);
+        self.url = url;
+    }
+
     /// The final URL, ready to send: interpolated, path params filled, `http://` prepended when
     /// it had no scheme, any query apikey set, and normalized as a WHATWG URL parser would.
     pub fn url(&self) -> &str {

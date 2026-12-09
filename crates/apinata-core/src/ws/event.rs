@@ -42,6 +42,48 @@ pub enum WsState {
     Closed,
 }
 
+/// Why a Socket.IO session ended, named as Socket.IO names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SioDisconnect {
+    /// The server disconnected the namespace.
+    ServerDisconnect,
+    /// The client disconnected on purpose.
+    ClientDisconnect,
+    /// The transport closed.
+    TransportClose,
+    /// The transport failed.
+    TransportError,
+    /// The server stopped answering pings.
+    PingTimeout,
+    /// A packet could not be parsed.
+    ParseError,
+}
+
+impl SioDisconnect {
+    /// The reason as Socket.IO spells it, such as `io server disconnect`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SioDisconnect::ServerDisconnect => "io server disconnect",
+            SioDisconnect::ClientDisconnect => "io client disconnect",
+            SioDisconnect::TransportClose => "transport close",
+            SioDisconnect::TransportError => "transport error",
+            SioDisconnect::PingTimeout => "ping timeout",
+            SioDisconnect::ParseError => "parse error",
+        }
+    }
+
+    /// True for the four reasons that are not a deliberate disconnect.
+    #[must_use]
+    pub fn is_error(self) -> bool {
+        !matches!(
+            self,
+            SioDisconnect::ServerDisconnect | SioDisconnect::ClientDisconnect
+        )
+    }
+}
+
 /// What happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -80,6 +122,55 @@ pub enum WsEventKind {
     },
     /// Something failed; `data` says what.
     Error,
+    /// The Socket.IO namespace connected; `data` is the namespace.
+    Connected {
+        /// The session id the server assigned.
+        sid: String,
+    },
+    /// The server refused the namespace connection.
+    ConnectError {
+        /// The refusal's message.
+        message: String,
+    },
+    /// An event was emitted; `data` is its arguments as JSON.
+    Emitted {
+        /// The saved message's title, if it came from one.
+        title: Option<String>,
+        /// The event name.
+        event: String,
+        /// The id the server is asked to acknowledge with, if any.
+        ack_id: Option<u64>,
+    },
+    /// An event arrived; `data` is its arguments as JSON.
+    Event {
+        /// The event name.
+        event: String,
+        /// The start of the arguments, masked and cut.
+        args_preview: String,
+        /// Whether the server asked for an acknowledgement.
+        ack_requested: bool,
+        /// How many binary attachments came with it.
+        attachments: usize,
+    },
+    /// The server acknowledged an emitted event.
+    Ack {
+        /// The acknowledgement id.
+        id: u64,
+        /// The seq of the emitted event it answers.
+        of_seq: u64,
+    },
+    /// No acknowledgement came in time.
+    AckTimedOut {
+        /// The acknowledgement id.
+        id: u64,
+        /// The seq of the emitted event it was for.
+        of_seq: u64,
+    },
+    /// The Socket.IO session ended.
+    Disconnected {
+        /// Why it ended.
+        reason: SioDisconnect,
+    },
 }
 
 /// One entry of the session log. `data` is cut for display; `size` is the wire size.
@@ -150,6 +241,15 @@ pub(crate) const RING_EVENTS: usize = 10_000;
 pub(crate) const RING_BYTES: usize = 32 << 20;
 /// Counted per event beside its data and header bytes.
 pub(crate) const EVENT_OVERHEAD: usize = 64;
+/// Longest Socket.IO event name, sid and title kept.
+pub(crate) const NAME_CAP: usize = 256;
+/// Longest argument preview and connect-error message kept.
+pub(crate) const PREVIEW_CAP: usize = 256;
+
+/// `text` cut to at most `cap` bytes on a char boundary.
+pub(crate) fn cut(text: &str, cap: usize) -> String {
+    text[..text.floor_char_boundary(cap)].to_owned()
+}
 
 /// Retains the newest events within an event-count and a byte bound.
 pub(crate) struct EventRing {
@@ -167,6 +267,16 @@ pub(crate) struct EventRing {
 fn event_bytes(event: &WsEvent) -> usize {
     let headers = match &event.kind {
         WsEventKind::Opened { headers, .. } => headers.iter().map(|(n, v)| n.len() + v.len()).sum(),
+        WsEventKind::Connected { sid } => sid.len(),
+        WsEventKind::ConnectError { message } => message.len(),
+        WsEventKind::Emitted { title, event, .. } => {
+            title.as_ref().map_or(0, String::len) + event.len()
+        }
+        WsEventKind::Event {
+            event,
+            args_preview,
+            ..
+        } => event.len() + args_preview.len(),
         _ => 0,
     };
     event.data.len() + EVENT_OVERHEAD + headers
@@ -420,5 +530,63 @@ mod tests {
         let e = &ring.since(0).events[0];
         assert_eq!((e.truncated, e.size), (true, DISPLAY_CAP as u64));
         assert!(e.data.len() <= DISPLAY_CAP);
+    }
+
+    #[test]
+    fn socketio_text_fields_count_against_the_byte_bound() {
+        let at = SystemTime::UNIX_EPOCH;
+        let bytes = |kind: WsEventKind, data: &str| {
+            event_bytes(&WsEvent::new(
+                0,
+                at,
+                WsDirection::Info,
+                kind,
+                data.to_owned(),
+                0,
+                false,
+            ))
+        };
+        let event = WsEventKind::Event {
+            event: "e".repeat(200),
+            args_preview: "p".repeat(100),
+            ack_requested: false,
+            attachments: 0,
+        };
+        assert_eq!(bytes(event, &"d".repeat(10)), 10 + EVENT_OVERHEAD + 300);
+        let emitted = WsEventKind::Emitted {
+            title: Some("t".repeat(5)),
+            event: "e".repeat(7),
+            ack_id: None,
+        };
+        assert_eq!(bytes(emitted, ""), EVENT_OVERHEAD + 12);
+        let refused = WsEventKind::ConnectError {
+            message: "m".repeat(9),
+        };
+        assert_eq!(bytes(refused, ""), EVENT_OVERHEAD + 9);
+        let connected = WsEventKind::Connected { sid: "s".repeat(4) };
+        assert_eq!(bytes(connected, "/chat"), 5 + EVENT_OVERHEAD + 4);
+    }
+
+    #[test]
+    fn disconnect_reasons_read_as_socketio_names_and_split_by_outcome() {
+        use SioDisconnect::*;
+        let table = [
+            (ServerDisconnect, "io server disconnect", false),
+            (ClientDisconnect, "io client disconnect", false),
+            (TransportClose, "transport close", true),
+            (TransportError, "transport error", true),
+            (PingTimeout, "ping timeout", true),
+            (ParseError, "parse error", true),
+        ];
+        for (reason, text, error) in table {
+            assert_eq!((reason.as_str(), reason.is_error()), (text, error));
+        }
+    }
+
+    #[test]
+    fn cut_keeps_a_char_boundary() {
+        assert_eq!(cut("abc", 2), "ab");
+        assert_eq!(cut(&"é".repeat(3), 3), "é");
+        assert_eq!(cut("short", 256), "short");
     }
 }

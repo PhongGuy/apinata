@@ -13,9 +13,9 @@ use crate::ws::session::WsSession;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WsStops {
-    /// Stop after this many received messages.
+    /// Stop after this many received messages or events.
     pub count: Option<usize>,
-    /// Stop after this long without a received message.
+    /// Stop after this long without a received message or event.
     pub idle: Option<Duration>,
     /// Stop after this long in total.
     pub max: Option<Duration>,
@@ -106,7 +106,7 @@ impl WsSession {
             let mut fresh = false;
             for (i, e) in batch.events.iter().enumerate() {
                 match &e.kind {
-                    WsEventKind::Received { .. } => {
+                    WsEventKind::Received { .. } | WsEventKind::Event { .. } => {
                         received += 1;
                         fresh = true;
                         if stops.count.is_some_and(|n| received >= n) {
