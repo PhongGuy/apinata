@@ -141,8 +141,9 @@ pub const CUSTOM_METHOD_ROW: &str = "Custom…";
 /// The URL bar's hint while empty; a pasted curl command becomes the request.
 pub const URL_PLACEHOLDER: &str = "Enter URL or paste a curl command";
 
-/// The URL bar's placeholder on a Socket.IO tab, which takes no curl paste.
-pub const SIO_URL_PLACEHOLDER: &str = "Enter the server URL";
+/// The URL bar's placeholder on a WebSocket, Socket.IO, gRPC or HTTP MCP tab, which takes no
+/// curl paste.
+pub const SERVER_URL_PLACEHOLDER: &str = "Enter the server URL";
 
 /// The URL bar's placeholder on a stdio MCP tab, where it holds the command.
 pub const COMMAND_PLACEHOLDER: &str = "Command to run, such as npx";
@@ -2128,11 +2129,10 @@ impl RequestEditor {
 
     /// Takes `text` when `RequestFormat::detect` recognises it: parses it, sends `ApplyImport` for
     /// this tab's request, and keeps the notes (or the error) for the banner. When the paste
-    /// would lose unsaved changes or a body it asks first, and Cancel changes nothing. A
-    /// Socket.IO tab takes nothing; `false` leaves the paste to the input.
+    /// would lose unsaved changes or a body it asks first, and Cancel changes nothing. Only an
+    /// HTTP or GraphQL tab takes a paste; `false` leaves the paste to the input.
     pub fn paste_url(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A Socket.IO file refuses the HTTP fields a paste writes, so the text lands as typed.
-        if self.kind(cx) == RequestKind::SocketIo || RequestFormat::detect(text).is_none() {
+        if !takes_pasted_request(self.kind(cx)) || RequestFormat::detect(text).is_none() {
             return false;
         }
         // A recognised paste is taken even when it fails to parse, so a broken command never
@@ -2855,10 +2855,10 @@ impl RequestEditor {
             .filter(|m| m.transport == McpTransport::Stdio);
         let socketio = view.kind == RequestKind::SocketIo;
         (self.ws_log).update(cx, |l, cx| l.set_socketio(socketio, cx));
-        let holder = match (stdio.is_some(), socketio) {
+        let holder = match (stdio.is_some(), takes_pasted_request(view.kind)) {
             (true, _) => COMMAND_PLACEHOLDER,
-            (false, true) => SIO_URL_PLACEHOLDER,
-            (false, false) => URL_PLACEHOLDER,
+            (false, true) => URL_PLACEHOLDER,
+            (false, false) => SERVER_URL_PLACEHOLDER,
         };
         if holder != self.url_holder {
             self.url_holder = holder;
@@ -3014,6 +3014,12 @@ impl RequestEditor {
             s.load_phases(&view.scripts, &phases, window, cx)
         });
     }
+}
+
+// Whether a pasted curl command or payload can become a request of `kind`. Only HTTP and GraphQL
+// files hold the method, headers and body an import writes; other kinds keep the paste as text.
+fn takes_pasted_request(kind: RequestKind) -> bool {
+    matches!(kind, RequestKind::Http | RequestKind::Graphql)
 }
 
 // Whether `view` is a stdio MCP item, whose URL bar holds its command.
