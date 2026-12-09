@@ -672,7 +672,8 @@ impl McpModel {
             if let Ok(connected) = result {
                 let session = Arc::new(connected.session);
                 if connected.stdio {
-                    mcp_launches::track(&session, cx);
+                    let root = self.root.clone().unwrap_or_default();
+                    mcp_launches::track(&session, &root, cx);
                 }
                 close_detached(session, cx);
             }
@@ -716,7 +717,8 @@ impl McpModel {
                 self.hidden = connected.hidden;
                 let session = Arc::new(connected.session);
                 if self.stdio {
-                    mcp_launches::track(&session, cx);
+                    let root = self.root.clone().unwrap_or_default();
+                    mcp_launches::track(&session, &root, cx);
                 }
                 self.session = Some(Arc::clone(&session));
                 self.phase = McpPhase::Open;
@@ -857,7 +859,7 @@ fn keep_or_first(kept: Option<String>, keys: &[String]) -> Option<String> {
 
 /// Whether two collection paths name the same folder, compared as written when either
 /// cannot be resolved.
-fn same_root(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_root(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,

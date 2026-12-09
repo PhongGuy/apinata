@@ -361,3 +361,14 @@ pub fn stop_run_ask() -> Ask {
         cancel: 0,
     }
 }
+
+/// Forgetting a collection's approved local commands: `[Cancel, Forget]`, Cancel the default,
+/// since a stray Enter must not close sessions or drop approvals.
+pub fn forget_launches_ask() -> Ask {
+    careful_ask(
+        "Forget approved commands?".to_owned(),
+        crate::script_settings::FORGET_NOTE,
+        "confirm-forget",
+        "Forget",
+    )
+}

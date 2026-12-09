@@ -165,3 +165,82 @@ fn an_unremembered_approval_shows_its_notice(cx: &mut TestAppContext) {
         present(cx, s.win, "mcp-notice")
     });
 }
+
+// The Process section on screen, so its rows can be clicked and typed in.
+fn process_shown(cx: &mut TestAppContext) -> (TempDir, TempDir, Started, Entity<RequestEditor>) {
+    let (spot, col, s, tab) = setup(cx);
+    let e = editor(cx, &s, tab);
+    e.update(cx, |e, cx| e.show(Section::Process, cx));
+    frame(cx, s.win);
+    (spot, col, s, e)
+}
+
+fn click(cx: &mut TestAppContext, s: &Started, id: impl Into<gpui_kit::ElementId>) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(s.win, |_, w, cx| w.click(id, cx)).unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+fn undo(cx: &mut TestAppContext, s: &Started, e: &Entity<RequestEditor>) {
+    cx.update_window(s.win, |_, w, cx| e.update(cx, |e, cx| e.undo_edit(w, cx)))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+const FIXTURE_ARGS: usize = 4;
+
+#[gpui_kit::test]
+fn an_added_argument_row_is_not_written_until_typed_into(cx: &mut TestAppContext) {
+    let (_spot, _col, s, _e) = process_shown(cx);
+    let before = mcp(cx, &s).args;
+    click(cx, &s, "mcp-arg-add");
+    assert!(present(cx, s.win, ("mcp-arg", FIXTURE_ARGS)), "no new row");
+    assert_eq!(mcp(cx, &s).args, before, "an empty row reached the file");
+    type_at_end(cx, s.win, None, ("mcp-arg", FIXTURE_ARGS), "x");
+    cx.run_until_parked();
+    let mut want = before;
+    want.push("x".into());
+    assert_eq!(mcp(cx, &s).args, want);
+}
+
+#[gpui_kit::test]
+fn typing_in_another_row_leaves_an_empty_added_row_out(cx: &mut TestAppContext) {
+    let (_spot, _col, s, _e) = process_shown(cx);
+    let mut want = mcp(cx, &s).args;
+    click(cx, &s, "mcp-arg-add");
+    type_at_end(cx, s.win, None, ("mcp-arg", 0usize), "z");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    want[0].push('z');
+    assert_eq!(mcp(cx, &s).args, want);
+    assert!(
+        present(cx, s.win, ("mcp-arg", FIXTURE_ARGS)),
+        "the added row vanished while typing elsewhere"
+    );
+}
+
+#[gpui_kit::test]
+fn several_keystrokes_in_an_argument_are_one_undo_step(cx: &mut TestAppContext) {
+    let (_spot, _col, s, e) = process_shown(cx);
+    let before = mcp(cx, &s).args;
+    for ch in ["x", "y", "z"] {
+        type_at_end(cx, s.win, None, ("mcp-arg", 1usize), ch);
+        cx.run_until_parked();
+    }
+    assert_eq!(mcp(cx, &s).args[1], format!("{}xyz", before[1]));
+    undo(cx, &s, &e);
+    assert_eq!(mcp(cx, &s).args, before);
+}
+
+#[gpui_kit::test]
+fn several_keystrokes_in_the_working_directory_are_one_undo_step(cx: &mut TestAppContext) {
+    let (_spot, _col, s, e) = process_shown(cx);
+    for ch in ["s", "u", "b"] {
+        type_at_end(cx, s.win, None, "mcp-cwd", ch);
+        cx.run_until_parked();
+    }
+    assert_eq!(mcp(cx, &s).cwd.as_deref(), Some("sub"));
+    undo(cx, &s, &e);
+    assert_eq!(mcp(cx, &s).cwd, None);
+}
