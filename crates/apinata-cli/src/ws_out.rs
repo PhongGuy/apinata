@@ -113,6 +113,35 @@ fn json_line(event: &WsEvent) -> String {
                 json!({ "code": code, "reason": reason, "by": by }),
             )
         }
+        WsEventKind::Connected { sid } => ("connected", json!({ "sid": sid })),
+        WsEventKind::ConnectError { message } => ("connect_error", json!({ "message": message })),
+        WsEventKind::Emitted {
+            title,
+            event,
+            ack_id,
+        } => (
+            "emitted",
+            json!({ "title": shown_title(title.as_deref()), "event": event, "ack_id": ack_id }),
+        ),
+        WsEventKind::Event {
+            event,
+            ack_requested,
+            attachments,
+            ..
+        } => (
+            "event",
+            json!({ "event": event, "ack_requested": ack_requested, "attachments": attachments }),
+        ),
+        WsEventKind::Ack { id, of_seq } => ("ack", json!({ "ack_id": id, "of": of_seq })),
+        WsEventKind::AckTimedOut { id, of_seq } => {
+            ("ack_timed_out", json!({ "ack_id": id, "of": of_seq }))
+        }
+        WsEventKind::AckUnanswered { id, of_seq } => {
+            ("ack_unanswered", json!({ "ack_id": id, "of": of_seq }))
+        }
+        WsEventKind::Disconnected { reason } => {
+            ("disconnected", json!({ "reason": reason.as_str() }))
+        }
         _ => ("error", json!({})),
     };
     line["kind"] = Value::from(kind);
