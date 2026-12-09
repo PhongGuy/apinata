@@ -1131,3 +1131,18 @@ mod shadowed_secret_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod decoded_copy_tests {
+    use super::*;
+
+    // A decoded copy whose match edges fall inside a raw char is masked whole, never sliced;
+    // like every escaped copy it becomes the plain placeholder.
+    #[test]
+    fn a_decoded_copy_ending_inside_a_char_is_replaced_without_a_panic() {
+        let out = replace_secrets("\"\\u0041\" %61bcd\u{e9}", &[masking("abcd%C3", "[x]")]);
+        assert_eq!(out, format!("\"\\u0041\" {REDACTED}"));
+        let out = replace_secrets("\"\\u0041\" \u{e9}%78yz", &[masking("%A9xyz", "[x]")]);
+        assert_eq!(out, format!("\"\\u0041\" {REDACTED}"));
+    }
+}

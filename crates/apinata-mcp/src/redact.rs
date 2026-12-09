@@ -162,10 +162,11 @@ impl Redactor {
         })
     }
 
-    /// `text` with each copy of a value that shows only once its JSON escapes and XML character
-    /// references are decoded replaced by `SECRET`, overlapping copies as one marker.
+    /// `text` with each copy of a value that shows only once its JSON escapes, XML character
+    /// references or percent escapes are decoded replaced by `SECRET`, overlapping copies as
+    /// one marker.
     fn scrub_escaped(&self, text: &str) -> String {
-        if self.values.is_empty() || !text.contains(['\\', '&']) {
+        if self.values.is_empty() || !text.contains(['\\', '&', '%', '+']) {
             return text.to_owned();
         }
         let mask = self
@@ -476,6 +477,31 @@ mod tests {
             .host_str()
             .expect("host")
             .to_owned()
+    }
+
+    // A decoded copy can start or end inside a raw char; the marker then takes the whole char.
+    #[test]
+    fn a_decoded_copy_with_edges_inside_a_char_is_scrubbed_without_a_panic() {
+        let r = redactor(&["abcd%C3"]);
+        assert_eq!(
+            r.scrub("\"\\u0041\" %61bcd\u{e9}"),
+            format!("\"\\u0041\" {SECRET}")
+        );
+        let r = redactor(&["%A9xyz"]);
+        assert_eq!(
+            r.scrub("\"\\u0041\" \u{e9}%78yz"),
+            format!("\"\\u0041\" {SECRET}")
+        );
+    }
+
+    // A URL builder splits a value at `&` and `=` and encodes each part on its own.
+    #[test]
+    fn a_value_split_and_encoded_part_by_part_in_a_url_is_scrubbed() {
+        let r = redactor(&["a+b&c d=e\u{e9}"]);
+        assert_eq!(
+            r.scrub("?key=a%2Bb&c%20d=e%C3%A9&n=1"),
+            format!("?key={SECRET}&n=1")
+        );
     }
 
     #[test]
