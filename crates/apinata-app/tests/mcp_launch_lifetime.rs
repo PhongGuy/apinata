@@ -134,6 +134,7 @@ fn settings_window(
     gpui_kit::AnyWindowHandle,
     gpui_kit::Entity<ScriptSettingsView>,
 ) {
+    crate::support::init(cx);
     let trust = l.s.files.path().join("script-trust.json");
     let root = l.s.root.clone();
     let (win, view) = cx
