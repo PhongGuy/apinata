@@ -102,30 +102,7 @@ impl RequestFile {
         if self.kind() != RequestKind::SocketIo {
             return Vec::new();
         }
-        let Some(Value::Sequence(entries)) = self.document().get(&["socketio", "message"]) else {
-            return Vec::new();
-        };
-        let text = |entry: &Value, key| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let flag = |entry: &Value, key| entry.get(key) == Some(&Value::Bool(true));
-        entries
-            .iter()
-            .map(|entry| {
-                let mut message = SioMessage::new(
-                    text(entry, "title"),
-                    text(entry, "event"),
-                    text(entry, "args"),
-                );
-                message.selected = flag(entry, "selected");
-                message.ack = flag(entry, "ack");
-                message
-            })
-            .collect()
+        read_sio_messages(self.document().get(&["socketio", "message"]))
     }
 
     /// Set `socketio.path` unless it already reads as `path`. Anything but a Socket.IO request
@@ -200,12 +177,21 @@ impl RequestFile {
 
     /// Replace `socketio.message` with `messages`, each entry written from its five fields in
     /// the reference order; an empty slice removes the key, and an equal list writes nothing.
+    /// A list equal to the saved one gets the saved node back, so undo restores its shape.
     pub fn set_sio_messages(&mut self, messages: &[SioMessage]) -> Result<(), EditError> {
         self.require_sio("message")?;
         if messages == self.sio_messages() {
             return Ok(());
         }
         let keys = ["socketio", "message"];
+        let saved = self.document().get_saved(&keys).cloned();
+        if let Some(node) = saved
+            && read_sio_messages(Some(&node)) == messages
+        {
+            self.document_mut()
+                .set(&keys, node, &[order::TOP, order::SOCKETIO]);
+            return Ok(());
+        }
         if messages.is_empty() {
             self.document_mut().remove(&keys);
             return Ok(());
@@ -259,4 +245,32 @@ impl RequestFile {
             );
         }
     }
+}
+
+/// The messages a `socketio.message` node reads as; see [`RequestFile::sio_messages`].
+fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
+    let Some(Value::Sequence(entries)) = node else {
+        return Vec::new();
+    };
+    let text = |entry: &Value, key| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let flag = |entry: &Value, key| entry.get(key) == Some(&Value::Bool(true));
+    entries
+        .iter()
+        .map(|entry| {
+            let mut message = SioMessage::new(
+                text(entry, "title"),
+                text(entry, "event"),
+                text(entry, "args"),
+            );
+            message.selected = flag(entry, "selected");
+            message.ack = flag(entry, "ack");
+            message
+        })
+        .collect()
 }

@@ -273,3 +273,84 @@ fn the_getters_report_nothing_on_a_websocket_file() {
     assert_eq!(r.sio_settings(), SioSettings::new(0, 10000));
     assert!(r.sio_messages().is_empty());
 }
+
+/// Add an event, then hand back the list as it was loaded, the way undo does; the file must be
+/// clean and save to the same bytes.
+fn add_then_undo(text: &str) {
+    let (_d, path) = staged(text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    let loaded = r.sio_messages();
+    let mut added = loaded.clone();
+    added.push(SioMessage::new("message 2", "ping", "[]"));
+    r.set_sio_messages(&added).expect("adds");
+    assert!(r.is_dirty());
+    r.set_sio_messages(&loaded).expect("undoes");
+    assert!(
+        !r.is_dirty(),
+        "undo back to the loaded list leaves the file clean"
+    );
+    r.save().expect("saves");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn undoing_an_added_event_keeps_a_single_event_not_in_a_list() {
+    add_then_undo(
+        &(BASE.to_owned() + "  message:\n    title: a\n    event: ping\n    args: \"[]\"\n"),
+    );
+}
+
+#[test]
+fn undoing_an_added_event_keeps_an_entry_with_missing_keys() {
+    add_then_undo(&(BASE.to_owned() + "  message:\n    - event: ping\n"));
+}
+
+#[test]
+fn undoing_an_added_event_keeps_args_written_as_a_sequence() {
+    add_then_undo(
+        &(BASE.to_owned()
+            + "  message:\n    - title: a\n      selected: false\n      event: ping\n      args:\n        - hi\n      ack: false\n"),
+    );
+}
+
+#[test]
+fn undoing_an_added_event_keeps_keys_in_another_order() {
+    add_then_undo(
+        &(BASE.to_owned()
+            + "  message:\n    - event: ping\n      title: a\n      args: \"[]\"\n      ack: false\n      selected: false\n"),
+    );
+}
+
+#[test]
+fn undoing_an_added_event_keeps_unknown_keys_inside_an_entry() {
+    add_then_undo(
+        &(BASE.to_owned()
+            + "  message:\n    - title: a\n      selected: false\n      event: ping\n      args: \"[]\"\n      ack: false\n      extra: kept\n"),
+    );
+}
+
+#[test]
+fn undoing_an_added_event_keeps_ill_typed_values() {
+    add_then_undo(
+        &(BASE.to_owned()
+            + "  message:\n    - title: 5\n      selected: \"yes\"\n      event: ping\n      args: 1\n      ack: 1\n"),
+    );
+}
+
+#[test]
+fn undoing_an_added_event_keeps_an_empty_list() {
+    add_then_undo(&(BASE.to_owned() + "  message: []\n"));
+}
+
+#[test]
+fn undoing_an_added_event_keeps_a_null_message() {
+    add_then_undo(&(BASE.to_owned() + "  message:\n"));
+}
+
+#[test]
+fn undoing_an_added_event_keeps_a_canonical_list() {
+    add_then_undo(
+        &(BASE.to_owned()
+            + "  message:\n    - title: a\n      selected: false\n      event: ping\n      args: \"[]\"\n      ack: false\n"),
+    );
+}
