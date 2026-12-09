@@ -207,6 +207,7 @@ pub mod stand_in;
 pub mod style;
 pub mod sync_text;
 pub mod tab_area;
+pub mod tab_log;
 pub mod tabs;
 pub mod tag_input;
 pub mod team_join;
