@@ -112,12 +112,20 @@ async fn forward_mode_tells_an_origin_form_client_how_to_use_it() {
 
 #[tokio::test]
 async fn stop_closes_the_listener() {
-    let r = run(CaptureOptions::new()).await;
-    let addr = r.addr();
-    r.handle.stop().await;
+    // The event sink lives exactly as long as the proxy's tasks, the one owning the listener
+    // among them, so its drop proves the listener closed even if another test reuses the port.
+    let sink = Arc::new(());
+    let alive = Arc::downgrade(&sink);
+    let handle = capture::start(CaptureOptions::new().port(0), move |_| {
+        drop(Arc::clone(&sink))
+    })
+    .await
+    .expect("starts");
+    let addr = handle.addr();
+    handle.stop().await;
     assert!(
-        tokio::net::TcpStream::connect(addr).await.is_err(),
-        "nothing listens on {addr}"
+        alive.upgrade().is_none(),
+        "the proxy on {addr} still runs after stop"
     );
 }
 
