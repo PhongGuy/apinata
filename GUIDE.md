@@ -2312,7 +2312,7 @@ Sending, examples and exports:
 - `send_request`: send one request and return its response.
 - `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
 - `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
-- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host.
+- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages and pass on status OK; each such result carries `grpc` with the method, status, status name, message, message counts and duration.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.
