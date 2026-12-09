@@ -15,9 +15,10 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use crate::resolve::expand_text;
 use crate::session_log::Redactor;
+use crate::sio::target::{EmitSource, SioOutgoing, sio_emit};
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{
     ClosedBy, EventRing, NAME_CAP, PREVIEW_CAP, RING_BYTES, RING_EVENTS, WsBatch, WsDirection,
@@ -94,12 +95,19 @@ pub enum WsError {
     /// A raw message was sent on a Socket.IO session.
     #[error("a Socket.IO session sends events with emit, not raw messages")]
     SocketIoRaw,
+    /// An emit was asked of a plain WebSocket session.
+    #[error("only a Socket.IO session can emit events")]
+    NotSocketIo,
 }
 
 /// What the handle asks of the task that owns the socket.
 pub(crate) enum Command {
     Send {
         outgoing: WsOutgoing,
+        reply: oneshot::Sender<Result<u64, WsError>>,
+    },
+    Emit {
+        outgoing: SioOutgoing,
         reply: oneshot::Sender<Result<u64, WsError>>,
     },
     Close,
@@ -272,23 +280,52 @@ impl std::fmt::Debug for WsSession {
 impl WsSession {
     /// Sends `message` and returns the seq of its `Sent` event.
     ///
-    /// Fails with [`WsError::Closed`] when the connection is gone, and with
-    /// [`WsError::TimedOut`] when the send outlasted the send timeout.
+    /// Fails with [`WsError::SocketIoRaw`] on a Socket.IO session, with [`WsError::Closed`] when
+    /// the connection is gone, and with [`WsError::TimedOut`] when the send outlasted the send timeout.
     pub async fn send(&self, message: WsOutgoing) -> Result<u64, WsError> {
-        let (reply, answer) = oneshot::channel();
-        let command = Command::Send {
+        self.refuse_raw()?;
+        self.ask(|reply| Command::Send {
             outgoing: message,
             reply,
-        };
+        })
+        .await
+    }
+
+    /// Resolves `source` against the session's item (`sio_emit`) and emits it; returns the seq of its
+    /// `Emitted` event. `NotSocketIo` on a WebSocket session; a resolution failure sends nothing and,
+    /// while the session is live, lands as an `Error` event, then returns `WsError::Resolve`.
+    pub async fn emit(&self, source: EmitSource, vars: &VarContext) -> Result<u64, WsError> {
+        if self.file.kind() != RequestKind::SocketIo {
+            return Err(WsError::NotSocketIo);
+        }
+        let outgoing = sio_emit(&self.file, vars, &source).map_err(|e| self.unresolved(e, vars))?;
+        self.ask(|reply| Command::Emit { outgoing, reply }).await
+    }
+
+    /// Hands the task a command carrying a reply channel and waits for its answer.
+    async fn ask(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<u64, WsError>>) -> Command,
+    ) -> Result<u64, WsError> {
+        let (reply, answer) = oneshot::channel();
         self.commands
-            .send(command)
+            .send(command(reply))
             .await
             .map_err(|_| WsError::Closed)?;
         answer.await.unwrap_or(Err(WsError::Closed))
     }
 
+    /// A Socket.IO session speaks only in events, so raw messages stop here.
+    fn refuse_raw(&self) -> Result<(), WsError> {
+        if self.file.kind() == RequestKind::SocketIo {
+            return Err(WsError::SocketIoRaw);
+        }
+        Ok(())
+    }
+
     /// Resolves `text` against the session's item and sends it as an untitled `text` message.
     pub async fn send_text(&self, text: String, vars: &VarContext) -> Result<u64, WsError> {
+        self.refuse_raw()?;
         let resolved = expand_text(&self.file, vars, &text)
             .map(|(data, hidden)| WsOutgoing::new(None, "text".to_owned(), data, hidden));
         self.send_resolved(resolved, vars).await
@@ -296,6 +333,7 @@ impl WsSession {
 
     /// Resolves saved message `index` (`ws_message`) and sends it.
     pub async fn send_saved(&self, index: usize, vars: &VarContext) -> Result<u64, WsError> {
+        self.refuse_raw()?;
         self.send_resolved(ws_message(&self.file, vars, index), vars)
             .await
     }
@@ -310,14 +348,20 @@ impl WsSession {
     ) -> Result<u64, WsError> {
         match resolved {
             Ok(message) => self.send(message).await,
-            Err(_) if self.state() == WsState::Closed => Err(WsError::Closed),
-            Err(e) => {
-                let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
-                self.shared
-                    .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
-                Err(WsError::Resolve(e))
-            }
+            Err(e) => Err(self.unresolved(e, vars)),
         }
+    }
+
+    /// The error for a message that failed to resolve: `Closed` once the session is, else the
+    /// hinted resolution error, also recorded as an `Error` event so `Closed` stays last.
+    fn unresolved(&self, e: ResolveError, vars: &VarContext) -> WsError {
+        if self.state() == WsState::Closed {
+            return WsError::Closed;
+        }
+        let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
+        self.shared
+            .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
+        WsError::Resolve(e)
     }
 
     /// Closes the connection and returns once it is closed; at once if it already is.
@@ -450,6 +494,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                     shared.set_state(WsState::Closing);
                     close(&mut ws, 1000).await;
                     break (Some(1000), String::new(), ClosedBy::Client);
+                }
+                // The handle emits only on a Socket.IO session, whose task is another one.
+                Some(Command::Emit { reply, .. }) => {
+                    let _ = reply.send(Err(WsError::NotSocketIo));
                 }
                 Some(Command::Send { outgoing, reply }) => {
                     let frame = Message::text(outgoing.data().to_owned());
@@ -591,8 +639,8 @@ pub(crate) async fn write<S: AsyncRead + AsyncWrite + Unpin>(
             biased;
             sent = &mut sending => return finished(sent),
             command = commands.recv() => match command {
-                Some(send @ Command::Send { .. }) => queued.push_back(send),
                 None | Some(Command::Close) => break,
+                Some(other) => queued.push_back(other),
             },
         }
     }

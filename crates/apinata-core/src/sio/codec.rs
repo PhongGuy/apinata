@@ -220,7 +220,6 @@ pub(crate) fn encode_disconnect(namespace: &str) -> String {
     format!("41{}", ns_prefix(namespace))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "emit (Task 6) sends it"))]
 pub(crate) fn encode_event(
     namespace: &str,
     id: Option<u64>,

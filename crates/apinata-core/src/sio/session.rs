@@ -1,6 +1,6 @@
 //! The Socket.IO socket task: answers pings, records events and ends with a named reason.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,8 +14,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use crate::request::RequestFile;
 use crate::sio::codec::{
     CodecError, Eio, Kind, MAX_ATTACHMENT_BYTES, OpenInfo, Packet, decode_eio, decode_sio,
-    encode_disconnect, fill_placeholders,
+    encode_disconnect, encode_event, fill_placeholders,
 };
+use crate::sio::target::SioOutgoing;
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{ClosedBy, SioDisconnect, WsDirection, WsEventKind, WsState};
 use crate::ws::session::{
@@ -26,7 +27,6 @@ use crate::ws::session::{
 pub(crate) struct SioLink {
     pub(crate) namespace: String,
     pub(crate) open: OpenInfo,
-    #[expect(dead_code, reason = "ack deadlines (Task 6) read it")]
     pub(crate) ack_timeout: Duration,
 }
 
@@ -146,8 +146,46 @@ impl Partial {
     }
 }
 
-/// Owns the socket: answers pings, records events, refuses raw sends, and ends with one
-/// `Disconnected` then one `Closed`.
+/// An acked emit waiting for its ack: the seq of its `Emitted` row, its event and its deadline.
+struct Waiting {
+    of_seq: u64,
+    event: String,
+    deadline: Instant,
+}
+
+/// The session's acked emits: ids count up from 0, and each waits until its deadline.
+struct Acks {
+    next: u64,
+    pending: BTreeMap<u64, Waiting>,
+    timeout: Duration,
+}
+
+impl Acks {
+    fn earliest(&self) -> Option<Instant> {
+        self.pending.values().map(|w| w.deadline).min()
+    }
+
+    /// Records `AckTimedOut` for every emit whose deadline has passed and stops waiting for it.
+    fn expire(&mut self, shared: &Shared) {
+        let now = Instant::now();
+        let ms = self.timeout.as_millis();
+        self.pending.retain(|&id, w| {
+            if w.deadline > now {
+                return true;
+            }
+            let kind = WsEventKind::AckTimedOut {
+                id,
+                of_seq: w.of_seq,
+            };
+            let detail = format!("no ack for {} within {ms} ms", w.event);
+            shared.record(WsDirection::Info, kind, detail, 0);
+            false
+        });
+    }
+}
+
+/// Owns the socket: answers pings, records events, emits and their acks, refuses raw sends,
+/// and ends with one `Disconnected` then one `Closed`.
 async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     mut ws: WebSocketStream<S>,
     closed: ClosedOnExit,
@@ -161,7 +199,13 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     let mut watchdog = Instant::now() + window;
     let mut partial = None;
     let mut queued = VecDeque::new();
+    let mut acks = Acks {
+        next: 0,
+        pending: BTreeMap::new(),
+        timeout: link.ack_timeout,
+    };
     let end = loop {
+        let ack_deadline = acks.earliest();
         tokio::select! {
             command = async {
                 match queued.pop_front() {
@@ -175,9 +219,27 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 Some(Command::Send { reply, .. }) => {
                     let _ = reply.send(Err(WsError::SocketIoRaw));
                 }
+                Some(Command::Emit { outgoing, reply }) => {
+                    let wrote = emit(&mut ws, shared, &link, send_wait, &mut commands, &mut queued, &mut acks, outgoing).await;
+                    match wrote {
+                        Emitted::Done(seq) => {
+                            let _ = reply.send(seq.ok_or(WsError::Closed));
+                        }
+                        Emitted::Ended(error, end) => {
+                            let _ = reply.send(Err(error));
+                            break end;
+                        }
+                    }
+                }
             },
             () = tokio::time::sleep_until(watchdog) => break End::ping_timeout(&link.open),
-            next = futures_util::StreamExt::next(&mut ws) => match read(shared, &link, &mut partial, next) {
+            () = async {
+                match ack_deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => acks.expire(shared),
+            next = futures_util::StreamExt::next(&mut ws) => match read(shared, &link, &mut partial, &mut acks, next) {
                 Read::Continue => {}
                 Read::Pong => {
                     watchdog = Instant::now() + window;
@@ -244,17 +306,79 @@ async fn pong<S: AsyncRead + AsyncWrite + Unpin>(
     commands: &mut mpsc::Receiver<Command>,
     queued: &mut VecDeque<Command>,
 ) -> Option<End> {
+    let wrote = write(ws, Message::text("3"), send_wait, commands, queued).await;
+    written(wrote, "the pong", send_wait).map(|(_, end)| end)
+}
+
+/// How a write ended for the loop: `None` when done, else the error for the caller and the end.
+fn written(wrote: Write, what: &str, send_wait: Duration) -> Option<(WsError, End)> {
     let transport =
         |detail: String| End::error(SioDisconnect::TransportError, detail, Action::Nothing);
-    match write(ws, Message::text("3"), send_wait, commands, queued).await {
+    match wrote {
         Write::Done => None,
-        Write::Interrupted => Some(End::cut_off()),
-        Write::Failed(e) => Some(transport(format!("the pong could not be sent: {e}"))),
+        Write::Interrupted => Some((WsError::Closed, End::cut_off())),
+        Write::Failed(e) => Some((
+            WsError::Closed,
+            transport(format!("{what} could not be sent: {e}")),
+        )),
         Write::TimedOut => {
-            let ms = send_wait.as_millis();
-            Some(transport(format!("the pong did not finish within {ms} ms")))
+            let ms = u64::try_from(send_wait.as_millis()).unwrap_or(u64::MAX);
+            let end = transport(format!("{what} did not finish within {ms} ms"));
+            Some((WsError::TimedOut { ms }, end))
         }
     }
+}
+
+/// How an emit ended for the loop.
+enum Emitted {
+    Done(Option<u64>),
+    Ended(WsError, End),
+}
+
+/// Writes an emit, records its `Emitted` row and, when it wants an ack, starts its wait.
+/// `Done` carries the row's seq, if recorded; `Ended` the caller's error and how the session ends.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the loop's socket, queue and ack state all take part in one emit"
+)]
+async fn emit<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut WebSocketStream<S>,
+    shared: &Shared,
+    link: &SioLink,
+    send_wait: Duration,
+    commands: &mut mpsc::Receiver<Command>,
+    queued: &mut VecDeque<Command>,
+    acks: &mut Acks,
+    outgoing: SioOutgoing,
+) -> Emitted {
+    shared.learn(outgoing.hidden());
+    let id = outgoing.ack().then(|| {
+        let id = acks.next;
+        acks.next += 1;
+        id
+    });
+    let frame = encode_event(&link.namespace, id, outgoing.event(), outgoing.values());
+    let size = frame.len() as u64;
+    let wrote = write(ws, Message::text(frame), send_wait, commands, queued).await;
+    if let Some((error, end)) = written(wrote, "the emit", send_wait) {
+        return Emitted::Ended(error, end);
+    }
+    let kind = WsEventKind::Emitted {
+        title: outgoing.title().map(str::to_owned),
+        event: outgoing.event().to_owned(),
+        ack_id: id,
+    };
+    let data = outgoing.args().to_owned();
+    let seq = shared.record(WsDirection::Outgoing, kind, data, size);
+    if let (Some(id), Some(seq)) = (id, seq) {
+        let waiting = Waiting {
+            of_seq: seq,
+            event: outgoing.event().to_owned(),
+            deadline: Instant::now() + acks.timeout,
+        };
+        acks.pending.insert(id, waiting);
+    }
+    Emitted::Done(seq)
 }
 
 /// Reads one frame: records what it carries and says what the loop must do next.
@@ -262,10 +386,11 @@ fn read(
     shared: &Shared,
     link: &SioLink,
     partial: &mut Option<Partial>,
+    acks: &mut Acks,
     next: Option<Result<Message, tungstenite::Error>>,
 ) -> Read {
     match next {
-        Some(Ok(Message::Text(text))) => read_text(shared, link, partial, text.as_str()),
+        Some(Ok(Message::Text(text))) => read_text(shared, link, partial, acks, text.as_str()),
         Some(Ok(Message::Binary(bytes))) => {
             let Some(mut waiting) = partial.take() else {
                 return Read::End(End::parse(
@@ -281,10 +406,7 @@ fn read(
                 *partial = Some(waiting);
                 return Read::Continue;
             }
-            if waiting.ignored {
-                return Read::Continue;
-            }
-            record_event(shared, waiting)
+            complete(shared, acks, waiting)
         }
         Some(Ok(Message::Close(frame))) => {
             let (code, reason) = frame.map_or((None, String::new()), |f| {
@@ -315,7 +437,13 @@ fn read(
 }
 
 /// Reads one text frame: an Engine.IO packet, which may carry a Socket.IO packet.
-fn read_text(shared: &Shared, link: &SioLink, partial: &mut Option<Partial>, text: &str) -> Read {
+fn read_text(
+    shared: &Shared,
+    link: &SioLink,
+    partial: &mut Option<Partial>,
+    acks: &mut Acks,
+    text: &str,
+) -> Read {
     let note = |what: String| {
         shared.record(
             WsDirection::Info,
@@ -372,10 +500,10 @@ fn read_text(shared: &Shared, link: &SioLink, partial: &mut Option<Partial>, tex
         return skip(what, packet);
     }
     match packet.kind {
-        Kind::Event | Kind::BinaryEvent => {
+        Kind::Event | Kind::BinaryEvent | Kind::Ack | Kind::BinaryAck => {
             let waiting = Partial::new(packet, text.len(), false);
             if waiting.packet.attachments == 0 {
-                return record_event(shared, waiting);
+                return complete(shared, acks, waiting);
             }
             *partial = Some(waiting);
             Read::Continue
@@ -386,8 +514,65 @@ fn read_text(shared: &Shared, link: &SioLink, partial: &mut Option<Partial>, tex
         )),
         Kind::Connect => ignored("a connect packet after connecting".to_owned()),
         Kind::ConnectError => ignored("a connect error after connecting".to_owned()),
-        Kind::Ack | Kind::BinaryAck => skip("an ack".to_owned(), packet),
     }
+}
+
+/// Handles a packet whose attachments have all arrived.
+fn complete(shared: &Shared, acks: &mut Acks, waiting: Partial) -> Read {
+    if waiting.ignored {
+        return Read::Continue;
+    }
+    match waiting.packet.kind {
+        Kind::Ack | Kind::BinaryAck => record_ack(shared, acks, waiting),
+        _ => record_event(shared, waiting),
+    }
+}
+
+/// The args with any placeholders filled; only a binary packet has placeholders, so plain
+/// data shaped like one passes through.
+fn filled(items: Vec<Value>, attachments: usize, sizes: &[usize]) -> Result<Value, End> {
+    let mut args = Value::Array(items);
+    if attachments > 0
+        && let Err(CodecError::Malformed(m) | CodecError::Unknown(m)) =
+            fill_placeholders(&mut args, sizes)
+    {
+        return Err(End::parse(m));
+    }
+    Ok(args)
+}
+
+/// Matches an ack to its waiting emit and records it; an ack nothing waits for is an error row.
+fn record_ack(shared: &Shared, acks: &mut Acks, waiting: Partial) -> Read {
+    let Partial {
+        packet,
+        text_len,
+        sizes,
+        total,
+        ignored: _,
+    } = waiting;
+    // The codec guarantees an ack carries an id and an array.
+    let (Some(id), Some(Value::Array(items))) = (packet.id, packet.data) else {
+        return Read::End(End::parse("ack needs an id and an array"));
+    };
+    let args = match filled(items, packet.attachments, &sizes) {
+        Ok(args) => args,
+        Err(end) => return Read::End(end),
+    };
+    match acks.pending.remove(&id) {
+        Some(w) => {
+            let kind = WsEventKind::Ack {
+                id,
+                of_seq: w.of_seq,
+            };
+            let size = (text_len + total) as u64;
+            shared.record(WsDirection::Incoming, kind, args.to_string(), size);
+        }
+        None => {
+            let text = format!("ack {id} matches no waiting emit");
+            shared.record(WsDirection::Info, WsEventKind::Error, text, 0);
+        }
+    }
+    Read::Continue
 }
 
 /// Records a complete event: its name, then the remaining args with placeholders filled.
@@ -413,14 +598,10 @@ fn record_event(shared: &Shared, waiting: Partial) -> Read {
             ));
         }
     };
-    let mut args = Value::Array(items);
-    // Only a binary packet has placeholders; plain data shaped like one passes through.
-    if packet.attachments > 0
-        && let Err(CodecError::Malformed(m) | CodecError::Unknown(m)) =
-            fill_placeholders(&mut args, &sizes)
-    {
-        return Read::End(End::parse(m));
-    }
+    let args = match filled(items, packet.attachments, &sizes) {
+        Ok(args) => args,
+        Err(end) => return Read::End(end),
+    };
     let kind = WsEventKind::Event {
         event,
         args_preview: String::new(),
@@ -807,5 +988,211 @@ mod tests {
             crate::ws::target::WsOutgoing::new(None, "text".to_owned(), "x".to_owned(), Vec::new());
         assert_eq!(bounded(s.send(raw)).await, Err(WsError::SocketIoRaw));
         assert!(s.events_since(0).events.is_empty());
+    }
+
+    use crate::sio::target::EmitSource;
+    use crate::ws::session::handle;
+
+    fn ad_hoc(event: &str, args: &str, ack: bool) -> EmitSource {
+        EmitSource::AdHoc {
+            event: event.to_owned(),
+            args: args.to_owned(),
+            ack,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_emit_writes_the_packet_and_logs_it() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let seq = bounded(s.emit(
+            ad_hoc("chat message", "[\"hi\", {\"room\": 1}]", false),
+            &vars,
+        ))
+        .await
+        .expect("emitted");
+        let frame = "42/chat,[\"chat message\",\"hi\",{\"room\":1}]";
+        assert_eq!(heard(&mut server).await, frame);
+        let events = s.events_since(0).events;
+        assert_eq!(events[0].seq, seq);
+        assert_eq!(
+            (
+                &events[0].kind,
+                events[0].direction,
+                events[0].data.as_str(),
+                events[0].size
+            ),
+            (
+                &WsEventKind::Emitted {
+                    title: None,
+                    event: "chat message".to_owned(),
+                    ack_id: None
+                },
+                WsDirection::Outgoing,
+                "[\"hi\",{\"room\":1}]",
+                frame.len() as u64
+            )
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_message_emits_with_its_title_and_an_ack_id() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        bounded(s.emit(EmitSource::Saved(0), &vars))
+            .await
+            .expect("emitted");
+        assert_eq!(heard(&mut server).await, "42/chat,0[\"hello\",\"me\"]");
+        assert_eq!(
+            s.events_since(0).events[0].kind,
+            WsEventKind::Emitted {
+                title: Some("greet".to_owned()),
+                event: "hello".to_owned(),
+                ack_id: Some(0),
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acks_match_their_emit_and_ids_count_up() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let first = bounded(s.emit(ad_hoc("a", "[]", true), &vars))
+            .await
+            .expect("first");
+        let second = bounded(s.emit(ad_hoc("b", "[]", true), &vars))
+            .await
+            .expect("second");
+        assert_eq!(heard(&mut server).await, "42/chat,0[\"a\"]");
+        assert_eq!(heard(&mut server).await, "42/chat,1[\"b\"]");
+        say(&mut server, "43/chat,1[\"for b\"]").await;
+        say(
+            &mut server,
+            "461-/chat,0[{\"_placeholder\":true,\"num\":0}]",
+        )
+        .await;
+        bounded(server.send(Message::binary(vec![1, 2, 3, 4])))
+            .await
+            .expect("binary");
+        let events = until(&s, |e| e.len() == 4).await;
+        assert_eq!(
+            events[2].kind,
+            WsEventKind::Ack {
+                id: 1,
+                of_seq: second
+            }
+        );
+        assert_eq!(events[2].data, "[\"for b\"]");
+        assert_eq!(
+            events[3].kind,
+            WsEventKind::Ack {
+                id: 0,
+                of_seq: first
+            }
+        );
+        assert_eq!(events[3].data, "[{\"_binary\":true,\"size\":4}]");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_ack_times_out_and_the_session_stays_open() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 2_000)).await;
+        let start = Instant::now();
+        let seq = bounded(s.emit(ad_hoc("slow", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        heard(&mut server).await;
+        let events = until(&s, |e| e.len() == 2).await;
+        let waited = start.elapsed();
+        assert!(
+            waited >= Duration::from_secs(2) && waited < Duration::from_millis(2100),
+            "{waited:?}"
+        );
+        assert_eq!(
+            events[1].kind,
+            WsEventKind::AckTimedOut { id: 0, of_seq: seq }
+        );
+        assert!(events[1].data.contains("slow"), "{}", events[1].data);
+        assert_eq!(s.state(), WsState::Open);
+        say(&mut server, "43/chat,0[]").await;
+        let events = until(&s, |e| e.len() == 3).await;
+        assert_eq!(
+            events[2].kind,
+            WsEventKind::Error,
+            "a late ack is not an Ack"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_emits_send_nothing_and_log_an_error() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        for (event, args) in [
+            ("connect", "[]"),
+            ("e", "{\"a\":1}"),
+            ("e", "[\"{{nope}}\"]"),
+        ] {
+            let got = bounded(s.emit(ad_hoc(event, args, false), &vars)).await;
+            assert!(
+                matches!(got, Err(WsError::Resolve(_))),
+                "{event} {args}: {got:?}"
+            );
+        }
+        let events = s.events_since(0).events;
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| e.kind == WsEventKind::Error));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), heard(&mut server))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_emitted_secret_is_masked_in_the_row_but_sent_in_full() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        bounded(s.emit(ad_hoc("e", "[\"{{secret}}\"]", false), &vars))
+            .await
+            .expect("emitted");
+        assert_eq!(
+            heard(&mut server).await,
+            "42/chat,[\"e\",\"s3cret-value-9\"]"
+        );
+        assert_eq!(s.events_since(0).events[0].data, "[\"[redacted]\"]");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn raw_sends_are_refused_on_a_socketio_session_and_emit_on_a_websocket_one() {
+        let (s, _server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        assert_eq!(
+            bounded(s.send_text("x".to_owned(), &vars)).await,
+            Err(WsError::SocketIoRaw)
+        );
+        assert_eq!(
+            bounded(s.send_saved(0, &vars)).await,
+            Err(WsError::SocketIoRaw)
+        );
+        assert!(s.events_since(0).events.is_empty());
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("w.yml");
+        std::fs::write(
+            &path,
+            "info:\n  name: w\n  type: websocket\nwebsocket:\n  url: ws://127.0.0.1:1/\n",
+        )
+        .expect("write");
+        let ws_file = RequestFile::load(&path).expect("loads");
+        let (commands, _rx) = tokio::sync::mpsc::channel(1);
+        let ws = handle(Shared::new(&WsOptions::new()), commands, ws_file);
+        assert_eq!(
+            bounded(ws.emit(ad_hoc("e", "[]", false), &vars)).await,
+            Err(WsError::NotSocketIo)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_emit_after_close_is_closed() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let _reader = drain_server(server);
+        bounded(s.close()).await;
+        assert_eq!(
+            bounded(s.emit(ad_hoc("e", "[]", false), &vars)).await,
+            Err(WsError::Closed)
+        );
     }
 }
