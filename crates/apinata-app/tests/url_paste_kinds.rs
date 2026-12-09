@@ -73,3 +73,23 @@ fn a_stdio_mcp_tab_saves_after_a_curl_paste(cx: &mut TestAppContext) {
     assert_eq!(view.kind, RequestKind::Mcp);
     assert!(text.contains("transport: stdio"), "{text}");
 }
+
+// The URL bar offers curl only where a paste becomes the request.
+#[gpui_kit::test]
+fn only_http_and_graphql_url_bars_offer_a_curl_paste(cx: &mut TestAppContext) {
+    use apinata_app::request_editor::{SERVER_URL_PLACEHOLDER, URL_PLACEHOLDER};
+    let hint = |cx: &mut TestAppContext, col: &tempfile::TempDir, rel: &str| {
+        let (_state, ws, root) = open_dir(cx, col);
+        let (win, editor) = editor_for(cx, &ws, &root, rel, false);
+        frame(cx, win);
+        let input = editor.read_with(cx, |e, _| e.url_input().clone());
+        input.read_with(cx, |i, _| i.presentation().placeholder().to_string())
+    };
+    let ws = ws_collection("ws://127.0.0.1:9/");
+    assert_eq!(hint(cx, &ws, "a.yml"), URL_PLACEHOLDER);
+    assert_eq!(hint(cx, &ws, "echo.yml"), SERVER_URL_PLACEHOLDER);
+    let grpc = grpc_collection("127.0.0.1:9");
+    assert_eq!(hint(cx, &grpc, "g.yml"), SERVER_URL_PLACEHOLDER);
+    let mcp = mcp_collection("http://127.0.0.1:9/mcp");
+    assert_eq!(hint(cx, &mcp, "tools.yml"), SERVER_URL_PLACEHOLDER);
+}
