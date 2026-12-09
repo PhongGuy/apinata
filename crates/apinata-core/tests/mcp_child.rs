@@ -276,3 +276,25 @@ async fn kill_after_close_records_nothing_more() {
     session.kill();
     assert_eq!(closed_rows(&session), 1);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_during_a_close_ends_a_child_that_ignores_the_end_of_its_input() {
+    let item = stdio_fixture("stubborn", &[], ContextOptions::new());
+    let session = std::sync::Arc::new(open_stdio(&item).await);
+    let pids = pids(&session).await;
+    let closer = std::sync::Arc::clone(&session);
+    let closing = tokio::spawn(async move { closer.close().await });
+    // By now the close holds the child through its 2 s grace; the kill must not wait it out.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let killed = Instant::now();
+    session.kill();
+    for pid in pids {
+        while alive(pid) && killed.elapsed() < Duration::from_secs(1) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(pid), "{pid} outlived the kill by a second");
+    }
+    bounded(closing).await.expect("the close ended");
+    assert_eq!(closed_rows(&session), 1);
+}

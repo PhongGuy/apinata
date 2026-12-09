@@ -67,6 +67,21 @@ fn rows_show_every_part_in_full_and_mark_secret_values() {
 }
 
 #[test]
+fn a_plain_row_that_read_a_variable_notes_where_from() {
+    let options = ContextOptions::new().env_var("host", "db.local");
+    let (_dir, t) = target(&[("DB_HOST", "{{host}}")], options);
+    let rows = launch_rows(t.launch().expect("stdio"));
+    assert_eq!(
+        rows.last(),
+        Some(&LaunchRow::new(
+            "Env DB_HOST",
+            "db.local",
+            Some("from {{host}}")
+        ))
+    );
+}
+
+#[test]
 fn shown_text_escapes_breaks_and_hidden_characters_without_cutting() {
     assert_eq!(launch_text("a\nb\r\tc"), "a\\nb\\r\\tc");
     assert_eq!(

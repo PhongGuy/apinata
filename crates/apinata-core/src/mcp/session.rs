@@ -55,6 +55,8 @@ pub struct McpSession {
     info: McpServerInfo,
     // Declared after the service so the service drops first; dropping it kills a stdio child.
     child: std::sync::Mutex<Option<ChildGuard>>,
+    // Set by `kill`, so a close already winding the child down drops it at once.
+    killed: tokio::sync::watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for McpSession {
@@ -87,7 +89,8 @@ impl McpSession {
     /// Every tool the server offers, following its pages up to 100.
     ///
     /// Fails with [`McpError::TooManyPages`] past that, [`McpError::TimedOut`] past the call
-    /// timeout, [`McpError::Server`] for a JSON-RPC error and [`McpError::Closed`] after `close`.
+    /// timeout, [`McpError::Server`] for a JSON-RPC error and [`McpError::Closed`] after `close`
+    /// or `kill`, including one that lands while the request waits.
     pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
         let list = self
             .request(self.peer.list_all_tools_with_max_pages(MAX_PAGES))
@@ -187,15 +190,22 @@ impl McpSession {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
+            // A kill while the child winds down drops the shutdown, and with it the guard.
             if let Some(guard) = guard {
-                guard.shutdown().await;
+                let mut killed = self.killed.subscribe();
+                tokio::select! {
+                    () = guard.shutdown() => {}
+                    _ = killed.wait_for(|&k| k) => {}
+                }
             }
         }
     }
 
     /// Ends the session at once without waiting and without a runtime: marks it closed,
     /// records Closed unless a close already did, and kills a stdio child's process group.
-    /// A later `close` still winds down the service but records nothing more.
+    /// A later `close` still winds down the service but records nothing more. A kill during
+    /// a close that is already giving a stdio child its grace ends that wait and kills the
+    /// child's group at once.
     pub fn kill(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.log
@@ -209,6 +219,7 @@ impl McpSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         drop(guard);
+        self.killed.send_replace(true);
     }
 
     /// Whether `close` or `kill` has ended the session.
@@ -464,6 +475,7 @@ impl McpSession {
             log,
             info,
             child: std::sync::Mutex::new(child),
+            killed: tokio::sync::watch::Sender::new(false),
         }
     }
 }

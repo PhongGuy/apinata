@@ -679,7 +679,9 @@ impl TabArea {
             self.close_now(&ids, cx);
             // Closing the active tab hands focus to the tab now in front, or to the tree, even
             // when a click left focus on the tree or the shell, where no focus-lost event follows.
-            if active.is_some_and(|id| ids.contains(&id)) || window.focused(cx).is_none() {
+            // An open dialog keeps focus, so its keys still reach it.
+            let moves = active.is_some_and(|id| ids.contains(&id)) || window.focused(cx).is_none();
+            if moves && !window.has_active_dialog(cx) {
                 self.focus_fallback(window, cx);
             }
             return;
