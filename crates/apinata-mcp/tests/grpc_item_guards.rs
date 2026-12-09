@@ -1,5 +1,5 @@
 //! send_request, ws_exchange and generate_code refuse a gRPC item (send_request points at grpc_call),
-//! run_folder skips it, and read_request shows it with its metadata and no HTTP sections.
+//! run_folder runs it beside the rest, and read_request shows it with its metadata and no HTTP sections.
 
 use crate::common;
 
@@ -76,23 +76,22 @@ async fn ws_exchange_and_generate_code_refuse_a_grpc_item() {
 }
 
 #[tokio::test]
-async fn run_folder_skips_a_grpc_item_and_runs_the_rest() {
+async fn run_folder_runs_a_grpc_item_beside_the_rest() {
     let mock = mock().await;
     let server = start(&mock).await;
     let result = server.ok("run_folder", json!({"path": ""})).await;
     assert_eq!(result["load_errors"], json!([]), "{result}");
-    let skipped: Vec<&str> = result["skipped_files"]
+    assert!(result.get("skipped_files").is_none(), "{result}");
+    let paths: Vec<&str> = result["results"]
         .as_array()
         .expect("a list")
         .iter()
-        .map(|s| s.as_str().expect("a skip note"))
+        .map(|r| r["path"].as_str().expect("a path"))
         .collect();
-    assert_eq!(skipped.len(), 1, "{skipped:?}");
-    assert!(
-        skipped[0].contains("rpc.yml") && skipped[0].contains("gRPC requests are not run"),
-        "{skipped:?}"
-    );
-    assert_eq!(served(&mock).await, ["/a"]);
+    assert_eq!(paths, ["a.yml", "rpc.yml"]);
+    // The mock speaks no gRPC, so the item errors rather than passing.
+    assert_eq!(result["results"][1]["outcome"], "errored", "{result}");
+    assert!(served(&mock).await.contains(&"/a".to_owned()));
 }
 
 #[tokio::test]

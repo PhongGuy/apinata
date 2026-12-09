@@ -2316,7 +2316,10 @@ impl ApinataServer {
                        for that run only. A result carries `query_mismatch` when its request's \
                        URL and params disagree; the URL's query is sent. TLS verification \
                        cannot be turned off here: the host policy decides trust, so there is no \
-                       `insecure` option.",
+                       `insecure` option. gRPC items are called with their saved messages and \
+                       pass on status OK; their result carries `grpc` (method, status, \
+                       status_name, message, sent, received, duration_ms), and their scripts \
+                       and assertions do not run.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2353,6 +2356,9 @@ impl ApinataServer {
         let tests_only = args.tests_only;
         let limits = send::stream_limits(args.stream_max_seconds, args.stream_max_events);
         let plan_filter = filter.clone();
+        // Both plans below take the same options, so the run executes exactly what was gated.
+        let plan_options = PlanOptions::new().grpc(true);
+        let prepare_options = plan_options.clone();
         let (ctx, plan) = self
             .with_collection(move |c| {
                 let no_vars = Default::default();
@@ -2361,7 +2367,7 @@ impl ApinataServer {
                     send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
                 // A plan that cannot run in parallel is refused before any approval is filed or
                 // token fetched; scripts count as running, since the gate has not ruled yet.
-                let plan = run::plan(c, &args.path, &plan_filter, tests_only, &PlanOptions::new())?;
+                let plan = run::plan(c, &args.path, &plan_filter, tests_only, &plan_options)?;
                 let plan = run::parallel(plan, degree, &ctx, !skip)?;
                 Ok((ctx, plan))
             })
@@ -2455,7 +2461,7 @@ impl ApinataServer {
                     &path,
                     &filter,
                     tests_only,
-                    &PlanOptions::new(),
+                    &prepare_options,
                     ctx,
                     &scripted,
                 ))
@@ -2500,6 +2506,10 @@ impl ApinataServer {
                 .guard({
                     let seen = Arc::clone(&self.seen);
                     Arc::new(move |req| run::host_guard(req, &seen))
+                })
+                .grpc_guard({
+                    let seen = Arc::clone(&self.seen);
+                    Arc::new(move |t: &GrpcTarget| run::grpc_guard(t, &seen))
                 }),
             cancel,
             on_event,

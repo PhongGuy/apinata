@@ -430,10 +430,6 @@ pub(crate) fn host_guard(req: &ResolvedRequest, seen: &Mutex<Redactor>) -> Optio
 
 /// The send-time check of each gRPC call: the target's hidden values join `seen` first, then a
 /// `host` metadata value naming another host than the URL's refuses it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "run_folder calls it once gRPC runs")
-)]
 pub(crate) fn grpc_guard(target: &GrpcTarget, seen: &Mutex<Redactor>) -> Option<String> {
     let mut found = Redactor::default();
     found.add_values(target.hidden_values());
