@@ -341,6 +341,7 @@ mod graphql_variables;
 mod grpc_call;
 mod grpc_call_stream;
 mod grpc_call_tab;
+mod grpc_draft_save;
 mod grpc_edits;
 mod grpc_log;
 mod grpc_log_view;
