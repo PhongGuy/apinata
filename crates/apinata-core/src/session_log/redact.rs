@@ -191,6 +191,7 @@ impl Redactor {
         spans.extend(self.escaped_spans(text.as_bytes()));
         spans.extend(self.listed_spans(text));
         spans.extend(self.percent_text_spans(text));
+        spans.extend(self.label_spans(text.as_bytes()));
         spans.sort_unstable();
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
@@ -262,7 +263,19 @@ impl Redactor {
         spans.extend(wide.into_iter().map(|(start, end, _)| (start, end)));
         let runs = base64_run_spans(bytes, &values, "");
         spans.extend(runs.into_iter().map(|run| (run.start, run.end)));
+        spans.extend(self.label_spans(bytes));
         spans
+    }
+
+    // Every punycoded host label whose decoding holds a value, which no fixed form matches
+    // when the value is only part of the label.
+    fn label_spans(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
+        let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
+        let spans = crate::punycode_labels::label_spans(bytes, &values);
+        spans
+            .into_iter()
+            .map(|span| (span.start, span.end))
+            .collect()
     }
 
     // The matches that show only once `bytes` have their JSON escapes and character

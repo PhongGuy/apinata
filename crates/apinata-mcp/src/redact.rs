@@ -198,40 +198,11 @@ impl Redactor {
         hosts
     }
 
-    /// Every `xn--` label in `text` whose Unicode decoding holds a pattern's host form, as one
-    /// marker. A label starts at any `xn--`, whatever precedes it (`%2F`, `%40`, a letter).
+    /// Every `xn--` label in `text` whose Unicode decoding holds a value's host form, as one
+    /// marker, by core's scan.
     fn scrub_labels(&self, text: &str) -> String {
-        let folded = self.host_patterns();
-        let lower = text.to_ascii_lowercase();
-        let (mut out, mut kept, mut from) = (String::with_capacity(text.len()), 0, 0);
-        // Every `xn--` start is tried, since an earlier one in the same run may not decode. A
-        // hit marks the run from its first `xn--`; a run too long for a host is marked undecoded.
-        while let Some(at) = lower[from..].find(PUNY).map(|at| from + at) {
-            let end = text[at..]
-                .find(|c| !is_label_char(c))
-                .map_or(text.len(), |len| at + len);
-            let hit = end - at > MAX_HOST || {
-                let decoded = url::quirks::domain_to_unicode(&lower[at..end]);
-                !decoded.is_empty() && folded.scrub_patterns(&decoded) != decoded
-            };
-            if hit {
-                let run = at
-                    - lower[kept..at]
-                        .bytes()
-                        .rev()
-                        .take_while(|&b| is_label_char(char::from(b)))
-                        .count();
-                let first = lower[run..].find(PUNY).map_or(at, |i| run + i);
-                out.push_str(&text[kept..first]);
-                out.push_str(SECRET);
-                kept = end;
-                from = end;
-            } else {
-                from = at + PUNY.len();
-            }
-        }
-        out.push_str(&text[kept..]);
-        out
+        let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
+        apinata_core::redact_punycode_labels(text, &values, SECRET)
     }
 
     /// The pattern pass of `scrub`.
@@ -411,8 +382,6 @@ impl Redactor {
 
 /// The ACE prefix of a punycoded host label.
 const PUNY: &str = "xn--";
-/// The longest DNS name; a longer run of label chars cannot be a host.
-const MAX_HOST: usize = 253;
 
 fn is_label_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-'

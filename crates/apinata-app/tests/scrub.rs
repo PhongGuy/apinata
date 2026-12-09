@@ -717,3 +717,18 @@ fn a_websocket_snapshot_is_scrubbed_like_an_http_one() {
         "Bearer [redacted]"
     );
 }
+
+// A non-ASCII secret inside a host label shows only as the punycode of the whole label.
+#[test]
+fn a_non_ascii_secret_inside_a_punycoded_host_label_is_redacted() {
+    let s = secrets(&["bj\u{f8}rn"]);
+    let error = "connect to ws://xn--xbjrn-xua.invalid/ failed";
+    assert_eq!(
+        scrub_text(error, &s),
+        "connect to ws://[redacted].invalid/ failed"
+    );
+    assert_eq!(
+        scrub_url("ws://xn--xbjrn-xua.invalid/x", &s),
+        "ws://[redacted].invalid/x"
+    );
+}

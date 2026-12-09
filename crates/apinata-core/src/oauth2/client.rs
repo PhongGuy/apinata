@@ -215,7 +215,8 @@ pub(crate) fn build(
 pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
     let mut ordered: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
     ordered.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let mut out = text.to_owned();
+    let values: Vec<&str> = ordered.iter().map(|s| s.as_str()).collect();
+    let mut out = crate::redact_punycode_labels(text, &values, "[redacted]");
     for secret in ordered {
         out = out.replace(secret.as_str(), "[redacted]");
     }
@@ -237,6 +238,15 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const SECRET: &str = "cs-77aa-SECRET";
+
+    #[test]
+    fn a_secret_inside_a_punycoded_host_label_is_scrubbed() {
+        let text = "token endpoint https://xn--xbjrn-xua.invalid/token failed";
+        assert_eq!(
+            scrub(text, &["bj\u{f8}rn".to_owned()]),
+            "token endpoint https://[redacted].invalid/token failed"
+        );
+    }
 
     struct Setup {
         _dir: TempDir,
