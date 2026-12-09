@@ -70,7 +70,8 @@ impl RequestFile {
     /// Load one request file: an absent or `http` `info.type` needs an `http` mapping, `graphql`
     /// needs a `graphql` mapping, `websocket`, `socketio`, `mcp` and `grpc` take an absent or
     /// mapping key of their own name, and any other type is refused by name. A Socket.IO
-    /// `message` that is a scalar is refused too.
+    /// `message` that is a scalar, or a list holding an entry that is not a mapping, is refused
+    /// too.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -115,6 +116,18 @@ impl RequestFile {
             return Err(FileError::new(
                 path,
                 "`socketio.message` must be a list of events",
+            ));
+        }
+        // A list entry that is not an event would read as a blank one and be erased by a save.
+        if key == "socketio"
+            && doc
+                .get(&["socketio", "message"])
+                .and_then(Value::as_sequence)
+                .is_some_and(|entries| entries.iter().any(|e| !(e.is_null() || e.is_mapping())))
+        {
+            return Err(FileError::new(
+                path,
+                "every `socketio.message` entry must be an event mapping",
             ));
         }
         doc.migrate_runtime_auth(key);
