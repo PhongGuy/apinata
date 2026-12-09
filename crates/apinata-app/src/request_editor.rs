@@ -1,6 +1,6 @@
 //! The editor of one request tab: breadcrumb, method, URL and the section tables.
 
-use crate::ui::{LockButton as _, SolidRing as _};
+use crate::ui::SolidRing as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,10 @@ use std::sync::{Arc, Weak};
 
 use apinata_core::import::{ImportNote, ParsedRequest, RequestFormat, parse_request};
 use apinata_core::{
-    AuthSpec, BodySpec, CollectionNetwork, EnvVariable, GlobalEnvironments, HeaderSource, ItemPath,
-    KeyValue, McpCall, McpTransport, Param, ParamKind, PostResponseVar, RequestKind, RequestResult,
-    RequestSettings, ScriptPhase, Snippet, Timeout, TlsVerify, VarValue, Variable, VariableSet,
+    AuthSpec, BodySpec, CollectionNetwork, EnvVariable, GlobalEnvironments, GrpcMethodType,
+    HeaderSource, ItemPath, KeyValue, McpCall, McpTransport, Param, ParamKind, PostResponseVar,
+    RequestKind, RequestResult, RequestSettings, ScriptPhase, Snippet, Timeout, TlsVerify,
+    VarValue, Variable, VariableSet,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
@@ -48,7 +49,9 @@ use crate::default_headers_section::DefaultHeadersSection;
 use crate::edit_history::EditHistory;
 use crate::edit_track::{self, LoadStamps, same_value};
 use crate::graphql_section::{GraphqlSection, SchemaAction};
-use crate::grpc_messages_section::GrpcMessagesSection;
+use crate::grpc_call_model::{GrpcCallModel, GrpcCallPhase};
+use crate::grpc_log_view::GrpcLogView;
+use crate::grpc_messages_section::{GrpcMessagesSection, GrpcSendMessage};
 use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
 use crate::grpc_model::{GrpcModel, SchemaInputs};
 use crate::history_key::history_key;
@@ -377,6 +380,9 @@ pub struct RequestEditor {
     // A gRPC tab's schema and its Method section.
     grpc_model: Entity<GrpcModel>,
     grpc_method: Entity<GrpcMethodSection>,
+    // A gRPC tab's call and its log pane; dropping the editor aborts the call.
+    grpc_call: Entity<GrpcCallModel>,
+    grpc_log: Entity<GrpcLogView>,
     // Whether the auth picker last offered only the gRPC modes.
     grpc_auth: bool,
     // Whether the URL bar last showed a stdio item's command, and so its placeholder.
@@ -672,6 +678,8 @@ impl RequestEditor {
         let mcp_process = cx.new(|cx| McpProcessSection::new(window, cx));
         let grpc_model = cx.new(|_| GrpcModel::new(workspace.clone()));
         let grpc_method = cx.new(|cx| GrpcMethodSection::new(grpc_model.clone(), window, cx));
+        let grpc_call = cx.new(|_| GrpcCallModel::new(workspace.clone(), grpc_model.clone()));
+        let grpc_log = cx.new(|cx| GrpcLogView::new(grpc_call.clone(), window, cx));
         let history_target: HistoryTarget = {
             let ws = workspace.clone();
             Rc::new(move |cx| target_of(&ws, tab, cx))
@@ -697,6 +705,7 @@ impl RequestEditor {
             cx.observe(&ws_model, |this, _, cx| this.follow_session_phase(cx)),
             cx.observe(&mcp_model, |this, _, cx| this.follow_session_phase(cx)),
             cx.observe(&grpc_model, |this, _, cx| this.feed_grpc_method(cx)),
+            cx.observe(&grpc_call, |this, _, cx| this.follow_session_phase(cx)),
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
             }),
@@ -913,6 +922,9 @@ impl RequestEditor {
             cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
                 this.ws_send(*e, cx)
             }),
+            cx.subscribe(&grpc_messages, |this, _, e: &GrpcSendMessage, cx| {
+                this.grpc_send_card(e.0, cx)
+            }),
             cx.subscribe(&mcp_tools, |this, _, e: &McpToolsEvent, cx| match e {
                 McpToolsEvent::Call => this.mcp_call(cx),
             }),
@@ -1033,6 +1045,8 @@ impl RequestEditor {
             mcp_output,
             grpc_model,
             grpc_method,
+            grpc_call,
+            grpc_log,
             grpc_auth: false,
             url_is_command: false,
             ws_log,
@@ -1195,6 +1209,7 @@ impl RequestEditor {
         match self.kind(cx) {
             RequestKind::Websocket => return self.ws_send_from(cx),
             RequestKind::Mcp => return self.mcp_send_from(cx),
+            RequestKind::Grpc => return self.grpc_start(cx),
             kind if kind.is_session() => return,
             _ => {}
         }
@@ -1235,6 +1250,9 @@ impl RequestEditor {
             }
             return;
         }
+        if self.kind(cx) == RequestKind::Grpc {
+            return self.grpc_start(cx);
+        }
         if self.kind(cx).is_session() {
             return;
         }
@@ -1252,6 +1270,10 @@ impl RequestEditor {
         }
         if self.mcp_model.read(cx).is_live() {
             self.mcp_model.update(cx, |m, cx| m.disconnect(cx));
+            return true;
+        }
+        if self.grpc_call.read(cx).is_live() {
+            self.grpc_call.update(cx, |m, cx| m.cancel(cx));
             return true;
         }
         let model = self.send_model.read(cx);
@@ -1397,6 +1419,31 @@ impl RequestEditor {
         &self.grpc_method
     }
 
+    /// The call of a gRPC tab.
+    pub fn grpc_call(&self) -> &Entity<GrpcCallModel> {
+        &self.grpc_call
+    }
+
+    // Send or Start on a gRPC tab starts the call against the tab's path; a live call ignores
+    // it, since Cancel is the slot's button then.
+    fn grpc_start(&mut self, cx: &mut Context<Self>) {
+        if self.grpc_call.read(cx).is_live() {
+            return;
+        }
+        if let Some((root, item)) = self.target(cx) {
+            self.grpc_call.update(cx, |m, cx| m.start(&root, item, cx));
+        }
+    }
+
+    // The kind the send slot follows while no call is live: the file's methodType, else the
+    // loaded schema's kind for the chosen method.
+    fn grpc_slot_kind(&self, cx: &App) -> Option<GrpcMethodType> {
+        let view = self.view(cx)?;
+        let grpc = view.grpc.as_ref()?;
+        grpc.method_type
+            .or_else(|| self.grpc_model.read(cx).method_kind(&grpc.method))
+    }
+
     // Tells the message cards the chosen method's kind and input example. The file's methodType
     // wins; without one, the loaded schema's kind is used. Unknown stays None.
     fn feed_grpc_method(&mut self, cx: &mut Context<Self>) {
@@ -1502,6 +1549,14 @@ impl RequestEditor {
         });
     }
 
+    // A card's Send queues that card's current draft on the open stream, read against the
+    // tab's path at click time; a refusal shows in the log header.
+    fn grpc_send_card(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some((root, item)) = self.target(cx) {
+            (self.grpc_call).update(cx, |m, cx| m.send_message(&root, item, index, cx));
+        }
+    }
+
     // Redraws the URL bar's Connect slot and the Messages section's Send buttons only when the
     // session the tab's kind uses moves between idle, live and open.
     fn follow_session_phase(&mut self, cx: &mut Context<Self>) {
@@ -1510,6 +1565,13 @@ impl RequestEditor {
                 let m = self.mcp_model.read(cx);
                 (m.is_live(), *m.phase() == McpPhase::Open)
             }
+            RequestKind::Grpc => {
+                let m = self.grpc_call.read(cx);
+                (
+                    m.is_live(),
+                    *m.phase() == GrpcCallPhase::Open && m.streams_input(),
+                )
+            }
             _ => {
                 let m = self.ws_model.read(cx);
                 (m.is_live(), *m.phase() == WsPhase::Open)
@@ -1517,16 +1579,22 @@ impl RequestEditor {
         };
         if self.session_shown != shown {
             self.session_shown = shown;
-            if self.kind(cx) != RequestKind::Mcp {
-                (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+            match self.kind(cx) {
+                RequestKind::Mcp => {}
+                RequestKind::Grpc => {
+                    (self.grpc_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+                }
+                _ => (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx)),
             }
             cx.notify();
         }
     }
 
-    /// Whether the tab's WebSocket or MCP session is connecting, open or closing.
+    /// Whether the tab's WebSocket, MCP or gRPC session is connecting, open or closing.
     pub fn session_live(&self, cx: &App) -> bool {
-        self.ws_model.read(cx).is_live() || self.mcp_model.read(cx).is_live()
+        self.ws_model.read(cx).is_live()
+            || self.mcp_model.read(cx).is_live()
+            || self.grpc_call.read(cx).is_live()
     }
 
     /// The variables the request reads, once the actor has answered.
@@ -3619,6 +3687,7 @@ impl Render for RequestEditor {
             .map(|d| match kind {
                 RequestKind::Websocket => d.child(ui::cached(&self.ws_log)),
                 RequestKind::Mcp => d.child(ui::cached(&self.mcp_output)),
+                RequestKind::Grpc => d.child(ui::cached(&self.grpc_log)),
                 _ => d.child(ui::cached(&self.response)),
             });
         root.child(
@@ -3763,7 +3832,7 @@ impl RequestEditor {
                     .children(lead)
                     // A session request connects instead of sending and has no code to generate.
                     .map(|d| match self.kind(cx) {
-                        RequestKind::Grpc => d.child(grpc_send(cx)),
+                        RequestKind::Grpc => d.child(self.grpc_send(window, cx)),
                         kind if kind.is_session() => d.child(self.connect_button(kind, window, cx)),
                         _ => d
                             .child(self.send_button(window, cx))
@@ -4393,6 +4462,46 @@ impl RequestEditor {
                 .label("Connect")
                 .tooltip_with_action("Connect", &SendRequest, Some(KEY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx))),
+        };
+        slot.child(button.w_full()).into_any_element()
+    }
+
+    // The gRPC send slot: Cancel while the call is live, otherwise Start for a client or bidi
+    // method and Send for any other or an unknown kind.
+    fn grpc_send(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.carry_focus(window, cx);
+        let slot = h_flex()
+            .id("send-slot")
+            .test_support()
+            .track_focus(&self.slot_focus)
+            .flex_none()
+            .w(style::SEND_SLOT_WIDTH)
+            .justify_end();
+        let streams = matches!(
+            self.grpc_slot_kind(cx),
+            Some(GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming)
+        );
+        let button = match (self.session_shown.0, streams) {
+            (true, _) => Button::new("grpc-cancel")
+                .solid_ring(cx)
+                .label("Cancel")
+                .tooltip_with_action("Cancel", &CancelRequest, Some(RUNNING_KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_running(cx);
+                })),
+            (false, streams) => {
+                let (id, label) = if streams {
+                    ("grpc-start", "Start")
+                } else {
+                    ("grpc-send", "Send")
+                };
+                Button::new(id)
+                    .solid_ring(cx)
+                    .primary()
+                    .label(label)
+                    .tooltip_with_action("Send", &SendRequest, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx)))
+            }
         };
         slot.child(button.w_full()).into_any_element()
     }
@@ -5047,25 +5156,6 @@ fn custom_settings(s: &RequestSettings) -> bool {
         || s.verify_tls != d.verify_tls
         || s.http_version != d.http_version
         || s.disable_cookies
-}
-
-// The send slot of a gRPC request, which cannot be sent yet.
-fn grpc_send(cx: &App) -> AnyElement {
-    let button = Button::new("grpc-send")
-        .solid_ring(cx)
-        .primary()
-        .w_full()
-        .label("Send")
-        .lock_filled(true, cx)
-        .tooltip("Sending gRPC requests isn't available yet");
-    h_flex()
-        .id("send-slot")
-        .test_support()
-        .flex_none()
-        .w(style::SEND_SLOT_WIDTH)
-        .justify_end()
-        .child(button)
-        .into_any_element()
 }
 
 impl RequestEditor {

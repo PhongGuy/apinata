@@ -1229,6 +1229,11 @@ impl TabArea {
             mcp.update(cx, |m, cx| m.disconnect(cx));
             return;
         }
+        let grpc = editor.read(cx).grpc_call().clone();
+        if grpc.read(cx).is_live() {
+            grpc.update(cx, |m, cx| m.cancel(cx));
+            return;
+        }
         let model = editor.read(cx).send_model().clone();
         if model.read(cx).is_streaming() {
             model.update(cx, |m, cx| m.stop(cx));

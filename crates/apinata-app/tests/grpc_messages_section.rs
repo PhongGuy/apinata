@@ -4,9 +4,12 @@ use crate::support;
 
 use apinata_app::command::Edit;
 use apinata_app::grpc_messages_section::GrpcMessagesSection;
+use apinata_app::grpc_messages_section::GrpcSendMessage;
 use apinata_core::{GrpcMessage, GrpcMethodType};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use std::cell::RefCell;
+use std::rc::Rc;
 use support::*;
 
 type Host = Entity<SectionHost<GrpcMessagesSection>>;
@@ -149,4 +152,53 @@ fn use_example_fills_that_card_and_unsent_cards_are_marked(cx: &mut TestAppConte
         Some(example),
     );
     assert!(!present(cx, win, ("grpc-message-unsent", 1usize)));
+}
+
+fn sent_indices(
+    cx: &mut TestAppContext,
+    host: &Host,
+) -> (Rc<RefCell<Vec<usize>>>, gpui_kit::Subscription) {
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let sub = cx.update(|cx| {
+        cx.subscribe(&s, move |_, e: &GrpcSendMessage, _| {
+            sink.borrow_mut().push(e.0)
+        })
+    });
+    (sent, sub)
+}
+
+#[gpui_kit::test]
+fn cards_offer_send_only_while_a_stream_is_open(cx: &mut TestAppContext) {
+    let (win, host) = section(cx, two(), Some(GrpcMethodType::BidiStreaming), None);
+    assert!(!present(cx, win, ("grpc-message-send", 0usize)));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    s.update(cx, |s, cx| s.set_open(true, cx));
+    frame(cx, win);
+    let (sent, _sub) = sent_indices(cx, &host);
+    click(cx, win, ("grpc-message-send", 1usize));
+    click(cx, win, ("grpc-message-send", 0usize));
+    assert_eq!(*sent.borrow(), [1, 0]);
+    assert_eq!(
+        host.read_with(cx, |h, _| h.edits.len()),
+        0,
+        "sending edits nothing"
+    );
+    s.update(cx, |s, cx| s.set_open(false, cx));
+    frame(cx, win);
+    assert!(!present(cx, win, ("grpc-message-send", 0usize)));
+}
+
+#[gpui_kit::test]
+fn the_unsent_note_skips_the_card_a_unary_call_sends(cx: &mut TestAppContext) {
+    let messages = vec![
+        GrpcMessage::new("blank", "  "),
+        GrpcMessage::new("real", "{}"),
+        GrpcMessage::new("extra", "{}"),
+    ];
+    let (win, _host) = section(cx, messages, Some(GrpcMethodType::Unary), None);
+    assert!(present(cx, win, ("grpc-message-unsent", 0usize)));
+    assert!(!present(cx, win, ("grpc-message-unsent", 1usize)));
+    assert!(present(cx, win, ("grpc-message-unsent", 2usize)));
 }
