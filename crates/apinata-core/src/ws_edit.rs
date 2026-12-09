@@ -276,12 +276,12 @@ fn read_ws_messages(node: Option<&Value>) -> Vec<WsMessage> {
             .map(|(i, entry)| {
                 let title = entry
                     .get("title")
-                    .and_then(Value::as_str)
+                    .and_then(js::yaml_to_string)
                     .filter(|t| !t.is_empty())
-                    .map_or_else(|| format!("message {}", i + 1), str::to_owned);
+                    .unwrap_or_else(|| format!("message {}", i + 1));
                 let (message_type, data) = read_body(entry.get("message"));
                 let mut message = WsMessage::new(title, message_type, data);
-                message.selected = entry.get("selected") == Some(&Value::Bool(true));
+                message.selected = entry.get("selected").is_some_and(js::js_truthy);
                 message
             })
             .collect(),

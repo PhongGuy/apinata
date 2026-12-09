@@ -2,6 +2,7 @@
 
 use crate::document::as_seq;
 use crate::error::EditError;
+use crate::js;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
 use yaml_serde::Value;
@@ -250,7 +251,7 @@ impl RequestFile {
 
 /// The messages a `socketio.message` node reads as; see [`RequestFile::sio_messages`].
 fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
-    let flag = |entry: &Value, key| entry.get(key) == Some(&Value::Bool(true));
+    let flag = |entry: &Value, key| entry.get(key).is_some_and(js::js_truthy);
     sio_entries(node)
         .iter()
         .map(|entry| {
@@ -277,13 +278,16 @@ fn sio_entries(node: Option<&Value>) -> &[Value] {
     }
 }
 
-/// A `title` or `event` as text: a number or flag as the file spells it, absent or null as
+/// A `title` or `event` as text: a number as JavaScript spells it (`1.0` is `1`), a flag as the file spells it, absent or null as
 /// blank; `None` for a list or mapping, which names nothing.
 fn name_text(value: Option<&Value>) -> Option<String> {
     match value {
         None | Some(Value::Null) => Some(String::new()),
         Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::Number(n)) => Some(
+            n.as_f64()
+                .map_or_else(|| n.to_string(), js::number_to_string),
+        ),
         Some(Value::Bool(b)) => Some(b.to_string()),
         Some(Value::Tagged(tagged)) => name_text(Some(&tagged.value)),
         Some(Value::Sequence(_) | Value::Mapping(_)) => None,
@@ -291,12 +295,15 @@ fn name_text(value: Option<&Value>) -> Option<String> {
 }
 
 /// `args` as the JSON text the sender parses: text as written and any other value as compact
-/// JSON, so `args: [1]` sends `[1]`; `None` for a value JSON cannot hold.
+/// JSON with numbers spelled as JavaScript does, so `args: [1.0]` sends `[1]`; `None` for a
+/// value JSON cannot hold.
 fn args_text(value: Option<&Value>) -> Option<String> {
     match value {
         None | Some(Value::Null) => Some(String::new()),
         Some(Value::String(text)) => Some(text.clone()),
-        Some(other) => serde_json::to_string(other).ok(),
+        Some(other) => serde_json::to_value(other)
+            .ok()
+            .map(|json| js::stringify(&json)),
     }
 }
 

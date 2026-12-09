@@ -2925,6 +2925,8 @@ impl RequestEditor {
         }
         // gRPC offers fewer auth modes; the picker follows the shown kind.
         let grpc = view.kind == RequestKind::Grpc;
+        self.headers
+            .update(cx, |t, cx| t.set_grpc_metadata(grpc, cx));
         if grpc != self.grpc_auth {
             self.grpc_auth = grpc;
             let modes: &[AuthMode] = if grpc {

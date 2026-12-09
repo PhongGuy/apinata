@@ -237,6 +237,18 @@ pub(crate) fn yaml_to_string(value: &yaml_serde::Value) -> Option<String> {
     }
 }
 
+/// JavaScript truthiness of a YAML value.
+pub(crate) fn js_truthy(value: &yaml_serde::Value) -> bool {
+    match value {
+        yaml_serde::Value::Null => false,
+        yaml_serde::Value::Bool(b) => *b,
+        yaml_serde::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        yaml_serde::Value::String(s) => !s.is_empty(),
+        yaml_serde::Value::Tagged(tagged) => js_truthy(&tagged.value),
+        yaml_serde::Value::Sequence(_) | yaml_serde::Value::Mapping(_) => true,
+    }
+}
+
 /// JavaScript `String(v)` for a YAML value that is present and not null: a list joins its
 /// items with `,` and a mapping is `[object Object]`.
 pub(crate) fn yaml_js_string(value: &yaml_serde::Value) -> Option<String> {

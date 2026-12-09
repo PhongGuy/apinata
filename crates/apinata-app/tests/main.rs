@@ -348,6 +348,7 @@ mod grpc_log_view;
 mod grpc_messages;
 mod grpc_messages_pane;
 mod grpc_messages_section;
+mod grpc_metadata_mark;
 mod grpc_method_section;
 mod grpc_model;
 mod grpc_open;

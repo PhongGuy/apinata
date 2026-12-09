@@ -296,3 +296,56 @@ fn args_that_have_no_json_form_are_refused() {
         e.message()
     );
 }
+
+/// Load `text` and assert it is refused with an error naming `needle`.
+fn assert_refused(text: &str, needle: &str) {
+    let (_dir, path) = staged(text);
+    let e = RequestFile::load(&path).expect_err(needle);
+    assert!(e.message().contains(needle), "{needle}: {}", e.message());
+}
+
+#[test]
+fn an_entry_flag_that_is_a_list_or_mapping_is_refused() {
+    for field in ["selected", "ack"] {
+        for value in ["[true]", "{x: 1}"] {
+            let text = format!(
+                "{BARE}socketio:\n  url: http://localhost:3000\n  message:\n    - title: a\n      {field}: {value}\n"
+            );
+            assert_refused(
+                &text,
+                &format!("`socketio.message` entry 1: `{field}` must be true or false"),
+            );
+        }
+    }
+}
+
+#[test]
+fn scalar_flags_read_by_javascript_truthiness() {
+    for (value, expected) in [("yes", true), ("1", true), ("0", false), ("''", false)] {
+        let text = format!(
+            "{BARE}socketio:\n  url: http://localhost:3000\n  message:\n    - title: a\n      selected: {value}\n      ack: {value}\n"
+        );
+        let (_dir, path) = staged(&text);
+        let r = RequestFile::load(&path).unwrap_or_else(|e| panic!("{value}: {e:?}"));
+        let m = &r.sio_messages()[0];
+        assert_eq!((m.selected, m.ack), (expected, expected), "{value}");
+    }
+}
+
+#[test]
+fn args_written_as_a_list_or_mapping_read_as_json_text() {
+    for (args, expected) in [
+        (
+            "\n        - hi\n        - 1.0\n        - room: 2",
+            r#"["hi",1,{"room":2}]"#,
+        ),
+        (" {room: 2}", r#"{"room":2}"#),
+    ] {
+        let text = format!(
+            "{BARE}socketio:\n  url: http://localhost:3000\n  message:\n    - title: a\n      args:{args}\n"
+        );
+        let (_dir, path) = staged(&text);
+        let r = RequestFile::load(&path).unwrap_or_else(|e| panic!("{args}: {e:?}"));
+        assert_eq!(r.sio_messages()[0].args, expected);
+    }
+}

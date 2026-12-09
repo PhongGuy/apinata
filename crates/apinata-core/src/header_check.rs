@@ -56,14 +56,7 @@ pub enum HeaderNameProblem {
 /// filled in at send time, and the literal characters left must be token characters. A blank
 /// name, or one that is only placeholders, is not judged.
 pub fn invalid_header_name(name: &str) -> Option<HeaderNameProblem> {
-    let mut literal = String::new();
-    let mut from = 0;
-    for (range, _) in crate::interpolate::placeholders(name) {
-        literal.push_str(&name[from..range.start]);
-        from = range.end;
-    }
-    literal.push_str(&name[from..]);
-    literal
+    crate::interpolate::literal_text(name)
         .chars()
         .find(|c| !is_token(*c))
         .map(HeaderNameProblem::Char)

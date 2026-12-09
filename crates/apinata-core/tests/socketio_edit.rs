@@ -391,3 +391,24 @@ fn a_single_mapping_saves_unchanged_when_untouched() {
     });
     assert_eq!(out, text);
 }
+
+const NUMBER_NAMES: &str = "  message:\n    - title: 2.50\n      event: 1.0\n      args: \"[]\"\n";
+
+#[test]
+fn a_number_title_and_event_read_with_the_javascript_spelling() {
+    let (_d, r) = loaded(&(BASE.to_owned() + NUMBER_NAMES));
+    let messages = r.sio_messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].title, "2.5");
+    assert_eq!(messages[0].event, "1");
+}
+
+#[test]
+fn number_names_save_unchanged_when_untouched() {
+    let text = BASE.to_owned() + NUMBER_NAMES;
+    let out = edited(&text, |r| {
+        let same = r.sio_messages();
+        r.set_sio_messages(&same).expect("messages");
+    });
+    assert_eq!(out, text);
+}

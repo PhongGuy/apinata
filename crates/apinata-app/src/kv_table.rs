@@ -393,6 +393,8 @@ pub struct KvTable {
     follow: FocusFollow,
     /// Whether the name and value cells complete header names and values.
     header_hints: bool,
+    /// Whether the rows are gRPC metadata, so a value the call would refuse is marked.
+    grpc_metadata: bool,
     /// The `(row, column)` of the cell the last edit was typed in; cleared by any other edit.
     typed: Option<(usize, u8)>,
     /// Where a dragged row would land: the row under the pointer and the side of it.
@@ -444,6 +446,7 @@ impl KvTable {
             refocus_toggle: false,
             follow: FocusFollow::default(),
             header_hints: false,
+            grpc_metadata: false,
             check_focus: Cell::new(None),
             remove_focus: Cell::new(None),
             pending_origin: None,
@@ -464,6 +467,14 @@ impl KvTable {
     /// the tables that hold request headers.
     pub fn set_header_hints(&mut self, on: bool) {
         self.header_hints = on;
+    }
+
+    /// Treat the rows as gRPC metadata: a value the call would refuse is marked with its reason.
+    pub fn set_grpc_metadata(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.grpc_metadata != on {
+            self.grpc_metadata = on;
+            cx.notify();
+        }
     }
 
     /// Reports each row's bounds to `follow`, the watch of the scroll area holding the table.
@@ -1215,7 +1226,7 @@ impl KvTable {
                     (name, ix): (&'static str, usize),
                     (wrapper, explains): (&'static str, bool),
                     edge: &'static str,
-                    mark: Option<(&'static str, &'static str)>,
+                    mark: Option<(&'static str, &'static str, Option<SharedString>)>,
                     disabled: bool,
                     hint: Option<Hint>,
                     cx: &App| {
@@ -1227,8 +1238,9 @@ impl KvTable {
                 .when(off && !file_body, |i| i.text_color(muted));
             let focused = input.focus_handle(cx).contains_focused(win, cx);
             let shell = match mark {
-                Some((danger, icon)) => kv_grid::kv_cell_marked(
+                Some((danger, icon, reason)) => kv_grid::kv_cell_explained(
                     ((danger, ix).into(), (icon, ix).into()),
+                    reason,
                     field,
                     input,
                     focused,
@@ -1255,8 +1267,27 @@ impl KvTable {
         let unsendable = self.header_hints
             && !off
             && apinata_core::invalid_header_name(&row.name.read(cx).value()).is_some();
-        let name_mark = ((self.error_name_row == Some(ix) || unsendable) && !blank)
-            .then_some(("kv-name-danger-edge", "kv-name-invalid-icon"));
+        let name_mark = ((self.error_name_row == Some(ix) || unsendable) && !blank).then_some((
+            "kv-name-danger-edge",
+            "kv-name-invalid-icon",
+            None,
+        ));
+        // A metadata value the call would refuse is marked with the call's own reason; only the
+        // text as written is judged, so a variable's value, a secret's included, is never read.
+        let value_mark = (self.grpc_metadata && !off && !blank)
+            .then(|| {
+                let (name, value) = (row.name.read(cx).value(), row.value.read(cx).value());
+                apinata_core::grpc_metadata_value_refusal(&name, &value)
+            })
+            .flatten()
+            .map(|refusal| {
+                let reason = SharedString::from(refusal.to_string());
+                (
+                    "kv-value-danger-edge",
+                    "kv-value-invalid-icon",
+                    Some(reason),
+                )
+            });
         let owner = cx.entity_id();
         let handle = (!blank && !fixed && !locked).then(|| {
             let label = row.name.read(cx).value().to_string();
@@ -1428,7 +1459,7 @@ impl KvTable {
                     ("kv-value", ix),
                     ("kv-value-vars", true),
                     "kv-value-edge",
-                    None,
+                    value_mark,
                     locked,
                     value_hint,
                     cx,
