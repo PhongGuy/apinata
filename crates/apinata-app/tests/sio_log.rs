@@ -203,3 +203,34 @@ fn an_ack_names_its_emit_or_its_seq() {
     assert_eq!(log.emit_of(0, 5).map(|e| e.seq), None);
     assert_eq!(log.row(0).unwrap().label, "ack 0 for #5");
 }
+
+#[test]
+fn search_finds_an_ack_by_its_emits_title() {
+    let mut log = WsLog::new();
+    let ack = ev(
+        6,
+        WsDirection::Incoming,
+        WsEventKind::Ack { id: 0, of_seq: 5 },
+        "[]",
+    );
+    log.absorb(&WsBatch::new(
+        vec![emitted(5, Some("greeting"), "hello", Some(0)), ack],
+        0,
+    ));
+    assert_eq!(log.find("greeting"), [0, 1], "the emit and its ack");
+    assert!(log.matches(1, "for [greeting]"));
+}
+
+#[test]
+fn search_finds_a_refused_connect_by_its_shown_message() {
+    let mut log = WsLog::new();
+    let refused = info(
+        0,
+        WsEventKind::ConnectError {
+            message: "bad token".into(),
+        },
+        "{\"code\":4}",
+    );
+    log.absorb(&WsBatch::new(vec![refused], 0));
+    assert_eq!(log.find("bad token"), [0]);
+}

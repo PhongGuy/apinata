@@ -118,7 +118,7 @@ impl WsLog {
         self.dropped = 0;
     }
 
-    /// Indexes of the events whose label or data hold `query`, ignoring case.
+    /// Indexes of the rows whose shown text holds `query`, ignoring case.
     pub fn find(&self, query: &str) -> Vec<usize> {
         let query = query.to_lowercase();
         (0..self.rows.len())
@@ -126,12 +126,17 @@ impl WsLog {
             .collect()
     }
 
-    /// Whether kept row `ix`'s label or data holds `needle`, which is already lowercase.
+    /// Whether kept row `ix`'s shown text holds `needle`, which is already lowercase: its label
+    /// as drawn (an ack's included), its preview, and its expanded data.
     pub fn matches(&self, ix: usize, needle: &str) -> bool {
-        self.rows.get(ix).is_some_and(|(_, e)| {
+        let holds = |text: &str| text.to_lowercase().contains(needle);
+        // Every field searched comes from core's masked event, and the data covers both the
+        // preview and the expanded body; only a refused connect previews text kept outside it.
+        self.rows.get(ix).is_some_and(|(g, e)| {
             needle.is_empty()
-                || label(e).to_lowercase().contains(needle)
-                || e.data.to_lowercase().contains(needle)
+                || holds(&self.row_label(*g, e))
+                || holds(&e.data)
+                || matches!(&e.kind, WsEventKind::ConnectError { message } if holds(message))
         })
     }
 
@@ -156,6 +161,15 @@ impl WsLog {
     pub fn row(&self, ix: usize) -> Option<WsRow> {
         let (generation, event) = self.entry(ix)?;
         let mut row = ws_row(event);
+        if matches!(event.kind, WsEventKind::Ack { .. }) {
+            row.label = self.row_label(generation, event);
+        }
+        Some(row)
+    }
+
+    /// The label `event` of `generation` is drawn with, naming an ack's emit.
+    fn row_label(&self, generation: u64, event: &WsEvent) -> String {
+        let mut text = label(event);
         if let WsEventKind::Ack { of_seq, .. } = event.kind {
             let emit = self
                 .emit_of(generation, of_seq)
@@ -165,11 +179,10 @@ impl WsLog {
                     }
                     _ => None,
                 });
-            row.label.push_str(" for ");
-            row.label
-                .push_str(&emit.unwrap_or_else(|| format!("#{of_seq}")));
+            text.push_str(" for ");
+            text.push_str(&emit.unwrap_or_else(|| format!("#{of_seq}")));
         }
-        Some(row)
+        text
     }
 
     /// Rows ever appended; with [`WsLog::evicted`] it numbers rows across evictions.
