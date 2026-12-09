@@ -13,10 +13,10 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
     ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RequestKind, RunError, RunEvent,
-    RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore,
-    SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values, introspect,
-    prepare_ws, request_secrets, script_texts, send_one,
+    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions, RequestKind,
+    RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind,
+    SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values,
+    introspect, prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -2361,7 +2361,7 @@ impl ApinataServer {
                     send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
                 // A plan that cannot run in parallel is refused before any approval is filed or
                 // token fetched; scripts count as running, since the gate has not ruled yet.
-                let plan = run::plan(c, &args.path, &plan_filter, tests_only)?;
+                let plan = run::plan(c, &args.path, &plan_filter, tests_only, &PlanOptions::new())?;
                 let plan = run::parallel(plan, degree, &ctx, !skip)?;
                 Ok((ctx, plan))
             })
@@ -2450,7 +2450,15 @@ impl ApinataServer {
 
         let (redactor, prepared) = self
             .with_collection(move |c| {
-                Ok(run::prepare(c, &path, &filter, tests_only, ctx, &scripted))
+                Ok(run::prepare(
+                    c,
+                    &path,
+                    &filter,
+                    tests_only,
+                    &PlanOptions::new(),
+                    ctx,
+                    &scripted,
+                ))
             })
             .await
             .inspect_err(|_| watcher.abort())?;
@@ -2618,7 +2626,7 @@ impl ApinataServer {
                 let env = environment.as_deref();
                 let ctx =
                     send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
-                let plan = run::plan(c, &path, &filter, tests_only)?;
+                let plan = run::plan(c, &path, &filter, tests_only, &PlanOptions::new())?;
                 Ok((ctx, plan))
             })
             .await?;

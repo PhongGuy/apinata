@@ -6,9 +6,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use apinata_core::{
-    Collection, ItemPath, IterationData, MAX_PARALLEL, OAuth2Error, Outcome, ParallelBlocker,
-    ParallelError, RequestFile, RequestResult, ResolvedRequest, RunError, RunPlan, Summary,
-    TagFilter, VarContext, assertion_sensitive_values, resolve,
+    Collection, GrpcTarget, ItemPath, IterationData, MAX_PARALLEL, OAuth2Error, Outcome,
+    ParallelBlocker, ParallelError, PlanOptions, RequestFile, RequestKind, RequestResult,
+    ResolvedRequest, RunError, RunPlan, Summary, TagFilter, VarContext, assertion_sensitive_values,
+    prepare_grpc_connection, resolve,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -243,6 +244,20 @@ pub(crate) struct RunItem {
     /// requests could not see; absent when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<GrpcRunDoc>,
+}
+
+/// How a gRPC item's call went; absent for every other kind and for a call that never started.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct GrpcRunDoc {
+    pub method: String,
+    pub status: Option<i32>,
+    pub status_name: Option<String>,
+    pub message: String,
+    pub sent: u64,
+    pub received: u64,
+    pub duration_ms: u64,
 }
 
 /// What `run_folder` returns; no bodies.
@@ -287,11 +302,13 @@ pub(crate) struct PreparedRun {
 
 /// The run of `path`: the folder or request it names, or the whole collection for `""`, keeping
 /// only the requests `filter` keeps, and of those only the ones with checks when `tests_only`.
+/// `options` decides which session kinds join the run rather than being skipped.
 pub(crate) fn plan(
     c: &Collection,
     path: &str,
     filter: &TagFilter,
     tests_only: bool,
+    options: &PlanOptions,
 ) -> Result<RunPlan, String> {
     let target = if path.is_empty() {
         c.root().to_path_buf()
@@ -301,7 +318,7 @@ pub(crate) fn plan(
             None => return Err(format!("`{path}` is not an item path")),
         }
     };
-    let plan = c.plan(&target).map_err(|e| e.to_string())?;
+    let plan = c.plan_with(&target, options).map_err(|e| e.to_string())?;
     let plan = plan.filter_tags(filter);
     Ok(if tests_only {
         plan.retain_tested()
@@ -322,11 +339,12 @@ pub(crate) fn prepare(
     path: &str,
     filter: &TagFilter,
     tests_only: bool,
+    options: &PlanOptions,
     ctx: VarContext,
     scripted: &HashSet<ItemPath>,
 ) -> (Redactor, Result<PreparedRun, String>) {
     let mut redactor = Redactor::default();
-    let plan = match plan(c, path, filter, tests_only) {
+    let plan = match plan(c, path, filter, tests_only, options) {
         Ok(plan) => plan,
         Err(e) => return (redactor, Err(e)),
     };
@@ -339,21 +357,31 @@ pub(crate) fn prepare(
     let mut files = HashMap::new();
     for (item, file) in plan.items().zip(plan.requests()) {
         redactor.add_values(assertion_sensitive_values(file, &ctx));
-        let refusal = match resolve(file, &ctx) {
-            Ok(resolved) => {
-                redactor.add_values(resolved.sensitive_values());
-                redactor.add_basic_auth(resolved.headers());
-                redactor.add_basic_auth(&send::url_basic_auth(resolved.url()));
-                let checked = !scripted.contains(item);
-                send::fronted(&resolved)
-                    .filter(|_| checked)
-                    .map(|host| format!("the Host header `{host}` differs from the URL's host"))
+        // A gRPC item is judged by its connection target, the same `host` metadata check its
+        // call faces again at send time; one that fails to resolve is left for the run to report.
+        let refusal = if file.kind() == RequestKind::Grpc {
+            prepare_grpc_connection(file, &ctx).ok().and_then(|target| {
+                redactor.add_values(target.hidden_values());
+                crate::grpc::fronted_metadata(&target)
+                    .map(|value| format!("the Host metadata `{value}` differs from the URL's host"))
+            })
+        } else {
+            match resolve(file, &ctx) {
+                Ok(resolved) => {
+                    redactor.add_values(resolved.sensitive_values());
+                    redactor.add_basic_auth(resolved.headers());
+                    redactor.add_basic_auth(&send::url_basic_auth(resolved.url()));
+                    let checked = !scripted.contains(item);
+                    send::fronted(&resolved)
+                        .filter(|_| checked)
+                        .map(|host| format!("the Host header `{host}` differs from the URL's host"))
+                }
+                Err(_) if scripted.contains(item) => None,
+                Err(_) if has_host_header(c, item, file) => {
+                    Some("the Host header could not be checked before the run".to_owned())
+                }
+                Err(_) => None,
             }
-            Err(_) if scripted.contains(item) => None,
-            Err(_) if has_host_header(c, item, file) => {
-                Some("the Host header could not be checked before the run".to_owned())
-            }
-            Err(_) => None,
         };
         if fronting.is_none()
             && let Some(why) = refusal
@@ -397,6 +425,21 @@ pub(crate) fn host_guard(req: &ResolvedRequest, seen: &Mutex<Redactor>) -> Optio
     seen.lock().unwrap_or_else(|e| e.into_inner()).merge(&found);
     send::fronted(req).map(|host| {
         format!("the Host header `{host}` differs from the URL's host; nothing was sent")
+    })
+}
+
+/// The send-time check of each gRPC call: the target's hidden values join `seen` first, then a
+/// `host` metadata value naming another host than the URL's refuses it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "run_folder calls it once gRPC runs")
+)]
+pub(crate) fn grpc_guard(target: &GrpcTarget, seen: &Mutex<Redactor>) -> Option<String> {
+    let mut found = Redactor::default();
+    found.add_values(target.hidden_values());
+    seen.lock().unwrap_or_else(|e| e.into_inner()).merge(&found);
+    crate::grpc::fronted_metadata(target).map(|value| {
+        format!("the Host metadata `{value}` differs from the URL's host; nothing was sent")
     })
 }
 
@@ -479,6 +522,15 @@ pub(crate) fn item(
         warnings: (result.warnings.iter().map(ToString::to_string))
             .chain(scripts::capability_notes(result))
             .collect(),
+        grpc: result.grpc.as_ref().map(|g| GrpcRunDoc {
+            method: g.method.clone(),
+            status: g.status,
+            status_name: g.status_name.clone(),
+            message: g.message.clone(),
+            sent: g.sent,
+            received: g.received,
+            duration_ms: u64::try_from(g.duration.as_millis()).unwrap_or(u64::MAX),
+        }),
     }
 }
 
@@ -514,7 +566,8 @@ pub(crate) fn group(
 mod tests {
     use super::*;
     use apinata_core::{
-        CancelHandle, ContextOptions, ExecOptions, Executor, RunEvent, RunOptions, run,
+        CancelHandle, ContextOptions, ExecOptions, Executor, RunEvent, RunOptions, prepare_grpc,
+        run,
     };
     use std::sync::Arc;
 
@@ -594,5 +647,89 @@ mod tests {
         assert_eq!(item["outcome"], "cancelled", "{item}");
         assert_eq!(item["status"], 502, "{item}");
         assert!(item.get("last_attempt_error").is_none(), "{item}");
+    }
+
+    /// `g.yml`, a gRPC item at `grpc://127.0.0.1:1` with `under` in its `grpc` block.
+    fn grpc_collection(under: &str) -> (tempfile::TempDir, Collection) {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = format!(
+            "info:\n  name: g\n  type: grpc\n  seq: 1\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /echo.Echo/Unary\n{under}"
+        );
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("root");
+        std::fs::write(dir.path().join("g.yml"), item).expect("item");
+        let c = Collection::open(dir.path()).expect("opens");
+        (dir, c)
+    }
+
+    const FRONTED: &str = "  metadata:\n    - name: x-secret\n      value: \"{{pw}}\"\n    - name: host\n      value: other.test\n";
+
+    fn secret_context(c: &Collection) -> VarContext {
+        let options = ContextOptions::new().sensitive_env_var("pw", "s3cr3t-value");
+        VarContext::new(c, options).expect("context")
+    }
+
+    #[test]
+    fn the_grpc_guard_learns_secrets_then_refuses_a_fronted_host() {
+        let (_dir, c) = grpc_collection(FRONTED);
+        let ctx = secret_context(&c);
+        let file = c
+            .request(&ItemPath::new("g.yml").expect("item"))
+            .expect("g.yml");
+        let target = prepare_grpc(file, &ctx).expect("resolves");
+        let seen = Mutex::new(Redactor::default());
+        assert_eq!(
+            grpc_guard(&target, &seen).as_deref(),
+            Some("the Host metadata `other.test` differs from the URL's host; nothing was sent")
+        );
+        let shown = seen.lock().expect("seen").scrub("got s3cr3t-value");
+        assert!(!shown.contains("s3cr3t-value"), "{shown}");
+    }
+
+    #[test]
+    fn the_grpc_guard_passes_a_target_without_host_metadata() {
+        let under = "  metadata:\n    - name: x-secret\n      value: \"{{pw}}\"\n";
+        let (_dir, c) = grpc_collection(under);
+        let ctx = secret_context(&c);
+        let file = c
+            .request(&ItemPath::new("g.yml").expect("item"))
+            .expect("g.yml");
+        let target = prepare_grpc(file, &ctx).expect("resolves");
+        let seen = Mutex::new(Redactor::default());
+        assert_eq!(grpc_guard(&target, &seen), None);
+        let shown = seen.lock().expect("seen").scrub("got s3cr3t-value");
+        assert!(!shown.contains("s3cr3t-value"), "{shown}");
+    }
+
+    #[test]
+    fn prepare_refuses_a_run_whose_grpc_item_fronts_another_host() {
+        let (_dir, c) = grpc_collection(FRONTED);
+        let ctx = secret_context(&c);
+        let (redactor, prepared) = prepare(
+            &c,
+            "",
+            &TagFilter::default(),
+            false,
+            &PlanOptions::new().grpc(true),
+            ctx,
+            &HashSet::new(),
+        );
+        assert_eq!(
+            prepared.err().as_deref(),
+            Some(
+                "`g.yml`: the Host metadata `other.test` differs from the URL's host; nothing was sent"
+            )
+        );
+        assert!(!redactor.scrub("s3cr3t-value").contains("s3cr3t-value"));
+    }
+
+    #[test]
+    fn plan_keeps_grpc_items_only_when_the_options_ask() {
+        let (_dir, c) = grpc_collection("");
+        let filter = TagFilter::default();
+        let off = plan(&c, "", &filter, false, &PlanOptions::new()).expect("plans");
+        assert_eq!((off.requests().count(), off.skipped_files().len()), (0, 1));
+        let on = plan(&c, "", &filter, false, &PlanOptions::new().grpc(true)).expect("plans");
+        assert_eq!((on.requests().count(), on.skipped_files().len()), (1, 0));
     }
 }
