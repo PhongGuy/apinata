@@ -149,8 +149,8 @@ fn redact_body(x: &mut HarExchange, side: Side) {
             mime.subtype() == mime::JSON || mime.suffix() == Some(mime::JSON),
             mime.type_() == mime::APPLICATION && mime.subtype() == mime::WWW_FORM_URLENCODED,
             mime.type_() == mime::MULTIPART,
-            mime.type_() == mime::APPLICATION && NDJSON_SUBTYPES.contains(&mime.subtype().as_str()),
-            mime.type_() == mime::TEXT && mime.subtype() == mime::EVENT_STREAM,
+            is_ndjson(mime),
+            is_event_stream(mime),
         ),
         None => (true, false, false, false, false),
     };
@@ -177,6 +177,24 @@ fn redact_body(x: &mut HarExchange, side: Side) {
         (Some(bytes), Side::Response) => x.response_body = bytes,
         (None, _) => size_only(x, side, "it could not be parsed to redact its credentials"),
     }
+}
+
+/// Whether `headers` name a content type that is redacted line by line (JSON lines or an
+/// event stream), so a cut body can be kept up to its last complete line.
+pub(crate) fn is_line_stream(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+        .and_then(|(_, v)| v.parse::<Mime>().ok())
+        .is_some_and(|mime| is_ndjson(&mime) || is_event_stream(&mime))
+}
+
+fn is_ndjson(mime: &Mime) -> bool {
+    mime.type_() == mime::APPLICATION && NDJSON_SUBTYPES.contains(&mime.subtype().as_str())
+}
+
+fn is_event_stream(mime: &Mime) -> bool {
+    mime.type_() == mime::TEXT && mime.subtype() == mime::EVENT_STREAM
 }
 
 /// Subtypes of `application/` that carry one JSON value per line.

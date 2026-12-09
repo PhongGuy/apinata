@@ -10,7 +10,7 @@ use bytes::Bytes;
 use hyper::body::{Body, Frame, SizeHint};
 use tokio::sync::oneshot;
 
-use super::redact::{Side, redact, size_only};
+use super::redact::{Side, is_line_stream, redact, size_only};
 use super::server::Events;
 use super::upstream::BoxError;
 use super::{CaptureEvent, CaptureLimit, CapturedExchange};
@@ -259,18 +259,35 @@ impl Recorder {
             *size_of(x, side) = Some(seen);
             return size_only(x, side, "it is cut and has no content type to redact it by");
         }
+        // A cut streamed body usually ends mid-line, and that line cannot be redacted; the
+        // complete lines before it can, so only the partial line is dropped.
+        let mut body = body;
+        let at_line = (cut || decode_cut) && is_line_stream(headers_of(x, side));
+        if at_line {
+            let Some(end) = body.iter().rposition(|&b| b == b'\n') else {
+                *size_of(x, side) = Some(seen);
+                return size_only(x, side, "it is cut inside its first line");
+            };
+            body.truncate(end + 1);
+        }
         if !self.reserve(body.len()) {
             *size_of(x, side) = Some(seen);
             self.warn(CaptureLimit::Bytes);
             return size_only(x, side, "the capture reached its byte limit");
         }
         let kept = body.len();
+        let line = if at_line {
+            ", at its last complete line"
+        } else {
+            ""
+        };
         if cut {
-            x.notes
-                .push(format!("The {word} body is cut to {kept} bytes of {seen}."));
+            x.notes.push(format!(
+                "The {word} body is cut to {kept} bytes of {seen}{line}."
+            ));
         } else if decode_cut {
             x.notes.push(format!(
-                "The {word} body is cut to {kept} bytes; it decodes to more."
+                "The {word} body is cut to {kept} bytes{line}; it decodes to more."
             ));
         }
         match side {
@@ -659,5 +676,140 @@ mod tests {
             })
             .collect();
         assert_eq!(limits, [CaptureLimit::Entries], "one event");
+    }
+
+    const SECRET: &str = "S3cr3t-T0ken-value";
+
+    // Records one response with `content_type` and optional `coding` under a body cap of
+    // `cap` bytes, and gives back the stored exchange.
+    async fn record_response(
+        cap: usize,
+        content_type: &str,
+        coding: Option<&str>,
+        body: Vec<u8>,
+    ) -> HarExchange {
+        let recorder = Arc::new(Recorder::new(
+            cap,
+            10,
+            1 << 20,
+            Arc::new(|_: CaptureEvent| {}),
+        ));
+        let slot = recorder.begin(0).unwrap();
+        let (tee, copy) = slot.tee(Full::new(Bytes::from(body)));
+        tee.collect().await.unwrap();
+        let mut x = HarExchange::new("GET", "http://api.test/stream");
+        x.response_headers = vec![("Content-Type".into(), content_type.into())];
+        if let Some(coding) = coding {
+            x.response_headers
+                .push(("Content-Encoding".into(), coding.into()));
+        }
+        slot.finish(x, None, copy.await.ok(), None).await;
+        recorder.entries().remove(0)
+    }
+
+    fn assert_no_secret(x: &HarExchange) {
+        let text = crate::export::har_log(std::slice::from_ref(x));
+        // A fragment catches a secret split across the cut as well as a whole one.
+        assert!(!text.contains(&SECRET[..4]), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_cut_ndjson_body_keeps_its_complete_lines_redacted() {
+        let body = format!(
+            "{{\"id\":1,\"token\":\"{SECRET}\"}}\n{{\"id\":2}}\n{{\"id\":3,\"token\":\"{SECRET}\"}}\n"
+        );
+        // The cut lands inside the third line's secret, splitting it.
+        let cap = body.rfind(SECRET).unwrap() + 4;
+        let x = record_response(cap, "application/x-ndjson", None, body.clone().into_bytes()).await;
+        assert_no_secret(&x);
+        assert_eq!(
+            String::from_utf8_lossy(&x.response_body),
+            "{\"id\":1,\"token\":\"[redacted]\"}\n{\"id\":2}\n",
+            "complete lines kept"
+        );
+        assert_eq!(x.response_size, Some(body.len() as u64), "full length");
+        assert!(
+            x.notes
+                .iter()
+                .any(|n| n.starts_with("The response body is cut to")),
+            "{:?}",
+            x.notes
+        );
+    }
+
+    #[tokio::test]
+    async fn a_secret_inside_the_dropped_partial_line_never_reaches_the_record() {
+        let body = format!(
+            "{{\"id\":1}}\n{{\"password\":\"{SECRET}\",\"pad\":\"{}\"}}\n",
+            "p".repeat(200)
+        );
+        // The cut lands in the padding, after the whole secret.
+        let cap = body.find("ppp").unwrap() + 10;
+        let x = record_response(cap, "application/jsonl", None, body.into_bytes()).await;
+        assert_no_secret(&x);
+        assert_eq!(x.response_body, b"{\"id\":1}\n", "partial line dropped");
+    }
+
+    #[tokio::test]
+    async fn a_cut_event_stream_keeps_its_complete_data_lines_redacted() {
+        let body = format!(
+            "event: a\ndata: {{\"token\":\"{SECRET}\",\"n\":1}}\n\ndata: {{\"access_token\":\"{SECRET}\",\"n\":2}}\n\n"
+        );
+        let cap = body.rfind(SECRET).unwrap() + 6;
+        let x = record_response(cap, "text/event-stream", None, body.into_bytes()).await;
+        assert_no_secret(&x);
+        assert_eq!(
+            String::from_utf8_lossy(&x.response_body),
+            "event: a\ndata: {\"token\":\"[redacted]\",\"n\":1}\n\n",
+            "first event kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_cut_while_decoding_keeps_its_complete_lines() {
+        let line = format!(
+            "{{\"token\":\"{SECRET}\",\"pad\":\"{}\"}}\n",
+            "z".repeat(40)
+        );
+        let body = line.repeat(100);
+        let gzipped = flate("gzip", body.as_bytes());
+        // The compressed body fits the cap; only its decoded form is cut, mid-line.
+        let cap = line.len() * 3 + 20;
+        assert!(gzipped.len() < cap, "compressed fits the cap");
+        let x = record_response(cap, "application/x-ndjson", Some("gzip"), gzipped).await;
+        assert_no_secret(&x);
+        let kept = format!(
+            "{{\"token\":\"[redacted]\",\"pad\":\"{}\"}}\n",
+            "z".repeat(40)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&x.response_body),
+            kept.repeat(3),
+            "three whole lines"
+        );
+        assert!(
+            x.notes
+                .iter()
+                .any(|n| n.starts_with("The response body is cut to")),
+            "{:?}",
+            x.notes
+        );
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_cut_inside_its_first_line_is_recorded_as_its_size() {
+        let body = format!(
+            "{{\"token\":\"{SECRET}\",\"pad\":\"{}\"}}\n",
+            "q".repeat(200)
+        );
+        let x = record_response(60, "application/x-ndjson", None, body.clone().into_bytes()).await;
+        assert_no_secret(&x);
+        assert!(x.response_body.is_empty(), "size only");
+        assert_eq!(x.response_size, Some(body.len() as u64), "full length");
+        assert!(
+            x.notes.iter().any(|n| n.contains("is not recorded")),
+            "{:?}",
+            x.notes
+        );
     }
 }
