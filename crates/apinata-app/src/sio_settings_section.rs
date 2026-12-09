@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::command::Edit;
+use crate::editor_keys::{self, EditorKeys};
 use crate::kv_table::set_text;
 use crate::section::SectionEdit;
 use crate::settings_section::{DIGITS_NOTE, digits};
@@ -43,6 +44,8 @@ pub struct SioSettingsSection {
     base: SioSettings,
     path_input: Entity<InputState>,
     auth_editor: Entity<EditorState>,
+    // The auth editor's key map, so Vim and Emacs keys reach it as they do other editors.
+    auth_keys: Entity<EditorKeys>,
     timeout: Entity<InputState>,
     ack_timeout: Entity<InputState>,
     invalid: Option<SioField>,
@@ -66,8 +69,10 @@ impl SioSettingsSection {
                 }
             })
         };
+        let auth_keys = cx.new(|cx| EditorKeys::new(&auth_editor, cx));
         // The path and auth go out per keystroke, so Connect never reads a stale draft.
         let subs = vec![
+            cx.observe(&auth_keys, |_, _, cx| cx.notify()),
             cx.subscribe(&path_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = state.read(cx).value().to_string();
@@ -96,6 +101,7 @@ impl SioSettingsSection {
             base: SioSettings::new(0, 0),
             path_input,
             auth_editor,
+            auth_keys,
             timeout,
             ack_timeout,
             invalid: None,
@@ -206,8 +212,7 @@ impl Render for SioSettingsSection {
                 .bg(ui::field_fill(false, cx)),
             &self.path_input,
         );
-        let auth = div()
-            .id("sio-connect-auth")
+        let editor = editor_keys::scope(div().id("sio-connect-auth"), &self.auth_keys, cx)
             .test_support()
             .w_full()
             .h(style::EDITOR_MIN_HEIGHT)
@@ -215,6 +220,15 @@ impl Render for SioSettingsSection {
                 Editor::new(&self.auth_editor).h_full(),
                 &self.auth_editor,
             ));
+        let auth = v_flex()
+            .w_full()
+            .gap(SPACE_1)
+            .children(editor_keys::mode_label(
+                "sio-connect-auth-vim-mode",
+                &self.auth_keys,
+                cx,
+            ))
+            .child(editor);
         v_flex()
             .gap(SPACE_2)
             .child(

@@ -8,8 +8,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Entity, Focusable, Result, SharedString, TestSupportExt, Window, div};
+use gpui_kit::{
+    App, Entity, Focusable, Result, SharedString, Subscription, TestSupportExt, Window, div,
+};
 
+use crate::editor_keys::{self, EditorKeys};
 use crate::style::{self, SPACE_2};
 use crate::ui::{self, FocusNextControl};
 use crate::workspace::Workspace;
@@ -28,7 +31,10 @@ pub fn graphql_or_http(request: ImportedRequest) -> ImportedRequest {
 /// The dialog's body: the command editor and the last parse error.
 struct ImportCurlForm {
     editor: Entity<EditorState>,
+    // The editor's key map, so Vim and Emacs keys reach it as they do other editors.
+    keys: Entity<EditorKeys>,
     error: Option<SharedString>,
+    _redraw: Subscription,
 }
 
 impl ImportCurlForm {
@@ -56,8 +62,7 @@ impl Render for ImportCurlForm {
         v_flex()
             .gap(SPACE_2)
             .child(
-                div()
-                    .id("import-curl-input")
+                editor_keys::scope(div().id("import-curl-input"), &self.keys, cx)
                     .test_support()
                     .w_full()
                     .h(style::EDITOR_MIN_HEIGHT)
@@ -66,6 +71,11 @@ impl Render for ImportCurlForm {
                         &self.editor,
                     )),
             )
+            .children(editor_keys::mode_label(
+                "import-curl-vim-mode",
+                &self.keys,
+                cx,
+            ))
             .children(error)
     }
 }
@@ -78,9 +88,14 @@ pub fn open(workspace: &Entity<Workspace>, root: PathBuf, window: &mut Window, c
             .language("text")
             .placeholder(HINT)
     });
-    let form = cx.new(|_| ImportCurlForm {
-        editor: editor.clone(),
-        error: None,
+    let form = cx.new(|cx| {
+        let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
+        ImportCurlForm {
+            editor: editor.clone(),
+            _redraw: cx.observe(&keys, |_, _, cx| cx.notify()),
+            keys,
+            error: None,
+        }
     });
     let workspace = workspace.clone();
     // Enter never closes it: the editor takes Enter as a newline and only the button imports,
