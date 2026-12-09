@@ -150,8 +150,9 @@ impl GrpcModel {
 
     /// The schema to call `item` with: at once when one is Loaded and not stale for `inputs`;
     /// otherwise it loads (reflecting when the item names no proto file) or joins the running
-    /// load, and resolves when that load lands. Err carries the masked load failure, or
-    /// "the schema load was cancelled" when the load is dropped.
+    /// load, and resolves when that load lands; a proto reload hands it the new load instead.
+    /// Err carries the masked load failure, or "the schema load was cancelled" when the load is
+    /// dropped.
     pub fn schema_for_send(
         &mut self,
         root: &Path,
@@ -233,7 +234,10 @@ impl GrpcModel {
         });
         if inputs.proto_path.is_some() {
             if sources_moved {
+                // A send waiting on the old compile follows the person's new proto choice.
+                let waiters = std::mem::take(&mut self.waiters);
                 self.drop_load();
+                self.waiters = waiters;
                 self.load(root, item, inputs, cx);
                 return;
             }
@@ -454,17 +458,34 @@ pub(crate) async fn prepare_draft(
     item: ItemPath,
     cx: &mut AsyncApp,
 ) -> Option<Result<GrpcPrepared, String>> {
-    let (reply, answer) = async_channel::bounded(1);
-    let sent = workspace
-        .update(cx, |w, cx| {
-            w.send(root, Command::GrpcPrepare { item, reply }, cx)
-        })
+    let asked = workspace
+        .update(cx, |w, cx| ask_draft(w, root, item, cx))
         .ok()?;
-    if sent.is_none() {
-        return Some(Err("the collection is not open".into()));
+    Some(draft_answer(asked).await)
+}
+
+/// The reply to a draft request.
+pub(crate) type DraftAnswer = Result<async_channel::Receiver<Result<GrpcPrepared, String>>, String>;
+
+/// Queues the draft request at once, so the answer holds the draft as it stands now rather than
+/// after later edits; [`draft_answer`] awaits it.
+pub(crate) fn ask_draft(
+    workspace: &mut Workspace,
+    root: &Path,
+    item: ItemPath,
+    cx: &mut Context<Workspace>,
+) -> DraftAnswer {
+    let (reply, answer) = async_channel::bounded(1);
+    match workspace.send(root, Command::GrpcPrepare { item, reply }, cx) {
+        Some(_) => Ok(answer),
+        None => Err("the collection is not open".into()),
     }
-    Some(match answer.recv().await {
+}
+
+/// The draft a request from [`ask_draft`] was answered with.
+pub(crate) async fn draft_answer(asked: DraftAnswer) -> Result<GrpcPrepared, String> {
+    match asked?.recv().await {
         Ok(result) => result,
         Err(_) => Err("the collection was closed".into()),
-    })
+    }
 }

@@ -292,3 +292,66 @@ fn a_folder_picked_under_a_linked_root_is_stored(cx: &mut TestAppContext) {
     assert!(!present(cx, win, "config-scripts-error"));
     assert_eq!(stored(&files), ScriptFs::ReadWrite("out".into()));
 }
+
+#[gpui_kit::test]
+fn the_forget_question_is_safe_by_default(_cx: &mut TestAppContext) {
+    let ask = apinata_app::confirm::forget_launches_ask();
+    assert_eq!(&*ask.title, "Forget approved commands?");
+    assert_eq!(
+        ask.detail.as_deref(),
+        Some(
+            "Local commands of MCP requests in this collection ask for approval again. Their \
+             open sessions close."
+        )
+    );
+    let ids: Vec<_> = ask
+        .choices
+        .iter()
+        .map(|c| (c.id, c.label.to_string()))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("confirm-cancel", "Cancel".to_owned()),
+            ("confirm-forget", "Forget".to_owned())
+        ]
+    );
+    assert_eq!(
+        (ask.default, ask.cancel),
+        (0, 0),
+        "Cancel must be the default"
+    );
+}
+
+#[gpui_kit::test]
+fn the_forget_notice_counts_the_closed_sessions(_cx: &mut TestAppContext) {
+    use apinata_app::script_settings::forgotten_note;
+    assert_eq!(
+        forgotten_note(0),
+        "Approved commands forgotten. No sessions were open."
+    );
+    assert_eq!(
+        forgotten_note(1),
+        "Approved commands forgotten. 1 open session closed."
+    );
+    assert_eq!(
+        forgotten_note(3),
+        "Approved commands forgotten. 3 open sessions closed."
+    );
+}
+
+#[gpui_kit::test]
+fn cancelling_the_forget_question_leaves_the_file_alone(cx: &mut TestAppContext) {
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("script-trust.json");
+    std::fs::write(&file, "{\"collections\":{}}").unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let win = view(cx, &files);
+    cx.update_window(win, |_, w, cx| w.click("forget-launches", cx))
+        .unwrap();
+    assert!(confirm_open(cx), "forgetting did not ask first");
+    answer_confirm(cx, "confirm-cancel");
+    frame(cx, win);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(!present(cx, win, "forget-launches-done"));
+}

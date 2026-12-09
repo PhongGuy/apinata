@@ -118,6 +118,7 @@ fn row_count(edit: &Edit) -> usize {
         Edit::Variables(v) => v.len(),
         Edit::Body(BodySpec::FormUrlEncoded(v)) => v.len(),
         Edit::Body(BodySpec::Multipart(v)) => v.len(),
+        Edit::McpArgs(v) => v.len(),
         _ => 0,
     }
 }

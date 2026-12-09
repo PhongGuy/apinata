@@ -35,6 +35,15 @@ pub const CAPABILITIES_NOTE: &str = "Turn these on only for a collection you tru
 /// What forgetting the approved commands does, under its button.
 pub const FORGET_NOTE: &str = "Local commands of MCP requests in this collection ask for approval again. Their open sessions close.";
 
+/// The line shown once approved commands are forgotten, naming how many sessions closed.
+pub fn forgotten_note(closed: usize) -> String {
+    match closed {
+        0 => "Approved commands forgotten. No sessions were open.".to_owned(),
+        1 => "Approved commands forgotten. 1 open session closed.".to_owned(),
+        n => format!("Approved commands forgotten. {n} open sessions closed."),
+    }
+}
+
 /// The option labels in order, for tests that pin the wording.
 pub fn choice_labels() -> [&'static str; 3] {
     CHOICES.map(|(label, _)| label)
@@ -49,6 +58,7 @@ pub struct ScriptSettingsView {
     packages: bool,
     script_fs: ScriptFs,
     error: Option<String>,
+    notice: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -69,6 +79,7 @@ impl ScriptSettingsView {
             packages: false,
             script_fs: ScriptFs::Off,
             error: None,
+            notice: None,
             _subs: subs,
         };
         view.reload(cx);
@@ -78,6 +89,11 @@ impl ScriptSettingsView {
     /// The collection's decision; `None` asks before scripts run.
     pub fn decision(&self) -> Option<ScriptDecision> {
         self.decision
+    }
+
+    /// The line confirming the last forget, until another change replaces it.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     /// The last load or write error, if any.
@@ -109,6 +125,7 @@ impl ScriptSettingsView {
     // Updates the store under its lock so entries written elsewhere survive; a store that
     // fails to load is never overwritten.
     fn pick(&mut self, decision: Option<ScriptDecision>, cx: &mut Context<Self>) {
+        self.notice = None;
         let written = ScriptTrust::update(&self.trust_file, |store| {
             store.set_decision(&self.root, decision);
         });
@@ -132,15 +149,33 @@ impl ScriptSettingsView {
 }
 
 impl ScriptSettingsView {
+    // Forgetting drops approvals and closes sessions, so it asks first; only the Forget
+    // answer goes on, and Cancel, Escape or a closed window leave everything in place.
+    fn confirm_forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = crate::confirm::ask(crate::confirm::forget_launches_ask(), window, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                let _ = this.update(cx, |v, cx| v.forget_launches(cx));
+            }
+        })
+        .detach();
+    }
+
     /// Forgets every local command approved for this collection, then, even when the write
-    /// failed, closes the sessions started under them.
+    /// failed, closes the sessions started under them. A successful write says how many
+    /// sessions it closed.
     pub fn forget_launches(&mut self, cx: &mut Context<Self>) {
         let written = ScriptTrust::update(&self.trust_file, |store| {
             store.forget_launches(&self.root);
         });
+        let closed = crate::mcp_launches::open_under(&self.root, cx);
         match written {
-            Ok(()) => self.reload(cx),
+            Ok(()) => {
+                self.notice = Some(forgotten_note(closed));
+                self.reload(cx);
+            }
             Err(e) => {
+                self.notice = None;
                 self.error = Some(e.to_string());
                 cx.notify();
             }
@@ -251,6 +286,7 @@ impl ScriptSettingsView {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut ScriptTrust, &std::path::Path) -> Result<(), String>,
     ) {
+        self.notice = None;
         let root = self.root.clone();
         let written = ScriptTrust::update(&self.trust_file, |store| change(store, &root));
         match written {
@@ -338,12 +374,15 @@ impl Render for ScriptSettingsView {
                         .solid_ring(cx)
                         .label("Forget approved commands")
                         .small()
-                        .on_click(move |_, _, cx| {
-                            let _ = forget_view.update(cx, |v, cx| v.forget_launches(cx));
+                        .on_click(move |_, window, cx| {
+                            let _ = forget_view.update(cx, |v, cx| v.confirm_forget(window, cx));
                         }),
                 ),
             )
             .child(ui::form_note("forget-launches-note", FORGET_NOTE))
+            .when_some(self.notice.clone(), |el, notice| {
+                el.child(ui::form_note("forget-launches-done", notice))
+            })
             .when_some(self.error.clone(), |el, error| {
                 el.child(ui::form_note("config-scripts-error", untrusted_text(&error)).danger())
             })

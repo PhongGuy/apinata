@@ -1,18 +1,23 @@
 //! A tab's gRPC call: unary and server-streaming calls, their status, cancel and failures.
 
-use crate::common::reflection_server::{RefServer, spawn};
+use crate::common::grpc_server::{Seen, echo_descriptor_set, route};
+use crate::common::reflection_server::{RefServer, V1, spawn};
 use crate::support::*;
 
+use apinata_app::command::{Command, Edit, Target};
 use apinata_app::grpc_call_model::{
     GrpcCallModel, GrpcCallPhase, NO_MESSAGE, call_badge, call_deadline,
 };
-use apinata_app::grpc_model::GrpcModel;
+use apinata_app::grpc_model::{GrpcModel, SchemaInputs};
 use apinata_app::workspace::Workspace;
 use apinata_core::{GrpcEventKind, GrpcMethodType};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tempfile::TempDir;
+use tower::Service as _;
 
 pub(crate) struct Call {
     _col: TempDir,
@@ -20,6 +25,7 @@ pub(crate) struct Call {
     pub ws: Entity<Workspace>,
     pub root: PathBuf,
     pub model: Entity<GrpcCallModel>,
+    pub schema: Entity<GrpcModel>,
 }
 
 // The caller runs `http_ready` first.
@@ -27,13 +33,14 @@ pub(crate) fn call_tab(cx: &mut TestAppContext, url: &str) -> Call {
     let col = echo_collection(url);
     let (state, ws, root) = open_dir(cx, &col);
     let schema = cx.new(|_| GrpcModel::new(ws.clone()));
-    let model = cx.new(|_| GrpcCallModel::new(ws.clone(), schema));
+    let model = cx.new(|_| GrpcCallModel::new(ws.clone(), schema.clone()));
     Call {
         _col: col,
         _state: state,
         ws,
         root,
         model,
+        schema,
     }
 }
 
@@ -254,4 +261,97 @@ fn blank_messages_send_nothing(cx: &mut TestAppContext) {
     assert!(start(cx, &t, "blank.yml"));
     assert_eq!(settled(cx, &t), GrpcCallPhase::Failed(NO_MESSAGE.into()));
     assert!(server.seen.all().is_empty());
+}
+
+// Serves the echo calls, but holds every reflection until `open` is set.
+fn gated_echo(cx: &mut TestAppContext, open: Arc<AtomicBool>) -> RefServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    let set: &'static [u8] = Box::leak(echo_descriptor_set().into_boxed_slice());
+    let v1 = tonic_reflection::server::Builder::configure()
+        .register_encoded_file_descriptor_set(set)
+        .build_v1()
+        .expect("v1");
+    handle.block_on(spawn(move |req: hyper::Request<hyper::body::Incoming>| {
+        let (mut v1, open) = (v1.clone(), Arc::clone(&open));
+        async move {
+            if req.uri().path() != V1 {
+                return route(req, Seen::default()).await;
+            }
+            while !open.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            v1.call(req).await
+        }
+    }))
+}
+
+fn url_of(cx: &mut TestAppContext, t: &Call, rel: &str) -> String {
+    t.ws.read_with(cx, |w, cx| {
+        let s = w.snapshot(&t.root, cx).expect("open");
+        SchemaInputs::of(&s, &ip(rel)).expect("a gRPC item").url
+    })
+}
+
+#[gpui_kit::test]
+fn a_url_edit_while_starting_leaves_the_call_on_the_url_sent(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let first_open = Arc::new(AtomicBool::new(false));
+    let first = gated_echo(cx, Arc::clone(&first_open));
+    let other = gated_echo(cx, Arc::new(AtomicBool::new(true)));
+    let t = call_tab(cx, &first.url);
+    assert!(start(cx, &t, "reflect.yml"));
+    wait_real(cx, |_| first.seen.paths().iter().any(|p| p == V1));
+    let root = t.root.clone();
+    t.ws.update(cx, |w, cx| {
+        w.send(&root, edit_url("reflect.yml", &other.url), cx)
+    });
+    wait_real(cx, |cx| url_of(cx, &t, "reflect.yml") == other.url);
+    assert_eq!(phase(cx, &t), GrpcCallPhase::Starting);
+    first_open.store(true, Ordering::SeqCst);
+    let end = settled(cx, &t);
+    assert!(
+        matches!(end, GrpcCallPhase::Ended { status: 0, .. }),
+        "{end:?}"
+    );
+    assert!(
+        first.seen.paths().iter().any(|p| p == "/echo.Echo/Unary"),
+        "{:?}",
+        first.seen.paths()
+    );
+    assert!(other.seen.paths().is_empty(), "{:?}", other.seen.paths());
+}
+
+#[gpui_kit::test]
+fn a_proto_change_while_a_send_waits_follows_the_reload(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    std::fs::write(t.root.join("protos/echo2.proto"), ECHO_PROTO).unwrap();
+    let root = t.root.clone();
+    let mut inputs = t.ws.read_with(cx, |w, cx| {
+        let s = w.snapshot(&root, cx).expect("open");
+        SchemaInputs::of(&s, &ip("unary.yml")).expect("a gRPC item")
+    });
+    // The send joins the first compile; the edit and its note then replace that compile.
+    assert!(start(cx, &t, "unary.yml"));
+    let proto = Edit::GrpcProtoPath(Some("protos/echo2.proto".into()));
+    let command = Command::Edit {
+        target: Target::Request(ip("unary.yml")),
+        edit: proto,
+    };
+    t.ws.update(cx, |w, cx| w.send(&root, command, cx));
+    inputs.proto_path = Some("protos/echo2.proto".into());
+    t.schema.update(cx, |m, cx| {
+        m.note_inputs(&root, ip("unary.yml"), inputs, cx)
+    });
+    let end = settled(cx, &t);
+    assert_eq!(
+        end,
+        GrpcCallPhase::Ended {
+            status: 0,
+            message: String::new()
+        }
+    );
+    let got = data_of(cx, &t, true);
+    assert!(got.len() == 1 && got[0].contains("hi"), "{got:?}");
 }

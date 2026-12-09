@@ -27,13 +27,24 @@ pub struct McpProcessSection {
     cwd: Option<String>,
     // The env as last loaded; rows find their source entries in it.
     env_base: Vec<KeyValue>,
-    arg_inputs: Vec<(Entity<InputState>, Subscription)>,
+    arg_inputs: Vec<ArgRow>,
     cwd_input: Entity<InputState>,
     env: Entity<KvTable>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<SectionEdit> for McpProcessSection {}
+
+// One argument input. A row added by the button is `fresh` until typed into, and a fresh row
+// still empty is left out of the args, so an untouched row never reaches the program.
+struct ArgRow {
+    input: Entity<InputState>,
+    fresh: bool,
+    _sub: Subscription,
+}
+
+// The typing key of the working directory input; arguments use their row index.
+const CWD_KEY: (usize, u8) = (0, 1);
 
 impl McpProcessSection {
     /// An empty section; `load` fills it.
@@ -48,7 +59,7 @@ impl McpProcessSection {
             cx.subscribe(&cwd_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = state.read(cx).value().to_string();
-                    this.send_cwd(&text, cx);
+                    this.send_cwd(&text, Some(CWD_KEY), cx);
                 }
             }),
             cx.subscribe(&env, |this, table, event: &KvEvent, cx| {
@@ -93,14 +104,14 @@ impl McpProcessSection {
     /// Shows `args`, one per row, and sends them.
     pub fn set_args(&mut self, args: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_args(&args, window, cx);
-        self.send_args(args, cx);
+        self.send_args(args, None, cx);
     }
 
     /// Shows `text` as the working directory and sends it.
     /// Empty text means no `cwd`, the collection folder.
     pub fn set_cwd(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         set_text(&self.cwd_input, text, window, cx);
-        self.send_cwd(text, cx);
+        self.send_cwd(text, None, cx);
     }
 
     /// Shows `env` in the table and sends it.
@@ -123,71 +134,105 @@ impl McpProcessSection {
 
     /// Ends the typing run of each input's own undo, as at a save or a reload.
     pub fn end_typing(&self, window: &mut Window, cx: &mut App) {
-        for (input, _) in &self.arg_inputs {
-            ui::end_input_run(input, window, cx);
+        for row in &self.arg_inputs {
+            ui::end_input_run(&row.input, window, cx);
         }
         ui::end_input_run(&self.cwd_input, window, cx);
     }
 
     // Keeps one input per argument: inputs are reused in place, so a reload while typing
-    // keeps focus in the row, and only a changed count adds or drops rows at the end.
+    // keeps focus in the row, and only a changed count adds or drops rows at the end. A load
+    // that only echoes the rows' own args leaves them, fresh empty rows included.
     fn show_args(&mut self, args: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        if self.typed_args(cx) == args {
+            return;
+        }
         self.arg_inputs.truncate(args.len());
         for (ix, arg) in args.iter().enumerate() {
-            match self.arg_inputs.get(ix) {
-                Some((input, _)) => set_text(input, arg, window, cx),
-                None => {
-                    let input = cx.new(|cx| InputState::new(window, cx).default_value(arg));
-                    let sub = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let args = this.typed_args(cx);
-                            this.send_args(args, cx);
-                        }
-                    });
-                    self.arg_inputs.push((input, sub));
+            match self.arg_inputs.get_mut(ix) {
+                Some(row) => {
+                    row.fresh = false;
+                    set_text(&row.input, arg, window, cx);
                 }
+                None => self.push_arg(arg, false, window, cx),
             }
         }
         cx.notify();
     }
 
-    fn typed_args(&self, cx: &App) -> Vec<String> {
-        let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        self.arg_inputs.iter().map(|(i, _)| value(i)).collect()
+    // Each keystroke sends the args with its row as the typing key, so a run of keystrokes in
+    // one row is one undo step.
+    fn push_arg(&mut self, text: &str, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        let sub = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let Some(ix) = this.arg_inputs.iter().position(|r| r.input == input) else {
+                return;
+            };
+            if !input.read(cx).value().is_empty() {
+                this.arg_inputs[ix].fresh = false;
+            }
+            let args = this.typed_args(cx);
+            this.send_args(args, Some((ix, 0)), cx);
+        });
+        self.arg_inputs.push(ArgRow {
+            input,
+            fresh,
+            _sub: sub,
+        });
     }
 
-    fn send_args(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+    fn typed_args(&self, cx: &App) -> Vec<String> {
+        self.arg_inputs
+            .iter()
+            .map(|r| (r.fresh, r.input.read(cx).value().to_string()))
+            .filter(|(fresh, text)| !(*fresh && text.is_empty()))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn send_args(&mut self, args: Vec<String>, typed: Option<(usize, u8)>, cx: &mut Context<Self>) {
         self.args = args.clone();
-        cx.emit(SectionEdit::new(Edit::McpArgs(args)));
+        let mut edit = SectionEdit::new(Edit::McpArgs(args));
+        edit.typed = typed;
+        cx.emit(edit);
         cx.notify();
     }
 
-    fn send_cwd(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn send_cwd(&mut self, text: &str, typed: Option<(usize, u8)>, cx: &mut Context<Self>) {
         let cwd = (!text.is_empty()).then(|| text.to_owned());
         self.cwd = cwd.clone();
-        cx.emit(SectionEdit::new(Edit::McpCwd(cwd)));
+        let mut edit = SectionEdit::new(Edit::McpCwd(cwd));
+        edit.typed = typed;
+        cx.emit(edit);
     }
 
-    // An added row is an empty argument at once, so a reload keeps the row it shows.
+    // An added row shows at once but is written only when typed into.
     fn add_arg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut args = self.typed_args(cx);
-        args.push(String::new());
-        self.set_args(args, window, cx);
-        if let Some((input, _)) = self.arg_inputs.last() {
-            input.update(cx, |i, cx| i.focus(window, cx));
+        self.push_arg("", true, window, cx);
+        if let Some(row) = self.arg_inputs.last() {
+            row.input.update(cx, |i, cx| i.focus(window, cx));
         }
+        cx.notify();
     }
 
-    fn remove_arg(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut args = self.typed_args(cx);
-        if ix < args.len() {
-            args.remove(ix);
-            self.set_args(args, window, cx);
+    // Removes the row in place, so fresh rows elsewhere keep their spot.
+    fn remove_arg(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.arg_inputs.len() {
+            self.arg_inputs.remove(ix);
+            let args = self.typed_args(cx);
+            if args != self.args {
+                self.send_args(args, None, cx);
+            }
+            cx.notify();
         }
     }
 
     fn arg_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.arg_inputs.iter().enumerate().map(|(ix, (input, _))| {
+        let rows = self.arg_inputs.iter().enumerate().map(|(ix, row)| {
+            let input = &row.input;
             h_flex()
                 .gap(SPACE_1)
                 .items_center()
@@ -208,7 +253,7 @@ impl McpProcessSection {
                         None,
                         cx,
                     )
-                    .on_click(cx.listener(move |t, _, window, cx| t.remove_arg(ix, window, cx))),
+                    .on_click(cx.listener(move |t, _, _, cx| t.remove_arg(ix, cx))),
                 )
         });
         v_flex().gap(SPACE_1).children(rows).child(
