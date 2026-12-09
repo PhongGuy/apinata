@@ -245,7 +245,7 @@ async fn pings_and_noops_during_the_namespace_connect_are_handled() {
         Step::Text("40/chat,{\"sid\":\"p\"}".to_owned()),
     ];
     let peer = sio_peer(None, steps).await;
-    let it = chat_item(&peer.http(), "t");
+    let it = chat_item(&peer.http(), "tok-pn-1");
     let s = connect(&it).await.expect("connects");
     let events = until(&s, |e| e.len() >= 3).await;
     assert!(
