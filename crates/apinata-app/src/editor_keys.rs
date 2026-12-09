@@ -430,7 +430,7 @@ fn on_line_edit<A: gpui_kit::Action, E: InteractiveElement>(
 /// A small label naming the editor's Vim mode, with element id `id`; `None` while the key
 /// map is not Vim.
 pub fn mode_label(
-    id: &'static str,
+    id: impl Into<gpui_kit::ElementId>,
     keys: &Entity<EditorKeys>,
     cx: &App,
 ) -> Option<gpui_kit::AnyElement> {

@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
 use crate::command::Edit;
+use crate::editor_keys::{self, EditorKeys};
 use crate::section::SectionEdit;
 use crate::sio_messages;
 use crate::style::{self, SPACE_1, SPACE_2};
@@ -35,7 +36,9 @@ struct Card {
     title_shown: String,
     event: Entity<InputState>,
     args: Entity<EditorState>,
-    _subs: [Subscription; 3],
+    // The args' key map, so Vim and Emacs keys reach every card as they do other editors.
+    keys: Entity<EditorKeys>,
+    _subs: [Subscription; 4],
 }
 
 // The columns of a card's event field and args editor in an edit's typing key, so a run of
@@ -132,6 +135,7 @@ impl SioMessagesSection {
                 .language("json")
                 .soft_wrap(wrap)
         });
+        let keys = cx.new(|cx| EditorKeys::new(&args, cx));
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus. The event name and args go out per keystroke.
         let subs = [
@@ -164,12 +168,14 @@ impl SioMessagesSection {
                     this.send(next, Some((index, ARGS_COLUMN)), cx);
                 }
             }),
+            cx.observe(&keys, |_, _, cx| cx.notify()),
         ];
         Card {
             title,
             title_shown: String::new(),
             event,
             args,
+            keys,
             _subs: subs,
         }
     }
@@ -241,6 +247,11 @@ impl SioMessagesSection {
                         this.send(next, None, cx);
                     })),
             )
+            .children(editor_keys::mode_label(
+                ("sio-message-vim-mode", ix),
+                &card.keys,
+                cx,
+            ))
             .child(div().flex_1())
             .children(emit)
             .child(
@@ -260,8 +271,7 @@ impl SioMessagesSection {
                 })),
             );
         v_flex().w_full().gap(SPACE_1).child(header).child(
-            div()
-                .id(("sio-message-args", ix))
+            editor_keys::scope(div().id(("sio-message-args", ix)), &card.keys, cx)
                 .test_support()
                 .w_full()
                 .h(style::EDITOR_MIN_HEIGHT)
