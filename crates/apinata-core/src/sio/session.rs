@@ -158,7 +158,8 @@ struct Acks {
 
 impl Acks {
     fn earliest(&self) -> Option<Instant> {
-        self.pending.values().map(|w| w.deadline).min()
+        // Ids and deadlines both grow, so the lowest id waits the shortest.
+        self.pending.first_key_value().map(|(_, w)| w.deadline)
     }
 
     /// Records `AckTimedOut` for every emit whose deadline has passed and stops waiting for it.
@@ -979,7 +980,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_raw_send_reaches_the_task_and_is_refused() {
+    async fn a_raw_send_is_refused_without_a_row() {
         let (s, _server, ..) = pair_sio(link(25, 20, 10_000)).await;
         let raw =
             crate::ws::target::WsOutgoing::new(None, "text".to_owned(), "x".to_owned(), Vec::new());

@@ -201,3 +201,25 @@ async fn hostile_handshakes_fail_with_a_named_reason() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_hidden_value_across_the_handshake_cut_leaves_no_prefix() {
+    // The auth token sits across byte 64 of the echoed text, where the error cuts it.
+    let token = "zq7Kp3VwX9mR2tLs8nYb";
+    let pad = "x".repeat(50);
+    let open = open_packet(25_000, 20_000);
+    let cases = vec![
+        vec![Step::Text(format!("42[\"{pad}{token}\"]"))],
+        vec![
+            Step::Text(open),
+            Step::Expect("40"),
+            Step::Text(format!("40/{pad}{token},{{\"sid\":\"p\"}}")),
+        ],
+    ];
+    for steps in cases {
+        let peer = sio_peer(None, steps).await;
+        let it = chat_item(&peer.http(), token);
+        let text = message(connect(&it).await.expect_err("refused"));
+        assert!(!text.contains(&token[..4]), "{text:?}");
+    }
+}

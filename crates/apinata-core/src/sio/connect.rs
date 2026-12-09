@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::execute::{ExecError, Executor};
+use crate::session_log::Redactor;
 use crate::sio::codec::{CodecError, Eio, Kind, OpenInfo, decode_eio, decode_sio, encode_connect};
 use crate::sio::session::{SioLink, spawn_sio};
 use crate::sio::target::SioTarget;
@@ -74,7 +75,8 @@ impl Executor {
         // One deadline covers the upgrade and both reads; the phase outlives the timed future.
         let wait = target.handshake_timeout();
         let mut phase = Phase::Open;
-        let reads = handshake(&mut ws, target, &mut phase);
+        let mask = shared.mask();
+        let reads = handshake(&mut ws, target, &mask, &mut phase);
         let ms = wait.as_millis();
         let reply = match tokio::time::timeout(wait.saturating_sub(started.elapsed()), reads).await
         {
@@ -91,7 +93,7 @@ impl Executor {
             Ok(reply) => reply,
             Err(message) => {
                 close(&mut ws, 1000).await;
-                let message = shared.mask().redact(&message);
+                let message = mask.redact(&message);
                 return Err(ExecError::handshake(target.url(), 101, message));
             }
         };
@@ -155,9 +157,11 @@ fn no_polling(e: ExecError) -> ExecError {
 
 /// Reads the open packet, sends the namespace connect, and reads until the namespace answers,
 /// answering pings meanwhile. Frames after the answer stay buffered for the session task.
+/// Server text is masked before it is cut, so a hidden value never leaves a prefix behind.
 async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     target: &SioTarget,
+    mask: &Redactor,
     phase: &mut Phase,
 ) -> Result<Reply, String> {
     let first = next_text(ws).await?;
@@ -167,7 +171,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
             let text = first.unwrap_or_default();
             return Err(format!(
                 "expected the Engine.IO open packet, got {}",
-                cut(&text, 64)
+                cut(&mask.redact(&text), 64)
             ));
         }
         None => return Err("expected the Engine.IO open packet, got a binary frame".to_owned()),
@@ -220,7 +224,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(Reply::Refused { payload, size });
             }
             kind => {
-                let on = cut(&packet.namespace, 64);
+                let on = cut(&mask.redact(&packet.namespace), 64);
                 return Err(unexpected(&format!("{kind:?} on namespace {on}")));
             }
         }
