@@ -62,6 +62,11 @@ impl WsOptions {
         self.send_wait = wait;
         self
     }
+
+    /// How long a send may take before the connection is closed.
+    pub(crate) fn send_wait(&self) -> Duration {
+        self.send_wait
+    }
 }
 
 impl Default for WsOptions {
@@ -86,6 +91,9 @@ pub enum WsError {
     /// The message could not be resolved.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
+    /// A raw message was sent on a Socket.IO session.
+    #[error("a Socket.IO session sends events with emit, not raw messages")]
+    SocketIoRaw,
 }
 
 /// What the handle asks of the task that owns the socket.
@@ -397,13 +405,13 @@ where
     let session = handle(Arc::clone(&shared), commands, file);
     // The guard exists before the task does, so even a task dropped unpolled marks Closed.
     let closed = ClosedOnExit(shared);
-    tokio::spawn(run(ws, closed, rx, keep_alive, options.send_wait));
+    tokio::spawn(run(ws, closed, rx, keep_alive, options.send_wait()));
     session
 }
 
 /// Marks the session Closed when the socket task ends by any path, a panic included,
 /// so `close()` and `changed()` never wait on a task that is gone.
-struct ClosedOnExit(Arc<Shared>);
+pub(crate) struct ClosedOnExit(pub(crate) Arc<Shared>);
 
 impl Drop for ClosedOnExit {
     fn drop(&mut self) {
@@ -558,7 +566,7 @@ fn record_cut_write(shared: &Shared, what: &str) {
 }
 
 /// How a bounded write ended.
-enum Write {
+pub(crate) enum Write {
     Done,
     Failed(tungstenite::Error),
     TimedOut,
@@ -569,7 +577,7 @@ enum Write {
 /// Writes `frame` within `send_wait` while still listening to the handle; sends that arrive
 /// meanwhile wait in `queued`. A close gives the write `CLOSE_GRACE` to finish, then queues the
 /// close to run next, or abandons a write the peer stopped reading.
-async fn write<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn write<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     frame: Message,
     send_wait: Duration,

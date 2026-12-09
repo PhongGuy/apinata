@@ -1,6 +1,5 @@
 //! Engine.IO v4 and Socket.IO v5 text packet codec. Binary attachments are
 //! never decoded here: callers only learn how many follow and how big they are.
-#![expect(dead_code, reason = "the session (Task 5) uses the codec")]
 
 use std::time::Duration;
 
@@ -208,6 +207,10 @@ fn ns_prefix(namespace: &str) -> String {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the connector (Task 7) sends it")
+)]
 pub(crate) fn encode_connect(namespace: &str, auth: Option<&Value>) -> String {
     let data = auth.map(Value::to_string).unwrap_or_default();
     format!("40{}{data}", ns_prefix(namespace))
@@ -217,6 +220,7 @@ pub(crate) fn encode_disconnect(namespace: &str) -> String {
     format!("41{}", ns_prefix(namespace))
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "emit (Task 6) sends it"))]
 pub(crate) fn encode_event(
     namespace: &str,
     id: Option<u64>,
