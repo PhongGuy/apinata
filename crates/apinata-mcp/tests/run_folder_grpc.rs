@@ -226,3 +226,36 @@ async fn a_secret_the_server_echoes_in_its_status_is_masked() {
     let shown = format!("{r} {:?}", server.progress());
     assert!(!shown.contains(SECRET), "{shown}");
 }
+
+#[tokio::test]
+async fn a_folder_script_shared_with_a_grpc_item_still_gates_the_http_item() {
+    const CODE: &str = "console.log('f')";
+    let s = grpc_server().await;
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock)
+        .await;
+    let folder = format!(
+        "info:\n  name: f\n  type: folder\n  seq: 1\nrequest:\n  scripts:\n    - type: before-request\n      code: \"{CODE}\"\n"
+    );
+    let http = format!(
+        "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{}/h\"\n",
+        mock.uri()
+    );
+    // The gRPC item comes first, so a skip placed after the dedup would let it claim the
+    // shared text and leave the HTTP item ungated.
+    let server = collection(&[
+        ("f/folder.yml", folder),
+        ("f/g.yml", rpc("g", 1, &s.url(false), "hi", "", "")),
+        ("f/h.yml", http),
+    ])
+    .await;
+    let message = server.err("run_folder", json!({"path": "f"})).await;
+    assert!(message.contains("scripts need approval"), "{message}");
+    let pending = server.inbox().pending_scripts().expect("inbox");
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].hashes, vec![apinata_core::script_hash(CODE)]);
+    assert!(s.seen.all().is_empty(), "the gRPC item ran before approval");
+}

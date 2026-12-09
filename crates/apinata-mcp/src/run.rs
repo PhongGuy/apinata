@@ -244,6 +244,7 @@ pub(crate) struct RunItem {
     /// requests could not see; absent when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// How a gRPC item's call went; absent for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcRunDoc>,
 }

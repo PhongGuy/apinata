@@ -123,7 +123,7 @@ pub fn plan_script_texts(plan: &RunPlan, ctx: &VarContext) -> Vec<(ItemPath, Scr
 
 /// [`plan_script_texts`] under the first of `contexts`, each text shown with the sensitive
 /// values of every one of `contexts` masked, for a prompt that names no environment.
-/// Empty when `contexts` is.
+/// gRPC items are left out, since they never run scripts. Empty when `contexts` is.
 pub fn plan_script_texts_across(
     plan: &RunPlan,
     contexts: &[VarContext],
