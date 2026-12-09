@@ -613,6 +613,7 @@ fn record_event(shared: &Shared, waiting: Partial) -> Read {
 mod tests {
     use super::*;
     use crate::sio::codec::OpenInfo;
+    use crate::ws::collect::{WsEnd, WsStops};
     use crate::ws::event::{ClosedBy, SioDisconnect, WsDirection, WsEvent, WsEventKind, WsState};
     use crate::ws::session::{WsError, ws_config};
     use crate::{Collection, ContextOptions, VarContext};
@@ -1189,6 +1190,57 @@ mod tests {
         assert_eq!(
             bounded(s.emit(ad_hoc("e", "[]", false), &vars)).await,
             Err(WsError::Closed)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_count_stop_counts_socketio_events() {
+        let (s, mut server, ..) = pair_sio(link(25, 20, 10_000)).await;
+        for n in 0..3 {
+            say(&mut server, &format!("42/chat,[\"tick\",{n}]")).await;
+        }
+        until(&s, |e| e.len() == 3).await;
+        let _reader = drain_server(server);
+        let mut ticks = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().count(2),
+            |b| {
+                ticks.extend(
+                    b.events
+                        .iter()
+                        .filter(|e| matches!(e.kind, WsEventKind::Event { .. }))
+                        .map(|e| e.data.clone()),
+                );
+            },
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Count);
+        assert_eq!(ticks, ["[0]", "[1]"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_event_restarts_the_idle_clock() {
+        let (s, mut server, ..) = pair_sio(link(25, 20, 10_000)).await;
+        let started = Instant::now();
+        tokio::spawn(async move {
+            for n in 0..2 {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                say(&mut server, &format!("42/chat,[\"tick\",{n}]")).await;
+            }
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |_| {},
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(2200) && took < Duration::from_millis(2300),
+            "{took:?}"
         );
     }
 }

@@ -565,6 +565,7 @@ mod socketio_connect;
 mod socketio_edit;
 mod socketio_fixtures;
 mod socketio_load;
+mod socketio_session;
 mod socketio_snapshot;
 mod socketio_target;
 mod socketio_walkers;
