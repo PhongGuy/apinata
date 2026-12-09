@@ -2385,9 +2385,11 @@ impl ApinataServer {
         self.remember(&early);
         // One gate for the whole run, decided before any token is fetched or byte sent. Each
         // request's texts are filtered before they are pooled, so a real script is never hidden
-        // behind the same text in another request's assertion.
+        // behind the same text in another request's assertion. gRPC items never run scripts,
+        // so theirs are left out rather than asking the user to trust dead code.
         let mut hashes: Vec<String> = requests
             .iter()
+            .filter(|(_, file)| file.kind() != RequestKind::Grpc)
             .flat_map(|(_, file)| script_texts(file, &ctx))
             .filter(|t| scripts::asks_approval(&t.kind))
             .map(|t| t.hash)
@@ -2408,6 +2410,7 @@ impl ApinataServer {
         } else {
             requests
                 .iter()
+                .filter(|(_, file)| file.kind() != RequestKind::Grpc)
                 .filter(|(_, file)| {
                     script_texts(file, &ctx).iter().any(|t| {
                         matches!(
@@ -2521,6 +2524,7 @@ impl ApinataServer {
             let mut read = Redactor::default();
             read.add_values(result.script_sensitive_values());
             read.add_values(result.derived_credentials());
+            read.add_values(result.hidden_values());
             self.remember(&read);
             if let Some(token) = &token {
                 let message = self.seen().scrub(&format!(
@@ -2540,6 +2544,7 @@ impl ApinataServer {
         for result in &report.results {
             read.add_values(result.script_sensitive_values());
             read.add_values(result.derived_credentials());
+            read.add_values(result.hidden_values());
         }
         self.remember(&read);
         let seen = self.seen();

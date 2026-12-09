@@ -182,3 +182,47 @@ async fn run_load_still_skips_grpc_items() {
     assert!(!mock.received_requests().await.expect("recorded").is_empty());
     assert!(s.seen.all().is_empty(), "run_load called the gRPC item");
 }
+
+const DEV: &str = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+
+#[tokio::test]
+async fn a_grpc_script_files_no_approval_and_the_item_runs() {
+    let s = grpc_server().await;
+    let script =
+        "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
+    let server = collection(&[("g.yml", rpc("g", 1, &s.url(false), "hi", "", script))]).await;
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    let g = &r["results"][0];
+    assert_eq!(g["outcome"], "passed", "{r}");
+    assert_eq!(
+        g["warnings"],
+        json!(["scripts and assertions don't run on gRPC requests yet"])
+    );
+    assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
+}
+
+#[tokio::test]
+async fn a_secret_the_server_echoes_in_its_status_is_masked() {
+    const SECRET: &str = "s3cr3t-run-grpc-value";
+    let s = grpc_server().await;
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", DEV),
+        ("echo.proto", ECHO_PROTO),
+        (
+            "g.yml",
+            &rpc("g", 1, &s.url(false), "status:{{token}}", "", ""),
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "token", SECRET);
+    let r = server
+        .ok("run_folder", json!({"path": "", "environment": "dev"}))
+        .await;
+    let g = &r["results"][0];
+    assert_eq!(g["outcome"], "failed", "{r}");
+    assert_eq!(g["grpc"]["status_name"], "INVALID_ARGUMENT");
+    assert!(!g["grpc"]["message"].as_str().expect("a message").is_empty());
+    let shown = format!("{r} {:?}", server.progress());
+    assert!(!shown.contains(SECRET), "{shown}");
+}
