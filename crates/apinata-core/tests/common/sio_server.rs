@@ -8,9 +8,16 @@ use serde_json::Value;
 use socketioxide::SocketIo;
 use socketioxide::extract::{AckSender, Data, SocketRef};
 use socketioxide::handler::ConnectHandler as _;
+use socketioxide::socket::Sid;
+use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+/// Per socket, the switch that releases its held replies once its opening emits are out.
+type Gates = Arc<Mutex<HashMap<Sid, watch::Sender<bool>>>>;
 
 /// The token `/chat` accepts in its connect auth.
 pub const CHAT_TOKEN: &str = "chat-t0ken-42";
@@ -25,27 +32,44 @@ impl SioServer {
     }
 }
 
-/// The event handlers both namespaces share.
-fn handlers(s: &SocketRef) {
-    s.on("echo", async |s: SocketRef, Data::<Value>(v)| {
+/// The event handlers both namespaces share; each replies only once `ready` holds true.
+fn handlers(s: &SocketRef, ready: &watch::Receiver<bool>) {
+    let r = ready.clone();
+    s.on("echo", async move |s: SocketRef, Data::<Value>(v)| {
+        opened(r).await;
         let _ = s.emit("echoed", &v);
     });
-    s.on("ack me", async |Data::<Value>(v), ack: AckSender| {
+    let r = ready.clone();
+    s.on("ack me", async move |Data::<Value>(v), ack: AckSender| {
+        opened(r).await;
         let _ = ack.send(&v);
     });
-    s.on("late ack", async |Data::<Value>(v), ack: AckSender| {
+    let r = ready.clone();
+    s.on("late ack", async move |Data::<Value>(v), ack: AckSender| {
+        opened(r).await;
         tokio::time::sleep(Duration::from_millis(1000)).await;
         let _ = ack.send(&v);
     });
-    s.on("bin", async |s: SocketRef| {
+    let r = ready.clone();
+    s.on("bin", async move |s: SocketRef| {
+        opened(r).await;
         let _ = s.emit("blob", &(Bytes::from_static(b"abc"), 1));
     });
-    s.on("ask", async |s: SocketRef| {
+    let r = ready.clone();
+    s.on("ask", async move |s: SocketRef| {
+        opened(r).await;
         let _ = s.emit_with_ack::<_, Value>("question", "?");
     });
-    s.on("bye", async |s: SocketRef| {
+    let r = ready.clone();
+    s.on("bye", async move |s: SocketRef| {
+        opened(r).await;
         let _ = s.disconnect();
     });
+}
+
+/// Waits until the socket's opening emits are out.
+async fn opened(mut ready: watch::Receiver<bool>) {
+    let _ = ready.wait_for(|r| *r).await;
 }
 
 pub async fn sio_server() -> SioServer {
@@ -56,7 +80,7 @@ pub async fn sio_server() -> SioServer {
     // Handlers are registered in connect middleware, which runs before the server answers the
     // connect; the connect handler itself is spawned after, so a client's first emit could miss them.
     let register = async |s: SocketRef| -> Result<(), Infallible> {
-        handlers(&s);
+        handlers(&s, &watch::channel(true).1);
         Ok(())
     };
     io.ns("/", (async |_s: SocketRef| {}).with(register));
@@ -67,17 +91,26 @@ pub async fn sio_server() -> SioServer {
             Err("bad token")
         }
     };
-    // The middleware added last runs first: the token check, then the handlers.
-    io.ns(
-        "/chat",
-        {
-            async |s: SocketRef, Data::<Value>(auth): Data<Value>| {
-                let _ = s.emit("welcome", &auth);
-            }
+    // Middleware cannot emit, since the socket is not connected yet, so `/chat` sends `welcome`
+    // from its connect handler and the middleware holds every reply until that is out.
+    let gates: Gates = Arc::default();
+    let hold = {
+        let gates = gates.clone();
+        async move |s: SocketRef| -> Result<(), Infallible> {
+            let (open, ready) = watch::channel(false);
+            handlers(&s, &ready);
+            gates.lock().expect("gates").insert(s.id, open);
+            Ok(())
         }
-        .with(register)
-        .with(check),
-    );
+    };
+    let welcome = async move |s: SocketRef, Data::<Value>(auth): Data<Value>| {
+        let _ = s.emit("welcome", &auth);
+        if let Some(open) = gates.lock().expect("gates").remove(&s.id) {
+            let _ = open.send(true);
+        }
+    };
+    // The middleware added last runs first: the token check, then the held handlers.
+    io.ns("/chat", welcome.with(hold).with(check));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move {

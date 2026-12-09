@@ -78,6 +78,8 @@ async fn saved_emits_and_their_replies_print_one_line_each() {
     assert!(greet < ask, "{l:?}");
     assert!(greet < at("< \"echoed\" [\"hi\"]"), "{l:?}");
     assert!(ask < at("< ack 0 [{\"n\":1}]"), "{l:?}");
+    // Three header rows, two emits, two replies and the close: nothing doubled or extra.
+    assert_eq!(l.len(), 8, "{l:?}");
     assert_eq!(
         l.last().map(String::as_str),
         Some("* closed by client 1000")
@@ -145,6 +147,20 @@ async fn a_failed_handshake_exits_2_with_nothing_on_stdout() {
     assert_eq!(r.code, 2, "{}", r.stderr);
     assert!(r.stderr.starts_with("error: "), "{}", r.stderr);
     assert_eq!(r.stdout, "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_error_hides_a_connect_auth_value() {
+    // The engine path carries the auth's literal value, so only the connect auth's hiding
+    // masks it in the handshake error.
+    let secret = "auth-only-s3cret";
+    let url = format!("http://127.0.0.1:{}", dead_port());
+    let under = format!("  path: /{secret}/\n  connectAuth: '{{\"token\": \"{secret}\"}}'\n");
+    let r = sio(&sio_collection(&url, &under), &[]).await;
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.starts_with("error: "), "{}", r.stderr);
+    assert!(r.stderr.contains("[redacted]"), "{}", r.stderr);
+    assert!(!r.stderr.contains(secret), "{}", r.stderr);
 }
 
 #[test]
