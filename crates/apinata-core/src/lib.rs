@@ -106,6 +106,7 @@ mod pkce;
 mod post_response;
 mod presets;
 mod prompt;
+mod punycode_labels;
 mod replace;
 mod request;
 mod request_edit;
@@ -334,6 +335,7 @@ pub use post_response::{
 };
 pub use presets::CollectionPresets;
 pub use prompt::{prompt_label, prompt_labels};
+pub use punycode_labels::{punycode_label_spans, redact_punycode_labels};
 pub use replace::{ReplaceReport, ReplaceScope};
 pub use request::{RequestFile, RequestKind};
 pub use request_edit::QueryMismatch;

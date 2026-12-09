@@ -523,6 +523,15 @@ pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
         out.push_str(&text[kept..]);
         out
     };
+    // A punycoded host label holding a secret goes whole before the needles, which could
+    // otherwise match pieces of it.
+    let values: Vec<&str> = secrets.iter().map(|s| s.value.as_str()).collect();
+    if !crate::punycode_label_spans(&out, &values).is_empty() {
+        let known = parked.iter().find(|(_, p)| *p == REDACTED).map(|(c, _)| *c);
+        let mark = known.or_else(|| spare.next().inspect(|c| parked.push((*c, REDACTED))));
+        let mark = mark.map_or_else(|| REDACTED.to_owned(), String::from);
+        out = crate::redact_punycode_labels(&out, &values, &mark);
+    }
     for n in needles {
         out = match n.how {
             Match::Exact if n.with != REDACTED => {
@@ -537,7 +546,6 @@ pub fn replace_secrets(text: &str, secrets: &[NamedSecret]) -> String {
             Match::Fragment => replace_base64_fragment(&out, &n.text, n.with),
         };
     }
-    let values: Vec<&str> = secrets.iter().map(|s| s.value.as_str()).collect();
     let mut out = redact_base64_runs(&out, &values, REDACTED);
     for (c, placeholder) in parked {
         out = out.replace(c, placeholder);
