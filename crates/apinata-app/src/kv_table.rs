@@ -26,6 +26,7 @@ use gpui_kit::{
     div, transparent_black,
 };
 
+use crate::editor_keys::{self, EditorKeys};
 use crate::header_complete::Hint;
 use crate::kv_bulk::{bulk_rows, bulk_text, editable};
 use crate::kv_grid::{
@@ -352,6 +353,14 @@ impl Row {
     }
 }
 
+/// The bulk text editor with its key map, and the subscriptions that parse its text and
+/// redraw on a Vim mode change.
+struct Bulk {
+    editor: Entity<EditorState>,
+    keys: Entity<EditorKeys>,
+    _subs: [Subscription; 2],
+}
+
 /// An editable table of name and value rows, always ending with an empty row that turns
 /// into a real one when typed in.
 pub struct KvTable {
@@ -367,8 +376,8 @@ pub struct KvTable {
     type_hint: &'static str,
     labels: (&'static str, &'static str),
     vars: Option<Arc<VariableSet>>,
-    /// The bulk text editor and its change subscription, while bulk mode is on.
-    bulk: Option<(Entity<EditorState>, Subscription)>,
+    /// The bulk text editor, while bulk mode is on.
+    bulk: Option<Bulk>,
     /// The rows bulk text is matched against, so a row deleted and retyped keeps its identity.
     bulk_base: Vec<KvRow>,
     /// Takes keyboard focus when bulk edit drops its focused editor, so keys still reach the
@@ -614,7 +623,7 @@ impl KvTable {
             let to = row_move::follow(&now, &rows, ix, |r| r.fixed, same_content)?;
             Some((to, col))
         });
-        if let Some((editor, _)) = &self.bulk {
+        if let Some(Bulk { editor, .. }) = &self.bulk {
             let text = editor.read(cx).value().to_string();
             let echo = bulk_text(&rows) == bulk_text(&bulk_rows(&text, &rows));
             if echo {
@@ -770,7 +779,7 @@ impl KvTable {
     /// Leave bulk mode without a window. If the editor held focus, the next render moves it to
     /// the table so keys still reach it.
     fn drop_bulk(&mut self, cx: &mut Context<Self>) {
-        if let Some((editor, _)) = self.bulk.take() {
+        if let Some(Bulk { editor, .. }) = self.bulk.take() {
             self.stranded = Some(editor.read(cx).focus_handle(cx));
         }
     }
@@ -813,14 +822,20 @@ impl KvTable {
                 }
             },
         );
+        let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
+        let redraw = cx.observe(&keys, |_, _, cx| cx.notify());
         editor.read(cx).focus_handle(cx).focus(window, cx);
-        self.bulk = Some((editor, sub));
+        self.bulk = Some(Bulk {
+            editor,
+            keys,
+            _subs: [sub, redraw],
+        });
         cx.notify();
     }
 
     /// The bulk text editor, while bulk mode is on.
     pub fn bulk_editor(&self) -> Option<&Entity<EditorState>> {
-        self.bulk.as_ref().map(|(editor, _)| editor)
+        self.bulk.as_ref().map(|b| &b.editor)
     }
 
     fn bulk_offered(&self) -> bool {
@@ -1685,8 +1700,8 @@ impl Render for KvTable {
                 .text_color(cx.theme().danger)
                 .child(message)
         });
-        if let Some(editor) = self.bulk_editor() {
-            let editor = editor.clone();
+        if let Some(Bulk { editor, keys, .. }) = &self.bulk {
+            let (editor, keys) = (editor.clone(), keys.clone());
             return v_flex()
                 .gap_1()
                 .w_full()
@@ -1697,11 +1712,13 @@ impl Render for KvTable {
                         .test_support()
                         .w_full()
                         .justify_end()
+                        .gap_2()
+                        .items_center()
+                        .children(editor_keys::mode_label("kv-bulk-vim-mode", &keys, cx))
                         .children(self.bulk_toggle(cx)),
                 )
                 .child(
-                    div()
-                        .id("kv-bulk-text")
+                    editor_keys::scope(div().id("kv-bulk-text"), &keys, cx)
                         .test_support()
                         .w_full()
                         .min_h(style::EDITOR_MIN_HEIGHT)

@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 
 use crate::command::Edit;
+use crate::editor_keys::{self, EditorKeys};
 use crate::graphql_builder::BuilderPanel;
 use crate::graphql_check::{
     CHECK_DELAY, CheckBasis, FORMAT_OFF_THREAD_BYTES, Jobs, editor_diagnostics, syntax_message,
@@ -76,6 +77,9 @@ pub enum CaretKey {
 pub struct GraphqlSection {
     query: Entity<EditorState>,
     variables: Entity<EditorState>,
+    // The two editors' key maps, so Vim and Emacs keys reach them as they do other editors.
+    query_keys: Entity<EditorKeys>,
+    variables_keys: Entity<EditorKeys>,
     vars: Option<Arc<VariableSet>>,
     schema_url: String,
     // The same URL, shared with the query editor's completion provider.
@@ -150,7 +154,11 @@ impl GraphqlSection {
         };
         let docs = cx.new(|cx| DocsPanel::new(window, cx));
         let builder = cx.new(|cx| BuilderPanel::new(query.clone(), window, cx));
+        let query_keys = cx.new(|cx| EditorKeys::new(&query, cx));
+        let variables_keys = cx.new(|cx| EditorKeys::new(&variables, cx));
         let subs = vec![
+            cx.observe(&query_keys, |_, _, cx| cx.notify()),
+            cx.observe(&variables_keys, |_, _, cx| cx.notify()),
             cx.subscribe(&docs, |_, _, _: &SchemaAction, cx| {
                 cx.emit(SchemaAction::Load)
             }),
@@ -185,6 +193,8 @@ impl GraphqlSection {
         GraphqlSection {
             query,
             variables,
+            query_keys,
+            variables_keys,
             vars: None,
             schema_url: String::new(),
             completion_url,
@@ -596,25 +606,30 @@ impl GraphqlSection {
         cx.emit(SectionEdit::new(Edit::Body(body)));
     }
 
-    // One editor taking an even share of the pane's height, wrapped for placeholder hovers.
+    // One editor taking an even share of the pane's height, wrapped for placeholder hovers
+    // and in its key map's scope, with the Vim mode beside its label.
     // A note under it shares the editor's floor, so a short pane shrinks the editor instead
     // of pushing the note and the next editor below the section.
     fn editor(
         &self,
-        id: &'static str,
+        (id, mode_id): (&'static str, &'static str),
         label: &'static str,
-        state: &Entity<EditorState>,
+        (state, keys): (&Entity<EditorState>, &Entity<EditorKeys>),
         note: Option<impl IntoElement>,
+        cx: &App,
     ) -> Div {
-        v_flex().flex_1().gap_1().child(label).child(
+        let head = h_flex()
+            .gap_2()
+            .child(label)
+            .children(editor_keys::mode_label(mode_id, keys, cx));
+        v_flex().flex_1().gap_1().child(head).child(
             v_flex()
                 .w_full()
                 .flex_1()
                 .min_h(style::EDITOR_MIN_HEIGHT)
                 .gap_2()
                 .child(
-                    div()
-                        .id(id)
+                    editor_keys::scope(div().id(id), keys, cx)
                         .test_support()
                         .w_full()
                         .flex_1()
@@ -651,16 +666,23 @@ impl Render for GraphqlSection {
             .child(
                 // Accepting a completion lets Enter bubble on, and an unhandled Enter is then
                 // typed as a newline; stopping it at each wrapper ends the key at the accepted item.
-                self.editor("graphql-query", "Query", &self.query, beautify_error)
-                    .key_context(GRAPHQL_QUERY_CONTEXT)
-                    .on_action(|_: &Enter, _, cx| cx.stop_propagation()),
+                self.editor(
+                    ("graphql-query", "graphql-query-vim-mode"),
+                    "Query",
+                    (&self.query, &self.query_keys),
+                    beautify_error,
+                    cx,
+                )
+                .key_context(GRAPHQL_QUERY_CONTEXT)
+                .on_action(|_: &Enter, _, cx| cx.stop_propagation()),
             )
             .child(
                 self.editor(
-                    "graphql-variables",
+                    ("graphql-variables", "graphql-variables-vim-mode"),
                     "Variables",
-                    &self.variables,
+                    (&self.variables, &self.variables_keys),
                     None::<Div>,
+                    cx,
                 )
                 .on_action(|_: &Enter, _, cx| cx.stop_propagation()),
             );
