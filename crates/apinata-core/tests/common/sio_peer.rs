@@ -23,6 +23,8 @@ pub enum Step {
     Close(u16),
     /// Drops the TCP connection without a close frame.
     Drop,
+    /// Holds the connection without reading, so a close frame gets no reply.
+    Hang,
 }
 
 /// An Engine.IO open packet with these ping timings in milliseconds.
@@ -104,6 +106,10 @@ async fn connection(tcp: TcpStream, refuse: Option<u16>, steps: Vec<Step>, seen:
                 let _ = ws.close(Some(frame)).await;
             }
             Step::Drop => return,
+            Step::Hang => {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                return;
+            }
         }
     }
     while let Some(Ok(m)) = ws.next().await {
