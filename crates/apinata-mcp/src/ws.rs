@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::capped::Capped;
 use crate::redact::Redactor;
 
 /// The most of one event's `data` a result carries.
@@ -224,11 +225,7 @@ pub(crate) struct WsCloseDoc {
 /// The `collect` sink: event docs under the caps, counters, and the close it saw.
 pub(crate) struct Collector<'a> {
     redactor: &'a Redactor,
-    events: Vec<WsEventDoc>,
-    /// The serialized size of `events`: the opening bracket, then each doc with the comma or
-    /// closing bracket after it.
-    bytes: usize,
-    dropped: u64,
+    kept: Capped<WsEventDoc>,
     sent: u64,
     received: u64,
     close: Option<WsCloseDoc>,
@@ -239,9 +236,7 @@ impl<'a> Collector<'a> {
     pub(crate) fn new(redactor: &'a Redactor) -> Collector<'a> {
         Collector {
             redactor,
-            events: Vec::new(),
-            bytes: 1,
-            dropped: 0,
+            kept: Capped::new(EVENTS_CAP),
             sent: 0,
             received: 0,
             close: None,
@@ -251,7 +246,7 @@ impl<'a> Collector<'a> {
     /// Count and keep `batch`'s events. Counters and the close see every event; an event whose
     /// doc would push the array past the cap is counted as dropped instead of kept.
     pub(crate) fn batch(&mut self, batch: &WsBatch) {
-        self.dropped += batch.dropped;
+        self.kept.dropped += batch.dropped;
         for event in &batch.events {
             match &event.kind {
                 WsEventKind::Sent { .. } => self.sent += 1,
@@ -266,19 +261,7 @@ impl<'a> Collector<'a> {
                 _ => {}
             }
             let doc = self.event_doc(event);
-            self.keep(doc);
-        }
-    }
-
-    /// Keep `doc` when the array with it stays within the cap, else count it as dropped.
-    fn keep(&mut self, doc: WsEventDoc) {
-        let len = serde_json::to_vec(&doc).map_or(usize::MAX, |v| v.len());
-        match self.bytes.checked_add(len + 1) {
-            Some(total) if total <= EVENTS_CAP => {
-                self.bytes = total;
-                self.events.push(doc);
-            }
-            _ => self.dropped += 1,
+            self.kept.keep(doc);
         }
     }
 
@@ -292,12 +275,12 @@ impl<'a> Collector<'a> {
         };
         WsExchangeDoc {
             url,
-            events: self.events,
+            events: self.kept.events,
             end: end.to_owned(),
             close: self.close,
             sent: self.sent,
             received: self.received,
-            dropped: self.dropped,
+            dropped: self.kept.dropped,
             warnings,
         }
     }
@@ -409,22 +392,22 @@ mod tests {
         let base = json_len(&doc(0));
         let k = 200;
         for _ in 0..k {
-            c.keep(doc(1000));
+            c.kept.keep(doc(1000));
         }
         let used = k * (base + 1000) + (k - 1) + 2;
         let last = EVENTS_CAP - used - 1 - base;
-        c.keep(doc(last));
+        c.kept.keep(doc(last));
         assert_eq!(
-            c.events.len(),
+            c.kept.events.len(),
             k + 1,
             "the doc that fits exactly was dropped"
         );
-        assert_eq!(json_len(&c.events), EVENTS_CAP);
+        assert_eq!(json_len(&c.kept.events), EVENTS_CAP);
 
         // Any further doc, even an empty one, would pass the cap.
-        c.keep(doc(0));
-        assert_eq!(c.events.len(), k + 1);
-        assert_eq!(c.dropped, 1);
-        assert!(json_len(&c.events) <= EVENTS_CAP);
+        c.kept.keep(doc(0));
+        assert_eq!(c.kept.events.len(), k + 1);
+        assert_eq!(c.kept.dropped, 1);
+        assert!(json_len(&c.kept.events) <= EVENTS_CAP);
     }
 }

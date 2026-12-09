@@ -5,6 +5,7 @@
 #![deny(missing_docs)]
 
 mod apply;
+mod capped;
 mod check;
 mod cookies;
 mod dto;
