@@ -5,9 +5,10 @@ use crate::support::*;
 use apinata_app::grpc_call_model::GrpcCallModel;
 use apinata_app::grpc_log_view::GrpcLogView;
 use apinata_app::grpc_model::GrpcModel;
+use apinata_app::ws_log::LOG_EVENTS;
 use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, ScrollDelta, TestAppContext, point, px};
 use std::time::SystemTime;
 
 fn ev(seq: u64, kind: GrpcEventKind, data: &str, truncated: bool) -> GrpcEvent {
@@ -162,4 +163,62 @@ fn clear_empties_the_rows(cx: &mut TestAppContext) {
     click(cx, win, "grpc-log-clear");
     assert!(!shown(cx, win, ("grpc-row", 0usize)));
     assert_eq!(model.read_with(cx, |m, _| m.log().events().len()), 0);
+}
+
+#[gpui_kit::test]
+fn clear_removes_the_earlier_events_note(cx: &mut TestAppContext) {
+    let (win, _m, _c, _s) = pane(cx, call(), 4);
+    assert!(shown(cx, win, "grpc-log-dropped"));
+    click(cx, win, "grpc-log-clear");
+    assert!(!shown(cx, win, "grpc-log-dropped"));
+}
+
+fn many(from: u64, n: u64) -> GrpcBatch {
+    let events = (from..from + n)
+        .map(|k| ev(k, GrpcEventKind::Received, &format!("m{k}"), false))
+        .collect();
+    GrpcBatch::new(events, 0)
+}
+
+/// The label of the highest row that reaches into the list's visible area.
+fn top_row(cx: &mut TestAppContext, win: AnyWindowHandle) -> String {
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        let list = w.find("grpc-log-rows").bounds();
+        (0..LOG_EVENTS)
+            .filter_map(|i| w.try_find(("grpc-row", i)))
+            .find(|row| row.bounds().bottom() > list.top())
+            .and_then(|row| row.label().map(str::to_owned))
+            .expect("a row in view")
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_reader_scrolled_up_stays_on_the_same_row_as_old_events_drop(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = pane(cx, Vec::new(), 0);
+    let full = LOG_EVENTS as u64;
+    model.update(cx, |m, cx| m.absorb(&many(0, full), cx));
+    let last = LOG_EVENTS - 1;
+    assert!(
+        shown(cx, win, ("grpc-row", last)),
+        "a new log follows its end"
+    );
+    let up = ScrollDelta::Pixels(point(px(0.), px(800.)));
+    cx.update_window(win, |_, w, cx| w.scroll("grpc-log-rows", up, cx))
+        .unwrap();
+    assert!(
+        !shown(cx, win, ("grpc-row", last)),
+        "scrolled up from the end"
+    );
+    let top = top_row(cx, win);
+    for k in 0..3 {
+        model.update(cx, |m, cx| m.absorb(&many(full + 5 * k, 5), cx));
+        assert_eq!(
+            top_row(cx, win),
+            top,
+            "the top row stays after eviction {k}"
+        );
+        assert!(!shown(cx, win, ("grpc-row", last)), "not thrown to the end");
+    }
 }
