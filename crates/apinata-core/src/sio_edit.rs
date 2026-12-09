@@ -98,7 +98,8 @@ impl RequestFile {
     }
 
     /// The entries of `socketio.message`, a lone mapping reading as one entry and a missing key
-    /// as empty text or false. Empty for other kinds and when `message` is absent or null.
+    /// as empty text or false. A number or flag `title` or `event` reads as its text and `args`
+    /// that are not text as compact JSON. Empty for other kinds and when `message` is absent or null.
     pub fn sio_messages(&self) -> Vec<SioMessage> {
         if self.kind() != RequestKind::SocketIo {
             return Vec::new();
@@ -250,26 +251,15 @@ impl RequestFile {
 
 /// The messages a `socketio.message` node reads as; see [`RequestFile::sio_messages`].
 fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
-    // A lone mapping is one event, as a flat WebSocket message is one message.
-    let entries = match node {
-        Some(entry @ Value::Mapping(_)) => std::slice::from_ref(entry),
-        Some(Value::Sequence(entries)) => entries.as_slice(),
-        _ => return Vec::new(),
-    };
-    let text = |entry: &Value, key| {
-        entry
-            .get(key)
-            .and_then(js::yaml_to_string)
-            .unwrap_or_default()
-    };
     let flag = |entry: &Value, key| entry.get(key).is_some_and(js::js_truthy);
-    entries
+    sio_entries(node)
         .iter()
         .map(|entry| {
+            let name = |key| name_text(entry.get(key)).unwrap_or_default();
             let mut message = SioMessage::new(
-                text(entry, "title"),
-                text(entry, "event"),
-                entry.get("args").and_then(args_text).unwrap_or_default(),
+                name("title"),
+                name("event"),
+                args_text(entry.get("args")).unwrap_or_default(),
             );
             message.selected = flag(entry, "selected");
             message.ack = flag(entry, "ack");
@@ -278,13 +268,54 @@ fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
         .collect()
 }
 
-/// The JSON text an event's `args` reads as: a scalar as written, a list or mapping as the
-/// compact JSON of that value. `None` for a value JSON cannot hold, such as a non-text key.
-pub(crate) fn args_text(args: &Value) -> Option<String> {
-    match args {
-        Value::Sequence(_) | Value::Mapping(_) => serde_json::to_value(args)
+/// The event entries of a `socketio.message` node: a lone mapping is one event, as a flat
+/// WebSocket message is one message.
+fn sio_entries(node: Option<&Value>) -> &[Value] {
+    match node {
+        Some(entry @ Value::Mapping(_)) => std::slice::from_ref(entry),
+        Some(Value::Sequence(entries)) => entries.as_slice(),
+        _ => &[],
+    }
+}
+
+/// A `title` or `event` as text: a number or flag as the file spells it, absent or null as
+/// blank; `None` for a list or mapping, which names nothing.
+fn name_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::Bool(b)) => Some(b.to_string()),
+        Some(Value::Tagged(tagged)) => name_text(Some(&tagged.value)),
+        Some(Value::Sequence(_) | Value::Mapping(_)) => None,
+    }
+}
+
+/// `args` as the JSON text the sender parses: text as written and any other value as compact
+/// JSON with numbers spelled as JavaScript does, so `args: [1.0]` sends `[1]`; `None` for a
+/// value JSON cannot hold.
+fn args_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(other) => serde_json::to_value(other)
             .ok()
             .map(|json| js::stringify(&json)),
-        _ => js::yaml_to_string(args),
     }
+}
+
+/// Why loading must refuse a `socketio.message` node: an event field with no text form would
+/// read as blank and be lost on the next save.
+pub(crate) fn unreadable_sio_field(node: Option<&Value>) -> Option<&'static str> {
+    sio_entries(node).iter().find_map(|entry| {
+        if name_text(entry.get("title")).is_none() {
+            Some("every Socket.IO event's `title` must be text")
+        } else if name_text(entry.get("event")).is_none() {
+            Some("every Socket.IO event's `event` must be text")
+        } else if args_text(entry.get("args")).is_none() {
+            Some("every Socket.IO event's `args` must be text or a JSON value")
+        } else {
+            None
+        }
+    })
 }

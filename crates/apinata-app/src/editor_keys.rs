@@ -214,7 +214,15 @@ impl EditorKeys {
         };
         let (text, cursor) = read(&editor, cx);
         let before = state.mode();
-        let ops = state.feed(&key, &text, cursor);
+        let mut ops = state.feed(&key, &text, cursor);
+        // A read-only editor takes motions only: a command that edits, undoes or enters Insert
+        // mode is dropped whole, moves included, and leaves Normal mode with nothing pending.
+        let edits =
+            state.mode() != VimMode::Normal || ops.iter().any(|op| !matches!(op, VimOp::MoveTo(_)));
+        if edits && !editor.read(cx).is_editable() {
+            *state = VimState::new();
+            ops.clear();
+        }
         let changed = state.mode() != before;
         apply(&editor, ops, window, cx);
         if changed {

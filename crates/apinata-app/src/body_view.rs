@@ -54,6 +54,7 @@ use crate::body_text::{
     json_problem, masked_binary_rows, prepare_body, prepare_finished, size_labels, wrap_columns,
 };
 use crate::download_model::{DownloadModel, DownloadPolicy, DownloadState, download_policy};
+use crate::editor_keys::EditorKeys;
 use crate::follow_url::{NO_URL, OPEN_URL, OpenUrl, OpenUrlAsRequest, url_at};
 use crate::image_guard;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
@@ -472,6 +473,9 @@ pub struct BodyView {
     value_menu_open: Rc<Cell<bool>>,
     // Redraws when the editor's caret moves, so the value-actions button follows its line.
     _editor_changes: Subscription,
+    // The editor's key map; Vim's Normal mode only moves while the body is in View.
+    keys: Entity<EditorKeys>,
+    _key_changes: Subscription,
     _editor_edits: Subscription,
     _theme_changes: Subscription,
 }
@@ -582,6 +586,8 @@ impl BodyView {
                 })
             });
         let editor_changes = cx.observe(&editor, |_, _, cx| cx.notify());
+        let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
+        let key_changes = cx.observe(&keys, |_, _, cx| cx.notify());
         // A theme switch repaints the hits, whose colours come from the theme.
         let theme_changes = cx.observe_global::<Theme>(|this, cx| {
             if !this.editor_hits.is_empty() {
@@ -699,6 +705,8 @@ impl BodyView {
             current_row: None,
             value_menu_open: Rc::default(),
             _editor_changes: editor_changes,
+            keys,
+            _key_changes: key_changes,
             _editor_edits: editor_edits,
             _theme_changes: theme_changes,
         }
@@ -2484,6 +2492,11 @@ impl BodyView {
         &self.editor
     }
 
+    /// The body editor's key map.
+    pub fn keys(&self) -> &Entity<EditorKeys> {
+        &self.keys
+    }
+
     /// The selection colour last laid onto the editor, if it has been drawn.
     pub fn editor_selection(&self) -> Option<Hsla> {
         self.selection_laid.get()
@@ -4048,6 +4061,13 @@ impl Render for BodyView {
                     .child(button),
             );
         }
+        if self.shown == Shown::Editor {
+            actions = actions.children(crate::editor_keys::mode_label(
+                "response-vim-mode",
+                &self.keys,
+                cx,
+            ));
+        }
         // A binary body keeps its Hex and Base64 pair, an image its Fit and 100%.
         match self.shown {
             Shown::Binary(_) => actions = actions.child(binary_toggle),
@@ -4428,8 +4448,7 @@ impl Render for BodyView {
                         .size_full()
                 })
                 .into_any_element(),
-            Shown::Editor => div()
-                .id("body-editor")
+            Shown::Editor => crate::editor_keys::scope(div().id("body-editor"), &self.keys, cx)
                 .test_support()
                 .relative()
                 .flex_1()
