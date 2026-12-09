@@ -202,7 +202,7 @@ fn note(
         .text_size(style::TEXT_SMALL)
         .text_color(color)
         .when_some(full, |d, full| {
-            d.tooltip(ui::text_tooltip(format!("{id}-tooltip"), full))
+            d.tooltip(ui::wrapped_text_tooltip(format!("{id}-tooltip"), full))
         })
         .child(text)
 }

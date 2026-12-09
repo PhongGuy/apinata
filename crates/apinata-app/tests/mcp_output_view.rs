@@ -453,7 +453,10 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     let badge = label(cx, s.win, "mcp-badge").unwrap_or_default();
     assert!(badge.ends_with('…'), "the badge cuts a long error: {badge}");
 
-    // Hovering the cut badge shows the whole error, as masked as the session made it.
+    // Hovering the cut badge shows the whole error, as masked as the session made it, in a
+    // window narrower than that error on one line.
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(800.)));
     frame(cx, s.win);
     cx.update_window(s.win, |_, w, cx| w.hover("mcp-badge", cx))
         .unwrap();
@@ -462,6 +465,16 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     let tip = label(cx, s.win, "mcp-badge-tooltip").expect("the badge has a tooltip");
     assert_eq!(tip, reason);
     assert!(!tip.contains(BADGE_SECRET), "{tip}");
+    // The whole error wraps inside the window rather than running past its edge.
+    cx.update_window(s.win, |_, w, _| {
+        let whole = gpui_kit::Bounds::new(gpui_kit::Point::default(), w.viewport_size());
+        let tip = w.find("mcp-badge-tooltip").bounds();
+        assert!(
+            tip.left() >= whole.left() && tip.right() <= whole.right(),
+            "the tooltip at {tip:?} leaves the window {whole:?}"
+        );
+    })
+    .unwrap();
 
     // Every expanded log row, the masked URL and the error alike, keeps the secret hidden.
     let rows = m.read_with(cx, |m, _| m.log().events().len());

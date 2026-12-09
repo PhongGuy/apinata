@@ -269,6 +269,9 @@ fn reconfirming_the_saved_method_without_a_schema_writes_nothing(cx: &mut TestAp
 #[gpui_kit::test]
 fn a_refused_reflection_shows_a_short_line_naming_the_server(cx: &mut TestAppContext) {
     let f = fixture(cx, "r.yml", |_| {});
+    // The window QA used, narrower than the whole error on one line.
+    gpui_kit::VisualTestContext::from_window(f.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)));
     load_now(cx, &f, "r.yml");
     assert_eq!(
         label(cx, f.win, "grpc-schema-note").as_deref(),
@@ -277,6 +280,23 @@ fn a_refused_reflection_shows_a_short_line_naming_the_server(cx: &mut TestAppCon
     let full = tooltip(cx, f.win, "grpc-schema-note", "grpc-schema-note-tooltip")
         .expect("the short line has the full error on hover");
     assert!(full.contains("could not connect"), "{full}");
+    assert_inside_window(cx, f.win, "grpc-schema-note-tooltip");
+}
+
+// The element `id` lies wholly inside the window, so none of its text is cut off.
+fn assert_inside_window(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) {
+    cx.update_window(win, |_, w, _| {
+        let whole = gpui_kit::Bounds::new(gpui_kit::Point::default(), w.viewport_size());
+        let tip = w.find(id).bounds();
+        assert!(
+            tip.left() >= whole.left()
+                && tip.right() <= whole.right()
+                && tip.top() >= whole.top()
+                && tip.bottom() <= whole.bottom(),
+            "{id} at {tip:?} leaves the window {whole:?}"
+        );
+    })
+    .unwrap();
 }
 
 // Any other failure reads in sentence case, like the notes around it.
