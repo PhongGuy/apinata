@@ -71,7 +71,8 @@ impl RequestFile {
     /// needs a `graphql` mapping, `websocket`, `socketio`, `mcp` and `grpc` take an absent or
     /// mapping key of their own name, and any other type is refused by name. A Socket.IO
     /// `message` that is a scalar, or a list holding an entry that is not a mapping, is refused
-    /// too, as is a gRPC `message` that is neither text nor a list.
+    /// too, as is a gRPC `message` that is neither text nor a list. A WebSocket `message` that
+    /// is a non-blank scalar, or a WebSocket or gRPC list entry that is not a mapping, is refused.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -139,6 +140,29 @@ impl RequestFile {
             return Err(FileError::new(
                 path,
                 "`grpc.message` must be text or a list of messages",
+            ));
+        }
+        // WebSocket and gRPC give a bare value no meaning as a message: it would read as an
+        // empty one and the next save would erase it. Null and blank text hold nothing to lose.
+        if key == "websocket"
+            && doc.get(&["websocket", "message"]).is_some_and(|m| {
+                !(m.is_null() || m.is_mapping() || m.is_sequence() || m.as_str() == Some(""))
+            })
+        {
+            return Err(FileError::new(
+                path,
+                "`websocket.message` must be a message mapping or a list of them",
+            ));
+        }
+        if matches!(key, "websocket" | "grpc")
+            && doc
+                .get(&[key, "message"])
+                .and_then(Value::as_sequence)
+                .is_some_and(|entries| entries.iter().any(|e| !(e.is_null() || e.is_mapping())))
+        {
+            return Err(FileError::new(
+                path,
+                format!("every `{key}.message` entry must be a message mapping"),
             ));
         }
         doc.migrate_runtime_auth(key);

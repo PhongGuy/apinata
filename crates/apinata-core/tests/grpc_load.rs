@@ -205,3 +205,20 @@ fn a_null_or_blank_message_still_loads_as_no_messages() {
         assert!(r.grpc_messages().is_empty(), "{value}");
     }
 }
+
+#[test]
+fn a_message_entry_that_is_not_a_mapping_is_refused() {
+    for entry in ["hello", "3", "[a, b]"] {
+        let text = format!(
+            "{BARE}grpc:\n  url: localhost:50051\n  message:\n    - title: a\n      message: '{{}}'\n    - {entry}\n"
+        );
+        let (_dir, path) = staged(&text);
+        let e = RequestFile::load(&path).expect_err(entry);
+        assert!(
+            e.message()
+                .contains("every `grpc.message` entry must be a message mapping"),
+            "{entry}: {}",
+            e.message()
+        );
+    }
+}
