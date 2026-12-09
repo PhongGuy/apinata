@@ -203,12 +203,9 @@ fn read_grpc_messages(node: Option<&Value>) -> Vec<GrpcMessage> {
             .iter()
             .enumerate()
             .map(|(i, entry)| {
-                let title = entry.get("title").and_then(Value::as_str);
-                let body = entry.get("message").and_then(scalar_text);
-                GrpcMessage::new(
-                    entry_title(title.unwrap_or_default(), i),
-                    body.unwrap_or_default(),
-                )
+                let text = |key| entry.get(key).and_then(js::yaml_to_string);
+                let title = text("title").unwrap_or_default();
+                GrpcMessage::new(entry_title(&title, i), text("message").unwrap_or_default())
             })
             .collect(),
         _ => Vec::new(),
@@ -220,16 +217,6 @@ fn entry_title(title: &str, index: usize) -> String {
     match js::js_trim(title).is_empty() {
         true => format!("message {}", index + 1),
         false => title.to_owned(),
-    }
-}
-
-/// A scalar's text as the file spells it; `None` for a mapping, list or null.
-fn scalar_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
     }
 }
 
