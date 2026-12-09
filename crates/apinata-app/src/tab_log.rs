@@ -107,6 +107,11 @@ impl<E: TabEvent> TabLog<E> {
         self.rows.iter()
     }
 
+    /// The kept event at row `ix`, oldest first.
+    pub fn get(&self, ix: usize) -> Option<&E> {
+        self.rows.get(ix)
+    }
+
     /// Events lost to the session's ring or to this log's caps.
     pub fn dropped(&self) -> u64 {
         self.dropped
