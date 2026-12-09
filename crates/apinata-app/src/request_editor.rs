@@ -15,7 +15,7 @@ use apinata_core::{
     VarValue, Variable, VariableSet,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::base::A11yDisabledExt as _;
+use gpui_kit::base::{A11yDisabledExt as _, ObservedElement};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -31,10 +31,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Bounds, ClickEvent, ClipboardItem, ElementId, Empty, Entity,
+    AnyElement, AnyView, App, Bounds, ClickEvent, ClipboardItem, Div, ElementId, Empty, Entity,
     FocusHandle, Focusable, Global, HighlightStyle, Pixels, Point, Rems, Role, ScrollHandle,
-    SharedString, StyleRefinement, StyledText, Subscription, Task, TestSupportExt, WeakFocusHandle,
-    Window, actions, canvas, div, relative, rems,
+    SharedString, Stateful, StyleRefinement, StyledText, Subscription, Task, TestSupportExt,
+    WeakFocusHandle, Window, actions, canvas, div, relative, rems,
 };
 
 use crate::app::AppState;
@@ -4474,14 +4474,7 @@ impl RequestEditor {
     fn send_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let model = self.send_model.clone();
         self.carry_focus(window, cx);
-        // A fixed-width slot, so swapping Send for the spinner and Cancel never resizes the URL.
-        let slot = h_flex()
-            .id("send-slot")
-            .test_support()
-            .track_focus(&self.slot_focus)
-            .flex_none()
-            .w(style::SEND_SLOT_WIDTH)
-            .justify_end();
+        let slot = self.slot_frame();
         if self.send_model.read(cx).is_streaming() {
             // Same slot, same layout: the response is open, so the button stops it and keeps
             // what arrived.
@@ -4583,6 +4576,17 @@ impl RequestEditor {
         }
     }
 
+    // A fixed-width slot, so swapping Send for the spinner and Cancel never resizes the URL.
+    fn slot_frame(&self) -> ObservedElement<Stateful<Div>> {
+        h_flex()
+            .id("send-slot")
+            .test_support()
+            .track_focus(&self.slot_focus)
+            .flex_none()
+            .w(style::SEND_SLOT_WIDTH)
+            .justify_end()
+    }
+
     // Connect while the session is idle or ended, Disconnect while it is live, in Send's slot.
     fn connect_button(
         &self,
@@ -4595,70 +4599,53 @@ impl RequestEditor {
             RequestKind::SocketIo => ("sio-disconnect", "sio-connect"),
             _ => ("ws-disconnect", "ws-connect"),
         };
-        self.carry_focus(window, cx);
-        let slot = h_flex()
-            .id("send-slot")
-            .test_support()
-            .track_focus(&self.slot_focus)
-            .flex_none()
-            .w(style::SEND_SLOT_WIDTH)
-            .justify_end();
-        let button = match self.session_shown.0 {
-            true => Button::new(disconnect)
-                .solid_ring(cx)
-                .label("Disconnect")
-                .tooltip_with_action("Disconnect", &CancelRequest, Some(RUNNING_KEY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.cancel_running(cx);
-                })),
-            false => Button::new(connect)
-                .solid_ring(cx)
-                .primary()
-                .label("Connect")
-                .tooltip_with_action("Connect", &SendRequest, Some(KEY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx))),
-        };
-        slot.child(button.w_full()).into_any_element()
+        self.session_slot((disconnect, "Disconnect"), (connect, "Connect"), window, cx)
     }
 
     // The gRPC send slot: Cancel while the call is live, otherwise Start for a client or bidi
     // method and Send for any other or an unknown kind.
     fn grpc_send(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.carry_focus(window, cx);
-        let slot = h_flex()
-            .id("send-slot")
-            .test_support()
-            .track_focus(&self.slot_focus)
-            .flex_none()
-            .w(style::SEND_SLOT_WIDTH)
-            .justify_end();
         let streams = matches!(
             self.grpc_slot_kind(cx),
             Some(GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming)
         );
-        let button = match (self.session_shown.0, streams) {
-            (true, _) => Button::new("grpc-cancel")
+        let start = if streams {
+            ("grpc-start", "Start")
+        } else {
+            ("grpc-send", "Send")
+        };
+        self.session_slot(("grpc-cancel", "Cancel"), start, window, cx)
+    }
+
+    // A session tab's slot holds one button, each an `(id, label)`: `stop` cancels the live
+    // session, `start` sends the tab's request like Send.
+    fn session_slot(
+        &self,
+        stop: (&'static str, &'static str),
+        start: (&'static str, &'static str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.carry_focus(window, cx);
+        let button = if self.session_shown.0 {
+            let (id, label) = stop;
+            Button::new(id)
                 .solid_ring(cx)
-                .label("Cancel")
-                .tooltip_with_action("Cancel", &CancelRequest, Some(RUNNING_KEY_CONTEXT))
+                .label(label)
+                .tooltip_with_action(label, &CancelRequest, Some(RUNNING_KEY_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_running(cx);
-                })),
-            (false, streams) => {
-                let (id, label) = if streams {
-                    ("grpc-start", "Start")
-                } else {
-                    ("grpc-send", "Send")
-                };
-                Button::new(id)
-                    .solid_ring(cx)
-                    .primary()
-                    .label(label)
-                    .tooltip_with_action(label, &SendRequest, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx)))
-            }
+                }))
+        } else {
+            let (id, label) = start;
+            Button::new(id)
+                .solid_ring(cx)
+                .primary()
+                .label(label)
+                .tooltip_with_action(label, &SendRequest, Some(KEY_CONTEXT))
+                .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx)))
         };
-        slot.child(button.w_full()).into_any_element()
+        self.slot_frame().child(button.w_full()).into_any_element()
     }
 
     // Which button the send slot holds: 0 Send, 1 Cancel, 2 Stop, 3 Disconnect.
