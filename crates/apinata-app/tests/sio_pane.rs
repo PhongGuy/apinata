@@ -128,3 +128,36 @@ fn undo_restores_the_events_and_the_namespace(cx: &mut TestAppContext) {
     }
     assert_eq!(sio(cx, &ws, &root), before);
 }
+
+#[gpui_kit::test]
+fn a_never_connected_socketio_tab_has_no_composer(cx: &mut TestAppContext) {
+    let col = sio_collection("http://127.0.0.1:9");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "chat.yml", false);
+    frame(cx, win);
+    assert!(shown(cx, win, "sio-messages"));
+    assert!(!present(cx, win, "ws-composer"));
+    assert!(!present(cx, win, "ws-composer-send"));
+}
+
+// A pasted curl command would rewrite the item with HTTP edits a Socket.IO file refuses, so the
+// URL bar takes it as typed text and does not offer it.
+#[gpui_kit::test]
+fn a_socketio_url_bar_takes_a_curl_paste_as_text(cx: &mut TestAppContext) {
+    use apinata_app::request_editor::{SIO_URL_PLACEHOLDER, URL_PLACEHOLDER};
+    let col = sio_collection("http://127.0.0.1:9");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, editor) = editor_for(cx, &ws, &root, "chat.yml", false);
+    let input = editor.read_with(cx, |e, _| e.url_input().clone());
+    let hint = input.read_with(cx, |i, _| i.presentation().placeholder().to_string());
+    assert_eq!(hint, SIO_URL_PLACEHOLDER);
+    assert_ne!(SIO_URL_PLACEHOLDER, URL_PLACEHOLDER);
+    let taken = cx
+        .update_window(win, |_, w, cx| {
+            editor.update(cx, |e, cx| e.paste_url("curl http://127.0.0.1:9/x", w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!taken, "the paste is left to the text field");
+    assert!(!view_of(cx, &ws, &root, "chat.yml").dirty);
+}

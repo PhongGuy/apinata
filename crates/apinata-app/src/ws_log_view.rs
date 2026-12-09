@@ -39,6 +39,8 @@ pub struct WsLogView {
     model: Entity<WsModel>,
     search: Entity<InputState>,
     composer: Entity<InputState>,
+    /// Whether the pane belongs to a Socket.IO tab, which never has a composer.
+    socketio: bool,
     /// Expanded rows by `(generation, seq)`, so two sessions' equal seqs stay apart.
     expanded: Rc<HashMap<(u64, u64), Pretty>>,
     /// The lowercase search, empty when there is none.
@@ -91,12 +93,21 @@ impl WsLogView {
             model,
             search,
             composer,
+            socketio: false,
             expanded: Rc::default(),
             needle: String::new(),
             matches: None,
             rows,
             synced,
             _subs: subs,
+        }
+    }
+
+    /// Mark the pane as a Socket.IO tab's, which hides the composer before any connect.
+    pub fn set_socketio(&mut self, socketio: bool, cx: &mut Context<Self>) {
+        if self.socketio != socketio {
+            self.socketio = socketio;
+            cx.notify();
         }
     }
 
@@ -285,8 +296,9 @@ impl Render for WsLogView {
         let total = model.log().events().len();
         let dropped = usize::try_from(model.log().dropped()).unwrap_or(usize::MAX);
         let send_error = model.send_error().map(str::to_owned);
-        // A Socket.IO session sends only its saved events, so it has no raw-text composer.
-        let sio = model.is_sio();
+        // A Socket.IO tab sends only its saved events, so it has no raw-text composer, connected
+        // or not.
+        let sio = self.socketio || model.is_sio();
         let evicted = model.log().evicted();
         let count = self.shown_count(model.log());
         // A safety net: follow_log keeps the list in step, so this reset should never run.

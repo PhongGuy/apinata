@@ -141,6 +141,9 @@ pub const CUSTOM_METHOD_ROW: &str = "Custom…";
 /// The URL bar's hint while empty; a pasted curl command becomes the request.
 pub const URL_PLACEHOLDER: &str = "Enter URL or paste a curl command";
 
+/// The URL bar's placeholder on a Socket.IO tab, which takes no curl paste.
+pub const SIO_URL_PLACEHOLDER: &str = "Enter the server URL";
+
 /// The URL bar's placeholder on a stdio MCP tab, where it holds the command.
 pub const COMMAND_PLACEHOLDER: &str = "Command to run, such as npx";
 
@@ -402,8 +405,10 @@ pub struct RequestEditor {
     grpc_log: Entity<GrpcLogView>,
     // Whether the auth picker last offered only the gRPC modes.
     grpc_auth: bool,
-    // Whether the URL bar last showed a stdio item's command, and so its placeholder.
+    // Whether the URL bar last showed a stdio item's command.
     url_is_command: bool,
+    // The URL bar's placeholder as last set.
+    url_holder: &'static str,
     // The Send, Cancel and Stop buttons swap inside this focus scope, and the last one drawn.
     slot_focus: FocusHandle,
     // Tracks the section body so a switch can tell the focused control is about to unmount.
@@ -1095,6 +1100,7 @@ impl RequestEditor {
             grpc_log,
             grpc_auth: false,
             url_is_command: false,
+            url_holder: URL_PLACEHOLDER,
             ws_log,
             session_shown: (false, false),
             slot_focus: cx.focus_handle(),
@@ -2122,10 +2128,11 @@ impl RequestEditor {
 
     /// Takes `text` when `RequestFormat::detect` recognises it: parses it, sends `ApplyImport` for
     /// this tab's request, and keeps the notes (or the error) for the banner. When the paste
-    /// would lose unsaved changes or a body it asks first, and Cancel changes nothing. `false`
-    /// leaves the paste to the input.
+    /// would lose unsaved changes or a body it asks first, and Cancel changes nothing. A
+    /// Socket.IO tab takes nothing; `false` leaves the paste to the input.
     pub fn paste_url(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if RequestFormat::detect(text).is_none() {
+        // A Socket.IO file refuses the HTTP fields a paste writes, so the text lands as typed.
+        if self.kind(cx) == RequestKind::SocketIo || RequestFormat::detect(text).is_none() {
             return false;
         }
         // A recognised paste is taken even when it fails to parse, so a broken command never
@@ -2846,13 +2853,16 @@ impl RequestEditor {
             .mcp
             .as_ref()
             .filter(|m| m.transport == McpTransport::Stdio);
-        if stdio.is_some() != self.url_is_command {
+        let socketio = view.kind == RequestKind::SocketIo;
+        (self.ws_log).update(cx, |l, cx| l.set_socketio(socketio, cx));
+        let holder = match (stdio.is_some(), socketio) {
+            (true, _) => COMMAND_PLACEHOLDER,
+            (false, true) => SIO_URL_PLACEHOLDER,
+            (false, false) => URL_PLACEHOLDER,
+        };
+        if holder != self.url_holder {
+            self.url_holder = holder;
             self.url_is_command = stdio.is_some();
-            let holder = if self.url_is_command {
-                COMMAND_PLACEHOLDER
-            } else {
-                URL_PLACEHOLDER
-            };
             (self.url).update(cx, |i, cx| i.set_placeholder(holder, window, cx));
         }
         if let Some(m) = stdio {
