@@ -19,6 +19,8 @@ use serde_json::Value;
 
 use super::event::{McpDirection, McpEventKind, McpLog};
 use super::types::McpError;
+use crate::connect_hint::ReachFailure;
+use crate::execute::connect_cause;
 use crate::session_log::Redactor;
 
 /// A transport that records each message in the session log before passing it on.
@@ -192,6 +194,14 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     text
 }
 
+/// `e`'s chain, continued through the client's own error, which rmcp holds without a source.
+fn client_chain(e: &HttpError) -> String {
+    match e {
+        StreamableHttpError::Client(client) => format!("Client error: {}", error_chain(client)),
+        other => error_chain(other),
+    }
+}
+
 /// Sorts a failed initialize into a named failure or a hint to probe for the older transport.
 /// `url` is the shown URL; every message is masked before it is kept.
 pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Redactor) -> Startup {
@@ -206,6 +216,7 @@ pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Reda
     let connect = |text: String| McpError::Connect {
         url: url.to_owned(),
         message: mask.redact_url(&text),
+        reach: None,
     };
     match inner {
         Some(StreamableHttpError::AuthRequired(auth))
@@ -228,8 +239,27 @@ pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Reda
         Some(StreamableHttpError::UnexpectedContentType(_)) => {
             Startup::MaybeLegacy(mask.redact_url(&inner_text(inner)))
         }
-        Some(other) => Startup::Failed(connect(error_chain(other))),
+        Some(other) => Startup::Failed(McpError::Connect {
+            url: url.to_owned(),
+            message: mask.redact_url(&client_chain(other)),
+            reach: reach_failure(other, url).map(|r| r.masked(|text| mask.redact(text))),
+        }),
         None => Startup::Failed(connect(e.to_string())),
+    }
+}
+
+/// The short line when the client's own error is a connect failure or a timeout. rmcp keeps
+/// that error in a variant without a source, so it is reached by the variant.
+fn reach_failure(e: &HttpError, url: &str) -> Option<ReachFailure> {
+    let StreamableHttpError::Client(client) = e else {
+        return None;
+    };
+    if client.is_timeout() {
+        Some(ReachFailure::timed_out(url))
+    } else if client.is_connect() {
+        Some(ReachFailure::new(url, connect_cause(client)))
+    } else {
+        None
     }
 }
 

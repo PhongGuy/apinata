@@ -355,6 +355,7 @@ impl Executor {
                             Probe::NotLegacy => McpError::Connect {
                                 url: url.to_owned(),
                                 message,
+                                reach: None,
                             },
                             Probe::OutOfTime => timed_out(),
                         },
@@ -408,6 +409,7 @@ async fn connect_stdio(
                 None => McpError::Connect {
                     url: launch.program().to_owned(),
                     message: log.mask().redact(&e.to_string()),
+                    reach: None,
                 },
             });
         }

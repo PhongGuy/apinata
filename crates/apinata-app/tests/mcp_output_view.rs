@@ -124,7 +124,10 @@ fn a_failed_connect_shows_the_reason_and_the_log(cx: &mut TestAppContext) {
     m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
     wait_real(cx, |cx| out.read_with(cx, |o, _| o.showing_log()));
     let badge = label(cx, s.win, "mcp-badge").unwrap_or_default();
-    assert!(badge.contains("could not connect"), "{badge}");
+    assert_eq!(
+        badge,
+        format!("Couldn't reach 127.0.0.1:{port}: connection refused")
+    );
     assert_eq!(
         label(cx, s.win, ("mcp-row", 0usize)).as_deref(),
         Some("Connecting")
@@ -450,7 +453,10 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     let badge = label(cx, s.win, "mcp-badge").unwrap_or_default();
     assert!(badge.ends_with('…'), "the badge cuts a long error: {badge}");
 
-    // Hovering the cut badge shows the whole error, as masked as the session made it.
+    // Hovering the cut badge shows the whole error, as masked as the session made it, in a
+    // window narrower than that error on one line.
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(800.)));
     frame(cx, s.win);
     cx.update_window(s.win, |_, w, cx| w.hover("mcp-badge", cx))
         .unwrap();
@@ -459,6 +465,16 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     let tip = label(cx, s.win, "mcp-badge-tooltip").expect("the badge has a tooltip");
     assert_eq!(tip, reason);
     assert!(!tip.contains(BADGE_SECRET), "{tip}");
+    // The whole error wraps inside the window rather than running past its edge.
+    cx.update_window(s.win, |_, w, _| {
+        let whole = gpui_kit::Bounds::new(gpui_kit::Point::default(), w.viewport_size());
+        let tip = w.find("mcp-badge-tooltip").bounds();
+        assert!(
+            tip.left() >= whole.left() && tip.right() <= whole.right(),
+            "the tooltip at {tip:?} leaves the window {whole:?}"
+        );
+    })
+    .unwrap();
 
     // Every expanded log row, the masked URL and the error alike, keeps the secret hidden.
     let rows = m.read_with(cx, |m, _| m.log().events().len());
@@ -472,6 +488,55 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     }
     let error = label(cx, s.win, ("mcp-row-body", rows - 1)).unwrap_or_default();
     assert!(error.contains("[redacted]"), "{error}");
+}
+
+// A refused connect to a URL holding a secret shows the short line and logs the whole error,
+// and neither shows the secret.
+#[gpui_kit::test]
+fn a_refused_connect_keeps_its_secrets_masked(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let item = format!(
+        "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:{port}/mcp?key={{{{token}}}}\"\n  auth: inherit\n\nsettings:\n  timeout: 10000\n"
+    );
+    let dev = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("tools.yml", &item),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let store = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&store, &c.secret_key("dev", "token"), BADGE_SECRET).unwrap();
+    let s = started_with_store(cx, &col, std::sync::Arc::new(store));
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.select_environment(&root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let tab =
+        s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("tools.yml"), true, cx))
+            .expect("opens");
+    frame(cx, s.win);
+    let (m, out) = parts(cx, &s, tab);
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| out.read_with(cx, |o, _| o.showing_log()));
+    assert_eq!(
+        label(cx, s.win, "mcp-badge").as_deref(),
+        Some(format!("Couldn't reach 127.0.0.1:{port}: connection refused").as_str())
+    );
+    let rows = m.read_with(cx, |m, _| m.log().events().len());
+    for ix in 0..rows {
+        let text = full_text(cx, &m, ix);
+        assert!(!text.contains("S3cret"), "{text}");
+        assert!(!text.contains("S3cret%2F41"), "{text}");
+    }
+    let error = full_text(cx, &m, rows - 1);
+    assert!(error.contains("could not connect"), "{error}");
 }
 
 fn many(from: u64, n: u64) -> apinata_core::McpBatch {

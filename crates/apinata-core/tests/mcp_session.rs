@@ -133,6 +133,22 @@ async fn a_failed_connect_names_the_url_without_its_userinfo() {
     );
 }
 
+// A refused connect also carries a short line naming the server and the cause.
+#[tokio::test]
+async fn a_refused_connect_has_a_short_line_naming_the_server() {
+    let port = dead_port();
+    let it = http_item(&format!("http://127.0.0.1:{port}/mcp"), "", "");
+    let err = bounded(connect(&it, &mcp_exec()))
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        err.reach_failure().map(|r| r.to_string()),
+        Some(format!(
+            "Couldn't reach 127.0.0.1:{port}: connection refused"
+        ))
+    );
+}
+
 #[tokio::test]
 async fn the_lists_come_back_whole() {
     let server = mcp_server(McpScript::default()).await;

@@ -233,11 +233,16 @@ fn a_refused_connect_fails_with_the_reason_in_the_log(cx: &mut TestAppContext) {
     let (_col, _state, root, model) = offline(cx, &format!("http://127.0.0.1:{port}/mcp"));
     model.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
     let reason = failed(cx, &model);
-    assert!(reason.contains("could not connect"), "{reason}");
+    assert_eq!(
+        reason,
+        format!("Couldn't reach 127.0.0.1:{port}: connection refused")
+    );
+    // The log keeps the whole error behind the short line.
     let rows = log(cx, &model);
     assert!(
-        rows.iter()
-            .any(|(k, d)| *k == McpEventKind::Error && d.contains(&port.to_string())),
+        rows.iter().any(|(k, d)| *k == McpEventKind::Error
+            && d.contains(&format!("http://127.0.0.1:{port}/mcp"))
+            && d.contains("could not connect")),
         "{rows:?}"
     );
     assert!(model.read_with(cx, |m, _| m.tools().is_empty()));

@@ -11,6 +11,7 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::grpc_model::{GrpcModel, SchemaState};
+use crate::response_pane::sentence_case;
 use crate::section::SectionEdit;
 use crate::snapshot::GrpcView;
 use crate::style::{self, SPACE_1, SPACE_2};
@@ -210,8 +211,14 @@ impl GrpcMethodSection {
     }
 }
 
-// A line of small text in `color` under `id`, read out as it reads.
-fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+// A line of small text in `color` under `id`, read out as it reads; `full`, when given, is
+// shown on hover as `<id>-tooltip`.
+fn note(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    color: Hsla,
+    full: Option<String>,
+) -> impl IntoElement {
     let text = text.into();
     div()
         .id(id)
@@ -219,6 +226,9 @@ fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> impl In
         .aria_label(text.clone())
         .text_size(style::TEXT_SMALL)
         .text_color(color)
+        .when_some(full, |d, full| {
+            d.tooltip(ui::wrapped_text_tooltip(format!("{id}-tooltip"), full))
+        })
         .child(text)
 }
 
@@ -233,7 +243,7 @@ impl Render for GrpcMethodSection {
         let reflection = view.proto_path.is_none();
         let schema_note = match state {
             SchemaState::Loading => Some("Loading the schema…".into()),
-            SchemaState::Failed { message } => Some(message.clone()),
+            SchemaState::Failed { message } => Some(sentence_case(message)),
             SchemaState::Loaded { stale: true, .. } => {
                 Some("The URL, environment or proto files changed; reload the schema.".into())
             }
@@ -243,6 +253,7 @@ impl Render for GrpcMethodSection {
             _ => None,
         };
         let failed = matches!(state, SchemaState::Failed { .. });
+        let detail = self.model.read(cx).failure_detail().map(str::to_owned);
         let muted = cx.theme().muted_foreground;
         let source_label = view.proto_path.as_deref().unwrap_or(REFLECTION).to_owned();
         let has_method = loaded && self.model.read(cx).method_kind(&view.method).is_some();
@@ -285,16 +296,15 @@ impl Render for GrpcMethodSection {
             .child(h_flex().gap(SPACE_2).child(source).child(load))
             .children(schema_note.map(|text| {
                 let color = if failed { cx.theme().danger } else { muted };
-                note("grpc-schema-note", text, color)
+                note("grpc-schema-note", text, color, detail)
             }))
             .child(
                 v_flex()
                     .gap(SPACE_1)
                     .child(div().w(style::FORM_STACK_WIDTH).child(method))
-                    .children(
-                        missing
-                            .then(|| note("grpc-method-note", "Not in the loaded schema", muted)),
-                    ),
+                    .children(missing.then(|| {
+                        note("grpc-method-note", "Not in the loaded schema", muted, None)
+                    })),
             )
             .children(example.map(|json| {
                 div()
@@ -315,6 +325,7 @@ impl Render for GrpcMethodSection {
                     "grpc-runs-nothing",
                     "Scripts and assertions don't run on gRPC requests yet.",
                     muted,
+                    None,
                 )
             }))
             .into_any_element()

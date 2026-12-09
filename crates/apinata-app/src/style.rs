@@ -203,6 +203,8 @@ pub const TAB_READABLE_WIDTH: Rems = Rems(STRIP_FADE_WIDTH.0 * 2.);
 pub const TAB_OVERFLOW_WIDTH: Rems = ui(32.);
 /// The widest a comparison's source menu grows before its label truncates.
 pub const COMPARE_SOURCE_MAX_WIDTH: Rems = ui(240.);
+/// Widest a wrapped tooltip grows before its text wraps, so it fits a narrow window.
+pub const WRAPPED_TOOLTIP_WIDTH: Rems = ui(480.);
 /// Side of a checkbox's box; the kit's medium indicator.
 pub const CHECKBOX_SIZE: Rems = rems(1.);
 /// Opacity of a disabled control that has no muted colour of its own.

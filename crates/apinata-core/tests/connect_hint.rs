@@ -225,3 +225,76 @@ fn other_errors_are_not_send_failures() {
         assert_eq!(error.send_failure(), None, "{error:?}");
     }
 }
+
+// A failed reach reads as one sentence-case line naming the server and the cause, whatever the
+// scheme of the URL the transport used.
+#[test]
+fn a_failed_reach_reads_as_one_short_line_per_cause() {
+    let url = "http://127.0.0.1:1/grpc.reflection.v1.ServerReflection/ServerReflectionInfo";
+    let cases = [
+        (
+            ExecError::connect(url, "tcp connect error", ConnectCause::Refused),
+            "Couldn't reach 127.0.0.1:1: connection refused",
+        ),
+        (
+            ExecError::connect(url, "dns error", ConnectCause::Dns),
+            "Couldn't reach 127.0.0.1:1: host not found",
+        ),
+        (
+            ExecError::connect(url, "handshake", ConnectCause::Tls),
+            "Couldn't reach 127.0.0.1:1: TLS handshake failed",
+        ),
+        (
+            ExecError::connect(url, "issuer", ConnectCause::TlsUnknownIssuer),
+            "Couldn't reach 127.0.0.1:1: certificate not trusted",
+        ),
+        (
+            ExecError::connect(url, "expired", ConnectCause::TlsExpired),
+            "Couldn't reach 127.0.0.1:1: certificate expired",
+        ),
+        (
+            ExecError::connect(url, "content type", ConnectCause::TlsWrongProtocol),
+            "Couldn't reach 127.0.0.1:1: server didn't answer TLS",
+        ),
+        (
+            ExecError::timeout(url),
+            "Couldn't reach 127.0.0.1:1: timed out",
+        ),
+        (
+            ExecError::connect(url, "something new", ConnectCause::Other),
+            "Couldn't reach 127.0.0.1:1: connection failed",
+        ),
+    ];
+    for (error, line) in cases {
+        let reach = error.reach_failure().expect("a failed reach");
+        assert_eq!(reach.to_string(), line, "{error:?}");
+        assert_eq!(reach.server(), "127.0.0.1:1");
+    }
+}
+
+// Only the host and port are named, so credentials, path and query never reach the line.
+#[test]
+fn a_failed_reach_names_only_the_host_and_port() {
+    let url = "https://ann:pa55word@127.0.0.1/x/s3cret-path?key=s3cret-query";
+    let reach = ExecError::connect(url, "refused", ConnectCause::Refused)
+        .reach_failure()
+        .expect("a failed reach");
+    assert_eq!(
+        reach.to_string(),
+        "Couldn't reach 127.0.0.1:443: connection refused"
+    );
+}
+
+// Errors that are not a failure to reach the server have no such line.
+#[test]
+fn other_errors_have_no_failed_reach() {
+    let errors = [
+        ExecError::Cancelled,
+        ExecError::host_not_allowed(0, "127.0.0.1"),
+        ExecError::transport("http://127.0.0.1:1/", "body cut short"),
+        ExecError::proxy("http://127.0.0.1:1/", "http://127.0.0.1:2", "refused"),
+    ];
+    for error in errors {
+        assert_eq!(error.reach_failure(), None, "{error:?}");
+    }
+}

@@ -86,7 +86,77 @@ impl ConnectHint {
     }
 }
 
+/// A server that could not be reached, as one short sentence-case line such as
+/// `Couldn't reach 127.0.0.1:1: connection refused`. It names only the host and port, so no
+/// credential, path or query of the URL reaches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReachFailure {
+    server: String,
+    reason: &'static str,
+}
+
+impl ReachFailure {
+    /// The failure to reach `url`'s server for `cause`.
+    pub fn new(url: &str, cause: ConnectCause) -> ReachFailure {
+        let reason = match cause {
+            ConnectCause::Refused => "connection refused",
+            ConnectCause::Dns => "host not found",
+            ConnectCause::Tls => "TLS handshake failed",
+            ConnectCause::TlsUnknownIssuer => "certificate not trusted",
+            ConnectCause::TlsWrongProtocol => "server didn't answer TLS",
+            ConnectCause::TlsExpired => "certificate expired",
+            _ => "connection failed",
+        };
+        ReachFailure {
+            server: host_port(url),
+            reason,
+        }
+    }
+
+    /// `url`'s server did not answer in time.
+    pub fn timed_out(url: &str) -> ReachFailure {
+        ReachFailure {
+            server: host_port(url),
+            reason: "timed out",
+        }
+    }
+
+    /// The server as `host:port`.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// The cause in a few lowercase words, such as `connection refused`.
+    pub fn reason(&self) -> &'static str {
+        self.reason
+    }
+
+    /// The same failure with its server text passed through `redact`.
+    pub(crate) fn masked(self, redact: impl Fn(&str) -> String) -> ReachFailure {
+        ReachFailure {
+            server: redact(&self.server),
+            ..self
+        }
+    }
+}
+
+impl std::fmt::Display for ReachFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Couldn't reach {}: {}", self.server, self.reason)
+    }
+}
+
 impl ExecError {
+    /// The short line for a connect failure or a timeout; `None` for every other error.
+    pub fn reach_failure(&self) -> Option<ReachFailure> {
+        match self {
+            ExecError::Connect { url, cause, .. } => Some(ReachFailure::new(url, *cause)),
+            ExecError::Timeout { url, .. } => Some(ReachFailure::timed_out(url)),
+            _ => None,
+        }
+    }
+
     /// For a send that went out but got no whole response (refused, DNS, TLS, other connect
     /// failures, a timeout, or a connection dropped before or during the body), the hop's URL
     /// and a short reason.

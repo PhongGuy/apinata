@@ -16,7 +16,7 @@ use tonic_reflection::pb::v1::server_reflection_response::MessageResponse;
 use tonic_reflection::pb::v1::{ServerReflectionRequest, ServerReflectionResponse};
 
 use crate::cancel::CancelHandle;
-use crate::execute::Executor;
+use crate::execute::{ExecError, Executor};
 use crate::grpc::event::grpc_status_name;
 use crate::grpc::protos;
 use crate::grpc::schema::{GrpcSchema, GrpcSchemaError, MAX_FILES, cut, server_text};
@@ -331,6 +331,7 @@ fn answer(reply: Option<ServerReflectionResponse>) -> Result<MessageResponse, Gr
 fn failed(message: String) -> GrpcSchemaError {
     GrpcSchemaError::Reflection {
         message: server_text(&message),
+        reach: None,
     }
 }
 
@@ -341,7 +342,8 @@ fn unexpected() -> GrpcSchemaError {
 /// A status as a reflection failure: an executor refusal kept typed, else its message, else
 /// its source's text, else its code's name.
 fn from_status(status: &Status) -> GrpcSchemaError {
-    if let Some(e) = exec_error(status).filter(|e| e.is_refusal()) {
+    let exec = exec_error(status);
+    if let Some(e) = exec.filter(|e| e.is_refusal()) {
         return GrpcSchemaError::Refused(e.clone());
     }
     let message = if status.message().is_empty() {
@@ -352,5 +354,11 @@ fn from_status(status: &Status) -> GrpcSchemaError {
     } else {
         status.message().to_owned()
     };
-    failed(message)
+    match failed(message) {
+        GrpcSchemaError::Reflection { message, .. } => GrpcSchemaError::Reflection {
+            message,
+            reach: exec.and_then(ExecError::reach_failure),
+        },
+        other => other,
+    }
 }

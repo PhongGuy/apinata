@@ -79,6 +79,25 @@ async fn a_connect_failure_is_not_reported_as_missing_reflection() {
     assert!(matches!(e, GrpcSchemaError::Reflection { .. }), "{e:?}");
 }
 
+// The short line names the gRPC server's host and port and the cause, not the transport's URL.
+#[tokio::test]
+async fn a_refused_reflection_has_a_short_line_naming_the_server() {
+    let port = closed_port();
+    let e = reflect(
+        &format!("grpc://127.0.0.1:{port}"),
+        "",
+        SchemaSource::reflection(),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(
+        e.reach_failure().map(|r| r.to_string()),
+        Some(format!(
+            "Couldn't reach 127.0.0.1:{port}: connection refused"
+        ))
+    );
+}
+
 #[tokio::test]
 async fn reflection_sends_the_items_metadata() {
     let server = reflection_server(Offer::V1).await;

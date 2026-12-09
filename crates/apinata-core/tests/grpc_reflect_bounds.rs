@@ -116,7 +116,7 @@ async fn a_long_error_full_of_control_characters_comes_back_short_and_printable(
         _ => Answer::Error("\u{1b}[31mbad\r\n\u{7}\u{202e}é".repeat(100_000)),
     });
     let e = refused(script, SchemaSource::reflection()).await;
-    let GrpcSchemaError::Reflection { message } = &e else {
+    let GrpcSchemaError::Reflection { message, .. } = &e else {
         panic!("{e:?}");
     };
     assert!(
