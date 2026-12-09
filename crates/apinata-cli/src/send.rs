@@ -268,7 +268,9 @@ fn command_text(args: &SendArgs) -> anyhow::Result<String> {
         let word = apinata_core::shell_word(url);
         match apinata_core::RequestFile::load(path).map(|r| r.kind()) {
             Ok(apinata_core::RequestKind::SocketIo) => {
-                bail!("{url} is a Socket.IO request file; Socket.IO requests cannot be sent yet")
+                bail!(
+                    "{url} is a Socket.IO request file; connect to it with `apinata socketio {word}`"
+                )
             }
             Ok(apinata_core::RequestKind::Mcp) => {
                 bail!("{url} is an MCP request file; call it with `apinata mcp-call {word}`")

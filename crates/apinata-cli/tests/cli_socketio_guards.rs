@@ -1,5 +1,5 @@
-//! The CLI never sends a Socket.IO item: `send`, `ws`, `run` and `gen` refuse or skip it, its
-//! HTTP-only fields cannot be edited, and nothing reaches its host.
+//! Only `socketio` connects a Socket.IO item: `send` and `ws` refuse it and point at `socketio`,
+//! `run` and `gen` skip it, its HTTP-only fields cannot be edited, and nothing reaches its host.
 
 use crate::cli_item::Copy;
 use crate::common::{ROOT, apinata, apinata_std, check, get, run_json, write_tree};
@@ -32,7 +32,7 @@ fn untouched(listener: &TcpListener) -> bool {
 }
 
 #[test]
-fn send_refuses_a_socketio_file_by_name() {
+fn send_refuses_a_socketio_file_naming_socketio() {
     let (l, port) = silent();
     let dir = write_tree(&[("sio.yml", &sio(port))]);
     apinata()
@@ -41,13 +41,13 @@ fn send_refuses_a_socketio_file_by_name() {
         .assert()
         .code(3)
         .stderr(contains(
-            "sio.yml is a Socket.IO request file; Socket.IO requests cannot be sent yet",
+            "sio.yml is a Socket.IO request file; connect to it with `apinata socketio sio.yml`",
         ));
     assert!(untouched(&l));
 }
 
 #[test]
-fn ws_refuses_a_socketio_item_as_a_usage_error() {
+fn ws_refuses_a_socketio_item_naming_socketio() {
     let (l, port) = silent();
     let dir = write_tree(&[("opencollection.yml", ROOT), ("sio.yml", &sio(port))]);
     let out = apinata_std()
@@ -59,7 +59,7 @@ fn ws_refuses_a_socketio_item_as_a_usage_error() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "is a Socket.IO request, not a WebSocket request; Socket.IO requests cannot be sent yet"
+            "is a Socket.IO request, not a WebSocket request; connect to it with `apinata socketio "
         ),
         "{stderr}"
     );

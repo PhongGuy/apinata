@@ -28,6 +28,7 @@ and a quick start, see the [README](README.md).
   - [Running in CI](#running-in-ci)
   - [Sending one request](#sending-one-request)
   - [WebSocket connections](#websocket-connections)
+  - [Socket.IO connections](#socketio-connections)
   - [gRPC calls](#grpc-calls)
   - [MCP requests](#mcp-requests)
   - [Code generation](#code-generation)
@@ -552,6 +553,7 @@ the command never exits with that code.
 | `run` | all passed | an assertion or test failed, a reply matched `--fail-on-status`, or a gRPC call ended with a status other than OK | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
+| `socketio` | stopped by count, idle gap, time limit or a normal disconnect | - | the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings | usage or collection error, not a Socket.IO request, or an unknown `--message` title |
 | `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an empty or unknown `--message` title, nothing to send, or the wrong number of messages |
 | `mcp-call` | listed, and every call returned a result that is not a tool error | - | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
@@ -1130,6 +1132,47 @@ before the connection opened. The codes are in the
 apinata ws ./my-api/chat.yml --env local
 apinata ws ./my-api/chat.yml --no-messages --text '{"type":"ping"}' --count 1
 apinata ws ./my-api/feed.yml --follow --json > feed.jsonl
+```
+
+### Socket.IO connections
+
+`apinata socketio REQUEST` connects to a saved Socket.IO request, emits its
+saved events and prints what arrives until the connection stops. The URL,
+namespace, connect auth and event arguments resolve as `run` would resolve
+them, with `--env`, `--no-env`, `--env-var` and `--no-keychain`, and the proxy
+and certificate flags work as for other commands. `--namespace NS`, `--auth
+JSON` and `--ack-timeout MS` replace the saved namespace, connect auth and ack
+timeout for this run only; nothing is written to the file. Scripts and tests
+saved on the request do not run, and `socketio` says so on stderr.
+
+By default every saved message with an event name is emitted, in file order.
+`--message TITLE` emits only the message with that title, and can be repeated
+to emit several in the order given; `--no-messages` emits none. After the
+saved messages come the ad hoc ones: every `--emit EVENT[=ARGS]` in the order
+given, then every `--emit-ack EVENT[=ARGS]`, which also asks the server for an
+ack. ARGS is a JSON array of the event's arguments, `[]` when left out.
+
+The stops are those of `ws`: `--count N` received events, `--idle MS` without
+one (2000 by default), `--max-time S` of listening once the emits are done (30
+by default), a server disconnect, or Ctrl+C, which exits 130. `--follow` works
+as it does for `ws`. While an ack is still awaited the idle stop waits, so a
+slow ack within its timeout still arrives. An ack that times out, or one still
+awaited when the connection stops for any reason, is a failure and exits 2, so
+an `--ack-timeout` longer than `--max-time` always ends unanswered.
+
+Each event is one line on stdout: the local time, a marker and the text. `*`
+is a connection event (connected to a namespace, disconnected with its
+reason), `>` an event emitted, with its ack number when it asked for one, `<`
+an event or ack received, and `!` an error, such as a connect error, an ack
+that timed out or one left unanswered. Event names are quoted as JSON strings.
+`--json` prints one JSON object per event, as for `ws`, and the last line on
+stderr says why it stopped and how many events arrived. The codes are in the
+[exit code table](#exit-codes).
+
+```sh
+apinata socketio ./my-api/chat.yml --env local
+apinata socketio ./my-api/chat.yml --no-messages --emit-ack 'join=["lobby"]' --count 1
+apinata socketio ./my-api/chat.yml --namespace /admin --follow --json > admin.jsonl
 ```
 
 ### gRPC calls
@@ -1862,8 +1905,8 @@ in the sidebar, but the app cannot open them in a tab or send them yet: opening
 one says so, the app's runner skips it with a note, and the file is kept as it is.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
-collection, and `apinata mcp-call` calls MCP servers. Socket.IO files cannot be
-sent anywhere yet.
+collection, and `apinata mcp-call` calls MCP servers. `apinata socketio` connects to Socket.IO
+requests.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
