@@ -31,10 +31,6 @@ pub(crate) struct SioLink {
 }
 
 /// Spawns the task that owns `ws` after a namespace connect, and returns its handle (`ws::session::handle`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "connect_sio (Task 7) spawns it")
-)]
 pub(crate) fn spawn_sio<S>(
     ws: WebSocketStream<S>,
     shared: Arc<Shared>,

@@ -561,6 +561,7 @@ mod session_log_runner;
 mod session_log_runner_secrets;
 mod session_log_send;
 mod siblings;
+mod socketio_connect;
 mod socketio_edit;
 mod socketio_fixtures;
 mod socketio_load;

@@ -1,10 +1,5 @@
 //! Resolving a Socket.IO item to its handshake target and its emits.
 
-#![expect(
-    dead_code,
-    reason = "the connector and session (Tasks 6 to 8) use the crate-private accessors"
-)]
-
 use std::fmt;
 use std::time::Duration;
 

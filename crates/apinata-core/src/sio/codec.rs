@@ -207,10 +207,6 @@ fn ns_prefix(namespace: &str) -> String {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the connector (Task 7) sends it")
-)]
 pub(crate) fn encode_connect(namespace: &str, auth: Option<&Value>) -> String {
     let data = auth.map(Value::to_string).unwrap_or_default();
     format!("40{}{data}", ns_prefix(namespace))
