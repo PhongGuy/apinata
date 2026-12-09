@@ -808,6 +808,7 @@ mod var_url;
 mod variables_dock;
 mod variables_overview;
 mod version;
+mod vim_read_only;
 mod vim_state;
 mod visualize_tab;
 mod watch_dirs;
