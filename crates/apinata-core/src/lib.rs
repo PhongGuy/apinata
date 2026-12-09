@@ -379,6 +379,7 @@ pub use session_log::{
 };
 pub use shell_word::shell_word;
 pub use shown::shown_text;
+pub use sio::target::{EmitSource, SioOutgoing, SioTarget, prepare_sio, sio_emit};
 pub use sio_edit::{SioMessage, SioSettings};
 pub use stream::{HiddenValues, StreamBound, StreamEnd, StreamEvent, StreamLimits, StreamOptions};
 pub use system_trash::SystemTrash;

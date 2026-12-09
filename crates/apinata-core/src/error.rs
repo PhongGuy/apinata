@@ -168,6 +168,38 @@ pub enum ResolveError {
         /// The request's kind.
         kind: RequestKind,
     },
+    /// The request is not a Socket.IO item, so it has no connection to open.
+    #[error("{} requests cannot be opened as Socket.IO connections", kind.label())]
+    NotSocketIo {
+        /// The request's kind.
+        kind: RequestKind,
+    },
+    /// The Socket.IO path does not start with `/`.
+    #[error("the Socket.IO path {path:?} must start with `/`")]
+    InvalidSioPath {
+        /// The path as the file writes it.
+        path: String,
+    },
+    /// The namespace does not start with `/` or contains a `,`.
+    #[error("the namespace {namespace:?} must start with `/` and contain no `,`")]
+    InvalidNamespace {
+        /// The namespace as the file writes it.
+        namespace: String,
+    },
+    /// The connect auth is not a JSON object.
+    #[error("connectAuth must be a JSON object: {reason}")]
+    InvalidConnectAuth {
+        /// What is wrong with it, never quoting its values.
+        reason: String,
+    },
+    /// An event cannot be emitted.
+    #[error("cannot emit {event:?}: {reason}")]
+    InvalidEmit {
+        /// The event name as written.
+        event: String,
+        /// What is wrong, never quoting the arguments' values.
+        reason: String,
+    },
     /// The request is not an MCP item, so it has no session to open.
     #[error("{} requests cannot be opened as MCP sessions", kind.label())]
     NotMcp {
