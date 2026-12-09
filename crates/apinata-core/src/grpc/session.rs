@@ -699,12 +699,20 @@ fn text_value_refusal(name: &str, text: &str) -> Option<GrpcError> {
 
 /// The refusal a call would give for a metadata value as written, judged before anything
 /// resolves, so an editor can mark it. Placeholders are filled at send time and are left out,
-/// so no variable's value is read; a `-bin` entry carries base64 of any bytes and is never
-/// judged, and neither is a name with a placeholder, which may resolve to a `-bin` one.
+/// so no variable's value is read. A `-bin` value must be base64, which only its whole text can
+/// show, so one holding a placeholder is not judged; nor is a name with a placeholder.
 pub fn grpc_metadata_value_refusal(name: &str, written: &str) -> Option<GrpcError> {
     let name = name.to_ascii_lowercase();
-    if name.ends_with("-bin") || !crate::interpolate::placeholders(&name).is_empty() {
+    if !crate::interpolate::placeholders(&name).is_empty() {
         return None;
+    }
+    if name.ends_with("-bin") {
+        if !crate::interpolate::placeholders(written).is_empty() {
+            return None;
+        }
+        return crate::grpc::target::binary_value(&name, written)
+            .err()
+            .map(GrpcError::Resolve);
     }
     text_value_refusal(&name, &crate::interpolate::literal_text(written))
 }
