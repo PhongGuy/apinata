@@ -240,7 +240,7 @@ impl Render for SioSettingsSection {
                 )
                 .hint(
                     "sio-ack-timeout-hint",
-                    "How long an emit waits for its ack.",
+                    "How long an emit waits for its ack; 0 uses the default.",
                 ),
             )
             .child(

@@ -81,6 +81,8 @@ use crate::send_model::{Restored, SendModel, SendState};
 use crate::settings::Orientation;
 use crate::settings_section::{DocsSection, SettingsSection};
 use crate::sidebar::model::UNSAVED_LABEL;
+use crate::sio_messages_section::SioMessagesSection;
+use crate::sio_settings_section::SioSettingsSection;
 use crate::snapshot::{CollectionSnapshot, ConfigView, EnvView, RequestView, ScriptCode};
 use crate::style;
 use crate::tab_area::GenerateCode;
@@ -179,6 +181,16 @@ const WS_SECTIONS: [Section; 6] = [
     Section::Settings,
 ];
 
+// The sections a Socket.IO request shows: its saved events first, as on a WebSocket request.
+const SIO_SECTIONS: [Section; 6] = [
+    Section::Messages,
+    Section::Headers,
+    Section::Auth,
+    Section::Vars,
+    Section::Docs,
+    Section::Settings,
+];
+
 // The sections an MCP request shows: what the server offers first, then what its HTTP
 // connection carries.
 const MCP_SECTIONS: [Section; 8] = [
@@ -267,6 +279,7 @@ impl Section {
     pub fn for_kind(kind: RequestKind) -> &'static [Section] {
         match kind {
             RequestKind::Websocket => &WS_SECTIONS,
+            RequestKind::SocketIo => &SIO_SECTIONS,
             RequestKind::Mcp => &MCP_SECTIONS,
             RequestKind::Grpc => &GRPC_SECTIONS,
             _ => &Section::ALL,
@@ -283,12 +296,12 @@ impl Section {
         }
     }
 
-    /// The section a new editor opens on: a GraphQL request's query, a WebSocket request's
-    /// messages, an MCP request's tools, a gRPC request's method, otherwise its params.
+    /// The section a new editor opens on: a GraphQL request's query, a WebSocket or Socket.IO
+    /// request's messages, an MCP request's tools, a gRPC request's method, otherwise its params.
     pub fn first_for(kind: RequestKind) -> Section {
         match kind {
             RequestKind::Graphql => Section::Body,
-            RequestKind::Websocket => Section::Messages,
+            RequestKind::Websocket | RequestKind::SocketIo => Section::Messages,
             RequestKind::Mcp => Section::Tools,
             RequestKind::Grpc => Section::Method,
             _ => Section::Params,
@@ -360,6 +373,10 @@ pub struct RequestEditor {
     ws_messages: Entity<WsMessagesSection>,
     grpc_messages: Entity<GrpcMessagesSection>,
     ws_settings: Entity<WsSettingsSection>,
+    sio_messages: Entity<SioMessagesSection>,
+    sio_settings: Entity<SioSettingsSection>,
+    // A Socket.IO tab's namespace, beside its URL.
+    sio_namespace: Entity<InputState>,
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
@@ -490,9 +507,9 @@ enum PartInputs {
         bool,
     ),
     Breadcrumb(Option<Crumbs>),
-    // Whether the URL is locked, whether it holds a stdio command, and the variable set
-    // (identity and revision) it tints from.
-    Url(bool, bool, Option<(Same<VariableSet>, u64)>),
+    // Whether the URL is locked, whether it holds a stdio command, the variable set
+    // (identity and revision) it tints from, and whether a Socket.IO namespace field follows it.
+    Url(bool, bool, Option<(Same<VariableSet>, u64)>, bool),
     // The request kind (a WebSocket request has no Send), whether Save shows, which of Send,
     // Cancel and Stop the slot holds, whether the buttons last laid out on their own line,
     // and the undefined names the badge lists.
@@ -649,6 +666,9 @@ impl RequestEditor {
         let ws_messages = cx.new(|cx| WsMessagesSection::new(window, cx));
         let grpc_messages = cx.new(|cx| GrpcMessagesSection::new(window, cx));
         let ws_settings = cx.new(|cx| WsSettingsSection::new(window, cx));
+        let sio_messages = cx.new(|cx| SioMessagesSection::new(window, cx));
+        let sio_settings = cx.new(|cx| SioSettingsSection::new(window, cx));
+        let sio_namespace = cx.new(|cx| InputState::new(window, cx).placeholder("/"));
         let script = cx.new(|cx| {
             ScriptSection::new(
                 &[
@@ -919,6 +939,26 @@ impl RequestEditor {
                     on_edit(this, e, lags, cx)
                 },
             ),
+            cx.subscribe_in(
+                &sio_messages,
+                window,
+                move |this, section, e: &SectionEdit, _, cx| {
+                    let lags = section.read(cx).lags(&e.edit);
+                    on_edit(this, e, lags, cx)
+                },
+            ),
+            cx.subscribe_in(&sio_settings, window, move |this, section, e, _, cx| {
+                let lags = section.read(cx).lags(&e.edit);
+                on_edit(this, e, lags, cx)
+            }),
+            // The namespace sends on every keystroke, as the URL does, so a connect never reads
+            // a stale draft.
+            cx.subscribe(&sio_namespace, |this, state, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    this.send_edit(Edit::SioNamespace(text), None, cx);
+                }
+            }),
             cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
                 this.ws_send(*e, cx)
             }),
@@ -1032,6 +1072,9 @@ impl RequestEditor {
             ws_messages,
             grpc_messages,
             ws_settings,
+            sio_messages,
+            sio_settings,
+            sio_namespace,
             docs,
             script,
             send_model,
@@ -1765,6 +1808,16 @@ impl RequestEditor {
     /// The Settings section of a WebSocket tab.
     pub fn ws_settings(&self) -> &Entity<WsSettingsSection> {
         &self.ws_settings
+    }
+
+    /// The Messages section of a Socket.IO tab.
+    pub fn sio_messages(&self) -> &Entity<SioMessagesSection> {
+        &self.sio_messages
+    }
+
+    /// The Settings section of a Socket.IO tab.
+    pub fn sio_settings(&self) -> &Entity<SioSettingsSection> {
+        &self.sio_settings
     }
 
     /// The docs section.
@@ -2705,10 +2758,12 @@ impl RequestEditor {
     fn end_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history.end_typing();
         ui::end_input_run(&self.url, window, cx);
+        ui::end_input_run(&self.sio_namespace, window, cx);
         self.auth.update(cx, |a, cx| a.end_typing(window, cx));
         self.script.update(cx, |s, cx| s.end_typing(window, cx));
         self.settings.update(cx, |s, cx| s.end_typing(window, cx));
         (self.ws_settings).update(cx, |s, cx| s.end_typing(window, cx));
+        (self.sio_settings).update(cx, |s, cx| s.end_typing(window, cx));
         (self.mcp_process).update(cx, |s, cx| s.end_typing(window, cx));
         let graphql = self.graphql.read(cx);
         let editors = [
@@ -2863,6 +2918,18 @@ impl RequestEditor {
             && !self.busy(Field::WsSettings, cx)
         {
             (self.ws_settings).update(cx, |s, cx| s.load(w.settings, window, cx));
+        }
+        if let Some(sio) = view.sio.as_ref() {
+            if !self.busy(Field::SioMessages, cx) {
+                (self.sio_messages).update(cx, |s, cx| s.load(&sio.messages, window, cx));
+            }
+            let settings = [Field::SioPath, Field::SioConnectAuth, Field::SioSettings];
+            if !settings.iter().any(|&f| self.busy(f, cx)) {
+                (self.sio_settings).update(cx, |s, cx| s.load(sio, window, cx));
+            }
+            if !self.busy(Field::SioNamespace, cx) {
+                kv_table::set_text(&self.sio_namespace, &sio.namespace, window, cx);
+            }
         }
         // A pick in flight is not undone by a load; the model hears the inputs either way, so
         // a proto schema compiles once the tab first sees them.
@@ -3749,6 +3816,7 @@ impl RequestEditor {
                 self.locked(Side::Url, cx),
                 self.url_is_command,
                 self.variables.as_ref().map(|v| (Same::of(v), v.revision())),
+                self.kind(cx) == RequestKind::SocketIo,
             ),
             ChromePart::Buttons => PartInputs::Buttons(
                 self.kind(cx),
@@ -3782,6 +3850,9 @@ impl RequestEditor {
             },
             ChromePart::Method if self.kind(cx) == RequestKind::Websocket => {
                 kind_tag("ws-tag", "WS", cx)
+            }
+            ChromePart::Method if self.kind(cx) == RequestKind::SocketIo => {
+                kind_tag("sio-tag", "SIO", cx)
             }
             ChromePart::Method if self.kind(cx) == RequestKind::Mcp => self.transport_switch(cx),
             ChromePart::Method if self.kind(cx) == RequestKind::Grpc => {
@@ -3822,6 +3893,12 @@ impl RequestEditor {
                     ))
                     .into_any_element()
             }
+            ChromePart::Url if self.kind(cx) == RequestKind::SocketIo => h_flex()
+                .w_full()
+                .gap(style::SPACE_2)
+                .child(div().flex_1().min_w_0().child(self.url_field(window, cx)))
+                .child(self.namespace_field(cx))
+                .into_any_element(),
             ChromePart::Url => self.url_field(window, cx),
             ChromePart::Buttons => {
                 // On a line of its own the group starts at the URL row's left edge, so Save's
@@ -4075,6 +4152,22 @@ impl RequestEditor {
         )
         .w_full()
         .into_any_element()
+    }
+
+    // The namespace sits at a fixed width after the URL; it takes no variables.
+    fn namespace_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_none()
+            .w(style::NAMESPACE_WIDTH)
+            .child(ui::padded_input(
+                Input::new(&self.sio_namespace)
+                    .id("sio-namespace")
+                    .bg(ui::field_fill(false, cx))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .w_full(),
+                &self.sio_namespace,
+            ))
+            .into_any_element()
     }
 }
 
@@ -4679,18 +4772,22 @@ impl RequestEditor {
         Some(banner.into_any_element())
     }
 
-    // A WebSocket request never runs its scripts, so any it holds earns a note under the URL
-    // bar whatever section is open; blank code is no script.
+    // A WebSocket or Socket.IO request never runs its scripts, so any it holds earns a note
+    // under the URL bar whatever section is open; blank code is no script.
     fn ws_scripts_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.view(cx)?;
         let s = &view.scripts;
         let any = [&s.pre_request, &s.post_response, &s.tests]
             .iter()
             .any(|code| !code.trim().is_empty());
-        if view.kind != RequestKind::Websocket || !any {
+        let text = match view.kind {
+            RequestKind::Websocket => "Scripts and tests do not run on WebSocket requests.",
+            RequestKind::SocketIo => "Scripts and tests do not run on Socket.IO requests.",
+            _ => return None,
+        };
+        if !any {
             return None;
         }
-        let text = "Scripts and tests do not run on WebSocket requests.";
         Some(
             div()
                 .id("ws-scripts-note")
@@ -5093,9 +5190,15 @@ impl RequestEditor {
             Section::Settings if self.kind(cx) == RequestKind::Websocket => {
                 ("settings", self.ws_settings.clone().into())
             }
+            Section::Settings if self.kind(cx) == RequestKind::SocketIo => {
+                ("settings", self.sio_settings.clone().into())
+            }
             Section::Settings => ("settings", self.settings.clone().into()),
             Section::Messages if self.kind(cx) == RequestKind::Grpc => {
                 ("grpc-messages", self.grpc_messages.clone().into())
+            }
+            Section::Messages if self.kind(cx) == RequestKind::SocketIo => {
+                ("sio-messages", self.sio_messages.clone().into())
             }
             Section::Messages => ("ws-messages", self.ws_messages.clone().into()),
             Section::Tools => ("mcp-tools-section", self.mcp_tools.clone().into()),
