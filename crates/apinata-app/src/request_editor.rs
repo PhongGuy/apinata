@@ -4499,7 +4499,7 @@ impl RequestEditor {
                     .solid_ring(cx)
                     .primary()
                     .label(label)
-                    .tooltip_with_action("Send", &SendRequest, Some(KEY_CONTEXT))
+                    .tooltip_with_action(label, &SendRequest, Some(KEY_CONTEXT))
                     .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx)))
             }
         };
