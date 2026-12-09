@@ -200,6 +200,7 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod sio_messages;
 pub mod sio_messages_section;
+pub mod sio_settings_section;
 pub mod snapshot;
 pub mod stale;
 pub mod stand_in;
