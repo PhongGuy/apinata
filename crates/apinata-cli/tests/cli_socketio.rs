@@ -65,10 +65,19 @@ async fn saved_emits_and_their_replies_print_one_line_each() {
     );
     assert!(l[1].starts_with("* opened 101"), "{l:?}");
     assert_eq!(l[2], "* connected /");
-    assert_eq!(l[3], "> [greet] \"echo\" [\"hi\"]");
-    assert_eq!(l[4], "> [ask] \"ack me\" [{\"n\":1}] (ack 0)");
-    assert!(l.contains(&"< \"echoed\" [\"hi\"]".to_owned()), "{l:?}");
-    assert!(l.contains(&"< ack 0 [{\"n\":1}]".to_owned()), "{l:?}");
+    // The transcript is in arrival order, so greet's echo may land before or after ask is
+    // emitted; the emits keep file order and each reply follows its own emit.
+    let at = |row: &str| {
+        l.iter()
+            .position(|x| x == row)
+            .unwrap_or_else(|| panic!("no {row} in {l:?}"))
+    };
+    let greet = at("> [greet] \"echo\" [\"hi\"]");
+    let ask = at("> [ask] \"ack me\" [{\"n\":1}] (ack 0)");
+    assert_eq!(greet, 3, "{l:?}");
+    assert!(greet < ask, "{l:?}");
+    assert!(greet < at("< \"echoed\" [\"hi\"]"), "{l:?}");
+    assert!(ask < at("< ack 0 [{\"n\":1}]"), "{l:?}");
     assert_eq!(
         l.last().map(String::as_str),
         Some("* closed by client 1000")
