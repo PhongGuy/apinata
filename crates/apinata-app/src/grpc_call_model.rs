@@ -1,14 +1,14 @@
 //! A tab's gRPC call: the start attempt, the pump that copies the call's events into the tab's
 //! log, and the phase the badge shows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, GrpcBatch, GrpcError, GrpcEventKind, GrpcMethodType, GrpcOptions, GrpcSession,
-    GrpcState, ItemPath, SecretMask, default_grpc_messages, grpc_message, grpc_status_name,
-    prepare_grpc, prepare_grpc_connection,
+    GrpcState, ItemPath, SecretMask, VarContext, default_grpc_messages, grpc_message,
+    grpc_status_name, prepare_grpc, prepare_grpc_connection,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -23,6 +23,10 @@ use crate::ws_model::badge_reason;
 
 /// Why a unary or server-streaming call sent nothing.
 pub const NO_MESSAGE: &str = "No message to send (blank messages are skipped).";
+/// Why a card was not sent: no call streams its input yet.
+pub const START_FIRST: &str = "Start the call first.";
+/// Why a card was not sent: the call's request stream was ended.
+pub const STREAM_CLOSED: &str = "The request stream is closed.";
 
 /// Where the tab's call stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,13 +66,29 @@ pub struct GrpcCallModel {
     send_error: Option<String>,
     /// The data of the call's last `Error` event, for a call that ends without a status.
     last_error: Option<String>,
+    /// The streaming call's job queue and the task draining it; both go with the session.
+    jobs: Option<async_channel::Sender<CallJob>>,
+    queue: Option<Task<()>>,
 }
 
-/// A started call: its session, its kind and why its message, if any, failed to go out.
+/// A card to send or the end of the request stream, run in the order asked for.
+enum CallJob {
+    Message {
+        root: PathBuf,
+        item: ItemPath,
+        index: usize,
+    },
+    HalfClose,
+}
+
+/// A started call: its session, its kind, why its message, if any, failed to go out, and the
+/// variables and mask its later cards resolve and report with.
 struct Started {
     session: GrpcSession,
     kind: GrpcMethodType,
     send_error: Option<String>,
+    context: VarContext,
+    mask: Arc<SecretMask>,
 }
 
 impl GrpcCallModel {
@@ -87,6 +107,8 @@ impl GrpcCallModel {
             kind: None,
             send_error: None,
             last_error: None,
+            jobs: None,
+            queue: None,
         }
     }
 
@@ -100,6 +122,7 @@ impl GrpcCallModel {
         self.log.restart();
         self.session = None;
         self.pump = None;
+        self.drop_queue();
         self.kind = None;
         self.send_error = None;
         self.last_error = None;
@@ -160,11 +183,87 @@ impl GrpcCallModel {
                 self.kind = Some(started.kind);
                 self.send_error = started.send_error;
                 self.phase = GrpcCallPhase::Open;
+                if streams(started.kind) {
+                    let call = CallInputs {
+                        session: Arc::clone(&session),
+                        context: started.context,
+                        mask: started.mask,
+                    };
+                    self.start_queue(call, cx);
+                }
                 self.pump =
                     Some(cx.spawn(async move |this, cx| pump(this, session, attempt, cx).await));
             }
         }
         cx.notify();
+    }
+
+    // One task drains the queue, finishing each card's resolution and send before the next, so
+    // cards leave in click order and the half-close follows every card asked for before it.
+    fn start_queue(&mut self, call: CallInputs, cx: &mut Context<Self>) {
+        let (jobs, queued) = async_channel::unbounded();
+        self.jobs = Some(jobs);
+        let workspace = self.workspace.downgrade();
+        self.queue = Some(cx.spawn(async move |this, cx| {
+            while let Ok(job) = queued.recv().await {
+                if run_job(&this, &workspace, &call, job, cx).await.is_none() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn drop_queue(&mut self) {
+        self.jobs = None;
+        self.queue = None;
+    }
+
+    /// Queues card `index` of `item`'s current draft on the open stream. Not Open:
+    /// `send_error` becomes START_FIRST (Idle, Starting, Ended, Failed) or STREAM_CLOSED (HalfClosed).
+    pub fn send_message(
+        &mut self,
+        root: &Path,
+        item: ItemPath,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let refusal = match (&self.phase, &self.jobs) {
+            (GrpcCallPhase::Open, Some(jobs)) => {
+                let job = CallJob::Message {
+                    root: root.to_path_buf(),
+                    item,
+                    index,
+                };
+                if jobs.try_send(job).is_ok() {
+                    return;
+                }
+                START_FIRST
+            }
+            (GrpcCallPhase::HalfClosed, Some(_)) => STREAM_CLOSED,
+            _ => START_FIRST,
+        };
+        self.set_send_error(Some(refusal.to_owned()), cx);
+    }
+
+    /// Queues the half-close behind every queued send; nothing unless Open.
+    pub fn half_close(&mut self, _cx: &mut Context<Self>) {
+        if self.phase == GrpcCallPhase::Open
+            && let Some(jobs) = &self.jobs
+        {
+            let _ = jobs.try_send(CallJob::HalfClose);
+        }
+    }
+
+    /// Whether the started call streams its input (client or bidi).
+    pub fn streams_input(&self) -> bool {
+        self.kind.is_some_and(streams)
+    }
+
+    fn set_send_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if self.send_error != error {
+            self.send_error = error;
+            cx.notify();
+        }
     }
 
     /// Starting: drops the attempt, fires its cancel handle, back to Idle. Open or HalfClosed:
@@ -376,6 +475,8 @@ async fn open_call(
                 session,
                 kind,
                 send_error,
+                context,
+                mask: Arc::new(mask),
             })
         })
     });
@@ -383,6 +484,72 @@ async fn open_call(
         work.await
             .unwrap_or_else(|_| Err("the call stopped before it started".into())),
     )
+}
+
+/// Whether a call of `kind` takes its messages one card at a time after it starts.
+fn streams(kind: GrpcMethodType) -> bool {
+    matches!(
+        kind,
+        GrpcMethodType::ClientStreaming | GrpcMethodType::BidiStreaming
+    )
+}
+
+/// What a streaming call's queue needs: the session and the variables and mask of its start.
+struct CallInputs {
+    session: Arc<GrpcSession>,
+    context: VarContext,
+    mask: Arc<SecretMask>,
+}
+
+/// Runs one job. A card resolves from the current draft in the start's variables; a resolution
+/// or fit error lands under the composer, a card that went out clears it, and an ended or
+/// half-closed stream is left to the log. `None` when the model went away.
+async fn run_job(
+    this: &WeakEntity<GrpcCallModel>,
+    workspace: &WeakEntity<Workspace>,
+    call: &CallInputs,
+    job: CallJob,
+    cx: &mut AsyncApp,
+) -> Option<()> {
+    let session = Arc::clone(&call.session);
+    let (root, item, index) = match job {
+        CallJob::HalfClose => {
+            let closed =
+                cx.update(|cx| tokio_bridge::spawn(cx, async move { session.half_close().await }));
+            let _ = closed.await;
+            return Some(());
+        }
+        CallJob::Message { root, item, index } => (root, item, index),
+    };
+    let outcome = match prepare_draft(workspace, &root, item, cx).await? {
+        Err(message) => Err(message),
+        Ok(fresh) => match grpc_message(&fresh.file, &call.context, index) {
+            Err(e) => {
+                let e = e.with_hint(|name| call.context.undefined_hint(&fresh.file, name));
+                Err(call.mask.redact(&e.to_string()))
+            }
+            Ok(outgoing) => {
+                let sent = cx
+                    .update(|cx| {
+                        tokio_bridge::spawn(cx, async move { session.send(outgoing).await })
+                    })
+                    .await;
+                match sent {
+                    Ok(Ok(_)) => Ok(true),
+                    Ok(Err(e @ (GrpcError::Message { .. } | GrpcError::Resolve(_)))) => {
+                        Err(call.mask.redact(&e.to_string()))
+                    }
+                    _ => Ok(false),
+                }
+            }
+        },
+    };
+    this.update(cx, |m, cx| match outcome {
+        Ok(true) => m.set_send_error(None, cx),
+        Ok(false) => {}
+        Err(message) => m.set_send_error(Some(message), cx),
+    })
+    .ok()
 }
 
 /// Copies the call's events into the model until the call ends or the attempt changes.
@@ -407,6 +574,7 @@ async fn pump(
             m.follow_state(state, cx);
             if state == GrpcState::Ended {
                 m.session = None;
+                m.drop_queue();
             }
         });
         if followed.is_err() || state == GrpcState::Ended {

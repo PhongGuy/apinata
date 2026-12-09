@@ -17,8 +17,6 @@ use tempfile::TempDir;
 pub(crate) struct Call {
     _col: TempDir,
     _state: TempDir,
-    // Read by the later call tests that share this setup.
-    #[allow(dead_code)]
     pub ws: Entity<Workspace>,
     pub root: PathBuf,
     pub model: Entity<GrpcCallModel>,
