@@ -1927,9 +1927,23 @@ resource with Read, and Prompts gets the selected prompt with Get after you fill
 in its arguments. The Calls section keeps saved calls: Run runs the selected
 one, Save arguments as call saves the current arguments, and Delete removes one.
 
-Socket.IO request files load with their collection and are listed in the
-sidebar, but cannot be sent from the app yet: opening one says so, and the file
-is kept as it is. An MCP request with no transport the app can use is treated the same way.
+A Socket.IO request opens in its own tab, as a WebSocket request does, with the
+namespace in a field beside the URL. Connect, Ctrl+Enter, or Enter in the URL
+field connects to that namespace, and Disconnect, or Escape, closes it. Under
+Messages, each saved event is a card with a title, an event name, JSON
+arguments and an Expect ack box; Add event adds one. While the session is open,
+each card's Emit emits its event, and Emit all emits every saved event in order,
+stopping at the first one that is refused, such as arguments that are not a
+JSON array. The log shows each event by name with a preview of its arguments,
+and an ack row names the emit it answers; an ack that times out shows in red
+and leaves the session open. The Settings section holds the path (`/socket.io/`
+when blank), the connect auth as JSON, the connection timeout and the ack
+timeout. The status bar shows the state as "Socket.IO: <state>". New Socket.IO
+request in a collection's or folder's menu, the app menu and the command palette
+opens a new one.
+
+An MCP request with no transport the app can use is listed in the sidebar, but
+cannot be sent from the app: opening one says so, and the file is kept as it is.
 The app's runner skips WebSocket, gRPC, MCP and Socket.IO requests with a note.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
