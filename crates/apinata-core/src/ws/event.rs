@@ -166,6 +166,13 @@ pub enum WsEventKind {
         /// The seq of the emitted event it was for.
         of_seq: u64,
     },
+    /// The session ended while an acknowledgement was still awaited.
+    AckUnanswered {
+        /// The acknowledgement id.
+        id: u64,
+        /// The seq of the emitted event it was for.
+        of_seq: u64,
+    },
     /// The Socket.IO session ended.
     Disconnected {
         /// Why it ended.

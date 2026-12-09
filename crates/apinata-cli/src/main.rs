@@ -45,6 +45,7 @@ mod search_cmd;
 mod self_update;
 mod send;
 mod show;
+mod socketio_cmd;
 mod team_cmd;
 #[cfg(debug_assertions)]
 mod test_store;
@@ -134,6 +135,16 @@ enum Command {
         3  usage or collection error, not a WebSocket request, or an unknown --message title\n  \
         130  stopped with Ctrl+C")]
     Ws(Box<ws_cmd::WsArgs>),
+    /// Connect to a Socket.IO request, emit its saved events and print what arrives.
+    #[command(
+        visible_alias = "sio",
+        after_help = "Exit codes:\n    \
+        0  stopped by --count, --idle, --max-time or a normal disconnect\n    \
+        2  the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings\n    \
+        3  usage or collection error, not a Socket.IO request, or an unknown --message title\n  \
+        130  stopped with Ctrl+C"
+    )]
+    Socketio(Box<socketio_cmd::SioArgs>),
     /// Call a gRPC request's method with its saved messages and print each event, or list the methods.
     #[command(after_help = "Exit codes:\n    \
         0  the call ended with status OK, or the methods were listed\n    \
@@ -1851,6 +1862,7 @@ fn main() -> ExitCode {
         }
         Command::Send(args) => return send::run(*args),
         Command::Ws(args) => return ws_cmd::run(&args),
+        Command::Socketio(args) => return socketio_cmd::run(&args),
         Command::Grpc(args) => return grpc_cmd::run(&args),
         Command::McpCall(args) => return mcp_call_cmd::run(&args),
         Command::Mcp(args) => return mcp::serve(&args),

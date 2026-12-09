@@ -60,6 +60,8 @@ yaml_serde.workspace = true
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 futures-util.workspace = true
 zip.workspace = true
+socketioxide.workspace = true
+bytes.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"

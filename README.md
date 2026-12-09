@@ -43,11 +43,11 @@ source under MIT or Apache-2.0.
   command line. An AI assistant talks to WebSocket servers and gRPC methods
   through the MCP server's `ws_exchange` and `grpc_call` tools.
 
-  Socket.IO requests load with their collection and appear in the sidebar, but
-  cannot be sent yet. On Linux and macOS, a URL such as
-  `http://unix:/var/run/docker.sock:/info` sends over a Unix socket. HTML
-  responses can be previewed, with secret values masked, and the body, script
-  and docs editors offer Vim, Emacs and Sublime key maps.
+  Socket.IO requests load with their collection and appear in the sidebar, and
+  `apinata socketio` connects to them from the command line. On Linux and
+  macOS, a URL such as `http://unix:/var/run/docker.sock:/info` sends over a
+  Unix socket. HTML responses can be previewed, with secret values masked, and
+  the body, script and docs editors offer Vim, Emacs and Sublime key maps.
 
 - **Proxies and certificates.** HTTP and SOCKS proxies, PAC files, client
   certificates (PEM or PKCS#12) and custom CA certificates, plus a per-request
@@ -229,11 +229,13 @@ apinata send https://api.example.com/users -X POST -H 'Content-Type: application
 apinata import collection openapi.yaml --into ./collections
 ```
 
-Connect a saved WebSocket request, send its messages and print what arrives,
-or record an app's traffic through a local proxy and import it as a collection:
+Connect a saved WebSocket or Socket.IO request, send its messages and print
+what arrives, or record an app's traffic through a local proxy and import it as a
+collection:
 
 ```sh
 apinata ws ./my-api/chat.yml --env staging --follow
+apinata socketio ./my-api/chat.yml --emit-ack 'join=["lobby"]'
 apinata capture --upstream https://api.example.com --port 9000
 ```
 

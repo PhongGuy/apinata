@@ -2,7 +2,7 @@
 //! session ends.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -79,10 +79,40 @@ pub fn run(args: &WsArgs) -> ExitCode {
 }
 
 /// A failure before the session opened: its exit code and the message to print.
-type Failure = (u8, String);
+pub(crate) type Failure = (u8, String);
 
-fn usage(e: anyhow::Error) -> Failure {
+pub(crate) fn usage(e: anyhow::Error) -> Failure {
     (EXIT_USAGE, format!("{e:#}"))
+}
+
+/// Canonicalises `path`, opens its collection with the env flags and client certificates, and
+/// returns the context target and a clone of the request file; a missing or failed file is exit 3.
+pub(crate) fn open_item(
+    path: &Path,
+    env: Option<&str>,
+    no_env: bool,
+    env_var: &[EnvVar],
+    no_keychain: bool,
+    network: &NetworkArgs,
+) -> Result<(run_cmd::Target, RequestFile), Failure> {
+    let canonical = std::fs::canonicalize(path)
+        .with_context(|| format!("cannot open {}", path.display()))
+        .map_err(usage)?;
+    let options = ContextOptions::new()
+        .client_certificates(network::client_certificates(network).map_err(usage)?)
+        .secrets(secret_store(no_keychain));
+    let target = run_cmd::open_at(&canonical, env, no_env, env_var, &BTreeSet::new(), options)
+        .map_err(usage)?;
+    let collection = &target.collection;
+    let Some(file) = (collection.item_path(&canonical)).and_then(|item| collection.request(&item))
+    else {
+        // A file that failed to load says why; anything else under the root is no request.
+        let error = (collection.load_errors().iter()).find(|e| e.path() == canonical);
+        let message = error.map_or("not a request file", |e| e.message());
+        return Err((EXIT_USAGE, format!("{}: {message}", path.display())));
+    };
+    let file = file.clone();
+    Ok((target, file))
 }
 
 /// Resolve the item, open the session and print it until it ends; the exit code on success.
@@ -92,40 +122,24 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         let message = "--http-version does not apply to WebSocket requests";
         return Err((EXIT_USAGE, message.to_owned()));
     }
-    let path = std::fs::canonicalize(&args.path)
-        .with_context(|| format!("cannot open {}", args.path.display()))
-        .map_err(usage)?;
-    let options = ContextOptions::new()
-        .client_certificates(network::client_certificates(&args.network).map_err(usage)?)
-        .secrets(secret_store(args.no_keychain));
-    let target = run_cmd::open_at(
-        &path,
+    let (target, file) = open_item(
+        &args.path,
         args.env.as_deref(),
         args.no_env,
         &args.env_var,
-        &BTreeSet::new(),
-        options,
-    )
-    .map_err(usage)?;
-    let collection = &target.collection;
-    let Some(file) = (collection.item_path(&path)).and_then(|item| collection.request(&item))
-    else {
-        // A file that failed to load says why; anything else under the root is no request.
-        let error = (collection.load_errors().iter()).find(|e| e.path() == path);
-        let message = error.map_or("not a request file", |e| e.message());
-        return Err((EXIT_USAGE, format!("{}: {message}", args.path.display())));
-    };
-    // Kinds that cannot connect yet say so instead of pointing at `apinata run`, which skips them.
-    let pending = match file.kind() {
-        RequestKind::SocketIo => Some(
-            "a Socket.IO request, not a WebSocket request; Socket.IO requests cannot be sent yet",
-        ),
-        _ => None,
-    };
-    if let Some(what) = pending {
-        return Err((EXIT_USAGE, format!("{} is {what}", args.path.display())));
-    }
+        args.no_keychain,
+        &args.network,
+    )?;
     let word = apinata_core::shell_word(&args.path.to_string_lossy());
+    if file.kind() == RequestKind::SocketIo {
+        return Err((
+            EXIT_USAGE,
+            format!(
+                "{} is a Socket.IO request, not a WebSocket request; connect to it with `apinata socketio {word}`",
+                args.path.display()
+            ),
+        ));
+    }
     if file.kind() == RequestKind::Grpc {
         return Err((
             EXIT_USAGE,
@@ -154,7 +168,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
             ),
         ));
     }
-    let chosen = chosen_messages(file, args).map_err(usage)?;
+    let chosen = chosen_messages(&file, args).map_err(usage)?;
     // Scripts and tests are saved with the item but only HTTP requests run them; say so once.
     let phases = [
         ScriptPhase::PreRequest,
@@ -167,7 +181,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     {
         eprintln!("note: scripts and tests do not run on WebSocket requests");
     }
-    let ws_target = prepare_ws(file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    let ws_target = prepare_ws(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     runtime.block_on(async {
@@ -201,12 +215,11 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         };
         let mut printer = Printer::new(args.json);
         let sink = |b: &_| printer.batch(b);
+        let stops = stops(args.count, args.idle, args.max_time, args.follow);
         let end = if sent_all {
-            session.collect(stops(args), sink, &mut interrupted).await
+            session.collect(stops, sink, &mut interrupted).await
         } else {
-            session
-                .collect(stops(args), sink, std::future::ready(()))
-                .await
+            session.collect(stops, sink, std::future::ready(())).await
         };
         eprintln!(
             "ended: {} ({} received)",
@@ -239,21 +252,28 @@ fn chosen_messages(file: &RequestFile, args: &WsArgs) -> anyhow::Result<Vec<usiz
                 .iter()
                 .position(|m| &m.title == title)
                 .ok_or_else(|| {
-                    // A flat-form message has an empty title, which no --message can name.
-                    let titles: Vec<String> = messages
-                        .iter()
-                        .filter(|m| !m.title.is_empty())
-                        .map(|m| format!("{:?}", m.title))
-                        .collect();
-                    let known = if titles.is_empty() {
-                        "this request has no titled messages".to_owned()
-                    } else {
-                        format!("the titles are: {}", titles.join(", "))
-                    };
-                    anyhow!("no saved message is titled {title:?}; {known}")
+                    let titles: Vec<&str> = messages.iter().map(|m| m.title.as_str()).collect();
+                    unknown_title(title, &titles)
                 })
         })
         .collect()
+}
+
+/// `no saved message is titled "<title>"; the titles are: "a", "b"`, or `...; this request has
+/// no titled messages` when `titles` holds no non-empty title.
+pub(crate) fn unknown_title(title: &str, titles: &[&str]) -> anyhow::Error {
+    // A flat-form message has an empty title, which no --message can name.
+    let named: Vec<String> = titles
+        .iter()
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("{t:?}"))
+        .collect();
+    let known = if named.is_empty() {
+        "this request has no titled messages".to_owned()
+    } else {
+        format!("the titles are: {}", named.join(", "))
+    };
+    anyhow!("no saved message is titled {title:?}; {known}")
 }
 
 /// Send the chosen saved messages, then each `--text`. A message that does not resolve is
@@ -275,25 +295,30 @@ async fn send_all(session: &WsSession, chosen: &[usize], texts: &[String], ctx: 
 
 /// `--count` when given; `--idle` or 2000 ms; `--max-time` or 30 s. Under --follow: no idle,
 /// no count, and a max only when `--max-time` was given.
-fn stops(args: &WsArgs) -> WsStops {
-    let max = Duration::from_secs(args.max_time.unwrap_or(30));
-    if args.follow {
-        return match args.max_time {
+pub(crate) fn stops(
+    count: Option<u64>,
+    idle: Option<u64>,
+    max_time: Option<u64>,
+    follow: bool,
+) -> WsStops {
+    let max = Duration::from_secs(max_time.unwrap_or(30));
+    if follow {
+        return match max_time {
             Some(_) => WsStops::new().max(max),
             None => WsStops::new(),
         };
     }
     let mut stops = WsStops::new()
-        .idle(Duration::from_millis(args.idle.unwrap_or(2000)))
+        .idle(Duration::from_millis(idle.unwrap_or(2000)))
         .max(max);
-    if let Some(n) = args.count {
+    if let Some(n) = count {
         stops = stops.count(usize::try_from(n).unwrap_or(usize::MAX));
     }
     stops
 }
 
 /// The word the `ended:` line names for why collection stopped.
-fn end_name(end: &WsEnd) -> &'static str {
+pub(crate) fn end_name(end: &WsEnd) -> &'static str {
     match end {
         WsEnd::Count => "count",
         WsEnd::Idle => "idle",
@@ -305,7 +330,7 @@ fn end_name(end: &WsEnd) -> &'static str {
 
 /// 130 for Ctrl+C; 0, or 2 for an `Error` event, or a `WsEnd::Closed` by the server with a
 /// code other than 1000, 1001 or none, or one `by: Dropped`.
-fn exit_code(end: &WsEnd, printer: &Printer) -> u8 {
+pub(crate) fn exit_code(end: &WsEnd, printer: &Printer) -> u8 {
     if *end == WsEnd::Cancelled {
         return EXIT_INTERRUPTED;
     }

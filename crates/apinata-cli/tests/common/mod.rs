@@ -149,6 +149,9 @@ pub mod ws_server;
 #[path = "../../../apinata-core/tests/common/body_server.rs"]
 pub mod body_server;
 
+#[path = "../../../apinata-core/tests/common/sio_server.rs"]
+pub mod sio_server;
+
 #[path = "../../../apinata-core/tests/common/raw_server.rs"]
 pub mod raw_server;
 

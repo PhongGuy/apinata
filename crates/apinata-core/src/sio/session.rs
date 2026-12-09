@@ -248,16 +248,27 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
             },
         }
     };
-    finish(&mut ws, shared, end).await;
+    finish(&mut ws, shared, end, &acks).await;
     drop(closed);
 }
 
-/// Records `Disconnected`, performs the end's transport action, then records `Closed`.
+/// Records `AckUnanswered` for each ack still awaited, then `Disconnected`, performs the
+/// end's transport action, then records `Closed`.
 async fn finish<S: AsyncRead + AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     shared: &Shared,
     end: End,
+    acks: &Acks,
 ) {
+    // The map iterates in ascending id order, so the rows follow the emits.
+    for (&id, w) in &acks.pending {
+        let kind = WsEventKind::AckUnanswered {
+            id,
+            of_seq: w.of_seq,
+        };
+        let detail = format!("no ack for {} before the session ended", w.event);
+        shared.record(WsDirection::Info, kind, detail, 0);
+    }
     let kind = WsEventKind::Disconnected { reason: end.reason };
     shared.record(WsDirection::Info, kind, end.detail, 0);
     match end.action {
@@ -1118,6 +1129,106 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn acks_pending_at_the_end_become_unanswered_rows_before_the_disconnect() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let first = bounded(s.emit(ad_hoc("a", "[]", true), &vars))
+            .await
+            .expect("a");
+        let second = bounded(s.emit(ad_hoc("b", "[]", true), &vars))
+            .await
+            .expect("b");
+        heard(&mut server).await;
+        heard(&mut server).await;
+        say(&mut server, "41/chat,").await;
+        let _reader = drain_server(server);
+        let events = until(&s, closed).await;
+        assert_eq!(events.len(), 6, "{events:?}");
+        assert_eq!(
+            events[2].kind,
+            WsEventKind::AckUnanswered {
+                id: 0,
+                of_seq: first
+            }
+        );
+        assert_eq!(events[2].direction, WsDirection::Info);
+        assert_eq!(events[2].data, "no ack for a before the session ended");
+        assert_eq!(
+            events[3].kind,
+            WsEventKind::AckUnanswered {
+                id: 1,
+                of_seq: second
+            }
+        );
+        assert_eq!(
+            events[4].kind,
+            WsEventKind::Disconnected {
+                reason: SioDisconnect::ServerDisconnect
+            }
+        );
+        assert!(matches!(events[5].kind, WsEventKind::Closed { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answered_and_timed_out_acks_leave_no_unanswered_row() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 1_000)).await;
+        bounded(s.emit(ad_hoc("a", "[]", true), &vars))
+            .await
+            .expect("a");
+        heard(&mut server).await;
+        say(&mut server, "43/chat,0[]").await;
+        until(&s, |e| {
+            e.iter().any(|x| matches!(x.kind, WsEventKind::Ack { .. }))
+        })
+        .await;
+        bounded(s.emit(ad_hoc("b", "[]", true), &vars))
+            .await
+            .expect("b");
+        heard(&mut server).await;
+        until(&s, |e| {
+            e.iter()
+                .any(|x| matches!(x.kind, WsEventKind::AckTimedOut { .. }))
+        })
+        .await;
+        let _reader = drain_server(server);
+        bounded(s.close()).await;
+        let events = s.events_since(0).events;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.kind, WsEventKind::AckUnanswered { .. })),
+            "{events:?}"
+        );
+        assert_eq!(disconnected(&events), Some(SioDisconnect::ClientDisconnect));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_with_an_ack_pending_hands_the_sink_the_unanswered_row() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let seq = bounded(s.emit(ad_hoc("a", "[]", true), &vars))
+            .await
+            .expect("a");
+        heard(&mut server).await;
+        say(&mut server, "42/chat,[\"tick\"]").await;
+        let _reader = drain_server(server);
+        let mut seen = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().count(1),
+            |b| seen.extend(b.events.iter().map(|e| e.kind.clone())),
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Count);
+        assert!(
+            seen.contains(&WsEventKind::AckUnanswered { id: 0, of_seq: seq }),
+            "{seen:?}"
+        );
+        assert!(
+            matches!(seen.last(), Some(WsEventKind::Closed { .. })),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn bad_emits_send_nothing_and_log_an_error() {
         let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
         for (event, args) in [
@@ -1241,6 +1352,126 @@ mod tests {
         let took = started.elapsed();
         assert!(
             took >= Duration::from_millis(2200) && took < Duration::from_millis(2300),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_stop_waits_for_a_pending_ack() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let started = Instant::now();
+        let seq = bounded(s.emit(ad_hoc("slow", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        tokio::spawn(async move {
+            heard(&mut server).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            say(&mut server, "43/chat,0[\"late\"]").await;
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        let mut kinds = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        assert!(
+            kinds.contains(&WsEventKind::Ack { id: 0, of_seq: seq }),
+            "{kinds:?}"
+        );
+        assert!(
+            !kinds
+                .iter()
+                .any(|k| matches!(k, WsEventKind::AckUnanswered { .. })),
+            "{kinds:?}"
+        );
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(4) && took < Duration::from_millis(4100),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_ack_releases_the_idle_stop() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 2_000)).await;
+        let _reader = drain_server(server);
+        let started = Instant::now();
+        bounded(s.emit(ad_hoc("never", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        let mut kinds = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, WsEventKind::AckTimedOut { id: 0, .. })),
+            "{kinds:?}"
+        );
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(3) && took < Duration::from_millis(3100),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_time_still_ends_a_collection_with_an_ack_pending() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let _reader = drain_server(server);
+        let started = Instant::now();
+        let seq = bounded(s.emit(ad_hoc("never", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        let mut kinds = Vec::new();
+        let end = bounded(
+            s.collect(
+                WsStops::new()
+                    .idle(Duration::from_secs(1))
+                    .max(Duration::from_secs(2)),
+                |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+                std::future::pending(),
+            ),
+        )
+        .await;
+        assert_eq!(end, WsEnd::MaxTime);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(2) && took < Duration::from_millis(2100),
+            "{took:?}"
+        );
+        assert!(
+            kinds.contains(&WsEventKind::AckUnanswered { id: 0, of_seq: seq }),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_emit_without_an_ack_does_not_hold_the_idle_stop() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let _reader = drain_server(server);
+        let started = Instant::now();
+        bounded(s.emit(ad_hoc("plain", "[]", false), &vars))
+            .await
+            .expect("emitted");
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |_| {},
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_millis(1100),
             "{took:?}"
         );
     }

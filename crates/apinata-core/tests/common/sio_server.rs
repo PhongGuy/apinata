@@ -8,6 +8,7 @@ use serde_json::Value;
 use socketioxide::SocketIo;
 use socketioxide::extract::{AckSender, Data, SocketRef};
 use socketioxide::handler::ConnectHandler as _;
+use std::convert::Infallible;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -32,6 +33,10 @@ fn handlers(s: &SocketRef) {
     s.on("ack me", async |Data::<Value>(v), ack: AckSender| {
         let _ = ack.send(&v);
     });
+    s.on("late ack", async |Data::<Value>(v), ack: AckSender| {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let _ = ack.send(&v);
+    });
     s.on("bin", async |s: SocketRef| {
         let _ = s.emit("blob", &(Bytes::from_static(b"abc"), 1));
     });
@@ -48,7 +53,13 @@ pub async fn sio_server() -> SioServer {
         .ping_interval(Duration::from_millis(500))
         .ping_timeout(Duration::from_secs(2))
         .build_svc();
-    io.ns("/", async |s: SocketRef| handlers(&s));
+    // Handlers are registered in connect middleware, which runs before the server answers the
+    // connect; the connect handler itself is spawned after, so a client's first emit could miss them.
+    let register = async |s: SocketRef| -> Result<(), Infallible> {
+        handlers(&s);
+        Ok(())
+    };
+    io.ns("/", (async |_s: SocketRef| {}).with(register));
     let check = async |_s: SocketRef, Data::<Value>(auth): Data<Value>| {
         if auth.get("token").and_then(Value::as_str) == Some(CHAT_TOKEN) {
             Ok(())
@@ -56,14 +67,15 @@ pub async fn sio_server() -> SioServer {
             Err("bad token")
         }
     };
+    // The middleware added last runs first: the token check, then the handlers.
     io.ns(
         "/chat",
         {
             async |s: SocketRef, Data::<Value>(auth): Data<Value>| {
                 let _ = s.emit("welcome", &auth);
-                handlers(&s);
             }
         }
+        .with(register)
         .with(check),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
