@@ -162,23 +162,38 @@ impl RequestFile {
     }
 
     /// Write each settings key that is in the file or changes, in the fixed order; a key absent
-    /// from the file and left at what it reads as stays absent. Other keys are kept.
+    /// from the saved file and set to its default is removed, so undo leaves the file as it was.
+    /// Other keys are kept.
     pub fn set_sio_settings(&mut self, settings: SioSettings) -> Result<(), EditError> {
         self.require_sio("socketio settings")?;
         let current = self.sio_settings();
         let pairs = [
-            ("timeout", settings.timeout, current.timeout),
-            ("ackTimeout", settings.ack_timeout, current.ack_timeout),
+            ("timeout", settings.timeout, current.timeout, 0),
+            (
+                "ackTimeout",
+                settings.ack_timeout,
+                current.ack_timeout,
+                DEFAULT_ACK_TIMEOUT,
+            ),
         ];
-        for (key, value, old) in pairs {
+        for (key, value, old, default) in pairs {
             if value == old {
                 continue;
             }
+            let keys = ["settings", key];
+            if value == default && self.document().get_saved(&keys).is_none() {
+                self.document_mut().remove(&keys);
+                continue;
+            }
             self.document_mut().set(
-                &["settings", key],
+                &keys,
                 Value::Number(value.into()),
                 &[order::TOP, order::SIO_SETTINGS],
             );
+        }
+        // A block the edits drained goes too, unless the saved file has one.
+        if self.document().get_saved(&["settings"]).is_none() {
+            self.document_mut().remove_if_empty(&["settings"]);
         }
         Ok(())
     }
