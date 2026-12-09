@@ -81,7 +81,7 @@ use crate::send_model::{Restored, SendModel, SendState};
 use crate::settings::Orientation;
 use crate::settings_section::{DocsSection, SettingsSection};
 use crate::sidebar::model::UNSAVED_LABEL;
-use crate::sio_messages_section::SioMessagesSection;
+use crate::sio_messages_section::{SioEmit, SioMessagesSection};
 use crate::sio_settings_section::SioSettingsSection;
 use crate::snapshot::{CollectionSnapshot, ConfigView, EnvView, RequestView, ScriptCode};
 use crate::style;
@@ -962,6 +962,9 @@ impl RequestEditor {
             cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
                 this.ws_send(*e, cx)
             }),
+            cx.subscribe(&sio_messages, |this, _, e: &SioEmit, cx| {
+                this.sio_emit(*e, cx)
+            }),
             cx.subscribe(&grpc_messages, |this, _, e: &GrpcSendMessage, cx| {
                 this.grpc_send_card(e.0, cx)
             }),
@@ -1253,6 +1256,7 @@ impl RequestEditor {
             RequestKind::Websocket => return self.ws_send_from(cx),
             RequestKind::Mcp => return self.mcp_send_from(cx),
             RequestKind::Grpc => return self.grpc_start(cx),
+            RequestKind::SocketIo => return self.sio_connect_idle(cx),
             kind if kind.is_session() => return,
             _ => {}
         }
@@ -1295,6 +1299,9 @@ impl RequestEditor {
         }
         if self.kind(cx) == RequestKind::Grpc {
             return self.grpc_start(cx);
+        }
+        if self.kind(cx) == RequestKind::SocketIo {
+            return self.sio_connect_idle(cx);
         }
         if self.kind(cx).is_session() {
             return;
@@ -1558,6 +1565,31 @@ impl RequestEditor {
         }
     }
 
+    // Send and Enter on a Socket.IO tab only connect, and only while no session is live;
+    // events go out from the cards and Emit all alone.
+    fn sio_connect_idle(&mut self, cx: &mut Context<Self>) {
+        if !self.ws_model.read(cx).is_live()
+            && let Some((root, item)) = self.target(cx)
+            && self
+                .ws_model
+                .update(cx, |m, cx| m.connect_sio(&root, item, cx))
+        {
+            self.keep_tab(cx);
+        }
+    }
+
+    // A card's Emit or Emit all, read against the tab's path at click time; Emit all stops at
+    // the first event the session refuses.
+    fn sio_emit(&mut self, request: SioEmit, cx: &mut Context<Self>) {
+        let Some((root, item)) = self.target(cx) else {
+            return;
+        };
+        self.ws_model.update(cx, |m, cx| match request {
+            SioEmit::One(index) => m.emit(&root, item, index, cx),
+            SioEmit::All => m.emit_all(&root, item, cx),
+        });
+    }
+
     // Send on an MCP tab: an idle or ended session connects, an open one acts on the shown
     // section (reads a resource, gets a prompt, otherwise calls the tool), and one connecting
     // or closing waits.
@@ -1626,6 +1658,9 @@ impl RequestEditor {
                 RequestKind::Mcp => {}
                 RequestKind::Grpc => {
                     (self.grpc_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+                }
+                RequestKind::SocketIo => {
+                    (self.sio_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
                 }
                 _ => (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx)),
             }
@@ -3762,7 +3797,7 @@ impl Render for RequestEditor {
             .ring_room(RingSides::TOP)
             // Session kinds swap the HTTP response for their own log pane.
             .map(|d| match kind {
-                RequestKind::Websocket => d.child(ui::cached(&self.ws_log)),
+                RequestKind::Websocket | RequestKind::SocketIo => d.child(ui::cached(&self.ws_log)),
                 RequestKind::Mcp => d.child(ui::cached(&self.mcp_output)),
                 RequestKind::Grpc => d.child(ui::cached(&self.grpc_log)),
                 _ => d.child(ui::cached(&self.response)),
@@ -4541,6 +4576,7 @@ impl RequestEditor {
     ) -> AnyElement {
         let (disconnect, connect) = match kind {
             RequestKind::Mcp => ("mcp-disconnect", "mcp-connect"),
+            RequestKind::SocketIo => ("sio-disconnect", "sio-connect"),
             _ => ("ws-disconnect", "ws-connect"),
         };
         self.carry_focus(window, cx);

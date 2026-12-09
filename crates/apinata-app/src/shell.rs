@@ -12,7 +12,7 @@ use apinata_core::import::{
     ImportedRequest, SpecLocation, parse_collections, read_reason, write_collection,
 };
 use apinata_core::team::TeamState;
-use apinata_core::{DraftSnapshot, ItemPath};
+use apinata_core::{DraftSnapshot, ItemPath, RequestKind};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
@@ -2846,8 +2846,13 @@ impl Shell {
     fn ws_status(&self, cx: &App) -> Option<String> {
         let active = self.workspace.read(cx).tabs().active()?.id;
         let editor = self.tab_area.read(cx).editor(active)?;
-        let phase = editor.read(cx).ws_model().read(cx).phase();
-        (*phase != WsPhase::Idle).then(|| format!("WebSocket: {}", ws_model::badge(phase)))
+        let editor = editor.read(cx);
+        let phase = editor.ws_model().read(cx).phase();
+        let protocol = match editor.kind(cx) {
+            RequestKind::SocketIo => "Socket.IO",
+            _ => "WebSocket",
+        };
+        (*phase != WsPhase::Idle).then(|| format!("{protocol}: {}", ws_model::badge(phase)))
     }
 
     // Each listed collection with a team sync loop, by its listed index, with what its status

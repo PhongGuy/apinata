@@ -702,6 +702,7 @@ mod sio_open;
 mod sio_pane;
 mod sio_phase;
 mod sio_settings_section;
+mod sio_tab;
 mod snapshot;
 mod snapshot_cost;
 mod split_adaptive;
