@@ -1321,25 +1321,28 @@ impl ApinataServer {
             args.vars.clone(),
             args.path.clone(),
         );
-        let (ctx, file, source) = self
-            .with_collection(move |c| {
-                let ctx = send::context(
-                    c,
-                    env.as_deref(),
-                    &vars,
-                    &options,
-                    store,
-                    runtime,
-                    tokens,
-                    overlay,
-                )?;
-                let file = send::request_file(c, &item)?;
-                let source = SchemaSource::for_item(&file, c, &ctx)
-                    .map_err(|e| format!("{e}; the call was not made"))?;
-                Ok((ctx, file, source))
-            })
-            .await
-            .map_err(|e| self.seen().scrub(&e))?;
+        // Another tool may hold the collection for seconds, so a cancel does not wait for it.
+        let loading = self.with_collection(move |c| {
+            let ctx = send::context(
+                c,
+                env.as_deref(),
+                &vars,
+                &options,
+                store,
+                runtime,
+                tokens,
+                overlay,
+            )?;
+            let file = send::request_file(c, &item)?;
+            let source = SchemaSource::for_item(&file, c, &ctx)
+                .map_err(|e| format!("{e}; the call was not made"))?;
+            Ok((ctx, file, source))
+        });
+        let (ctx, file, source) = tokio::select! {
+            biased;
+            () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
+            loaded = loading => loaded.map_err(|e| self.seen().scrub(&e))?,
+        };
         // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
         let mut early = Redactor::default();
         early.add_values(assertion_sensitive_values(&file, &ctx));
@@ -3437,5 +3440,37 @@ mod tests {
             .await
             .expect("next call runs");
         assert_eq!((dirty, method.as_str()), (false, "GET"));
+    }
+
+    // The load waits on the collection, which another tool may hold for seconds, so a cancel
+    // ends the call at once instead of queuing behind it.
+    #[tokio::test]
+    async fn a_grpc_call_cancelled_while_the_collection_loads_ends_at_once() {
+        use std::time::Duration;
+
+        let dir = collection();
+        let state = tempfile::TempDir::new().expect("tempdir");
+        let options = McpOptions::new(dir.path())
+            .trust_file(state.path().join("trusted-hosts.json"))
+            .without_approval_dir();
+        let server = open_server(options).expect("opens");
+        let _busy = Arc::clone(&server.collection).lock_owned().await;
+        let args = GrpcCallArgs {
+            path: "g.yml".to_owned(),
+            environment: None,
+            vars: std::collections::BTreeMap::new(),
+            messages: None,
+            data: Vec::new(),
+            max_ms: None,
+        };
+        let ct = CancellationToken::new();
+        ct.cancel();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.grpc_call(Parameters(args), ct),
+        )
+        .await
+        .expect("the call waited for the collection");
+        assert_eq!(ended.err().as_deref(), Some("cancelled; nothing was sent"));
     }
 }
