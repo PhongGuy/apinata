@@ -695,6 +695,7 @@ mod sidebar_tree_details;
 mod sidebar_tree_undo;
 mod sidebar_unsupported;
 mod sio_connect;
+mod sio_draft_save;
 mod sio_edits;
 mod sio_emit;
 mod sio_log;
