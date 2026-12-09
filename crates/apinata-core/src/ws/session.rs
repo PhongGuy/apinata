@@ -295,10 +295,24 @@ impl WsSession {
     /// `Emitted` event. `NotSocketIo` on a WebSocket session; a resolution failure sends nothing and,
     /// while the session is live, lands as an `Error` event, then returns `WsError::Resolve`.
     pub async fn emit(&self, source: EmitSource, vars: &VarContext) -> Result<u64, WsError> {
-        if self.file.kind() != RequestKind::SocketIo {
+        self.emit_from(&self.file, source, vars).await
+    }
+
+    /// Resolves saved or ad hoc `source` against `file`, a later draft of the session's item, and
+    /// emits it; returns the seq of its `Emitted` event. Only the event, args and ack come from
+    /// `file`: the namespace and the connection stay those of the connect. `NotSocketIo` when the
+    /// session or `file` is not Socket.IO; a resolution failure sends nothing and, while the session
+    /// is live, lands as a masked `Error` event, then returns `WsError::Resolve`.
+    pub async fn emit_from(
+        &self,
+        file: &RequestFile,
+        source: EmitSource,
+        vars: &VarContext,
+    ) -> Result<u64, WsError> {
+        if self.file.kind() != RequestKind::SocketIo || file.kind() != RequestKind::SocketIo {
             return Err(WsError::NotSocketIo);
         }
-        let outgoing = sio_emit(&self.file, vars, &source).map_err(|e| self.unresolved(e, vars))?;
+        let outgoing = sio_emit(file, vars, &source).map_err(|e| self.unresolved(e, file, vars))?;
         self.ask(|reply| Command::Emit { outgoing, reply }).await
     }
 
@@ -348,17 +362,18 @@ impl WsSession {
     ) -> Result<u64, WsError> {
         match resolved {
             Ok(message) => self.send(message).await,
-            Err(e) => Err(self.unresolved(e, vars)),
+            Err(e) => Err(self.unresolved(e, &self.file, vars)),
         }
     }
 
-    /// The error for a message that failed to resolve: `Closed` once the session is, else the
-    /// hinted resolution error, also recorded as an `Error` event so `Closed` stays last.
-    fn unresolved(&self, e: ResolveError, vars: &VarContext) -> WsError {
+    /// The error for a message of `file` that failed to resolve: `Closed` once the session is, else
+    /// the resolution error hinted against `file`, also recorded as an `Error` event so `Closed`
+    /// stays last.
+    fn unresolved(&self, e: ResolveError, file: &RequestFile, vars: &VarContext) -> WsError {
         if self.state() == WsState::Closed {
             return WsError::Closed;
         }
-        let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
+        let e = e.with_hint(|name| vars.undefined_hint(file, name));
         self.shared
             .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
         WsError::Resolve(e)
