@@ -2040,6 +2040,9 @@ impl RequestEditor {
         if RequestFormat::detect(text).is_none() {
             return false;
         }
+        if !takes_pasted_request(self.kind(cx)) {
+            return false;
+        }
         // A recognised paste is taken even when it fails to parse, so a broken command never
         // lands in the URL; it reports at once, since there is nothing to replace.
         let parsed = match parse_request(None, text) {
@@ -2902,6 +2905,12 @@ impl RequestEditor {
             s.load_phases(&view.scripts, &phases, window, cx)
         });
     }
+}
+
+// Whether a pasted curl command or payload can become a request of `kind`. Only HTTP and GraphQL
+// files hold the method, headers and body an import writes; other kinds keep the paste as text.
+fn takes_pasted_request(kind: RequestKind) -> bool {
+    matches!(kind, RequestKind::Http | RequestKind::Graphql)
 }
 
 // Whether `view` is a stdio MCP item, whose URL bar holds its command.

@@ -787,6 +787,7 @@ mod update_prepare;
 mod update_restart;
 mod updates;
 mod url_paste;
+mod url_paste_kinds;
 mod url_row;
 mod var_body;
 mod var_complete;
