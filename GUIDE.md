@@ -1157,8 +1157,9 @@ one (2000 by default), `--max-time S` of listening once the emits are done (30
 by default), a server disconnect, or Ctrl+C, which exits 130. `--follow` works
 as it does for `ws`. While an ack is still awaited the idle stop waits, so a
 slow ack within its timeout still arrives. An ack that times out, or one still
-awaited when the connection stops for any reason, is a failure and exits 2, so
-an `--ack-timeout` longer than `--max-time` always ends unanswered.
+awaited when the connection stops for any reason, is a failure and exits 2. An
+ack still awaited when `--max-time` ends the run is reported unanswered (exit 2);
+one that arrives before then still passes.
 
 Each event is one line on stdout: the local time, a marker and the text. `*`
 is a connection event (connected to a namespace, disconnected with its
@@ -1905,8 +1906,8 @@ in the sidebar, but the app cannot open them in a tab or send them yet: opening
 one says so, the app's runner skips it with a note, and the file is kept as it is.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
-collection, and `apinata mcp-call` calls MCP servers. `apinata socketio` connects to Socket.IO
-requests.
+collection, and `apinata mcp-call` calls MCP servers. `apinata socketio` connects
+to Socket.IO requests.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after

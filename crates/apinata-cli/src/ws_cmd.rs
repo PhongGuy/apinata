@@ -130,7 +130,6 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         args.no_keychain,
         &args.network,
     )?;
-    let file = &file;
     let word = apinata_core::shell_word(&args.path.to_string_lossy());
     if file.kind() == RequestKind::SocketIo {
         return Err((
@@ -169,7 +168,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
             ),
         ));
     }
-    let chosen = chosen_messages(file, args).map_err(usage)?;
+    let chosen = chosen_messages(&file, args).map_err(usage)?;
     // Scripts and tests are saved with the item but only HTTP requests run them; say so once.
     let phases = [
         ScriptPhase::PreRequest,
@@ -182,7 +181,7 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     {
         eprintln!("note: scripts and tests do not run on WebSocket requests");
     }
-    let ws_target = prepare_ws(file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    let ws_target = prepare_ws(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     runtime.block_on(async {
@@ -216,22 +215,11 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
         };
         let mut printer = Printer::new(args.json);
         let sink = |b: &_| printer.batch(b);
+        let stops = stops(args.count, args.idle, args.max_time, args.follow);
         let end = if sent_all {
-            session
-                .collect(
-                    stops(args.count, args.idle, args.max_time, args.follow),
-                    sink,
-                    &mut interrupted,
-                )
-                .await
+            session.collect(stops, sink, &mut interrupted).await
         } else {
-            session
-                .collect(
-                    stops(args.count, args.idle, args.max_time, args.follow),
-                    sink,
-                    std::future::ready(()),
-                )
-                .await
+            session.collect(stops, sink, std::future::ready(())).await
         };
         eprintln!(
             "ended: {} ({} received)",

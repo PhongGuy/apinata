@@ -41,8 +41,9 @@ pub struct SioArgs {
     /// Emit none of the saved messages.
     #[arg(long)]
     pub no_messages: bool,
-    /// Emit this event after the saved messages; repeatable. ARGS is a JSON array, `[]` when
-    /// left out. Every --emit goes in the order given, then every --emit-ack.
+    /// Emit this event after the saved messages; repeatable. The value splits at the first
+    /// `=`, so event names cannot contain one. ARGS is a JSON array, `[]` when left out.
+    /// Every --emit goes in the order given, then every --emit-ack.
     #[arg(long = "emit", value_name = "EVENT[=ARGS]")]
     pub emit: Vec<String>,
     /// Emit this event and wait for the server's ack; repeatable. ARGS is a JSON array, `[]`

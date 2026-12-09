@@ -32,8 +32,8 @@ source under MIT or Apache-2.0.
   in the sidebar, but cannot be opened in a tab yet. `apinata grpc` calls gRPC
   methods from the command line, `apinata run` runs gRPC requests with the rest of a
   collection, `grpc_call` calls them from an AI assistant, and `apinata socketio`
-  connects to Socket.IO requests. On Linux and macOS, a URL such as `http://unix:/var/run/docker.sock:/info`
-  sends over a Unix socket. HTML responses can be previewed, with secret values
+  connects to Socket.IO requests. On Linux and macOS, a URL such as
+  `http://unix:/var/run/docker.sock:/info` sends over a Unix socket. HTML responses can be previewed, with secret values
   masked, and the body, script and docs editors offer Vim, Emacs and Sublime
   key maps.
 
@@ -218,7 +218,8 @@ apinata import collection openapi.yaml --into ./collections
 ```
 
 Connect a saved WebSocket or Socket.IO request, send its messages and print
-what arrives, or record an app's traffic through a local proxy and import it as a collection:
+what arrives, or record an app's traffic through a local proxy and import it as a
+collection:
 
 ```sh
 apinata ws ./my-api/chat.yml --env staging --follow

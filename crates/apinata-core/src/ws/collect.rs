@@ -74,7 +74,8 @@ pub enum WsEnd {
 impl WsSession {
     /// Hands `sink` every batch from seq 0 on until a stop, `cancel` resolving, or a `Closed`
     /// event (`WsEnd::Closed` with its code, reason and side). On any other end it closes the
-    /// session politely, then hands `sink` only the remaining `Closed` and `Error` events.
+    /// session politely, then hands `sink` only the remaining `Closed`, `Error`, `AckTimedOut` and
+    /// `AckUnanswered` events.
     pub async fn collect(
         &self,
         stops: WsStops,
@@ -190,7 +191,8 @@ impl WsSession {
         };
         if !matches!(end, WsEnd::Closed { .. }) {
             self.close().await;
-            // Only why the session ended matters now, plus any ack outcome, ending at its Closed event.
+            // Only why the session ended matters now, plus any ack outcome, ending at its Closed
+            // event.
             let mut tail = self.events_since(next);
             tail.events.retain(|e| {
                 matches!(
