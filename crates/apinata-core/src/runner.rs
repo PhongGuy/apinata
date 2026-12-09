@@ -10,7 +10,7 @@ use crate::execute::{ExecError, Executor, SendTag};
 use crate::grpc::event::grpc_status_name;
 use crate::grpc::session::{GrpcError, GrpcOptions, GrpcSession};
 use crate::grpc::source::{ProtobufConfig, SchemaSource};
-use crate::grpc::target::{prepare_grpc, prepare_grpc_connection};
+use crate::grpc::target::{GrpcTarget, prepare_grpc, prepare_grpc_connection};
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
@@ -546,12 +546,16 @@ fn find<'c>(folder: &'c Folder, path: &Path) -> Option<Vec<&'c RequestFile>> {
 /// A check on each resolved request just before it is sent; `Some` refuses it with that message.
 pub(crate) type Guard = Arc<dyn Fn(&ResolvedRequest) -> Option<String> + Send + Sync>;
 
+/// A check on each gRPC target before it is reached; `Some` refuses the item with that message.
+pub(crate) type GrpcGuard = Arc<dyn Fn(&GrpcTarget) -> Option<String> + Send + Sync>;
+
 /// How a run behaves.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct RunOptions {
     bail: bool,
     guard: Option<Guard>,
+    grpc_guard: Option<GrpcGuard>,
     scripts: ScriptOptions,
     mode: ExecutionMode,
     authorize: AuthorizeOptions,
@@ -636,6 +640,7 @@ impl fmt::Debug for RunOptions {
         f.debug_struct("RunOptions")
             .field("bail", &self.bail)
             .field("guard", &self.guard.is_some())
+            .field("grpc_guard", &self.grpc_guard.is_some())
             .field("scripts", &self.scripts)
             .field("mode", &self.mode)
             .field("authorize", &self.authorize)
@@ -753,6 +758,19 @@ impl RunOptions {
         guard: Arc<dyn Fn(&ResolvedRequest) -> Option<String> + Send + Sync>,
     ) -> RunOptions {
         self.guard = Some(guard);
+        self
+    }
+
+    /// Check each gRPC item's connection target before its schema is loaded, and its call
+    /// target before the call starts. Returning a message refuses it: the item errors with
+    /// [`RunError::Refused`] and nothing is sent. A run with a `guard` and no `grpc_guard`
+    /// refuses every gRPC item.
+    #[allow(clippy::type_complexity)]
+    pub fn grpc_guard(
+        mut self,
+        guard: Arc<dyn Fn(&GrpcTarget) -> Option<String> + Send + Sync>,
+    ) -> RunOptions {
+        self.grpc_guard = Some(guard);
         self
     }
 
@@ -1926,8 +1944,9 @@ async fn send_grpc(
     protobuf: &ProtobufConfig,
 ) -> RequestResult {
     let mut result = RequestResult::new(path, request, Outcome::Errored);
-    // The guard judges a resolved HTTP request, which a gRPC call never has, so it fails closed.
-    if opts.guard.is_some() {
+    // The guard judges a resolved HTTP request, which a gRPC call never has, so a run that
+    // guards its sends without a gRPC check fails closed.
+    if opts.guard.is_some() && opts.grpc_guard.is_none() {
         result.error = Some(RunError::Refused {
             message:
                 "gRPC requests cannot be checked by this run's guard, so this one was not sent"
@@ -2011,6 +2030,14 @@ struct GrpcStarted {
     began: Instant,
 }
 
+/// Run the gRPC guard, if any, on `target`; a message becomes a refusal.
+fn check_grpc_target(opts: &RunOptions, target: &GrpcTarget) -> Result<(), Option<RunError>> {
+    match opts.grpc_guard.as_ref().and_then(|guard| guard(target)) {
+        Some(message) => Err(Some(RunError::Refused { message })),
+        None => Ok(()),
+    }
+}
+
 /// Makes the token ready, loads the schema, chooses the saved messages and starts the call, so
 /// a choice that fails sends nothing. `Err(None)` means the run was cancelled first.
 async fn start_grpc(
@@ -2037,6 +2064,8 @@ async fn start_grpc(
         }));
     }
     let connection = prepare_grpc_connection(request, ctx).map_err(resolve)?;
+    // Judge the connection before any proto loads or reflection reaches the server.
+    check_grpc_target(opts, &connection)?;
     let mask = Redactor::new(&connection.hidden_values());
     let schema_failed = |e: crate::GrpcSchemaError| match e {
         crate::GrpcSchemaError::Refused(e) => RunError::Exec(e),
@@ -2064,6 +2093,8 @@ async fn start_grpc(
                 .to_owned(),
         }));
     }
+    // The call target is judged again: its metadata may differ from the connection's.
+    check_grpc_target(opts, &target)?;
     let hidden = target.hidden_values();
     // The lower of the run-wide timeout and the stream time limit bounds the whole call.
     let stream_limit = (opts.stream.as_ref()).and_then(|s| s.limits.max_duration);
@@ -2187,6 +2218,7 @@ impl Nesting {
         let opts = RunOptions {
             bail: false,
             guard: opts.guard.clone(),
+            grpc_guard: None,
             scripts: opts.scripts.clone(),
             mode: opts.mode,
             authorize: opts.authorize.clone(),
