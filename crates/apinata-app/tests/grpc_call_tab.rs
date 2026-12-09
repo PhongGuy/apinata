@@ -300,3 +300,43 @@ fn a_reflected_server_stream_shows_every_reply(cx: &mut TestAppContext) {
             .any(|p| p == crate::common::reflection_server::V1)
     );
 }
+
+// The send slot's tooltip says what a click does, as its label does.
+fn slot_tip(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Option<String> {
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, _| {
+        w.try_find(id)
+            .and_then(|e| e.description().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_stream_tabs_start_button_is_named_start_in_its_tooltip(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab) = setup(cx, "bidi.yml");
+    assert_eq!(slot_tip(cx, &s, "grpc-start").as_deref(), Some("Start"));
+}
+
+#[gpui_kit::test]
+fn a_unary_tabs_send_button_keeps_send_in_its_tooltip(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab) = setup(cx, "unary.yml");
+    assert_eq!(slot_tip(cx, &s, "grpc-send").as_deref(), Some("Send"));
+}
+
+#[gpui_kit::test]
+fn a_failed_start_shows_a_row_in_the_log(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = echo_collection("grpc://127.0.0.1:1");
+    let s = started(cx, &col);
+    let tab =
+        s.ws.update(cx, |w, cx| {
+            w.open_item(&s.root, ip("reflect.yml"), true, cx)
+        })
+        .expect("opens");
+    frame(cx, s.win);
+    let m = call(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| matches!(phase(cx, &m), GrpcCallPhase::Failed(_)));
+    frame(cx, s.win);
+    assert!(shown(cx, s.win, ("grpc-row", 0usize)));
+}
