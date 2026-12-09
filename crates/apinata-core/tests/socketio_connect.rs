@@ -204,24 +204,60 @@ async fn hostile_handshakes_fail_with_a_named_reason() {
 
 #[tokio::test]
 async fn a_hidden_value_across_the_handshake_cut_leaves_no_prefix() {
-    // The auth token sits across byte 64 of the echoed text, where the error cuts it.
-    let token = "zq7Kp3VwX9mR2tLs8nYb";
-    let pad = "x".repeat(50);
+    // The auth token sits across byte 64 of the echoed text, where the error cuts it; the
+    // cut lands 1, 4 and 10 characters in, and no character of it may show.
+    let token = "Qq7Kp3VwX9mR2tLs8nYb";
     let open = open_packet(25_000, 20_000);
-    let cases = vec![
-        vec![Step::Text(format!("42[\"{pad}{token}\"]"))],
-        vec![
-            Step::Text(open),
-            Step::Expect("40"),
-            Step::Text(format!("40/{pad}{token},{{\"sid\":\"p\"}}")),
-        ],
-    ];
-    for steps in cases {
-        let peer = sio_peer(None, steps).await;
-        let it = chat_item(&peer.http(), token);
-        let text = message(connect(&it).await.expect_err("refused"));
-        assert!(!text.contains(&token[..4]), "{text:?}");
+    for kept in [1, 4, 10] {
+        // The open-packet error echoes `42["` first; the namespace error echoes `/` first.
+        let cases = vec![
+            vec![Step::Text(format!(
+                "42[\"{}{token}\"]",
+                "x".repeat(60 - kept)
+            ))],
+            vec![
+                Step::Text(open.clone()),
+                Step::Expect("40"),
+                Step::Text(format!(
+                    "40/{}{token},{{\"sid\":\"p\"}}",
+                    "x".repeat(63 - kept)
+                )),
+            ],
+        ];
+        for steps in cases {
+            let peer = sio_peer(None, steps).await;
+            let it = chat_item(&peer.http(), token);
+            let text = message(connect(&it).await.expect_err("refused"));
+            assert!(text.contains("xxx"), "{kept}: {text:?}");
+            assert!(!text.contains(&token[..1]), "{kept}: {text:?}");
+        }
     }
+}
+
+#[tokio::test]
+async fn pings_and_noops_during_the_namespace_connect_are_handled() {
+    let steps = vec![
+        Step::Text(open_packet(25_000, 20_000)),
+        Step::Expect("40"),
+        Step::Text("6".to_owned()),
+        Step::Text("2".to_owned()),
+        Step::Expect("3"),
+        Step::Text("40/chat,{\"sid\":\"p\"}".to_owned()),
+    ];
+    let peer = sio_peer(None, steps).await;
+    let it = chat_item(&peer.http(), "t");
+    let s = connect(&it).await.expect("connects");
+    let events = until(&s, |e| e.len() >= 3).await;
+    assert!(
+        matches!(&events[2].kind, WsEventKind::Connected { sid } if sid == "p"),
+        "{events:?}"
+    );
+    assert_eq!(s.state(), WsState::Open);
+    let lines = peer.seen.until(|l| l.iter().any(|x| x == "recv: 3")).await;
+    let pong = lines.iter().position(|x| x == "recv: 3");
+    let connect_at = lines.iter().position(|x| x.starts_with("recv: 40"));
+    assert!(connect_at.is_some() && connect_at < pong, "{lines:?}");
+    bounded(s.close()).await;
 }
 
 #[tokio::test]
