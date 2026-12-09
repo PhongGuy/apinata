@@ -252,12 +252,19 @@ pub(crate) struct RunItem {
 /// How a gRPC item's call went; absent for every other kind and for a call that never started.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct GrpcRunDoc {
+    /// The method as `/package.Service/Method`.
     pub method: String,
+    /// The gRPC status code; absent when no trailers arrived.
     pub status: Option<i32>,
+    /// The status code's name, such as `OK` or `NOT_FOUND`.
     pub status_name: Option<String>,
+    /// The status message, with secret values masked.
     pub message: String,
+    /// Messages sent on the call.
     pub sent: u64,
+    /// Reply messages received.
     pub received: u64,
+    /// Milliseconds from the call's start to its end.
     pub duration_ms: u64,
 }
 
