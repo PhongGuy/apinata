@@ -33,8 +33,11 @@ impl Printer {
         }
         for event in &batch.events {
             match event.kind {
-                WsEventKind::Received { .. } => self.received += 1,
-                WsEventKind::Error => self.errored = true,
+                WsEventKind::Received { .. } | WsEventKind::Event { .. } => self.received += 1,
+                WsEventKind::Error
+                | WsEventKind::ConnectError { .. }
+                | WsEventKind::AckTimedOut { .. }
+                | WsEventKind::AckUnanswered { .. } => self.errored = true,
                 _ => {}
             }
             if self.json {
@@ -49,7 +52,7 @@ impl Printer {
         self.received
     }
 
-    /// True once an `Error` event printed.
+    /// True once an `Error`, a refused connect or a missing ack printed.
     pub fn errored(&self) -> bool {
         self.errored
     }
@@ -137,6 +140,41 @@ fn text_line(event: &WsEvent) -> String {
         }
         WsEventKind::Received { .. } => format!("< {data}"),
         WsEventKind::Closed { code, reason, by } => closed(*code, reason, *by),
+        WsEventKind::Connected { .. } => format!("* connected {data}"),
+        WsEventKind::ConnectError { message } => format!("! connect error {}", escape(message)),
+        WsEventKind::Emitted {
+            title,
+            event,
+            ack_id,
+        } => {
+            let mut line = match shown_title(title.as_deref()) {
+                Some(t) => format!("> [{}] {} {data}", escape(t), event_name(event)),
+                None => format!("> {} {data}", event_name(event)),
+            };
+            if let Some(id) = ack_id {
+                line.push_str(&format!(" (ack {id})"));
+            }
+            line
+        }
+        WsEventKind::Event {
+            event,
+            ack_requested,
+            ..
+        } => {
+            let asked = if *ack_requested {
+                " (ack requested)"
+            } else {
+                ""
+            };
+            format!("< {} {data}{asked}", event_name(event))
+        }
+        WsEventKind::Ack { id, .. } => format!("< ack {id} {data}"),
+        WsEventKind::AckTimedOut { id, .. } => format!("! ack {id} timed out: {data}"),
+        WsEventKind::AckUnanswered { id, .. } => format!("! ack {id} unanswered: {data}"),
+        WsEventKind::Disconnected { reason } => match data.as_str() {
+            "" => format!("* disconnected {}", reason.as_str()),
+            d => format!("* disconnected {}: {d}", reason.as_str()),
+        },
         _ => format!("! {data}"),
     };
     let cut = if event.truncated {
@@ -145,6 +183,11 @@ fn text_line(event: &WsEvent) -> String {
         String::new()
     };
     format!("{} {body}{cut}", stamp(event.at.into()))
+}
+
+/// A Socket.IO event name, JSON-quoted so spaces and control characters stay unambiguous.
+fn event_name(event: &str) -> String {
+    escape(&serde_json::Value::from(event).to_string())
 }
 
 /// A sent message's title, with an empty one treated as untitled in both output forms.
