@@ -96,14 +96,15 @@ const SECRET: &str = "Sio-S3cret-77";
 
 #[gpui_kit::test]
 fn secrets_stay_out_of_failures_and_the_log(cx: &mut TestAppContext) {
-    // A closed port: bind, read the port, let the listener go.
+    // A closed port: bind, read the port, let the listener go. The secret also sits in the
+    // Engine.IO path, which core keeps in the failure's URL, so only the app's mask hides it.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let unreachable = format!(
-        "info:\n  name: Far\n  type: socketio\n  seq: 1\n\nsocketio:\n  url: \"http://127.0.0.1:{port}/?k={{{{token}}}}\"\n  auth: inherit\n"
+        "info:\n  name: Far\n  type: socketio\n  seq: 1\n\nsocketio:\n  url: \"http://127.0.0.1:{port}/?k={{{{token}}}}\"\n  path: \"/{{{{token}}}}/\"\n  auth: inherit\n"
     );
     let bad_auth = "info:\n  name: Bad\n  type: socketio\n  seq: 2\n\nsocketio:\n  url: \"http://127.0.0.1:9\"\n  auth: inherit\n  connectAuth: '[\"{{token}}\"]'\n";
     let col = write_tree(&[
