@@ -125,3 +125,85 @@ fn closing_the_tab_kills_the_child(cx: &mut TestAppContext) {
     #[cfg(not(target_os = "linux"))]
     let _ = pid;
 }
+
+// The collection's Script trust settings in a window of their own, for clicking its button.
+fn settings_window(
+    cx: &mut TestAppContext,
+    l: &crate::mcp_launch_connect::Local,
+) -> (
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<ScriptSettingsView>,
+) {
+    crate::support::init(cx);
+    let trust = l.s.files.path().join("script-trust.json");
+    let root = l.s.root.clone();
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| ScriptSettingsView::new(trust, root, cx))
+            })
+        })
+        .unwrap();
+    frame(cx, win);
+    (win, view)
+}
+
+fn click_forget(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle) {
+    cx.update_window(win, |_, w, cx| w.click("forget-launches", cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn cancelling_the_forget_question_keeps_every_approval(cx: &mut TestAppContext) {
+    let l = local(cx, |_| {});
+    open_always(cx, &l);
+    let pid = marker_pid(&l.marker()).expect("started");
+    let (win, view) = settings_window(cx, &l);
+    click_forget(cx, win);
+    assert!(confirm_open(cx), "forgetting did not ask first");
+    answer_confirm(cx, "confirm-cancel");
+    crate::mcp_launch_connect::settle_real(cx);
+    assert_eq!(
+        phase(cx, &l.model),
+        McpPhase::Open,
+        "a cancel closed the session"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(pid_alive(pid), "a cancel killed the child");
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
+    assert_eq!(
+        view.read_with(cx, |v, _| v.notice().map(str::to_owned)),
+        None
+    );
+    // The approval survives: a reconnect starts without asking.
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| phase(cx, &l.model) == McpPhase::Closed);
+    connect(cx, &l);
+    crate::mcp_launch_connect::wait_open(cx, &l);
+    assert!(
+        !asked(cx, &l),
+        "a cancelled forget still forgot the approval"
+    );
+}
+
+#[gpui_kit::test]
+fn confirming_the_forget_closes_the_session_and_says_how_many(cx: &mut TestAppContext) {
+    let l = local(cx, |_| {});
+    open_always(cx, &l);
+    let (win, view) = settings_window(cx, &l);
+    click_forget(cx, win);
+    answer_confirm(cx, "confirm-forget");
+    wait_real(cx, |cx| {
+        matches!(phase(cx, &l.model), McpPhase::Closed | McpPhase::Idle)
+    });
+    assert_eq!(
+        view.read_with(cx, |v, _| v.notice().map(str::to_owned))
+            .as_deref(),
+        Some("Approved commands forgotten. 1 open session closed.")
+    );
+    connect(cx, &l);
+    wait_real(cx, |cx| asked(cx, &l));
+    answer(cx, &l, CANCEL);
+}
