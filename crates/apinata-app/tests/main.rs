@@ -692,6 +692,7 @@ mod sidebar_trash_tabs;
 mod sidebar_tree_details;
 mod sidebar_tree_undo;
 mod sidebar_unsupported;
+mod sio_connect;
 mod sio_edits;
 mod snapshot;
 mod snapshot_cost;
