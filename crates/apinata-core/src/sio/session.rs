@@ -1515,7 +1515,7 @@ mod tests {
         );
         assert_eq!(bounded(stalled).await.expect("task"), Err(WsError::Closed));
         let events = s.events_since(0).events;
-        let [.., why, last] = events.as_slice() else {
+        let [.., why, _] = events.as_slice() else {
             panic!("{events:?}")
         };
         assert_eq!(
