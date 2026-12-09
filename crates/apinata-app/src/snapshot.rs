@@ -181,6 +181,9 @@ pub struct RequestView {
     pub mcp: Option<McpView>,
     /// The method, proto file and messages of a gRPC request; `None` for other kinds.
     pub grpc: Option<GrpcView>,
+    /// Namespace, path, connect auth, settings and events of a Socket.IO request; `None` for
+    /// other kinds.
+    pub sio: Option<SioView>,
 }
 
 /// The WebSocket-only parts of a request, as the editor shows them.
@@ -213,6 +216,17 @@ pub struct GrpcView {
     pub messages: Vec<GrpcMessage>,
     /// Whether the item holds scripts or assertions, which a gRPC call does not run.
     pub runs_nothing: bool,
+}
+
+/// The Socket.IO-only parts of a request, as the editor shows them.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs)]
+pub struct SioView {
+    pub namespace: String,
+    pub path: String,
+    pub connect_auth: Option<String>,
+    pub settings: apinata_core::SioSettings,
+    pub messages: Vec<apinata_core::SioMessage>,
 }
 
 /// The code of each script phase, as the file holds it.
@@ -740,7 +754,6 @@ impl Walk<'_> {
 /// The unsupported kind `request` lists as, or `None` when the app opens it.
 fn unopenable(request: &RequestFile) -> Option<Unsupported> {
     match request.kind() {
-        RequestKind::SocketIo => Some(Unsupported::SocketIo),
         // An MCP item opens once its transport is one the app can connect over.
         RequestKind::Mcp if request.mcp_transport().is_none() => Some(Unsupported::Mcp),
         _ => None,
@@ -819,6 +832,13 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
                 .iter()
                 .any(|code| !code.trim().is_empty()),
     });
+    let sio = (r.kind() == RequestKind::SocketIo).then(|| SioView {
+        namespace: r.sio_namespace(),
+        path: r.sio_path(),
+        connect_auth: r.sio_connect_auth(),
+        settings: r.sio_settings(),
+        messages: r.sio_messages(),
+    });
     RequestView {
         name: r.name().to_owned(),
         kind: r.kind(),
@@ -851,6 +871,7 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         ws,
         mcp,
         grpc,
+        sio,
     }
 }
 

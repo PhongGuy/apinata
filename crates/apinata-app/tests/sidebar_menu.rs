@@ -53,6 +53,7 @@ fn entries_follow_the_row_kind() {
             E::NewGraphqlRequest,
             E::NewMcpRequest,
             E::NewGrpcRequest,
+            E::NewSocketIoRequest,
             E::NewFolder,
             E::PasteItem,
             E::SortByName,
@@ -80,6 +81,7 @@ fn entries_follow_the_row_kind() {
             E::NewGraphqlRequest,
             E::NewMcpRequest,
             E::NewGrpcRequest,
+            E::NewSocketIoRequest,
             E::NewFolder,
             E::CloneItem,
             E::CopyItem,
@@ -137,7 +139,7 @@ fn entries_follow_the_row_kind() {
     );
     for kind in [NodeKind::Collection, NodeKind::Folder, NodeKind::Request] {
         for e in menu_entries(kind) {
-            // Postman, OpenAPI, HTML, GraphQL, MCP and gRPC are product, format or protocol names,
+            // Postman, OpenAPI, HTML, GraphQL, MCP, gRPC and Socket.IO are product, format or protocol names,
             // so they keep their capitals.
             let rest: String = e
                 .label()
@@ -147,6 +149,7 @@ fn entries_follow_the_row_kind() {
                 .replace("GraphQL", "graphql")
                 .replace("MCP", "mcp")
                 .replace("gRPC", "grpc")
+                .replace("Socket.IO", "socket.io")
                 .chars()
                 .skip(1)
                 .collect();
@@ -278,7 +281,7 @@ fn a_create_under_a_filter_clears_it_and_renames_at_once(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn delete_asks_first_for_folders_and_opaque_items(cx: &mut TestAppContext) {
     let mut files = sidebar_files();
-    files.push(("rpc.yml", CHATTER.to_string()));
+    files.push(("rpc.yml", ODD_MCP.to_string()));
     let h = open_sidebar_with(cx, files);
     choose(cx, &h, "users", NodeKind::Folder, MenuEntry::Delete);
     assert!(confirm_open(cx));
@@ -544,4 +547,31 @@ fn new_grpc_request_opens_a_grpc_draft(cx: &mut TestAppContext) {
         [apinata_core::GrpcMessage::new("message 1", "{}")]
     );
     assert_eq!(MenuEntry::NewGrpcRequest.label(), "New gRPC request");
+}
+
+#[gpui_kit::test]
+fn new_socketio_request_opens_a_socketio_draft(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    choose(
+        cx,
+        &h,
+        "",
+        NodeKind::Collection,
+        MenuEntry::NewSocketIoRequest,
+    );
+    let tabs = tab_names(cx, &h.ws);
+    let [draft] = tabs.as_slice() else {
+        panic!("{tabs:?}")
+    };
+    assert_eq!(ip(draft).parent(), Some(ItemPath::root()));
+    let view = view_of(cx, &h.ws, &h.root, draft);
+    assert_eq!(view.kind, apinata_core::RequestKind::SocketIo);
+    assert!(view.draft);
+    let sio = view.sio.as_ref().expect("a Socket.IO view");
+    assert_eq!(sio.namespace, "/");
+    assert!(sio.messages.is_empty());
+    assert_eq!(
+        MenuEntry::NewSocketIoRequest.label(),
+        "New Socket.IO request"
+    );
 }

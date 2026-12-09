@@ -62,6 +62,7 @@ fn the_collection_menu_is_split_into_groups(cx: &mut TestAppContext) {
                 "New GraphQL request",
                 "New MCP request",
                 "New gRPC request",
+                "New Socket.IO request",
                 "New folder"
             ]),
             some(&["Paste", "Sort by name"]),

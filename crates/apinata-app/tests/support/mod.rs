@@ -256,8 +256,9 @@ pub fn sio_serve(cx: &mut gpui_kit::TestAppContext) -> crate::common::sio_server
     handle.block_on(crate::common::sio_server::sio_server())
 }
 
-/// A Socket.IO item, which the app lists as an opaque row.
-pub const CHATTER: &str = "info:\n  name: Chatter\n  type: socketio\n  seq: 3\n";
+/// An MCP item whose transport the app does not know, which the app lists as an opaque row.
+pub const ODD_MCP: &str =
+    "info:\n  name: Chatter\n  type: mcp\n  seq: 3\n\nmcp:\n  transport: smtp\n  command: node\n";
 
 pub fn sidebar_files() -> Vec<(&'static str, String)> {
     vec![
@@ -2123,7 +2124,7 @@ pub fn multi_files() -> Vec<(&'static str, String)> {
         ("d.yml", request("D", "http://x/d")),
         ("f/folder.yml", folder("F")),
         ("f/x.yml", request("X", "http://x/x")),
-        ("w.yml", CHATTER.to_string()),
+        ("w.yml", ODD_MCP.to_string()),
     ]
 }
 

@@ -107,6 +107,60 @@ fn settings_write_both_keys_and_keep_unknown_ones() {
 }
 
 #[test]
+fn changing_the_ack_timeout_alone_leaves_an_absent_timeout_absent() {
+    let out = edited(BASE, |r| {
+        r.set_sio_settings(SioSettings::new(0, 2500))
+            .expect("settings")
+    });
+    assert_eq!(out, BASE.to_owned() + "\nsettings:\n  ackTimeout: 2500\n");
+    let with_ack = BASE.to_owned() + "\nsettings:\n  ackTimeout: 1500\n";
+    let out = edited(&with_ack, |r| {
+        r.set_sio_settings(SioSettings::new(0, 2500))
+            .expect("settings")
+    });
+    assert_eq!(out, BASE.to_owned() + "\nsettings:\n  ackTimeout: 2500\n");
+}
+
+// Undo sends the earlier settings back, so returning a key the file never had to its default
+// must leave the file as it was.
+#[test]
+fn setting_back_to_the_default_drops_a_key_the_file_never_had() {
+    let with_ack = BASE.to_owned() + "\nsettings:\n  ackTimeout: 1500\n";
+    for (text, there, back) in [
+        (
+            with_ack.as_str(),
+            SioSettings::new(5, 1500),
+            SioSettings::new(0, 1500),
+        ),
+        (BASE, SioSettings::new(0, 2500), SioSettings::new(0, 10000)),
+        (BASE, SioSettings::new(5, 2500), SioSettings::new(0, 10000)),
+    ] {
+        let (_d, mut r) = loaded(text);
+        r.set_sio_settings(there).expect("there");
+        r.set_sio_settings(back).expect("back");
+        assert!(!r.is_dirty(), "{there:?} then {back:?} on {text:?}");
+        let out = edited(text, |r| {
+            r.set_sio_settings(there).expect("there");
+            r.set_sio_settings(back).expect("back");
+        });
+        assert_eq!(out, text);
+    }
+}
+
+#[test]
+fn a_present_timeout_is_kept_when_only_the_ack_timeout_changes() {
+    let with_both = BASE.to_owned() + "\nsettings:\n  timeout: 0\n  ackTimeout: 1500\n";
+    let out = edited(&with_both, |r| {
+        r.set_sio_settings(SioSettings::new(0, 2500))
+            .expect("settings")
+    });
+    assert_eq!(
+        out,
+        BASE.to_owned() + "\nsettings:\n  timeout: 0\n  ackTimeout: 2500\n"
+    );
+}
+
+#[test]
 fn messages_are_a_list_in_the_fixed_entry_order_and_none_removes_it() {
     let mut hello = SioMessage::new("hello", "chat message", "[\"hi\", {\"room\": 1}]");
     hello.selected = true;

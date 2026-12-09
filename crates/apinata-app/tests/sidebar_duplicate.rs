@@ -124,12 +124,12 @@ fn duplicating_a_folder_copies_its_nested_folders_and_their_requests(cx: &mut Te
 #[gpui_kit::test]
 fn duplicate_on_an_opaque_row_copies_the_item(cx: &mut TestAppContext) {
     let mut files = sidebar_files();
-    files.push(("rpc.yml", CHATTER.to_string()));
+    files.push(("rpc.yml", ODD_MCP.to_string()));
     let h = open_sidebar_with(cx, files);
     duplicate(cx, h.win, "rpc.yml", NodeKind::Opaque);
     let text = std::fs::read_to_string(h.root.join("Chatter copy.yml")).unwrap();
     assert!(text.contains("name: Chatter copy\n"), "{text}");
-    assert!(text.contains("type: socketio\n"), "{text}");
+    assert!(text.contains("type: mcp\n"), "{text}");
     assert_eq!(
         h.view.read_with(cx, |s, cx| s.selected(cx)),
         Some((h.root.clone(), ip("Chatter copy.yml")))

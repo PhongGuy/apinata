@@ -191,6 +191,7 @@ fn the_menu_is_five_groups_named_by_the_registry() {
                 "New GraphQL request",
                 "New MCP request",
                 "New gRPC request",
+                "New Socket.IO request",
                 "Save",
                 "Save all",
                 "Generate code…",
@@ -240,7 +241,7 @@ fn separators_split_the_open_menu_into_its_groups(cx: &mut TestAppContext) {
     }
     want.resize(40, None);
     assert_eq!(rows, want);
-    assert_eq!(app_menu_index(&OpenCookies), Some(25));
+    assert_eq!(app_menu_index(&OpenCookies), Some(26));
 }
 
 // The four exports fold into one Export row, at the place the first of them held.
@@ -261,7 +262,7 @@ fn the_app_menu_folds_the_exports_into_one_row() {
             "Collection settings",
         ]
     );
-    assert_eq!(rows.iter().flatten().count(), 29);
+    assert_eq!(rows.iter().flatten().count(), 30);
     let export_row = app_menu_index(&ExportCollection).expect("in the app menu");
     let exports: [&dyn Action; 4] = [
         &ExportCollection,

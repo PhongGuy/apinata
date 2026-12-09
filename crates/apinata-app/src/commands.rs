@@ -21,10 +21,10 @@ use crate::export::ShowLastExportReport;
 use crate::history_palette::OpenHistory;
 use crate::keymap::{
     DIALOG_CONTEXT, DiscardChanges, FocusResponse, FocusUrl, NewGraphqlRequest, NewGrpcRequest,
-    NewMcpRequest, NewRequest, NextSection, OpenCollectionSettings, OpenEnvironmentSelector,
-    OpenEnvironments, PreviousSection, RedoActive, ResetZoom, RunCollection, RunFolder,
-    SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleOrientation, ToggleSidebar, ToggleTheme,
-    UndoActive, ZoomIn, ZoomOut,
+    NewMcpRequest, NewRequest, NewSocketIoRequest, NextSection, OpenCollectionSettings,
+    OpenEnvironmentSelector, OpenEnvironments, PreviousSection, RedoActive, ResetZoom,
+    RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleOrientation,
+    ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::palette::{GoToRequest, OpenCommandPalette, OpenRecent, PaletteGroup, SwitchTab};
 use crate::percent_codec::{PercentDecode, PercentEncode};
@@ -330,6 +330,13 @@ pub fn registry() -> Vec<Command> {
             "New gRPC request",
             Collection,
             shell(NewGrpcRequest),
+            &[],
+        ),
+        command(
+            "collection.new_socketio_request",
+            "New Socket.IO request",
+            Collection,
+            shell(NewSocketIoRequest),
             &[],
         ),
         command(
