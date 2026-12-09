@@ -437,16 +437,22 @@ fn call_metadata(
             continue;
         }
         let value = if name.ends_with("-bin") {
-            match BIN.decode(value) {
-                Ok(bytes) => GrpcMetadataValue::Binary(bytes),
-                Err(_) => return Err(ResolveError::GrpcBinaryMetadata { name }),
-            }
+            GrpcMetadataValue::Binary(binary_value(&name, value)?)
         } else {
             GrpcMetadataValue::Text(value.clone())
         };
         metadata.push(GrpcMetadata { name, value });
     }
     Ok((metadata, left_out))
+}
+
+/// The bytes a `-bin` entry `name` (lowercased) carries, decoded from `value` as base64 with or
+/// without padding; the one rule both the call and an editor's mark apply.
+pub(crate) fn binary_value(name: &str, value: &str) -> Result<Vec<u8>, ResolveError> {
+    BIN.decode(value)
+        .map_err(|_| ResolveError::GrpcBinaryMetadata {
+            name: name.to_owned(),
+        })
 }
 
 /// Whether the transport owns `name` (lowercased): the content type, `te`, every `grpc-`

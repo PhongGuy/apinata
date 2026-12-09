@@ -389,14 +389,55 @@ fn a_written_metadata_value_is_judged_by_the_rule_the_call_applies() {
         refusal("x-note", "a\u{1}b").as_deref(),
         Some("`x-note` is not valid gRPC metadata")
     );
-    // A `-bin` entry carries base64 of any bytes, so its text is not judged as ASCII metadata.
-    assert_eq!(refusal("x-sig-bin", "café"), None);
-    assert_eq!(refusal("X-Sig-BIN", "café"), None);
     // Placeholders are filled at send time, so only the literal text around them is judged,
     // and a name with a placeholder may resolve to a `-bin` one.
     assert_eq!(refusal("x-note", "{{city}}"), None);
     assert_eq!(refusal("x-note", "{{city}} é").as_deref(), Some(non_ascii));
     assert_eq!(refusal("x-{{a}}", "café"), None);
+}
+
+#[test]
+fn a_written_bin_value_is_judged_as_the_base64_the_call_decodes() {
+    let refusal = |name, value| grpc_metadata_value_refusal(name, value).map(|e| e.to_string());
+    let not_base64 = "`x-sig-bin` ends in -bin, so its value must be base64";
+    assert_eq!(refusal("x-sig-bin", "café").as_deref(), Some(not_base64));
+    assert_eq!(
+        refusal("X-Sig-BIN", "not base64!").as_deref(),
+        Some(not_base64)
+    );
+    assert_eq!(refusal("x-sig-bin", "AAECAw"), None);
+    assert_eq!(refusal("x-sig-bin", "AAECAw=="), None);
+    // Any placeholder makes the value unknowable until it resolves, so it is not judged.
+    assert_eq!(refusal("x-sig-bin", "{{sig}}"), None);
+    assert_eq!(refusal("x-sig-bin", "é{{sig}}"), None);
+}
+
+#[test]
+fn a_bin_value_is_refused_by_the_resolver_exactly_when_it_is_judged() {
+    for value in [
+        "AAECAw",
+        "AAECAw==",
+        "AAECAw=",
+        "AAEC=Aw",
+        "AA EC",
+        "not base64!",
+        "café",
+    ] {
+        let under = format!("  metadata:\n    - name: x-sig-bin\n      value: \"{value}\"\n");
+        let (_d, c, ctx) = open(
+            ROOT,
+            "grpc://127.0.0.1:9",
+            "/echo.Echo/Unary",
+            &under,
+            "",
+            ContextOptions::new(),
+        );
+        let resolved = prepare_grpc(request(&c, "g.yml"), &ctx)
+            .err()
+            .map(|e| e.to_string());
+        let judged = grpc_metadata_value_refusal("x-sig-bin", value).map(|e| e.to_string());
+        assert_eq!(resolved, judged, "{value}");
+    }
 }
 
 #[tokio::test]
