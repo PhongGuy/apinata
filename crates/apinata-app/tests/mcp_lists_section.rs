@@ -242,3 +242,49 @@ fn ctrl_enter_reads_on_resources_and_gets_on_prompts(cx: &mut TestAppContext) {
         })
     });
 }
+
+// A tool call holds the request slot: Read and Get stay locked, but keep their idle labels,
+// since neither a read nor a get is running.
+#[gpui_kit::test]
+fn a_tool_call_leaves_read_and_get_labelled_idle(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup_with(cx, Default::default());
+    let m = model(cx, &s, tab);
+    open_lists(cx, &s, &m);
+    m.update(cx, |m, cx| {
+        m.select_resource("file:///readme.md", cx);
+        m.select_prompt("summarise", cx);
+    });
+    let root = s.root.clone();
+    let started = m.update(cx, |m, cx| {
+        m.run_saved(&root, ip("tools.yml"), "slow", "{}", cx)
+    });
+    assert!(started, "the slow call starts");
+    show(cx, &s, tab, Section::Resources);
+    assert_eq!(label(cx, s.win, "mcp-read").as_deref(), Some("Read"));
+    show(cx, &s, tab, Section::Prompts);
+    assert_eq!(label(cx, s.win, "mcp-get").as_deref(), Some("Get"));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.in_flight().cloned()),
+        Some(McpSubject::Tool("slow".into()))
+    );
+    m.update(cx, |m, cx| m.disconnect(cx));
+}
+
+// A read names the resource it runs for, so only that resource's Read says Reading.
+#[gpui_kit::test]
+fn a_read_in_flight_names_its_resource(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup_with(cx, Default::default());
+    let m = model(cx, &s, tab);
+    open_lists(cx, &s, &m);
+    let subject = m.update(cx, |m, cx| {
+        m.select_resource("file:///readme.md", cx);
+        assert!(m.read_resource(cx), "the read starts");
+        m.in_flight().cloned()
+    });
+    assert_eq!(
+        subject,
+        Some(McpSubject::Resource("file:///readme.md".into()))
+    );
+    finished(cx, &m);
+    assert_eq!(m.read_with(cx, |m, _| m.in_flight().cloned()), None);
+}

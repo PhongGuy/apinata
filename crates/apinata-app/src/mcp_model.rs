@@ -158,7 +158,8 @@ pub struct McpModel {
     drafts: HashMap<String, String>,
     /// Argument text per prompt and argument name, as typed.
     prompt_drafts: HashMap<(String, String), String>,
-    calling: Option<Task<()>>,
+    /// The request in flight and what it is about, so only its own button reads as busy.
+    calling: Option<(McpSubject, Task<()>)>,
     last_call: Option<McpCallOutcome>,
     /// The window holding the open consent question, closed when the attempt is dropped.
     asking: Option<(AnyWindowHandle, Question)>,
@@ -338,6 +339,11 @@ impl McpModel {
         self.calling.is_some()
     }
 
+    /// What the request in flight is about.
+    pub fn in_flight(&self) -> Option<&McpSubject> {
+        self.calling.as_ref().map(|(subject, _)| subject)
+    }
+
     /// How the last call ended.
     pub fn last_call(&self) -> Option<&McpCallOutcome> {
         self.last_call.as_ref()
@@ -397,7 +403,8 @@ impl McpModel {
         let hidden = self.hidden.clone();
         let attempt = self.attempt;
         let root = root.to_path_buf();
-        self.calling = Some(cx.spawn(async move |this, cx| {
+        let subject = McpSubject::Tool(tool.clone());
+        let task = cx.spawn(async move |this, cx| {
             let call = CallJob {
                 root,
                 item,
@@ -410,7 +417,8 @@ impl McpModel {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
-        }));
+        });
+        self.calling = Some((subject, task));
         cx.notify();
         true
     }
@@ -435,7 +443,8 @@ impl McpModel {
         let attempt = self.attempt;
         let target = uri.clone();
         let work = tokio_bridge::spawn(cx, async move { session.read_resource(&target).await });
-        self.calling = Some(cx.spawn(async move |this, cx| {
+        let busy = McpSubject::Resource(uri.clone());
+        let task = cx.spawn(async move |this, cx| {
             let subject = McpSubject::Resource(uri);
             let outcome = match work.await {
                 Ok(Ok(content)) => McpCallOutcome::Done {
@@ -447,7 +456,8 @@ impl McpModel {
                 Err(e) => failed_outcome(subject, &e.to_string(), &secrets),
             };
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
-        }));
+        });
+        self.calling = Some((busy, task));
         cx.notify();
         true
     }
@@ -484,6 +494,7 @@ impl McpModel {
             self.finish_call(attempt, McpCallOutcome::Failed { subject, message }, cx);
             return true;
         }
+        let busy = McpSubject::Prompt(name.clone());
         let job = PromptJob {
             root: root.to_path_buf(),
             item,
@@ -492,12 +503,13 @@ impl McpModel {
             args,
             hidden: self.hidden.clone(),
         };
-        self.calling = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let Some(outcome) = run_prompt(&this, job, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
-        }));
+        });
+        self.calling = Some((busy, task));
         cx.notify();
         true
     }
@@ -508,7 +520,7 @@ impl McpModel {
             return;
         }
         // This runs inside the call task itself, so it is let finish rather than cancelled.
-        if let Some(task) = self.calling.take() {
+        if let Some((_, task)) = self.calling.take() {
             task.detach();
         }
         self.last_call = Some(outcome);
