@@ -422,11 +422,7 @@ impl WsModel {
                     self.phase = WsPhase::Open;
                 }
                 WsEventKind::ConnectError { message } => {
-                    let message = match &self.mask {
-                        Some(mask) => mask.redact(message),
-                        None => message.clone(),
-                    };
-                    self.end = Some(SioEnd::Refused(message));
+                    self.end = Some(SioEnd::Refused(message.clone()));
                 }
                 WsEventKind::Disconnected { reason } => {
                     self.end = Some(SioEnd::Disconnected(*reason));
