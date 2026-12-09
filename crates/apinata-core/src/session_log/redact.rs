@@ -321,8 +321,8 @@ impl Redactor {
         merged
     }
 
-    // Every value found in `bytes` once their percent escapes are decoded, with `+` kept and
-    // then read as a space, so a value split into parts encoded apart, or mixing raw and
+    // Every value found in `bytes` only once their percent escapes are decoded, with `+` kept
+    // and then read as a space, so a value split into parts encoded apart, or mixing raw and
     // escaped characters, is masked from its first source byte to its last.
     fn percent_spans(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
         let mut spans = Vec::new();
@@ -333,7 +333,10 @@ impl Redactor {
             let folded = view.bytes.to_ascii_uppercase();
             for needle in &self.decoded {
                 for_each_match(&folded, needle, |start| {
-                    spans.push(view.to_source(start..start + needle.len()));
+                    let span = start..start + needle.len();
+                    if view.decodes(span.clone()) {
+                        spans.push(view.to_source(span));
+                    }
                     true
                 });
             }
@@ -1425,6 +1428,13 @@ mod tests {
     fn byte_spans_cover_a_value_a_url_builder_split_and_encoded() {
         let r = Redactor::new(&["a+b&c d"]);
         assert_eq!(r.byte_spans(b"?key=a%2Bb&c%20d&n=1"), vec![5..16]);
+    }
+
+    #[test]
+    fn escaped_spans_leave_out_a_plain_copy_beside_an_escape_or_a_plus() {
+        let mask = SecretMask::new(&["s3cr3t-value".to_owned()]);
+        assert!(mask.escaped_spans("a+b %41 s3cr3t-value").is_empty());
+        assert_eq!(mask.escaped_spans("a+b s3cr3t%2Dvalue"), vec![4..18]);
     }
 
     #[test]
