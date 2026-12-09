@@ -6,6 +6,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::execute::{ExecError, Executor};
+use crate::response::Response;
 use crate::ws::event::{WsDirection, WsEventKind};
 use crate::ws::session::{Shared, WsOptions, WsSession, spawn, ws_config};
 use crate::ws::target::WsTarget;
@@ -31,24 +32,7 @@ impl Executor {
         hidden.extend_from_slice(response.derived_credentials());
         shared.learn(&hidden);
 
-        shared.record_at(
-            at,
-            WsDirection::Info,
-            WsEventKind::Connecting,
-            target.url().to_owned(),
-            0,
-        );
-        let status = response.status();
-        let data = match response.status_text() {
-            "" => status.to_string(),
-            text => format!("{status} {text}"),
-        };
-        let kind = WsEventKind::Opened {
-            status,
-            headers: response.headers().to_vec(),
-            protocol: opened.protocol,
-        };
-        shared.record(WsDirection::Info, kind, data, 0);
+        record_opening(&shared, at, target.url(), &response, opened.protocol);
         Ok(spawn(
             ws,
             shared,
@@ -57,4 +41,33 @@ impl Executor {
             &options,
         ))
     }
+}
+
+/// Records a handshake's opening: `Connecting` (data: the shown `url`, stamped `at`, before the
+/// handshake) and `Opened` (data: "{status} {status text}", the reply's headers, `protocol`).
+pub(crate) fn record_opening(
+    shared: &Shared,
+    at: SystemTime,
+    url: &str,
+    response: &Response,
+    protocol: Option<String>,
+) {
+    shared.record_at(
+        at,
+        WsDirection::Info,
+        WsEventKind::Connecting,
+        url.to_owned(),
+        0,
+    );
+    let status = response.status();
+    let data = match response.status_text() {
+        "" => status.to_string(),
+        text => format!("{status} {text}"),
+    };
+    let kind = WsEventKind::Opened {
+        status,
+        headers: response.headers().to_vec(),
+        protocol,
+    };
+    shared.record(WsDirection::Info, kind, data, 0);
 }

@@ -156,6 +156,7 @@ tar.workspace = true
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server-auto", "tokio"] }
+socketioxide.workspace = true
 insta.workspace = true
 oas3.workspace = true
 minisign.workspace = true
