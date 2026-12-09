@@ -19,10 +19,10 @@ use crate::grpc_log::{grpc_expanded, grpc_row};
 use crate::log_feed::omitted_label;
 use crate::style;
 use crate::ui::SolidRing as _;
-use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header};
+use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header, log_change, splice_ends};
 
-/// Where the list last stood against the log: the attempt, the dropped count and the row count.
-type Synced = (u64, u64, usize);
+/// Where the list last stood against the log: the attempt and the log's `(appended, evicted)`.
+type Synced = (u64, (u64, u64));
 
 /// A gRPC tab's log pane over its [`GrpcCallModel`].
 pub struct GrpcLogView {
@@ -40,7 +40,11 @@ impl GrpcLogView {
         let synced = Self::position(&model, cx);
         // Rows are measured one by one because an expanded row is taller than the rest; the list
         // follows the newest row only while it already sits at the end.
-        let rows = ListState::new(synced.2, ListAlignment::Top, style::WS_LOG_OVERDRAW);
+        let rows = ListState::new(
+            model.read(cx).log().events().len(),
+            ListAlignment::Top,
+            style::WS_LOG_OVERDRAW,
+        );
         rows.set_follow_mode(FollowMode::Tail);
         let subs = vec![cx.observe(&model, |this, _, cx| {
             this.follow_log(cx);
@@ -57,24 +61,27 @@ impl GrpcLogView {
 
     fn position(model: &Entity<GrpcCallModel>, cx: &App) -> Synced {
         let m = model.read(cx);
-        (m.attempt(), m.log().dropped(), m.log().events().len())
+        (m.attempt(), (m.log().appended(), m.log().evicted()))
     }
 
-    // Within one call and with nothing evicted, the log only grows at its end, so new rows are
-    // spliced on and a reader scrolled up stays put. A new call, an eviction or Clear starts over.
+    // Within one call the log only grows at its end and loses rows at its front, so the list is
+    // spliced at both ends and a reader scrolled up stays put. A new call starts over.
     fn follow_log(&mut self, cx: &mut Context<Self>) {
         let now = Self::position(&self.model, cx);
         if now == self.synced {
             return;
         }
-        let (attempt, dropped, count) = self.synced;
-        if now.0 == attempt && now.1 == dropped && now.2 >= count {
-            self.rows.splice(count..count, now.2 - count);
+        let log = self.model.read(cx).log();
+        if now.0 == self.synced.0 {
+            let (gone, added) = log_change(self.synced.1, now.1);
+            splice_ends(&self.rows, gone, added);
         } else {
-            self.rows.reset(now.2);
-            let log = self.model.read(cx).log();
-            let kept: Vec<(u64, u64)> = log.events().map(|e| (now.0, e.seq)).collect();
-            Rc::make_mut(&mut self.expanded).retain(|k, _| kept.contains(k));
+            self.rows.reset(log.events().len());
+        }
+        // Rows that left the log take their expansion with them.
+        let first = log.events().next().map(|e| (now.0, e.seq));
+        if self.expanded.keys().any(|k| first.is_none_or(|f| *k < f)) {
+            Rc::make_mut(&mut self.expanded).retain(|k, _| first.is_some_and(|f| *k >= f));
         }
         self.synced = now;
     }

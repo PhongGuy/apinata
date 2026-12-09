@@ -124,18 +124,13 @@ impl WsLogView {
     fn follow_log(&mut self, cx: &mut Context<Self>) {
         let log = self.model.read(cx).log();
         let (appended, evicted) = (log.appended(), log.evicted());
-        let (was_appended, was_evicted) = self.synced;
+        let was_appended = self.synced.0;
         if (appended, evicted) == self.synced {
             return;
         }
-        let before = self.rows.item_count();
         let fresh = was_appended.max(evicted)..appended;
         let (gone, added) = match self.matches.as_mut() {
-            None => (
-                usize::try_from(evicted.min(was_appended).saturating_sub(was_evicted))
-                    .unwrap_or(before),
-                usize::try_from(fresh.end - fresh.start).unwrap_or(0),
-            ),
+            None => log_change(self.synced, (appended, evicted)),
             Some(matches) => {
                 let matches = Rc::make_mut(matches);
                 let kept = matches.len();
@@ -148,9 +143,7 @@ impl WsLogView {
                 (gone, matches.len() - kept)
             }
         };
-        let gone = gone.min(before);
-        self.rows.splice(0..gone, 0);
-        self.rows.splice(before - gone..before - gone, added);
+        splice_ends(&self.rows, gone, added);
         // Rows that left the log take their expansion with them; keys grow in log order.
         let first = log.entry(0).map(|(g, e)| (g, e.seq));
         if self.expanded.keys().any(|k| first.is_none_or(|f| *k < f)) {
@@ -433,6 +426,27 @@ impl Render for WsLogView {
                     .child(error)
             }))
     }
+}
+
+/// Rows that left the front and joined the end of a log between two of its `(appended,
+/// evicted)` counts, where Clear and the caps count as eviction.
+pub(crate) fn log_change(was: (u64, u64), now: (u64, u64)) -> (usize, usize) {
+    let ((was_appended, was_evicted), (appended, evicted)) = (was, now);
+    let gone = evicted.min(was_appended).saturating_sub(was_evicted);
+    let added = appended.saturating_sub(was_appended.max(evicted));
+    (
+        usize::try_from(gone).unwrap_or(usize::MAX),
+        usize::try_from(added).unwrap_or(0),
+    )
+}
+
+/// Drops `gone` rows from the list's front and adds `added` at its end, so a reader scrolled up
+/// stays on the row they were reading.
+pub(crate) fn splice_ends(rows: &ListState, gone: usize, added: usize) {
+    let before = rows.item_count();
+    let gone = gone.min(before);
+    rows.splice(0..gone, 0);
+    rows.splice(before - gone..before - gone, added);
 }
 
 /// The expanded text of `event`, cut to [`EXPANDED_CAP`] characters with a note saying so.

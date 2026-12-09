@@ -16,6 +16,8 @@ pub struct GrpcTabLog {
     bytes: usize,
     next_seq: u64,
     dropped: u64,
+    appended: u64,
+    evicted: u64,
     max_events: usize,
     max_bytes: usize,
 }
@@ -39,6 +41,8 @@ impl GrpcTabLog {
             bytes: 0,
             next_seq: 0,
             dropped: 0,
+            appended: 0,
+            evicted: 0,
             max_events,
             max_bytes,
         }
@@ -60,6 +64,7 @@ impl GrpcTabLog {
             self.next_seq = event.seq + 1;
             self.bytes += event.data.len();
             self.rows.push_back(event.clone());
+            self.appended += 1;
         }
         // The newest event stays even when it alone is over the byte cap.
         while self.rows.len() > self.max_events
@@ -70,21 +75,26 @@ impl GrpcTabLog {
             };
             self.bytes -= old.data.len();
             self.dropped += 1;
+            self.evicted += 1;
         }
     }
 
     /// Empties the log to read a new call from seq 0.
     pub fn restart(&mut self) {
+        self.evicted += self.rows.len() as u64;
         self.rows.clear();
         self.bytes = 0;
         self.next_seq = 0;
         self.dropped = 0;
     }
 
-    /// Empties the shown rows; the read cursor stays so old events do not return.
+    /// Empties the shown rows and the dropped count; the read cursor stays so old events do not
+    /// return.
     pub fn clear(&mut self) {
+        self.evicted += self.rows.len() as u64;
         self.rows.clear();
         self.bytes = 0;
+        self.dropped = 0;
     }
 
     /// Every kept event, oldest first.
@@ -95,6 +105,16 @@ impl GrpcTabLog {
     /// Events lost to the call's ring or to this log's caps.
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// Events ever appended; with [`GrpcTabLog::evicted`] it numbers rows across evictions.
+    pub fn appended(&self) -> u64 {
+        self.appended
+    }
+
+    /// Events ever removed from the front, by the caps, Clear or a new call.
+    pub fn evicted(&self) -> u64 {
+        self.evicted
     }
 }
 
