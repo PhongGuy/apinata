@@ -20,8 +20,8 @@ use crate::resolve::expand_text;
 use crate::session_log::Redactor;
 use crate::subscription::socket::{close, drain};
 use crate::ws::event::{
-    ClosedBy, EventRing, RING_BYTES, RING_EVENTS, WsBatch, WsDirection, WsEventKind, WsState,
-    hex_preview,
+    ClosedBy, EventRing, NAME_CAP, PREVIEW_CAP, RING_BYTES, RING_EVENTS, WsBatch, WsDirection,
+    WsEventKind, WsState, cut, hex_preview,
 };
 use crate::ws::target::{WsOutgoing, ws_message};
 
@@ -180,6 +180,33 @@ impl Shared {
                 code,
                 reason: mask.redact(&reason),
                 by,
+            },
+            WsEventKind::Connected { sid } => WsEventKind::Connected {
+                sid: cut(&mask.redact(&sid), NAME_CAP),
+            },
+            WsEventKind::ConnectError { message } => WsEventKind::ConnectError {
+                message: cut(&mask.redact(&message), PREVIEW_CAP),
+            },
+            WsEventKind::Emitted {
+                title,
+                event,
+                ack_id,
+            } => WsEventKind::Emitted {
+                title: title.map(|t| cut(&mask.redact(&t), NAME_CAP)),
+                event: cut(&mask.redact(&event), NAME_CAP),
+                ack_id,
+            },
+            // The preview comes from the masked data, never from what the caller passed.
+            WsEventKind::Event {
+                event,
+                ack_requested,
+                attachments,
+                ..
+            } => WsEventKind::Event {
+                event: cut(&mask.redact(&event), NAME_CAP),
+                args_preview: cut(&data, PREVIEW_CAP),
+                ack_requested,
+                attachments,
             },
             other => other,
         };
@@ -1836,5 +1863,82 @@ mod tests {
         assert!(before.len() > 900, "{}", before.len());
         let handed = received_data(&seen);
         assert_eq!(handed[..before.len()], before[..]);
+    }
+
+    #[test]
+    fn socketio_rows_are_masked_then_cut() {
+        use crate::ws::event::{NAME_CAP, PREVIEW_CAP};
+        let shared = Shared::new(&WsOptions::new());
+        shared.learn(&["s3cret-token".to_owned()]);
+        let args = format!("[\"s3cret-token\",\"{}\"]", "x".repeat(1000));
+        let event = WsEventKind::Event {
+            event: format!("got s3cret-token {}", "é".repeat(200)),
+            args_preview: String::new(),
+            ack_requested: true,
+            attachments: 0,
+        };
+        shared
+            .record(WsDirection::Incoming, event, args, 9)
+            .expect("open");
+        let emitted = WsEventKind::Emitted {
+            title: Some("t s3cret-token".to_owned()),
+            event: "e s3cret-token".to_owned(),
+            ack_id: Some(3),
+        };
+        shared
+            .record(WsDirection::Outgoing, emitted, "[]".to_owned(), 2)
+            .expect("open");
+        let refused = WsEventKind::ConnectError {
+            message: format!("s3cret-token {}", "m".repeat(400)),
+        };
+        shared
+            .record(WsDirection::Info, refused, "{}".to_owned(), 0)
+            .expect("open");
+        let connected = WsEventKind::Connected {
+            sid: "s3cret-token".to_owned(),
+        };
+        shared
+            .record(WsDirection::Info, connected, "/chat".to_owned(), 0)
+            .expect("open");
+
+        let events = shared.ring.lock().expect("ring").since(0).events;
+        let WsEventKind::Event {
+            event,
+            args_preview,
+            ack_requested,
+            ..
+        } = &events[0].kind
+        else {
+            panic!("{:?}", events[0].kind);
+        };
+        assert!(
+            event.starts_with("got [redacted] é") && event.len() <= NAME_CAP,
+            "{event}"
+        );
+        assert!(
+            args_preview.starts_with("[\"[redacted]\",\"xxx"),
+            "{args_preview}"
+        );
+        assert!(args_preview.len() <= PREVIEW_CAP);
+        assert!(*ack_requested);
+        assert!(events[0].data.starts_with("[\"[redacted]\""));
+        assert_eq!(
+            events[1].kind,
+            WsEventKind::Emitted {
+                title: Some("t [redacted]".to_owned()),
+                event: "e [redacted]".to_owned(),
+                ack_id: Some(3),
+            }
+        );
+        let WsEventKind::ConnectError { message } = &events[2].kind else {
+            panic!("{:?}", events[2].kind);
+        };
+        assert!(message.starts_with("[redacted] mmm") && message.len() <= PREVIEW_CAP);
+        assert_eq!(
+            events[3].kind,
+            WsEventKind::Connected {
+                sid: "[redacted]".to_owned()
+            }
+        );
     }
 }

@@ -396,7 +396,7 @@ pub use workspace_file::{
     WorkspaceCollection, WorkspaceError, WorkspaceFile, WorkspaceSpec, is_workspace_dir,
 };
 pub use ws::collect::{WsEnd, WsStops};
-pub use ws::event::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind, WsState};
+pub use ws::event::{ClosedBy, SioDisconnect, WsBatch, WsDirection, WsEvent, WsEventKind, WsState};
 pub use ws::session::{WsError, WsOptions, WsSession};
 pub use ws::target::{WsOutgoing, WsTarget, prepare_ws, ws_message};
 pub use ws_edit::{WsMessage, WsSettings};
