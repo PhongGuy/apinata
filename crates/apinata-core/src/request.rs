@@ -69,7 +69,8 @@ pub struct RequestFile {
 impl RequestFile {
     /// Load one request file: an absent or `http` `info.type` needs an `http` mapping, `graphql`
     /// needs a `graphql` mapping, `websocket`, `socketio`, `mcp` and `grpc` take an absent or
-    /// mapping key of their own name, and any other type is refused by name.
+    /// mapping key of their own name, and any other type is refused by name. A Socket.IO
+    /// `message` that is a scalar is refused too.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -103,6 +104,17 @@ impl RequestFile {
             return Err(FileError::new(
                 path,
                 format!("the file has no `{key}` mapping"),
+            ));
+        }
+        // Reading a scalar as no events would let the first save erase it.
+        if key == "socketio"
+            && doc
+                .get(&["socketio", "message"])
+                .is_some_and(|m| !(m.is_null() || m.is_mapping() || m.is_sequence()))
+        {
+            return Err(FileError::new(
+                path,
+                "`socketio.message` must be a list of events",
             ));
         }
         doc.migrate_runtime_auth(key);

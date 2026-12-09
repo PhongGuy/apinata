@@ -63,6 +63,21 @@ fn a_socketio_value_that_is_not_a_mapping_is_refused() {
 }
 
 #[test]
+fn a_message_that_is_a_scalar_is_refused() {
+    for value in ["hello", "3", "true"] {
+        let text = format!("{BARE}socketio:\n  url: http://localhost:3000\n  message: {value}\n");
+        let (_dir, path) = staged(&text);
+        let e = RequestFile::load(&path).expect_err(value);
+        assert!(
+            e.message()
+                .contains("`socketio.message` must be a list of events"),
+            "{value}: {}",
+            e.message()
+        );
+    }
+}
+
+#[test]
 fn an_unknown_type_names_socketio_among_the_supported() {
     let (_dir, path) = staged("info:\n  name: g\n  type: soap\n");
     let e = RequestFile::load(&path).expect_err("refused");

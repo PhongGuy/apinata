@@ -96,8 +96,8 @@ impl RequestFile {
         SioSettings::new(read("timeout", 0), read("ackTimeout", DEFAULT_ACK_TIMEOUT))
     }
 
-    /// The entries of `socketio.message`, a missing key reading as empty text or false. Empty
-    /// for other kinds and when `message` is not a list.
+    /// The entries of `socketio.message`, a lone mapping reading as one entry and a missing key
+    /// as empty text or false. Empty for other kinds and when `message` is absent or null.
     pub fn sio_messages(&self) -> Vec<SioMessage> {
         if self.kind() != RequestKind::SocketIo {
             return Vec::new();
@@ -249,8 +249,11 @@ impl RequestFile {
 
 /// The messages a `socketio.message` node reads as; see [`RequestFile::sio_messages`].
 fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
-    let Some(Value::Sequence(entries)) = node else {
-        return Vec::new();
+    // A lone mapping is one event, as a flat WebSocket message is one message.
+    let entries = match node {
+        Some(entry @ Value::Mapping(_)) => std::slice::from_ref(entry),
+        Some(Value::Sequence(entries)) => entries.as_slice(),
+        _ => return Vec::new(),
     };
     let text = |entry: &Value, key| {
         entry

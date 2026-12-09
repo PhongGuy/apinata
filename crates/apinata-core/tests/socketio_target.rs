@@ -206,6 +206,17 @@ fn a_saved_message_resolves_to_an_event_and_compact_args() {
 }
 
 #[test]
+fn a_single_event_written_as_a_mapping_is_emitted() {
+    let single = "  message:\n    title: hello\n    event: chat message\n    args: '[1]'\n";
+    let it = sio_item("http://127.0.0.1:1", single, "", ContextOptions::new());
+    let m = sio_emit(&it.file, &it.ctx, &EmitSource::Saved(0)).expect("resolves");
+    assert_eq!(
+        (m.title(), m.event(), m.args()),
+        (Some("hello"), "chat message", "[1]")
+    );
+}
+
+#[test]
 fn an_ad_hoc_emit_has_no_title() {
     let it = sio_item("http://127.0.0.1:1", "", "", ContextOptions::new());
     let source = EmitSource::AdHoc {
