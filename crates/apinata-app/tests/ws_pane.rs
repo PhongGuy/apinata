@@ -593,3 +593,43 @@ fn consecutive_data_keystrokes_undo_as_one_step(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(messages(cx, &ws, &root)[0].3, "hi");
 }
+
+#[gpui_kit::test]
+fn a_cleared_title_shows_the_saved_default_and_reloads_as_it(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    replace_input(cx, win, Some("ws-messages"), "ws-message-title", "");
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(messages(cx, &ws, &root)[0].0, "message 1");
+    assert_eq!(
+        drawn_text(cx, win, "ws-message-title"),
+        "message 1",
+        "the field shows the title the list holds"
+    );
+    save(cx, &ws, &root);
+    let text = std::fs::read_to_string(col.path().join("echo.yml")).unwrap();
+    assert!(text.contains("    - title: message 1\n"), "{text}");
+
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    assert_eq!(messages(cx, &ws, &root)[0].0, "message 1");
+    assert_eq!(drawn_text(cx, win, "ws-message-title"), "message 1");
+}
+
+#[gpui_kit::test]
+fn a_trimmed_title_shows_as_saved(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    replace_input(cx, win, Some("ws-messages"), "ws-message-title", "  hey  ");
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(messages(cx, &ws, &root)[0].0, "hey");
+    assert_eq!(drawn_text(cx, win, "ws-message-title"), "hey");
+}
