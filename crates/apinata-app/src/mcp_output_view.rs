@@ -1,10 +1,13 @@
 //! The output pane of an MCP tab: the session badge, the last call's result as labelled
 //! read-only blocks, and the session log as rows.
 
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use apinata_core::McpDirection;
 use gpui_kit::component::Size;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::Tab;
@@ -17,10 +20,12 @@ use gpui_kit::{
 };
 
 use crate::log_feed::omitted_label;
-use crate::mcp_log::mcp_row;
+use crate::mcp_log::{mcp_expanded, mcp_row};
 use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, badge};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui;
+use crate::ui::SolidRing as _;
+use crate::ws_log_view::{Pretty, capped, expanded_body};
 
 /// An MCP tab's output pane over its [`McpModel`], with a Result tab and a Log tab.
 pub struct McpOutputView {
@@ -37,6 +42,8 @@ pub struct McpOutputView {
     /// Whether the block editors wrap long lines, following the Preferences default.
     wrap: bool,
     rows: ListState,
+    /// Expanded log rows by event seq; a log that starts over closes them all.
+    expanded: Rc<HashMap<u64, Pretty>>,
     /// The log's `(kept events, next seq, first event)` the list last took in.
     synced: (usize, u64, Option<(u64, SystemTime)>),
     was_calling: bool,
@@ -67,6 +74,7 @@ impl McpOutputView {
             scroll: ScrollHandle::new(),
             wrap: crate::settings::wrap_editors(cx),
             rows,
+            expanded: Rc::default(),
             synced: (0, 0, None),
             was_calling: false,
             was_failed: false,
@@ -192,14 +200,44 @@ impl McpOutputView {
             self.rows.splice(0..gone, 0);
             let end = was_len - gone;
             self.rows.splice(end..end, added);
+            // Rows that left the log take their expansion with them.
+            if let Some((seq, _)) = first
+                && self.expanded.keys().any(|k| *k < seq)
+            {
+                Rc::make_mut(&mut self.expanded).retain(|k, _| *k >= seq);
+            }
         } else {
             self.rows.reset(len);
+            self.expanded = Rc::default();
         }
         self.synced = (len, next, first);
     }
 
-    fn row(model: &Entity<McpModel>, ix: usize, cx: &mut App) -> Option<AnyElement> {
+    // Opening a row pretty-prints its data once and caps what is laid out, as the WebSocket
+    // log does.
+    fn toggle(&mut self, ix: usize, seq: u64, cx: &mut Context<Self>) {
+        let expanded = Rc::make_mut(&mut self.expanded);
+        if expanded.remove(&seq).is_none() {
+            let log = self.model.read(cx).log();
+            let Some(event) = log.events().find(|e| e.seq == seq) else {
+                return;
+            };
+            expanded.insert(seq, capped(mcp_expanded(event)));
+        }
+        self.rows.remeasure_items(ix..ix + 1);
+        cx.notify();
+    }
+
+    fn row(
+        view: &Entity<Self>,
+        model: &Entity<McpModel>,
+        ix: usize,
+        open: &HashMap<u64, Pretty>,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
         let event = model.read(cx).log().events().nth(ix)?;
+        let seq = event.seq;
+        let body = open.get(&seq).cloned();
         let row = mcp_row(event);
         let theme = cx.theme();
         let (muted, border, mono) = (
@@ -212,20 +250,14 @@ impl McpOutputView {
             McpDirection::Outgoing => theme.primary.opacity(0.8),
             _ => muted,
         };
+        let label = row.label.clone();
         let line = h_flex()
-            .id(("mcp-row", ix))
-            .test_support()
-            .aria_label(row.label.clone())
-            .w_full()
-            .h(style::EVENT_ROW_HEIGHT)
+            .size_full()
             .min_w_0()
-            .px_2()
             .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(border)
             .text_size(style::TEXT_SMALL)
-            .font_family(mono)
+            .font_family(mono.clone())
             .child(div().flex_none().text_color(tone).child(row.marker))
             .child(div().flex_none().text_color(muted).child(row.time))
             .child(
@@ -247,7 +279,25 @@ impl McpOutputView {
                 l.child(div().flex_none().text_color(muted).child("cut"))
             })
             .child(div().flex_none().text_color(muted).child(row.size));
-        Some(line.into_any_element())
+        let pane = view.clone();
+        let button = Button::new(("mcp-row", ix))
+            .solid_ring(cx)
+            .ghost()
+            .size_full()
+            .rounded_none()
+            .px_2()
+            .accessibility_label(label)
+            .on_click(move |_, _, cx| pane.update(cx, |v, cx| v.toggle(ix, seq, cx)))
+            .child(line);
+        let element = v_flex()
+            .w_full()
+            .border_b_1()
+            .border_color(border)
+            .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
+            .children(body.map(|pretty| {
+                expanded_body(("mcp-row-body", "mcp-row-cap"), ix, pretty, muted, mono)
+            }));
+        Some(element.into_any_element())
     }
 
     fn result(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -345,8 +395,10 @@ impl McpOutputView {
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let model = self.model.clone();
+        let view = cx.entity();
+        let open = Rc::clone(&self.expanded);
         let rows = list(self.rows.clone(), move |ix, _, cx| {
-            Self::row(&model, ix, cx).unwrap_or_else(|| div().into_any_element())
+            Self::row(&view, &model, ix, &open, cx).unwrap_or_else(|| div().into_any_element())
         })
         .size_full();
         v_flex()
@@ -390,6 +442,11 @@ impl Render for McpOutputView {
         }
         let m = self.model.read(cx);
         let phase = badge(m.phase(), m.server());
+        // The badge cuts a long error, so hovering it shows the whole one.
+        let full_error = match m.phase() {
+            McpPhase::Failed(reason) if *reason != phase => Some(reason.clone()),
+            _ => None,
+        };
         // A note on the last connect, such as an approval that could not be kept, sits as one
         // muted line above the badge row.
         let notice = m.notice().map(|text| {
@@ -437,6 +494,9 @@ impl Render for McpOutputView {
                     .text_size(style::TEXT_SMALL)
                     .font_weight(FontWeight::MEDIUM)
                     .aria_label(phase.clone())
+                    .when_some(full_error, |d, full| {
+                        d.tooltip(ui::text_tooltip("mcp-badge-tooltip", full))
+                    })
                     .child(phase),
             );
         let body = if self.log {

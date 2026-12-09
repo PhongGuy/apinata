@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
+    AnyElement, App, Context, Entity, FollowMode, FontWeight, Hsla, ListAlignment, ListState,
     SharedString, Subscription, TestSupportExt as _, Window, div, list,
 };
 
@@ -28,7 +28,7 @@ pub const EXPANDED_CAP: usize = 64 << 10;
 
 /// An expanded row's text, made once when the row opens.
 #[derive(Clone)]
-struct Pretty {
+pub(crate) struct Pretty {
     text: SharedString,
     /// The note that says the text was capped.
     cap: Option<SharedString>,
@@ -266,29 +266,7 @@ impl WsLogView {
             .border_color(border)
             .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
             .children(body.map(|pretty| {
-                v_flex()
-                    .w_full()
-                    .px_2()
-                    .pb_2()
-                    .gap_1()
-                    .text_size(style::TEXT_SMALL)
-                    .child(
-                        div()
-                            .id(("ws-row-body", shown_ix))
-                            .test_support()
-                            .w_full()
-                            .font_family(mono)
-                            .aria_label(pretty.text.clone())
-                            .child(pretty.text),
-                    )
-                    .children(pretty.cap.map(|note| {
-                        div()
-                            .id(("ws-row-cap", shown_ix))
-                            .test_support()
-                            .text_color(muted)
-                            .aria_label(note.clone())
-                            .child(note)
-                    }))
+                expanded_body(("ws-row-body", "ws-row-cap"), shown_ix, pretty, muted, mono)
             }));
         Some(element.into_any_element())
     }
@@ -449,7 +427,11 @@ impl Render for WsLogView {
 
 /// The expanded text of `event`, cut to [`EXPANDED_CAP`] characters with a note saying so.
 fn pretty(event: &WsEvent) -> Pretty {
-    let full = expanded(event);
+    capped(expanded(event))
+}
+
+/// `full` cut to [`EXPANDED_CAP`] characters, with a note saying so when it was.
+pub(crate) fn capped(full: String) -> Pretty {
     match full.char_indices().nth(EXPANDED_CAP) {
         None => Pretty {
             text: full.into(),
@@ -467,4 +449,38 @@ fn pretty(event: &WsEvent) -> Pretty {
             text: full[..end].to_owned().into(),
         },
     }
+}
+
+/// The text under an expanded log row, with ids `(ids.0, ix)` for the text and `(ids.1, ix)` for
+/// the cap note.
+pub(crate) fn expanded_body(
+    ids: (&'static str, &'static str),
+    ix: usize,
+    pretty: Pretty,
+    muted: Hsla,
+    mono: SharedString,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .px_2()
+        .pb_2()
+        .gap_1()
+        .text_size(style::TEXT_SMALL)
+        .child(
+            div()
+                .id((ids.0, ix))
+                .test_support()
+                .w_full()
+                .font_family(mono)
+                .aria_label(pretty.text.clone())
+                .child(pretty.text),
+        )
+        .children(pretty.cap.map(|note| {
+            div()
+                .id((ids.1, ix))
+                .test_support()
+                .text_color(muted)
+                .aria_label(note.clone())
+                .child(note)
+        }))
 }
