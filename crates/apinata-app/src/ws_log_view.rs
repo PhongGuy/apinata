@@ -11,8 +11,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FollowMode, FontWeight, Hsla, ListAlignment, ListState,
-    SharedString, Subscription, TestSupportExt as _, Window, div, list,
+    AnyElement, App, Context, Entity, FollowMode, FontWeight, Hsla, ListAlignment, ListOffset,
+    ListState, SharedString, Subscription, TestSupportExt as _, Window, div, list, px,
 };
 
 use crate::body_text::format_size;
@@ -182,6 +182,7 @@ impl WsLogView {
                 return;
             };
             expanded.insert(key, pretty(event));
+            hold_header(&self.rows, shown_ix);
         }
         self.rows.remeasure_items(shown_ix..shown_ix + 1);
         cx.notify();
@@ -435,6 +436,22 @@ impl Render for WsLogView {
 }
 
 /// The expanded text of `event`, cut to [`EXPANDED_CAP`] characters with a note saying so.
+/// Pins the list where it stands as row `ix` opens, so the row grows downward from a header
+/// that stays in view. Pinning stops the list following its end until the reader scrolls back
+/// to the bottom; a header partly above the top is brought fully into view.
+pub(crate) fn hold_header(rows: &ListState, ix: usize) {
+    let top = rows.logical_scroll_top();
+    let top = if ix <= top.item_ix {
+        ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        }
+    } else {
+        top
+    };
+    rows.scroll_to(top);
+}
+
 fn pretty(event: &WsEvent) -> Pretty {
     capped(expanded(event))
 }

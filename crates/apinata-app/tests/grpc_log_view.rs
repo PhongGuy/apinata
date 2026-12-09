@@ -134,6 +134,29 @@ fn a_row_expands_to_its_full_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn opening_a_tall_last_row_keeps_its_header_in_view(cx: &mut TestAppContext) {
+    let items: Vec<String> = (0..400).map(|k| k.to_string()).collect();
+    let tall = format!("{{\"items\":[{}]}}", items.join(","));
+    let mut events = call();
+    events.push(ev(4, GrpcEventKind::Received, &tall, false));
+    let (win, _m, _c, _s) = pane(cx, events, 0);
+    click(cx, win, ("grpc-row", 4usize));
+    assert!(shown(cx, win, ("grpc-row-body", 4usize)));
+    let (row, list) = cx
+        .update_window(win, |_, w, _| {
+            (
+                w.find(("grpc-row", 4usize)).bounds(),
+                w.find("grpc-log-rows").bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "the opened row's header {row:?} stays inside the list {list:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn clear_empties_the_rows(cx: &mut TestAppContext) {
     let (win, model, _c, _s) = pane(cx, call(), 0);
     click(cx, win, "grpc-log-clear");
