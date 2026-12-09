@@ -54,6 +54,17 @@ fn caps_evict_the_oldest_but_keep_the_newest() {
 }
 
 #[test]
+fn get_reads_a_kept_event_by_its_row() {
+    let mut log = GrpcTabLog::with_caps(2, 1 << 20);
+    let events = (0..3)
+        .map(|i| ev(i, GrpcEventKind::Received, "{}"))
+        .collect();
+    log.absorb(&GrpcBatch::new(events, 0));
+    let seqs = [log.get(0), log.get(1), log.get(2)].map(|e| e.map(|e| e.seq));
+    assert_eq!(seqs, [Some(1), Some(2), None]);
+}
+
+#[test]
 fn restart_reads_from_zero_and_clear_keeps_the_cursor() {
     let mut log = GrpcTabLog::new();
     log.absorb(&GrpcBatch::new(

@@ -236,7 +236,7 @@ impl McpOutputView {
         open: &HashMap<u64, Pretty>,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let event = model.read(cx).log().events().nth(ix)?;
+        let event = model.read(cx).log().get(ix)?;
         let seq = event.seq;
         let body = open.get(&seq).cloned();
         let row = mcp_row(event);

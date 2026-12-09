@@ -109,7 +109,7 @@ impl GrpcLogView {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let m = model.read(cx);
-        let event = m.log().events().nth(ix)?;
+        let event = m.log().get(ix)?;
         let key = (m.attempt(), event.seq);
         let row = grpc_row(event);
         let body = open.get(&key).cloned();
