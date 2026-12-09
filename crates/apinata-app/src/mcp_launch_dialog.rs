@@ -1,18 +1,52 @@
 //! The launch consent dialog: the command line a stdio MCP item would run, every part shown
 //! whole in a scrolling list under the question.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, InteractiveElement, ParentElement, ScrollHandle, SharedString,
+    App, FocusHandle, InteractiveElement, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, TestSupportExt, Window, div,
 };
 
 use crate::confirm::Ask;
 use crate::mcp_launch::LaunchRow;
 use crate::ui::{SolidRing as _, dialog_footer};
+
+/// One open question, so its owner can take back this question alone and not whichever
+/// dialog happens to be on top.
+#[derive(Clone, Default)]
+pub struct Question(Rc<QuestionState>);
+
+#[derive(Default)]
+struct QuestionState {
+    // The kit dialog's own focus node, focused as it opens: holding focus means on top.
+    host: RefCell<Option<FocusHandle>>,
+    withdrawn: Cell<bool>,
+    closed: Cell<bool>,
+}
+
+impl Question {
+    /// Takes the question back unanswered: it closes now when on top, else as soon as it
+    /// surfaces, and never opens if it has not yet. Its answer channel then yields nothing.
+    pub fn withdraw(&self, window: &mut Window, cx: &mut App) {
+        self.0.withdrawn.set(true);
+        self.close_if_on_top(window, cx);
+    }
+
+    fn close_if_on_top(&self, window: &mut Window, cx: &mut App) {
+        let state = &self.0;
+        let on_top = (state.host.borrow().as_ref()).is_some_and(|h| h.contains_focused(window, cx));
+        if state.withdrawn.get() && !state.closed.get() && on_top {
+            state.closed.set(true);
+            window.close_dialog(cx);
+        }
+    }
+}
 
 /// Opens `ask` over a scrolling list of `rows` (id `mcp-launch-rows`), as `confirm::ask` opens
 /// its modal; Enter answers `ask.default`, Escape `ask.cancel`. Yields the chosen index once.
@@ -21,18 +55,29 @@ pub fn open(
     rows: Vec<LaunchRow>,
     window: &mut Window,
     cx: &mut App,
-) -> async_channel::Receiver<usize> {
+) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
+    let question = Question::default();
+    let this = question.clone();
     let rows: Vec<(SharedString, SharedString, Option<SharedString>)> = rows
         .into_iter()
         .map(|r| (r.label.into(), r.value.into(), r.note.map(Into::into)))
         .collect();
     let scroll = ScrollHandle::new();
     window.defer(cx, move |window, cx| {
+        if this.0.withdrawn.get() {
+            return;
+        }
         let nested = window.has_active_dialog(cx);
+        let watch = this.clone();
         // The builder runs every frame, so each handler clones what it captures.
         crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
+            // A question withdrawn while covered closes on the first frame it is on top again.
+            if watch.0.withdrawn.get() && !watch.0.closed.get() {
+                let watch = watch.clone();
+                window.defer(cx, move |window, cx| watch.close_if_on_top(window, cx));
+            }
             // The list scrolls in what the titled body leaves after the detail and the footer.
             let header = if ask.detail.is_some() { 3. } else { 1. };
             let room = crate::dialog_frame::titled_body_room(window)
@@ -164,6 +209,7 @@ pub fn open(
                         }),
                 )
         });
+        *this.0.host.borrow_mut() = window.focused(cx);
     });
-    rx
+    (rx, question)
 }

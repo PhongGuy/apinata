@@ -1,6 +1,6 @@
 //! The collection's Protobuf section: the proto files and import paths gRPC requests load.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use apinata_core::{ImportPath, ProtobufConfig, collection_relative};
 use gpui_kit::assets::IconName;
@@ -23,16 +23,20 @@ const REFUSED: &str = "Pick a file or folder inside the collection folder.";
 /// `picked` as `config.protobuf` stores it: relative to `root` with `/` separators, or `None`
 /// when it is the root itself or lies outside it.
 pub fn proto_relative(root: &Path, picked: &Path) -> Option<String> {
-    // The shared helper hands back the picked path unchanged when it is not inside the root.
+    // The shared helper hands back the picked path unchanged when it is not inside the root,
+    // and its prefix match is textual, so a `..` part can still lead out; only plain names pass.
     let rel = collection_relative(root, picked);
-    (!Path::new(&rel).is_absolute()).then(|| rel.replace('\\', "/"))
+    let plain = Path::new(&rel)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    plain.then(|| rel.replace('\\', "/"))
 }
 
 /// The Protobuf section.
 pub struct ProtobufSection {
     root: PathBuf,
     config: ProtobufConfig,
-    // Set by a pick outside the collection, cleared by the next good pick or load.
+    // Set by a pick outside the collection, cleared by the next good pick or changed settings.
     refused: bool,
 }
 
@@ -50,8 +54,11 @@ impl ProtobufSection {
 
     /// Shows `config` from a snapshot without emitting an edit.
     pub fn load(&mut self, config: &ProtobufConfig, _window: &mut Window, cx: &mut Context<Self>) {
-        self.config.clone_from(config);
-        self.refused = false;
+        // Every workspace change reloads, so only new protobuf settings retire the refusal note.
+        if self.config != *config {
+            self.config.clone_from(config);
+            self.refused = false;
+        }
         cx.notify();
     }
 
