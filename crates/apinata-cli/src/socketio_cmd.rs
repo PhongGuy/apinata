@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use apinata_core::{
-    EmitSource, RequestFile, RequestKind, ScriptPhase, VarContext, WsError, WsOptions, WsSession,
-    derived_secrets, prepare_sio, replace_secrets,
+    EmitSource, RequestFile, RequestKind, ScriptPhase, SioSettings, VarContext, WsError, WsOptions,
+    WsSession, derived_secrets, prepare_sio, replace_secrets,
 };
 
-use crate::ws_cmd::{Failure, end_name, exit_code, open_item, stops, usage};
+use crate::ws_cmd::{Failure, end_name, exit_code, open_item, stops, unknown_title, usage};
 use crate::ws_out::Printer;
 use crate::{
     EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var,
@@ -35,6 +35,29 @@ pub struct SioArgs {
     /// Do not read secret values from the platform keychain.
     #[arg(long)]
     pub no_keychain: bool,
+    /// Emit only the saved message with this title; repeatable, emitted in the order given.
+    #[arg(long = "message", value_name = "TITLE", conflicts_with = "no_messages")]
+    pub message: Vec<String>,
+    /// Emit none of the saved messages.
+    #[arg(long)]
+    pub no_messages: bool,
+    /// Emit this event after the saved messages; repeatable. ARGS is a JSON array, `[]` when
+    /// left out. Every --emit goes in the order given, then every --emit-ack.
+    #[arg(long = "emit", value_name = "EVENT[=ARGS]")]
+    pub emit: Vec<String>,
+    /// Emit this event and wait for the server's ack; repeatable. ARGS is a JSON array, `[]`
+    /// when left out. These go after every --emit, in the order given.
+    #[arg(long = "emit-ack", value_name = "EVENT[=ARGS]")]
+    pub emit_ack: Vec<String>,
+    /// Connect to this namespace instead of the saved one, for this run only.
+    #[arg(long, value_name = "NS", value_parser = parse_namespace)]
+    pub namespace: Option<String>,
+    /// Send this JSON as the connect auth instead of the saved one, for this run only.
+    #[arg(long, value_name = "JSON")]
+    pub auth: Option<String>,
+    /// Wait this many milliseconds for each ack instead of the saved timeout, for this run only.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub ack_timeout: Option<u64>,
     /// Stop after this many received messages.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "follow")]
     pub count: Option<u64>,
@@ -71,7 +94,7 @@ fn connect(args: &SioArgs) -> Result<u8, Failure> {
         let message = "--http-version does not apply to Socket.IO requests";
         return Err((EXIT_USAGE, message.to_owned()));
     }
-    let (target, file) = open_item(
+    let (target, mut file) = open_item(
         &args.path,
         args.env.as_deref(),
         args.no_env,
@@ -80,6 +103,8 @@ fn connect(args: &SioArgs) -> Result<u8, Failure> {
         &args.network,
     )?;
     refuse_other_kinds(&file, args)?;
+    apply_overrides(&mut file, args).map_err(|e| (EXIT_USAGE, e.to_string()))?;
+    let chosen = chosen_emits(&file, args).map_err(usage)?;
     // Scripts and tests are saved with the item but only HTTP requests run them; say so once.
     let phases = [
         ScriptPhase::PreRequest,
@@ -93,7 +118,6 @@ fn connect(args: &SioArgs) -> Result<u8, Failure> {
         eprintln!("note: scripts and tests do not run on Socket.IO requests");
     }
     let sio_target = prepare_sio(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
-    let chosen = saved_emits(&file);
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     runtime.block_on(async {
@@ -174,22 +198,69 @@ fn refuse_other_kinds(file: &RequestFile, args: &SioArgs) -> Result<(), Failure>
     ))
 }
 
-/// The indexes of `file.sio_messages()` to emit: every message whose event is not blank, in
-/// file order.
-fn saved_emits(file: &RequestFile) -> Vec<usize> {
-    let messages = file.sio_messages();
-    let named = messages.iter().enumerate();
-    named
-        .filter(|(_, m)| !m.event.trim().is_empty())
-        .map(|(i, _)| i)
-        .collect()
+/// The namespace flag's check: a leading `/` and no comma, as the saved field requires.
+fn parse_namespace(value: &str) -> Result<String, String> {
+    if value.starts_with('/') && !value.contains(',') {
+        Ok(value.to_owned())
+    } else {
+        Err("a namespace starts with / and has no comma".to_owned())
+    }
 }
 
-/// Emit the chosen saved messages. One that does not resolve is already an `Error` event, so
-/// emitting goes on; a closed or stalled connection ends it.
-async fn emit_all(session: &WsSession, chosen: &[usize], ctx: &VarContext) {
-    for &index in chosen {
-        match session.emit(EmitSource::Saved(index), ctx).await {
+/// Apply the run-only flags to the in-memory item, so variables and masking treat them as saved
+/// settings; nothing is written to disk.
+fn apply_overrides(file: &mut RequestFile, args: &SioArgs) -> Result<(), apinata_core::EditError> {
+    if let Some(ns) = &args.namespace {
+        file.set_sio_namespace(ns)?;
+    }
+    if let Some(auth) = &args.auth {
+        file.set_sio_connect_auth(Some(auth))?;
+    }
+    if let Some(ms) = args.ack_timeout {
+        file.set_sio_settings(SioSettings::new(file.sio_settings().timeout, ms))?;
+    }
+    Ok(())
+}
+
+/// The emits in sending order: the saved ones (every message with an event by default, or those
+/// titled by --message), then every --emit, then every --emit-ack.
+fn chosen_emits(file: &RequestFile, args: &SioArgs) -> anyhow::Result<Vec<EmitSource>> {
+    let messages = file.sio_messages();
+    let mut chosen = Vec::new();
+    if args.message.is_empty() && !args.no_messages {
+        let named = messages.iter().enumerate();
+        chosen.extend(
+            named
+                .filter(|(_, m)| !m.event.trim().is_empty())
+                .map(|(i, _)| EmitSource::Saved(i)),
+        );
+    }
+    for title in &args.message {
+        let Some(index) = messages.iter().position(|m| &m.title == title) else {
+            let titles: Vec<&str> = messages.iter().map(|m| m.title.as_str()).collect();
+            return Err(unknown_title(title, &titles));
+        };
+        chosen.push(EmitSource::Saved(index));
+    }
+    // The value splits at the first `=`; core reads empty args as `[]` and checks the rest.
+    let ad_hoc = |value: &String, ack| {
+        let (event, args) = value.split_once('=').unwrap_or((value, ""));
+        EmitSource::AdHoc {
+            event: event.to_owned(),
+            args: args.to_owned(),
+            ack,
+        }
+    };
+    chosen.extend(args.emit.iter().map(|v| ad_hoc(v, false)));
+    chosen.extend(args.emit_ack.iter().map(|v| ad_hoc(v, true)));
+    Ok(chosen)
+}
+
+/// Emit the chosen events. One that does not resolve is already an `Error` event, so emitting
+/// goes on; a closed or stalled connection ends it.
+async fn emit_all(session: &WsSession, chosen: &[EmitSource], ctx: &VarContext) {
+    for source in chosen {
+        match session.emit(source.clone(), ctx).await {
             Ok(_) | Err(WsError::Resolve(_)) => {}
             Err(_) => return,
         }

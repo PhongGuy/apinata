@@ -32,6 +32,10 @@ fn handlers(s: &SocketRef) {
     s.on("ack me", async |Data::<Value>(v), ack: AckSender| {
         let _ = ack.send(&v);
     });
+    s.on("late ack", async |Data::<Value>(v), ack: AckSender| {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let _ = ack.send(&v);
+    });
     s.on("bin", async |s: SocketRef| {
         let _ = s.emit("blob", &(Bytes::from_static(b"abc"), 1));
     });

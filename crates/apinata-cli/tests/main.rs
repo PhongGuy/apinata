@@ -133,6 +133,7 @@ mod cli_self_update;
 mod cli_send;
 mod cli_show_response;
 mod cli_socketio;
+mod cli_socketio_emits;
 mod cli_socketio_guards;
 mod cli_stream;
 mod cli_subscription;

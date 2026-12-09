@@ -265,21 +265,28 @@ fn chosen_messages(file: &RequestFile, args: &WsArgs) -> anyhow::Result<Vec<usiz
                 .iter()
                 .position(|m| &m.title == title)
                 .ok_or_else(|| {
-                    // A flat-form message has an empty title, which no --message can name.
-                    let titles: Vec<String> = messages
-                        .iter()
-                        .filter(|m| !m.title.is_empty())
-                        .map(|m| format!("{:?}", m.title))
-                        .collect();
-                    let known = if titles.is_empty() {
-                        "this request has no titled messages".to_owned()
-                    } else {
-                        format!("the titles are: {}", titles.join(", "))
-                    };
-                    anyhow!("no saved message is titled {title:?}; {known}")
+                    let titles: Vec<&str> = messages.iter().map(|m| m.title.as_str()).collect();
+                    unknown_title(title, &titles)
                 })
         })
         .collect()
+}
+
+/// `no saved message is titled "<title>"; the titles are: "a", "b"`, or `...; this request has
+/// no titled messages` when `titles` holds no non-empty title.
+pub(crate) fn unknown_title(title: &str, titles: &[&str]) -> anyhow::Error {
+    // A flat-form message has an empty title, which no --message can name.
+    let named: Vec<String> = titles
+        .iter()
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("{t:?}"))
+        .collect();
+    let known = if named.is_empty() {
+        "this request has no titled messages".to_owned()
+    } else {
+        format!("the titles are: {}", named.join(", "))
+    };
+    anyhow!("no saved message is titled {title:?}; {known}")
 }
 
 /// Send the chosen saved messages, then each `--text`. A message that does not resolve is
