@@ -354,3 +354,40 @@ fn undoing_an_added_event_keeps_a_canonical_list() {
             + "  message:\n    - title: a\n      selected: false\n      event: ping\n      args: \"[]\"\n      ack: false\n"),
     );
 }
+
+const SINGLE: &str =
+    "  message:\n    title: a\n    event: ping\n    args: \"[1]\"\n    ack: true\n";
+
+#[test]
+fn a_single_event_written_as_a_mapping_reads_as_one_event() {
+    let (_d, r) = loaded(&(BASE.to_owned() + SINGLE));
+    let mut expected = SioMessage::new("a", "ping", "[1]");
+    expected.ack = true;
+    assert_eq!(r.sio_messages(), vec![expected]);
+}
+
+#[test]
+fn adding_an_event_to_a_single_mapping_keeps_the_original() {
+    let text = BASE.to_owned() + SINGLE;
+    let (_d, r) = loaded(&text);
+    let mut messages = r.sio_messages();
+    messages.push(SioMessage::new("b", "pong", "[]"));
+    let out = edited(&text, |r| r.set_sio_messages(&messages).expect("messages"));
+    assert!(
+        out.ends_with(
+            "  message:\n    - title: a\n      selected: false\n      event: ping\n      args: \"[1]\"\n      ack: true\n    - title: b\n      selected: false\n      event: pong\n      args: \"[]\"\n      ack: false\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_single_mapping_saves_unchanged_when_untouched() {
+    let text = BASE.to_owned() + SINGLE;
+    let out = edited(&text, |r| {
+        let same = r.sio_messages();
+        r.set_sio_messages(&same).expect("messages");
+        assert!(!r.is_dirty());
+    });
+    assert_eq!(out, text);
+}
