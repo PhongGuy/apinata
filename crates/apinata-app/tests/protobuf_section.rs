@@ -208,3 +208,99 @@ fn browse_refuses_a_proto_file_reached_through_dot_dot(cx: &mut TestAppContext) 
 fn browse_refuses_an_import_folder_reached_through_dot_dot(cx: &mut TestAppContext) {
     refuses_dot_dot(cx, "protobuf-add-import", "includes");
 }
+
+// Opens the collection's settings on the Protobuf tab and refuses a pick from outside.
+fn refused_in_settings(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<apinata_app::workspace::Workspace>,
+    PathBuf,
+    AnyWindowHandle,
+) {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("users/folder.yml", &folder("Users")),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &dir);
+    support::init(cx);
+    cx.update(apinata_app::keymap::init);
+    let (ws2, root2) = (ws.clone(), root.clone());
+    let (win, ed) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ConfigEditor::new(ws2, root2, ConfigTarget::Collection, w, cx))
+            })
+        })
+        .unwrap();
+    ed.update(cx, |e, cx| e.set_section(ConfigSection::Protobuf, cx));
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.within("config-protobuf").click("protobuf-add-file", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/elsewhere/c.proto")]));
+    cx.run_until_parked();
+    frame(cx, win);
+    assert!(present(cx, win, "protobuf-refused"));
+    (dir, ws, root, win)
+}
+
+#[gpui_kit::test]
+fn the_refused_note_outlives_an_unrelated_save(cx: &mut TestAppContext) {
+    let (_dir, ws, root, win) = refused_in_settings(cx);
+    ws.update(cx, |w, cx| {
+        w.send(
+            &root,
+            Command::Edit {
+                target: Target::Folder(ip("users")),
+                edit: Edit::Docs("other tab".into()),
+            },
+            cx,
+        );
+        w.send(&root, Command::Save(Target::Folder(ip("users"))), cx);
+    });
+    cx.run_until_parked();
+    frame(cx, win);
+    assert!(present(cx, win, "protobuf-refused"));
+}
+
+#[gpui_kit::test]
+fn a_good_pick_clears_the_refused_note(cx: &mut TestAppContext) {
+    let (dir, _ws, _root, win) = refused_in_settings(cx);
+    let inside = dir.path().join("protos/b.proto");
+    cx.update_window(win, |_, w, cx| {
+        w.within("config-protobuf").click("protobuf-add-file", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(move |_| Some(vec![inside]));
+    cx.run_until_parked();
+    frame(cx, win);
+    assert!(!present(cx, win, "protobuf-refused"));
+}
+
+#[gpui_kit::test]
+fn loading_changed_protobuf_settings_clears_the_refused_note(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, host) = section(cx, dir.path(), start());
+    click(cx, win, "protobuf-add-file");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/elsewhere/c.proto")]));
+    cx.run_until_parked();
+    frame(cx, win);
+    assert!(present(cx, win, "protobuf-refused"));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&start(), w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    assert!(present(cx, win, "protobuf-refused"));
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&ProtobufConfig::default(), w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    assert!(!present(cx, win, "protobuf-refused"));
+}
