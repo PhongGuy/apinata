@@ -8,6 +8,7 @@ use rmcp::model::{
 };
 
 use crate::ExecError;
+use crate::connect_hint::ReachFailure;
 use crate::mcp::launch::LaunchConsent;
 use crate::ws::event::{RING_BYTES, RING_EVENTS};
 
@@ -455,6 +456,8 @@ pub enum McpError {
         url: String,
         /// What went wrong, masked.
         message: String,
+        /// The short line, masked, when the server could not be reached at all.
+        reach: Option<ReachFailure>,
     },
     /// The server speaks the older HTTP+SSE transport.
     #[error("this server uses the older HTTP+SSE transport, which is not supported")]
@@ -508,6 +511,16 @@ pub enum McpError {
         /// What did not fit.
         message: String,
     },
+}
+
+impl McpError {
+    /// The short line for a connect that could not reach the server; `None` otherwise.
+    pub fn reach_failure(&self) -> Option<&ReachFailure> {
+        match self {
+            McpError::Connect { reach, .. } => reach.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// The end of the early-exit message: the server's last stderr lines, or that it wrote none.

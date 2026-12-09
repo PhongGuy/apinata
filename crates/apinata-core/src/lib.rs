@@ -181,7 +181,7 @@ pub use compare::{
     UnavailableReason, compare,
 };
 pub use config_file::{CollectionFile, FolderFile};
-pub use connect_hint::ConnectHint;
+pub use connect_hint::{ConnectHint, ReachFailure};
 pub use context::{ContextOptions, SecretReadFailure, VarContext};
 pub use cookies::{
     CookieError, CookieInfo, CookieJar, CookieOutcome, CookieRejection, SameSite, SetCookie,

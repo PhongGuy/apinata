@@ -134,7 +134,7 @@ async fn a_symbol_the_server_cannot_describe_is_a_reflection_error() {
         .await
         .expect_err("error");
     assert!(
-        matches!(&e, GrpcSchemaError::Reflection { message } if message.contains("echo.Echo")),
+        matches!(&e, GrpcSchemaError::Reflection { message, .. } if message.contains("echo.Echo")),
         "{e:?}"
     );
 }
@@ -217,7 +217,8 @@ async fn a_listing_refused_for_another_reason_is_a_reflection_error_not_no_refle
     assert_eq!(
         e,
         GrpcSchemaError::Reflection {
-            message: "broken".into()
+            message: "broken".into(),
+            reach: None
         }
     );
 }
@@ -228,7 +229,8 @@ async fn an_answer_of_the_wrong_kind_for_an_import_is_refused() {
     assert_eq!(
         e,
         GrpcSchemaError::Reflection {
-            message: "the server sent an answer of the wrong kind".into()
+            message: "the server sent an answer of the wrong kind".into(),
+            reach: None
         }
     );
 }
