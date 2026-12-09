@@ -180,3 +180,28 @@ fn a_grpc_request_is_never_prepared_as_http() {
         "gRPC requests cannot be sent as HTTP requests"
     );
 }
+
+#[test]
+fn a_message_that_is_neither_text_nor_a_list_is_refused() {
+    for value in ["\n    name: keep me", " 42", " true"] {
+        let text = format!("{BARE}grpc:\n  url: localhost:50051\n  message:{value}\n");
+        let (_dir, path) = staged(&text);
+        let e = RequestFile::load(&path).expect_err(value);
+        assert!(
+            e.message()
+                .contains("`grpc.message` must be text or a list of messages"),
+            "{value}: {}",
+            e.message()
+        );
+    }
+}
+
+#[test]
+fn a_null_or_blank_message_still_loads_as_no_messages() {
+    for value in ["", " null", " ''"] {
+        let text = format!("{BARE}grpc:\n  url: localhost:50051\n  message:{value}\n");
+        let (_dir, path) = staged(&text);
+        let r = RequestFile::load(&path).unwrap_or_else(|e| panic!("{value}: {e:?}"));
+        assert!(r.grpc_messages().is_empty(), "{value}");
+    }
+}

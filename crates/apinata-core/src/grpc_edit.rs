@@ -122,7 +122,7 @@ impl RequestFile {
 
     /// The messages under `grpc.message`: a non-empty string is one message titled `message 1`,
     /// a list gives one message per entry with a blank title read as `message N`. Empty for
-    /// other kinds and any other value.
+    /// other kinds, null and empty text; loading refuses any other value.
     pub fn grpc_messages(&self) -> Vec<GrpcMessage> {
         read_grpc_messages(self.grpc_value("message"))
     }
