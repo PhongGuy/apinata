@@ -265,7 +265,9 @@ pub use graphql_variables::{
 };
 pub use grpc::event::{GrpcBatch, GrpcEvent, GrpcEventKind, grpc_status_name};
 pub use grpc::schema::{GrpcMethodInfo, GrpcSchema, GrpcSchemaError, GrpcService};
-pub use grpc::session::{GrpcError, GrpcOptions, GrpcSession, GrpcState};
+pub use grpc::session::{
+    GrpcError, GrpcOptions, GrpcSession, GrpcState, grpc_metadata_value_refusal,
+};
 pub use grpc::source::{ImportPath, ProtobufConfig, SchemaSource};
 pub use grpc::target::{
     GrpcMetadata, GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, prepare_grpc,

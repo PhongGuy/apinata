@@ -222,3 +222,58 @@ fn a_message_entry_that_is_not_a_mapping_is_refused() {
         );
     }
 }
+
+/// Load `text` and assert it is refused with an error naming `needle`.
+fn assert_refused(text: &str, needle: &str) {
+    let (_dir, path) = staged(text);
+    let e = RequestFile::load(&path).expect_err(needle);
+    assert!(e.message().contains(needle), "{needle}: {}", e.message());
+}
+
+#[test]
+fn an_entry_whose_message_is_a_list_or_mapping_is_refused() {
+    for inner in ["{x: 1}", "[1, 2]"] {
+        let text = format!(
+            "{BARE}grpc:\n  url: localhost:50051\n  message:\n    - title: a\n      message: {inner}\n"
+        );
+        assert_refused(
+            &text,
+            "`grpc.message` entry 1: `message` must be text, not a list or mapping",
+        );
+    }
+}
+
+#[test]
+fn an_entry_title_that_is_a_list_or_mapping_is_refused() {
+    for title in ["[a]", "{x: 1}"] {
+        let text = format!(
+            "{BARE}grpc:\n  url: localhost:50051\n  message:\n    - title: {title}\n      message: '{{}}'\n"
+        );
+        assert_refused(
+            &text,
+            "`grpc.message` entry 1: `title` must be text, not a list or mapping",
+        );
+    }
+}
+
+#[test]
+fn scalar_titles_and_messages_read_as_their_javascript_text() {
+    let text = format!(
+        "{BARE}grpc:\n  url: localhost:50051\n  message:\n    - title: 2024\n      message: 1.0\n    - title: b\n      message: '{{}}'\n"
+    );
+    let (_dir, path) = staged(&text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    assert_eq!(
+        r.grpc_messages()[0],
+        apinata_core::GrpcMessage::new("2024", "1")
+    );
+    let mut messages = r.grpc_messages();
+    messages[1] = apinata_core::GrpcMessage::new("b", "{\"y\": 2}");
+    r.set_grpc_messages(&messages).unwrap();
+    r.save().unwrap();
+    let saved = RequestFile::load(&path).expect("reloads");
+    assert_eq!(
+        saved.grpc_messages()[0],
+        apinata_core::GrpcMessage::new("2024", "1")
+    );
+}

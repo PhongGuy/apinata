@@ -292,7 +292,7 @@ impl OAuth2Spec {
         if flow == OAuth2Flow::AuthorizationCode
             && let Some(pkce) = map.get("pkce").filter(|p| !p.is_null())
         {
-            o.pkce = !pkce.get("disabled").is_some_and(js_truthy);
+            o.pkce = !pkce.get("disabled").is_some_and(crate::js::js_truthy);
         }
         if let Some(config) = map.get("tokenConfig") {
             o.token_id = text(config, "id");
@@ -536,16 +536,4 @@ fn read_params(params: Option<&Value>, flow: OAuth2Flow) -> Vec<OAuth2Param> {
         }));
     }
     out
-}
-
-/// JavaScript truthiness of a YAML value.
-fn js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Tagged(tagged) => js_truthy(&tagged.value),
-        Value::Sequence(_) | Value::Mapping(_) => true,
-    }
 }

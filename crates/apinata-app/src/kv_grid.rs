@@ -447,7 +447,19 @@ pub fn kv_cell_marked(
     focused: bool,
     cx: &App,
 ) -> Div {
-    let marked = Some((danger_id.clone(), icon_id));
+    kv_cell_explained((danger_id, icon_id), None, field, state, focused, cx)
+}
+
+/// `kv_cell_marked` whose icon also names `reason`, when there is one.
+pub fn kv_cell_explained(
+    (danger_id, icon_id): (ElementId, ElementId),
+    reason: Option<SharedString>,
+    field: Input,
+    state: &Entity<InputState>,
+    focused: bool,
+    cx: &App,
+) -> Div {
+    let marked = Some((danger_id.clone(), icon_id, reason));
     edged_cell(danger_id, field, state, focused, marked, cx)
 }
 
@@ -456,7 +468,7 @@ fn edged_cell(
     field: Input,
     state: &Entity<InputState>,
     focused: bool,
-    marked: Option<(ElementId, ElementId)>,
+    marked: Option<(ElementId, ElementId, Option<SharedString>)>,
     cx: &App,
 ) -> Div {
     // Focus draws the same 2px accent ring as a padded input, as an overlay so nothing shifts;
@@ -469,7 +481,12 @@ fn edged_cell(
         cx.theme().input
     };
     let field = match &marked {
-        Some((_, icon)) => field.suffix(ui::invalid_icon(icon.clone(), cx.theme().danger)),
+        Some((_, icon, Some(reason))) => field.suffix(ui::explained_invalid_icon(
+            icon.clone(),
+            cx.theme().danger,
+            reason.clone(),
+        )),
+        Some((_, icon, None)) => field.suffix(ui::invalid_icon(icon.clone(), cx.theme().danger)),
         None => field,
     };
     // The kit sets the field's border first, so this refinement wins over it.

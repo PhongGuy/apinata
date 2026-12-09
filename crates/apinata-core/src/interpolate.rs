@@ -217,6 +217,19 @@ pub fn placeholders(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
     found
 }
 
+/// `text` with every placeholder dropped: the literal characters a value keeps whatever its
+/// variables resolve to.
+pub(crate) fn literal_text(text: &str) -> String {
+    let mut literal = String::new();
+    let mut from = 0;
+    for (range, _) in placeholders(text) {
+        literal.push_str(&text[from..range.start]);
+        from = range.end;
+    }
+    literal.push_str(&text[from..]);
+    literal
+}
+
 /// The name of the first `{{name}` that has one closing brace or none, which the resolver
 /// would send as literal text. `None` when every `{{` opens a real placeholder or is not
 /// a variable reference at all.

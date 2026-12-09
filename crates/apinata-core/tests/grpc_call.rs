@@ -7,7 +7,7 @@ use crate::grpc_target::open;
 use crate::network_support::closed_port;
 use apinata_core::{
     ContextOptions, ExecOptions, Executor, GrpcError, GrpcEvent, GrpcEventKind, GrpcOptions,
-    GrpcSchema, GrpcSession, VarContext, prepare_grpc,
+    GrpcSchema, GrpcSession, VarContext, grpc_metadata_value_refusal, prepare_grpc,
 };
 use tempfile::TempDir;
 
@@ -377,6 +377,50 @@ async fn a_hidden_binary_metadata_value_is_masked_in_its_unpadded_wire_form() {
     assert!(!shown.contains("c2VjcmV0IQ"), "{shown}");
 }
 
+#[test]
+fn a_written_metadata_value_is_judged_by_the_rule_the_call_applies() {
+    let refusal = |name, value| grpc_metadata_value_refusal(name, value).map(|e| e.to_string());
+    let non_ascii =
+        "the value of `x-note` has a non-ASCII character, and gRPC text metadata must be ASCII";
+    assert_eq!(refusal("x-note", "plain ascii"), None);
+    assert_eq!(refusal("x-note", "café").as_deref(), Some(non_ascii));
+    assert_eq!(refusal("X-Note", "café").as_deref(), Some(non_ascii));
+    assert_eq!(
+        refusal("x-note", "a\u{1}b").as_deref(),
+        Some("`x-note` is not valid gRPC metadata")
+    );
+    // A `-bin` entry carries base64 of any bytes, so its text is not judged as ASCII metadata.
+    assert_eq!(refusal("x-sig-bin", "café"), None);
+    assert_eq!(refusal("X-Sig-BIN", "café"), None);
+    // Placeholders are filled at send time, so only the literal text around them is judged,
+    // and a name with a placeholder may resolve to a `-bin` one.
+    assert_eq!(refusal("x-note", "{{city}}"), None);
+    assert_eq!(refusal("x-note", "{{city}} é").as_deref(), Some(non_ascii));
+    assert_eq!(refusal("x-{{a}}", "café"), None);
+}
+
+#[tokio::test]
+async fn the_call_refuses_a_non_ascii_value_with_the_judged_reason() {
+    let server = grpc_server().await;
+    let under = format!("{MESSAGES}  metadata:\n    - name: x-note\n      value: \"café\"\n");
+    let (_d, c, ctx) = open(
+        ROOT,
+        &server.url(false),
+        "/echo.Echo/Unary",
+        &under,
+        "",
+        ContextOptions::new(),
+    );
+    let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
+    let refused = match plain().call_grpc(&t, echo()).await {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("the call opened"),
+    };
+    let judged = grpc_metadata_value_refusal("x-note", "café").map(|e| e.to_string());
+    assert_eq!(Some(refused), judged);
+    assert!(server.seen.all().is_empty());
+}
+
 #[tokio::test]
 async fn metadata_that_cannot_go_on_the_wire_is_refused_before_connecting() {
     let server = grpc_server().await;
@@ -394,7 +438,12 @@ async fn metadata_that_cannot_go_on_the_wire_is_refused_before_connecting() {
         );
         let t = prepare_grpc(request(&c, "g.yml"), &ctx).expect("resolves");
         match plain().call_grpc(&t, echo()).await {
-            Err(GrpcError::InvalidMetadata { name: refused }) => assert_eq!(refused, name),
+            Err(GrpcError::NonAsciiMetadata { name: refused }) if value == "café" => {
+                assert_eq!(refused, name)
+            }
+            Err(GrpcError::InvalidMetadata { name: refused }) if value != "café" => {
+                assert_eq!(refused, name)
+            }
             other => panic!("{name}: {:?}", other.map(|_| "opened")),
         }
     }
