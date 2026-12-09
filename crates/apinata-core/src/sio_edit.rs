@@ -278,13 +278,16 @@ fn sio_entries(node: Option<&Value>) -> &[Value] {
     }
 }
 
-/// A `title` or `event` as text: a number or flag as the file spells it, absent or null as
+/// A `title` or `event` as text: a number as JavaScript spells it (`1.0` is `1`), a flag as the file spells it, absent or null as
 /// blank; `None` for a list or mapping, which names nothing.
 fn name_text(value: Option<&Value>) -> Option<String> {
     match value {
         None | Some(Value::Null) => Some(String::new()),
         Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::Number(n)) => Some(
+            n.as_f64()
+                .map_or_else(|| n.to_string(), js::number_to_string),
+        ),
         Some(Value::Bool(b)) => Some(b.to_string()),
         Some(Value::Tagged(tagged)) => name_text(Some(&tagged.value)),
         Some(Value::Sequence(_) | Value::Mapping(_)) => None,
