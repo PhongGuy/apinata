@@ -131,6 +131,13 @@ impl RequestFile {
                 "every `socketio.message` entry must be an event mapping",
             ));
         }
+        // An event field with no text form is refused rather than read as blank and lost.
+        if key == "socketio"
+            && let Some(problem) =
+                crate::sio_edit::unreadable_sio_field(doc.get(&["socketio", "message"]))
+        {
+            return Err(FileError::new(path, problem));
+        }
         // A gRPC message reads as text or a list; anything else would read as none and be erased.
         if key == "grpc"
             && doc
