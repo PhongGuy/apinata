@@ -161,6 +161,16 @@ pub enum GrpcError {
         /// The item's name.
         name: String,
     },
+    /// Re-resolving after the token fetch gave other `host` metadata (a token or dynamic
+    /// variable it is built from changed), so the call was refused rather than presented as a
+    /// host the caller never checked.
+    #[error(
+        "the `host` metadata of `{name}` changed while its token was fetched, so the call was not started"
+    )]
+    HostMetadataChanged {
+        /// The item's name.
+        name: String,
+    },
 }
 
 /// The state the call task writes and the handle reads.
@@ -467,8 +477,22 @@ impl Executor {
                 name: file.name().to_owned(),
             });
         }
+        // The caller judged the `host` it would present, so a refreshed one must match it.
+        if host_metadata(&fresh) != host_metadata(target) {
+            return Err(GrpcError::HostMetadataChanged {
+                name: file.name().to_owned(),
+            });
+        }
         Ok(Some(fresh))
     }
+}
+
+/// Every `host` metadata value of `target`, in order.
+fn host_metadata(target: &GrpcTarget) -> Vec<&GrpcMetadataValue> {
+    (target.metadata().iter())
+        .filter(|entry| entry.name.eq_ignore_ascii_case("host"))
+        .map(|entry| &entry.value)
+        .collect()
 }
 
 impl GrpcSession {
