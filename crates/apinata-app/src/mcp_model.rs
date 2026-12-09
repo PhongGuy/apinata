@@ -12,7 +12,6 @@ use apinata_core::{
     McpPrompt, McpResource, McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret,
     derived_secrets, replace_secrets,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 
 use crate::app::AppState;
@@ -20,7 +19,7 @@ use crate::approvals::ApprovalsEvent;
 use crate::command::{Command, McpPrepared};
 use crate::executor;
 use crate::mcp_launch::{self, LaunchAnswer, answer_of};
-use crate::mcp_launch_dialog;
+use crate::mcp_launch_dialog::{self, Question};
 use crate::mcp_launches;
 use crate::mcp_log::McpTabLog;
 use crate::mcp_result::{ResultBlock, content_blocks, prompt_blocks, result_blocks};
@@ -162,7 +161,7 @@ pub struct McpModel {
     calling: Option<Task<()>>,
     last_call: Option<McpCallOutcome>,
     /// The window holding the open consent question, closed when the attempt is dropped.
-    asking: Option<AnyWindowHandle>,
+    asking: Option<(AnyWindowHandle, Question)>,
     notice: Option<String>,
     released: Option<Subscription>,
     /// The collection of the last connect, and whether its target started a local command.
@@ -552,8 +551,8 @@ impl McpModel {
         // A tab closed during the question takes the question with it.
         if self.released.is_none() {
             self.released = Some(cx.on_release(|m: &mut McpModel, cx| {
-                if let Some(window) = m.asking.take() {
-                    close_question(window, cx);
+                if let Some((window, question)) = m.asking.take() {
+                    close_question(window, question, cx);
                 }
             }));
         }
@@ -579,8 +578,8 @@ impl McpModel {
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
         match self.phase {
             McpPhase::Approving | McpPhase::Connecting => {
-                if let Some(window) = self.asking.take() {
-                    close_question(window, cx);
+                if let Some((window, question)) = self.asking.take() {
+                    close_question(window, question, cx);
                 }
                 // Dropping the task aborts the connect; a session that already arrived closes on drop.
                 self.connecting = None;
@@ -604,20 +603,21 @@ impl McpModel {
         }
     }
 
-    /// Marks attempt `attempt` as asking in `window`; false, closing that question, when the
-    /// attempt is no longer the current Connecting one.
+    /// Marks attempt `attempt` as asking `question` in `window`; false, closing that question,
+    /// when the attempt is no longer the current Connecting one.
     fn begin_approval(
         &mut self,
         attempt: u64,
         window: AnyWindowHandle,
+        question: Question,
         cx: &mut Context<Self>,
     ) -> bool {
         if attempt != self.attempt || self.phase != McpPhase::Connecting {
-            close_question(window, cx);
+            close_question(window, question, cx);
             return false;
         }
         self.phase = McpPhase::Approving;
-        self.asking = Some(window);
+        self.asking = Some((window, question));
         cx.notify();
         true
     }
@@ -966,13 +966,13 @@ async fn consent_for(
     let ask = mcp_launch::launch_ask(trust.is_some());
     let rows = mcp_launch::launch_rows(launch);
     let question = ask.clone();
-    let answer = window
+    let (answer, asked) = window
         .update(cx, |_, w, cx| {
             mcp_launch_dialog::open(question, rows, w, cx)
         })
         .ok()?;
     if !this
-        .update(cx, |m, cx| m.begin_approval(attempt, window, cx))
+        .update(cx, |m, cx| m.begin_approval(attempt, window, asked, cx))
         .ok()?
     {
         return None;
@@ -1003,11 +1003,11 @@ async fn consent_for(
     })
 }
 
-/// Closes the consent question in `window` on the next effect cycle, so a click handler that
-/// holds the window is not re-entered and a question still opening closes after it opens.
-fn close_question(window: AnyWindowHandle, cx: &mut App) {
+/// Withdraws `question` in `window` on the next effect cycle, so a click handler that holds
+/// the window is not re-entered; any other dialog stacked with it stays open.
+fn close_question(window: AnyWindowHandle, question: Question, cx: &mut App) {
     cx.defer(move |cx| {
-        let _ = window.update(cx, |_, w, cx| w.close_dialog(cx));
+        let _ = window.update(cx, |_, w, cx| question.withdraw(w, cx));
     });
 }
 

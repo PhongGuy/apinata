@@ -191,3 +191,68 @@ fn disconnect_while_asking_closes_the_question_and_spawns_nothing(cx: &mut TestA
     assert!(!asked(cx, &l), "the question stayed open");
     assert!(!l.marker().exists());
 }
+
+/// A second model on the same collection, asking its own question over the first one's.
+fn stacked(cx: &mut TestAppContext, l: &Local) -> Entity<McpModel> {
+    connect(cx, l);
+    wait_real(cx, |cx| asked(cx, l));
+    let ws = l.s.ws.clone();
+    let top = cx.new(|_| McpModel::new(ws));
+    let root = l.s.root.clone();
+    assert!(top.update(cx, |m, cx| m.connect(&root, ip("local.yml"), cx)));
+    wait_real(cx, |cx| phase(cx, &top) == McpPhase::Approving);
+    frame(cx, l.s.win);
+    top
+}
+
+#[gpui_kit::test]
+fn disconnecting_the_lower_question_keeps_the_stacked_one_answerable(cx: &mut TestAppContext) {
+    let l = local(cx, |_| {});
+    let top = stacked(cx, &l);
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    settle_real(cx);
+    assert_eq!(phase(cx, &l.model), McpPhase::Idle);
+    assert_eq!(
+        phase(cx, &top),
+        McpPhase::Approving,
+        "the other tab's question went"
+    );
+    // The withdrawn question may still lie covered, so the top one is reached by its layer.
+    frame(cx, l.s.win);
+    let on_top = cx
+        .update_window(l.s.win, |_, w, _| {
+            w.within("dialog-1").try_find(ONCE).is_some()
+        })
+        .unwrap();
+    assert!(on_top, "the other tab's question closed");
+    cx.update_window(l.s.win, |_, w, cx| w.within("dialog-1").click(ONCE, cx))
+        .unwrap();
+    wait_real(cx, |cx| phase(cx, &top) == McpPhase::Open);
+    // The withdrawn question goes once it surfaces, and its tab stays refused.
+    settle_real(cx);
+    assert!(!asked(cx, &l), "the withdrawn question stayed open");
+    assert_eq!(phase(cx, &l.model), McpPhase::Idle);
+}
+
+#[gpui_kit::test]
+fn disconnecting_the_top_question_keeps_the_lower_one_and_dont_run_refuses(
+    cx: &mut TestAppContext,
+) {
+    let l = local(cx, |_| {});
+    let top = stacked(cx, &l);
+    top.update(cx, |m, cx| m.disconnect(cx));
+    settle_real(cx);
+    assert_eq!(phase(cx, &top), McpPhase::Idle);
+    assert_eq!(
+        phase(cx, &l.model),
+        McpPhase::Approving,
+        "the lower question went"
+    );
+    assert!(asked(cx, &l), "the lower question closed");
+    answer(cx, &l, CANCEL);
+    settle_real(cx);
+    assert!(!asked(cx, &l));
+    assert_eq!(phase(cx, &l.model), McpPhase::Idle);
+    assert_eq!(phase(cx, &top), McpPhase::Idle);
+    assert!(!l.marker().exists(), "a refused command ran");
+}
