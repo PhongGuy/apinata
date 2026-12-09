@@ -196,3 +196,61 @@ fn a_plain_string_message_keeps_its_bytes_when_opened(cx: &mut TestAppContext) {
         old
     );
 }
+
+// A proto file whose saved path reads like the reflection row is still a file: the picker lists
+// it as its own row, and reconfirming it leaves the file as saved.
+#[gpui_kit::test]
+fn a_proto_path_named_like_reflection_stays_a_file(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    http_ready(cx);
+    let url = "grpc://127.0.0.1:1";
+    let col = grpc_collection(url);
+    let path = col.path().join("odd.yml");
+    std::fs::write(&path, grpc_item("Odd", url, "Server reflection")).expect("writes");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let (_col, s, _tab) = opened_in(cx, col, "odd.yml");
+    settle(cx);
+    frame(cx, s.win);
+    let load = cx
+        .update_window(s.win, |_, w, _| {
+            w.try_find("grpc-load")
+                .map(|e| e.label().unwrap_or_default().to_owned())
+        })
+        .unwrap();
+    assert_eq!(
+        load.as_deref(),
+        Some("Reload"),
+        "a file reloads, not reflects"
+    );
+    cx.update_window(s.win, |_, w, cx| w.click("grpc-source", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let rows = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            gpui_kit::base::test_support::snapshots(w)
+                .into_iter()
+                .filter(|e| e.visible())
+                .map(|e| format!("{:?}", e.path().last().unwrap()))
+                .filter(|id| id.contains("grpc-source-option-"))
+                .count()
+        })
+        .unwrap();
+    assert_eq!(rows, 3, "reflection, protos/svc.proto and the saved file");
+    // Enter confirms the row the picker holds as picked: the saved file.
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    settle(cx);
+    let view = view_of(cx, &s.ws, &s.root, "odd.yml");
+    assert_eq!(
+        view.grpc.as_ref().and_then(|g| g.proto_path.as_deref()),
+        Some("Server reflection")
+    );
+    assert!(!view.dirty, "reconfirming the saved file writes nothing");
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.send(&root, Command::Save(Target::Request(ip("odd.yml"))), cx)
+    });
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}

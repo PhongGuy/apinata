@@ -14,22 +14,56 @@ use crate::grpc_model::{GrpcModel, SchemaState};
 use crate::section::SectionEdit;
 use crate::snapshot::GrpcView;
 use crate::style::{self, SPACE_1, SPACE_2};
-use crate::ui::{self, IdItem, IdSelect, LockButton as _, SolidRing as _};
+use crate::ui::{IdItem, LockButton as _, SolidRing as _};
 
-/// The source row that stands for server reflection.
+/// The label of the source row that stands for server reflection.
 const REFLECTION: &str = "Server reflection";
 
 type MethodSelect = SelectState<SearchableVec<IdItem>>;
+type SourceSelect = SelectState<Vec<IdItem<Source>>>;
+
+/// A source row's value: rows are told apart by it, never by their label, so a proto file
+/// whose path reads like the reflection row stays a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    Reflection,
+    File(String),
+}
+
+impl Source {
+    fn of(proto: Option<&str>) -> Self {
+        proto.map_or(Source::Reflection, |p| Source::File(p.to_owned()))
+    }
+
+    fn proto(&self) -> Option<&str> {
+        match self {
+            Source::Reflection => None,
+            Source::File(p) => Some(p),
+        }
+    }
+
+    // The row under `grpc-source`, keyed by kind so no file can take reflection's id.
+    fn row(&self) -> IdItem<Source> {
+        match self {
+            Source::Reflection => {
+                IdItem::valued("grpc-source", "reflection", REFLECTION, self.clone())
+            }
+            Source::File(p) => {
+                IdItem::valued("grpc-source", &format!("file-{p}"), p.clone(), self.clone())
+            }
+        }
+    }
+}
 
 /// Shows a gRPC item's schema source and method, and edits both.
 pub struct GrpcMethodSection {
     model: Entity<GrpcModel>,
     view: Option<GrpcView>,
     proto_files: Vec<String>,
-    source: Entity<IdSelect>,
+    source: Entity<SourceSelect>,
     method: Entity<MethodSelect>,
     // The rows each select was last filled with, so a redraw refills only on a change.
-    source_rows: Vec<String>,
+    source_rows: Vec<Source>,
     method_rows: Vec<String>,
     _subs: Vec<Subscription>,
 }
@@ -58,12 +92,11 @@ impl GrpcMethodSection {
             cx.subscribe_in(
                 &source,
                 window,
-                |this, _, event: &SelectEvent<Vec<IdItem>>, _, cx| {
-                    if let SelectEvent::Confirm(Some(label)) = event {
-                        let proto = (label.as_ref() != REFLECTION).then_some(label.as_ref());
+                |this, _, event: &SelectEvent<Vec<IdItem<Source>>>, _, cx| {
+                    if let SelectEvent::Confirm(Some(picked)) = event {
                         let saved = this.view.as_ref().and_then(|v| v.proto_path.as_deref());
-                        if proto != saved {
-                            this.choose_source(proto, cx);
+                        if picked.proto() != saved {
+                            this.choose_source(picked.proto(), cx);
                         }
                     }
                 },
@@ -141,16 +174,9 @@ impl GrpcMethodSection {
         let Some(view) = &self.view else {
             return;
         };
-        // A proto file named like the reflection row would read back as reflection, so it is
-        // not offered.
-        let mut sources = vec![REFLECTION.to_owned()];
-        sources.extend(
-            self.proto_files
-                .iter()
-                .filter(|p| *p != REFLECTION)
-                .cloned(),
-        );
-        let shown_source = view.proto_path.clone().unwrap_or_else(|| REFLECTION.into());
+        let mut sources = vec![Source::Reflection];
+        sources.extend(self.proto_files.iter().map(|p| Source::File(p.clone())));
+        let shown_source = Source::of(view.proto_path.as_deref());
         if !sources.contains(&shown_source) {
             sources.push(shown_source.clone());
         }
@@ -162,7 +188,7 @@ impl GrpcMethodSection {
         }
         let shown_method: SharedString = view.method.clone().into();
         if self.source_rows != sources {
-            let rows = ui::id_items("grpc-source", sources.iter().cloned());
+            let rows = sources.iter().map(Source::row).collect();
             self.source
                 .update(cx, |s, cx| s.set_items(rows, window, cx));
             self.source_rows = sources;
@@ -176,7 +202,6 @@ impl GrpcMethodSection {
             });
             self.method_rows = methods;
         }
-        let shown_source: SharedString = shown_source.into();
         self.source
             .update(cx, |s, cx| s.set_selected_value(&shown_source, window, cx));
         self.method

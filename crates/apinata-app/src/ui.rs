@@ -4412,15 +4412,17 @@ pub(crate) fn redraw_on_settings<V: 'static>(
     Some(cx.observe(&settings, |_, _, cx| cx.notify()))
 }
 
-/// A select row valued by its label, whose drawn row registers as `{select}-option-{key}`.
+/// A select row valued by `V` (its label unless given one), whose drawn row registers as
+/// `{select}-option-{key}`.
 ///
 /// The kit draws select rows without `.test_support()`, so the row content registers itself;
 /// a click on it bubbles to the kit row's confirm handler.
 #[derive(Debug, Clone)]
-pub struct IdItem {
+pub struct IdItem<V = SharedString> {
     id: SharedString,
     title_id: SharedString,
     label: SharedString,
+    value: V,
     tint: Option<StatusClass>,
 }
 
@@ -4430,10 +4432,19 @@ pub type IdSelect = gpui_kit::component::select::SelectState<Vec<IdItem>>;
 impl IdItem {
     /// A row of the select `select` showing `label`, found by the stable `key`.
     pub fn new(select: &str, key: &str, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        IdItem::valued(select, key, label.clone(), label)
+    }
+}
+
+impl<V> IdItem<V> {
+    /// A row showing `label` whose pick yields `value`, so rows with the same text stay apart.
+    pub fn valued(select: &str, key: &str, label: impl Into<SharedString>, value: V) -> Self {
         IdItem {
             id: format!("{select}-option-{key}").into(),
             title_id: format!("{select}-title").into(),
             label: label.into(),
+            value,
             tint: None,
         }
     }
@@ -4465,15 +4476,15 @@ pub fn id_items<L: Into<SharedString>>(
         .collect()
 }
 
-impl gpui_kit::component::select::SelectItem for IdItem {
-    type Value = SharedString;
+impl<V: Clone + PartialEq> gpui_kit::component::select::SelectItem for IdItem<V> {
+    type Value = V;
 
     fn title(&self) -> SharedString {
         self.label.clone()
     }
 
-    fn value(&self) -> &SharedString {
-        &self.label
+    fn value(&self) -> &V {
+        &self.value
     }
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
