@@ -5,7 +5,7 @@
 use crate::common::grpc_server::grpc_server;
 use crate::common::{ROOT, dead_port, request, write_tree};
 use apinata_core::{
-    CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GrpcTarget, Outcome,
+    CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GrpcTarget, ItemPath, Outcome,
     PlanOptions, RequestResult, ResolvedRequest, RunError, RunOptions, RunReport, StreamLimits,
     VarContext, Warning, run, send_one,
 };
@@ -504,4 +504,36 @@ async fn the_grpc_guard_sees_the_connection_then_the_call_target() {
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!((calls[0].0, calls[1].0), (false, true), "{calls:?}");
     assert_eq!(calls[0].1, calls[1].1);
+}
+
+#[tokio::test]
+async fn a_plan_of_selected_items_with_grpc_on_runs_the_call() {
+    let s = grpc_server().await;
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &s.url(false), UNARY, &["{\"text\":\"hi\"}"], ""),
+    )]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let plan = c.plan_selected_with(
+        &[ItemPath::new("g.yml").expect("item")],
+        &PlanOptions::new().grpc(true),
+    );
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let exec = Arc::new(Executor::new(ExecOptions::new()).expect("client"));
+    let report = run(
+        plan,
+        ctx,
+        exec,
+        RunOptions::new(),
+        CancelHandle::new(),
+        Box::new(|_| {}),
+    )
+    .await;
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(
+        report.results[0].outcome,
+        Outcome::Passed,
+        "{:?}",
+        report.results[0].error
+    );
 }

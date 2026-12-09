@@ -439,6 +439,11 @@ impl Collection {
     /// An item that no longer exists or is not a folder or request (opaque, draft, load-error file)
     /// is skipped, never an error, so stale or non-runnable members cannot fail a run.
     pub fn plan_selected(&self, items: &[ItemPath]) -> RunPlan {
+        self.plan_selected_with(items, &PlanOptions::new())
+    }
+
+    /// [`Collection::plan_selected`] under `options`, so a caller can keep gRPC members.
+    pub fn plan_selected_with(&self, items: &[ItemPath], options: &PlanOptions) -> RunPlan {
         // Validity is judged first so a skipped member cannot keep a load error alive.
         let chosen: Vec<PathBuf> = items
             .iter()
@@ -449,7 +454,7 @@ impl Collection {
             .map(|i| i.to_path(self.root()))
             .collect();
         // Plan the root once and filter, so run order is the plan's and overlaps cannot repeat.
-        let Ok(mut plan) = self.plan(self.root()) else {
+        let Ok(mut plan) = self.plan_with(self.root(), options) else {
             return RunPlan {
                 requests: Vec::new(),
                 load_errors: Vec::new(),
