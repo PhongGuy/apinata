@@ -2912,7 +2912,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 24] = [
+const LOADED_ALONE: [Field; 29] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -2937,6 +2937,11 @@ const LOADED_ALONE: [Field; 24] = [
     Field::GrpcMessages,
     Field::McpTransport,
     Field::McpCalls,
+    Field::SioNamespace,
+    Field::SioPath,
+    Field::SioConnectAuth,
+    Field::SioSettings,
+    Field::SioMessages,
 ];
 
 // The two ways the Content-Type notice settles a header the body mode cannot go out under.
@@ -3000,6 +3005,11 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::GrpcMessages(_) => Edit::GrpcMessages(view.grpc.as_ref()?.messages.clone()),
         Edit::McpTransport(_) => Edit::McpTransport(view.mcp.as_ref()?.transport),
         Edit::McpCalls(_) => Edit::McpCalls(view.mcp.as_ref()?.calls.clone()),
+        Edit::SioNamespace(_) => Edit::SioNamespace(view.sio.as_ref()?.namespace.clone()),
+        Edit::SioPath(_) => Edit::SioPath(view.sio.as_ref()?.path.clone()),
+        Edit::SioConnectAuth(_) => Edit::SioConnectAuth(view.sio.as_ref()?.connect_auth.clone()),
+        Edit::SioSettings(_) => Edit::SioSettings(view.sio.as_ref()?.settings),
+        Edit::SioMessages(_) => Edit::SioMessages(view.sio.as_ref()?.messages.clone()),
         _ => return None,
     })
 }
