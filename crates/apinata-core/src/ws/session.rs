@@ -301,8 +301,8 @@ impl WsSession {
     /// Resolves saved or ad hoc `source` against `file`, a later draft of the session's item, and
     /// emits it; returns the seq of its `Emitted` event. Only the event, args and ack come from
     /// `file`: the namespace and the connection stay those of the connect. `NotSocketIo` when the
-    /// session or `file` is not Socket.IO; a resolution failure sends nothing and, while the session
-    /// is live, lands as a masked `Error` event, then returns `WsError::Resolve`.
+    /// session or `file` is not Socket.IO; a resolution failure sends nothing and, while the
+    /// session is live, lands as a masked `Error` event, then returns `WsError::Resolve`.
     pub async fn emit_from(
         &self,
         file: &RequestFile,

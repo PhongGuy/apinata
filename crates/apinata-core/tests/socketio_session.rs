@@ -8,8 +8,8 @@ use crate::common::ws_peer::{Script, Then, peer};
 use crate::socketio_connect::{chat_item, connect, until};
 use crate::socketio_target::{SioItem, sio_item};
 use apinata_core::{
-    ClosedBy, ContextOptions, EmitSource, SioDisconnect, WsError, WsEvent, WsEventKind, WsOptions,
-    WsSession, WsState,
+    ClosedBy, ContextOptions, EmitSource, SioDisconnect, UndefinedHint, WsError, WsEvent,
+    WsEventKind, WsOptions, WsSession, WsState,
 };
 use std::time::Duration;
 
@@ -202,6 +202,22 @@ async fn emit_from_reads_the_given_draft_and_logs_its_refusal() {
     // `emit` still reads the copy taken at connect, which has no event 0.
     let old = bounded(s.emit(EmitSource::Saved(0), &it.ctx)).await;
     assert!(matches!(old, Err(WsError::Resolve(_))), "{old:?}");
+}
+
+#[tokio::test]
+async fn emit_from_hints_from_the_draft_not_the_saved_file() {
+    let server = sio_server().await;
+    let (it, s) = chat(&server).await;
+    // Only the draft writes `{{missing}}`; a hint built from the saved copy would withhold it.
+    let body = format!(
+        "  namespace: /chat\n  connectAuth: '{{\"token\": \"{CHAT_TOKEN}\"}}'\n  message:\n    - title: gap\n      event: echo\n      args: '[\"{{{{missing}}}}\"]'\n"
+    );
+    let draft = sio_item(&server.http(), &body, "", ContextOptions::new());
+    let got = bounded(s.emit_from(&draft.file, EmitSource::Saved(0), &it.ctx)).await;
+    let Err(WsError::Resolve(e)) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(e.hint(), Some(&UndefinedHint::Undeclared));
 }
 
 #[tokio::test]
