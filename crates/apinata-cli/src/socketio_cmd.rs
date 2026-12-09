@@ -6,14 +6,11 @@ use std::process::ExitCode;
 
 use apinata_core::{
     EmitSource, RequestFile, RequestKind, ScriptPhase, SioSettings, VarContext, WsError, WsOptions,
-    WsSession, derived_secrets, prepare_sio, replace_secrets,
+    WsSession, prepare_sio,
 };
 
-use crate::ws_cmd::{Failure, end_name, exit_code, open_item, stops, unknown_title, usage};
-use crate::ws_out::Printer;
-use crate::{
-    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var,
-};
+use crate::ws_cmd::{Failure, drive, open_item, stops, unknown_title, usage};
+use crate::{EXIT_FAILED, EXIT_USAGE, EnvVar, NetworkArgs, network, parse_env_var};
 
 // --http-version stays parseable so it can be refused with a reason, as for `apinata ws`.
 #[derive(clap::Args)]
@@ -121,51 +118,16 @@ fn connect(args: &SioArgs) -> Result<u8, Failure> {
     let sio_target = prepare_sio(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
-    runtime.block_on(async {
-        // Ctrl+C is watched from before the handshake, so an interrupt at any point ends with
-        // 130 and a polite close.
-        let interrupted = async {
-            let _ = tokio::signal::ctrl_c().await;
-        };
-        tokio::pin!(interrupted);
-        let connected = tokio::select! {
-            biased;
-            () = &mut interrupted => None,
-            r = executor.connect_sio(&sio_target, WsOptions::new()) => Some(r),
-        };
-        let Some(connected) = connected else {
-            eprintln!("ended: interrupted (0 received)");
-            return Ok(EXIT_INTERRUPTED);
-        };
-        // Session events are masked in core; the handshake error is masked here with every
-        // hidden value, connect auth included.
-        let session = connected.map_err(|e| {
-            let secrets = derived_secrets(&sio_target.hidden_values());
-            let line = e.hinted_line().unwrap_or_else(|| e.to_string());
-            (EXIT_FAILED, replace_secrets(&line, &secrets))
-        })?;
-        // Emits share the Ctrl+C watch; an interrupt there hands collect a cancel that is
-        // already due, so it closes politely and reports what arrived so far.
-        let sent_all = tokio::select! {
-            biased;
-            () = &mut interrupted => false,
-            () = emit_all(&session, &chosen, &target.ctx) => true,
-        };
-        let stops = stops(args.count, args.idle, args.max_time, args.follow);
-        let mut printer = Printer::new(args.json);
-        let sink = |b: &_| printer.batch(b);
-        let end = if sent_all {
-            session.collect(stops, sink, &mut interrupted).await
-        } else {
-            session.collect(stops, sink, std::future::ready(())).await
-        };
-        eprintln!(
-            "ended: {} ({} received)",
-            end_name(&end),
-            printer.received()
-        );
-        Ok(exit_code(&end, &printer))
-    })
+    // The handshake error is masked with every hidden value, connect auth included.
+    let send = async |session: &WsSession| emit_all(session, &chosen, &target.ctx).await;
+    drive(
+        &runtime,
+        executor.connect_sio(&sio_target, WsOptions::new()),
+        &sio_target.hidden_values(),
+        send,
+        stops(args.count, args.idle, args.max_time, args.follow),
+        args.json,
+    )
 }
 
 /// A usage error naming the command that does handle the item, unless it is a Socket.IO item.
