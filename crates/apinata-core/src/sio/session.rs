@@ -1463,6 +1463,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_ack_timeout_after_the_count_stop_still_reaches_the_sink() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 500)).await;
+        let seq = bounded(s.emit(ad_hoc("never", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        heard(&mut server).await;
+        say(&mut server, "42/chat,[\"news\",1]").await;
+        // Both rows are logged before collect starts, so the count stop lands between them.
+        let timed_out = WsEventKind::AckTimedOut { id: 0, of_seq: seq };
+        until(&s, |e| e.iter().any(|x| x.kind == timed_out)).await;
+        let _reader = drain_server(server);
+        let mut kinds = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().count(1),
+            |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Count);
+        let news = kinds
+            .iter()
+            .position(|k| matches!(k, WsEventKind::Event { event, .. } if event == "news"))
+            .expect("news");
+        let kept = kinds.iter().position(|k| *k == timed_out).expect("kept");
+        assert!(news < kept, "{kinds:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_emit_without_an_ack_does_not_hold_the_idle_stop() {
         let (s, server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
         let _reader = drain_server(server);
