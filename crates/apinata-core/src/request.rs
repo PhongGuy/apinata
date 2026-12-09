@@ -71,7 +71,7 @@ impl RequestFile {
     /// needs a `graphql` mapping, `websocket`, `socketio`, `mcp` and `grpc` take an absent or
     /// mapping key of their own name, and any other type is refused by name. A Socket.IO
     /// `message` that is a scalar, or a list holding an entry that is not a mapping, is refused
-    /// too.
+    /// too, as is a gRPC `message` that is neither text nor a list.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -128,6 +128,17 @@ impl RequestFile {
             return Err(FileError::new(
                 path,
                 "every `socketio.message` entry must be an event mapping",
+            ));
+        }
+        // A gRPC message reads as text or a list; anything else would read as none and be erased.
+        if key == "grpc"
+            && doc
+                .get(&["grpc", "message"])
+                .is_some_and(|m| !(m.is_null() || m.is_string() || m.is_sequence()))
+        {
+            return Err(FileError::new(
+                path,
+                "`grpc.message` must be text or a list of messages",
             ));
         }
         doc.migrate_runtime_auth(key);
