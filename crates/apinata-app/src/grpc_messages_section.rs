@@ -150,13 +150,17 @@ impl GrpcMessagesSection {
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus, never per keystroke.
         let subs = [
-            cx.subscribe(&title, |this, title, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                    && let Some(index) = this.cards.iter().position(|c| c.title == title)
-                {
-                    this.commit_title(index, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &title,
+                window,
+                |this, title, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                        && let Some(index) = this.cards.iter().position(|c| c.title == *title)
+                    {
+                        this.commit_title(index, window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&body, |this, body, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Some(index) = this.cards.iter().position(|c| c.body == body)
@@ -177,14 +181,19 @@ impl GrpcMessagesSection {
 
     // Renames the card's message while it still holds the title the field was filled from,
     // so a commit that lands after the list moved on never retitles it from stale text.
-    fn commit_title(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn commit_title(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let card = &self.cards[index];
         let text = card.title.read(cx).value().to_string();
         let same = (self.messages.get(index)).is_some_and(|m| m.title == card.title_shown);
         if same && text != card.title_shown {
             let next = grpc_messages::rename(&self.messages, index, &text);
-            // The field now stands for the title sent, so its echo leaves later typing alone.
-            self.cards[index].title_shown = next[index].title.clone();
+            let sent = next[index].title.clone();
+            // A blank title is stored as `message N`; the field shows it now, so it matches the
+            // file and its echo leaves later typing alone.
+            if sent != text {
+                ui::sync_input_text(&self.cards[index].title, &sent, window, cx);
+            }
+            self.cards[index].title_shown = sent;
             self.send(next, None, cx);
         }
     }
