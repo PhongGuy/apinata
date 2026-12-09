@@ -95,7 +95,7 @@ fn the_auth_picker_offers_only_grpc_modes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_grpc_send_button_is_locked(cx: &mut TestAppContext) {
+fn the_grpc_send_button_is_live(cx: &mut TestAppContext) {
     http_ready(cx);
     let (_col, s, _tab) = opened(cx, "grpc://127.0.0.1:1", "g.yml");
     frame(cx, s.win);
@@ -104,7 +104,7 @@ fn the_grpc_send_button_is_locked(cx: &mut TestAppContext) {
             w.within("grpc-send").try_find("locked").is_some()
         })
         .unwrap();
-    assert!(locked);
+    assert!(!locked);
 }
 
 // An auth mode gRPC does not offer is kept and shown read-only, not dropped.

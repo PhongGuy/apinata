@@ -1901,9 +1901,36 @@ connection's state, and the status bar repeats it as "WebSocket: <state>". While
 it is open, Ctrl+Enter sends the selected message again; Enter in the URL field does
 not.
 
-gRPC, Socket.IO and MCP request files load with their collection and are listed
-in the sidebar, but the app cannot open them in a tab or send them yet: opening
-one says so, the app's runner skips it with a note, and the file is kept as it is.
+A gRPC request opens in its own tab. Its Method section picks where the schema
+comes from: one of the `.proto` files listed in the Protobuf section of the
+collection settings, read with the import paths listed there, or Server
+reflection. Reflect asks the server for its methods, and Reload loads the schema
+again. The method picker lists the schema's methods and shows the chosen one's
+example message. Under Messages, each saved message is a card with a title and a
+JSON body; Add message adds one, and Use example fills a card with the method's
+example. A unary or server-streaming method sends the first message that is not
+blank, and Send makes the call. A client-streaming or bidirectional method opens
+with Start; while the stream is open, each card's Send sends that message, and
+End stream in the log closes the sending side. Cancel stops the call at any
+time. The log shows the call's status in a badge and one row per event, which
+opens to its full text, and Clear empties it.
+
+An MCP request opens in its own tab too. Connect opens a session over HTTP, or
+over stdio by starting the request's local command, whose arguments, working
+directory and environment are set in its Process section; Disconnect ends it.
+Before a stdio request starts its command, the app shows the whole command line
+and asks: Allow once or Don't run, or Always allow, which remembers that command
+line for the collection. While the session is open, the Tools section lists the
+server's tools with each one's description and input schema, and Call calls the
+selected tool with the arguments you enter. Resources reads the selected
+resource with Read, and Prompts gets the selected prompt with Get after you fill
+in its arguments. The Calls section keeps saved calls: Run runs the selected
+one, Save arguments as call saves the current arguments, and Delete removes one.
+
+Socket.IO request files load with their collection and are listed in the
+sidebar, but cannot be sent from the app yet: opening one says so, and the file
+is kept as it is. An MCP request with no transport the app can use is treated the same way.
+The app's runner skips WebSocket, gRPC, MCP and Socket.IO requests with a note.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
 collection, and `apinata mcp-call` calls MCP servers. `apinata socketio` connects

@@ -1,8 +1,8 @@
 //! The Prompts section of an MCP tab: the prompts the open session listed, the selected one's
-//! description and argument editors, and Get.
+//! description and single-line argument inputs, and Get.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
@@ -22,11 +22,11 @@ pub struct McpPromptsSection {
     _subs: Vec<Subscription>,
 }
 
-// One argument's editor; its text mirrors the model's draft for that argument.
+// One argument's input; its text mirrors the model's draft for that argument.
 struct ArgCell {
     name: String,
     required: bool,
-    state: Entity<EditorState>,
+    state: Entity<InputState>,
     _change: Subscription,
 }
 
@@ -53,13 +53,13 @@ impl McpPromptsSection {
         section
     }
 
-    /// The text in argument editor `ix`, if the selected prompt has that argument.
+    /// The text in argument input `ix`, if the selected prompt has that argument.
     pub fn arg_text(&self, ix: usize, cx: &App) -> Option<String> {
         (self.cells.get(ix)).map(|c| c.state.read(cx).value().to_string())
     }
 
     // Rebuilds the cells only when the prompt or its argument names change, never on a draft
-    // change, so the focused editor survives typing; drafts are copied in when they differ.
+    // change, so the focused input survives typing; drafts are copied in when they differ.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (prompt, args, drafts) = {
             let m = self.model.read(cx);
@@ -80,13 +80,13 @@ impl McpPromptsSection {
             self.cells_for = key;
         }
         for (cell, draft) in self.cells.iter().zip(&drafts) {
-            ui::sync_editor_text(&cell.state, draft, window, cx);
+            ui::sync_input_text(&cell.state, &one_line(draft), window, cx);
         }
         cx.notify();
     }
 
-    // An editor for `arg` of `prompt` that writes its text to the model only when it differs
-    // from the draft, so a draft copied in never echoes back.
+    // An input for `arg` of `prompt` that writes its text to the model only when the user edits
+    // it, so a draft copied in never echoes back and keeps any line break the input cannot show.
     fn cell(
         &self,
         prompt: Option<String>,
@@ -94,8 +94,7 @@ impl McpPromptsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ArgCell {
-        let wrap = crate::settings::wrap_editors(cx);
-        let state = cx.new(|cx| EditorState::new(window, cx).soft_wrap(wrap));
+        let state = cx.new(|cx| InputState::new(window, cx));
         let name = arg.name.clone();
         let change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
             let (InputEvent::Change, Some(prompt)) = (event, prompt.as_deref()) else {
@@ -103,7 +102,8 @@ impl McpPromptsSection {
             };
             let text = state.read(cx).value().to_string();
             this.model.update(cx, |m, cx| {
-                if m.prompt_arg(prompt, &name) != text {
+                let draft = m.prompt_arg(prompt, &name);
+                if one_line(&draft) != text {
                     m.set_prompt_arg(prompt, &name, text, cx);
                 }
             });
@@ -116,7 +116,7 @@ impl McpPromptsSection {
         }
     }
 
-    // The argument editors, or a muted line when the prompt takes none.
+    // The argument inputs, each named by its heading, or a muted line when the prompt takes none.
     fn arg_cells(&self, cx: &Context<Self>) -> Div {
         if self.cells.is_empty() {
             return v_flex().child(
@@ -140,18 +140,24 @@ impl McpPromptsSection {
                     div()
                         .text_size(style::TEXT_SMALL)
                         .text_color(cx.theme().muted_foreground)
-                        .child(heading),
+                        .child(heading.clone()),
                 )
-                .child(
-                    div()
+                .child(ui::padded_input(
+                    Input::new(&c.state)
                         .id(("mcp-prompt-arg", ix))
-                        .test_support()
+                        .aria_label(heading)
                         .w_full()
-                        .child(Editor::new(&c.state)),
-                )
+                        .bg(ui::field_fill(false, cx)),
+                    &c.state,
+                ))
         });
         v_flex().w_full().gap(SPACE_2).children(cells)
     }
+}
+
+// `draft` as a single-line input shows it: line breaks and tabs dropped.
+fn one_line(draft: &str) -> String {
+    draft.replace(['\n', '\r', '\t'], "")
 }
 
 // The selected prompt's arguments in the server's order; empty when nothing is selected.

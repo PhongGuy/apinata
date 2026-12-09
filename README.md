@@ -1,10 +1,11 @@
 # <img src="assets/icon/apinata-32.svg" alt="" width="40" height="40" align="top"> Apinata
 
-Apinata is a native API client for HTTP, REST, GraphQL and WebSocket, written in
-Rust. It also streams server-sent events. It is local-first: your requests are plain
-YAML files on disk that live in git next to your code, with no account and no
-cloud service. A team can share collections through a server it hosts itself.
-There is no Electron and no webview, so it starts fast and stays light. The same core drives a desktop app,
+Apinata is a native API client for HTTP, REST, GraphQL, WebSocket and gRPC,
+written in Rust. It also streams server-sent events and calls the tools of MCP
+servers. It is local-first: your requests are plain YAML files on disk that
+live in git next to your code, with no account and no cloud service. A team can
+share collections through a server it hosts itself. There is no Electron and no
+webview, so it starts fast and stays light. The same core drives a desktop app,
 a command-line runner and an MCP server for AI assistants. It is free and open
 source under MIT or Apache-2.0.
 
@@ -18,24 +19,35 @@ source under MIT or Apache-2.0.
 
   ![A collection open in the sidebar with a request and its response](assets/screenshots/collection.png)
 
-- **HTTP, GraphQL, WebSocket and server-sent events.** GraphQL requests fetch the schema
-  by introspection, build queries from it in a builder panel, check queries
-  against it as you type and run subscriptions over WebSocket. From the command
-  line, `apinata graphql` fetches a schema and formats or checks a query. Event-stream responses show each event as it arrives. A WebSocket
-  request connects and disconnects from its tab, sends a saved message, all of them or
-  typed text, and keeps a searchable log of what was sent and received, with a
-  connection badge; `apinata ws` does the same from the command line, and an AI
-  assistant talks to WebSocket servers through the MCP server's `ws_exchange` tool;
-  `grpc_call` does the same for gRPC methods. `apinata mcp-call` connects to a
-  saved MCP request, lists the server's tools, resources and prompts, and calls its
-  tools. gRPC, Socket.IO and MCP request files load with their collection and appear
-  in the sidebar, but cannot be opened in a tab yet. `apinata grpc` calls gRPC
-  methods from the command line, `apinata run` runs gRPC requests with the rest of a
-  collection, `grpc_call` calls them from an AI assistant, and `apinata socketio`
-  connects to Socket.IO requests. On Linux and macOS, a URL such as
-  `http://unix:/var/run/docker.sock:/info` sends over a Unix socket. HTML responses can be previewed, with secret values
-  masked, and the body, script and docs editors offer Vim, Emacs and Sublime
-  key maps.
+- **HTTP, GraphQL, WebSocket, gRPC, MCP and server-sent events.** GraphQL
+  requests fetch the schema by introspection, build queries from it in a
+  builder panel, check queries against it as you type and run subscriptions
+  over WebSocket. From the command line, `apinata graphql` fetches a schema and
+  formats or checks a query. Event-stream responses show each event as it
+  arrives. A WebSocket request connects and disconnects from its tab, sends a
+  saved message, all of them or typed text, and keeps a searchable log of what
+  was sent and received, with a connection badge; `apinata ws` does the same
+  from the command line.
+
+  A gRPC request picks its method from the server's reflection or from `.proto`
+  files set in the collection's Protobuf settings, and keeps its messages as
+  cards. Its tab makes unary, server-streaming, client-streaming and
+  bidirectional calls, with a live log of events and a Cancel button.
+  `apinata grpc` calls gRPC methods from the command line, and `apinata run`
+  runs gRPC requests with the rest of a collection.
+
+  An MCP request connects to an MCP server over stdio or HTTP. Its tab lists
+  the server's tools, resources and prompts, calls tools, reads resources, gets
+  prompts and keeps saved calls, and asks before it starts a local program.
+  `apinata mcp-call` lists what a server offers and calls its tools from the
+  command line. An AI assistant talks to WebSocket servers and gRPC methods
+  through the MCP server's `ws_exchange` and `grpc_call` tools.
+
+  Socket.IO requests load with their collection and appear in the sidebar, and
+  `apinata socketio` connects to them from the command line. On Linux and
+  macOS, a URL such as `http://unix:/var/run/docker.sock:/info` sends over a
+  Unix socket. HTML responses can be previewed, with secret values masked, and
+  the body, script and docs editors offer Vim, Emacs and Sublime key maps.
 
 - **Proxies and certificates.** HTTP and SOCKS proxies, PAC files, client
   certificates (PEM or PKCS#12) and custom CA certificates, plus a per-request
