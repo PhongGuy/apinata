@@ -1022,8 +1022,8 @@ impl RunnerModel {
                 }
                 let snapshot = m.workspace.read(cx).snapshot(&m.root, cx);
                 let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
-                // A row the app cannot send names its kind; WebSocket, MCP and gRPC requests open
-                // but never run.
+                // A row the app cannot send names its kind; WebSocket, MCP, gRPC and Socket.IO
+                // requests open but never run.
                 let skip_note = |r: &crate::snapshot::Row| match r.unsupported {
                     Some(kind) => Some(kind.skip_note(&r.name)),
                     None => {
@@ -1038,6 +1038,10 @@ impl RunnerModel {
                             }
                             apinata_core::RequestKind::Grpc => Some(format!(
                                 "{} (gRPC) was skipped: gRPC requests are not run",
+                                r.name
+                            )),
+                            apinata_core::RequestKind::SocketIo => Some(format!(
+                                "{} (Socket.IO) was skipped: Socket.IO requests are not run",
                                 r.name
                             )),
                             _ => None,

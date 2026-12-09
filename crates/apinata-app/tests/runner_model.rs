@@ -214,7 +214,7 @@ fn a_socketio_request_is_named_as_skipped(cx: &mut TestAppContext) {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
         skipped,
-        ["Chat (Socket.IO) was skipped: Socket.IO requests cannot be sent yet"]
+        ["Chat (Socket.IO) was skipped: Socket.IO requests are not run"]
     );
 }
 

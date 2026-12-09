@@ -43,8 +43,11 @@ source under MIT or Apache-2.0.
   command line. An AI assistant talks to WebSocket servers and gRPC methods
   through the MCP server's `ws_exchange` and `grpc_call` tools.
 
-  Socket.IO requests load with their collection and appear in the sidebar, and
-  `apinata socketio` connects to them from the command line. On Linux and
+  A Socket.IO request connects to a namespace from its tab, with JSON connect
+  auth, and keeps its events as cards: each emits its event with JSON
+  arguments, optionally waiting for an ack, and Emit all sends them in order.
+  The log shows named events and matches each ack to its emit;
+  `apinata socketio` does the same from the command line. On Linux and
   macOS, a URL such as `http://unix:/var/run/docker.sock:/info` sends over a
   Unix socket. HTML responses can be previewed, with secret values masked, and
   the body, script and docs editors offer Vim, Emacs and Sublime key maps.

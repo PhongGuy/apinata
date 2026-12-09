@@ -1,5 +1,5 @@
-//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket, gRPC and MCP
-//! rows with a known transport open their item; Socket.IO and unknown-transport MCP rows stay
+//! WebSocket, Socket.IO, MCP and gRPC request files carry a kind tag. WebSocket, gRPC, Socket.IO
+//! and MCP rows with a known transport open their item; only unknown-transport MCP rows stay
 //! closed with a tooltip. The file itself is never touched.
 
 use crate::support;
@@ -110,7 +110,7 @@ fn a_websocket_row_opens_a_tab_without_a_note(cx: &mut TestAppContext) {
     );
 }
 
-// A Socket.IO file loads as a request, but its row stays closed until Socket.IO can be sent.
+// A Socket.IO file loads as a request and opens.
 const SIO: &str = "info:\n  name: Chat\n  type: socketio\n  seq: 6\n\nsocketio:\n  url: http://localhost:3000\n  namespace: /chat\n  auth: inherit\n";
 const SIO_NOTE: &str = "Socket.IO requests cannot be sent yet. The file is kept as it is.";
 
@@ -121,29 +121,29 @@ fn with_sio(cx: &mut TestAppContext) -> SidebarHarness {
 }
 
 #[gpui_kit::test]
-fn a_socketio_row_shows_its_tag_and_tooltip(cx: &mut TestAppContext) {
+fn a_socketio_row_shows_its_tag_and_no_tooltip(cx: &mut TestAppContext) {
     let h = with_sio(cx);
     assert_eq!(
         label(cx, h.win, marker_id("method", &row("chat.yml"))),
         "SIO"
     );
-    assert_eq!(tooltip(cx, h.win, "chat.yml").as_deref(), Some(SIO_NOTE));
+    assert_eq!(tooltip(cx, h.win, "chat.yml"), None);
 }
 
 #[gpui_kit::test]
-fn clicking_a_socketio_row_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+fn clicking_a_socketio_row_opens_it_and_leaves_the_file(cx: &mut TestAppContext) {
     let h = with_sio(cx);
     let events = sidebar_events(cx, &h.view);
     cx.update_window(h.win, |_, w, cx| w.click(row("chat.yml"), cx))
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(note(cx, h.win).as_deref(), Some(SIO_NOTE));
+    assert_eq!(note(cx, h.win), None);
     assert!(
-        !events
-            .borrow()
-            .iter()
-            .any(|e| matches!(e, apinata_app::sidebar::SidebarEvent::OpenItem { .. })),
-        "no tab opens"
+        events.borrow().iter().any(|e| matches!(
+            e,
+            apinata_app::sidebar::SidebarEvent::OpenItem { path, .. } if *path == ip("chat.yml")
+        )),
+        "the row opens its item"
     );
     assert_eq!(
         std::fs::read_to_string(h.root.join("chat.yml")).unwrap(),

@@ -53,6 +53,8 @@ actions!(
         NewMcpRequest,
         /// Opens a draft gRPC request in the current collection.
         NewGrpcRequest,
+        /// Opens a draft Socket.IO request in the current collection.
+        NewSocketIoRequest,
         /// Hides or shows the sidebar.
         ToggleSidebar,
         /// Flips the response pane between below and beside the request.

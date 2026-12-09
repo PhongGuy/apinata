@@ -93,6 +93,8 @@ pub const SET_COOKIE_TABLE_MIN_WIDTH: Rems = ui(832.);
 /// Width of the slot that holds Send, or the spinner and Cancel while sending; Run is at
 /// least this wide.
 pub const SEND_SLOT_WIDTH: Rems = ui(96.);
+/// The Socket.IO namespace field beside the URL.
+pub const NAMESPACE_WIDTH: Rems = ui(160.);
 /// Widest a History dropdown row grows before its target truncates.
 pub const HISTORY_ROW_WIDTH: Rems = ui(480.);
 /// The widest the mock server's served-routes popover grows before its lines wrap.
