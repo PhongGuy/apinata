@@ -10,6 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
 use crate::command::Edit;
+use crate::editor_keys::{self, EditorKeys};
 use crate::grpc_messages;
 use crate::section::SectionEdit;
 use crate::style::{self, SPACE_1, SPACE_2};
@@ -35,7 +36,9 @@ struct Card {
     // The title the field was last filled from, so a load leaves a title being typed alone.
     title_shown: String,
     body: Entity<EditorState>,
-    _subs: [Subscription; 2],
+    // The body's key map, so Vim and Emacs keys reach every card as they do other editors.
+    keys: Entity<EditorKeys>,
+    _subs: [Subscription; 3],
 }
 
 // The column of the body cell in an edit's typing key, so a run of keystrokes in one card's
@@ -147,6 +150,7 @@ impl GrpcMessagesSection {
                 .language("json")
                 .soft_wrap(wrap)
         });
+        let keys = cx.new(|cx| EditorKeys::new(&body, cx));
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus, never per keystroke.
         let subs = [
@@ -170,11 +174,13 @@ impl GrpcMessagesSection {
                     this.send(next, Some((index, BODY_COLUMN)), cx);
                 }
             }),
+            cx.observe(&keys, |_, _, cx| cx.notify()),
         ];
         Card {
             title,
             title_shown: String::new(),
             body,
+            keys,
             _subs: subs,
         }
     }
@@ -266,6 +272,11 @@ impl GrpcMessagesSection {
                 &card.title,
             ))
             .children(unsent)
+            .children(editor_keys::mode_label(
+                ("grpc-message-vim-mode", ix),
+                &card.keys,
+                cx,
+            ))
             .child(div().flex_1())
             .children(example)
             .children(send)
@@ -286,8 +297,7 @@ impl GrpcMessagesSection {
                 })),
             );
         v_flex().w_full().gap(SPACE_1).child(header).child(
-            div()
-                .id(("grpc-message-body", ix))
+            editor_keys::scope(div().id(("grpc-message-body", ix)), &card.keys, cx)
                 .test_support()
                 .w_full()
                 .h(style::EDITOR_MIN_HEIGHT)
