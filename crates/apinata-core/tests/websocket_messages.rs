@@ -137,3 +137,38 @@ fn set_ws_messages_refuses_other_kinds() {
     assert!(matches!(e, EditError::WrongKind { .. }), "{e:?}");
     assert!(!r.is_dirty());
 }
+
+/// Add a second message, then hand back the list as it was loaded, the way undo does.
+fn add_then_undo(text: &str) {
+    let (_d, path) = staged(text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    let loaded = r.ws_messages();
+    let mut added = loaded.clone();
+    added.push(WsMessage::new("message 2", "json", "{}"));
+    r.set_ws_messages(&added).expect("adds");
+    assert!(r.is_dirty());
+    r.set_ws_messages(&loaded).expect("undoes");
+    assert!(
+        !r.is_dirty(),
+        "undo back to the loaded list leaves the file clean"
+    );
+    r.save().expect("saves");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn undoing_an_added_message_keeps_a_flat_message() {
+    add_then_undo(&normalized("synthetic/ws-flat.yml"));
+}
+
+#[test]
+fn undoing_an_added_message_keeps_a_flat_message_without_a_type() {
+    add_then_undo(
+        "info:\n  name: t\n  type: websocket\nwebsocket:\n  url: ws://x\n  message:\n    data: hi\n",
+    );
+}
+
+#[test]
+fn undoing_an_added_message_keeps_a_flat_message_of_blank_data() {
+    add_then_undo(&source("synthetic/ws-empty-flat.yml"));
+}

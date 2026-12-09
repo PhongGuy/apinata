@@ -103,31 +103,7 @@ impl RequestFile {
         if self.kind() != RequestKind::Websocket {
             return Vec::new();
         }
-        match self.document().get(&["websocket", "message"]) {
-            Some(body @ Value::Mapping(_)) => {
-                let (message_type, data) = read_body(Some(body));
-                match js::js_trim(&data).is_empty() {
-                    true => Vec::new(),
-                    false => vec![WsMessage::new("", message_type, data)],
-                }
-            }
-            Some(Value::Sequence(entries)) => entries
-                .iter()
-                .enumerate()
-                .map(|(i, entry)| {
-                    let title = entry
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .filter(|t| !t.is_empty())
-                        .map_or_else(|| format!("message {}", i + 1), str::to_owned);
-                    let (message_type, data) = read_body(entry.get("message"));
-                    let mut message = WsMessage::new(title, message_type, data);
-                    message.selected = entry.get("selected") == Some(&Value::Bool(true));
-                    message
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        read_ws_messages(self.document().get(&["websocket", "message"]))
     }
 
     /// Deselect every message and append a selected empty `json` one; returns its index.
@@ -201,8 +177,23 @@ impl RequestFile {
     /// untitled message with content, else a list). `WrongKind` for anything but WebSocket;
     /// a list equal to `ws_messages()` changes nothing and leaves the file clean.
     pub fn set_ws_messages(&mut self, messages: &[WsMessage]) -> Result<(), EditError> {
-        if self.ws_messages_for_edit()? != messages {
-            self.write_ws_messages(messages);
+        if self.ws_messages_for_edit()? == messages {
+            return Ok(());
+        }
+        // A list equal to the saved one gets the saved node back, so undo restores its shape.
+        let saved = self
+            .document()
+            .get_saved(&["websocket", "message"])
+            .cloned();
+        match saved {
+            Some(node) if read_ws_messages(Some(&node)) == messages => {
+                self.document_mut().set(
+                    &["websocket", "message"],
+                    node,
+                    &[order::TOP, order::WEBSOCKET],
+                );
+            }
+            _ => self.write_ws_messages(messages),
         }
         Ok(())
     }
@@ -266,6 +257,35 @@ impl RequestFile {
         };
         self.document_mut()
             .set(&keys, value, &[order::TOP, order::WEBSOCKET]);
+    }
+}
+
+/// The messages a `websocket.message` node reads as; see [`RequestFile::ws_messages`].
+fn read_ws_messages(node: Option<&Value>) -> Vec<WsMessage> {
+    match node {
+        Some(body @ Value::Mapping(_)) => {
+            let (message_type, data) = read_body(Some(body));
+            match js::js_trim(&data).is_empty() {
+                true => Vec::new(),
+                false => vec![WsMessage::new("", message_type, data)],
+            }
+        }
+        Some(Value::Sequence(entries)) => entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let title = entry
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .map_or_else(|| format!("message {}", i + 1), str::to_owned);
+                let (message_type, data) = read_body(entry.get("message"));
+                let mut message = WsMessage::new(title, message_type, data);
+                message.selected = entry.get("selected") == Some(&Value::Bool(true));
+                message
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
