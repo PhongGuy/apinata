@@ -137,3 +137,37 @@ fn secrets_stay_out_of_failures_and_the_log(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui_kit::test]
+fn a_failed_connect_masks_a_secret_the_url_parser_lowercased_in_the_host(cx: &mut TestAppContext) {
+    // The parser lowercases the host, so the error names it in another case than the secret.
+    let item = "info:\n  name: Far\n  type: socketio\n  seq: 1\n\nsocketio:\n  url: \"http://{{tenant}}.invalid/\"\n  auth: inherit\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("far.yml", item),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: tenant\n    secret: true\n",
+        ),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let secrets = MemoryStore::new();
+    secrets
+        .set(&c.secret_key("dev", "tenant"), "MyTenant")
+        .unwrap();
+    http_ready(cx);
+    let s = started_with_store(cx, &col, Arc::new(secrets));
+    s.ws.update(cx, |w, cx| {
+        w.select_environment(&s.root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let model = cx.new(|_| WsModel::new(s.ws.clone()));
+    assert!(model.update(cx, |m, cx| m.connect_sio(&s.root, ip("far.yml"), cx)));
+    wait_real(cx, |cx| matches!(phase(cx, &model), WsPhase::Failed(_)));
+    let mut shown = vec![badge(&phase(cx, &model))];
+    shown.extend(events(cx, &model).into_iter().map(|e| e.data));
+    assert!(shown.iter().any(|s| s.contains("[redacted]")), "{shown:?}");
+    for text in &shown {
+        assert!(!text.to_ascii_lowercase().contains("mytenant"), "{text}");
+    }
+}

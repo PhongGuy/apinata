@@ -339,3 +339,32 @@ fn the_connecting_row_shows_no_piece_of_a_split_secret(cx: &mut TestAppContext) 
     }
     assert!(connecting[0].contains("key=[redacted]&n=1"), "{rows:?}");
 }
+
+#[gpui_kit::test]
+fn a_failed_connect_masks_a_secret_the_url_parser_lowercased_in_the_host(cx: &mut TestAppContext) {
+    http_ready(cx);
+    // The parser lowercases the host, so the error names it in another case than the secret.
+    let item = "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://{{tenant}}.invalid/mcp\"\n  auth: inherit\n";
+    let dev = "name: dev\nvariables:\n  - name: tenant\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("tools.yml", item),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let store = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&store, &c.secret_key("dev", "tenant"), "MyTenant").unwrap();
+    let (_state, ws, root) = open_dir_with(cx, &col, std::sync::Arc::new(store));
+    ws.update(cx, |w, cx| {
+        w.select_environment(&root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let model = cx.new(|_| McpModel::new(ws.clone()));
+    assert!(model.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx)));
+    let mut shown = vec![failed(cx, &model)];
+    shown.extend(log(cx, &model).into_iter().map(|(_, data)| data));
+    assert!(shown.iter().any(|s| s.contains("[redacted]")), "{shown:?}");
+    for text in &shown {
+        assert!(!text.to_ascii_lowercase().contains("mytenant"), "{text}");
+    }
+}

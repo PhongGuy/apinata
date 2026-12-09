@@ -538,19 +538,22 @@ async fn open_session(
             context
         })
         .ok()?;
-    let (url, handshake) = if sio {
-        let target = match apinata_core::prepare_sio(&prepared.file, &context) {
-            Ok(target) => target,
-            Err(e) => return Some(Err(e.to_string().into())),
-        };
-        // The failure is masked in `finish_connect`, which reads the mask kept for this attempt.
-        let mask = Arc::new(SecretMask::new(&target.hidden_values()));
+    // The failure is masked in `finish_connect`, which reads the mask kept for this attempt;
+    // the error names the host as the URL parser wrote it, so a secret there needs it too.
+    let keep_mask = |hidden: &[String], cx: &mut AsyncApp| {
+        let mask = Arc::new(SecretMask::new(hidden));
         this.update(cx, |m, _| {
             if m.attempt == attempt {
                 m.mask = Some(mask);
             }
         })
-        .ok()?;
+    };
+    let (url, handshake) = if sio {
+        let target = match apinata_core::prepare_sio(&prepared.file, &context) {
+            Ok(target) => target,
+            Err(e) => return Some(Err(e.to_string().into())),
+        };
+        keep_mask(&target.hidden_values(), cx).ok()?;
         let url = target.url().to_owned();
         let task = cx.update(|cx| {
             tokio_bridge::spawn(cx, async move {
@@ -563,6 +566,7 @@ async fn open_session(
             Ok(target) => target,
             Err(e) => return Some(Err(e.to_string().into())),
         };
+        keep_mask(&target.hidden_values(), cx).ok()?;
         let url = target.url().to_owned();
         let task = cx.update(|cx| {
             tokio_bridge::spawn(cx, async move {
