@@ -5,10 +5,12 @@ use crate::support::*;
 
 use apinata_app::app::AppState;
 use apinata_app::grpc_call_model::{GrpcCallModel, GrpcCallPhase};
+use apinata_app::request_editor::Section;
 use apinata_app::request_editor::{CancelRequest, RequestEditor};
 use apinata_app::settings::Settings;
 use apinata_app::tab_area::{SendActive, TabArea};
 use apinata_app::tabs::TabId;
+use apinata_core::GrpcEventKind;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, Window};
 use std::time::Duration;
@@ -184,4 +186,38 @@ fn closing_the_tab_frees_the_call(cx: &mut TestAppContext) {
     drop(m);
     act(cx, &s, |a, w, cx| a.close(vec![tab], w, cx));
     wait_real(cx, |_| weak.upgrade().is_none());
+}
+
+#[gpui_kit::test]
+fn card_sends_and_end_stream_complete_a_client_stream(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx, "client.yml");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click(("section", Section::Messages as usize), cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    assert!(!shown(cx, s.win, ("grpc-message-send", 0usize)));
+    let m = call(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| phase(cx, &m) == GrpcCallPhase::Open);
+    frame(cx, s.win);
+    for (id, ix) in [("grpc-message-send", 0usize), ("grpc-message-send", 1usize)] {
+        cx.update_window(s.win, |_, w, cx| w.click((id, ix), cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(s.win, |_, w, cx| w.click("grpc-log-end-stream", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        matches!(phase(cx, &m), GrpcCallPhase::Ended { status: 0, .. })
+    });
+    let replies: Vec<String> = m.read_with(cx, |m, _| {
+        m.log()
+            .events()
+            .filter(|e| e.kind == GrpcEventKind::Received)
+            .map(|e| e.data.clone())
+            .collect()
+    });
+    assert!(replies.iter().any(|d| d.contains("a,b")), "{replies:?}");
 }

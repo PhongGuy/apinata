@@ -25,6 +25,8 @@ pub struct GrpcMessagesSection {
     example: Option<String>,
     // Whether the body editors wrap long lines, following the Preferences default.
     wrap: bool,
+    // Whether a client or bidi stream is open, so each card offers Send.
+    open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -41,6 +43,12 @@ struct Card {
 const BODY_COLUMN: u8 = 1;
 
 impl EventEmitter<SectionEdit> for GrpcMessagesSection {}
+
+/// Asks the editor to send card `.0` on the tab's open stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrpcSendMessage(pub usize);
+
+impl EventEmitter<GrpcSendMessage> for GrpcMessagesSection {}
 
 impl GrpcMessagesSection {
     /// An empty section; `load` fills it.
@@ -66,6 +74,7 @@ impl GrpcMessagesSection {
             kind: None,
             example: None,
             wrap,
+            open: false,
             _subs: subs,
         }
     }
@@ -88,6 +97,14 @@ impl GrpcMessagesSection {
         if self.kind != kind || self.example != example {
             self.kind = kind;
             self.example = example;
+            cx.notify();
+        }
+    }
+
+    /// Whether a client or bidi stream is open, so each card shows Send.
+    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.open != open {
+            self.open = open;
             cx.notify();
         }
     }
@@ -184,12 +201,15 @@ impl GrpcMessagesSection {
         cx.notify();
     }
 
-    // Whether the chosen method sends only its first message.
-    fn sends_one(&self) -> bool {
-        matches!(
+    // Whether card `ix` goes unsent: a unary or server-streaming call sends only the first
+    // message that is not blank, the one the call itself picks.
+    fn unsent(&self, ix: usize) -> bool {
+        let sends_one = matches!(
             self.kind,
             Some(GrpcMethodType::Unary | GrpcMethodType::ServerStreaming)
-        )
+        );
+        let sent = (self.messages.iter()).position(|m| !m.message.trim().is_empty());
+        sends_one && sent != Some(ix)
     }
 
     fn card(&self, ix: usize, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -209,7 +229,16 @@ impl GrpcMessagesSection {
                     }
                 }))
         });
-        let unsent = (ix >= 1 && self.sends_one()).then(|| {
+        let send = self.open.then(|| {
+            Button::new(("grpc-message-send", ix))
+                .solid_ring(cx)
+                .primary()
+                .small()
+                .label("Send")
+                .tooltip("Send this message on the open stream")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(GrpcSendMessage(ix))))
+        });
+        let unsent = self.unsent(ix).then(|| {
             div()
                 .id(("grpc-message-unsent", ix))
                 .test_support()
@@ -230,6 +259,7 @@ impl GrpcMessagesSection {
             .children(unsent)
             .child(div().flex_1())
             .children(example)
+            .children(send)
             .child(
                 ui::icon_button(
                     ("grpc-message-remove", ix),

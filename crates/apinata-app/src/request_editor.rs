@@ -51,7 +51,7 @@ use crate::edit_track::{self, LoadStamps, same_value};
 use crate::graphql_section::{GraphqlSection, SchemaAction};
 use crate::grpc_call_model::{GrpcCallModel, GrpcCallPhase};
 use crate::grpc_log_view::GrpcLogView;
-use crate::grpc_messages_section::GrpcMessagesSection;
+use crate::grpc_messages_section::{GrpcMessagesSection, GrpcSendMessage};
 use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
 use crate::grpc_model::{GrpcModel, SchemaInputs};
 use crate::history_key::history_key;
@@ -921,6 +921,9 @@ impl RequestEditor {
             cx.subscribe(&ws_messages, |this, _, e: &WsSendRequest, cx| {
                 this.ws_send(*e, cx)
             }),
+            cx.subscribe(&grpc_messages, |this, _, e: &GrpcSendMessage, cx| {
+                this.grpc_send_card(e.0, cx)
+            }),
             cx.subscribe(&mcp_tools, |this, _, e: &McpToolsEvent, cx| match e {
                 McpToolsEvent::Call => this.mcp_call(cx),
             }),
@@ -1545,6 +1548,14 @@ impl RequestEditor {
         });
     }
 
+    // A card's Send queues that card's current draft on the open stream, read against the
+    // tab's path at click time; a refusal shows in the log header.
+    fn grpc_send_card(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some((root, item)) = self.target(cx) {
+            (self.grpc_call).update(cx, |m, cx| m.send_message(&root, item, index, cx));
+        }
+    }
+
     // Redraws the URL bar's Connect slot and the Messages section's Send buttons only when the
     // session the tab's kind uses moves between idle, live and open.
     fn follow_session_phase(&mut self, cx: &mut Context<Self>) {
@@ -1567,8 +1578,12 @@ impl RequestEditor {
         };
         if self.session_shown != shown {
             self.session_shown = shown;
-            if !matches!(self.kind(cx), RequestKind::Mcp | RequestKind::Grpc) {
-                (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+            match self.kind(cx) {
+                RequestKind::Mcp => {}
+                RequestKind::Grpc => {
+                    (self.grpc_messages).update(cx, |s, cx| s.set_open(shown.1, cx));
+                }
+                _ => (self.ws_messages).update(cx, |s, cx| s.set_open(shown.1, cx)),
             }
             cx.notify();
         }
