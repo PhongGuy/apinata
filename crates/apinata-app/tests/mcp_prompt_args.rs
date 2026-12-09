@@ -1,5 +1,5 @@
-//! The Prompts section's argument editors: typing fills the model's draft, a draft set in the
-//! model shows in its editor, and the editors follow the selected prompt.
+//! The Prompts section's argument inputs: typing fills the model's draft, a draft set in the
+//! model shows in its input, and the inputs follow the selected prompt.
 
 use crate::support::*;
 
@@ -120,4 +120,84 @@ fn a_reconnect_keeps_the_typed_drafts_in_the_editors(cx: &mut TestAppContext) {
         m.read_with(cx, |m, _| matches!(m.prompts(), McpListing::Listed(_)))
     });
     assert_eq!(arg_text(cx, &s, tab, 0).as_deref(), Some("kept"));
+}
+
+// The role and accessible name of argument field `ix`.
+fn field(
+    cx: &mut TestAppContext,
+    s: &Started,
+    ix: usize,
+) -> (Option<gpui_kit::Role>, Option<String>) {
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, _| {
+        let e = w.find(("mcp-prompt-arg", ix));
+        (e.role(), e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn each_argument_is_a_single_line_input_named_for_it(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab, _m) = on_prompts(cx);
+    assert_eq!(
+        field(cx, &s, 0),
+        (
+            Some(gpui_kit::Role::TextInput),
+            Some("topic (required)".into())
+        )
+    );
+    assert_eq!(
+        field(cx, &s, 1),
+        (Some(gpui_kit::Role::TextInput), Some("style".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn enter_in_an_argument_adds_no_newline(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab, m) = on_prompts(cx);
+    type_at_end(cx, s.win, None, ("mcp-prompt-arg", 0usize), "rust");
+    press_key(cx, s.win, "enter");
+    assert_eq!(arg_text(cx, &s, tab, 0).as_deref(), Some("rust"));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.prompt_arg("summarise", "topic")),
+        "rust"
+    );
+}
+
+#[gpui_kit::test]
+fn undo_takes_back_typing_in_an_argument(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab, m) = on_prompts(cx);
+    type_at_end(cx, s.win, None, ("mcp-prompt-arg", 0usize), "rust");
+    press_key(cx, s.win, &key("z"));
+    assert_eq!(arg_text(cx, &s, tab, 0).as_deref(), Some(""));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.prompt_arg("summarise", "topic")),
+        ""
+    );
+}
+
+// The single-line field drops line breaks from what it shows and from typed or pasted text, as
+// every one-line field does; a draft that already holds one keeps it until the field is edited.
+#[gpui_kit::test]
+fn a_draft_with_a_line_break_keeps_it_until_edited(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab, m) = on_prompts(cx);
+    m.update(cx, |m, cx| {
+        m.set_prompt_arg("summarise", "topic", "two\nlines".into(), cx)
+    });
+    assert_eq!(arg_text(cx, &s, tab, 0).as_deref(), Some("twolines"));
+    // Another draft changing redraws the section without touching the first draft.
+    m.update(cx, |m, cx| {
+        m.set_prompt_arg("summarise", "style", "brief".into(), cx)
+    });
+    frame(cx, s.win);
+    assert_eq!(
+        m.read_with(cx, |m, _| m.prompt_arg("summarise", "topic")),
+        "two\nlines"
+    );
+    type_at_end(cx, s.win, None, ("mcp-prompt-arg", 0usize), "!\nx");
+    cx.run_until_parked();
+    assert_eq!(
+        m.read_with(cx, |m, _| m.prompt_arg("summarise", "topic")),
+        "twolines!x"
+    );
 }
