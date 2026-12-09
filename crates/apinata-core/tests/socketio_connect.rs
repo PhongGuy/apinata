@@ -223,3 +223,47 @@ async fn a_hidden_value_across_the_handshake_cut_leaves_no_prefix() {
         assert!(!text.contains(&token[..4]), "{text:?}");
     }
 }
+
+#[tokio::test]
+async fn a_failed_handshake_reports_at_its_deadline_when_the_server_stops_reading() {
+    // The old close waited for a reply the silent server never sends; well under that wait.
+    let open = open_packet(25_000, 20_000);
+    let cases = vec![
+        (vec![Step::Hang], "no Engine.IO open packet within 400 ms"),
+        (
+            vec![Step::Text(open), Step::Hang],
+            "did not answer the connect within 400 ms",
+        ),
+    ];
+    for (steps, want) in cases {
+        let peer = sio_peer(None, steps).await;
+        let it = sio_item(
+            &peer.http(),
+            "",
+            "settings:\n  timeout: 400\n",
+            ContextOptions::new(),
+        );
+        let started = Instant::now();
+        let text = message(connect(&it).await.expect_err("timed out"));
+        let waited = started.elapsed();
+        assert!(text.contains(want), "{want:?} not in {text:?}");
+        assert!(waited < Duration::from_millis(900), "{want}: {waited:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_namespace_returns_promptly_when_the_server_stops_reading() {
+    let steps = vec![
+        Step::Text(open_packet(25_000, 20_000)),
+        Step::Expect("40"),
+        Step::Text("44{\"message\":\"no\"}".to_owned()),
+        Step::Hang,
+    ];
+    let peer = sio_peer(None, steps).await;
+    let it = sio_item(&peer.http(), "", "", ContextOptions::new());
+    let started = Instant::now();
+    let s = connect(&it).await.expect("refused session");
+    let waited = started.elapsed();
+    assert_eq!(s.state(), WsState::Closed);
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+}

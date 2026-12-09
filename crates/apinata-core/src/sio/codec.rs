@@ -129,10 +129,16 @@ pub(crate) fn decode_sio(text: &str) -> Result<Packet, CodecError> {
 
     let mut attachments = 0;
     if matches!(kind, Kind::BinaryEvent | Kind::BinaryAck) {
-        let (count, after) = digits(rest);
-        let Some(after) = after.strip_prefix('-') else {
+        // The count runs up to the first '-'; data or a namespace before it means none was given.
+        let Some((count, after)) = rest
+            .split_once('-')
+            .filter(|(count, _)| !count.contains(['[', '{', '/', '"']))
+        else {
             return Err(malformed("binary packet has no attachment count"));
         };
+        if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(malformed("binary packet has a bad attachment count"));
+        }
         attachments = count
             .parse::<usize>()
             .ok()
@@ -362,6 +368,30 @@ mod tests {
             decode_sio("564-[\"x\"]").is_ok(),
             "64 attachments is the limit, not over it"
         );
+    }
+
+    #[test]
+    fn attachment_counts_that_are_not_numbers_are_named_bad() {
+        let reason = |text: &str| match decode_sio(text) {
+            Err(CodecError::Malformed(m)) => m,
+            other => panic!("{text:?}: {other:?}"),
+        };
+        for bad in [
+            "5-[\"x\"]",
+            "6-3[1]",
+            "5a-[\"x\"]",
+            "51a-[\"x\"]",
+            "5 -[\"x\"]",
+        ] {
+            assert!(reason(bad).contains("bad attachment count"), "{bad:?}");
+        }
+        for over in ["565-[\"x\"]", "599999999999999999999999-[\"x\"]"] {
+            assert!(reason(over).contains("too many"), "{over:?}");
+        }
+        assert!(reason("5[\"a-b\"]").contains("no attachment count"));
+        // A zero count is a binary packet with no binary, as the reference parser allows.
+        let p = decode_sio("50-[\"x\"]").expect("zero attachments");
+        assert_eq!((p.kind, p.attachments), (Kind::BinaryEvent, 0));
     }
 
     #[test]

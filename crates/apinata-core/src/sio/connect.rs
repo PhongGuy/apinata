@@ -1,7 +1,7 @@
 //! Connecting a Socket.IO item: the WebSocket upgrade, the Engine.IO open packet and the
 //! namespace connect under one deadline, then a live session seeded with its opening.
 
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::Value;
@@ -20,6 +20,10 @@ use crate::subscription::socket::close;
 use crate::ws::connect::record_opening;
 use crate::ws::event::{ClosedBy, WsDirection, WsEventKind, WsState, cut};
 use crate::ws::session::{Shared, WsOptions, WsSession, handle, ws_config};
+
+/// How long a failed handshake gives its close frame, so the error is not held behind a
+/// server that stopped reading.
+const FAILED_CLOSE_WAIT: Duration = Duration::from_millis(100);
 
 const CLOSED_EARLY: &str =
     "the server closed the connection before the Socket.IO handshake finished";
@@ -92,7 +96,7 @@ impl Executor {
         let reply = match reply {
             Ok(reply) => reply,
             Err(message) => {
-                close(&mut ws, 1000).await;
+                let _ = tokio::time::timeout(FAILED_CLOSE_WAIT, close(&mut ws, 1000)).await;
                 let message = mask.redact(&message);
                 return Err(ExecError::handshake(target.url(), 101, message));
             }
@@ -127,7 +131,7 @@ impl Executor {
                     payload.to_string(),
                     size as u64,
                 );
-                close(&mut ws, 1000).await;
+                let _ = tokio::time::timeout(FAILED_CLOSE_WAIT, close(&mut ws, 1000)).await;
                 let kind = WsEventKind::Closed {
                     code: Some(1000),
                     reason: String::new(),
