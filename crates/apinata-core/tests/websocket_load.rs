@@ -117,3 +117,45 @@ fn converting_to_or_from_websocket_is_refused() {
         "New WebSocket.yml: WebSocket and HTTP requests cannot be converted into each other"
     );
 }
+
+#[test]
+fn a_message_entry_that_is_not_a_mapping_is_refused() {
+    for entry in ["hello", "3", "[a, b]"] {
+        let text = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: a\n      message:\n        type: text\n        data: hi\n    - {entry}\n"
+        );
+        let (_dir, path) = staged(&text);
+        let e = RequestFile::load(&path).expect_err(entry);
+        assert!(
+            e.message()
+                .contains("every `websocket.message` entry must be a message mapping"),
+            "{entry}: {}",
+            e.message()
+        );
+    }
+}
+
+#[test]
+fn a_message_that_is_a_scalar_is_refused() {
+    for value in ["hello", "42", "true"] {
+        let text = format!("{BARE}websocket:\n  url: ws://localhost:1\n  message: {value}\n");
+        let (_dir, path) = staged(&text);
+        let e = RequestFile::load(&path).expect_err(value);
+        assert!(
+            e.message()
+                .contains("`websocket.message` must be a message mapping or a list of them"),
+            "{value}: {}",
+            e.message()
+        );
+    }
+}
+
+#[test]
+fn a_null_or_blank_message_still_loads_as_no_messages() {
+    for value in ["", " null", " ''"] {
+        let text = format!("{BARE}websocket:\n  url: ws://localhost:1\n  message:{value}\n");
+        let (_dir, path) = staged(&text);
+        let r = RequestFile::load(&path).unwrap_or_else(|e| panic!("{value}: {e:?}"));
+        assert!(r.ws_messages().is_empty(), "{value}");
+    }
+}
