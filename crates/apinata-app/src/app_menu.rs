@@ -43,6 +43,7 @@ const MENU_GROUPS: [&[&str]; 5] = [
         "collection.new_graphql_request",
         "collection.new_mcp_request",
         "collection.new_grpc_request",
+        "collection.new_socketio_request",
         "request.save",
         "request.save_all",
         "request.generate_code",

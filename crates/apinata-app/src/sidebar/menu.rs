@@ -26,6 +26,8 @@ pub enum MenuEntry {
     NewMcpRequest,
     /// Create a gRPC request inside the row.
     NewGrpcRequest,
+    /// Create a Socket.IO request inside the row.
+    NewSocketIoRequest,
     /// Create a folder inside the row.
     NewFolder,
     /// Copy the item, or the folder with everything in it, next to itself.
@@ -104,6 +106,7 @@ impl MenuEntry {
             MenuEntry::NewGraphqlRequest => label("collection.new_graphql_request"),
             MenuEntry::NewMcpRequest => label("collection.new_mcp_request"),
             MenuEntry::NewGrpcRequest => label("collection.new_grpc_request"),
+            MenuEntry::NewSocketIoRequest => label("collection.new_socketio_request"),
             MenuEntry::NewFolder => label("collection.new_folder"),
             MenuEntry::CloneItem => "Duplicate",
             MenuEntry::CopyItem => "Copy",
@@ -164,6 +167,7 @@ impl MenuEntry {
             | E::NewGraphqlRequest
             | E::NewMcpRequest
             | E::NewGrpcRequest
+            | E::NewSocketIoRequest
             | E::NewFolder => 0,
             E::CloneItem | E::CopyItem | E::CutItem | E::PasteItem | E::SortByName => 1,
             E::RunCollection | E::RunFolder | E::CollectionSettings | E::Settings => 2,
@@ -189,6 +193,7 @@ impl MenuEntry {
             E::NewGraphqlRequest => Box::new(crate::keymap::NewGraphqlRequest),
             E::NewMcpRequest => Box::new(crate::keymap::NewMcpRequest),
             E::NewGrpcRequest => Box::new(crate::keymap::NewGrpcRequest),
+            E::NewSocketIoRequest => Box::new(crate::keymap::NewSocketIoRequest),
             E::NewFolder => Box::new(NewFolder),
             E::CloneItem => Box::new(CloneSelected),
             E::CopyItem => Box::new(CopySelected),
@@ -239,6 +244,7 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
             E::NewGraphqlRequest,
             E::NewMcpRequest,
             E::NewGrpcRequest,
+            E::NewSocketIoRequest,
             E::NewFolder,
             E::PasteItem,
             E::SortByName,
@@ -263,6 +269,7 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
             E::NewGraphqlRequest,
             E::NewMcpRequest,
             E::NewGrpcRequest,
+            E::NewSocketIoRequest,
             E::NewFolder,
             E::CloneItem,
             E::CopyItem,

@@ -3613,6 +3613,7 @@ impl Render for Shell {
             .on_action(cx.listener(to_sidebar(Sidebar::new_graphql_request)))
             .on_action(cx.listener(to_sidebar(Sidebar::new_mcp_request)))
             .on_action(cx.listener(to_sidebar(Sidebar::new_grpc_request)))
+            .on_action(cx.listener(to_sidebar(Sidebar::new_socketio_request)))
             .on_action(cx.listener(to_sidebar(Sidebar::delete_selected)))
             .on_action(cx.listener(to_sidebar(Sidebar::undo_delete)))
             .on_action(cx.listener(to_sidebar(Sidebar::run_selected)))

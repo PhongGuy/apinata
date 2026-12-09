@@ -283,7 +283,7 @@ impl Render for SioMessagesSection {
                     .ghost()
                     .small()
                     .label("Emit all")
-                    .tooltip("Emit every saved event in order")
+                    .tooltip("Emit every saved event in order; stops at the first refused one")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SioEmit::All))),
             )
         });
