@@ -583,12 +583,17 @@ pub fn registry() -> Vec<Command> {
             shell(StopActive),
             &[],
         ),
-        // The palette runs it from anywhere: the shell cancels the active tab's request.
+        // Escape cancels with focus anywhere in the window, once nearer handlers such as the
+        // sidebar filter, a menu or an input have passed it on. The running editor's own target
+        // keeps the Cancel tooltip's chord, and both pass the key on while nothing runs.
         command(
             "request.cancel",
             "Cancel request",
             Request,
-            vec![at(CancelRequest, RUNNING_REQUEST)],
+            vec![
+                at(CancelRequest, SHELL_CONTEXT),
+                at(CancelRequest, RUNNING_REQUEST),
+            ],
             &["escape"],
         ),
         command(

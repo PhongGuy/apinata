@@ -1241,13 +1241,13 @@ impl TabArea {
     }
 
     /// Cancels the active tab's running request, as its Cancel or Stop button would; with
-    /// nothing running it does nothing.
+    /// nothing running it passes the key on.
     pub fn cancel_active(&mut self, _: &CancelRequest, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.workspace.read(cx).tabs().active().map(|e| e.id) else {
-            return;
-        };
-        if let Some(editor) = self.editor(id).cloned() {
-            editor.update(cx, |e, cx| e.cancel_running(cx));
+        let editor =
+            (self.workspace.read(cx).tabs().active()).and_then(|e| self.editor(e.id).cloned());
+        let cancelled = editor.is_some_and(|ed| ed.update(cx, |e, cx| e.cancel_running(cx)));
+        if !cancelled {
+            cx.propagate();
         }
     }
 

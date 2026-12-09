@@ -195,6 +195,7 @@ fn today() -> Vec<Triple> {
     let mut e: Vec<(String, &str, &str)> = vec![
         (secondary("enter"), "apinata::SendActive", s),
         ("escape".into(), "apinata::CancelRequest", "RunningRequest"),
+        ("escape".into(), "apinata::CancelRequest", s),
         (secondary("enter"), "apinata::SendRequest", "RequestEditor"),
         (
             secondary("enter"),

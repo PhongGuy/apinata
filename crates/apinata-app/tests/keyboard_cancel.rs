@@ -169,7 +169,7 @@ fn the_cancel_tooltip_names_escape(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn cancel_request_is_a_command_on_escape_while_a_request_runs() {
+fn cancel_request_is_a_window_command_on_escape() {
     let cmds = registry();
     let c = cmds
         .iter()
@@ -177,7 +177,7 @@ fn cancel_request_is_a_command_on_escape_while_a_request_runs() {
         .expect("registered");
     assert_eq!(c.label, "Cancel request");
     assert_eq!(c.default_chords, ["escape"]);
-    assert_eq!(c.scope, Scope::Editor("RunningRequest"));
+    assert_eq!(c.scope, Scope::Shell);
     assert!(c.in_palette && !c.opens_dialog);
 }
 
