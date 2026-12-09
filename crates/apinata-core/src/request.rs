@@ -3,6 +3,7 @@
 use crate::assertion::Assertion;
 use crate::document::{DiskState, Document, as_seq};
 use crate::error::{FileError, SaveError};
+use crate::js;
 use crate::order;
 use crate::post_response::{PostResponseVar, post_response_vars_in};
 use std::path::Path;
@@ -73,6 +74,9 @@ impl RequestFile {
     /// `message` that is a scalar, or a list holding an entry that is not a mapping, is refused
     /// too, as is a gRPC `message` that is neither text nor a list. A WebSocket `message` that
     /// is a non-blank scalar, or a WebSocket or gRPC list entry that is not a mapping, is refused.
+    /// So is a message field its reader would empty: a list or mapping where text or a flag
+    /// belongs, Socket.IO `args` that JSON cannot hold, or a WebSocket entry body that is not a
+    /// mapping.
     pub fn load(path: impl AsRef<Path>) -> Result<RequestFile, FileError> {
         let path = path.as_ref();
         RequestFile::checked(Document::load(path)?)
@@ -171,6 +175,12 @@ impl RequestFile {
                 path,
                 format!("every `{key}.message` entry must be a message mapping"),
             ));
+        }
+        if let Some(problem) = doc
+            .get(&[key, "message"])
+            .and_then(|node| message_field_problem(key, node))
+        {
+            return Err(FileError::new(path, problem));
         }
         doc.migrate_runtime_auth(key);
         Ok(RequestFile::from_document(doc))
@@ -366,4 +376,56 @@ fn unsupported(path: &Path, shown: &str) -> FileError {
             "unsupported request type `{shown}`, only `http`, `graphql`, `websocket`, `socketio`, `mcp` and `grpc` are supported"
         ),
     )
+}
+
+/// The first message field under `{key}.message` that its reader would empty, described for
+/// the load error. Every message is rewritten whole when any one is edited, so such a field
+/// would be erased by the next save.
+fn message_field_problem(key: &str, node: &Value) -> Option<String> {
+    let entries = match node {
+        Value::Sequence(entries) => entries.as_slice(),
+        Value::Mapping(_) if key == "socketio" => std::slice::from_ref(node),
+        Value::Mapping(_) if key == "websocket" => {
+            return body_problem(node, "").map(|p| format!("`websocket.message`: {p}"));
+        }
+        _ => return None,
+    };
+    let (texts, flags): (&[&str], &[&str]) = match key {
+        "websocket" => (&["title"], &["selected"]),
+        "grpc" => (&["title", "message"], &[]),
+        _ => (&[], &["selected", "ack"]),
+    };
+    entries.iter().enumerate().find_map(|(i, entry)| {
+        let problem = texts
+            .iter()
+            .find_map(|field| text_problem(entry.get(*field)?, field))
+            .or_else(|| {
+                flags.iter().find_map(|field| {
+                    let flag = entry.get(*field)?;
+                    (flag.is_sequence() || flag.is_mapping())
+                        .then(|| format!("`{field}` must be true or false"))
+                })
+            })
+            .or_else(|| match (key, entry.get("message")) {
+                ("websocket", Some(body @ Value::Mapping(_))) => body_problem(body, "message."),
+                ("websocket", Some(body)) if !(body.is_null() || body.as_str() == Some("")) => {
+                    Some("`message` must be a mapping with `type` and `data`".to_owned())
+                }
+                _ => None,
+            });
+        problem.map(|p| format!("`{key}.message` entry {}: {p}", i + 1))
+    })
+}
+
+/// A WebSocket body's `type` and `data` are read as text.
+fn body_problem(body: &Value, prefix: &str) -> Option<String> {
+    ["type", "data"]
+        .iter()
+        .find_map(|field| text_problem(body.get(*field)?, &format!("{prefix}{field}")))
+}
+
+fn text_problem(value: &Value, field: &str) -> Option<String> {
+    js::yaml_to_string(value)
+        .is_none()
+        .then(|| format!("`{field}` must be text, not a list or mapping"))
 }
