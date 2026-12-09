@@ -1355,4 +1355,124 @@ mod tests {
             "{took:?}"
         );
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_stop_waits_for_a_pending_ack() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let started = Instant::now();
+        let seq = bounded(s.emit(ad_hoc("slow", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        tokio::spawn(async move {
+            heard(&mut server).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            say(&mut server, "43/chat,0[\"late\"]").await;
+            while let Some(Ok(_)) = server.next().await {}
+        });
+        let mut kinds = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        assert!(
+            kinds.contains(&WsEventKind::Ack { id: 0, of_seq: seq }),
+            "{kinds:?}"
+        );
+        assert!(
+            !kinds
+                .iter()
+                .any(|k| matches!(k, WsEventKind::AckUnanswered { .. })),
+            "{kinds:?}"
+        );
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(4) && took < Duration::from_millis(4100),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_ack_releases_the_idle_stop() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 2_000)).await;
+        let _reader = drain_server(server);
+        let started = Instant::now();
+        bounded(s.emit(ad_hoc("never", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        let mut kinds = Vec::new();
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, WsEventKind::AckTimedOut { id: 0, .. })),
+            "{kinds:?}"
+        );
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(3) && took < Duration::from_millis(3100),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_time_still_ends_a_collection_with_an_ack_pending() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let _reader = drain_server(server);
+        let started = Instant::now();
+        let seq = bounded(s.emit(ad_hoc("never", "[]", true), &vars))
+            .await
+            .expect("emitted");
+        let mut kinds = Vec::new();
+        let end = bounded(
+            s.collect(
+                WsStops::new()
+                    .idle(Duration::from_secs(1))
+                    .max(Duration::from_secs(2)),
+                |b| kinds.extend(b.events.iter().map(|e| e.kind.clone())),
+                std::future::pending(),
+            ),
+        )
+        .await;
+        assert_eq!(end, WsEnd::MaxTime);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(2) && took < Duration::from_millis(2100),
+            "{took:?}"
+        );
+        assert!(
+            kinds.contains(&WsEventKind::AckUnanswered { id: 0, of_seq: seq }),
+            "{kinds:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_emit_without_an_ack_does_not_hold_the_idle_stop() {
+        let (s, server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let _reader = drain_server(server);
+        let started = Instant::now();
+        bounded(s.emit(ad_hoc("plain", "[]", false), &vars))
+            .await
+            .expect("emitted");
+        let end = bounded(s.collect(
+            WsStops::new().idle(Duration::from_secs(1)),
+            |_| {},
+            std::future::pending(),
+        ))
+        .await;
+        assert_eq!(end, WsEnd::Idle);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_millis(1100),
+            "{took:?}"
+        );
+    }
 }

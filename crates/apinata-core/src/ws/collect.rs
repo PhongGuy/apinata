@@ -1,5 +1,6 @@
 //! When collecting a WebSocket session's events stops, and why it stopped.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
@@ -15,7 +16,8 @@ use crate::ws::session::WsSession;
 pub struct WsStops {
     /// Stop after this many received messages or events.
     pub count: Option<usize>,
-    /// Stop after this long without a received message or event.
+    /// Stop after this long without a received message or event, held while a Socket.IO
+    /// ack is pending.
     pub idle: Option<Duration>,
     /// Stop after this long in total.
     pub max: Option<Duration>,
@@ -83,6 +85,8 @@ impl WsSession {
         let started = Instant::now();
         let mut last = started;
         let (mut next, mut received) = (0u64, 0usize);
+        // Acks asked for and not yet answered or timed out; while any is pending, idle waits.
+        let mut pending = BTreeSet::new();
         // Subscribed before the first drain, so every record after it wakes this loop.
         let mut changes = self.subscribe();
         let max_at = stops.max.map(|d| started + d);
@@ -123,6 +127,15 @@ impl WsSession {
                         stop = Some((i, end));
                         break;
                     }
+                    WsEventKind::Emitted {
+                        ack_id: Some(id), ..
+                    } => {
+                        pending.insert(*id);
+                    }
+                    // An ack outcome restarts the idle clock but is not a received message.
+                    WsEventKind::Ack { id, .. } | WsEventKind::AckTimedOut { id, .. } => {
+                        fresh |= pending.remove(id);
+                    }
                     _ => {}
                 }
             }
@@ -150,10 +163,16 @@ impl WsSession {
             if max_at.is_some_and(|at| now >= at) {
                 break WsEnd::MaxTime;
             }
-            if !fresh && stops.idle.is_some_and(|d| now >= last + d) {
+            if !fresh && pending.is_empty() && stops.idle.is_some_and(|d| now >= last + d) {
                 break WsEnd::Idle;
             }
-            let due = stops.idle.map(|d| last + d).into_iter().chain(max_at).min();
+            let due = stops
+                .idle
+                .filter(|_| pending.is_empty())
+                .map(|d| last + d)
+                .into_iter()
+                .chain(max_at)
+                .min();
             let wait = async {
                 match due {
                     Some(at) => tokio::time::sleep_until(at).await,
