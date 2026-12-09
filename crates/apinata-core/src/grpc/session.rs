@@ -122,6 +122,14 @@ pub enum GrpcError {
         /// The metadata name.
         name: String,
     },
+    /// A text metadata value holds a character past ASCII.
+    #[error(
+        "the value of `{name}` has a non-ASCII character, and gRPC text metadata must be ASCII"
+    )]
+    NonAsciiMetadata {
+        /// The metadata name.
+        name: String,
+    },
     /// The request stream is closed.
     #[error("the request stream is closed, so no more messages can be sent")]
     HalfClosed,
@@ -662,9 +670,8 @@ pub(crate) fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result
         match &entry.value {
             GrpcMetadataValue::Text(text) => {
                 let key = MetadataKey::from_bytes(entry.name.as_bytes()).map_err(|_| invalid())?;
-                // The parser lets bytes past ASCII through, but gRPC text metadata is ASCII only.
-                if !text.is_ascii() {
-                    return Err(invalid());
+                if let Some(refused) = text_value_refusal(&entry.name, text) {
+                    return Err(refused);
                 }
                 let value = AsciiMetadataValue::try_from(text.as_str()).map_err(|_| invalid())?;
                 map.append(key, value);
@@ -676,6 +683,30 @@ pub(crate) fn add_metadata(map: &mut MetadataMap, target: &GrpcTarget) -> Result
         }
     }
     Ok(())
+}
+
+/// Why the call would refuse `text` as the value of text metadata `name`, if it would. The
+/// parser lets bytes past ASCII through, but gRPC text metadata is ASCII only.
+fn text_value_refusal(name: &str, text: &str) -> Option<GrpcError> {
+    let name = name.to_owned();
+    if !text.is_ascii() {
+        return Some(GrpcError::NonAsciiMetadata { name });
+    }
+    AsciiMetadataValue::try_from(text)
+        .is_err()
+        .then_some(GrpcError::InvalidMetadata { name })
+}
+
+/// The refusal a call would give for a metadata value as written, judged before anything
+/// resolves, so an editor can mark it. Placeholders are filled at send time and are left out,
+/// so no variable's value is read; a `-bin` entry carries base64 of any bytes and is never
+/// judged, and neither is a name with a placeholder, which may resolve to a `-bin` one.
+pub fn grpc_metadata_value_refusal(name: &str, written: &str) -> Option<GrpcError> {
+    let name = name.to_ascii_lowercase();
+    if name.ends_with("-bin") || !crate::interpolate::placeholders(&name).is_empty() {
+        return None;
+    }
+    text_value_refusal(&name, &crate::interpolate::literal_text(written))
 }
 
 /// Marks the call Ended and resets its request stream when its task ends by any path, a panic

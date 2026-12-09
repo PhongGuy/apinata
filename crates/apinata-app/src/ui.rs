@@ -594,6 +594,26 @@ pub fn invalid_icon(id: ElementId, danger: Hsla) -> impl IntoElement {
     )
 }
 
+/// `invalid_icon` that says why: the reason is its accessible name and its tooltip.
+pub fn explained_invalid_icon(
+    id: ElementId,
+    danger: Hsla,
+    reason: SharedString,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(reason.clone())
+        .flex_none()
+        .tooltip(text_tooltip("invalid-reason-tooltip", reason))
+        .child(
+            svg()
+                .path(IconName::CircleAlert.path())
+                .size_3()
+                .text_color(danger),
+        )
+}
+
 /// A refused name's reason, floating just under its field: placed after the field in an
 /// empty box, it anchors at the field's bottom edge and shifts no row below it.
 pub fn field_refusal(
