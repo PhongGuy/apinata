@@ -671,11 +671,19 @@ mod tests {
 
     /// A session over an in-memory socket, the server side, and the item's context and directory.
     async fn pair_sio(link: SioLink) -> (WsSession, Server, VarContext, tempfile::TempDir) {
-        let (client, server) = tokio::io::duplex(1 << 16);
+        pair_sio_with(link, 1 << 16, WsOptions::new()).await
+    }
+
+    /// As `pair_sio`, over a pipe of `pipe` bytes and with these session options.
+    async fn pair_sio_with(
+        link: SioLink,
+        pipe: usize,
+        options: WsOptions,
+    ) -> (WsSession, Server, VarContext, tempfile::TempDir) {
+        let (client, server) = tokio::io::duplex(pipe);
         let client =
             WebSocketStream::from_raw_socket(client, Role::Client, Some(ws_config())).await;
         let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
-        let options = WsOptions::new();
         let (dir, file, vars) = sio_item();
         let s = spawn_sio(client, Shared::new(&options), file, link, &options);
         (s, server, vars, dir)
@@ -1474,5 +1482,116 @@ mod tests {
             took >= Duration::from_secs(1) && took < Duration::from_millis(1100),
             "{took:?}"
         );
+    }
+
+    /// A 64 KiB emit, which stalls in a 1 KiB pipe the server never reads.
+    fn big_args() -> String {
+        format!("[\"{}\"]", "x".repeat(64 * 1024))
+    }
+
+    fn no_emitted_row(events: &[WsEvent]) -> bool {
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, WsEventKind::Emitted { .. }))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_during_a_stalled_emit_abandons_it_after_the_grace_period() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(10));
+        let (s, _server, vars, _dir) = pair_sio_with(link(25, 20, 10_000), 1024, options).await;
+        let s = Arc::new(s);
+        let sender = Arc::clone(&s);
+        let stalled =
+            tokio::spawn(
+                async move { sender.emit(ad_hoc("big", &big_args(), false), &vars).await },
+            );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = Instant::now();
+        bounded(s.close()).await;
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(500) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+        assert_eq!(bounded(stalled).await.expect("task"), Err(WsError::Closed));
+        let events = s.events_since(0).events;
+        let [.., why, _] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (&why.kind, why.data.as_str()),
+            (
+                &WsEventKind::Disconnected {
+                    reason: SioDisconnect::ClientDisconnect
+                },
+                "the close cut off an unfinished send; no close frame was sent"
+            )
+        );
+        assert_eq!(last_close(&events), (None, ClosedBy::Client));
+        assert!(no_emitted_row(&events), "{events:?}");
+        assert_eq!(s.state(), WsState::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_emit_times_out_and_ends_the_session() {
+        let options = WsOptions::new().send_timeout(Duration::from_secs(2));
+        let (s, _server, vars, _dir) = pair_sio_with(link(25, 20, 10_000), 1024, options).await;
+        let started = Instant::now();
+        let got = bounded(s.emit(ad_hoc("big", &big_args(), false), &vars)).await;
+        let waited = started.elapsed();
+        assert_eq!(got, Err(WsError::TimedOut { ms: 2000 }));
+        assert!(
+            waited >= Duration::from_secs(2) && waited < Duration::from_secs(10),
+            "{waited:?}"
+        );
+        let events = until(&s, closed).await;
+        assert_eq!(disconnected(&events), Some(SioDisconnect::TransportError));
+        assert!(
+            events
+                .iter()
+                .any(|e| e.data == "the emit did not finish within 2000 ms"),
+            "{events:?}"
+        );
+        assert!(no_emitted_row(&events), "{events:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_binary_ack_nothing_waits_for_still_drains_its_attachments() {
+        let (s, mut server, ..) = pair_sio(link(25, 20, 10_000)).await;
+        say(
+            &mut server,
+            "462-/chat,7[{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]",
+        )
+        .await;
+        for _ in 0..2 {
+            bounded(server.send(Message::binary(b"ab".to_vec())))
+                .await
+                .expect("binary");
+        }
+        say(&mut server, "42/chat,[\"after\"]").await;
+        let events = until(&s, |e| e.len() == 2).await;
+        assert_eq!(
+            (&events[0].kind, events[0].data.as_str()),
+            (&WsEventKind::Error, "ack 7 matches no waiting emit"),
+            "{events:?}"
+        );
+        assert!(matches!(&events[1].kind, WsEventKind::Event { event, .. } if event == "after"));
+        assert_eq!(s.state(), WsState::Open);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_secret_echoed_in_an_ack_is_masked_in_its_row() {
+        let (s, mut server, vars, _dir) = pair_sio(link(25, 20, 10_000)).await;
+        let seq = bounded(s.emit(ad_hoc("e", "[\"{{secret}}\"]", true), &vars))
+            .await
+            .expect("emitted");
+        assert_eq!(
+            heard(&mut server).await,
+            "42/chat,0[\"e\",\"s3cret-value-9\"]"
+        );
+        say(&mut server, "43/chat,0[\"got s3cret-value-9\"]").await;
+        let events = until(&s, |e| e.len() == 2).await;
+        assert_eq!(events[1].kind, WsEventKind::Ack { id: 0, of_seq: seq });
+        assert_eq!(events[1].data, "[\"got [redacted]\"]");
     }
 }
