@@ -4,6 +4,7 @@ mod cap;
 mod capture;
 mod entry;
 mod hold;
+mod percent_view;
 mod redact;
 mod retained;
 #[cfg(test)]

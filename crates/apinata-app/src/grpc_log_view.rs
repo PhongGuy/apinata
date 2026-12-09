@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FollowMode, FontWeight, ListAlignment, ListState,
-    SharedString, Subscription, TestSupportExt as _, Window, div, list,
+    Subscription, TestSupportExt as _, Window, div, list,
 };
 
 use crate::grpc_call_model::{GrpcCallModel, GrpcCallPhase, call_badge};
@@ -19,15 +19,7 @@ use crate::grpc_log::{grpc_expanded, grpc_row};
 use crate::log_feed::omitted_label;
 use crate::style;
 use crate::ui::SolidRing as _;
-use crate::ws_log_view::capped;
-
-/// An expanded row's text, made once when the row opens.
-#[derive(Clone)]
-struct Pretty {
-    text: SharedString,
-    /// The note that says the text was capped.
-    cap: Option<SharedString>,
-}
+use crate::ws_log_view::{Pretty, capped, expanded_body};
 
 /// Where the list last stood against the log: the attempt, the dropped count and the row count.
 type Synced = (u64, u64, usize);
@@ -95,8 +87,7 @@ impl GrpcLogView {
             let Some(event) = log.events().find(|e| e.seq == key.1) else {
                 return;
             };
-            let (text, cap) = capped(grpc_expanded(event));
-            expanded.insert(key, Pretty { text, cap });
+            expanded.insert(key, capped(grpc_expanded(event)));
         }
         self.rows.remeasure_items(ix..ix + 1);
         cx.notify();
@@ -181,29 +172,13 @@ impl GrpcLogView {
             .border_color(border)
             .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
             .children(body.map(|pretty| {
-                v_flex()
-                    .w_full()
-                    .px_2()
-                    .pb_2()
-                    .gap_1()
-                    .text_size(style::TEXT_SMALL)
-                    .child(
-                        div()
-                            .id(("grpc-row-body", ix))
-                            .test_support()
-                            .w_full()
-                            .font_family(mono)
-                            .aria_label(pretty.text.clone())
-                            .child(pretty.text),
-                    )
-                    .children(pretty.cap.map(|note| {
-                        div()
-                            .id(("grpc-row-cap", ix))
-                            .test_support()
-                            .text_color(muted)
-                            .aria_label(note.clone())
-                            .child(note)
-                    }))
+                expanded_body(
+                    ("grpc-row-body", "grpc-row-cap"),
+                    ix,
+                    pretty,
+                    muted,
+                    mono.clone(),
+                )
             }));
         Some(element.into_any_element())
     }

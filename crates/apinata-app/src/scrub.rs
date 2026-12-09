@@ -98,10 +98,11 @@ impl Forms {
         }
     }
 
-    // `text` with each merged match run that holds a copy written with JSON escapes or XML
-    // references replaced by `mark`, so another secret's plain match beside it leaves no tail.
+    // `text` with each merged match run that holds a copy written with JSON escapes, XML
+    // references or percent escapes replaced by `mark`, so another secret's plain match beside
+    // it leaves no tail.
     fn escapes_masked(&self, text: &str, mark: &str) -> String {
-        if self.values.is_empty() || !text.contains(['\\', '&']) {
+        if self.values.is_empty() || !text.contains(['\\', '&', '%', '+']) {
             return text.to_owned();
         }
         let escaped = self.mask.escaped_spans(text);
@@ -343,6 +344,16 @@ mod tests {
         let forms = Forms::new(&["abcd".to_owned()]);
         assert!(forms.in_bytes(b"Basic dXNlcjphYmNk"));
         assert!(!forms.in_bytes(b"nothing to see"));
+    }
+
+    // A URL builder splits a value at `&` and `=` and encodes each part on its own.
+    #[test]
+    fn a_value_split_and_encoded_part_by_part_in_a_url_is_scrubbed() {
+        let forms = Forms::new(&["a+b&c d=e\u{e9}".to_owned()]);
+        assert_eq!(
+            forms.scrub("?key=a%2Bb&c%20d=e%C3%A9&n=1"),
+            "?key=[redacted]&n=1"
+        );
     }
 
     #[test]
