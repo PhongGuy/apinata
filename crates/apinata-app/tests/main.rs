@@ -352,6 +352,7 @@ mod grpc_metadata_mark;
 mod grpc_method_section;
 mod grpc_model;
 mod grpc_open;
+mod grpc_pick_undo;
 mod grpc_tab;
 mod har_export;
 mod harness;
