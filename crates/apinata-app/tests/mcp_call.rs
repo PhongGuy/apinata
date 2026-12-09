@@ -136,3 +136,66 @@ fn drafts_are_kept_per_tool_and_a_call_needs_an_open_session(cx: &mut TestAppCon
         .read_with(cx, |m, _| (m.args_for("add"), m.args_for("fail")));
     assert_eq!((add.as_str(), fail.as_str()), ("{\"a\": 9}", "{}"));
 }
+
+const TARGET_SECRET: &str = "Tgt5ecretValue91";
+
+// `tools.yml` reaches the fixture with a secret in its query, so the connect target hides it.
+fn opened_with_a_secret_target(cx: &mut TestAppContext) -> Live {
+    use gpui_kit::AppContext as _;
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let item = format!(
+        "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"{}?key={{{{token}}}}\"\n  auth: inherit\n",
+        server.url
+    );
+    let dev = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("tools.yml", &item),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let store = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&store, &c.secret_key("dev", "token"), TARGET_SECRET).unwrap();
+    let (state, ws, root) = open_dir_with(cx, &col, std::sync::Arc::new(store));
+    ws.update(cx, |w, cx| {
+        w.select_environment(&root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let model = cx.new(|_| apinata_app::mcp_model::McpModel::new(ws.clone()));
+    let l = Live {
+        _server: server,
+        _col: col,
+        _state: state,
+        _ws: ws,
+        root,
+        model,
+    };
+    connect(cx, &l);
+    wait_open(cx, &l);
+    l
+}
+
+#[gpui_kit::test]
+fn a_call_outcome_masks_a_target_secret_the_tool_echoes(cx: &mut TestAppContext) {
+    let l = opened_with_a_secret_target(cx);
+    let args = format!("{{\"texts\": [\"got {TARGET_SECRET} back\"]}}");
+    let root = l.root.clone();
+    // The echo tool is unlisted, so it runs as a saved call would.
+    assert!(l.model.update(cx, |m, cx| m.run_saved(
+        &root,
+        ip("tools.yml"),
+        "echo",
+        &args,
+        cx
+    )));
+    wait_real(cx, |cx| l.model.read_with(cx, |m, _| !m.is_calling()));
+    let outcome = l.model.read_with(cx, |m, _| m.last_call().cloned());
+    match outcome.expect("an outcome") {
+        McpCallOutcome::Done { blocks, .. } => {
+            assert_eq!(blocks.len(), 1, "{blocks:?}");
+            assert_eq!(blocks[0].body, "got [redacted] back");
+        }
+        other => panic!("{other:?}"),
+    }
+}

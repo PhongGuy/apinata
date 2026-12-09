@@ -154,3 +154,30 @@ fn connecting_with_the_send_shortcut_keeps_a_preview_tab(cx: &mut TestAppContext
 fn connecting_with_the_button_keeps_a_preview_tab(cx: &mut TestAppContext) {
     connect_keeps_the_preview(cx, |cx, s| click(cx, s.win, "mcp-connect"));
 }
+
+#[gpui_kit::test]
+fn enter_in_the_url_connects_an_idle_tab(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("enter", cx)
+    })
+    .unwrap();
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Open);
+}
+
+#[gpui_kit::test]
+fn the_escape_key_disconnects_an_open_session(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    click(cx, s.win, "mcp-connect");
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Open);
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}

@@ -816,7 +816,8 @@ impl McpModel {
     }
 
     /// Adds a batch of the current session's events to the log; true when it ended the session.
-    fn absorb(&mut self, batch: &McpBatch, cx: &mut Context<Self>) -> bool {
+    /// Public like the WebSocket and gRPC models' `absorb`, so tests can feed the log directly.
+    pub fn absorb(&mut self, batch: &McpBatch, cx: &mut Context<Self>) -> bool {
         self.log.absorb(batch);
         let closed = batch
             .events
