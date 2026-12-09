@@ -288,6 +288,7 @@ mod env_table;
 mod environment_selection;
 mod error_block;
 mod error_kinds;
+mod escape_from_sidebar;
 mod example_tab;
 mod export_collection;
 mod export_environment;
