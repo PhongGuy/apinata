@@ -1,5 +1,6 @@
 //! Redaction of secret values, in every form they take on the wire, before logging.
 
+use super::percent_view::PercentView;
 use crate::secret_names::{
     MIN_CHARS, base64_run_spans, contains_bytes, for_each_match, utf16_bytes, wide_searched,
     wide_spans,
@@ -28,6 +29,8 @@ pub(crate) struct Redactor {
     values: Vec<String>,
     /// Every generated form, longest first.
     forms: Vec<Form>,
+    /// Each value and its percent-decoded copy, folded, looked for in percent-decoded text.
+    decoded: Vec<Vec<u8>>,
 }
 
 impl Form {
@@ -90,7 +93,25 @@ impl Redactor {
         }
         // Longest first over every form, so a short value's form cannot split a longer one.
         forms.sort_by_key(|f| std::cmp::Reverse(f.text.len()));
-        Redactor { values, forms }
+        // A URL builder may decode an escape the value holds, so its decoded copy is looked for
+        // too, unless it is so short it would mask unrelated text.
+        let mut decoded: Vec<Vec<u8>> = Vec::new();
+        for value in &values {
+            let own = value.as_bytes();
+            let copy = (PercentView::decode(own, false).map(|view| view.bytes))
+                .filter(|copy| String::from_utf8_lossy(copy).chars().count() >= MIN_CHARS);
+            for needle in std::iter::once(own.to_vec()).chain(copy) {
+                let needle = needle.to_ascii_uppercase();
+                if !decoded.contains(&needle) {
+                    decoded.push(needle);
+                }
+            }
+        }
+        Redactor {
+            values,
+            forms,
+            decoded,
+        }
     }
 
     /// [`Redactor::new`], also matching each text form as `shown` says it is shown.
@@ -126,6 +147,7 @@ impl Redactor {
         Redactor {
             values: Vec::new(),
             forms: Vec::new(),
+            decoded: Vec::new(),
         }
     }
 
@@ -168,6 +190,7 @@ impl Redactor {
         let mut spans = self.text_spans(text);
         spans.extend(self.escaped_spans(text.as_bytes()));
         spans.extend(self.listed_spans(text));
+        spans.extend(self.percent_text_spans(text));
         spans.sort_unstable();
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
@@ -278,6 +301,7 @@ impl Redactor {
         }
         let mut spans = self.raw_spans(bytes);
         spans.extend(self.escaped_spans(bytes));
+        spans.extend(self.percent_spans(bytes));
         spans.sort_unstable();
         let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
         for (start, end) in spans {
@@ -287,6 +311,45 @@ impl Redactor {
             }
         }
         merged
+    }
+
+    // Every value found in `bytes` only once their percent escapes are decoded, with `+` kept
+    // and then read as a space, so a value split into parts encoded apart, or mixing raw and
+    // escaped characters, is masked from its first source byte to its last.
+    fn percent_spans(&self, bytes: &[u8]) -> Vec<(usize, usize)> {
+        let mut spans = Vec::new();
+        // Twice, as a value carried inside another URL's query is encoded once more.
+        for plus in [false, true] {
+            let Some(once) = PercentView::decode(bytes, plus) else {
+                continue;
+            };
+            let twice = once.again(plus);
+            for view in std::iter::once(&once).chain(twice.as_ref()) {
+                let folded = view.bytes.to_ascii_uppercase();
+                for needle in &self.decoded {
+                    for_each_match(&folded, needle, |start| {
+                        let span = start..start + needle.len();
+                        if view.decodes(span.clone()) {
+                            spans.push(view.to_source(span));
+                        }
+                        true
+                    });
+                }
+            }
+        }
+        spans
+    }
+
+    // `percent_spans` over `text`, each widened outward to char boundaries, since a decoded
+    // copy can start or end inside a raw char and a caller slices `text` by these spans.
+    fn percent_text_spans(&self, text: &str) -> Vec<(usize, usize)> {
+        (self.percent_spans(text.as_bytes()).into_iter())
+            .map(|(start, end)| {
+                let start = (0..=start).rev().find(|&i| text.is_char_boundary(i));
+                let end = (end..=text.len()).find(|&i| text.is_char_boundary(i));
+                (start.unwrap_or(0), end.unwrap_or(text.len()))
+            })
+            .collect()
     }
 
     // Every value a byte listing in `text` spells, as the text range of the bytes it covers,
@@ -660,14 +723,15 @@ impl SecretMask {
         self.redactor.byte_spans(bytes)
     }
 
-    /// Where a secret sits in `text` only once its JSON escapes and character references
-    /// are decoded, once or twice, as sorted source ranges each covering whole escapes; a copy
-    /// written plainly is not among them.
+    /// Where a secret sits in `text` only once its JSON escapes and character references are
+    /// decoded, once or twice, or its percent escapes once, as sorted source ranges each
+    /// covering whole escapes; a copy written plainly is not among them.
     pub fn escaped_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
         if self.redactor.forms.is_empty() {
             return Vec::new();
         }
         let mut spans = self.redactor.escaped_spans(text.as_bytes());
+        spans.extend(self.redactor.percent_text_spans(text));
         spans.sort_unstable();
         spans.dedup();
         spans.into_iter().map(|(start, end)| start..end).collect()
@@ -1343,6 +1407,66 @@ mod tests {
         ] {
             assert_eq!(r.redact(text), text);
         }
+    }
+
+    // A URL builder splits a value at `&`, `=` or `#` and encodes each part on its own, or
+    // decodes an escape the value holds, so no whole-value form matches what it shows.
+    #[test]
+    fn a_value_a_url_builder_split_or_partly_encoded_is_redacted_whole() {
+        for (value, shown, masked) in [
+            ("a+b&c d", "?key=a%2Bb&c%20d&n=1", "?key=[redacted]&n=1"),
+            ("a+b&c d", "?key=a%2bb&c%20d", "?key=[redacted]"),
+            ("x%41y&z", "/xAy%26z/mcp", "/[redacted]/mcp"),
+            ("p\u{e4}ss&x=1", "?k=p%C3%A4ss&x=1", "?k=[redacted]"),
+            ("a b#c d", "?k=a%20b#c%20d", "?k=[redacted]"),
+            ("a b&c", "?k=a+b&c=", "?k=[redacted]="),
+            (
+                "\u{e9}&\u{e9}=\u{e9}x",
+                "?k=%C3%A9&%C3%A9=%C3%A9x",
+                "?k=[redacted]",
+            ),
+        ] {
+            let r = Redactor::new(&[value]);
+            assert_eq!(r.redact(shown), masked, "{value:?} in {shown:?}");
+            assert!(r.holds(shown.as_bytes()), "{value:?} in {shown:?}");
+        }
+    }
+
+    #[test]
+    fn byte_spans_cover_a_value_a_url_builder_split_and_encoded() {
+        let r = Redactor::new(&["a+b&c d"]);
+        assert_eq!(r.byte_spans(b"?key=a%2Bb&c%20d&n=1"), vec![5..16]);
+    }
+
+    #[test]
+    fn escaped_spans_leave_out_a_plain_copy_beside_an_escape_or_a_plus() {
+        let mask = SecretMask::new(&["s3cr3t-value".to_owned()]);
+        assert!(mask.escaped_spans("a+b %41 s3cr3t-value").is_empty());
+        assert_eq!(mask.escaped_spans("a+b s3cr3t%2Dvalue"), vec![4..18]);
+    }
+
+    // A decoded copy can start on a continuation byte or end on a lead byte of a raw char.
+    #[test]
+    fn escaped_spans_from_a_decoded_copy_end_on_char_boundaries() {
+        let mask = SecretMask::new(&["abcd%C3".to_owned()]);
+        assert_eq!(mask.escaped_spans("%61bcd\u{e9}"), vec![0..8]);
+        let mask = SecretMask::new(&["%A9xyz".to_owned()]);
+        assert_eq!(mask.escaped_spans("\u{e9}%78yz"), vec![0..7]);
+    }
+
+    #[test]
+    fn a_split_value_percent_encoded_twice_is_redacted() {
+        let r = Redactor::new(&["a+b&c d"]);
+        assert_eq!(
+            r.redact("?redirect=%3Fkey%3Da%252Bb%26c%2520d%26n%3D1"),
+            "?redirect=%3Fkey%3D[redacted]%26n%3D1"
+        );
+    }
+
+    #[test]
+    fn a_partly_encoded_prefix_of_a_value_is_kept() {
+        let r = Redactor::new(&["a+b&c d"]);
+        assert_eq!(r.redact("?key=a%2Bb&n=1"), "?key=a%2Bb&n=1");
     }
 
     #[test]

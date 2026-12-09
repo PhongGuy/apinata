@@ -286,3 +286,56 @@ fn a_disconnect_after_the_runtime_is_gone_still_reaches_closed(cx: &mut TestAppC
     l.model.update(cx, |m, cx| m.disconnect(cx));
     wait_real(cx, |cx| phase(cx, &l.model) == McpPhase::Closed);
 }
+
+// A URL builder splits this secret at `&` and `=` and encodes the parts one by one.
+const SPLIT_SECRET: &str = "Zq9k+Wx7&Mv3 Pp5=Rr8\u{e9}";
+
+#[gpui_kit::test]
+fn the_connecting_row_shows_no_piece_of_a_split_secret(cx: &mut TestAppContext) {
+    http_ready(cx);
+    // A port bound then released: nothing listens there, so the connect fails after its row.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let item = format!(
+        "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:{port}/mcp?key={{{{token}}}}&n=1\"\n  auth: inherit\nsettings:\n  encodeUrl: true\n"
+    );
+    let dev = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("tools.yml", &item),
+    ]);
+    let c = apinata_core::Collection::open(col.path()).unwrap();
+    let store = apinata_core::MemoryStore::new();
+    apinata_core::SecretStore::set(&store, &c.secret_key("dev", "token"), SPLIT_SECRET).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let session = session_at(cx, &state, apinata_app::session::Session::default());
+    let ws = cx
+        .new(|cx| apinata_app::workspace::Workspace::new(std::sync::Arc::new(store), session, cx));
+    let root = col.path().to_path_buf();
+    ws.update(cx, |w, cx| w.open(root.clone(), cx));
+    cx.run_until_parked();
+    ws.update(cx, |w, cx| {
+        w.select_environment(&root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let model = cx.new(|_| McpModel::new(ws.clone()));
+    assert!(model.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx)));
+    failed(cx, &model);
+    let rows = log(cx, &model);
+    let connecting: Vec<&String> = (rows.iter())
+        .filter(|(k, _)| *k == McpEventKind::Connecting)
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(connecting.len(), 1, "{rows:?}");
+    for (_, data) in &rows {
+        let shown = data.to_ascii_lowercase();
+        for marker in ["zq9k", "wx7", "mv3", "pp5", "rr8"] {
+            assert!(!shown.contains(marker), "{marker} shows in {data:?}");
+        }
+    }
+    assert!(connecting[0].contains("key=[redacted]&n=1"), "{rows:?}");
+}
