@@ -449,22 +449,21 @@ impl Render for WsLogView {
 
 /// The expanded text of `event`, cut to [`EXPANDED_CAP`] characters with a note saying so.
 fn pretty(event: &WsEvent) -> Pretty {
-    let full = expanded(event);
+    let (text, cap) = capped(expanded(event));
+    Pretty { text, cap }
+}
+
+/// `full` cut to [`EXPANDED_CAP`] characters, with the note saying so when it was cut.
+pub(crate) fn capped(full: String) -> (SharedString, Option<SharedString>) {
     match full.char_indices().nth(EXPANDED_CAP) {
-        None => Pretty {
-            text: full.into(),
-            cap: None,
-        },
-        Some((end, _)) => Pretty {
-            cap: Some(
-                format!(
-                    "Showing the first {} of {}.",
-                    format_size(end as u64),
-                    format_size(full.len() as u64)
-                )
-                .into(),
-            ),
-            text: full[..end].to_owned().into(),
-        },
+        None => (full.into(), None),
+        Some((end, _)) => {
+            let note = format!(
+                "Showing the first {} of {}.",
+                format_size(end as u64),
+                format_size(full.len() as u64)
+            );
+            (full[..end].to_owned().into(), Some(note.into()))
+        }
     }
 }

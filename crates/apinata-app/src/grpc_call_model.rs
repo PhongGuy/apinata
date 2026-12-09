@@ -297,6 +297,11 @@ impl GrpcCallModel {
         &self.phase
     }
 
+    /// The number of the latest start; a new call restarts its events' seqs.
+    pub fn attempt(&self) -> u64 {
+        self.attempt
+    }
+
     /// Whether a call is starting, open or half-closed.
     pub fn is_live(&self) -> bool {
         matches!(

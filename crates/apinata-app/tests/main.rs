@@ -341,6 +341,7 @@ mod grpc_call;
 mod grpc_call_stream;
 mod grpc_edits;
 mod grpc_log;
+mod grpc_log_view;
 mod grpc_messages;
 mod grpc_messages_pane;
 mod grpc_messages_section;
