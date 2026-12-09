@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use apinata_core::{
-    ClosedBy, EmitSource, ExecError, ItemPath, SecretMask, VarContext, WsBatch, WsDirection,
-    WsError, WsEvent, WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
+    ClosedBy, EmitSource, ExecError, ItemPath, SecretMask, SioDisconnect, VarContext, WsBatch,
+    WsDirection, WsError, WsEvent, WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -41,6 +41,14 @@ pub enum WsPhase {
     },
     /// The connection could not be opened, for this short reason.
     Failed(String),
+    /// The Socket.IO session ended, for this reason, after its Disconnected row.
+    Disconnected(SioDisconnect),
+}
+
+/// How the current Socket.IO session said it ended, read when its Closed event arrives.
+enum SioEnd {
+    Refused(String),
+    Disconnected(SioDisconnect),
 }
 
 /// What a raw send on a Socket.IO session leaves as the send error.
@@ -115,6 +123,7 @@ pub struct WsModel {
     send_error: Option<String>,
     sio: bool,
     mask: Option<Arc<SecretMask>>,
+    end: Option<SioEnd>,
 }
 
 /// One send asked of the queue; saved messages are read from the draft when their turn comes.
@@ -162,6 +171,7 @@ impl WsModel {
             send_error: None,
             sio: false,
             mask: None,
+            end: None,
         }
     }
 
@@ -403,17 +413,33 @@ impl WsModel {
     pub fn absorb(&mut self, batch: &WsBatch, cx: &mut Context<Self>) {
         self.log.absorb(batch);
         for event in &batch.events {
+            // A Socket.IO refusal or disconnect names why the session ends; the Closed that
+            // follows it then reads as that reason instead of a bare transport close.
             match &event.kind {
                 WsEventKind::Opened { .. }
                     if matches!(self.phase, WsPhase::Idle | WsPhase::Connecting) =>
                 {
                     self.phase = WsPhase::Open;
                 }
+                WsEventKind::ConnectError { message } => {
+                    let message = match &self.mask {
+                        Some(mask) => mask.redact(message),
+                        None => message.clone(),
+                    };
+                    self.end = Some(SioEnd::Refused(message));
+                }
+                WsEventKind::Disconnected { reason } => {
+                    self.end = Some(SioEnd::Disconnected(*reason));
+                }
                 WsEventKind::Closed { code, reason, by } => {
-                    self.phase = WsPhase::Closed {
-                        code: *code,
-                        reason: reason.clone(),
-                        by: *by,
+                    self.phase = match self.end.take() {
+                        Some(SioEnd::Refused(message)) => WsPhase::Failed(message),
+                        Some(SioEnd::Disconnected(reason)) => WsPhase::Disconnected(reason),
+                        None => WsPhase::Closed {
+                            code: *code,
+                            reason: reason.clone(),
+                            by: *by,
+                        },
                     };
                 }
                 _ => {}
@@ -425,6 +451,7 @@ impl WsModel {
     /// Starts a new log generation, read from the next session's first event.
     pub fn restart_log(&mut self, cx: &mut Context<Self>) {
         self.log.restart();
+        self.end = None;
         cx.notify();
     }
 
@@ -476,6 +503,9 @@ pub fn badge(phase: &WsPhase) -> String {
         } => format!("Closed {code} {}", badge_reason(reason)),
         WsPhase::Closed { code: None, .. } => "Closed".into(),
         WsPhase::Failed(reason) => format!("Failed: {}", badge_reason(reason)),
+        WsPhase::Disconnected(SioDisconnect::ServerDisconnect) => "Disconnected by server".into(),
+        WsPhase::Disconnected(SioDisconnect::ClientDisconnect) => "Disconnected".into(),
+        WsPhase::Disconnected(reason) => format!("Disconnected: {}", reason.as_str()),
     }
 }
 

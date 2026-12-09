@@ -695,6 +695,7 @@ mod sidebar_unsupported;
 mod sio_connect;
 mod sio_edits;
 mod sio_emit;
+mod sio_phase;
 mod snapshot;
 mod snapshot_cost;
 mod split_adaptive;
