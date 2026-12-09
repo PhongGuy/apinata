@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use apinata_core::{
-    CancelHandle, IntrospectError, ItemPath, OAuth2Error, ResolveError, Schema, SchemaError,
+    CancelHandle, ItemPath, OAuth2Error, ResolveError, Schema, SchemaError, SecretMask,
     fetch_introspection, introspection_request,
 };
 use gpui_kit::{App, AppContext as _, Entity, Window};
@@ -45,7 +45,12 @@ pub fn load_from_server(
                     let exec = executor::schema(cx)?;
                     let load = async move {
                         let cancel = CancelHandle::new();
-                        let answer = fetch_introspection(&exec, &request, &cancel).await?;
+                        let answer = (fetch_introspection(&exec, &request, &cancel).await)
+                            .map_err(|e| {
+                                let mut hidden = request.sensitive_values().to_vec();
+                                hidden.extend_from_slice(e.derived_credentials());
+                                server_failure(e.error(), &SecretMask::new(&hidden))
+                            })?;
                         // The server may echo what the send carried, so the kept text is
                         // scrubbed of the substituted secrets and the placed credentials.
                         let secrets: Vec<String> = request
@@ -55,13 +60,13 @@ pub fn load_from_server(
                             .cloned()
                             .collect();
                         let text = answer.text().to_owned();
-                        Ok::<_, IntrospectError>((answer.into_schema(), text, secrets))
+                        Ok::<_, SchemaFailure>((answer.into_schema(), text, secrets))
                     };
                     Some(tokio_bridge::spawn(cx, load))
                 });
                 match fetch {
                     Some(task) => match task.await {
-                        Ok(answer) => answer.map_err(|e| server_failure(e.error())),
+                        Ok(answer) => answer,
                         Err(_) => Err("the schema load stopped".into()),
                     },
                     None => Err("the network is not available".into()),
@@ -142,15 +147,16 @@ fn finish_and_keep(
 
 // An unreachable server reads as a failed send does, keeping the raw text as the detail. Any
 // other failure leads with what failed, and an answer without a schema points at the file load.
-fn server_failure(error: &SchemaError) -> SchemaFailure {
-    let raw = error.to_string();
+// Both texts are masked, since the error names the host as the URL parser wrote it.
+fn server_failure(error: &SchemaError, mask: &SecretMask) -> SchemaFailure {
+    let raw = mask.redact(&error.to_string());
     let exec = match error {
         SchemaError::Send(e) | SchemaError::Auth(OAuth2Error::Exec(e)) => Some(e),
         _ => None,
     };
     if let Some(message) = exec.and_then(transport_text) {
         return SchemaFailure {
-            message,
+            message: mask.redact(&message),
             detail: Some(raw),
         };
     }

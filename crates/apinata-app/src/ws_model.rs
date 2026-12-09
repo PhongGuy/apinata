@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use apinata_core::{
-    ClosedBy, ExecError, ItemPath, VarContext, WsBatch, WsDirection, WsError, WsEvent, WsEventKind,
-    WsOptions, WsOutgoing, WsSession, WsState,
+    ClosedBy, ExecError, ItemPath, SecretMask, VarContext, WsBatch, WsDirection, WsError, WsEvent,
+    WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -72,9 +72,9 @@ impl From<&str> for ConnectFailure {
 }
 
 impl ConnectFailure {
-    /// A handshake to `url` that ended in `error`. A connect failure reads as the HTTP send's
-    /// hint does, and a refused handshake by its status alone.
-    fn handshake(url: &str, error: &ExecError) -> ConnectFailure {
+    /// A handshake to `url` that ended in `error`, its texts masked by `mask`. A connect failure
+    /// reads as the HTTP send's hint does, and a refused handshake by its status alone.
+    fn handshake(url: &str, error: &ExecError, mask: &SecretMask) -> ConnectFailure {
         let text = error.to_string();
         let reason = match error {
             ExecError::Handshake { message, .. } => message
@@ -85,10 +85,12 @@ impl ConnectFailure {
                 None => text.clone(),
             },
         };
+        // The error names the host as the URL parser wrote it, so a secret there is masked
+        // here, before the badge cuts the reason short.
         ConnectFailure {
             url: Some(url.to_owned()),
-            reason,
-            detail: error.hinted_line().unwrap_or(text),
+            reason: mask.redact(&reason),
+            detail: mask.redact(&error.hinted_line().unwrap_or(text)),
         }
     }
 }
@@ -436,6 +438,7 @@ async fn open_session(
         Err(e) => return Some(Err(e.to_string().into())),
     };
     let url = target.url().to_owned();
+    let mask = SecretMask::new(&target.hidden_values());
     let handshake = cx.update(|cx| {
         tokio_bridge::spawn(cx, async move {
             exec.connect_ws(&target, WsOptions::new()).await
@@ -443,7 +446,7 @@ async fn open_session(
     });
     Some(match handshake.await {
         Ok(Ok(session)) => Ok(session),
-        Ok(Err(e)) => Err(ConnectFailure::handshake(&url, &e)),
+        Ok(Err(e)) => Err(ConnectFailure::handshake(&url, &e, &mask)),
         Err(e) => Err(e.to_string().into()),
     })
 }
