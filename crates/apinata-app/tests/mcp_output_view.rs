@@ -2,12 +2,12 @@
 
 use crate::support::*;
 
-use apinata_app::mcp_model::{McpListing, McpModel};
+use apinata_app::mcp_model::McpModel;
 use apinata_app::mcp_output_view::McpOutputView;
 use apinata_app::tabs::TabId;
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, Entity, ScrollDelta, TestAppContext, point, px};
 use tempfile::TempDir;
 
 fn setup_at(
@@ -346,8 +346,10 @@ fn turning_wrap_off_shrinks_a_wrapped_block_and_it_stays_put(cx: &mut TestAppCon
     );
 }
 
-fn settled<T>(l: &McpListing<T>) -> bool {
-    !matches!(l, McpListing::Unlisted | McpListing::Listing)
+// The position of the log's response to `list` (such as "prompts"), once the pane has it.
+fn list_response(m: &McpModel, list: &str) -> Option<usize> {
+    let head = format!("\"result\":{{\"{list}\"");
+    m.log().events().position(|e| e.data.contains(&head))
 }
 
 // The text an expanded log row shows for `ix`: the event's data, pretty-printed when JSON.
@@ -364,26 +366,27 @@ fn a_log_row_expands_to_its_full_text_and_closes_again(cx: &mut TestAppContext) 
     let (m, out) = parts(cx, &s, tab);
     let root = s.root.clone();
     m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
-    // Resources and prompts are listed after the tools, so the log grows until they settle.
+    // The resource and prompt lists run side by side, so the log is whole once both answers
+    // are in it, in whichever order they came.
     wait_real(cx, |cx| {
         m.read_with(cx, |m, _| {
-            !m.tools().is_empty() && settled(m.resources()) && settled(m.prompts())
+            list_response(m, "resources").is_some() && list_response(m, "prompts").is_some()
         })
     });
     out.update(cx, |o, cx| o.show_log(true, cx));
-    // The log follows its end, so the newest JSON body wider than any row is in view.
-    let ix = m.read_with(cx, |m, _| {
-        (m.log().events().collect::<Vec<_>>())
-            .iter()
-            .rposition(|e| e.data.len() > 80)
-            .expect("a long event")
-    });
+    // The prompt listing is wider than any row, and the whole log fits the pane before it opens.
+    let ix = m.read_with(cx, |m, _| list_response(m, "prompts").expect("listed"));
     assert!(!shown(cx, s.win, ("mcp-row-body", ix)));
     click(cx, s.win, ("mcp-row", ix));
     assert_eq!(
         label(cx, s.win, ("mcp-row-body", ix)),
         Some(full_text(cx, &m, ix))
     );
+    // Its body outgrows the pane and the log keeps its end in view, so the row's header is
+    // brought back by scrolling to the top before it is clicked again.
+    let up = ScrollDelta::Pixels(point(px(0.), px(4000.)));
+    cx.update_window(s.win, |_, w, cx| w.scroll("mcp-log-rows", up, cx))
+        .unwrap();
     click(cx, s.win, ("mcp-row", ix));
     assert!(!shown(cx, s.win, ("mcp-row-body", ix)));
 }
