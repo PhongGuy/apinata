@@ -2,6 +2,7 @@
 
 use crate::document::as_seq;
 use crate::error::EditError;
+use crate::js;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
 use yaml_serde::Value;
@@ -258,22 +259,32 @@ fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
     let text = |entry: &Value, key| {
         entry
             .get(key)
-            .and_then(Value::as_str)
+            .and_then(js::yaml_to_string)
             .unwrap_or_default()
-            .to_owned()
     };
-    let flag = |entry: &Value, key| entry.get(key) == Some(&Value::Bool(true));
+    let flag = |entry: &Value, key| entry.get(key).is_some_and(js::js_truthy);
     entries
         .iter()
         .map(|entry| {
             let mut message = SioMessage::new(
                 text(entry, "title"),
                 text(entry, "event"),
-                text(entry, "args"),
+                entry.get("args").and_then(args_text).unwrap_or_default(),
             );
             message.selected = flag(entry, "selected");
             message.ack = flag(entry, "ack");
             message
         })
         .collect()
+}
+
+/// The JSON text an event's `args` reads as: a scalar as written, a list or mapping as the
+/// compact JSON of that value. `None` for a value JSON cannot hold, such as a non-text key.
+pub(crate) fn args_text(args: &Value) -> Option<String> {
+    match args {
+        Value::Sequence(_) | Value::Mapping(_) => serde_json::to_value(args)
+            .ok()
+            .map(|json| js::stringify(&json)),
+        _ => js::yaml_to_string(args),
+    }
 }

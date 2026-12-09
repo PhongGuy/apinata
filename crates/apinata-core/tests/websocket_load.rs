@@ -159,3 +159,115 @@ fn a_null_or_blank_message_still_loads_as_no_messages() {
         assert!(r.ws_messages().is_empty(), "{value}");
     }
 }
+
+/// Load `text` and assert it is refused with an error naming `needle`.
+fn assert_refused(text: &str, needle: &str) {
+    let (_dir, path) = staged(text);
+    let e = RequestFile::load(&path).expect_err(needle);
+    assert!(e.message().contains(needle), "{needle}: {}", e.message());
+}
+
+#[test]
+fn an_entry_whose_message_is_not_a_body_mapping_is_refused() {
+    for inner in ["hello", "3", "[a, b]"] {
+        let text = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: a\n      message: {inner}\n"
+        );
+        assert_refused(
+            &text,
+            "`websocket.message` entry 1: `message` must be a mapping with `type` and `data`",
+        );
+    }
+}
+
+#[test]
+fn an_entry_whose_message_is_null_or_blank_still_loads_as_an_empty_message() {
+    for inner in ["", " null", " ''"] {
+        let text = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: a\n      message:{inner}\n"
+        );
+        let (_dir, path) = staged(&text);
+        let r = RequestFile::load(&path).unwrap_or_else(|e| panic!("{inner}: {e:?}"));
+        assert_eq!(r.ws_messages()[0].data, "", "{inner}");
+    }
+}
+
+#[test]
+fn a_body_type_or_data_that_is_a_list_or_mapping_is_refused() {
+    for (field, value) in [("type", "[a]"), ("data", "{x: 1}"), ("data", "[1, 2]")] {
+        let other = if field == "type" {
+            "data: hi"
+        } else {
+            "type: json"
+        };
+        let flat = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    {other}\n    {field}: {value}\n"
+        );
+        assert_refused(
+            &flat,
+            &format!("`websocket.message`: `{field}` must be text, not a list or mapping"),
+        );
+        let listed = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: a\n      message:\n        {other}\n        {field}: {value}\n"
+        );
+        assert_refused(
+            &listed,
+            &format!(
+                "`websocket.message` entry 1: `message.{field}` must be text, not a list or mapping"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_entry_title_that_is_a_list_or_mapping_is_refused() {
+    for title in ["[a]", "{x: 1}"] {
+        let text = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: {title}\n      message:\n        type: text\n        data: hi\n"
+        );
+        assert_refused(
+            &text,
+            "`websocket.message` entry 1: `title` must be text, not a list or mapping",
+        );
+    }
+}
+
+#[test]
+fn an_entry_selected_that_is_a_list_or_mapping_is_refused() {
+    for selected in ["[true]", "{x: 1}"] {
+        let text = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: a\n      selected: {selected}\n      message:\n        type: text\n        data: hi\n"
+        );
+        assert_refused(
+            &text,
+            "`websocket.message` entry 1: `selected` must be true or false",
+        );
+    }
+}
+
+#[test]
+fn a_scalar_selected_reads_by_javascript_truthiness() {
+    for (selected, expected) in [("yes", true), ("1", true), ("0", false), ("''", false)] {
+        let text = format!(
+            "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: a\n      selected: {selected}\n      message:\n        type: text\n        data: hi\n"
+        );
+        let (_dir, path) = staged(&text);
+        let r = RequestFile::load(&path).unwrap_or_else(|e| panic!("{selected}: {e:?}"));
+        assert_eq!(r.ws_messages()[0].selected, expected, "{selected}");
+    }
+}
+
+#[test]
+fn a_scalar_title_reads_as_its_text_and_survives_an_edit_of_another_message() {
+    let text = format!(
+        "{BARE}websocket:\n  url: ws://localhost:1\n  message:\n    - title: 2024\n      message:\n        type: text\n        data: hi\n    - title: b\n      message:\n        type: text\n        data: there\n"
+    );
+    let (_dir, path) = staged(&text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    assert_eq!(r.ws_messages()[0].title, "2024");
+    r.set_ws_message_data(1, "edited").unwrap();
+    r.save().unwrap();
+    let saved = RequestFile::load(&path).expect("reloads");
+    assert_eq!(saved.ws_messages()[0].title, "2024");
+    assert_eq!(saved.ws_messages()[0].data, "hi");
+}
