@@ -124,31 +124,23 @@ impl RequestFile {
     /// a list gives one message per entry with a blank title read as `message N`. Empty for
     /// other kinds and any other value.
     pub fn grpc_messages(&self) -> Vec<GrpcMessage> {
-        match self.grpc_value("message") {
-            Some(Value::String(text)) if !text.is_empty() => {
-                vec![GrpcMessage::new(entry_title("", 0), text.as_str())]
-            }
-            Some(Value::Sequence(entries)) => entries
-                .iter()
-                .enumerate()
-                .map(|(i, entry)| {
-                    let title = entry.get("title").and_then(Value::as_str);
-                    let body = entry.get("message").and_then(scalar_text);
-                    GrpcMessage::new(
-                        entry_title(title.unwrap_or_default(), i),
-                        body.unwrap_or_default(),
-                    )
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        read_grpc_messages(self.grpc_value("message"))
     }
 
     /// Replace `grpc.message`, each entry written as `title, message` with a blank title as
-    /// `message N`; an empty slice removes the key, and an equal list writes nothing.
+    /// `message N`; an empty slice removes the key, and an equal list writes nothing. A list
+    /// equal to the saved one gets the saved node back, so undo restores a plain string.
     pub fn set_grpc_messages(&mut self, messages: &[GrpcMessage]) -> Result<(), EditError> {
         self.require_grpc("messages")?;
         if messages == self.grpc_messages() {
+            return Ok(());
+        }
+        let saved = self.document().get_saved(&["grpc", "message"]).cloned();
+        if read_grpc_messages(saved.as_ref()) == messages {
+            match saved {
+                Some(node) => self.set_grpc_value("message", node),
+                None => self.remove_grpc_key("message"),
+            }
             return Ok(());
         }
         let entries = messages
@@ -198,6 +190,28 @@ impl RequestFile {
         if self.grpc_value(key).is_some() {
             self.document_mut().remove(&["grpc", key]);
         }
+    }
+}
+
+/// The messages a `grpc.message` node reads as; see [`RequestFile::grpc_messages`].
+fn read_grpc_messages(node: Option<&Value>) -> Vec<GrpcMessage> {
+    match node {
+        Some(Value::String(text)) if !text.is_empty() => {
+            vec![GrpcMessage::new(entry_title("", 0), text.as_str())]
+        }
+        Some(Value::Sequence(entries)) => entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let title = entry.get("title").and_then(Value::as_str);
+                let body = entry.get("message").and_then(scalar_text);
+                GrpcMessage::new(
+                    entry_title(title.unwrap_or_default(), i),
+                    body.unwrap_or_default(),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
