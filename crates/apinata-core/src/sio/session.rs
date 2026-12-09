@@ -124,13 +124,26 @@ enum Read {
     End(End),
 }
 
-/// A binary event waiting for its attachments: the packet, the text frame's size and the
-/// sizes of the attachments so far.
+/// A binary packet waiting for its attachments: the packet, the text frame's size, the
+/// sizes of the attachments so far, and whether the packet is ignored once they are read.
 struct Partial {
     packet: Packet,
     text_len: usize,
     sizes: Vec<usize>,
     total: usize,
+    ignored: bool,
+}
+
+impl Partial {
+    fn new(packet: Packet, text_len: usize, ignored: bool) -> Partial {
+        Partial {
+            packet,
+            text_len,
+            sizes: Vec::new(),
+            total: 0,
+            ignored,
+        }
+    }
 }
 
 /// Owns the socket: answers pings, records events, refuses raw sends, and ends with one
@@ -268,6 +281,9 @@ fn read(
                 *partial = Some(waiting);
                 return Read::Continue;
             }
+            if waiting.ignored {
+                return Read::Continue;
+            }
             record_event(shared, waiting)
         }
         Some(Ok(Message::Close(frame))) => {
@@ -300,13 +316,16 @@ fn read(
 
 /// Reads one text frame: an Engine.IO packet, which may carry a Socket.IO packet.
 fn read_text(shared: &Shared, link: &SioLink, partial: &mut Option<Partial>, text: &str) -> Read {
-    let ignored = |what: String| {
+    let note = |what: String| {
         shared.record(
             WsDirection::Info,
             WsEventKind::Error,
             format!("ignored {what}"),
             0,
         );
+    };
+    let ignored = |what: String| {
+        note(what);
         Read::Continue
     };
     let message = match decode_eio(text) {
@@ -340,17 +359,21 @@ fn read_text(shared: &Shared, link: &SioLink, partial: &mut Option<Partial>, tex
         }
         Err(CodecError::Malformed(m)) => return Read::End(End::parse(m)),
     };
+    // An ignored packet's attachments still follow it, so they are read and dropped.
+    let mut skip = |what: String, packet: Packet| {
+        note(what);
+        if packet.attachments > 0 {
+            *partial = Some(Partial::new(packet, text.len(), true));
+        }
+        Read::Continue
+    };
     if packet.namespace != link.namespace {
-        return ignored(format!("a packet for namespace {}", packet.namespace));
+        let what = format!("a packet for namespace {}", packet.namespace);
+        return skip(what, packet);
     }
     match packet.kind {
         Kind::Event | Kind::BinaryEvent => {
-            let waiting = Partial {
-                packet,
-                text_len: text.len(),
-                sizes: Vec::new(),
-                total: 0,
-            };
+            let waiting = Partial::new(packet, text.len(), false);
             if waiting.packet.attachments == 0 {
                 return record_event(shared, waiting);
             }
@@ -363,7 +386,7 @@ fn read_text(shared: &Shared, link: &SioLink, partial: &mut Option<Partial>, tex
         )),
         Kind::Connect => ignored("a connect packet after connecting".to_owned()),
         Kind::ConnectError => ignored("a connect error after connecting".to_owned()),
-        Kind::Ack | Kind::BinaryAck => ignored("an ack".to_owned()),
+        Kind::Ack | Kind::BinaryAck => skip("an ack".to_owned(), packet),
     }
 }
 
@@ -374,6 +397,7 @@ fn record_event(shared: &Shared, waiting: Partial) -> Read {
         text_len,
         sizes,
         total,
+        ignored: _,
     } = waiting;
     // The codec guarantees an array that starts with a string name.
     let Some(Value::Array(mut items)) = packet.data else {
@@ -390,8 +414,10 @@ fn record_event(shared: &Shared, waiting: Partial) -> Read {
         }
     };
     let mut args = Value::Array(items);
-    if let Err(CodecError::Malformed(m) | CodecError::Unknown(m)) =
-        fill_placeholders(&mut args, &sizes)
+    // Only a binary packet has placeholders; plain data shaped like one passes through.
+    if packet.attachments > 0
+        && let Err(CodecError::Malformed(m) | CodecError::Unknown(m)) =
+            fill_placeholders(&mut args, &sizes)
     {
         return Read::End(End::parse(m));
     }
@@ -612,6 +638,42 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn placeholder_shaped_data_in_a_plain_event_passes_through() {
+        let (s, mut server, ..) = pair_sio(link(25, 20, 10_000)).await;
+        say(
+            &mut server,
+            "42/chat,[\"x\",{\"_placeholder\":true,\"num\":0}]",
+        )
+        .await;
+        let events = until(&s, |e| !e.is_empty()).await;
+        assert_eq!(
+            events[0].data, "[{\"_placeholder\":true,\"num\":0}]",
+            "{events:?}"
+        );
+        assert_eq!(s.state(), WsState::Open);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ignored_binary_packet_skips_its_attachments() {
+        let (s, mut server, ..) = pair_sio(link(25, 20, 10_000)).await;
+        say(
+            &mut server,
+            "452-/other,[\"x\",{\"_placeholder\":true,\"num\":0}]",
+        )
+        .await;
+        for _ in 0..2 {
+            bounded(server.send(Message::binary(b"ab".to_vec())))
+                .await
+                .expect("binary");
+        }
+        say(&mut server, "42/chat,[\"after\"]").await;
+        let events = until(&s, |e| e.len() == 2).await;
+        assert_eq!(events[0].kind, WsEventKind::Error, "{events:?}");
+        assert!(matches!(&events[1].kind, WsEventKind::Event { event, .. } if event == "after"));
+        assert_eq!(s.state(), WsState::Open);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn hostile_packets_end_with_a_parse_error() {
         let big = vec![0u8; 9 << 20];
         let cases: Vec<Vec<Message>> = vec![
@@ -626,6 +688,15 @@ mod tests {
                 Message::text("452-/chat,[\"x\"]"),
                 Message::binary(big.clone()),
                 Message::binary(big.clone()),
+            ],
+            vec![
+                Message::text("452-/other,[\"x\"]"),
+                Message::binary(big.clone()),
+                Message::binary(big.clone()),
+            ],
+            vec![
+                Message::text("451-/other,[\"x\"]"),
+                Message::text("42/chat,[\"early\"]"),
             ],
         ];
         for frames in cases {
