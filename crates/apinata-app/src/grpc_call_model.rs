@@ -14,7 +14,9 @@ use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::executor;
 use crate::grpc_log::GrpcTabLog;
-use crate::grpc_model::{GrpcModel, SchemaInputs, prepare_draft};
+use crate::grpc_model::{
+    DraftAnswer, GrpcModel, SchemaInputs, ask_draft, draft_answer, prepare_draft,
+};
 use crate::oauth2_signin;
 use crate::settings;
 use crate::tokio_bridge;
@@ -141,18 +143,19 @@ impl GrpcCallModel {
             self.finish_start(attempt, failure, cx);
             return true;
         };
+        // The draft is asked for now, so the call keeps the URL and metadata of this click even
+        // when they are edited while the schema loads.
+        let draft = self
+            .workspace
+            .update(cx, |w, cx| ask_draft(w, root, item.clone(), cx));
         // The schema model sees the current inputs first, so a load still running for an older
         // URL or proto is dropped rather than handed to this call.
         let schema = self.schema.update(cx, |m, cx| {
             m.note_inputs(root, item.clone(), inputs.clone(), cx);
             m.schema_for_send(root, item.clone(), inputs, cx)
         });
-        let root = root.to_path_buf();
-        let workspace = self.workspace.downgrade();
         self.starting = Some(cx.spawn(async move |this, cx| {
-            let Some(result) =
-                open_call(&this, &workspace, &root, item, schema, exec, cancel, cx).await
-            else {
+            let Some(result) = open_call(&this, draft, schema, exec, cancel, cx).await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_start(attempt, result, cx));
@@ -394,25 +397,23 @@ pub fn call_deadline(kind: GrpcMethodType, request_timeout: Option<Duration>) ->
     }
 }
 
-/// Waits for the schema, resolves the draft and its message, then starts the call on the tokio
-/// runtime and sends a single-message kind's message. `None` when the model went away.
-#[allow(clippy::too_many_arguments)]
+/// Waits for the draft asked for at Send and the schema, resolves the message, then starts the
+/// call on the tokio runtime and sends a single-message kind's message. `None` when the model
+/// went away.
 async fn open_call(
     this: &WeakEntity<GrpcCallModel>,
-    workspace: &WeakEntity<Workspace>,
-    root: &Path,
-    item: ItemPath,
+    draft: DraftAnswer,
     schema: Task<Result<apinata_core::GrpcSchema, String>>,
     exec: Arc<apinata_core::Executor>,
     cancel: CancelHandle,
     cx: &mut AsyncApp,
 ) -> Option<Result<Started, String>> {
-    let schema = match schema.await {
-        Ok(schema) => schema,
+    let prepared = match draft_answer(draft).await {
+        Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
-    let prepared = match prepare_draft(workspace, root, item, cx).await? {
-        Ok(prepared) => prepared,
+    let schema = match schema.await {
+        Ok(schema) => schema,
         Err(message) => return Some(Err(message)),
     };
     let (context, how, timeout) = this
