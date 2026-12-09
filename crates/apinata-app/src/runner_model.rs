@@ -1037,7 +1037,7 @@ impl RunnerModel {
                                 Some(crate::snapshot::Unsupported::Mcp.skip_note(&r.name))
                             }
                             apinata_core::RequestKind::Grpc => Some(format!(
-                                "{} (gRPC) was skipped: gRPC requests are not run",
+                                "{} (gRPC) was skipped: gRPC requests are not run here; open it to call it, or use `apinata run`",
                                 r.name
                             )),
                             apinata_core::RequestKind::SocketIo => Some(format!(

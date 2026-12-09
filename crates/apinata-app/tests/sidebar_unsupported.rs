@@ -324,3 +324,18 @@ fn mcp_rows_of_either_transport_show_the_mcp_tag_and_no_tooltip(cx: &mut TestApp
         assert_eq!(tooltip(cx, h.win, rel), None, "{rel}");
     }
 }
+
+// Only a gRPC file core cannot read is unsupported, so its note says that, not that gRPC
+// cannot be sent.
+#[test]
+fn an_unreadable_grpc_file_says_it_could_not_be_read() {
+    use apinata_app::snapshot::Unsupported;
+    assert_eq!(
+        Unsupported::Grpc.notice(),
+        "This gRPC request could not be read, so it cannot be sent. The file is kept as it is."
+    );
+    assert_eq!(
+        Unsupported::Grpc.skip_note("Greeter"),
+        "Greeter (gRPC) was skipped: its file could not be read"
+    );
+}
