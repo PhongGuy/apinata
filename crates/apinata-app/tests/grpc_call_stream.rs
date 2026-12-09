@@ -142,3 +142,34 @@ fn a_server_that_ends_the_stream_ends_the_call(cx: &mut TestAppContext) {
         GrpcCallPhase::Ended { status: 7, .. }
     ));
 }
+
+#[gpui_kit::test]
+fn a_card_sent_right_after_end_stream_says_the_stream_is_closed(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    open_stream(cx, &t, "client.yml");
+    t.model.update(cx, |m, cx| m.half_close(cx));
+    // The stream has not reported the half-close yet, and the card is refused all the same.
+    send_card(cx, &t, "client.yml", 0);
+    assert_eq!(error(cx, &t).as_deref(), Some(STREAM_CLOSED));
+    assert!(matches!(
+        settled(cx, &t),
+        GrpcCallPhase::Ended { status: 0, .. }
+    ));
+    assert!(data_of(cx, &t, false).is_empty(), "the card never went out");
+}
+
+#[gpui_kit::test]
+fn a_new_stream_after_end_stream_takes_cards_again(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    open_stream(cx, &t, "client.yml");
+    t.model.update(cx, |m, cx| m.half_close(cx));
+    settled(cx, &t);
+    open_stream(cx, &t, "client.yml");
+    send_card(cx, &t, "client.yml", 0);
+    wait_real(cx, |cx| !data_of(cx, &t, false).is_empty());
+    assert_eq!(error(cx, &t), None);
+}

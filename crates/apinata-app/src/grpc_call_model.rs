@@ -3,11 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use apinata_core::{
-    CancelHandle, GrpcBatch, GrpcError, GrpcEventKind, GrpcMethodType, GrpcOptions, GrpcSession,
-    GrpcState, ItemPath, SecretMask, VarContext, default_grpc_messages, grpc_message,
+    CancelHandle, GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind, GrpcMethodType, GrpcOptions,
+    GrpcSession, GrpcState, ItemPath, SecretMask, VarContext, default_grpc_messages, grpc_message,
     grpc_status_name, prepare_grpc, prepare_grpc_connection,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
@@ -71,6 +71,8 @@ pub struct GrpcCallModel {
     /// The streaming call's job queue and the task draining it; both go with the session.
     jobs: Option<async_channel::Sender<CallJob>>,
     queue: Option<Task<()>>,
+    /// End stream was asked for, so later cards are refused before the stream reports it.
+    input_ended: bool,
 }
 
 /// A card to send or the end of the request stream, run in the order asked for.
@@ -111,6 +113,7 @@ impl GrpcCallModel {
             last_error: None,
             jobs: None,
             queue: None,
+            input_ended: false,
         }
     }
 
@@ -125,6 +128,7 @@ impl GrpcCallModel {
         self.session = None;
         self.pump = None;
         self.drop_queue();
+        self.input_ended = false;
         self.kind = None;
         self.send_error = None;
         self.last_error = None;
@@ -179,7 +183,19 @@ impl GrpcCallModel {
         }
         self.cancel = None;
         match result {
-            Err(message) => self.phase = GrpcCallPhase::Failed(message),
+            // No session ever logged, so the reason becomes the log's one row.
+            Err(message) => {
+                let row = GrpcEvent::new(
+                    0,
+                    SystemTime::now(),
+                    GrpcEventKind::Error,
+                    message.clone(),
+                    0,
+                    false,
+                );
+                self.log.absorb(&GrpcBatch::new(vec![row], 0));
+                self.phase = GrpcCallPhase::Failed(message);
+            }
             Ok(started) => {
                 let session = Arc::new(started.session);
                 self.session = Some(Arc::clone(&session));
@@ -221,8 +237,9 @@ impl GrpcCallModel {
         self.queue = None;
     }
 
-    /// Queues card `index` of `item`'s current draft on the open stream. Not Open:
-    /// `send_error` becomes START_FIRST (Idle, Starting, Ended, Failed) or STREAM_CLOSED (HalfClosed).
+    /// Queues card `index` of `item`'s current draft on the open stream. Not Open: `send_error`
+    /// becomes START_FIRST (Idle, Starting, Ended, Failed) or STREAM_CLOSED (HalfClosed, or
+    /// Open after End stream was asked for).
     pub fn send_message(
         &mut self,
         root: &Path,
@@ -231,6 +248,7 @@ impl GrpcCallModel {
         cx: &mut Context<Self>,
     ) {
         let refusal = match (&self.phase, &self.jobs) {
+            (GrpcCallPhase::Open, Some(_)) if self.input_ended => STREAM_CLOSED,
             (GrpcCallPhase::Open, Some(jobs)) => {
                 let job = CallJob::Message {
                     root: root.to_path_buf(),
@@ -253,7 +271,7 @@ impl GrpcCallModel {
         if self.phase == GrpcCallPhase::Open
             && let Some(jobs) = &self.jobs
         {
-            let _ = jobs.try_send(CallJob::HalfClose);
+            self.input_ended = jobs.try_send(CallJob::HalfClose).is_ok();
         }
     }
 

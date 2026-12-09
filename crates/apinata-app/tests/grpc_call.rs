@@ -355,3 +355,71 @@ fn a_proto_change_while_a_send_waits_follows_the_reload(cx: &mut TestAppContext)
     let got = data_of(cx, &t, true);
     assert!(got.len() == 1 && got[0].contains("hi"), "{got:?}");
 }
+
+// The single Error row a start that never opened a call leaves, with its whole reason.
+fn failure_rows(cx: &mut TestAppContext, t: &Call) -> Vec<String> {
+    t.model.read_with(cx, |m, _| {
+        m.log()
+            .events()
+            .map(|e| match e.kind {
+                GrpcEventKind::Error => e.data.clone(),
+                _ => format!("unexpected {:?}", e.kind),
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_start_that_cannot_reach_the_server_logs_its_reason(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let t = call_tab(cx, "grpc://127.0.0.1:1");
+    // With no proto file the schema comes from the server, so the start itself fails.
+    assert!(start(cx, &t, "reflect.yml"));
+    let GrpcCallPhase::Failed(reason) = settled(cx, &t) else {
+        panic!("{:?}", phase(cx, &t))
+    };
+    assert_eq!(failure_rows(cx, &t), vec![reason]);
+}
+
+#[gpui_kit::test]
+fn a_start_for_an_unknown_method_logs_its_reason(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    assert!(start(cx, &t, "nope.yml"));
+    let GrpcCallPhase::Failed(reason) = settled(cx, &t) else {
+        panic!("{:?}", phase(cx, &t))
+    };
+    assert_eq!(failure_rows(cx, &t), vec![reason]);
+}
+
+#[gpui_kit::test]
+fn a_start_with_only_blank_messages_logs_why(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    assert!(start(cx, &t, "blank.yml"));
+    settled(cx, &t);
+    assert_eq!(failure_rows(cx, &t), vec![NO_MESSAGE.to_owned()]);
+}
+
+#[gpui_kit::test]
+fn a_retry_after_a_failed_start_drops_the_old_row(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    assert!(start(cx, &t, "blank.yml"));
+    settled(cx, &t);
+    assert!(start(cx, &t, "unary.yml"));
+    assert!(matches!(
+        settled(cx, &t),
+        GrpcCallPhase::Ended { status: 0, .. }
+    ));
+    let errors = t.model.read_with(cx, |m, _| {
+        m.log()
+            .events()
+            .filter(|e| e.kind == GrpcEventKind::Error)
+            .count()
+    });
+    assert_eq!(errors, 0);
+}
