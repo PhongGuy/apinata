@@ -2,6 +2,7 @@
 
 use crate::document::as_seq;
 use crate::error::EditError;
+use crate::js;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
 use yaml_serde::Value;
@@ -250,7 +251,7 @@ impl RequestFile {
 
 /// The messages a `socketio.message` node reads as; see [`RequestFile::sio_messages`].
 fn read_sio_messages(node: Option<&Value>) -> Vec<SioMessage> {
-    let flag = |entry: &Value, key| entry.get(key) == Some(&Value::Bool(true));
+    let flag = |entry: &Value, key| entry.get(key).is_some_and(js::js_truthy);
     sio_entries(node)
         .iter()
         .map(|entry| {
@@ -291,12 +292,15 @@ fn name_text(value: Option<&Value>) -> Option<String> {
 }
 
 /// `args` as the JSON text the sender parses: text as written and any other value as compact
-/// JSON, so `args: [1]` sends `[1]`; `None` for a value JSON cannot hold.
+/// JSON with numbers spelled as JavaScript does, so `args: [1.0]` sends `[1]`; `None` for a
+/// value JSON cannot hold.
 fn args_text(value: Option<&Value>) -> Option<String> {
     match value {
         None | Some(Value::Null) => Some(String::new()),
         Some(Value::String(text)) => Some(text.clone()),
-        Some(other) => serde_json::to_string(other).ok(),
+        Some(other) => serde_json::to_value(other)
+            .ok()
+            .map(|json| js::stringify(&json)),
     }
 }
 
