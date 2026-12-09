@@ -275,3 +275,22 @@ fn a_large_expanded_row_is_capped_with_a_note(cx: &mut TestAppContext) {
     );
     assert_eq!(text(cx, win, ("ws-row-cap", 0usize)), Some(want));
 }
+
+#[gpui_kit::test]
+fn a_socketio_pane_has_no_composer(cx: &mut TestAppContext) {
+    let l = crate::sio_connect::sio_live(cx);
+    crate::sio_connect::connect_open(cx, &l);
+    crate::support::init(cx);
+    let m = l.model.clone();
+    let (win, _view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| WsLogView::new(m, w, cx))
+            })
+        })
+        .unwrap();
+    frame(cx, win);
+    assert!(shown(cx, win, ("ws-row", 0usize)));
+    assert!(!present(cx, win, "ws-composer"));
+    assert!(!present(cx, win, "ws-composer-send"));
+}

@@ -232,6 +232,30 @@ pub fn ws_collection(url: &str) -> TempDir {
     ])
 }
 
+/// A Socket.IO item at `url` on `/chat` with the fixture's token as connect auth, and three
+/// saved events: `hello` (`echo ["hi"]`), `acked` (`ack me`, ack asked) and `blank` (no event).
+pub fn sio_item(url: &str) -> String {
+    let token = crate::common::sio_server::CHAT_TOKEN;
+    format!(
+        "info:\n  name: Chat\n  type: socketio\n  seq: 1\n\nsocketio:\n  url: \"{url}\"\n  namespace: /chat\n  auth: inherit\n  connectAuth: '{{\"token\": \"{token}\"}}'\n  message:\n    - title: hello\n      selected: false\n      event: echo\n      args: '[\"hi\"]'\n      ack: false\n    - title: acked\n      selected: false\n      event: ack me\n      args: '[{{\"n\": 1}}]'\n      ack: true\n    - title: blank\n      selected: false\n      event: \"\"\n      args: \"[]\"\n      ack: false\n"
+    )
+}
+
+/// A collection holding `chat.yml` (`sio_item(url)`) and an HTTP `a.yml`.
+pub fn sio_collection(url: &str) -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("chat.yml", &sio_item(url)),
+        ("a.yml", &request("a", "http://x/0")),
+    ])
+}
+
+/// Starts core's socketioxide fixture on a free 127.0.0.1 port, on the app's tokio runtime.
+pub fn sio_serve(cx: &mut gpui_kit::TestAppContext) -> crate::common::sio_server::SioServer {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(crate::common::sio_server::sio_server())
+}
+
 /// A Socket.IO item, which the app lists as an opaque row.
 pub const CHATTER: &str = "info:\n  name: Chatter\n  type: socketio\n  seq: 3\n";
 
