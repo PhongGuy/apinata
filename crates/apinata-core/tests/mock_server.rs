@@ -174,25 +174,29 @@ async fn stop_and_drop_free_the_port() {
     let (_d, c, ctx) = open(&[("u.yml", &req("u", 1, "GET", "/users", USERS))]);
     let h = start(&c, &ctx, options()).await.unwrap();
     let addr = h.addr();
+    assert!(the_mock_answers(addr).await, "the mock answers before stop");
     h.stop().await;
     assert!(
-        client()
-            .get(format!("http://{addr}/users"))
-            .send()
-            .await
-            .is_err()
+        !the_mock_answers(addr).await,
+        "the mock still answers after stop"
     );
     let h2 = start(&c, &ctx, options()).await.unwrap();
     let addr2 = h2.addr();
     drop(h2);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
-        client()
-            .get(format!("http://{addr2}/users"))
-            .send()
-            .await
-            .is_err()
+        !the_mock_answers(addr2).await,
+        "the mock still answers after drop"
     );
+}
+
+/// Whether `GET /users` on `addr` gets this file's example body. A server that took over a
+/// freed port answers something else, so only a mock still running makes this true.
+async fn the_mock_answers(addr: std::net::SocketAddr) -> bool {
+    let Ok(r) = client().get(format!("http://{addr}/users")).send().await else {
+        return false;
+    };
+    r.bytes().await.is_ok_and(|b| b.as_ref() == br#"{"id": 7}"#)
 }
 
 #[tokio::test]
