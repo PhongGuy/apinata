@@ -232,9 +232,7 @@ pub fn ws_row(event: &WsEvent) -> WsRow {
         // A close row's label already carries the reason that core also stores as its data, and
         // a connect row's namespace is its label; a refused connect shows the server's message.
         preview: match &event.kind {
-            WsEventKind::Closed { .. }
-            | WsEventKind::Connected { .. }
-            | WsEventKind::Disconnected { .. } => String::new(),
+            WsEventKind::Closed { .. } | WsEventKind::Connected { .. } => String::new(),
             WsEventKind::ConnectError { message } => preview(message),
             _ => preview(&event.data),
         },
@@ -284,7 +282,7 @@ fn label(event: &WsEvent) -> String {
             format!("{text}, by {who}")
         }
         WsEventKind::Error => "Error".to_owned(),
-        WsEventKind::Connected { .. } => format!("Connected {}", event.data),
+        WsEventKind::Connected { .. } => format!("Connected {}", event.data).trim_end().to_owned(),
         WsEventKind::ConnectError { .. } => "Connect error".to_owned(),
         WsEventKind::Emitted {
             title,

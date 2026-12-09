@@ -111,6 +111,18 @@ fn each_socketio_kind_has_its_label() {
 }
 
 #[test]
+fn a_disconnect_shows_its_detail() {
+    let lost = WsEventKind::Disconnected {
+        reason: SioDisconnect::PingTimeout,
+    };
+    let detail = "no ping from the server within 25000 ms";
+    assert_eq!(
+        shown(&info(4, lost, detail)),
+        ("Disconnected: ping timeout".into(), detail.into(), true)
+    );
+}
+
+#[test]
 fn only_an_error_reads_as_error() {
     let kinds = [
         WsEventKind::Connecting,
