@@ -2752,6 +2752,9 @@ pub fn grpc_echo(cx: &mut gpui_kit::TestAppContext) -> crate::common::grpc_serve
 pub const STDIO_MODE: &str = "APINATA_APP_MCP_MODE";
 /// The env row naming a file the fixture writes its process id to as it starts.
 pub const STDIO_MARKER: &str = "APINATA_APP_MCP_MARKER";
+/// The env row that keeps the fixture running for 30 s after its input ends, as a server that
+/// ignores EOF would, so only a kill ends it early.
+pub const STDIO_HOLD: &str = "APINATA_APP_MCP_HOLD";
 
 /// A stdio MCP item named Local running this test binary as the fixture, which writes its pid
 /// to `marker`, with `extra` env rows after the fixture's two.

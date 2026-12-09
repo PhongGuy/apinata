@@ -10,7 +10,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt as _};
 
-use crate::support::{STDIO_MARKER, STDIO_MODE};
+use crate::support::{STDIO_HOLD, STDIO_MARKER, STDIO_MODE};
 
 #[derive(Clone)]
 struct Fixture;
@@ -66,4 +66,7 @@ fn serve() {
             .expect("serves");
         let _ = running.waiting().await;
     });
+    if std::env::var_os(STDIO_HOLD).is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
 }

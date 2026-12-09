@@ -244,3 +244,53 @@ fn several_keystrokes_in_the_working_directory_are_one_undo_step(cx: &mut TestAp
     undo(cx, &s, &e);
     assert_eq!(mcp(cx, &s).cwd, None);
 }
+
+#[gpui_kit::test]
+fn a_curl_paste_in_the_command_bar_stays_the_typed_command(cx: &mut TestAppContext) {
+    use gpui_kit::ClipboardItem;
+    use gpui_kit::test::TestWindowExt as _;
+    let (_spot, _col, s, _tab) = setup(cx);
+    let curl = "curl https://example.invalid/ -H 'x: 1'";
+    cx.write_to_clipboard(ClipboardItem::new_string(curl.to_owned()));
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press(&secondary("a"), cx);
+        w.press(&secondary("v"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let view = mcp(cx, &s);
+    assert_eq!(view.command, curl);
+    assert_eq!(view.transport, apinata_core::McpTransport::Stdio);
+}
+
+#[gpui_kit::test]
+fn removing_an_argument_writes_the_rest_in_order(cx: &mut TestAppContext) {
+    let (_spot, _col, s, _e) = process_shown(cx);
+    let mut want = mcp(cx, &s).args;
+    click(cx, &s, ("mcp-arg-remove", 1usize));
+    want.remove(1);
+    assert_eq!(mcp(cx, &s).args, want);
+    assert!(
+        !present(cx, s.win, ("mcp-arg", FIXTURE_ARGS - 1)),
+        "the row stayed"
+    );
+}
+
+#[gpui_kit::test]
+fn removing_an_untyped_added_row_leaves_the_args_alone(cx: &mut TestAppContext) {
+    let (_spot, _col, s, _e) = process_shown(cx);
+    let before = mcp(cx, &s).args;
+    click(cx, &s, "mcp-arg-add");
+    click(cx, &s, ("mcp-arg-remove", FIXTURE_ARGS));
+    assert!(
+        !present(cx, s.win, ("mcp-arg", FIXTURE_ARGS)),
+        "the row stayed"
+    );
+    assert_eq!(mcp(cx, &s).args, before);
+    assert!(
+        !view_of(cx, &s.ws, &s.root, "local.yml").dirty,
+        "an empty row's removal dirtied the draft"
+    );
+}

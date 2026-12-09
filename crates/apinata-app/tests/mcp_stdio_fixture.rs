@@ -40,5 +40,6 @@ fn the_fixture_serves_its_pid_over_stdio() {
     let Some(McpContent::Text { text }) = result.content.first() else {
         panic!("not text: {:?}", result.content);
     };
-    assert_eq!(text.parse::<u32>().ok(), marker_pid(&marker));
+    let pid = marker_pid(&marker).expect("the fixture wrote its pid");
+    assert_eq!(text.parse::<u32>().ok(), Some(pid));
 }

@@ -207,3 +207,98 @@ fn confirming_the_forget_closes_the_session_and_says_how_many(cx: &mut TestAppCo
     wait_real(cx, |cx| asked(cx, &l));
     answer(cx, &l, CANCEL);
 }
+
+// The app over the stdio fixture with `extra` env rows, `local.yml` open in a tab.
+fn stdio_tab(
+    cx: &mut TestAppContext,
+    extra: &[(&str, &str)],
+) -> (tempfile::TempDir, tempfile::TempDir, Started, TabId) {
+    http_ready(cx);
+    let spot = tempfile::tempdir().unwrap();
+    let col = stdio_collection(&spot.path().join("pid"), extra);
+    let s = started(cx, &col);
+    let tab: TabId =
+        s.ws.update(cx, |w, cx| w.open_item(&s.root, ip("local.yml"), true, cx))
+            .expect("opens");
+    frame(cx, s.win);
+    (spot, col, s, tab)
+}
+
+fn tab_model(
+    cx: &mut TestAppContext,
+    s: &Started,
+    tab: TabId,
+) -> gpui_kit::Entity<apinata_app::mcp_model::McpModel> {
+    cx.read(|app| {
+        let area = s.shell.read(app).tab_area().read(app);
+        area.editor(tab)
+            .expect("editor")
+            .read(app)
+            .mcp_model()
+            .clone()
+    })
+}
+
+fn ask_in_tab(cx: &mut TestAppContext, s: &Started) {
+    cx.update_window(s.win, |_, w, cx| w.click("mcp-connect", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        present(cx, s.win, ALWAYS)
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn closing_the_tab_mid_disconnect_kills_a_child_that_ignores_its_input_ending(
+    cx: &mut TestAppContext,
+) {
+    let (spot, _col, s, tab) = stdio_tab(cx, &[(STDIO_HOLD, "1")]);
+    let marker = spot.path().join("pid");
+    ask_in_tab(cx, &s);
+    cx.update_window(s.win, |_, w, cx| w.click(ALWAYS, cx))
+        .unwrap();
+    let m = tab_model(cx, &s, tab);
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Open);
+    let pid = marker_pid(&marker).expect("started");
+    // The detached close holds the session through its grace, so only the tab's own kill
+    // ends a child that keeps running once its input ends.
+    let area = cx.read(|cx| s.shell.read(cx).tab_area().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        m.update(cx, |m, cx| m.disconnect(cx));
+        area.update(cx, |a, cx| a.close(vec![tab], w, cx));
+    })
+    .unwrap();
+    drop(m);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+    while pid_alive(pid) && std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        frame(cx, s.win);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!pid_alive(pid), "{pid} outlived its tab by a second");
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_while_asking_closes_the_question_and_starts_nothing(cx: &mut TestAppContext) {
+    let (spot, _col, s, tab) = stdio_tab(cx, &[]);
+    ask_in_tab(cx, &s);
+    let m = tab_model(cx, &s, tab);
+    assert_eq!(phase(cx, &m), McpPhase::Approving);
+    let weak = m.downgrade();
+    drop(m);
+    let area = cx.read(|cx| s.shell.read(cx).tab_area().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        area.update(cx, |a, cx| a.close(vec![tab], w, cx))
+    })
+    .unwrap();
+    // A frame may still hold the old tree, so redraw until the model is released.
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        weak.upgrade().is_none()
+    });
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, CANCEL), "the question outlived its tab");
+    crate::mcp_launch_connect::settle_real(cx);
+    assert!(!spot.path().join("pid").exists(), "a command ran");
+}
