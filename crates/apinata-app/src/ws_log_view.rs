@@ -20,7 +20,7 @@ use crate::log_feed::omitted_label;
 use crate::style;
 use crate::ui;
 use crate::ui::SolidRing as _;
-use crate::ws_log::{WsLog, expanded, ws_row};
+use crate::ws_log::{WsLog, expanded};
 use crate::ws_model::{WsModel, WsPhase, badge};
 
 /// Characters of an expanded row's text the pane lays out; the rest is left out with a note.
@@ -195,9 +195,10 @@ impl WsLogView {
         open: &HashMap<(u64, u64), Pretty>,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let (generation, event) = model.read(cx).log().entry(log_ix)?;
+        let log = model.read(cx).log();
+        let (generation, event) = log.entry(log_ix)?;
         let key = (generation, event.seq);
-        let row = ws_row(event);
+        let row = log.row(log_ix)?;
         let body = open.get(&key).cloned();
         let direction = event.direction;
         let theme = cx.theme();
@@ -211,6 +212,8 @@ impl WsLogView {
             WsDirection::Outgoing => theme.primary.opacity(0.8),
             _ => muted,
         };
+        // A failure row marks itself in the danger tone; its preview keeps the direction's.
+        let mark = if row.error { theme.danger } else { tone };
         let name = format!("{} {} {}", row.marker, row.label, row.preview);
         let line = h_flex()
             .size_full()
@@ -219,14 +222,14 @@ impl WsLogView {
             .gap_2()
             .text_size(style::TEXT_SMALL)
             .font_family(mono.clone())
-            .child(div().flex_none().text_color(tone).child(row.marker))
+            .child(div().flex_none().text_color(mark).child(row.marker))
             .child(div().flex_none().text_color(muted).child(row.time))
             .when(!row.label.is_empty(), |l| {
                 l.child(
                     div()
                         .flex_none()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(tone)
+                        .text_color(mark)
                         .child(row.label),
                 )
             })
@@ -281,6 +284,8 @@ impl Render for WsLogView {
         let total = model.log().events().len();
         let dropped = usize::try_from(model.log().dropped()).unwrap_or(usize::MAX);
         let send_error = model.send_error().map(str::to_owned);
+        // A Socket.IO session sends only its saved events, so it has no raw-text composer.
+        let sio = model.is_sio();
         let evicted = model.log().evicted();
         let count = self.shown_count(model.log());
         // A safety net: follow_log keeps the list in step, so this reset should never run.
@@ -358,28 +363,32 @@ impl Render for WsLogView {
                     })),
             );
 
-        let composer = h_flex()
-            .w_full()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .id("ws-composer")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .aria_label("Message")
-                    .child(ui::padded_input(
-                        Input::new(&self.composer).bg(ui::field_fill(false, cx)),
-                        &self.composer,
-                    )),
-            )
-            .child(
-                Button::new("ws-composer-send")
-                    .solid_ring(cx)
-                    .label("Send")
-                    .on_click(cx.listener(|this, _, window, cx| this.send_composer(window, cx))),
-            );
+        let composer = (!sio).then(|| {
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .id("ws-composer")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .aria_label("Message")
+                        .child(ui::padded_input(
+                            Input::new(&self.composer).bg(ui::field_fill(false, cx)),
+                            &self.composer,
+                        )),
+                )
+                .child(
+                    Button::new("ws-composer-send")
+                        .solid_ring(cx)
+                        .label("Send")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.send_composer(window, cx)),
+                        ),
+                )
+        });
 
         v_flex()
             .id("ws-log")
@@ -412,7 +421,7 @@ impl Render for WsLogView {
                     .border_color(border)
                     .child(rows),
             )
-            .child(composer)
+            .children(composer)
             .children(send_error.map(|error| {
                 div()
                     .id("ws-send-error")

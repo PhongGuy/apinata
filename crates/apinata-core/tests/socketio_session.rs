@@ -1,11 +1,16 @@
 //! A Socket.IO session against a real socketioxide server: emits, acks, binary events, server
 //! ack requests, masking of the connect auth's echo, pings, and both disconnects.
 
+use crate::common::ROOT;
 use crate::common::bounded;
 use crate::common::sio_server::{CHAT_TOKEN, SioServer, sio_server};
+use crate::common::ws_peer::{Script, Then, peer};
 use crate::socketio_connect::{chat_item, connect, until};
-use crate::socketio_target::SioItem;
-use apinata_core::{ClosedBy, EmitSource, SioDisconnect, WsEvent, WsEventKind, WsSession, WsState};
+use crate::socketio_target::{SioItem, sio_item};
+use apinata_core::{
+    ClosedBy, ContextOptions, EmitSource, SioDisconnect, WsError, WsEvent, WsEventKind, WsOptions,
+    WsSession, WsState,
+};
 use std::time::Duration;
 
 async fn chat(server: &SioServer) -> (SioItem, WsSession) {
@@ -156,4 +161,61 @@ async fn a_server_side_disconnect_ends_the_session_normally() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn emit_from_reads_the_given_draft_and_logs_its_refusal() {
+    let server = sio_server().await;
+    let (it, s) = chat(&server).await;
+    // A later draft of the item; the session's own copy holds no saved events.
+    let body = format!(
+        "  namespace: /chat\n  connectAuth: '{{\"token\": \"{CHAT_TOKEN}\"}}'\n  message:\n    - title: greet\n      event: echo\n      args: '[\"fresh\"]'\n    - title: bad\n      event: echo\n      args: '{{\"not\": \"an array\"}}'\n"
+    );
+    let draft = sio_item(&server.http(), &body, "", ContextOptions::new());
+    let seq = bounded(s.emit_from(&draft.file, EmitSource::Saved(0), &it.ctx))
+        .await
+        .expect("emits");
+    let bad = bounded(s.emit_from(&draft.file, EmitSource::Saved(1), &it.ctx)).await;
+    assert!(matches!(bad, Err(WsError::Resolve(_))), "{bad:?}");
+    let events = until(&s, |e| {
+        named(e, "echoed").is_some() && e.iter().any(|x| x.kind == WsEventKind::Error)
+    })
+    .await;
+    let emitted = events.iter().find(|e| e.seq == seq).expect("emitted row");
+    assert_eq!(
+        emitted.kind,
+        WsEventKind::Emitted {
+            title: Some("greet".to_owned()),
+            event: "echo".to_owned(),
+            ack_id: None
+        }
+    );
+    assert_eq!(
+        named(&events, "echoed").expect("echoed").data,
+        "[\"fresh\"]"
+    );
+    let emits = events
+        .iter()
+        .filter(|e| matches!(e.kind, WsEventKind::Emitted { .. }))
+        .count();
+    assert_eq!(emits, 1, "the bad args sent nothing");
+    // `emit` still reads the copy taken at connect, which has no event 0.
+    let old = bounded(s.emit(EmitSource::Saved(0), &it.ctx)).await;
+    assert!(matches!(old, Err(WsError::Resolve(_))), "{old:?}");
+}
+
+#[tokio::test]
+async fn emit_from_refuses_another_kind_of_file_and_a_raw_session() {
+    let server = sio_server().await;
+    let (it, s) = chat(&server).await;
+    let ws_file = crate::websocket_session::item(ROOT, "ws://127.0.0.1:9/ws", "", "");
+    let got = bounded(s.emit_from(&ws_file.file, EmitSource::Saved(0), &it.ctx)).await;
+    assert!(matches!(got, Err(WsError::NotSocketIo)), "{got:?}");
+    let p = peer(Script::open(Then::Echo)).await;
+    let raw_it = crate::websocket_session::item(ROOT, &p.ws("/ws"), "", "");
+    let raw = crate::websocket_session::connect(&raw_it, WsOptions::new())
+        .await
+        .expect("connects");
+    let got = bounded(raw.emit_from(&it.file, EmitSource::Saved(0), &raw_it.ctx)).await;
+    assert!(matches!(got, Err(WsError::NotSocketIo)), "{got:?}");
 }

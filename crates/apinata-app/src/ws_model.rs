@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use apinata_core::{
-    ClosedBy, ExecError, ItemPath, SecretMask, VarContext, WsBatch, WsDirection, WsError, WsEvent,
-    WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
+    ClosedBy, EmitSource, ExecError, ItemPath, SecretMask, SioDisconnect, VarContext, WsBatch,
+    WsDirection, WsError, WsEvent, WsEventKind, WsOptions, WsOutgoing, WsSession, WsState,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -41,7 +41,22 @@ pub enum WsPhase {
     },
     /// The connection could not be opened, for this short reason.
     Failed(String),
+    /// The Socket.IO session ended, for this reason, after its Disconnected row.
+    Disconnected(SioDisconnect),
 }
+
+/// How the current Socket.IO session said it ended, read when its Closed event arrives.
+enum SioEnd {
+    Refused(String),
+    Disconnected(SioDisconnect),
+}
+
+/// What a raw send on a Socket.IO session leaves as the send error.
+pub const SIO_EVENTS_ONLY: &str = "A Socket.IO session sends saved events only";
+/// What an emit on a WebSocket session leaves as the send error.
+pub const EMIT_NEEDS_SIO: &str = "Only a Socket.IO session emits events";
+/// What Emit all leaves when no saved event has a name.
+pub const NO_EVENT: &str = "No saved event has a name";
 
 /// Characters of a failure or close reason the badge shows before cutting it.
 const BADGE_REASON_CHARS: usize = 36;
@@ -72,9 +87,9 @@ impl From<&str> for ConnectFailure {
 }
 
 impl ConnectFailure {
-    /// A handshake to `url` that ended in `error`, its texts masked by `mask`. A connect failure
-    /// reads as the HTTP send's hint does, and a refused handshake by its status alone.
-    fn handshake(url: &str, error: &ExecError, mask: &SecretMask) -> ConnectFailure {
+    /// A handshake to `url` that ended in `error`. A connect failure reads as the HTTP send's
+    /// hint does, and a refused handshake by its status alone.
+    fn handshake(url: &str, error: &ExecError) -> ConnectFailure {
         let text = error.to_string();
         let reason = match error {
             ExecError::Handshake { message, .. } => message
@@ -85,12 +100,10 @@ impl ConnectFailure {
                 None => text.clone(),
             },
         };
-        // The error names the host as the URL parser wrote it, so a secret there is masked
-        // here, before the badge cuts the reason short.
         ConnectFailure {
             url: Some(url.to_owned()),
-            reason: mask.redact(&reason),
-            detail: mask.redact(&error.hinted_line().unwrap_or(text)),
+            reason,
+            detail: error.hinted_line().unwrap_or(text),
         }
     }
 }
@@ -108,13 +121,37 @@ pub struct WsModel {
     sends: Option<async_channel::Sender<SendJob>>,
     queue: Option<Task<()>>,
     send_error: Option<String>,
+    sio: bool,
+    mask: Option<Arc<SecretMask>>,
+    end: Option<SioEnd>,
 }
 
 /// One send asked of the queue; saved messages are read from the draft when their turn comes.
 enum SendJob {
-    Selected { root: PathBuf, item: ItemPath },
-    All { root: PathBuf, item: ItemPath },
+    Selected {
+        root: PathBuf,
+        item: ItemPath,
+    },
+    All {
+        root: PathBuf,
+        item: ItemPath,
+    },
     Text(String),
+    Emit {
+        root: PathBuf,
+        item: ItemPath,
+        index: usize,
+    },
+    EmitAll {
+        root: PathBuf,
+        item: ItemPath,
+    },
+}
+
+impl SendJob {
+    fn is_emit(&self) -> bool {
+        matches!(self, SendJob::Emit { .. } | SendJob::EmitAll { .. })
+    }
 }
 
 impl WsModel {
@@ -132,11 +169,30 @@ impl WsModel {
             sends: None,
             queue: None,
             send_error: None,
+            sio: false,
+            mask: None,
+            end: None,
         }
     }
 
     /// Starts attempt `attempt + 1` for `item`; false, doing nothing, while Connecting, Open or Closing.
     pub fn connect(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
+        self.start(root, item, false, cx)
+    }
+
+    /// Starts attempt `attempt + 1` for the Socket.IO `item`; false, doing nothing, while live.
+    pub fn connect_sio(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
+        self.start(root, item, true, cx)
+    }
+
+    /// Whether the latest attempt was a Socket.IO connect.
+    pub fn is_sio(&self) -> bool {
+        self.sio
+    }
+
+    // Both connects share one attempt; the mode picks the kind check, target and handshake, and
+    // is recorded before any await so the tab knows what it is connecting.
+    fn start(&mut self, root: &Path, item: ItemPath, sio: bool, cx: &mut Context<Self>) -> bool {
         if self.is_live() {
             return false;
         }
@@ -146,6 +202,8 @@ impl WsModel {
         self.pump = None;
         self.drop_queue();
         self.send_error = None;
+        self.sio = sio;
+        self.mask = None;
         self.restart_log(cx);
         self.phase = WsPhase::Connecting;
         cx.notify();
@@ -157,7 +215,8 @@ impl WsModel {
         };
         let root = root.to_path_buf();
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let Some(result) = open_session(&this, attempt, &root, item, exec, cx).await else {
+            let Some(result) = open_session(&this, attempt, &root, item, sio, exec, cx).await
+            else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_connect(attempt, result, cx));
@@ -218,8 +277,13 @@ impl WsModel {
             task.detach();
         }
         match result {
-            // No session ever logged, so the attempt and its whole error become the log's rows.
-            Err(failure) => {
+            // No session ever logged, so the attempt and its whole error become the log's rows,
+            // with whatever the target hid masked out of both.
+            Err(mut failure) => {
+                if let Some(mask) = &self.mask {
+                    failure.reason = mask.redact(&failure.reason);
+                    failure.detail = mask.redact(&failure.detail);
+                }
                 let at = SystemTime::now();
                 let info = |seq, kind, data| {
                     WsEvent::new(seq, at, WsDirection::Info, kind, data, 0, false)
@@ -264,19 +328,43 @@ impl WsModel {
         self.enqueue(SendJob::Text(text), cx);
     }
 
+    /// Queues saved event `index` of `item`'s current draft.
+    pub fn emit(&mut self, root: &Path, item: ItemPath, index: usize, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        self.enqueue(SendJob::Emit { root, item, index }, cx);
+    }
+
+    /// Queues every saved event with a non-blank name, in file order.
+    pub fn emit_all(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
+        let root = root.to_path_buf();
+        self.enqueue(SendJob::EmitAll { root, item }, cx);
+    }
+
     /// Why the last send sent nothing: "Connect first" when not Open, "Select a message first",
-    /// "No message has data", or the resolution error. Cleared when a send goes out.
+    /// "No message has data", `NO_EVENT`, `SIO_EVENTS_ONLY`, `EMIT_NEEDS_SIO`, or the resolution
+    /// error (masked on a Socket.IO session). Cleared when a send goes out.
     pub fn send_error(&self) -> Option<&str> {
         self.send_error.as_deref()
     }
 
+    // A Socket.IO session only emits saved events and a WebSocket one only sends frames, so a
+    // job of the other kind is refused before it reaches the queue.
     fn enqueue(&mut self, job: SendJob, cx: &mut Context<Self>) {
-        let queued = match &self.sends {
-            Some(sends) if self.phase == WsPhase::Open => sends.try_send(job).is_ok(),
-            _ => false,
+        let error = match &self.sends {
+            Some(_) if self.sio != job.is_emit() && self.phase == WsPhase::Open => {
+                Some(if self.sio {
+                    SIO_EVENTS_ONLY
+                } else {
+                    EMIT_NEEDS_SIO
+                })
+            }
+            Some(sends) if self.phase == WsPhase::Open => {
+                sends.try_send(job).is_err().then_some("Connect first")
+            }
+            _ => Some("Connect first"),
         };
-        if !queued {
-            self.set_send_error(Some("Connect first".into()), cx);
+        if let Some(error) = error {
+            self.set_send_error(Some(error.into()), cx);
         }
     }
 
@@ -325,17 +413,29 @@ impl WsModel {
     pub fn absorb(&mut self, batch: &WsBatch, cx: &mut Context<Self>) {
         self.log.absorb(batch);
         for event in &batch.events {
+            // A Socket.IO refusal or disconnect names why the session ends; the Closed that
+            // follows it then reads as that reason instead of a bare transport close.
             match &event.kind {
                 WsEventKind::Opened { .. }
                     if matches!(self.phase, WsPhase::Idle | WsPhase::Connecting) =>
                 {
                     self.phase = WsPhase::Open;
                 }
+                WsEventKind::ConnectError { message } => {
+                    self.end = Some(SioEnd::Refused(message.clone()));
+                }
+                WsEventKind::Disconnected { reason } => {
+                    self.end = Some(SioEnd::Disconnected(*reason));
+                }
                 WsEventKind::Closed { code, reason, by } => {
-                    self.phase = WsPhase::Closed {
-                        code: *code,
-                        reason: reason.clone(),
-                        by: *by,
+                    self.phase = match self.end.take() {
+                        Some(SioEnd::Refused(message)) => WsPhase::Failed(message),
+                        Some(SioEnd::Disconnected(reason)) => WsPhase::Disconnected(reason),
+                        None => WsPhase::Closed {
+                            code: *code,
+                            reason: reason.clone(),
+                            by: *by,
+                        },
                     };
                 }
                 _ => {}
@@ -347,6 +447,7 @@ impl WsModel {
     /// Starts a new log generation, read from the next session's first event.
     pub fn restart_log(&mut self, cx: &mut Context<Self>) {
         self.log.restart();
+        self.end = None;
         cx.notify();
     }
 
@@ -398,6 +499,9 @@ pub fn badge(phase: &WsPhase) -> String {
         } => format!("Closed {code} {}", badge_reason(reason)),
         WsPhase::Closed { code: None, .. } => "Closed".into(),
         WsPhase::Failed(reason) => format!("Failed: {}", badge_reason(reason)),
+        WsPhase::Disconnected(SioDisconnect::ServerDisconnect) => "Disconnected by server".into(),
+        WsPhase::Disconnected(SioDisconnect::ClientDisconnect) => "Disconnected".into(),
+        WsPhase::Disconnected(reason) => format!("Disconnected: {}", reason.as_str()),
     }
 }
 
@@ -416,10 +520,11 @@ async fn open_session(
     attempt: u64,
     root: &Path,
     item: ItemPath,
+    sio: bool,
     exec: Arc<apinata_core::Executor>,
     cx: &mut AsyncApp,
 ) -> Option<Result<WsSession, ConnectFailure>> {
-    let prepared = match prepare(this, root, item, cx).await? {
+    let prepared = match prepare(this, root, item, sio, cx).await? {
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message.into())),
     };
@@ -433,20 +538,46 @@ async fn open_session(
             context
         })
         .ok()?;
-    let target = match apinata_core::prepare_ws(&prepared.file, &context) {
-        Ok(target) => target,
-        Err(e) => return Some(Err(e.to_string().into())),
-    };
-    let url = target.url().to_owned();
-    let mask = SecretMask::new(&target.hidden_values());
-    let handshake = cx.update(|cx| {
-        tokio_bridge::spawn(cx, async move {
-            exec.connect_ws(&target, WsOptions::new()).await
+    // The failure is masked in `finish_connect`, which reads the mask kept for this attempt;
+    // the error names the host as the URL parser wrote it, so a secret there needs it too.
+    let keep_mask = |hidden: &[String], cx: &mut AsyncApp| {
+        let mask = Arc::new(SecretMask::new(hidden));
+        this.update(cx, |m, _| {
+            if m.attempt == attempt {
+                m.mask = Some(mask);
+            }
         })
-    });
+    };
+    let (url, handshake) = if sio {
+        let target = match apinata_core::prepare_sio(&prepared.file, &context) {
+            Ok(target) => target,
+            Err(e) => return Some(Err(e.to_string().into())),
+        };
+        keep_mask(&target.hidden_values(), cx).ok()?;
+        let url = target.url().to_owned();
+        let task = cx.update(|cx| {
+            tokio_bridge::spawn(cx, async move {
+                exec.connect_sio(&target, WsOptions::new()).await
+            })
+        });
+        (url, task)
+    } else {
+        let target = match apinata_core::prepare_ws(&prepared.file, &context) {
+            Ok(target) => target,
+            Err(e) => return Some(Err(e.to_string().into())),
+        };
+        keep_mask(&target.hidden_values(), cx).ok()?;
+        let url = target.url().to_owned();
+        let task = cx.update(|cx| {
+            tokio_bridge::spawn(cx, async move {
+                exec.connect_ws(&target, WsOptions::new()).await
+            })
+        });
+        (url, task)
+    };
     Some(match handshake.await {
         Ok(Ok(session)) => Ok(session),
-        Ok(Err(e)) => Err(ConnectFailure::handshake(&url, &e, &mask)),
+        Ok(Err(e)) => Err(ConnectFailure::handshake(&url, &e)),
         Err(e) => Err(e.to_string().into()),
     })
 }
@@ -463,6 +594,12 @@ async fn run_job(
     let outgoing = match job {
         SendJob::Selected { root, item } => resolve_saved(this, &root, item, false, cx).await?,
         SendJob::All { root, item } => resolve_saved(this, &root, item, true, cx).await?,
+        SendJob::Emit { root, item, index } => {
+            return emit_saved(this, session, &root, item, Some(index), cx).await;
+        }
+        SendJob::EmitAll { root, item } => {
+            return emit_saved(this, session, &root, item, None, cx).await;
+        }
         SendJob::Text(text) => {
             let Some(context) = context.cloned() else {
                 return report(this, Err("Connect first".into()), cx);
@@ -486,6 +623,63 @@ async fn run_job(
             .update(|cx| tokio_bridge::spawn(cx, async move { session.send(message).await }))
             .await;
         report(this, sent_outcome(sent), cx)?;
+    }
+    Some(())
+}
+
+/// Emits saved event `index`, or every event with a name, from `item`'s current draft, so an
+/// edit made after Connect is what goes out. Core resolves each emit and logs a bad one; its
+/// error, masked, stops the job. `None` when the model went away.
+async fn emit_saved(
+    this: &WeakEntity<WsModel>,
+    session: &Arc<WsSession>,
+    root: &Path,
+    item: ItemPath,
+    index: Option<usize>,
+    cx: &mut AsyncApp,
+) -> Option<()> {
+    let mask = this.read_with(cx, |m, _| m.mask.clone()).ok()?;
+    let masked = |message: String| match &mask {
+        Some(mask) => mask.redact(&message),
+        None => message,
+    };
+    let prepared = match prepare(this, root, item, true, cx).await? {
+        Ok(prepared) => prepared,
+        Err(message) => return report(this, Err(masked(message)), cx),
+    };
+    let context = this
+        .update(cx, |_, cx| {
+            settings::with_send_settings(&prepared.context, cx)
+        })
+        .ok()?;
+    let indices: Vec<usize> = match index {
+        Some(index) => vec![index],
+        None => (prepared.file.sio_messages().iter().enumerate())
+            .filter(|(_, m)| !m.event.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect(),
+    };
+    if indices.is_empty() {
+        return report(this, Err(NO_EVENT.into()), cx);
+    }
+    let file = Arc::new(prepared.file);
+    for index in indices {
+        let (session, file, context) = (Arc::clone(session), Arc::clone(&file), context.clone());
+        let sent = cx
+            .update(|cx| {
+                tokio_bridge::spawn(cx, async move {
+                    session
+                        .emit_from(&file, EmitSource::Saved(index), &context)
+                        .await
+                })
+            })
+            .await;
+        let outcome = sent_outcome(sent).map_err(masked);
+        let refused = outcome.is_err();
+        report(this, outcome, cx)?;
+        if refused {
+            break;
+        }
     }
     Some(())
 }
@@ -516,19 +710,25 @@ fn report(
     .ok()
 }
 
-/// Asks the collection's actor for `item`'s current draft and its variables. The outer `None`
-/// means the model went away.
+/// Asks the collection's actor for `item`'s current draft and its variables, checked as a
+/// Socket.IO item when `sio`, else as a WebSocket one. The outer `None` means the model went away.
 async fn prepare(
     this: &WeakEntity<WsModel>,
     root: &Path,
     item: ItemPath,
+    sio: bool,
     cx: &mut AsyncApp,
 ) -> Option<Result<WsPrepared, String>> {
     let (reply, answer) = async_channel::bounded(1);
     let sent = this
         .update(cx, |m, cx| {
             m.workspace.update(cx, |w, cx| {
-                w.send(root, Command::WsPrepare { item, reply }, cx)
+                let command = if sio {
+                    Command::SioPrepare { item, reply }
+                } else {
+                    Command::WsPrepare { item, reply }
+                };
+                w.send(root, command, cx)
             })
         })
         .ok()?;
@@ -550,7 +750,7 @@ async fn resolve_saved(
     all: bool,
     cx: &mut AsyncApp,
 ) -> Option<Result<Vec<WsOutgoing>, String>> {
-    let prepared = match prepare(this, root, item, cx).await? {
+    let prepared = match prepare(this, root, item, false, cx).await? {
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
