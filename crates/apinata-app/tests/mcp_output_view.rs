@@ -473,3 +473,112 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     let error = label(cx, s.win, ("mcp-row-body", rows - 1)).unwrap_or_default();
     assert!(error.contains("[redacted]"), "{error}");
 }
+
+fn many(from: u64, n: u64) -> apinata_core::McpBatch {
+    let events = (from..from + n)
+        .map(|k| {
+            let kind = apinata_core::McpEventKind::Sent {
+                method: Some(format!("m{k}")),
+            };
+            let data = "{}".to_owned();
+            let at = std::time::SystemTime::now();
+            let out = apinata_core::McpDirection::Outgoing;
+            apinata_core::McpEvent::new(k, at, out, kind, data, 2, false)
+        })
+        .collect();
+    apinata_core::McpBatch::new(events, 0)
+}
+
+/// The label of the highest log row that reaches into the list's visible area.
+fn top_row(cx: &mut TestAppContext, win: AnyWindowHandle) -> String {
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        let list = w.find("mcp-log-rows").bounds();
+        (0..apinata_app::ws_log::LOG_EVENTS)
+            .filter_map(|i| w.try_find(("mcp-row", i)))
+            .find(|row| row.bounds().bottom() > list.top())
+            .and_then(|row| row.label().map(str::to_owned))
+            .expect("a row in view")
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_reader_scrolled_up_stays_on_the_same_row_as_old_events_drop(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point, px};
+    let (_server, _col, s, tab) = setup_at(cx, Some("http://127.0.0.1:9/mcp"));
+    let (m, out) = parts(cx, &s, tab);
+    out.update(cx, |o, cx| o.show_log(true, cx));
+    let full = apinata_app::ws_log::LOG_EVENTS as u64;
+    m.update(cx, |m, cx| m.absorb(&many(0, full), cx));
+    let last = apinata_app::ws_log::LOG_EVENTS - 1;
+    assert!(
+        shown(cx, s.win, ("mcp-row", last)),
+        "a new log follows its end"
+    );
+    let up = ScrollDelta::Pixels(point(px(0.), px(800.)));
+    cx.update_window(s.win, |_, w, cx| w.scroll("mcp-log-rows", up, cx))
+        .unwrap();
+    assert!(
+        !shown(cx, s.win, ("mcp-row", last)),
+        "scrolled up from the end"
+    );
+    let top = top_row(cx, s.win);
+    for k in 0..3 {
+        m.update(cx, |m, cx| m.absorb(&many(full + 5 * k, 5), cx));
+        assert_eq!(
+            top_row(cx, s.win),
+            top,
+            "the top row stays after eviction {k}"
+        );
+        assert!(
+            !shown(cx, s.win, ("mcp-row", last)),
+            "not thrown to the end"
+        );
+    }
+    assert_eq!(
+        label(cx, s.win, "mcp-log-dropped").as_deref(),
+        Some(apinata_app::log_feed::omitted_label(15, "event").as_str())
+    );
+}
+
+#[gpui_kit::test]
+fn a_reconnect_starts_the_rows_over_and_closes_opened_ones(cx: &mut TestAppContext) {
+    // A port bound then released: nothing listens there, so the connect fails at once.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let (_server, _col, s, tab) = setup_at(cx, Some(&url));
+    let (m, out) = parts(cx, &s, tab);
+    out.update(cx, |o, cx| o.show_log(true, cx));
+    m.update(cx, |m, cx| m.absorb(&many(0, 3), cx));
+    // An earlier session that lost rows to its ring, so the dropped note shows.
+    m.update(cx, |m, cx| {
+        m.absorb(&apinata_core::McpBatch::new(Vec::new(), 4), cx)
+    });
+    click(cx, s.win, ("mcp-row", 0usize));
+    assert!(shown(cx, s.win, ("mcp-row-body", 0usize)), "row 0 opened");
+    assert!(shown(cx, s.win, "mcp-log-dropped"));
+    let root = s.root.clone();
+    assert!(m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx)));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| {
+            matches!(m.phase(), apinata_app::mcp_model::McpPhase::Failed(_))
+        })
+    });
+    assert_eq!(
+        label(cx, s.win, ("mcp-row", 0usize)).as_deref(),
+        Some("Connecting")
+    );
+    assert!(
+        !shown(cx, s.win, ("mcp-row-body", 0usize)),
+        "the new session's first row starts closed"
+    );
+    assert!(
+        !shown(cx, s.win, "mcp-log-dropped"),
+        "the dropped count starts over"
+    );
+}

@@ -348,6 +348,33 @@ fn stop_is_listed_only_while_a_response_streams(cx: &mut TestAppContext) {
     assert!(palette_lists(cx, &s, label("request.stop")));
 }
 
+#[gpui_kit::test]
+fn stop_is_listed_only_while_an_mcp_session_is_live(cx: &mut TestAppContext) {
+    use apinata_app::mcp_model::McpPhase;
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = mcp_collection(&server.url);
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "tools.yml");
+    frame(cx, s.win);
+    assert!(!palette_lists(cx, &s, label("request.stop")));
+    let ed = s
+        .shell
+        .read_with(cx, |sh, cx| {
+            let id = sh.workspace().read(cx).tabs().active().unwrap().id;
+            sh.tab_area().read(cx).editor(id).cloned()
+        })
+        .expect("an editor");
+    let model = ed.read_with(cx, |e, _| e.mcp_model().clone());
+    cx.update_window(s.win, |_, w, cx| w.click("mcp-connect", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        model.read_with(cx, |m, _| *m.phase() == McpPhase::Open)
+    });
+    frame(cx, s.win);
+    assert!(palette_lists(cx, &s, label("request.stop")));
+}
+
 #[test]
 fn the_collection_flag_hides_environment_and_sidebar_commands_that_need_one() {
     let a = Availability {
