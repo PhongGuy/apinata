@@ -198,6 +198,8 @@ pub mod settings_section;
 pub mod shell;
 pub mod shortcuts;
 pub mod sidebar;
+pub mod sio_messages;
+pub mod sio_messages_section;
 pub mod snapshot;
 pub mod stale;
 pub mod stand_in;

@@ -697,6 +697,7 @@ mod sio_connect;
 mod sio_edits;
 mod sio_emit;
 mod sio_log;
+mod sio_messages_section;
 mod sio_open;
 mod sio_phase;
 mod snapshot;
