@@ -1937,6 +1937,37 @@ mod tests {
     }
 
     #[test]
+    fn a_long_sid_and_emit_title_are_cut_to_the_name_cap() {
+        use crate::ws::event::NAME_CAP;
+        let shared = Shared::new(&WsOptions::new());
+        let long = format!("a{}", "é".repeat(NAME_CAP));
+        let connected = WsEventKind::Connected { sid: long.clone() };
+        shared
+            .record(WsDirection::Incoming, connected, "/chat".to_owned(), 0)
+            .expect("open");
+        let emitted = WsEventKind::Emitted {
+            title: Some(long.clone()),
+            event: "e".to_owned(),
+            ack_id: None,
+        };
+        shared
+            .record(WsDirection::Outgoing, emitted, "[]".to_owned(), 2)
+            .expect("open");
+        // The odd first byte puts the cap inside a two-byte char, so the cut steps back one.
+        let want = long[..NAME_CAP - 1].to_owned();
+        let events = shared.ring.lock().expect("ring").since(0).events;
+        assert_eq!(events[0].kind, WsEventKind::Connected { sid: want.clone() });
+        assert_eq!(
+            events[1].kind,
+            WsEventKind::Emitted {
+                title: Some(want),
+                event: "e".to_owned(),
+                ack_id: None,
+            }
+        );
+    }
+
+    #[test]
     fn socketio_rows_are_masked_then_cut() {
         use crate::ws::event::{NAME_CAP, PREVIEW_CAP};
         let shared = Shared::new(&WsOptions::new());

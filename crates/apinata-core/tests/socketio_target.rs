@@ -166,6 +166,22 @@ fn only_socketio_items_prepare_and_undefined_variables_fail() {
 }
 
 #[test]
+fn a_sensitive_value_in_the_path_or_query_is_redacted_in_the_shown_url() {
+    let options = || ContextOptions::new().sensitive_env_var("key", "pk-77Hq");
+    let cases = [
+        ("http://127.0.0.1:3000/", "  path: /io/{{key}}/\n"),
+        ("http://127.0.0.1:3000/?room={{key}}", ""),
+    ];
+    for (url, body) in cases {
+        let it = sio_item(url, body, "", options());
+        let t = prepare_sio(&it.file, &it.ctx).expect("resolves");
+        assert!(t.request().url().contains("pk-77Hq"), "sent in full");
+        assert!(!t.url().contains("pk-77Hq"), "{}", t.url());
+        assert!(t.url().starts_with("ws://127.0.0.1:3000/"), "{}", t.url());
+    }
+}
+
+#[test]
 fn a_saved_message_resolves_to_an_event_and_compact_args() {
     let it = sio_item(
         "http://127.0.0.1:1",

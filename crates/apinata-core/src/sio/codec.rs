@@ -371,6 +371,18 @@ mod tests {
     }
 
     #[test]
+    fn a_multibyte_first_character_is_an_unknown_packet() {
+        for text in ["é", "é[]", "€1", "𝔸x"] {
+            let first = text.chars().next().expect("a char").to_string();
+            assert_eq!(decode_eio(text), Err(CodecError::Unknown(first.clone())));
+            assert_eq!(
+                decode_sio(text).map(|p| p.kind),
+                Err(CodecError::Unknown(first))
+            );
+        }
+    }
+
+    #[test]
     fn attachment_counts_that_are_not_numbers_are_named_bad() {
         let reason = |text: &str| match decode_sio(text) {
             Err(CodecError::Malformed(m)) => m,
