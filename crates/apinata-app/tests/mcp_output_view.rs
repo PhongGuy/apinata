@@ -2,7 +2,7 @@
 
 use crate::support::*;
 
-use apinata_app::mcp_model::McpModel;
+use apinata_app::mcp_model::{McpListing, McpModel};
 use apinata_app::mcp_output_view::McpOutputView;
 use apinata_app::tabs::TabId;
 use gpui_kit::AppContext as _;
@@ -346,6 +346,10 @@ fn turning_wrap_off_shrinks_a_wrapped_block_and_it_stays_put(cx: &mut TestAppCon
     );
 }
 
+fn settled<T>(l: &McpListing<T>) -> bool {
+    !matches!(l, McpListing::Unlisted | McpListing::Listing)
+}
+
 // The text an expanded log row shows for `ix`: the event's data, pretty-printed when JSON.
 fn full_text(cx: &mut TestAppContext, m: &Entity<McpModel>, ix: usize) -> String {
     m.read_with(cx, |m, _| {
@@ -360,7 +364,12 @@ fn a_log_row_expands_to_its_full_text_and_closes_again(cx: &mut TestAppContext) 
     let (m, out) = parts(cx, &s, tab);
     let root = s.root.clone();
     m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
-    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.tools().is_empty()));
+    // Resources and prompts are listed after the tools, so the log grows until they settle.
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| {
+            !m.tools().is_empty() && settled(m.resources()) && settled(m.prompts())
+        })
+    });
     out.update(cx, |o, cx| o.show_log(true, cx));
     // The log follows its end, so the newest JSON body wider than any row is in view.
     let ix = m.read_with(cx, |m, _| {
