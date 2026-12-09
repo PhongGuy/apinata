@@ -13,6 +13,7 @@ use apinata_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::capped::Capped;
 use crate::redact::Redactor;
 use crate::ws::{in_range, stamp};
 
@@ -242,10 +243,7 @@ pub(crate) struct MetadataDoc {
 /// The read loop's sink: scrubbed event docs, counters and the last status seen.
 pub(crate) struct Collector<'a> {
     redactor: &'a Redactor,
-    events: Vec<GrpcEventDoc>,
-    /// The serialized size of `events`, brackets and separators included.
-    bytes: usize,
-    dropped: u64,
+    kept: Capped<GrpcEventDoc>,
     sent: u64,
     received: u64,
     status: Option<i32>,
@@ -256,9 +254,7 @@ impl<'a> Collector<'a> {
     pub(crate) fn new(redactor: &'a Redactor) -> Collector<'a> {
         Collector {
             redactor,
-            events: Vec::new(),
-            bytes: 1,
-            dropped: 0,
+            kept: Capped::new(EVENTS_CAP),
             sent: 0,
             received: 0,
             status: None,
@@ -268,7 +264,7 @@ impl<'a> Collector<'a> {
     /// Counts, scrubs and keeps `batch`'s events while they fit in 1 MiB; returns true right
     /// after the 100th received message, ignoring the rest of the batch.
     pub(crate) fn batch(&mut self, batch: &GrpcBatch) -> bool {
-        self.dropped += batch.dropped;
+        self.kept.dropped += batch.dropped;
         for event in &batch.events {
             match &event.kind {
                 GrpcEventKind::Sent { .. } => self.sent += 1,
@@ -277,24 +273,12 @@ impl<'a> Collector<'a> {
                 _ => {}
             }
             let doc = self.event_doc(event);
-            self.keep(doc);
+            self.kept.keep(doc);
             if matches!(event.kind, GrpcEventKind::Received) && self.received >= RECEIVED_CAP {
                 return true;
             }
         }
         false
-    }
-
-    /// Keeps `doc` unless the serialized array, with its separator, would pass the cap.
-    fn keep(&mut self, doc: GrpcEventDoc) {
-        let len = serde_json::to_vec(&doc).map_or(usize::MAX, |v| v.len());
-        match self.bytes.checked_add(len + 1) {
-            Some(total) if total <= EVENTS_CAP => {
-                self.bytes = total;
-                self.events.push(doc);
-            }
-            _ => self.dropped += 1,
-        }
     }
 
     /// The last trailers' status code, if any arrived.
@@ -319,10 +303,10 @@ impl<'a> Collector<'a> {
             end: end.to_owned(),
             status,
             status_name: status.map(|s| grpc_status_name(s).to_owned()),
-            events: self.events,
+            events: self.kept.events,
             sent: self.sent,
             received: self.received,
-            dropped: self.dropped,
+            dropped: self.kept.dropped,
             warnings,
         }
     }
