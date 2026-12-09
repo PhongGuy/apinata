@@ -184,3 +184,42 @@ fn many_cards_scroll_to_the_add_button(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+const TWO: &str = "info:\n  name: Two\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: localhost:50051\n  method: /pkg.Service/Call\n  methodType: unary\n  message:\n    - title: one\n      message: \"{}\"\n    - title: two\n      message: \"{}\"\n  auth: inherit\n";
+
+#[gpui_kit::test]
+fn a_cleared_title_shows_the_saved_default_and_reloads_as_it(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT), ("t.yml", TWO)]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "t.yml", false);
+    show_messages(cx, win);
+    replace_input(
+        cx,
+        win,
+        Some("grpc-messages"),
+        ("grpc-message-title", 0usize),
+        "",
+    );
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(messages(cx, &ws, &root, "t.yml")[0].title, "message 1");
+    assert_eq!(
+        drawn_text(cx, win, ("grpc-message-title", 0usize)),
+        "message 1",
+        "the field shows the title the list holds"
+    );
+    save(cx, &ws, &root, "t.yml");
+    let text = std::fs::read_to_string(col.path().join("t.yml")).unwrap();
+    assert!(text.contains("    - title: message 1\n"), "{text}");
+
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "t.yml", false);
+    show_messages(cx, win);
+    assert_eq!(messages(cx, &ws, &root, "t.yml")[0].title, "message 1");
+    assert_eq!(
+        drawn_text(cx, win, ("grpc-message-title", 0usize)),
+        "message 1"
+    );
+}

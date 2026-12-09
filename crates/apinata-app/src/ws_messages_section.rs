@@ -87,9 +87,9 @@ impl WsMessagesSection {
         // Core trims titles, so a title goes out only once typing is done: on Enter or when
         // the field loses focus, never per keystroke.
         subs.extend([
-            cx.subscribe(&title, |this, _, event: &InputEvent, cx| {
+            cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_title(cx);
+                    this.commit_title(window, cx);
                 }
             }),
             cx.subscribe_in(
@@ -252,7 +252,7 @@ impl WsMessagesSection {
 
     // Renames the message the field was filled from, while it still holds that title, so a
     // commit that lands after the list moved on never retitles another message.
-    fn commit_title(&mut self, cx: &mut Context<Self>) {
+    fn commit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, title)) = self.title_shown.clone() else {
             return;
         };
@@ -260,8 +260,13 @@ impl WsMessagesSection {
         let same = self.messages.get(index).is_some_and(|m| m.title == title);
         if same && text != title {
             let next = ws_messages::rename(&self.messages, index, &text);
-            // The field now stands for the title sent, so its echo leaves later typing alone.
-            self.title_shown = Some((index, next[index].title.clone()));
+            let sent = next[index].title.clone();
+            // The title is stored trimmed, or as `message N` when blank; the field shows it
+            // now, so it matches the file and its echo leaves later typing alone.
+            if sent != text {
+                ui::sync_input_text(&self.title, &sent, window, cx);
+            }
+            self.title_shown = Some((index, sent));
             self.send(next, cx);
         }
     }
@@ -294,8 +299,8 @@ impl WsMessagesSection {
     }
 
     // Moves the shown message by `step` places, staying inside the list.
-    fn shift(&mut self, step: isize, cx: &mut Context<Self>) {
-        self.commit_title(cx);
+    fn shift(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_title(window, cx);
         let Some((index, _)) = self.current() else {
             return;
         };
@@ -334,8 +339,8 @@ impl WsMessagesSection {
                         .truncate()
                         .child(message.title.clone()),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.commit_title(cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_title(window, cx);
                     let next = ws_messages::select(&this.messages, ix);
                     this.send(next, cx);
                 })),
@@ -398,8 +403,8 @@ fn type_rows(current: &str) -> Vec<IdItem> {
 
 impl Render for WsMessagesSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let add = cx.listener(|this, _, _, cx| {
-            this.commit_title(cx);
+        let add = cx.listener(|this, _, window, cx| {
+            this.commit_title(window, cx);
             let (next, _) = ws_messages::add(&this.messages);
             this.send(next, cx);
         });
@@ -447,7 +452,7 @@ impl Render for WsMessagesSection {
             .child(
                 ui::icon_button("ws-message-up", IconName::ChevronUp, "Move up", None, cx)
                     .lock(shown == 0, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.shift(-1, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.shift(-1, window, cx))),
             )
             .child(
                 ui::icon_button(
@@ -458,7 +463,7 @@ impl Render for WsMessagesSection {
                     cx,
                 )
                 .lock(shown == last, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.shift(1, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.shift(1, window, cx))),
             )
             .child(
                 ui::icon_button(
