@@ -253,3 +253,120 @@ async fn a_host_metadata_changed_by_the_token_refresh_is_refused_before_the_call
     );
     assert!(untouched(), "the call went out");
 }
+
+#[tokio::test]
+async fn a_host_metadata_changed_by_the_refresh_at_call_time_is_refused() {
+    // The tool's own refresh returns another expired token still naming the URL's host, so
+    // every check the tool makes passes; the call's refresh then names another host.
+    let s = grpc_server().await;
+    let idp = MockServer::start().await;
+    let token = |value: &str, expires: u64| json!({"access_token": value, "token_type": "Bearer", "expires_in": expires, "refresh_token": "rt"});
+    Mock::given(path("/token"))
+        .and(body_string_contains("grant_type=client_credentials"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token("127.1", 0)))
+        .mount(&idp)
+        .await;
+    Mock::given(path("/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token("127.1", 0)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&idp)
+        .await;
+    Mock::given(path("/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token("other.test", 3600)))
+        .mount(&idp)
+        .await;
+    Mock::given(path("/r"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&idp)
+        .await;
+    let uri = idp.uri();
+    let auth = format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{uri}/token\"\n    refreshTokenUrl: \"{uri}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n    settings:\n      autoFetchToken: true\n      autoRefreshToken: true\n"
+    );
+    let under = format!(
+        "{MESSAGES}  metadata:\n    - name: host\n      value: \"{{{{$oauth2.main.access_token}}}}\"\n{auth}"
+    );
+    let http = format!(
+        "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{uri}/r\"\n{auth}"
+    );
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("echo.proto", ECHO_PROTO),
+        (
+            "g.yml",
+            &grpc_item(&s.url(false), "/echo.Echo/Unary", true, &under, ""),
+        ),
+        ("h.yml", &http),
+    ])
+    .await;
+    server.ok("send_request", json!({"path": "h.yml"})).await;
+    let e = server.err("grpc_call", json!({"path": "g.yml"})).await;
+    assert_eq!(
+        e,
+        "the `host` metadata of `g` changed while its token was fetched, so the call was not \
+         started; the call was not made"
+    );
+    assert!(s.seen.all().is_empty(), "the call went out");
+}
+
+#[tokio::test]
+async fn a_host_metadata_changed_during_reflection_is_refused_before_the_call() {
+    // Reflection is held until a runtime variable has moved the `host` metadata, so only the
+    // check on the call target, resolved after the schema, can see the new host.
+    use crate::common::grpc_server::echo_descriptor_set;
+    use crate::common::reflection_server::{V1, spawn};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{Notify, Semaphore};
+    use tower::Service as _;
+
+    let set: &'static [u8] = Box::leak(echo_descriptor_set().into_boxed_slice());
+    let v1 = tonic_reflection::server::Builder::configure()
+        .register_encoded_file_descriptor_set(set)
+        .build_v1()
+        .expect("v1");
+    let (arrived, gate) = (Arc::new(Notify::new()), Arc::new(Semaphore::new(0)));
+    let rs = {
+        let (arrived, gate) = (Arc::clone(&arrived), Arc::clone(&gate));
+        spawn(move |req: hyper::Request<hyper::body::Incoming>| {
+            let (mut v1, arrived, gate) = (v1.clone(), Arc::clone(&arrived), Arc::clone(&gate));
+            async move {
+                if req.uri().path() != V1 {
+                    return Ok(tonic::Status::unimplemented("no such method").into_http());
+                }
+                arrived.notify_one();
+                drop(gate.acquire().await.expect("gate"));
+                v1.call(req).await
+            }
+        })
+        .await
+    };
+    let under = format!("{MESSAGES}  metadata:\n    - name: host\n      value: \"{{{{h}}}}\"\n");
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        (
+            "g.yml",
+            &grpc_item(&rs.url, "/echo.Echo/Unary", false, &under, ""),
+        ),
+    ])
+    .await;
+    let set_h = |value: &str| json!({"name": "h", "value": value});
+    server.ok("set_runtime_variable", set_h("127.0.0.1")).await;
+    let move_host = async {
+        tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+            .await
+            .expect("reflection reached");
+        server.ok("set_runtime_variable", set_h("other.test")).await;
+        gate.add_permits(1);
+    };
+    let (e, ()) = tokio::join!(server.err("grpc_call", json!({"path": "g.yml"})), move_host);
+    assert_eq!(
+        e,
+        "the Host metadata `other.test` differs from the URL's host; nothing was sent"
+    );
+    let paths = rs.seen.paths();
+    assert!(paths.iter().all(|p| p == V1), "{paths:?}");
+}
