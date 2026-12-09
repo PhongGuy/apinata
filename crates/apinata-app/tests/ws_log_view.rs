@@ -243,6 +243,53 @@ fn a_reader_scrolled_up_on_a_full_log_stays_put_as_events_arrive(cx: &mut TestAp
     }
 }
 
+/// A JSON array with one line per item once pretty-printed, far taller than the pane.
+fn tall_json() -> String {
+    let items: Vec<String> = (0..400).map(|k| k.to_string()).collect();
+    format!("[{}]", items.join(","))
+}
+
+// Whether the element's whole box lies inside the list's box.
+fn inside(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+    list: &'static str,
+) -> bool {
+    frame(cx, win);
+    let id = id.into();
+    cx.update_window(win, |_, w, _| {
+        let (b, l) = (w.find(id).bounds(), w.find(list).bounds());
+        b.top() >= l.top() && b.bottom() <= l.bottom()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn opening_a_tall_last_row_keeps_its_header_in_view(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = pane(cx);
+    model.update(cx, |m, cx| {
+        m.absorb(&WsBatch::new(vec![got(4, &tall_json())], 0), cx)
+    });
+    frame(cx, win);
+    click(cx, win, ("ws-row", 4usize));
+    assert!(shown(cx, win, ("ws-row-body", 4usize)));
+    assert!(
+        inside(cx, win, ("ws-row", 4usize), "ws-log-rows"),
+        "the opened row's header stays in view"
+    );
+    // The open row stops the log following its end, so a new event leaves the header alone.
+    model.update(cx, |m, cx| {
+        m.absorb(&WsBatch::new(vec![got(5, "later")], 0), cx)
+    });
+    assert!(inside(cx, win, ("ws-row", 4usize), "ws-log-rows"));
+    click(cx, win, ("ws-row", 4usize));
+    assert!(
+        !shown(cx, win, ("ws-row-body", 4usize)),
+        "a second click closes it"
+    );
+}
+
 #[gpui_kit::test]
 fn a_search_takes_in_new_matches_and_lets_evicted_ones_go(cx: &mut TestAppContext) {
     let (win, model, _c, _s) = pane(cx);

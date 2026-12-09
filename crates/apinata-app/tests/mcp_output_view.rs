@@ -7,7 +7,7 @@ use apinata_app::mcp_output_view::McpOutputView;
 use apinata_app::tabs::TabId;
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, Entity, ScrollDelta, TestAppContext, point, px};
+use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 use tempfile::TempDir;
 
 fn setup_at(
@@ -382,11 +382,20 @@ fn a_log_row_expands_to_its_full_text_and_closes_again(cx: &mut TestAppContext) 
         label(cx, s.win, ("mcp-row-body", ix)),
         Some(full_text(cx, &m, ix))
     );
-    // Its body outgrows the pane and the log keeps its end in view, so the row's header is
-    // brought back by scrolling to the top before it is clicked again.
-    let up = ScrollDelta::Pixels(point(px(0.), px(4000.)));
-    cx.update_window(s.win, |_, w, cx| w.scroll("mcp-log-rows", up, cx))
-        .unwrap();
+    // Its body outgrows the pane, yet its header stays in view for the click that closes it.
+    let (row, list) = (
+        bounds(cx, s.win, ("mcp-row", ix)),
+        bounds(cx, s.win, "mcp-log-rows"),
+    );
+    let body = bounds(cx, s.win, ("mcp-row-body", ix));
+    assert!(
+        body.size.height > list.size.height,
+        "the body {body:?} outgrows {list:?}"
+    );
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "the opened row's header {row:?} stays inside the list {list:?}"
+    );
     click(cx, s.win, ("mcp-row", ix));
     assert!(!shown(cx, s.win, ("mcp-row-body", ix)));
 }

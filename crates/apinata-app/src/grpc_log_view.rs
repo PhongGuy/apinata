@@ -19,7 +19,7 @@ use crate::grpc_log::{grpc_expanded, grpc_row};
 use crate::log_feed::omitted_label;
 use crate::style;
 use crate::ui::SolidRing as _;
-use crate::ws_log_view::{Pretty, capped, expanded_body};
+use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header};
 
 /// Where the list last stood against the log: the attempt, the dropped count and the row count.
 type Synced = (u64, u64, usize);
@@ -88,6 +88,7 @@ impl GrpcLogView {
                 return;
             };
             expanded.insert(key, capped(grpc_expanded(event)));
+            hold_header(&self.rows, ix);
         }
         self.rows.remeasure_items(ix..ix + 1);
         cx.notify();
