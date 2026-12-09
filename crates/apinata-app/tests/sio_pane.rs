@@ -144,14 +144,14 @@ fn a_never_connected_socketio_tab_has_no_composer(cx: &mut TestAppContext) {
 // URL bar takes it as typed text and does not offer it.
 #[gpui_kit::test]
 fn a_socketio_url_bar_takes_a_curl_paste_as_text(cx: &mut TestAppContext) {
-    use apinata_app::request_editor::{SIO_URL_PLACEHOLDER, URL_PLACEHOLDER};
+    use apinata_app::request_editor::{SERVER_URL_PLACEHOLDER, URL_PLACEHOLDER};
     let col = sio_collection("http://127.0.0.1:9");
     let (_state, ws, root) = open_dir(cx, &col);
     let (win, editor) = editor_for(cx, &ws, &root, "chat.yml", false);
     let input = editor.read_with(cx, |e, _| e.url_input().clone());
     let hint = input.read_with(cx, |i, _| i.presentation().placeholder().to_string());
-    assert_eq!(hint, SIO_URL_PLACEHOLDER);
-    assert_ne!(SIO_URL_PLACEHOLDER, URL_PLACEHOLDER);
+    assert_eq!(hint, SERVER_URL_PLACEHOLDER);
+    assert_ne!(SERVER_URL_PLACEHOLDER, URL_PLACEHOLDER);
     let taken = cx
         .update_window(win, |_, w, cx| {
             editor.update(cx, |e, cx| e.paste_url("curl http://127.0.0.1:9/x", w, cx))
