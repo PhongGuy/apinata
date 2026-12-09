@@ -212,6 +212,11 @@ fn card_sends_and_end_stream_complete_a_client_stream(cx: &mut TestAppContext) {
     wait_real(cx, |cx| {
         matches!(phase(cx, &m), GrpcCallPhase::Ended { status: 0, .. })
     });
+    frame(cx, s.win);
+    assert!(
+        !shown(cx, s.win, ("grpc-message-send", 0usize)),
+        "the cards lose Send once the stream ends"
+    );
     let replies: Vec<String> = m.read_with(cx, |m, _| {
         m.log()
             .events()
@@ -220,4 +225,78 @@ fn card_sends_and_end_stream_complete_a_client_stream(cx: &mut TestAppContext) {
             .collect()
     });
     assert!(replies.iter().any(|d| d.contains("a,b")), "{replies:?}");
+}
+
+// Core's echo service with tonic-reflection's v1 service beside it, so a call with no proto
+// file reflects the schema from the same server it then calls.
+fn reflecting_echo(cx: &mut TestAppContext) -> crate::common::reflection_server::RefServer {
+    use crate::common::grpc_server::{Seen, echo_descriptor_set, route};
+    use crate::common::reflection_server::{V1, spawn};
+    use tower::Service as _;
+    let set: &'static [u8] = Box::leak(echo_descriptor_set().into_boxed_slice());
+    let v1 = tonic_reflection::server::Builder::configure()
+        .register_encoded_file_descriptor_set(set)
+        .build_v1()
+        .expect("v1");
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(spawn(move |req: hyper::Request<hyper::body::Incoming>| {
+        let mut v1 = v1.clone();
+        async move {
+            if req.uri().path() == V1 {
+                v1.call(req).await
+            } else {
+                route(req, Seen::default()).await
+            }
+        }
+    }))
+}
+
+#[gpui_kit::test]
+fn a_reflected_server_stream_shows_every_reply(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = reflecting_echo(cx);
+    let item = echo_item(
+        "Reflect",
+        &server.url,
+        "ServerStream",
+        "server-streaming",
+        "",
+        &["{\"text\":\"t\",\"count\":3}"],
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("reflect.yml", &item)]);
+    let s = started(cx, &col);
+    let tab =
+        s.ws.update(cx, |w, cx| {
+            w.open_item(&s.root, ip("reflect.yml"), true, cx)
+        })
+        .expect("opens");
+    frame(cx, s.win);
+    let m = call(cx, &s, tab);
+    act(cx, &s, |a, w, cx| a.send_active(&SendActive, w, cx));
+    wait_real(cx, |cx| {
+        matches!(
+            phase(cx, &m),
+            GrpcCallPhase::Ended { .. } | GrpcCallPhase::Failed(_)
+        )
+    });
+    assert!(
+        matches!(phase(cx, &m), GrpcCallPhase::Ended { status: 0, .. }),
+        "{:?}",
+        phase(cx, &m)
+    );
+    let replies: Vec<String> = m.read_with(cx, |m, _| {
+        m.log()
+            .events()
+            .filter(|e| e.kind == GrpcEventKind::Received)
+            .map(|e| e.data.clone())
+            .collect()
+    });
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert!(
+        server
+            .seen
+            .paths()
+            .iter()
+            .any(|p| p == crate::common::reflection_server::V1)
+    );
 }
