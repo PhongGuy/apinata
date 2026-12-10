@@ -1,20 +1,27 @@
 //! The `grpc_call` tool's arguments, message choice, sending and result.
 //!
-//! The tool in `server.rs` drives the call; this module picks what to send, sends it, and
-//! turns each batch of the session's events into scrubbed event docs and counters.
+//! The tool in `server.rs` drives the call; this module prepares the item in its safety
+//! order, picks what to send, sends it, and turns each batch of the session's events into
+//! scrubbed event docs and counters.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{
-    GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind, GrpcMetadataValue, GrpcMethodType, GrpcSession,
-    GrpcTarget, RequestFile, VarContext, grpc_status_name, normalize_host,
+    AuthorizeOptions, CancelHandle, ExecError, GrpcBatch, GrpcError, GrpcEvent, GrpcEventKind,
+    GrpcMetadataValue, GrpcMethodType, GrpcSchema, GrpcSchemaError, GrpcSession, GrpcTarget,
+    OAuth2Error, RequestFile, SchemaSource, VarContext, assertion_sensitive_values,
+    grpc_status_name, normalize_host, prepare_grpc_connection,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use crate::capped::Capped;
 use crate::redact::Redactor;
+use crate::send;
+use crate::server::ApinataServer;
 use crate::ws::{in_range, stamp};
 
 /// Received messages after which reading stops and the call is cancelled.
@@ -67,6 +74,156 @@ pub(crate) fn fronted_metadata(target: &GrpcTarget) -> Option<String> {
             }
             _ => None,
         })
+}
+
+/// `target` refused when its `host` metadata fronts another host; the message is unscrubbed.
+pub(crate) fn unfronted(target: &GrpcTarget) -> Result<(), String> {
+    match fronted_metadata(target) {
+        Some(value) => Err(format!(
+            "the Host metadata `{value}` differs from the URL's host; nothing was sent"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A host refusal as the tool's error, scrubbed, filing one approval as a send does.
+pub(crate) fn refused(server: &ApinataServer, e: &ExecError, path: &str) -> String {
+    let seen = server.seen();
+    seen.scrub(&server.trust.refusal(e, path, server.inbox.as_ref(), &seen))
+}
+
+/// When `prepare` makes the item's OAuth 2 token ready.
+pub(crate) enum TokenFor {
+    /// Always: the call carries it (grpc_call).
+    Always,
+    /// Only for a reflection source, the one step that reaches the host.
+    #[allow(dead_code)] // used by grpc_methods in the next commit
+    Reflection,
+}
+
+/// The item a gRPC tool names.
+pub(crate) struct ItemArgs<'a> {
+    pub path: &'a str,
+    pub environment: Option<&'a str>,
+    pub vars: &'a BTreeMap<String, String>,
+}
+
+/// An item made ready for a gRPC tool: resolved, authorized as asked, and its schema loaded.
+pub(crate) struct Prepared<C> {
+    pub ctx: VarContext,
+    pub file: RequestFile,
+    /// The connection target, resolved after auth and checked unfronted.
+    #[allow(dead_code)] // used by grpc_methods in the next commit
+    pub target: GrpcTarget,
+    pub schema: GrpcSchema,
+    #[allow(dead_code)] // used by grpc_methods in the next commit
+    pub reflection: bool,
+    /// What the caller's argument check returned.
+    pub checked: C,
+    pub cancel: CancelHandle,
+    /// Forwards a client cancel to `cancel`; dropping it stops the forwarding.
+    pub watcher: tokio::task::JoinSet<()>,
+}
+
+/// Load `item`, check its target and the caller's arguments, make its token ready as `token`
+/// asks and load its schema. Every check that can refuse runs before anything reaches a host,
+/// and every error is scrubbed of the secrets learnt so far.
+pub(crate) async fn prepare<C>(
+    server: &ApinataServer,
+    item: ItemArgs<'_>,
+    token: TokenFor,
+    check: impl FnOnce(&RequestFile) -> Result<C, String>,
+    ct: &CancellationToken,
+) -> Result<Prepared<C>, String> {
+    let (options, store) = (Arc::clone(&server.options), Arc::clone(&server.store));
+    let (runtime, tokens) = (server.runtime.clone(), server.tokens.clone());
+    let overlay = server.overlay.clone();
+    let (env, vars, path) = (
+        item.environment.map(str::to_owned),
+        item.vars.clone(),
+        item.path.to_owned(),
+    );
+    // Another tool may hold the collection for seconds, so a cancel does not wait for it.
+    let loading = server.with_collection(move |c| {
+        let ctx = send::context(
+            c,
+            env.as_deref(),
+            &vars,
+            &options,
+            store,
+            runtime,
+            tokens,
+            overlay,
+        )?;
+        let file = send::request_file(c, &path)?;
+        let source = SchemaSource::for_item(&file, c, &ctx)
+            .map_err(|e| format!("{e}; the call was not made"))?;
+        Ok((ctx, file, source))
+    });
+    let (ctx, file, source) = tokio::select! {
+        biased;
+        () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
+        loaded = loading => loaded.map_err(|e| server.seen().scrub(&e))?,
+    };
+    // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
+    let mut early = Redactor::default();
+    early.add_values(assertion_sensitive_values(&file, &ctx));
+    server.remember(&early);
+    let fail = |e: String| server.seen().scrub(&e);
+    let resolve_failed = |e| fail(send::resolve_message(&e, &file, &ctx));
+    server.trust.refresh();
+    // Every target is checked after its learn, so a secret quoted in the refusal is
+    // scrubbed; auth can change the metadata, so each re-resolved target is checked again.
+    let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
+    server.learn(target.hidden_values());
+    unfronted(&target).map_err(fail)?;
+    // Argument mistakes are refused before any token fetch or reflection reaches a host.
+    let checked = check(&file).map_err(fail)?;
+
+    // The token is made ready first, so reflection carries it; schema loading never
+    // fetches one. A client cancel fires core's handle, which stops a fetch in flight.
+    let cancel = CancelHandle::new();
+    let mut watcher = tokio::task::JoinSet::new();
+    {
+        let (ct, cancel) = (ct.clone(), cancel.clone());
+        watcher.spawn(async move {
+            ct.cancelled().await;
+            cancel.cancel();
+        });
+    }
+    let reflection = source.is_reflection();
+    if matches!(token, TokenFor::Always) || reflection {
+        let how = AuthorizeOptions::new();
+        if let Err(e) = server.exec.prepare_auth(&file, &ctx, &how, &cancel).await {
+            return Err(match e {
+                OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+                OAuth2Error::Exec(e) => refused(server, &e, item.path),
+                e => fail(send::oauth2_message(&e, &file, &ctx)),
+            });
+        }
+    }
+    let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
+    server.learn(target.hidden_values());
+    unfronted(&target).map_err(fail)?;
+    let schema = tokio::select! {
+        biased;
+        () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
+        schema = server.exec.grpc_schema(&target, source) => schema,
+    }
+    .map_err(|e| match e {
+        GrpcSchemaError::Refused(e) => refused(server, &e, item.path),
+        e => fail(format!("{e}; the call was not made")),
+    })?;
+    Ok(Prepared {
+        ctx,
+        file,
+        target,
+        schema,
+        reflection,
+        checked,
+        cancel,
+        watcher,
+    })
 }
 
 /// One message to send: a saved message by index, or JSON text.

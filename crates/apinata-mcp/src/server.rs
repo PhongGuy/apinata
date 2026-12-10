@@ -56,7 +56,7 @@ use crate::graphql::{self, GraphqlSchemaArgs, GraphqlSchemaDoc};
 use crate::graphql_query::{
     self, GraphqlFormatArgs, GraphqlFormatDoc, GraphqlValidateArgs, GraphqlValidateDoc, Source,
 };
-use crate::grpc::{self, GrpcCallArgs, GrpcCallDoc};
+use crate::grpc::{self, GrpcCallArgs, GrpcCallDoc, TokenFor};
 use crate::import_collection::{
     self, FETCH_LABEL, ImportCollectionArgs, ImportedCollections, RecordedSource,
 };
@@ -84,9 +84,8 @@ use crate::writes;
 use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
-    GlobalEnvironments, GrpcError, GrpcOptions, GrpcSchemaError, GrpcState, GrpcTarget,
-    KEYCHAIN_TIMEOUT, LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, SchemaSource,
-    TimeoutStore, prepare_grpc, prepare_grpc_connection, repo_lock,
+    GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, GrpcTarget, KEYCHAIN_TIMEOUT,
+    LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, TimeoutStore, prepare_grpc, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -158,24 +157,24 @@ const BODY_CAP: u64 = 10 * 1024 * 1024;
 #[derive(Clone)]
 pub struct ApinataServer {
     collection: Arc<Mutex<Collection>>,
-    options: Arc<McpOptions>,
-    store: Arc<dyn SecretStore>,
-    trust: HostTrust,
+    pub(crate) options: Arc<McpOptions>,
+    pub(crate) store: Arc<dyn SecretStore>,
+    pub(crate) trust: HostTrust,
     /// Where refused hosts are filed for the user to approve; `None` without a data directory.
-    inbox: Option<ApprovalInbox>,
+    pub(crate) inbox: Option<ApprovalInbox>,
     /// One client for every send, so cookies persist across calls; it asks `trust` per hop.
-    exec: Arc<Executor>,
+    pub(crate) exec: Arc<Executor>,
     /// The options `exec` was built from, with the shared jar, so a run can build its own
     /// executor over the same jar and trust.
     exec_options: ExecOptions,
     /// Every sensitive value seen this session; each tool result is scrubbed of all of them.
     seen: Arc<std::sync::Mutex<Redactor>>,
     /// Variables captured after responses; they last as long as the server.
-    runtime: RuntimeVars,
+    pub(crate) runtime: RuntimeVars,
     /// Script edits to environment and collection variables; they last as long as `runtime`.
-    overlay: EnvOverlay,
+    pub(crate) overlay: EnvOverlay,
     /// OAuth 2.0 tokens, shared by every send this session.
-    tokens: TokenCache,
+    pub(crate) tokens: TokenCache,
     /// The one loopback mock this session may run; dropping the last clone stops it.
     mock: Arc<Mutex<Option<MockHandle>>>,
     /// Each request's last completed send, unredacted, for `save_example` to scrub and save.
@@ -1313,98 +1312,27 @@ impl ApinataServer {
                     .to_owned(),
             );
         };
-        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
-        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
-        let overlay = self.overlay.clone();
-        let (env, vars, item) = (
-            args.environment.clone(),
-            args.vars.clone(),
-            args.path.clone(),
-        );
-        // Another tool may hold the collection for seconds, so a cancel does not wait for it.
-        let loading = self.with_collection(move |c| {
-            let ctx = send::context(
-                c,
-                env.as_deref(),
-                &vars,
-                &options,
-                store,
-                runtime,
-                tokens,
-                overlay,
-            )?;
-            let file = send::request_file(c, &item)?;
-            let source = SchemaSource::for_item(&file, c, &ctx)
-                .map_err(|e| format!("{e}; the call was not made"))?;
-            Ok((ctx, file, source))
-        });
-        let (ctx, file, source) = tokio::select! {
-            biased;
-            () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
-            loaded = loading => loaded.map_err(|e| self.seen().scrub(&e))?,
+        let item = grpc::ItemArgs {
+            path: &args.path,
+            environment: args.environment.as_deref(),
+            vars: &args.vars,
         };
-        // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
-        let mut early = Redactor::default();
-        early.add_values(assertion_sensitive_values(&file, &ctx));
-        self.remember(&early);
+        let check = |file: &RequestFile| {
+            let deadline = grpc::deadline(&args)?;
+            grpc::named(file, &args)?;
+            Ok(deadline)
+        };
+        let grpc::Prepared {
+            ctx,
+            file,
+            schema,
+            checked: deadline,
+            cancel,
+            watcher: _watcher,
+            ..
+        } = grpc::prepare(self, item, TokenFor::Always, check, &ct).await?;
         let fail = |e: String| self.seen().scrub(&e);
         let resolve_failed = |e| fail(send::resolve_message(&e, &file, &ctx));
-        self.trust.refresh();
-        // Every target is checked after its learn, so a secret quoted in the refusal is
-        // scrubbed; auth can change the metadata, so each re-resolved target is checked again.
-        let unfronted = |target: &GrpcTarget| match grpc::fronted_metadata(target) {
-            Some(value) => Err(fail(format!(
-                "the Host metadata `{value}` differs from the URL's host; nothing was sent"
-            ))),
-            None => Ok(()),
-        };
-        let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
-        self.learn(target.hidden_values());
-        unfronted(&target)?;
-        // A refused host, wherever the call meets it, files one approval as a send does.
-        let refused = |e: &ExecError| {
-            let seen = self.seen();
-            seen.scrub(
-                &self
-                    .trust
-                    .refusal(e, &args.path, self.inbox.as_ref(), &seen),
-            )
-        };
-        // Argument mistakes are refused before any token fetch or reflection reaches a host.
-        let deadline = grpc::deadline(&args).map_err(fail)?;
-        grpc::named(&file, &args).map_err(fail)?;
-
-        // The token is made ready first, so reflection carries it; schema loading never
-        // fetches one. A client cancel fires core's handle, which stops a fetch in flight.
-        let cancel = CancelHandle::new();
-        let mut watcher = tokio::task::JoinSet::new();
-        {
-            let (ct, cancel) = (ct.clone(), cancel.clone());
-            watcher.spawn(async move {
-                ct.cancelled().await;
-                cancel.cancel();
-            });
-        }
-        let how = AuthorizeOptions::new();
-        if let Err(e) = self.exec.prepare_auth(&file, &ctx, &how, &cancel).await {
-            return Err(match e {
-                OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
-                OAuth2Error::Exec(e) => refused(&e),
-                e => fail(send::oauth2_message(&e, &file, &ctx)),
-            });
-        }
-        let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
-        self.learn(target.hidden_values());
-        unfronted(&target)?;
-        let schema = tokio::select! {
-            biased;
-            () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
-            schema = self.exec.grpc_schema(&target, source) => schema,
-        }
-        .map_err(|e| match e {
-            GrpcSchemaError::Refused(e) => refused(&e),
-            e => fail(format!("{e}; the call was not made")),
-        })?;
 
         let rpc = file.grpc_method();
         let Some(kind) = schema.method_type(&rpc) else {
@@ -1414,7 +1342,7 @@ impl ApinataServer {
         let chosen = grpc::chosen(&file, &args, &rpc, kind).map_err(fail)?;
         let call_target = prepare_grpc(&file, &ctx).map_err(resolve_failed)?;
         self.learn(call_target.hidden_values());
-        unfronted(&call_target)?;
+        grpc::unfronted(&call_target).map_err(fail)?;
         let grpc_options = GrpcOptions::new(schema)
             .authorize(AuthorizeOptions::new())
             .deadline(Some(deadline))
@@ -1426,7 +1354,7 @@ impl ApinataServer {
             .map_err(|e| {
                 fail(match e {
                     GrpcError::Resolve(e) => send::resolve_message(&e, &file, &ctx),
-                    GrpcError::OAuth2(OAuth2Error::Exec(e)) => refused(&e),
+                    GrpcError::OAuth2(OAuth2Error::Exec(e)) => grpc::refused(self, &e, &args.path),
                     GrpcError::OAuth2(e) => send::oauth2_message(&e, &file, &ctx),
                     e => format!("{e}; the call was not made"),
                 })
@@ -1479,7 +1407,7 @@ impl ApinataServer {
         };
         // Only a refusal is a tool error; any other executor failure is the call's Error event.
         if let Some(e) = session.exec_failure().filter(ExecError::is_refusal) {
-            return Err(refused(&e));
+            return Err(grpc::refused(self, &e, &args.path));
         }
         let status = collector.status();
         let end = if capped {
