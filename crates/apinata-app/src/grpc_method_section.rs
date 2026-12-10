@@ -15,7 +15,7 @@ use crate::response_pane::sentence_case;
 use crate::section::SectionEdit;
 use crate::snapshot::GrpcView;
 use crate::style::{self, SPACE_1, SPACE_2};
-use crate::ui::{IdItem, LockButton as _, SolidRing as _};
+use crate::ui::{IdItem, LockButton as _, SolidRing as _, wrapped_text_tooltip};
 
 /// The label of the source row that stands for server reflection.
 const REFLECTION: &str = "Server reflection";
@@ -227,7 +227,7 @@ fn note(
         .text_size(style::TEXT_SMALL)
         .text_color(color)
         .when_some(full, |d, full| {
-            d.tooltip(ui::wrapped_text_tooltip(format!("{id}-tooltip"), full))
+            d.tooltip(wrapped_text_tooltip(format!("{id}-tooltip"), full))
         })
         .child(text)
 }
