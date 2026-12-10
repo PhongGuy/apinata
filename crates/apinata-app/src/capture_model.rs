@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apinata_core::capture::{self, CaptureEvent, CaptureLimit, CaptureOptions};
-use gpui_kit::{Context, Entity, Task};
+use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::command::Command;
 use crate::scrub;
@@ -227,6 +227,24 @@ pub enum CaptureState {
     Failed(String),
 }
 
+/// Where importing the stopped capture stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportState {
+    /// Not asked since the last start.
+    Idle,
+    /// Waiting for the collection to place it.
+    Importing,
+    /// Placed as these folders, holding `requests` requests in all.
+    Done {
+        /// Each new folder's path in the collection.
+        folders: Vec<String>,
+        /// The requests placed.
+        requests: usize,
+    },
+    /// Nothing was placed, for the reason given.
+    Failed(String),
+}
+
 /// The proxy of one Capture tab. Dropping the model drops its handle, which stops the proxy.
 pub struct CaptureModel {
     workspace: Entity<Workspace>,
@@ -241,6 +259,8 @@ pub struct CaptureModel {
     har: Option<Arc<str>>,
     task: Option<Task<()>>,
     stop_task: Option<Task<()>>,
+    import: ImportState,
+    import_task: Option<Task<()>>,
 }
 
 impl CaptureModel {
@@ -259,6 +279,8 @@ impl CaptureModel {
             har: None,
             task: None,
             stop_task: None,
+            import: ImportState::Idle,
+            import_task: None,
         }
     }
 
@@ -320,13 +342,15 @@ impl CaptureModel {
         self.rows.clear();
         self.exchanges = 0;
         self.har = None;
+        self.import = ImportState::Idle;
+        self.import_task = None;
         if !tokio_bridge::is_running(cx) {
             let why = "the background runtime is not running".to_owned();
             return self.set_state(CaptureState::Failed(why), cx);
         }
         let (reply, answer) = async_channel::bounded(1);
         let root = self.root.clone();
-        let asked = (self.workspace).update(cx, |w, cx| {
+        let asked = self.workspace.update(cx, |w, cx| {
             w.send(&root, Command::SecretValues { reply }, cx)
         });
         if asked.is_none() {
@@ -404,6 +428,66 @@ impl CaptureModel {
         }
     }
 
+    /// Stopped, with a recording that holds at least one exchange.
+    pub fn can_import(&self) -> bool {
+        self.state == CaptureState::Stopped && self.exchanges > 0 && self.har.is_some()
+    }
+
+    /// Where importing stands.
+    pub fn import_state(&self) -> &ImportState {
+        &self.import
+    }
+
+    /// Sends the kept HAR to the actor for `into`, a `/`-separated folder path (blank or `/`
+    /// alone is the root; outer `/` and spaces trimmed). Without `can_import`: Failed "Stop the
+    /// capture first" while one runs, else "Nothing was recorded to import". A new `start`
+    /// resets it to Idle.
+    pub fn import(&mut self, into: &str, cx: &mut Context<Self>) {
+        let har = match (&self.har, self.can_import()) {
+            (Some(har), true) => Arc::clone(har),
+            _ => {
+                let why = match self.state {
+                    CaptureState::Starting | CaptureState::Running(_) | CaptureState::Stopping => {
+                        "Stop the capture first"
+                    }
+                    _ => "Nothing was recorded to import",
+                };
+                self.import = ImportState::Failed(why.to_owned());
+                return cx.notify();
+            }
+        };
+        let into = folder_path(into);
+        let (reply, answer) = async_channel::bounded(1);
+        let root = self.root.clone();
+        let command = Command::ImportCapture { har, into, reply };
+        let asked = self
+            .workspace
+            .update(cx, |w, cx| w.send(&root, command, cx));
+        if asked.is_none() {
+            self.import = ImportState::Failed("The collection is not open".to_owned());
+            return cx.notify();
+        }
+        self.import = ImportState::Importing;
+        cx.notify();
+        self.import_task = Some(cx.spawn(async move |this, cx| {
+            let done = match answer.recv().await {
+                Ok(Ok(placed)) => ImportState::Done {
+                    folders: placed
+                        .iter()
+                        .map(|p| p.folder.as_str().to_owned())
+                        .collect(),
+                    requests: placed.iter().map(|p| p.requests).sum(),
+                },
+                Ok(Err(why)) => ImportState::Failed(why),
+                Err(e) => ImportState::Failed(e.to_string()),
+            };
+            let _ = this.update(cx, |m, cx| {
+                m.import = done;
+                cx.notify();
+            });
+        }));
+    }
+
     fn apply(&mut self, event: CaptureEvent, cx: &mut Context<Self>) {
         if matches!(event, CaptureEvent::Exchange(_)) {
             self.exchanges += 1;
@@ -420,10 +504,19 @@ impl CaptureModel {
     }
 }
 
+/// A typed folder path as segments; core checks each segment when it creates the folder.
+fn folder_path(into: &str) -> Vec<String> {
+    let trimmed = into.trim().trim_matches('/').trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    trimmed.split('/').map(str::to_owned).collect()
+}
+
 fn no_secrets(e: &str) -> String {
     format!("Could not read the collection's secrets, so nothing was captured: {e}")
 }
 
-fn fail(this: &gpui_kit::WeakEntity<CaptureModel>, why: String, cx: &mut gpui_kit::AsyncApp) {
+fn fail(this: &WeakEntity<CaptureModel>, why: String, cx: &mut AsyncApp) {
     let _ = this.update(cx, |m, cx| m.set_state(CaptureState::Failed(why), cx));
 }

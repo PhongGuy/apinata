@@ -164,6 +164,7 @@ mod broken_rows;
 mod broken_tab;
 mod busy;
 mod button_focus_ring;
+mod capture_import;
 mod capture_model;
 mod changes_dialog;
 mod changes_dialog_commit;

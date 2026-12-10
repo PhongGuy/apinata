@@ -891,6 +891,18 @@ pub enum Command {
         /// Where the applied summary, or why nothing was applied, goes.
         reply: async_channel::Sender<Result<UpdateSummary, String>>,
     },
+    /// Mask the collection's secret values in `har` (a HAR 1.2 document), parse it as HAR named
+    /// `Capture`, and place it as a new folder inside the folder path `into` (created where
+    /// missing; empty is the root) through core's `place_bundles`. Refused while the collection
+    /// has unsaved edits, with nothing written.
+    ImportCapture {
+        /// The stopped capture's redacted HAR text.
+        har: Arc<str>,
+        /// The folder path, one segment per entry.
+        into: Vec<String>,
+        /// Where the placed folders, or why nothing was placed, go.
+        reply: async_channel::Sender<Result<Vec<apinata_core::import::Placed>, String>>,
+    },
 }
 
 /// A command numbered by the model and stamped with the last snapshot it had seen.
