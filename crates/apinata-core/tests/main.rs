@@ -58,6 +58,7 @@ mod unix_socket;
 mod update_support;
 mod workspace_file;
 
+mod approval_capture;
 mod approval_inbox;
 mod approval_scripts;
 mod assertion_setters;
