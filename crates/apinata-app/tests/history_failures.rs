@@ -457,3 +457,52 @@ fn a_rerun_that_fails_again_adds_its_own_failure(cx: &mut TestAppContext) {
         "the re-run's failure is the newest row"
     );
 }
+
+#[gpui_kit::test]
+fn grpc_rows_never_reach_history_or_the_failure_list(cx: &mut TestAppContext) {
+    use apinata_app::history_palette::RUN_TAG;
+    use apinata_app::runner_model::RunnerModel;
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let p = "protos/echo.proto";
+    let down = format!("grpc://127.0.0.1:{}", dead_port());
+    let web = format!(
+        "info:\n  name: web\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:{}/web\"\n",
+        dead_port()
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (p, ECHO_PROTO),
+        (
+            "a_ok.yml",
+            &echo_item(
+                "Ok",
+                &g.url(false),
+                "Unary",
+                "unary",
+                p,
+                &["{\"text\":\"hi\"}"],
+            ),
+        ),
+        (
+            "b_down.yml",
+            &echo_item("Down", &down, "Unary", "unary", p, &["{\"text\":\"hi\"}"]),
+        ),
+        ("c_web.yml", &web),
+    ]);
+    let s = started(cx, &col);
+    let (ws, root) = (s.ws.clone(), s.root.clone());
+    let m = cx.new(|_| RunnerModel::new(ws, root, ip("")));
+    assert!(m.update(cx, |m, cx| m.start(cx)));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
+    // The HTTP send runs last, so once its failure is kept every earlier save has landed.
+    wait_real(cx, |cx| rows_of(cx, &s).iter().any(|e| e.label == "web"));
+    let rows = rows_of(cx, &s);
+    let web = (
+        "web".to_owned(),
+        Some(RUN_TAG),
+        "Connection refused".to_owned(),
+    );
+    assert_eq!(runner_failures(&rows), [web]);
+    assert_eq!(rows.len(), 1, "a gRPC row was kept");
+}

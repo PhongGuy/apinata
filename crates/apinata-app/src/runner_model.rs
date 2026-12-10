@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL,
-    RequestFile, RequestResult, ResultsReport, RunEvent, RunOptions, StatusRule, StreamLimits,
-    Summary, TagFilter, VarContext, iteration_total, rerun_slots,
+    RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions, StatusRule,
+    StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
@@ -1254,8 +1254,13 @@ impl RunnerModel {
     // clones share the token cache, so a lookup after the send also sees a token the run
     // fetched or refreshed.
     fn record(&self, result: Arc<RequestResult>, cx: &App) {
-        let mut secrets = self.run_secrets.clone();
+        // History keeps HTTP sends only. The kind check also catches a gRPC call that
+        // never started, which carries no gRPC outcome but would be filed as a failure.
         let file = self.run_files.get(&result.path);
+        if result.grpc.is_some() || file.is_some_and(|f| f.kind() == RequestKind::Grpc) {
+            return;
+        }
+        let mut secrets = self.run_secrets.clone();
         if let (Some(file), Some(ctx)) = (file, &self.run_context) {
             extend_unique(&mut secrets, secret_values(file, ctx));
         }
