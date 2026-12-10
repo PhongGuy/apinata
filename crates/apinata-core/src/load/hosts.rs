@@ -15,12 +15,14 @@ use crate::{GlobalProxy, NetworkSettings, RequestProxy, RunPlan, VarContext, res
 /// when a PAC file is in use. A Unix socket is listed as `unix:<path>`. Hosts are normalised
 /// and never redacted; a request that cannot resolve yet lists only its token URLs.
 pub fn load_hosts(plan: &RunPlan, ctx: &VarContext, network: &NetworkSettings) -> Vec<String> {
-    // Judging against a policy that trusts nothing leaves exactly the non-local host as `Err`.
+    // Judging against a policy that trusts nothing leaves exactly the non-local host as `Err`; a
+    // capture listener's port is refused whatever the policy says, so it is no host to trust.
     let deny_all: HostPolicy = Arc::new(|_: &str| false);
     let mut hosts = BTreeSet::new();
     let mut note = |url: &Url| {
         if let Err(refusal) = judge(url, &deny_all)
             && !refusal.host.is_empty()
+            && refusal.listener.is_none()
         {
             hosts.insert(refusal.host);
         }
@@ -130,5 +132,16 @@ mod tests {
             load_hosts(&plan, &ctx, &NetworkSettings::new()),
             ["unix:/tmp/Api.sock"]
         );
+    }
+
+    #[test]
+    fn a_request_to_a_capture_listener_is_not_a_host_to_trust() {
+        let _held = crate::capture::register_listener(47_841);
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &req("a", 1, "http://127.0.0.1:47841/x", "")),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        assert!(load_hosts(&plan, &ctx, &NetworkSettings::new()).is_empty());
     }
 }

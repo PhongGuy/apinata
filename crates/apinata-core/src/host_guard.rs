@@ -170,7 +170,7 @@ pub(crate) struct Guard {
     pub(crate) lookup: Arc<dyn Lookup>,
 }
 
-/// The resolver's refusal, carrying the normalised host; `refused_host` finds it in a chain.
+/// The resolver's refusal, carrying the normalised host; `refusal_in` finds it in a chain.
 #[derive(Debug, thiserror::Error)]
 #[error("host `{host}` refused by the host policy")]
 pub(crate) struct Refused {
@@ -226,11 +226,6 @@ pub(crate) fn refusal_in(error: &(dyn StdError + 'static)) -> Option<Refusal> {
         current = e.source();
     }
     None
-}
-
-/// The host of the first `Refused` in `error`'s source chain, if any.
-pub(crate) fn refused_host(error: &(dyn StdError + 'static)) -> Option<String> {
-    refusal_in(error).map(|r| r.host)
 }
 
 #[cfg(test)]
@@ -347,7 +342,10 @@ mod tests {
             .await
             .err()
             .unwrap();
-        assert_eq!(refused_host(err.as_ref()).as_deref(), Some("evil.example"));
+        assert_eq!(
+            refusal_in(err.as_ref()).map(|r| r.host).as_deref(),
+            Some("evil.example")
+        );
         let local: Vec<SocketAddr> = guard
             .resolve(Name::from_str("Foo.LOCALHOST.").unwrap())
             .await

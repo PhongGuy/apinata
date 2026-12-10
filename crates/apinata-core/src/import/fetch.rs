@@ -13,7 +13,7 @@ use reqwest::redirect::Policy;
 use url::Url;
 
 use crate::execute::{ConnectCause, chain, connect_cause};
-use crate::host_guard::{Guard, HostPolicy, SystemLookup, judge, refused_host};
+use crate::host_guard::{Guard, HostPolicy, Refusal, SystemLookup, judge, refusal_in};
 use crate::network::{
     FetchOptions, GlobalProxy, NetworkSettings, PAC_CACHE, PacSend, ProxyRule, RequestProxy,
     SystemProxy, apply_rule, read_ca, resolve_hop, route, rule_for,
@@ -147,6 +147,17 @@ pub enum FetchError {
         /// The redirects the fetch followed before the request that needed the PAC file.
         hop: usize,
     },
+    /// A policy-judged hop, PAC file or proxy targets the port of a capture listener running in
+    /// this process, so nothing was fetched from it.
+    #[error(
+        "port {port} is an active capture listener and cannot be fetched (request {hop} of the redirect chain)"
+    )]
+    CaptureListener {
+        /// 0 for the given URL, then the number of redirects followed before this request.
+        hop: usize,
+        /// The listener's port.
+        port: u16,
+    },
 }
 
 /// Fetches `url` with GET and returns the body. Only http and https URLs without a user name
@@ -197,23 +208,26 @@ async fn follow(
 ) -> Result<Vec<u8>, FetchError> {
     let mut hop = 0;
     loop {
-        let refused = |host| FetchError::HostNotAllowed { host, hop };
+        let refused =
+            |r: Refusal| listener_or(hop, r, |r| FetchError::HostNotAllowed { host: r.host, hop });
         if let Some(policy) = &opts.host_policy {
-            judge(&url, policy).map_err(|r| refused(r.host))?;
+            judge(&url, policy).map_err(refused)?;
         }
         // Under PAC the script picks this hop's proxy, after the target passed the policy.
         let rule = match rule {
             ProxyRule::Pac(source) => {
                 // Under a policy the PAC file's host is judged first, cached script or not, and
                 // its download may follow redirects only to hosts that pass too.
-                let pac_refused = |host| FetchError::PacNotAllowed { host, hop };
+                let pac_refused = |r: Refusal| {
+                    listener_or(hop, r, |r| FetchError::PacNotAllowed { host: r.host, hop })
+                };
                 let mut fetch_opts =
                     FetchOptions::new(opts.insecure, opts.ca_file.clone(), opts.keep_default_roots);
                 if let Some(policy) = &opts.host_policy {
                     if let Ok(pac_url) = Url::parse(source.as_str())
                         && pac_url.scheme() != "file"
                     {
-                        judge(&pac_url, policy).map_err(|r| pac_refused(r.host))?;
+                        judge(&pac_url, policy).map_err(pac_refused)?;
                     }
                     fetch_opts = fetch_opts.gated(Arc::clone(policy), Arc::new(SystemLookup));
                 }
@@ -225,7 +239,7 @@ async fn follow(
                     &mut PacSend::default(),
                 )
                 .await
-                .map_err(|r| pac_refused(r.host))?;
+                .map_err(pac_refused)?;
                 match proxy {
                     Some(proxy) => ProxyRule::Custom {
                         proxy,
@@ -238,7 +252,7 @@ async fn follow(
         };
         // A proxy is judged by its own address, so a bypassed hop never asks about it.
         if let (Some(policy), Some(proxy)) = (&opts.host_policy, route(&rule, &system, &url)) {
-            judge(&proxy.address(), policy).map_err(|r| refused(r.host))?;
+            judge(&proxy.address(), policy).map_err(refused)?;
         }
         let client = client(opts, &rule, &system)?;
         let response = client
@@ -297,12 +311,28 @@ async fn read_body(
     Ok(body)
 }
 
+/// A refusal at `hop` as `CaptureListener` when it hit a capture listener's port, otherwise as
+/// `other` builds it, so no listener refusal reads as an untrusted host.
+fn listener_or(
+    hop: usize,
+    refusal: Refusal,
+    other: impl FnOnce(Refusal) -> FetchError,
+) -> FetchError {
+    match refusal.listener {
+        Some(port) => FetchError::CaptureListener { hop, port },
+        None => other(refusal),
+    }
+}
+
 fn transport(error: reqwest::Error, hop: usize, url: &Url) -> FetchError {
     if error.is_timeout() {
         return FetchError::Timeout;
     }
-    if let Some(host) = refused_host(&error) {
-        return FetchError::HostNotAllowed { host, hop };
+    if let Some(refusal) = refusal_in(&error) {
+        return listener_or(hop, refusal, |r| FetchError::HostNotAllowed {
+            host: r.host,
+            hop,
+        });
     }
     FetchError::Transport(transport_words(
         &error,
