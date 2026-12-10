@@ -1,5 +1,7 @@
 //! The capture's approved-host list and its time limit.
 
+use std::time::Duration;
+
 use crate::capture_support::{direct, proxied, raw, run};
 use apinata_core::capture::{self, CaptureError, CaptureEvent, CaptureOptions};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -116,4 +118,66 @@ async fn a_listed_reverse_upstream_is_relayed() {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 200);
+}
+
+#[tokio::test]
+async fn the_time_limit_stops_the_proxy_once_and_keeps_the_recording() {
+    let server = upstream().await;
+    let r = run(CaptureOptions::new().time_limit(Duration::from_secs(1))).await;
+    let addr = r.addr();
+    proxied(&r)
+        .get(format!("{}/x", server.uri()))
+        .send()
+        .await
+        .unwrap();
+    r.recorded(1).await;
+    r.events
+        .wait(1, |e| matches!(e, CaptureEvent::Expired))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let expired = r
+        .events
+        .all()
+        .into_iter()
+        .filter(|e| matches!(e, CaptureEvent::Expired))
+        .count();
+    assert_eq!(expired, 1);
+    assert!(
+        tokio::net::TcpStream::connect(addr).await.is_err(),
+        "listener closed"
+    );
+    assert_eq!(r.handle.exchanges().len(), 1);
+    assert!(r.handle.har().contains("\"entries\""), "HAR still readable");
+    // The expiry released the port: a policy-judged send now fails to connect instead of
+    // being refused as a capture listener.
+    let exec = apinata_core::Executor::new(
+        apinata_core::ExecOptions::new().host_policy(std::sync::Arc::new(|_: &str| true)),
+    )
+    .unwrap();
+    let req = crate::common::resolved_one(
+        "GET",
+        &format!("http://127.0.0.1:{}/x", addr.port()),
+        "",
+        "",
+    );
+    let err = exec.send(&req).await.unwrap_err();
+    assert!(
+        matches!(err, apinata_core::ExecError::Connect { .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn exchanges_are_readable_while_running() {
+    let server = upstream().await;
+    let r = run(CaptureOptions::new()).await;
+    proxied(&r)
+        .get(format!("{}/x?token=abc", server.uri()))
+        .send()
+        .await
+        .unwrap();
+    r.recorded(1).await;
+    let got = r.handle.exchanges();
+    assert_eq!(got.len(), 1);
+    assert!(!got[0].url.contains("abc"), "redacted: {}", got[0].url);
 }

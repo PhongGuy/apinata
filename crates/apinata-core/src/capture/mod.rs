@@ -56,6 +56,9 @@ pub(crate) fn is_listener_port(port: u16) -> bool {
         .contains(&port)
 }
 
+/// The longest a capture may run before it stops by itself.
+pub const MAX_CAPTURE_TIME: Duration = Duration::from_secs(60 * 60);
+
 /// Where the proxy listens, where it forwards, and how much it records.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -70,6 +73,7 @@ pub struct CaptureOptions {
     max_bytes: usize,
     autosave: Option<PathBuf>,
     allow_hosts: Option<Vec<String>>,
+    time_limit: Option<Duration>,
 }
 
 impl Default for CaptureOptions {
@@ -93,6 +97,7 @@ impl CaptureOptions {
             max_bytes: 64 * 1024 * 1024,
             autosave: None,
             allow_hosts: None,
+            time_limit: None,
         }
     }
 
@@ -158,6 +163,12 @@ impl CaptureOptions {
         self.allow_hosts = Some(hosts);
         self
     }
+
+    /// Stop by itself after `limit`, clamped to 1 s ..= [`MAX_CAPTURE_TIME`].
+    pub fn time_limit(mut self, limit: Duration) -> Self {
+        self.time_limit = Some(limit.clamp(Duration::from_secs(1), MAX_CAPTURE_TIME));
+        self
+    }
 }
 
 /// Something the proxy did, reported as it happens.
@@ -194,6 +205,8 @@ pub enum CaptureEvent {
         /// Which file and why, for a person to read.
         reason: String,
     },
+    /// The time limit stopped the proxy; fired once. The recording stays readable.
+    Expired,
 }
 
 /// Which recording cap was reached.
@@ -243,12 +256,23 @@ pub struct CaptureHandle {
     shared: Arc<server::Shared>,
     task: Option<tokio::task::JoinHandle<()>>,
     autosave: Option<tokio::task::JoinHandle<()>>,
+    timer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl CaptureHandle {
     /// The address actually bound.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Every recorded exchange so far, redacted; works while running and after expiry.
+    pub fn exchanges(&self) -> Vec<HarExchange> {
+        self.shared.recorder.entries()
+    }
+
+    /// The same exchanges as one HAR document, the text `write_har` writes.
+    pub fn har(&self) -> String {
+        self.shared.recorder.har()
     }
 
     /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
@@ -272,6 +296,9 @@ impl CaptureHandle {
 
     /// Aborts the tunnels, the autosave and the accept task, and waits for the task to end.
     async fn halt(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
         self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
@@ -286,6 +313,9 @@ impl CaptureHandle {
 
 impl Drop for CaptureHandle {
     fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
         self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
@@ -329,12 +359,39 @@ pub async fn start(
             Duration::from_secs(5),
         ))
     });
+    let timer = options.time_limit.map(|limit| {
+        tokio::spawn(expire_after(
+            limit,
+            Arc::clone(&shared),
+            task.abort_handle(),
+            autosave.as_ref().map(|save| save.abort_handle()),
+        ))
+    });
     Ok(CaptureHandle {
         addr,
         shared,
         task: Some(task),
         autosave,
+        timer,
     })
+}
+
+/// Waits out the time limit, then ends the capture as `stop` does but keeps the recording, and
+/// reports `Expired`. `stop` and drop abort this task, so a stopped capture never expires.
+async fn expire_after(
+    limit: Duration,
+    shared: Arc<server::Shared>,
+    accept: tokio::task::AbortHandle,
+    autosave: Option<tokio::task::AbortHandle>,
+) {
+    tokio::time::sleep(limit).await;
+    shared.release_listener();
+    shared.abort_tunnels();
+    if let Some(save) = autosave {
+        save.abort();
+    }
+    accept.abort();
+    (shared.events)(CaptureEvent::Expired);
 }
 
 /// A size in whole bytes, or a whole number followed by `KiB`, `MiB` or `GiB`; the error is a
@@ -353,4 +410,24 @@ pub fn parse_size(s: &str) -> Result<usize, String> {
         .ok()
         .and_then(|n| n.checked_mul(unit))
         .ok_or_else(|| "too large".into())
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_time_limit_is_clamped() {
+        assert_eq!(
+            CaptureOptions::new()
+                .time_limit(Duration::from_secs(7200))
+                .time_limit,
+            Some(MAX_CAPTURE_TIME)
+        );
+        assert_eq!(
+            CaptureOptions::new().time_limit(Duration::ZERO).time_limit,
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(CaptureOptions::new().time_limit, None);
+    }
 }
