@@ -3,7 +3,9 @@
 //! which the app watches and answers.
 
 use crate::script_trust::{ScriptDecision, ScriptTrust, is_script_hash};
-use crate::trust::{TrustError, TrustStore, normalize_bare_host, normalize_host, write_atomic};
+use crate::trust::{
+    TrustError, TrustStore, normalize_bare_host, normalize_host, typed_host, write_atomic,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::ErrorKind;
@@ -78,15 +80,14 @@ impl CaptureRequest {
             if upstream.chars().count() > DISPLAY_MAX_CHARS {
                 return Err(invalid("the upstream URL is too long".to_owned()));
             }
-            let url =
-                url::Url::parse(upstream).map_err(|_| invalid(format!("not a URL: {upstream}")))?;
-            if !matches!(url.scheme(), "http" | "https") {
-                return Err(invalid(
-                    "the upstream must be an http or https URL".to_owned(),
-                ));
-            }
-            let listed = normalize_host(upstream).is_some_and(|h| normal.contains(&h));
-            if !listed {
+            // A bare host is not an upstream, so it must parse as a whole URL first.
+            url::Url::parse(upstream).map_err(|_| invalid(format!("not a URL: {upstream}")))?;
+            // As on the trust lists, a user name could hide the real host, and a password
+            // would sit on disk in plain text; only an http(s) URL without either passes.
+            let host = typed_host(upstream).map_err(|_| {
+                invalid("the upstream must be an http or https URL without a user name".to_owned())
+            })?;
+            if !normal.contains(&host) {
                 return Err(invalid(
                     "the upstream's host is not one of the capture's hosts".to_owned(),
                 ));

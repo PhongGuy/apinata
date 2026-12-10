@@ -66,6 +66,13 @@ fn invalid_requests_are_refused() {
         CaptureRequest::new(&["a.test"], 61, None),
         CaptureRequest::new(&["a.test"], 10, Some("https://b.test")),
         CaptureRequest::new(&["a.test"], 10, Some("ftp://a.test")),
+        CaptureRequest::new(&["a.test"], 10, Some("https://user:secret@a.test")),
+        CaptureRequest::new(&["a.test"], 10, Some("https://user@a.test")),
+        CaptureRequest::new(
+            &["a.test"],
+            10,
+            Some(&format!("https://a.test/{}", "x".repeat(120))),
+        ),
         CaptureRequest::new(
             &(0..17)
                 .map(|i| format!("h{i}.test"))
