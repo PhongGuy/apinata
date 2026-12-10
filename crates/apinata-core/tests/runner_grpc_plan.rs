@@ -3,7 +3,8 @@
 
 use crate::common::{ROOT, request, write_tree};
 use apinata_core::{
-    Collection, ContextOptions, GrpcMethodType, PlanOptions, VarContext, default_grpc_messages,
+    Collection, ContextOptions, GrpcMethodType, ItemPath, PlanOptions, VarContext,
+    default_grpc_messages, plan_script_texts,
 };
 
 fn grpc(name: &str, seq: u32, under: &str, top: &str) -> String {
@@ -110,4 +111,51 @@ fn the_default_messages_follow_the_method_shape_and_skip_blanks() {
     );
     let e = request(&c, "e.yml");
     assert!(default_grpc_messages(e, GrpcMethodType::BidiStreaming).is_empty());
+}
+
+const HTTP: &str = "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:1/\"\n";
+
+#[test]
+fn plan_selected_with_keeps_grpc_members_only_when_asked() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("g.yml", &grpc("g", 1, "", "")),
+        ("h.yml", HTTP),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let items = [
+        ItemPath::new("g.yml").expect("item"),
+        ItemPath::new("h.yml").expect("item"),
+    ];
+    let off = c.plan_selected(&items);
+    assert_eq!(names(&off), ["h"]);
+    assert_eq!(off.skipped_files().len(), 1);
+    let on = c.plan_selected_with(&items, &PlanOptions::new().grpc(true));
+    assert_eq!(names(&on), ["g", "h"]);
+    assert!(on.skipped_files().is_empty());
+}
+
+#[test]
+fn plan_script_texts_leave_out_grpc_members() {
+    let script = |code: &str| {
+        format!("runtime:\n  scripts:\n    - type: before-request\n      code: \"{code}\"\n")
+    };
+    let http = format!("{HTTP}{}", script("console.log(2)"));
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("g.yml", &grpc("g", 1, "", &script("console.log(1)"))),
+        ("h.yml", &http),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let plan = c
+        .plan_with(dir.path(), &PlanOptions::new().grpc(true))
+        .expect("plans");
+    assert_eq!(names(&plan), ["g", "h"]);
+    let texts = plan_script_texts(&plan, &ctx);
+    let found: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(item, t)| (item.as_str(), t.text.as_str()))
+        .collect();
+    assert_eq!(found, [("h.yml", "console.log(2)")]);
 }

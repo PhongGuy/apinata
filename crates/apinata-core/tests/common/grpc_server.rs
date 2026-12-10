@@ -133,7 +133,8 @@ impl GrpcServer {
 
 /// Serves one request by its path. `Unary` echoes `text`, except: `fail` answers NOT_FOUND
 /// "no such thing" with metadata `x-why: gone` as a trailers-only reply, `nap` waits 300 ms
-/// and `sleep` 30 s first. Every unary reply carries `x-head: h`. `ServerStream` sends `count`
+/// and `sleep` 30 s first; `status:<msg>` answers INVALID_ARGUMENT `<msg>`. Every unary reply
+/// carries `x-head: h`. `ServerStream` sends `count`
 /// replies `text0..`; with `text` `abort` it sends one and ends ABORTED "stopped".
 /// `ClientStream` joins every `text` with `,`, but answers PERMISSION_DENIED "denied" at once,
 /// reading no further, when a message's `text` is `deny`. `Bidi` echoes each message as it arrives. A
@@ -159,6 +160,9 @@ pub async fn route(
                     }
                     "nap" => tokio::time::sleep(Duration::from_millis(300)).await,
                     "sleep" => tokio::time::sleep(Duration::from_secs(30)).await,
+                    t if t.starts_with("status:") => {
+                        return Err(Status::invalid_argument(t["status:".len()..].to_owned()));
+                    }
                     _ => {}
                 }
                 let mut res = Response::new(EchoReply { text: m.text });

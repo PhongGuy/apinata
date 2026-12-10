@@ -9,7 +9,7 @@ use super::ScriptPhase;
 use super::segments::segments;
 use crate::assertion::{lhs, rhs};
 use crate::script_trust::script_hash;
-use crate::{ItemPath, RequestFile, RunPlan, VarContext, js};
+use crate::{ItemPath, RequestFile, RequestKind, RunPlan, VarContext, js};
 
 /// Where a text that needs approval comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,15 +115,15 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
         .collect()
 }
 
-/// [`script_texts`] over the plan's requests, deduplicated by hash, each with the first item
-/// needing it.
+/// [`script_texts`] over the plan's requests except gRPC ones, deduplicated by hash, each with
+/// the first item needing it.
 pub fn plan_script_texts(plan: &RunPlan, ctx: &VarContext) -> Vec<(ItemPath, ScriptText)> {
     plan_script_texts_across(plan, std::slice::from_ref(ctx))
 }
 
 /// [`plan_script_texts`] under the first of `contexts`, each text shown with the sensitive
 /// values of every one of `contexts` masked, for a prompt that names no environment.
-/// Empty when `contexts` is.
+/// gRPC items are left out, since they never run scripts. Empty when `contexts` is.
 pub fn plan_script_texts_across(
     plan: &RunPlan,
     contexts: &[VarContext],
@@ -134,6 +134,11 @@ pub fn plan_script_texts_across(
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (item, req) in plan.items().zip(plan.requests()) {
+        // A gRPC item never runs its scripts, so its texts are not worth trusting. Skipping
+        // before the dedup keeps a text it shares with an HTTP item listed under that item.
+        if req.kind() == RequestKind::Grpc {
+            continue;
+        }
         let mut secrets: Vec<String> = contexts
             .iter()
             .flat_map(|ctx| sensitive_strings(req, ctx))

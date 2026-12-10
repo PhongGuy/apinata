@@ -13,10 +13,10 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
     ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, RequestKind, RunError, RunEvent,
-    RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind, SecretStore,
-    SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values, introspect,
-    prepare_ws, request_secrets, script_texts, send_one,
+    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions, RequestKind,
+    RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind,
+    SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values,
+    introspect, prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -2316,7 +2316,10 @@ impl ApinataServer {
                        for that run only. A result carries `query_mismatch` when its request's \
                        URL and params disagree; the URL's query is sent. TLS verification \
                        cannot be turned off here: the host policy decides trust, so there is no \
-                       `insecure` option.",
+                       `insecure` option. gRPC items are called with their saved messages and \
+                       pass on status OK; their result carries `grpc` (method, status, \
+                       status_name, message, sent, received, duration_ms), and their scripts \
+                       and assertions do not run.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2353,6 +2356,9 @@ impl ApinataServer {
         let tests_only = args.tests_only;
         let limits = send::stream_limits(args.stream_max_seconds, args.stream_max_events);
         let plan_filter = filter.clone();
+        // Both plans below take the same options, so the run executes exactly what was gated.
+        let plan_options = PlanOptions::new().grpc(true);
+        let prepare_options = plan_options.clone();
         let (ctx, plan) = self
             .with_collection(move |c| {
                 let no_vars = Default::default();
@@ -2361,7 +2367,7 @@ impl ApinataServer {
                     send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
                 // A plan that cannot run in parallel is refused before any approval is filed or
                 // token fetched; scripts count as running, since the gate has not ruled yet.
-                let plan = run::plan(c, &args.path, &plan_filter, tests_only)?;
+                let plan = run::plan(c, &args.path, &plan_filter, tests_only, &plan_options)?;
                 let plan = run::parallel(plan, degree, &ctx, !skip)?;
                 Ok((ctx, plan))
             })
@@ -2379,9 +2385,11 @@ impl ApinataServer {
         self.remember(&early);
         // One gate for the whole run, decided before any token is fetched or byte sent. Each
         // request's texts are filtered before they are pooled, so a real script is never hidden
-        // behind the same text in another request's assertion.
+        // behind the same text in another request's assertion. gRPC items never run scripts,
+        // so theirs are left out rather than asking the user to trust dead code.
         let mut hashes: Vec<String> = requests
             .iter()
+            .filter(|(_, file)| file.kind() != RequestKind::Grpc)
             .flat_map(|(_, file)| script_texts(file, &ctx))
             .filter(|t| scripts::asks_approval(&t.kind))
             .map(|t| t.hash)
@@ -2402,6 +2410,7 @@ impl ApinataServer {
         } else {
             requests
                 .iter()
+                .filter(|(_, file)| file.kind() != RequestKind::Grpc)
                 .filter(|(_, file)| {
                     script_texts(file, &ctx).iter().any(|t| {
                         matches!(
@@ -2450,7 +2459,15 @@ impl ApinataServer {
 
         let (redactor, prepared) = self
             .with_collection(move |c| {
-                Ok(run::prepare(c, &path, &filter, tests_only, ctx, &scripted))
+                Ok(run::prepare(
+                    c,
+                    &path,
+                    &filter,
+                    tests_only,
+                    &prepare_options,
+                    ctx,
+                    &scripted,
+                ))
             })
             .await
             .inspect_err(|_| watcher.abort())?;
@@ -2492,6 +2509,10 @@ impl ApinataServer {
                 .guard({
                     let seen = Arc::clone(&self.seen);
                     Arc::new(move |req| run::host_guard(req, &seen))
+                })
+                .grpc_guard({
+                    let seen = Arc::clone(&self.seen);
+                    Arc::new(move |t: &GrpcTarget| run::grpc_guard(t, &seen))
                 }),
             cancel,
             on_event,
@@ -2503,6 +2524,7 @@ impl ApinataServer {
             let mut read = Redactor::default();
             read.add_values(result.script_sensitive_values());
             read.add_values(result.derived_credentials());
+            read.add_values(result.hidden_values());
             self.remember(&read);
             if let Some(token) = &token {
                 let message = self.seen().scrub(&format!(
@@ -2522,6 +2544,7 @@ impl ApinataServer {
         for result in &report.results {
             read.add_values(result.script_sensitive_values());
             read.add_values(result.derived_credentials());
+            read.add_values(result.hidden_values());
         }
         self.remember(&read);
         let seen = self.seen();
@@ -2618,7 +2641,7 @@ impl ApinataServer {
                 let env = environment.as_deref();
                 let ctx =
                     send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
-                let plan = run::plan(c, &path, &filter, tests_only)?;
+                let plan = run::plan(c, &path, &filter, tests_only, &PlanOptions::new())?;
                 Ok((ctx, plan))
             })
             .await?;

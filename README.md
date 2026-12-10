@@ -34,7 +34,8 @@ source under MIT or Apache-2.0.
   cards. Its tab makes unary, server-streaming, client-streaming and
   bidirectional calls, with a live log of events and a Cancel button.
   `apinata grpc` calls gRPC methods from the command line, and `apinata run`
-  runs gRPC requests with the rest of a collection.
+  and the MCP server's `run_folder` tool run gRPC requests with the rest of a
+  collection.
 
   An MCP request connects to an MCP server over stdio or HTTP. Its tab lists
   the server's tools, resources and prompts, calls tools, reads resources, gets

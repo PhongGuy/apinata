@@ -705,6 +705,8 @@ async fn every_tool_result_matches_its_output_schema() {
         &grpc_item(&g.url(false), "/echo.Echo/Unary", true, MESSAGES, ""),
     );
     ex.run(&server, "grpc_call", json!({"path": "g.yml"})).await;
+    ex.run(&server, "run_folder", json!({"path": "g.yml"}))
+        .await;
 
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();
     let missed: Vec<&String> = listed.difference(&ex.seen).collect();
