@@ -173,12 +173,18 @@ async fn run_load_still_skips_grpc_items() {
         ("h.yml", http),
     ])
     .await;
-    server
+    let report = server
         .ok(
             "run_load",
             json!({"path": "", "users": 1, "duration_secs": 1}),
         )
         .await;
+    assert!(
+        report
+            .to_string()
+            .contains("load tests do not run gRPC requests"),
+        "{report}"
+    );
     assert!(!mock.received_requests().await.expect("recorded").is_empty());
     assert!(s.seen.all().is_empty(), "run_load called the gRPC item");
 }

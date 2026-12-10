@@ -14,7 +14,7 @@ use std::fs;
 use tree_support::{ROOT, ip, open, request};
 
 const GRPC: &str = "info:\n  name: Greeter\n  type: grpc\n  seq: 2\n\ngrpc:\n  url: \"{{nowhere}}/api\"\n  method: /pkg.Svc/Call\n  metadata:\n    - name: k\n      value: \"{{nowhere}}\"\n  auth: inherit\n";
-const SKIP: &str = "gRPC requests are not run; the runner skips them";
+const SKIP: &str = "gRPC requests are not run here";
 const NOTE: &str = "only HTTP requests are exported; this gRPC item was left out";
 const WITH_PARAMS: &str = "info:\n  name: p\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: grpc://old.test/api?a=1\n  method: \"\"\n  params:\n    - name: a\n      value: \"1\"\n      type: query\n  auth: inherit\n";
 

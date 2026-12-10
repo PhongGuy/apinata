@@ -116,19 +116,16 @@ pub fn global_options(
     Ok((options, global_secrets))
 }
 
-/// Open the collection that contains `args.path`, keep the requests that pass `--tags` and
-/// `--exclude-tags`, and build its variable context.
-pub fn open(args: &RunArgs) -> anyhow::Result<Target> {
-    open_with(args, default_keychain())
-}
-
-/// [`open`] reading secret values from `keychain`, which `--no-keychain` replaces with a store
-/// that holds nothing. A secret `--env-var` supplies is never looked up.
+/// [`open_for`] with the default plan, which skips every session kind.
+#[cfg(test)]
 pub fn open_with(args: &RunArgs, keychain: Arc<dyn SecretStore>) -> anyhow::Result<Target> {
     open_for(args, keychain, &PlanOptions::new())
 }
 
-/// [`open_with`] planning with `plan`, so `run` can keep the session kinds it sends.
+/// Open the collection that contains `args.path`, keep the requests that pass `--tags` and
+/// `--exclude-tags`, and build its variable context, reading secret values from `keychain`,
+/// which `--no-keychain` replaces with a store that holds nothing. A secret `--env-var`
+/// supplies is never looked up. `plan` decides the session kinds kept and why others skip.
 pub(crate) fn open_for(
     args: &RunArgs,
     keychain: Arc<dyn SecretStore>,
@@ -377,7 +374,7 @@ pub async fn run(
     show: Show,
     write_failed: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<ResultsReport> {
-    // Only `run` sends gRPC requests; `load` and the other commands keep skipping them.
+    // Only `run` sends gRPC requests; a load run and the other commands keep skipping them.
     let mut target = open_for(args, default_keychain(), &PlanOptions::new().grpc(true))?;
     // A run that would send nothing is a usage error, so a typo in a tag cannot pass CI.
     if let Some(message) = target.plan.empty_message(&tag_filter(args)) {

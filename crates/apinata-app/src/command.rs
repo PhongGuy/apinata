@@ -9,8 +9,9 @@ use apinata_core::import::{
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
     Assertion, AuthSpec, BodySpec, ClientCertificate, CollectionProxy, DropTarget, EnvVariable,
-    GlobalEnvironments, GrpcMethodType, ItemPath, KeyValue, Param, PostResponseVar, ProtobufConfig,
-    RequestKind, RequestSettings, RunPlan, ScriptPhase, VarContext, Variable, VariableSet,
+    GlobalEnvironments, GrpcMethodType, ItemPath, KeyValue, Param, PlanOptions, PostResponseVar,
+    ProtobufConfig, RequestKind, RequestSettings, RunPlan, ScriptPhase, VarContext, Variable,
+    VariableSet,
 };
 
 /// The document a command addresses.
@@ -616,8 +617,8 @@ pub enum Command {
     PlanSaved {
         /// The request or folder to plan.
         item: ItemPath,
-        /// Keep gRPC items as members, for the runner; a load run leaves them skipped.
-        grpc: bool,
+        /// What the plan keeps: the runner keeps gRPC items, a load run skips them as a load test.
+        options: PlanOptions,
         /// Where the result goes.
         reply: async_channel::Sender<Result<Planned, PlanError>>,
     },
@@ -626,7 +627,7 @@ pub enum Command {
         /// The items to plan.
         items: Vec<ItemPath>,
         /// As for `PlanSaved`.
-        grpc: bool,
+        options: PlanOptions,
         /// Where the result goes.
         reply: async_channel::Sender<Result<Planned, PlanError>>,
     },
