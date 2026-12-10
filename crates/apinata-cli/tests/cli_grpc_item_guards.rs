@@ -11,7 +11,8 @@ use std::net::TcpListener;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const SKIP: &str = "gRPC requests are not run; the runner skips them";
+const LOAD_SKIP: &str = "load tests do not run gRPC requests";
+const GEN_SKIP: &str = "gRPC requests are not run here";
 
 /// A gRPC item named Greeter whose plaintext URL is `port` on this machine.
 fn item(port: u16) -> String {
@@ -105,7 +106,7 @@ fn a_load_run_of_a_grpc_item_alone_is_a_usage_error_naming_the_skip() {
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&format!("rpc.yml (skipped: {SKIP})")),
+        stderr.contains(&format!("rpc.yml (skipped: {LOAD_SKIP})")),
         "{stderr}"
     );
     assert!(untouched(&l));
@@ -121,7 +122,7 @@ fn gen_prints_no_code_for_a_grpc_item() {
         .assert()
         .code(3)
         .stdout("")
-        .stderr(contains(SKIP));
+        .stderr(contains(GEN_SKIP));
 }
 
 // Pins that both shells refuse before any setter runs.

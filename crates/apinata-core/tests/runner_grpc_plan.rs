@@ -45,6 +45,31 @@ fn plan_with_grpc_keeps_grpc_items_and_still_skips_other_sessions() {
     assert_eq!(default.skipped_files().len(), 2);
 }
 
+// A load test names itself as the reason, since the runner does run gRPC requests.
+#[test]
+fn a_load_test_plan_says_load_tests_skip_grpc_items() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("g.yml", &grpc("g", 1, "", "")),
+        ("w.yml", WS),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let plan = c
+        .plan_with(dir.path(), &PlanOptions::new().load_test(true))
+        .expect("plans");
+    assert!(names(&plan).is_empty());
+    let skipped: Vec<String> = (plan.skipped_files().iter())
+        .map(|e| e.message().to_owned())
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            "load tests do not run gRPC requests",
+            "WebSocket requests are not run; the runner skips them"
+        ]
+    );
+}
+
 #[test]
 fn tests_only_drops_grpc_items_even_with_assertions_or_test_calls() {
     let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";

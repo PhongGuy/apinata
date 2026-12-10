@@ -58,11 +58,13 @@ pub struct RunPlan {
     protobuf: ProtobufConfig,
 }
 
-/// Which kinds a run plan keeps as members; by default every session kind is skipped.
+/// Which kinds a run plan keeps as members, and for whom it plans, so each skip says why. By
+/// default every session kind is skipped.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct PlanOptions {
     grpc: bool,
+    load_test: bool,
 }
 
 impl PlanOptions {
@@ -73,7 +75,28 @@ impl PlanOptions {
 
     /// Keep gRPC items as members, to be called by the run; other session kinds stay skipped.
     pub fn grpc(self, on: bool) -> PlanOptions {
-        PlanOptions { grpc: on }
+        PlanOptions { grpc: on, ..self }
+    }
+
+    /// Plan for a load test, so a skipped gRPC item says load tests do not run it.
+    pub fn load_test(self, on: bool) -> PlanOptions {
+        PlanOptions {
+            load_test: on,
+            ..self
+        }
+    }
+
+    /// Why a skipped request of `kind` is not run: the runner sends gRPC, so only the caller
+    /// that left it out can say why.
+    fn skip_reason(&self, kind: RequestKind) -> String {
+        match kind {
+            RequestKind::Grpc if self.load_test => "load tests do not run gRPC requests".to_owned(),
+            RequestKind::Grpc => "gRPC requests are not run here".to_owned(),
+            kind => format!(
+                "{} requests are not run; the runner skips them",
+                kind.label()
+            ),
+        }
     }
 }
 
@@ -399,13 +422,7 @@ impl Collection {
         });
         let skipped_files = sessions
             .into_iter()
-            .map(|r| {
-                let message = format!(
-                    "{} requests are not run; the runner skips them",
-                    r.kind().label()
-                );
-                FileError::new(r.path(), message)
-            })
+            .map(|r| FileError::new(r.path(), options.skip_reason(r.kind())))
             .collect();
         let mut requests = Vec::with_capacity(selected.len());
         for request in selected {

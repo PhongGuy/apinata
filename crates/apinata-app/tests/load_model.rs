@@ -242,5 +242,10 @@ fn a_load_run_leaves_grpc_items_out(cx: &mut TestAppContext) {
     };
     assert_eq!(report.counts.sent, 2);
     assert_eq!(m.read_with(cx, |m, _| m.plan_requests()), 1);
+    let text = report.to_text();
+    assert!(
+        text.contains("g.yml: load tests do not run gRPC requests"),
+        "{text}"
+    );
     assert!(g.seen.all().is_empty(), "the load run called the gRPC item");
 }

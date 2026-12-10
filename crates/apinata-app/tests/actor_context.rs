@@ -160,7 +160,7 @@ fn a_run_plan_is_not_pending_and_keeps_the_cached_context(cx: &mut TestAppContex
         &model,
         Command::PlanSaved {
             item,
-            grpc: false,
+            options: apinata_core::PlanOptions::new(),
             reply,
         },
     );

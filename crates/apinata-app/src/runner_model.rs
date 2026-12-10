@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL,
-    RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions, StatusRule,
-    StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
+    PlanOptions, RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions,
+    StatusRule, StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
@@ -620,7 +620,13 @@ impl RunnerModel {
 
     // Asks the actor for the saved plan of the target; `None` means the collection is gone.
     fn send_plan(&self, cx: &mut Context<Self>) -> (Option<u64>, PlanAnswer) {
-        run_prep::send_plan(&self.workspace, &self.root, &self.target, true, cx)
+        run_prep::send_plan(
+            &self.workspace,
+            &self.root,
+            &self.target,
+            PlanOptions::new().grpc(true),
+            cx,
+        )
     }
 
     /// The kept plan under the current tags and exclude tags, in run order.
