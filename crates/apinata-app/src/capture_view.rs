@@ -102,8 +102,6 @@ pub struct CaptureView {
     inputs: Option<CaptureInputs>,
     focus: FocusHandle,
     rows_scroll: ScrollHandle,
-    // The upstream the latest Start ran with, for the how-to line while it runs.
-    started_upstream: String,
     _observer: Subscription,
 }
 
@@ -117,7 +115,6 @@ impl CaptureView {
             inputs: None,
             focus: cx.focus_handle().tab_stop(true),
             rows_scroll: ScrollHandle::new(),
-            started_upstream: String::new(),
             _observer: observer,
         }
     }
@@ -125,6 +122,21 @@ impl CaptureView {
     /// The capture this tab runs.
     pub fn model(&self) -> &Entity<CaptureModel> {
         &self.model
+    }
+
+    /// The text input with element id `id`, once the tab has rendered.
+    pub fn input(&self, id: &str) -> Option<&Entity<InputState>> {
+        let i = self.inputs.as_ref()?;
+        Some(match id {
+            "capture-bind" => &i.bind,
+            "capture-port" => &i.port,
+            "capture-upstream" => &i.upstream,
+            "capture-body-bytes" => &i.body_bytes,
+            "capture-max-entries" => &i.max_entries,
+            "capture-max-bytes" => &i.max_bytes,
+            "capture-import-folder" => &i.folder,
+            _ => return None,
+        })
     }
 
     // Start in Idle, Stopped and Failed; Stop while starting or running.
@@ -143,34 +155,29 @@ impl CaptureView {
                 .label("Stopping\u{2026}")
                 .lock(true, cx)
                 .into_any_element(),
-            _ => {
-                let view = cx.entity().downgrade();
-                Button::new("capture-start")
-                    .solid_ring(cx)
-                    .primary()
-                    .min_w(style::SEND_SLOT_WIDTH)
-                    .label("Start capture")
-                    .on_click(move |_, _, cx| {
-                        let upstream = model.read(cx).settings().upstream.trim().to_owned();
-                        let _ = view.update(cx, |v, _| v.started_upstream = upstream);
-                        model.update(cx, |m, cx| m.start(cx));
-                    })
-                    .into_any_element()
-            }
+            _ => Button::new("capture-start")
+                .solid_ring(cx)
+                .primary()
+                .min_w(style::SEND_SLOT_WIDTH)
+                .label("Start capture")
+                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.start(cx)))
+                .into_any_element(),
         }
     }
 
-    // The checkboxes write their setting into the model.
+    // The checkboxes write their setting into the model unless `locked`.
     fn switch(
         &self,
         id: &'static str,
         label: &'static str,
         checked: bool,
+        locked: bool,
         field: fn(&mut CaptureSettings) -> &mut bool,
     ) -> impl IntoElement + use<> {
         let model = self.model.clone();
         ui::checkbox(id, checked)
             .label(label)
+            .disabled(locked)
             .on_click(move |on: &bool, _, cx| {
                 let on = *on;
                 model.update(cx, |m, cx| {
@@ -229,30 +236,40 @@ impl Render for CaptureView {
         let action = self.action(cx);
         let m = self.model.read(cx);
         let settings = m.settings().clone();
+        // The settings lock from Start until the proxy has stopped, so what they show is what
+        // the running proxy uses.
+        let locked = !matches!(
+            m.state(),
+            CaptureState::Idle | CaptureState::Stopped | CaptureState::Failed(_)
+        );
         let allow = self.switch(
             "capture-allow-non-loopback",
             "Allow non-loopback",
             settings.allow_non_loopback,
+            locked,
             |s| &mut s.allow_non_loopback,
         );
         let insecure = self.switch(
             "capture-insecure",
             "Skip upstream certificate checks",
             settings.insecure,
+            locked,
             |s| &mut s.insecure,
         );
         let Some(inputs) = self.inputs.as_ref() else {
             return div().into_any_element();
         };
-        let field = |state: &Entity<InputState>, id: &'static str| {
+        let input = |state: &Entity<InputState>, id: &'static str, locked: bool| {
             ui::padded_input(
                 Input::new(state)
                     .id(id)
                     .w(style::FORM_INPUT_WIDTH)
-                    .bg(ui::field_fill(false, cx)),
+                    .disabled(locked)
+                    .bg(ui::field_fill(locked, cx)),
                 state,
             )
         };
+        let field = |state: &Entity<InputState>, id: &'static str| input(state, id, locked);
         let theme = cx.theme();
         let (danger, muted) = (theme.danger, theme.muted_foreground);
         let status = match m.state() {
@@ -260,7 +277,7 @@ impl Render for CaptureView {
                 let addr = format!("http://{addr}");
                 let text = format!(
                     "Capturing on {addr}. {}",
-                    how_to(&addr, &self.started_upstream)
+                    how_to(&addr, settings.upstream.trim())
                 );
                 Some(line("capture-address", text, None))
             }
@@ -291,7 +308,7 @@ impl Render for CaptureView {
                         "Into folder",
                         cx,
                     )),
-                    field(&inputs.folder, "capture-import-folder"),
+                    input(&inputs.folder, "capture-import-folder", false),
                 ))
                 .child(
                     Button::new("capture-import")

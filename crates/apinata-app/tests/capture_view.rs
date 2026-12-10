@@ -209,3 +209,63 @@ fn the_session_never_records_or_restores_a_capture_tab(cx: &mut TestAppContext) 
     });
     assert_eq!(kinds, [TabKind::Request(ip("a.yml"))]);
 }
+
+const SETTINGS: [&str; 8] = [
+    "capture-bind",
+    "capture-port",
+    "capture-allow-non-loopback",
+    "capture-upstream",
+    "capture-insecure",
+    "capture-body-bytes",
+    "capture-max-entries",
+    "capture-max-bytes",
+];
+
+// A text input reports its lock through its state; a checkbox through the window tree.
+fn disabled(
+    cx: &mut TestAppContext,
+    s: &Started,
+    view: &Entity<CaptureView>,
+    id: &'static str,
+) -> bool {
+    let input = view.read_with(cx, |v, _| v.input(id).cloned());
+    match input {
+        Some(input) => input.read_with(cx, |i, _| i.presentation().is_disabled()),
+        None => cx
+            .update_window(s.win, |_, w, _| w.find(id).disabled() == Some(true))
+            .unwrap(),
+    }
+}
+
+#[gpui_kit::test]
+fn the_settings_lock_while_the_proxy_runs(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    let m = view.read_with(cx, |v, _| v.model().clone());
+    for id in SETTINGS {
+        assert!(!disabled(cx, &s, &view, id), "{id} is open while idle");
+    }
+    replace_input(cx, s.win, None, "capture-port", "0");
+    click(cx, &s, "capture-start");
+    running(cx, &view);
+    frame(cx, s.win);
+    for id in SETTINGS {
+        assert!(disabled(cx, &s, &view, id), "{id} is locked while running");
+    }
+    // A click on a locked switch leaves the setting the proxy runs with.
+    click(cx, &s, "capture-allow-non-loopback");
+    assert!(!m.read_with(cx, |m, _| m.settings().allow_non_loopback));
+    click(cx, &s, "capture-stop");
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.state() == CaptureState::Stopped)
+    });
+    frame(cx, s.win);
+    for id in SETTINGS {
+        assert!(
+            !disabled(cx, &s, &view, id),
+            "{id} is open again once stopped"
+        );
+    }
+}
