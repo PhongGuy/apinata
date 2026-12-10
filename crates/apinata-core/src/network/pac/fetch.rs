@@ -12,7 +12,7 @@ use url::Url;
 use super::PacSource;
 use crate::document::open_regular_async;
 use crate::execute::chain;
-use crate::host_guard::{Guard, HostPolicy, Lookup, Refused, judge, refused_host};
+use crate::host_guard::{Guard, HostPolicy, Lookup, Refusal, Refused, judge, refusal_in};
 use crate::network::read_ca;
 
 /// How a PAC file is fetched: the TLS settings of the send, plus fixed size and time bounds.
@@ -67,8 +67,8 @@ impl FetchOptions {
 pub(crate) enum FetchFailure {
     /// The fetch failed; the message reads `<redacted source>: <cause>`.
     Failed(String),
-    /// The gate refused this normalised host, the source's own or a redirect's.
-    Refused(String),
+    /// The gate refused this host, the source's own or a redirect's.
+    Refused(Refusal),
 }
 
 /// The script text: http(s) fetched directly (never through a proxy, at most 3 redirects, 2xx
@@ -84,14 +84,14 @@ pub(crate) async fn fetch(source: &PacSource, opts: &FetchOptions) -> Result<Str
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .map_err(|cause| match cause {
             Cause::Failed(cause) => FetchFailure::Failed(format!("{source}: {cause}")),
-            Cause::Refused(host) => FetchFailure::Refused(host),
+            Cause::Refused(refusal) => FetchFailure::Refused(refusal),
         })
 }
 
 /// A failure before the source prefix is added.
 enum Cause {
     Failed(String),
-    Refused(String),
+    Refused(Refusal),
 }
 
 fn too_large(max_bytes: u64) -> String {
@@ -122,8 +122,8 @@ async fn read_file(url: &Url, opts: &FetchOptions) -> Result<Vec<u8>, String> {
 async fn download(url: Url, opts: &FetchOptions) -> Result<Vec<u8>, Cause> {
     // A refusal by the gate, at a redirect or in the resolver, is told apart from a failure.
     let transport = |e: reqwest::Error| {
-        if let Some(host) = refused_host(&e) {
-            Cause::Refused(host)
+        if let Some(refusal) = refusal_in(&e) {
+            Cause::Refused(refusal)
         } else if e.is_timeout() {
             Cause::Failed(format!("timed out after {:?}", opts.timeout))
         } else {
@@ -172,7 +172,7 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
             attempt.error(Refused {
                 host: refusal.host,
                 mapped_from: None,
-                listener: None,
+                listener: refusal.listener,
             })
         } else if attempt.previous().len() > 3 {
             attempt.error("too many redirects")
@@ -222,7 +222,7 @@ mod tests {
         match fetch(source, opts).await {
             Ok(script) => Ok(script),
             Err(FetchFailure::Failed(message)) => Err(message),
-            Err(FetchFailure::Refused(host)) => panic!("refused {host}"),
+            Err(FetchFailure::Refused(refusal)) => panic!("refused {refusal:?}"),
         }
     }
 
@@ -325,7 +325,10 @@ mod tests {
         let policy: HostPolicy = Arc::new(|host: &str| host == "pac.test");
         let gated = opts().gated(policy, Arc::clone(&lookup) as Arc<dyn Lookup>);
         let got = fetch(&source(&format!("http://pac.test:{port}/p.pac")), &gated).await;
-        assert_eq!(got, Err(FetchFailure::Refused("evil.test".to_owned())));
+        assert_eq!(
+            got,
+            Err(FetchFailure::Refused(Refusal::host("evil.test".to_owned())))
+        );
         assert_eq!(names(&lookup), ["pac.test"]);
     }
 

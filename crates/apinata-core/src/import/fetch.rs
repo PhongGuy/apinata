@@ -225,7 +225,7 @@ async fn follow(
                     &mut PacSend::default(),
                 )
                 .await
-                .map_err(pac_refused)?;
+                .map_err(|r| pac_refused(r.host))?;
                 match proxy {
                     Some(proxy) => ProxyRule::Custom {
                         proxy,

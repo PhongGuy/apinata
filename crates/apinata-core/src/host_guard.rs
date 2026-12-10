@@ -71,7 +71,7 @@ pub(crate) struct Refusal {
 
 impl Refusal {
     /// An ordinary refusal of `host`, not overridden and not a listener.
-    fn host(host: String) -> Refusal {
+    pub(crate) fn host(host: String) -> Refusal {
         Refusal {
             host,
             mapped_from: None,
