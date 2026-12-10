@@ -215,7 +215,7 @@ impl LoadModel {
         };
         let unchecked = self.workspace.read(cx).run_unchecked(&self.root);
         let target = RunTarget::Scope(self.target.clone());
-        let (sent, answer) = run_prep::send_plan(&self.workspace, &self.root, &target, cx);
+        let (sent, answer) = run_prep::send_plan(&self.workspace, &self.root, &target, false, cx);
         if sent.is_none() {
             self.set_state(LoadState::Failed(PLAN_UNANSWERED.into()), cx);
             return true;

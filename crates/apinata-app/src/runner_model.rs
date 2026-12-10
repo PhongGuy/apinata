@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL,
-    RequestFile, RequestResult, ResultsReport, RunEvent, RunOptions, StatusRule, StreamLimits,
-    Summary, TagFilter, VarContext, iteration_total, rerun_slots,
+    RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions, StatusRule,
+    StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
@@ -620,7 +620,7 @@ impl RunnerModel {
 
     // Asks the actor for the saved plan of the target; `None` means the collection is gone.
     fn send_plan(&self, cx: &mut Context<Self>) -> (Option<u64>, PlanAnswer) {
-        run_prep::send_plan(&self.workspace, &self.root, &self.target, cx)
+        run_prep::send_plan(&self.workspace, &self.root, &self.target, true, cx)
     }
 
     /// The kept plan under the current tags and exclude tags, in run order.
@@ -1022,8 +1022,8 @@ impl RunnerModel {
                 }
                 let snapshot = m.workspace.read(cx).snapshot(&m.root, cx);
                 let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
-                // A row the app cannot send names its kind; WebSocket, MCP, gRPC and Socket.IO
-                // requests open but never run.
+                // A row the app cannot send names its kind; WebSocket, MCP and Socket.IO requests
+                // open but never run, while a loaded gRPC request is a run member.
                 let skip_note = |r: &crate::snapshot::Row| match r.unsupported {
                     Some(kind) => Some(kind.skip_note(&r.name)),
                     None => {
@@ -1036,10 +1036,6 @@ impl RunnerModel {
                             apinata_core::RequestKind::Mcp => {
                                 Some(crate::snapshot::Unsupported::Mcp.skip_note(&r.name))
                             }
-                            apinata_core::RequestKind::Grpc => Some(format!(
-                                "{} (gRPC) was skipped: gRPC requests are not run here; open it to call it, or use `apinata run`",
-                                r.name
-                            )),
                             apinata_core::RequestKind::SocketIo => Some(format!(
                                 "{} (Socket.IO) was skipped: Socket.IO requests are not run",
                                 r.name
@@ -1258,8 +1254,13 @@ impl RunnerModel {
     // clones share the token cache, so a lookup after the send also sees a token the run
     // fetched or refreshed.
     fn record(&self, result: Arc<RequestResult>, cx: &App) {
-        let mut secrets = self.run_secrets.clone();
+        // History keeps HTTP sends only. The kind check also catches a gRPC call that
+        // never started, which carries no gRPC outcome but would be filed as a failure.
         let file = self.run_files.get(&result.path);
+        if result.grpc.is_some() || file.is_some_and(|f| f.kind() == RequestKind::Grpc) {
+            return;
+        }
+        let mut secrets = self.run_secrets.clone();
         if let (Some(file), Some(ctx)) = (file, &self.run_context) {
             extend_unique(&mut secrets, secret_values(file, ctx));
         }

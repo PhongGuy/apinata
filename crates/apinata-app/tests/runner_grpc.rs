@@ -1,0 +1,110 @@
+//! The runner calls gRPC items: each row by its status name, message counts, time and the
+//! checks warning.
+
+use crate::support::*;
+
+use apinata_app::runner_model::{RowState, RunState, RunnerModel};
+use apinata_app::runner_view::{
+    failure_reason, result_word, row_counts, row_status, row_time, row_warning,
+};
+use apinata_core::{Outcome, RequestResult};
+use gpui_kit::{AppContext as _, TestAppContext};
+use std::sync::Arc;
+
+const PROTO: &str = "protos/echo.proto";
+const ASSERTED: &str = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+
+/// Runs the whole collection of `files` in a runner and returns each row's finished result.
+fn run_all(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Vec<Arc<RequestResult>> {
+    let col = write_tree(files);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = cx.new(|_| RunnerModel::new(ws, root, ip("")));
+    assert!(m.update(cx, |m, cx| m.start(cx)));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
+    m.read_with(cx, |m, _| {
+        assert!(
+            matches!(m.state(), RunState::Finished(_)),
+            "{:?}",
+            m.state()
+        );
+        m.rows()
+            .iter()
+            .map(|r| match &r.state {
+                RowState::Done(x) => Arc::clone(x),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_passing_grpc_row_reads_ok_with_its_counts_time_and_warning(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let item = format!(
+        "{}{ASSERTED}",
+        echo_item(
+            "Unary",
+            &g.url(false),
+            "Unary",
+            "unary",
+            PROTO,
+            &["{\"text\":\"hi\"}"]
+        )
+    );
+    let rows = run_all(
+        cx,
+        &[
+            ("opencollection.yml", ROOT),
+            (PROTO, ECHO_PROTO),
+            ("unary.yml", &item),
+        ],
+    );
+    let r = &rows[0];
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    assert_eq!(result_word(r), "OK");
+    assert_eq!(row_status(r).as_deref(), Some("OK"));
+    assert_eq!(row_counts(r).as_deref(), Some("1 sent, 1 received"));
+    assert!(
+        row_time(r).is_some_and(|t| !t.is_empty()),
+        "{:?}",
+        row_time(r)
+    );
+    assert_eq!(
+        row_warning(r).as_deref(),
+        Some("Scripts and assertions don't run on gRPC requests yet")
+    );
+    assert_eq!(failure_reason(r, None), None);
+}
+
+#[gpui_kit::test]
+fn a_failing_grpc_row_names_its_status_and_message(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let item = echo_item(
+        "Fail",
+        &g.url(false),
+        "Unary",
+        "unary",
+        PROTO,
+        &["{\"text\":\"fail\"}"],
+    );
+    let rows = run_all(
+        cx,
+        &[
+            ("opencollection.yml", ROOT),
+            (PROTO, ECHO_PROTO),
+            ("fail.yml", &item),
+        ],
+    );
+    let r = &rows[0];
+    assert_eq!(r.outcome, Outcome::Failed, "{:?}", r.error);
+    assert_eq!(result_word(r), "Failed");
+    assert_eq!(row_status(r).as_deref(), Some("NOT_FOUND"));
+    assert_eq!(row_counts(r).as_deref(), Some("1 sent, 0 received"));
+    assert_eq!(
+        failure_reason(r, None).as_deref(),
+        Some("NOT_FOUND: no such thing")
+    );
+    assert_eq!(row_warning(r), None);
+}

@@ -15,21 +15,24 @@ use crate::workspace::Workspace;
 pub(crate) type PlanAnswer = async_channel::Receiver<Result<Planned, PlanError>>;
 
 /// Asks the workspace actor for the saved plan of `target` under `root`; `None` means the
-/// collection is gone.
+/// collection is gone. `grpc` keeps gRPC items as plan members rather than skips.
 pub(crate) fn send_plan(
     workspace: &Entity<Workspace>,
     root: &Path,
     target: &RunTarget,
+    grpc: bool,
     cx: &mut App,
 ) -> (Option<u64>, PlanAnswer) {
     let (reply, answer) = async_channel::bounded(1);
     let command = match target {
         RunTarget::Scope(item) => Command::PlanSaved {
             item: item.clone(),
+            grpc,
             reply,
         },
         RunTarget::Items(items) => Command::PlanSavedItems {
             items: items.clone(),
+            grpc,
             reply,
         },
     };

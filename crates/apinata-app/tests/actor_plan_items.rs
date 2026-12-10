@@ -2,6 +2,7 @@ use crate::support;
 
 use apinata_app::command::{Command, PlanError, Planned};
 use apinata_app::model::CollectionModel;
+use apinata_core::ItemPath;
 use gpui_kit::{Entity, TestAppContext};
 use support::*;
 
@@ -12,7 +13,15 @@ fn plan_items(
 ) -> Result<Planned, PlanError> {
     let (reply, answer) = async_channel::bounded(1);
     let items = items.iter().map(|p| ip(p)).collect();
-    send(cx, model, Command::PlanSavedItems { items, reply });
+    send(
+        cx,
+        model,
+        Command::PlanSavedItems {
+            items,
+            grpc: false,
+            reply,
+        },
+    );
     cx.run_until_parked();
     answer.try_recv().expect("the actor replied")
 }
@@ -64,8 +73,62 @@ fn the_command_is_not_pending_work(cx: &mut TestAppContext) {
         &model,
         Command::PlanSavedItems {
             items: vec![ip("a.yml")],
+            grpc: false,
             reply,
         },
     );
     assert_eq!(model.read_with(cx, |m, _| m.pending()), 0);
+}
+
+const GRPC: &str = "info:\n  name: g\n  type: grpc\n  seq: 9\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /echo.Echo/Unary\n";
+
+fn ask(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    command: Command,
+    answer: async_channel::Receiver<Result<Planned, PlanError>>,
+) -> Planned {
+    send(cx, model, command);
+    cx.run_until_parked();
+    answer
+        .try_recv()
+        .expect("the actor replied")
+        .expect("planned")
+}
+
+#[gpui_kit::test]
+fn a_runner_plan_keeps_grpc_items_and_a_load_plan_skips_them(cx: &mut TestAppContext) {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/a")),
+        ("g.yml", GRPC),
+    ]);
+    let model = open(cx, &dir);
+    let sorted = |p: &Planned| {
+        let mut v = paths(p);
+        v.sort();
+        v
+    };
+    for grpc in [true, false] {
+        let (reply, answer) = async_channel::bounded(1);
+        let items = vec![ip("a.yml"), ip("g.yml")];
+        let planned = ask(
+            cx,
+            &model,
+            Command::PlanSavedItems { items, grpc, reply },
+            answer,
+        );
+        let (reply, answer) = async_channel::bounded(1);
+        let item = ItemPath::root();
+        let scoped = ask(cx, &model, Command::PlanSaved { item, grpc, reply }, answer);
+        for p in [&planned, &scoped] {
+            if grpc {
+                assert_eq!(sorted(p), ["a.yml", "g.yml"]);
+                assert!(p.plan.skipped_files().is_empty());
+            } else {
+                assert_eq!(sorted(p), ["a.yml"]);
+                assert_eq!(p.plan.skipped_files().len(), 1);
+            }
+        }
+    }
 }

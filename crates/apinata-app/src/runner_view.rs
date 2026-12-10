@@ -9,7 +9,10 @@ use crate::ui::SolidRing as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use apinata_core::{ItemPath, Outcome, RequestResult, RunError, RunStop, StatusRule, Verdict};
+use apinata_core::{
+    GrpcCallSummary, ItemPath, Outcome, RequestResult, RunError, RunStop, StatusRule, Verdict,
+    Warning, grpc_status_name,
+};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -19,7 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, Div, Entity, FocusHandle, Focusable, PathPromptOptions, Rems,
+    Action, AnyElement, App, Div, Entity, FocusHandle, Focusable, Hsla, PathPromptOptions, Rems,
     ScrollHandle, Subscription, TestSupportExt, Window, div, px, rems,
 };
 
@@ -510,13 +513,55 @@ fn row_label(state: &RowState, retrying: Option<(u32, u32)>) -> String {
 /// The Result cell: "No tests" for a passed request with no checks, "Unverified" for one whose
 /// checks were all skipped, else the outcome word.
 pub fn result_word(r: &RequestResult) -> &'static str {
-    if shows_no_tests(r) {
+    if let Some(name) = passed_grpc_status(r) {
+        name
+    } else if shows_no_tests(r) {
         "No tests"
     } else if all_skipped(r) {
         "Unverified"
     } else {
         outcome_word(r.outcome)
     }
+}
+
+// A passed gRPC call's status name; core runs no checks on gRPC, so the status is the verdict.
+fn passed_grpc_status(r: &RequestResult) -> Option<&'static str> {
+    let code = r.grpc.as_ref()?.status?;
+    (r.outcome == Outcome::Passed).then(|| grpc_status_name(code))
+}
+
+/// The Status cell: the reply's code, or a gRPC call's status name (`no status` without one).
+pub fn row_status(r: &RequestResult) -> Option<String> {
+    if let Some(g) = &r.grpc {
+        return Some(g.status.map_or("no status", grpc_status_name).to_owned());
+    }
+    r.response.as_ref().map(|resp| resp.status().to_string())
+}
+
+/// The Time cell: the reply's time, or a gRPC call's duration, as `format_time` writes them.
+pub fn row_time(r: &RequestResult) -> Option<String> {
+    if let Some(g) = &r.grpc {
+        return Some(body_text::format_time(g.duration));
+    }
+    (r.response.as_ref()).map(|resp| body_text::format_time(resp.response_time()))
+}
+
+// The Status cell's colour: a gRPC call is OK or not, a reply is coloured by its code class.
+fn status_colour(r: &RequestResult, cx: &App) -> Option<Hsla> {
+    if let Some(g) = &r.grpc {
+        let tone = if g.status == Some(0) {
+            ui::Tone::Success
+        } else {
+            ui::Tone::Danger
+        };
+        return Some(tone.colour(cx));
+    }
+    (r.response.as_ref()).map(|resp| ui::status_class(resp.status()).color(cx))
+}
+
+/// A gRPC row's `N sent, M received` line; `None` for every other row.
+pub fn row_counts(r: &RequestResult) -> Option<String> {
+    (r.grpc.as_ref()).map(|g| format!("{} sent, {} received", g.sent, g.received))
 }
 
 // A passed request that had checks, none of which reached a verdict.
@@ -532,12 +577,14 @@ pub fn row_checks(r: &RequestResult) -> Option<String> {
 }
 
 /// A row's warning line when a parallel run's cookie change went unseen by the requests sent
-/// alongside it; the opened result lists every warning.
+/// alongside it, else when a gRPC call's checks did not run; the opened result lists every
+/// warning.
 pub fn row_warning(r: &RequestResult) -> Option<String> {
-    let unseen = apinata_core::Warning::ParallelCookiesUnseen;
-    r.warnings
-        .contains(&unseen)
-        .then(|| crate::response_pane::sentence_case(&unseen.to_string()))
+    // The cookie warning wins because it says the run itself may be wrong.
+    [Warning::ParallelCookiesUnseen, Warning::GrpcChecksNotRun]
+        .into_iter()
+        .find(|w| r.warnings.contains(w))
+        .map(|w| crate::response_pane::sentence_case(&w.to_string()))
 }
 
 /// Finished rows counted by their Result cell.
@@ -667,6 +714,7 @@ pub fn summary_tone(t: &Tally) -> ui::Tone {
 // The colour of a row's Result cell: semantic for a pass or a failure, muted otherwise.
 fn row_tone(state: &RowState) -> ui::Tone {
     match state {
+        RowState::Done(r) if passed_grpc_status(r).is_some() => ui::Tone::Success,
         RowState::Done(r) if all_skipped(r) => ui::Tone::Warning,
         RowState::Done(r) if shows_no_tests(r) => ui::Tone::Muted,
         RowState::Done(r) if r.outcome == Outcome::Passed => ui::Tone::Success,
@@ -698,10 +746,10 @@ fn error_line(e: &RunError, r: &RequestResult, env: Option<&str>) -> String {
     }
 }
 
-// Why a finished row did not pass: the run error as the response pane names it, else the
-// first failing assertion, else the first failing test, else the outcome word. Script-derived
-// text is redacted as the session log redacts it; the status has its own column.
-fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
+/// Why a finished row did not pass: the run error as the response pane names it, else a gRPC
+/// call's `NAME: message`, else the first failing assertion, else the first failing test, else
+/// the outcome word. Script-derived text is redacted as the session log redacts it.
+pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
     if !matches!(
         r.outcome,
         Outcome::Failed | Outcome::Errored | Outcome::Cancelled
@@ -712,6 +760,7 @@ fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
         .error
         .as_ref()
         .map(|e| error_line(e, r, env))
+        .or_else(|| r.grpc.as_ref().and_then(grpc_failure))
         .or_else(|| {
             (r.assertions.iter())
                 .find(|o| matches!(o.verdict(), Verdict::Fail { .. }))
@@ -729,6 +778,15 @@ fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
     Some(match earlier {
         Some(earlier) => format!("{detail}; last attempt: {earlier}"),
         None => detail,
+    })
+}
+
+// A gRPC call's status as the CLI writes it; core already masked and escaped the message.
+fn grpc_failure(g: &GrpcCallSummary) -> Option<String> {
+    let name = grpc_status_name(g.status?);
+    Some(match g.message.as_str() {
+        "" => name.to_owned(),
+        message => format!("{name}: {message}"),
     })
 }
 
@@ -1702,26 +1760,27 @@ impl Render for RunnerView {
             let view = view.clone();
             let name = format!("{} {}", row.method.to_ascii_uppercase(), row.name);
             // The reason sits on its own line so a long one wraps instead of widening the row.
-            let (reason, checks, warning, response) = match &row.state {
+            let (reason, checks, counts, warning, status, time, colour) = match &row.state {
                 RowState::Done(r) => (
                     failure_reason(r, env.as_deref()),
                     row_checks(r),
+                    row_counts(r),
                     row_warning(r),
-                    r.response.as_ref(),
+                    row_status(r),
+                    row_time(r),
+                    status_colour(r, cx),
                 ),
-                _ => (None, None, None, None),
+                _ => (None, None, None, None, None, None, None),
             };
-            let status = response.map(|resp| {
-                let code = resp.status();
+            let status = status.map(|text| {
                 cell(col)
                     .id(("run-status", ix))
                     .test_support()
-                    .aria_label(code.to_string())
-                    .text_color(ui::status_class(code).color(cx))
-                    .child(code.to_string())
+                    .aria_label(text.clone())
+                    .when_some(colour, |d, c| d.text_color(c))
+                    .child(text)
             });
-            let time = response.map(|resp| {
-                let text = body_text::format_time(resp.response_time());
+            let time = time.map(|text| {
                 cell(col)
                     .id(("run-time", ix))
                     .test_support()
@@ -1783,6 +1842,7 @@ impl Render for RunnerView {
                             [
                                 ("run-reason", reason),
                                 ("run-checks", checks),
+                                ("run-counts", counts),
                                 ("run-warning", warning),
                             ]
                             .into_iter()

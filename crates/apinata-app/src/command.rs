@@ -616,6 +616,8 @@ pub enum Command {
     PlanSaved {
         /// The request or folder to plan.
         item: ItemPath,
+        /// Keep gRPC items as members, for the runner; a load run leaves them skipped.
+        grpc: bool,
         /// Where the result goes.
         reply: async_channel::Sender<Result<Planned, PlanError>>,
     },
@@ -623,6 +625,8 @@ pub enum Command {
     PlanSavedItems {
         /// The items to plan.
         items: Vec<ItemPath>,
+        /// As for `PlanSaved`.
+        grpc: bool,
         /// Where the result goes.
         reply: async_channel::Sender<Result<Planned, PlanError>>,
     },

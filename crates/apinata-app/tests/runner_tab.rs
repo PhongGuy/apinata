@@ -542,21 +542,20 @@ fn the_results_table_names_each_requests_result(cx: &mut TestAppContext) {
 fn a_request_the_app_cannot_send_shows_as_a_muted_skip_note(cx: &mut TestAppContext) {
     http_ready(cx);
     let server = mock_server(cx, ResponseTemplate::new(200));
+    let sio = format!(
+        "info:\n  name: Say hello\n  type: socketio\n  seq: 2\n\nsocketio:\n  url: \"{}/chat\"\n  auth: inherit\n",
+        server.uri()
+    );
     let col = write_tree(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("A", &format!("{}/a", server.uri()))),
-        (
-            "hello.yml",
-            "info:\n  name: Say hello\n  type: grpc\n  seq: 2\n",
-        ),
+        ("hello.yml", &sio),
     ]);
     let s = started(cx, &col);
     run_to_end(cx, &s, ItemPath::root());
     assert_eq!(
         label(cx, &s, ("run-skipped", 0usize)).as_deref(),
-        Some(
-            "Say hello (gRPC) was skipped: gRPC requests are not run here; open it to call it, or use `apinata run`"
-        )
+        Some("Say hello (Socket.IO) was skipped: Socket.IO requests are not run")
     );
     assert!(!present(cx, s.win, ("run-load-error", 0usize)));
 }
@@ -930,4 +929,43 @@ fn many_load_errors_keep_the_summary_above_the_open_dock(cx: &mut TestAppContext
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_grpc_row_shows_its_status_time_counts_and_warning(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let p = "protos/echo.proto";
+    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+    let item = format!(
+        "{}{asserted}",
+        echo_item(
+            "Unary",
+            &g.url(false),
+            "Unary",
+            "unary",
+            p,
+            &["{\"text\":\"hi\"}"]
+        )
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (p, ECHO_PROTO),
+        ("unary.yml", &item),
+    ]);
+    let s = started(cx, &col);
+    let (_, model) = run_to_end(cx, &s, ItemPath::root());
+    let (ix, r) = done_row(cx, &model, "unary.yml");
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    assert_eq!(label(cx, &s, ("run-status", ix)).as_deref(), Some("OK"));
+    assert!(label(cx, &s, ("run-time", ix)).is_some());
+    assert_eq!(
+        label(cx, &s, ("run-counts", ix)).as_deref(),
+        Some("1 sent, 1 received")
+    );
+    assert_eq!(
+        label(cx, &s, ("run-warning", ix)).as_deref(),
+        Some("Scripts and assertions don't run on gRPC requests yet")
+    );
+    assert_eq!(label(cx, &s, ("run-outcome", ix)).as_deref(), Some("OK"));
 }
