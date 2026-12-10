@@ -212,6 +212,18 @@ impl CaptureHandle {
 
     /// Stops the proxy and every open connection; the listener is closed when this returns.
     pub async fn stop(mut self) {
+        self.halt().await;
+    }
+
+    /// Stops the proxy as [`CaptureHandle::stop`] does, then returns every recorded exchange
+    /// (never tunnels or refusals) as one redacted HAR document, the text `write_har` writes.
+    pub async fn finish(mut self) -> String {
+        self.halt().await;
+        self.shared.recorder.har()
+    }
+
+    /// Aborts the tunnels, the autosave and the accept task, and waits for the task to end.
+    async fn halt(&mut self) {
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -269,4 +281,22 @@ pub async fn start(
         task: Some(task),
         autosave,
     })
+}
+
+/// A size in whole bytes, or a whole number followed by `KiB`, `MiB` or `GiB`; the error is a
+/// sentence fragment for a person.
+pub fn parse_size(s: &str) -> Result<usize, String> {
+    let (digits, unit) = [("KiB", 1usize << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)]
+        .into_iter()
+        .find_map(|(suffix, unit)| s.strip_suffix(suffix).map(|rest| (rest, unit)))
+        .unwrap_or((s, 1));
+    // Digits only, so a sign, a space or a fraction is refused rather than parsed.
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("expected a whole number of bytes, or one followed by KiB, MiB or GiB".into());
+    }
+    digits
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .ok_or_else(|| "too large".into())
 }

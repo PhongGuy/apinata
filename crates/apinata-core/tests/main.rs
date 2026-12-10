@@ -68,6 +68,7 @@ mod body_filter;
 mod capture_har;
 mod capture_proxy;
 mod capture_record;
+mod capture_size;
 mod codegen;
 mod codegen_masked;
 mod collection_create;

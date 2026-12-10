@@ -125,3 +125,35 @@ async fn the_autosave_option_keeps_the_file_current() {
     }
     assert_eq!(entries(&path).len(), 1, "rewritten within ten seconds");
 }
+
+#[tokio::test]
+async fn finish_stops_the_proxy_and_returns_the_redacted_har() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let r = run(CaptureOptions::new()).await;
+    proxied(&r)
+        .get(format!("{}/a?token={T}", server.uri()))
+        .send()
+        .await
+        .unwrap();
+    r.recorded(1).await;
+    let addr = r.addr();
+    let text = r.handle.finish().await;
+    assert!(!text.contains(T), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let list = v["log"]["entries"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(
+        list[0]["request"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&server.uri())
+    );
+    assert!(
+        tokio::net::TcpStream::connect(addr).await.is_err(),
+        "the listener is closed"
+    );
+}

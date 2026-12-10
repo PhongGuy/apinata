@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use apinata_core::capture::{self, CaptureError, CaptureEvent, CaptureLimit, CaptureOptions};
+use apinata_core::capture::{
+    self, CaptureError, CaptureEvent, CaptureLimit, CaptureOptions, parse_size,
+};
 
 use crate::watch::Interrupt;
 use crate::{EXIT_USAGE, plural};
@@ -238,23 +240,6 @@ fn size_text(n: usize) -> String {
     } else {
         format!("{n} bytes")
     }
-}
-
-/// A size in whole bytes, or a whole number followed by `KiB`, `MiB` or `GiB`.
-pub(crate) fn parse_size(s: &str) -> Result<usize, String> {
-    let (digits, unit) = [("KiB", 1usize << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)]
-        .into_iter()
-        .find_map(|(suffix, unit)| s.strip_suffix(suffix).map(|rest| (rest, unit)))
-        .unwrap_or((s, 1));
-    // Digits only, so a sign, a space or a fraction is refused rather than parsed.
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("expected a whole number of bytes, or one followed by KiB, MiB or GiB".into());
-    }
-    digits
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_mul(unit))
-        .ok_or_else(|| "too large".into())
 }
 
 /// `s` as one POSIX shell word: unchanged when no shell would split or expand it (a leading `-`
