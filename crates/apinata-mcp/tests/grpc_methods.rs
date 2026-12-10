@@ -1,10 +1,14 @@
 //! grpc_methods: services and methods from reflection or proto files, under grpc_call's host
 //! policy, token handling, cap and cancel.
 
-use crate::common::reflection_server::{Offer, reflection_server};
+use crate::common::reflection_server::{Offer, reflection_server, spawn};
 use crate::common::{ROOT, TestServer};
-use crate::grpc_call::{grpc_item, start};
+use crate::grpc_call::{ECHO_PROTO, grpc_item, start};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use tonic::Status;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn echo_services() -> Value {
     json!([{"name": "echo.Echo", "methods": [
@@ -148,4 +152,144 @@ async fn the_service_list_is_capped_at_256_kib_and_the_rest_counted() {
     assert_eq!(services.len() as u64 + omitted, 300);
     assert!(serde_json::to_vec(services).unwrap().len() <= 256 * 1024);
     assert_eq!(r["method"]["path"], rpc);
+}
+
+const TOKEN: &str = "tok-grpc-7d2e-SECRET";
+
+/// An IdP on 127.0.0.1 that issues TOKEN at `/token`.
+async fn idp() -> MockServer {
+    let idp = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600}),
+        ))
+        .mount(&idp)
+        .await;
+    idp
+}
+
+fn oauth(token_url: &str) -> String {
+    format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{token_url}\"\n    credentials:\n      clientId: app\n      clientSecret: cs-91b3-SECRET\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
+    )
+}
+
+#[tokio::test]
+async fn reflection_at_an_untrusted_host_files_one_approval() {
+    let server = by_reflection("grpc://api.example.com:9", "").await;
+    let e = server.err("grpc_methods", json!({"path": "g.yml"})).await;
+    assert!(e.contains("`api.example.com`"), "{e}");
+    let pending = server.inbox().pending().expect("inbox");
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].host, "api.example.com");
+}
+
+#[tokio::test]
+async fn a_fronted_host_metadata_is_refused_before_reflection() {
+    let rs = reflection_server(Offer::V1).await;
+    let under = "  metadata:\n    - name: host\n      value: other.test\n";
+    let server = by_reflection(&rs.url, under).await;
+    let e = server.err("grpc_methods", json!({"path": "g.yml"})).await;
+    assert_eq!(
+        e,
+        "the Host metadata `other.test` differs from the URL's host; nothing was sent"
+    );
+    assert!(rs.seen.paths().is_empty());
+}
+
+#[tokio::test]
+async fn an_oauth2_token_reaches_reflection_and_is_masked() {
+    let idp = idp().await;
+    let rs = reflection_server(Offer::V1).await;
+    let server = by_reflection(&rs.url, &oauth(&format!("{}/token", idp.uri()))).await;
+    let r = server.ok("grpc_methods", json!({"path": "g.yml"})).await;
+    assert_eq!(r["services"], echo_services());
+    let headers = rs.seen.headers();
+    let auth = headers[0].get("authorization").expect("authorization");
+    assert_eq!(auth.to_str().unwrap(), format!("Bearer {TOKEN}"));
+    assert!(!r.to_string().contains(TOKEN), "{r}");
+}
+
+#[tokio::test]
+async fn a_token_echoed_by_reflection_is_scrubbed() {
+    let idp = idp().await;
+    let rs = spawn(|req: hyper::Request<hyper::body::Incoming>| async move {
+        let auth = (req.headers().get("authorization"))
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Status::permission_denied(format!("bad token {auth}")).into_http())
+    })
+    .await;
+    let server = by_reflection(&rs.url, &oauth(&format!("{}/token", idp.uri()))).await;
+    let e = server.err("grpc_methods", json!({"path": "g.yml"})).await;
+    assert!(e.contains("bad token"), "{e}");
+    assert!(!e.contains(TOKEN), "{e}");
+}
+
+#[tokio::test]
+async fn a_cancel_during_reflection_frees_its_slot() {
+    // The first two reflection requests never answer and hold both slots; a proto listing
+    // then succeeds only once the cancelled call has given its slot back.
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rs = spawn(move |_req| {
+        let asked = std::sync::Arc::clone(&asked);
+        async move {
+            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                std::future::pending::<()>().await;
+            }
+            Ok(Status::unimplemented("no such method").into_http())
+        }
+    })
+    .await;
+    let hung = grpc_item(&rs.url, "/echo.Echo/Unary", false, "", "");
+    let listed = grpc_item("grpc://127.0.0.1:9", "/echo.Echo/Unary", true, "", "")
+        .replace("name: g", "name: p")
+        .replace("seq: 1", "seq: 2");
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("echo.proto", ECHO_PROTO),
+        ("g.yml", &hung),
+        ("p.yml", &listed),
+    ])
+    .await;
+    let args = json!({"path": "g.yml"});
+    let cancelled = server.start_call("grpc_methods", args.clone()).await;
+    let _held = server.start_call("grpc_methods", args).await;
+    let started = Instant::now();
+    while rs.seen.paths().len() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "reflection not reached"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let full = server.err("grpc_methods", json!({"path": "p.yml"})).await;
+    assert_eq!(
+        full,
+        "two grpc_call or grpc_methods calls are already running; retry when one has finished; \
+         nothing was sent"
+    );
+    cancelled.cancel(None).await.expect("cancel sent");
+    let started = Instant::now();
+    loop {
+        match server
+            .try_call("grpc_methods", json!({"path": "p.yml"}))
+            .await
+        {
+            Ok(r) if r.is_error != Some(true) => break,
+            _ => {}
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the cancelled call kept its slot"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let paths = rs.seen.paths();
+    assert!(
+        paths.iter().all(|p| p.contains("ServerReflection")),
+        "{paths:?}"
+    );
 }
