@@ -1946,9 +1946,10 @@ An MCP request with no transport the app can use is listed in the sidebar, but
 cannot be sent from the app: opening one says so, and the file is kept as it is.
 The app's runner skips WebSocket, gRPC, MCP and Socket.IO requests with a note.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
-`grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
-collection, and `apinata mcp-call` calls MCP servers. `apinata socketio` connects
-to Socket.IO requests.
+`grpc_call` tool does, and `apinata grpc --list` lists them, as `grpc_methods`
+does. `apinata run` runs gRPC requests with the rest of a collection, and
+`apinata mcp-call` calls MCP servers. `apinata socketio` connects to Socket.IO
+requests.
 
 The bottom dock has Console, Network and Variables tabs. Variables lists the
 variables the active request sees, grouped by the scope that defines them, after
@@ -2312,6 +2313,7 @@ Sending, examples and exports:
 - `send_request`: send one request and return its response.
 - `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
 - `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
+- `grpc_methods`: list a gRPC request's services and methods with their kinds, and one method's example input (the request's own method by default), from its proto file or by reflection; the list is capped at 256 KiB, a proto file reaches no host, and reflection to a host other than a local or trusted one needs approval as for `send_request`.
 - `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages and pass on status OK; each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
