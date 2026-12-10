@@ -1944,7 +1944,10 @@ opens a new one.
 
 An MCP request with no transport the app can use is listed in the sidebar, but
 cannot be sent from the app: opening one says so, and the file is kept as it is.
-The app's runner skips WebSocket, gRPC, MCP and Socket.IO requests with a note.
+The app's runner calls gRPC requests with their saved messages, showing each
+call's status name, time and message counts (their scripts and assertions do
+not run), and skips WebSocket, MCP and Socket.IO requests with a note. Load runs
+skip gRPC requests.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, `apinata run` runs gRPC requests with the rest of a
 collection, and `apinata mcp-call` calls MCP servers. `apinata socketio` connects
