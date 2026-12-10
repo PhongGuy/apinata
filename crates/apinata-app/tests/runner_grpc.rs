@@ -5,7 +5,7 @@ use crate::support::*;
 
 use apinata_app::runner_model::{RowState, RunState, RunnerModel};
 use apinata_app::runner_view::{
-    failure_reason, result_word, row_counts, row_status, row_time, row_warning,
+    failure_detail, failure_reason, result_word, row_counts, row_status, row_time, row_warning,
 };
 use apinata_core::{Outcome, RequestResult};
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -107,4 +107,20 @@ fn a_failing_grpc_row_names_its_status_and_message(cx: &mut TestAppContext) {
         Some("NOT_FOUND: no such thing")
     );
     assert_eq!(row_warning(r), None);
+}
+
+// A server reflection cannot reach reads as the short line; the whole chain stays on hover.
+#[gpui_kit::test]
+fn an_unreachable_grpc_row_reads_as_the_short_reach_line(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let port = dead_port();
+    let url = format!("grpc://127.0.0.1:{port}");
+    let item = echo_item("Down", &url, "Unary", "unary", "", &["{\"text\":\"hi\"}"]);
+    let rows = run_all(cx, &[("opencollection.yml", ROOT), ("down.yml", &item)]);
+    let r = &rows[0];
+    assert_eq!(r.outcome, Outcome::Errored, "{:?}", r.error);
+    let short = format!("Couldn't reach 127.0.0.1:{port}: connection refused");
+    assert_eq!(failure_reason(r, None).as_deref(), Some(short.as_str()));
+    let full = failure_detail(r).expect("the whole chain");
+    assert!(full.contains("reflection failed"), "{full}");
 }

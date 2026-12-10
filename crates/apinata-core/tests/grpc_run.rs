@@ -175,6 +175,43 @@ async fn a_refused_connection_errors_as_an_exec_error() {
     assert!(matches!(r.error, Some(RunError::Exec(_))), "{:?}", r.error);
 }
 
+// Both a refused call and a refused reflection carry the short reach line a row shows.
+#[tokio::test]
+async fn a_refused_call_or_reflection_names_the_server_it_could_not_reach() {
+    let port = dead_port();
+    let url = format!("grpc://127.0.0.1:{port}");
+    let reflected = format!(
+        "info:\n  name: r\n  type: grpc\n  seq: 2\ngrpc:\n  url: \"{url}\"\n  method: {UNARY}\n{}",
+        messages(&["{\"text\":\"hi\"}"])
+    );
+    let dir = tree(&[
+        (
+            "g.yml",
+            item("g", 1, &url, UNARY, &["{\"text\":\"hi\"}"], ""),
+        ),
+        ("r.yml", reflected),
+    ]);
+    let report = run_grpc(
+        dir.path(),
+        RunOptions::new(),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    let expected = format!("Couldn't reach 127.0.0.1:{port}: connection refused");
+    for r in &report.results {
+        assert_eq!(r.outcome, Outcome::Errored, "{}", r.name);
+        let error = r.error.as_ref().expect("an error");
+        assert_eq!(
+            error.reach_failure().map(|f| f.to_string()),
+            Some(expected.clone()),
+            "{}: {error}",
+            r.name
+        );
+    }
+    assert_eq!(report.results.len(), 2);
+}
+
 #[tokio::test]
 async fn a_parallel_run_sends_grpc_items_too() {
     let s = grpc_server().await;
@@ -240,7 +277,7 @@ async fn only_blank_messages_error_before_anything_is_sent() {
     let r = one(&dir, RunOptions::new(), ExecOptions::new()).await;
     assert_eq!(r.outcome, Outcome::Errored);
     match &r.error {
-        Some(RunError::Grpc { message }) => assert_eq!(
+        Some(RunError::Grpc { message, .. }) => assert_eq!(
             message,
             "this request has no messages to send (blank saved messages are skipped)"
         ),
