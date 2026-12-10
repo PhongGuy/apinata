@@ -50,6 +50,7 @@ mod grpc_call_args;
 mod grpc_call_caps;
 mod grpc_call_policy;
 mod grpc_item_guards;
+mod grpc_methods;
 mod harness;
 mod hawk_auth;
 mod host_overrides;

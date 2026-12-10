@@ -42,7 +42,8 @@ source under MIT or Apache-2.0.
   prompts and keeps saved calls, and asks before it starts a local program.
   `apinata mcp-call` lists what a server offers and calls its tools from the
   command line. An AI assistant talks to WebSocket servers and gRPC methods
-  through the MCP server's `ws_exchange` and `grpc_call` tools.
+  through the MCP server's `ws_exchange`, `grpc_call` and `grpc_methods`
+  tools.
 
   A Socket.IO request connects to a namespace from its tab, with JSON connect
   auth, and keeps its events as cards: each emits its event with JSON
