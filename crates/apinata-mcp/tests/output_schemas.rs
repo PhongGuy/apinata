@@ -705,6 +705,8 @@ async fn every_tool_result_matches_its_output_schema() {
         &grpc_item(&g.url(false), "/echo.Echo/Unary", true, MESSAGES, ""),
     );
     ex.run(&server, "grpc_call", json!({"path": "g.yml"})).await;
+    ex.run(&server, "grpc_methods", json!({"path": "g.yml"}))
+        .await;
     ex.run(&server, "run_folder", json!({"path": "g.yml"}))
         .await;
 

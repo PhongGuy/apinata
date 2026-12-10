@@ -56,7 +56,7 @@ use crate::graphql::{self, GraphqlSchemaArgs, GraphqlSchemaDoc};
 use crate::graphql_query::{
     self, GraphqlFormatArgs, GraphqlFormatDoc, GraphqlValidateArgs, GraphqlValidateDoc, Source,
 };
-use crate::grpc::{self, GrpcCallArgs, GrpcCallDoc, TokenFor};
+use crate::grpc::{self, GrpcCallArgs, GrpcCallDoc, GrpcMethodsArgs, GrpcMethodsDoc, TokenFor};
 use crate::import_collection::{
     self, FETCH_LABEL, ImportCollectionArgs, ImportedCollections, RecordedSource,
 };
@@ -108,6 +108,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "graphql_schema",
     "ws_exchange",
     "grpc_call",
+    "grpc_methods",
     "set_runtime_variable",
     "clear_runtime_variables",
     "git_commit",
@@ -1425,6 +1426,46 @@ impl ApinataServer {
             Vec::new()
         };
         Ok(Json(collector.doc(url, method, end, status, warnings)))
+    }
+
+    #[tool(
+        description = "List a gRPC request's services and methods with each method's kind \
+                       (unary, client-streaming, server-streaming or bidi-streaming), and show \
+                       one method's example input JSON: `method` (/package.Service/Method), or \
+                       the request's own method when absent. The schema comes from the \
+                       request's proto file or, without one, from server reflection. The \
+                       services list is capped at 256 KiB and the services left out are \
+                       counted in `omitted`. A proto file is read without contacting any host; \
+                       reflection reaches only local hosts and hosts the user trusts, and \
+                       others need the user's approval in the Apinata app, as for \
+                       send_request. Nothing is called.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    pub(crate) async fn grpc_methods(
+        &self,
+        Parameters(args): Parameters<GrpcMethodsArgs>,
+        ct: CancellationToken,
+    ) -> Result<Json<GrpcMethodsDoc>, String> {
+        let Ok(_slot) = Arc::clone(&self.grpc_slots).try_acquire_owned() else {
+            return Err(
+                "two grpc_call or grpc_methods calls are already running; retry when one has \
+                 finished; nothing was sent"
+                    .to_owned(),
+            );
+        };
+        let item = grpc::ItemArgs {
+            path: &args.path,
+            environment: args.environment.as_deref(),
+            vars: &args.vars,
+        };
+        let asked = args.method.as_deref();
+        let check = |_: &RequestFile| grpc::method_arg(asked);
+        let prepared = grpc::prepare(self, item, TokenFor::Reflection, check, &ct).await?;
+        Ok(Json(grpc::methods_doc(&prepared, asked, &self.seen())))
     }
 
     #[tool(
@@ -3419,6 +3460,34 @@ mod tests {
         let ended = tokio::time::timeout(
             Duration::from_secs(5),
             server.grpc_call(Parameters(args), ct),
+        )
+        .await
+        .expect("the call waited for the collection");
+        assert_eq!(ended.err().as_deref(), Some("cancelled; nothing was sent"));
+    }
+
+    #[tokio::test]
+    async fn grpc_methods_cancelled_while_the_collection_loads_ends_at_once() {
+        use std::time::Duration;
+
+        let dir = collection();
+        let state = tempfile::TempDir::new().expect("tempdir");
+        let options = McpOptions::new(dir.path())
+            .trust_file(state.path().join("trusted-hosts.json"))
+            .without_approval_dir();
+        let server = open_server(options).expect("opens");
+        let _busy = Arc::clone(&server.collection).lock_owned().await;
+        let args = grpc::GrpcMethodsArgs {
+            path: "g.yml".to_owned(),
+            environment: None,
+            vars: std::collections::BTreeMap::new(),
+            method: None,
+        };
+        let ct = CancellationToken::new();
+        ct.cancel();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.grpc_methods(Parameters(args), ct),
         )
         .await
         .expect("the call waited for the collection");

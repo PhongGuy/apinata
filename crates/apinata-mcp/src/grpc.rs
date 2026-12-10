@@ -1,8 +1,8 @@
-//! The `grpc_call` tool's arguments, message choice, sending and result.
+//! The `grpc_call` and `grpc_methods` tools' arguments, message choice, sending and results.
 //!
-//! The tool in `server.rs` drives the call; this module prepares the item in its safety
-//! order, picks what to send, sends it, and turns each batch of the session's events into
-//! scrubbed event docs and counters.
+//! The tools in `server.rs` drive the work; this module prepares the item in its safety
+//! order, lists its schema, picks what to send, sends it, and turns each batch of the
+//! session's events into scrubbed event docs and counters.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -96,9 +96,18 @@ pub(crate) fn refused(server: &ApinataServer, e: &ExecError, path: &str) -> Stri
 pub(crate) enum TokenFor {
     /// Always: the call carries it (grpc_call).
     Always,
-    /// Only for a reflection source, the one step that reaches the host.
-    #[allow(dead_code)] // used by grpc_methods in the next commit
+    /// Only for a reflection source, the one step that reaches the host (grpc_methods).
     Reflection,
+}
+
+impl TokenFor {
+    /// What a schema error says was not done: a listing makes no call, so nothing was sent.
+    fn unsent(&self) -> &'static str {
+        match self {
+            TokenFor::Always => "the call was not made",
+            TokenFor::Reflection => "nothing was sent",
+        }
+    }
 }
 
 /// The item a gRPC tool names.
@@ -113,10 +122,8 @@ pub(crate) struct Prepared<C> {
     pub ctx: VarContext,
     pub file: RequestFile,
     /// The connection target, resolved after auth and checked unfronted.
-    #[allow(dead_code)] // used by grpc_methods in the next commit
     pub target: GrpcTarget,
     pub schema: GrpcSchema,
-    #[allow(dead_code)] // used by grpc_methods in the next commit
     pub reflection: bool,
     /// What the caller's argument check returned.
     pub checked: C,
@@ -138,6 +145,7 @@ pub(crate) async fn prepare<C>(
     let (options, store) = (Arc::clone(&server.options), Arc::clone(&server.store));
     let (runtime, tokens) = (server.runtime.clone(), server.tokens.clone());
     let overlay = server.overlay.clone();
+    let unsent = token.unsent();
     let (env, vars, path) = (
         item.environment.map(str::to_owned),
         item.vars.clone(),
@@ -156,8 +164,8 @@ pub(crate) async fn prepare<C>(
             overlay,
         )?;
         let file = send::request_file(c, &path)?;
-        let source = SchemaSource::for_item(&file, c, &ctx)
-            .map_err(|e| format!("{e}; the call was not made"))?;
+        let source =
+            SchemaSource::for_item(&file, c, &ctx).map_err(|e| format!("{e}; {unsent}"))?;
         Ok((ctx, file, source))
     });
     let (ctx, file, source) = tokio::select! {
@@ -212,7 +220,7 @@ pub(crate) async fn prepare<C>(
     }
     .map_err(|e| match e {
         GrpcSchemaError::Refused(e) => refused(server, &e, item.path),
-        e => fail(format!("{e}; the call was not made")),
+        e => fail(format!("{e}; {unsent}")),
     })?;
     Ok(Prepared {
         ctx,
@@ -224,6 +232,148 @@ pub(crate) async fn prepare<C>(
         cancel,
         watcher,
     })
+}
+
+/// The most a `grpc_methods` result's serialized `services` array may take.
+const SERVICES_CAP: usize = 256 * 1024;
+
+/// Arguments of `grpc_methods`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrpcMethodsArgs {
+    /// The gRPC request's item path, relative to the collection root.
+    pub path: String,
+    /// The environment to resolve variables from; the collection's default when absent.
+    pub environment: Option<String>,
+    /// Variables that override every other source for this listing.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    /// The method whose example input to show, `/package.Service/Method`; the item's own when absent.
+    pub method: Option<String>,
+}
+
+/// The result of `grpc_methods`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct GrpcMethodsDoc {
+    /// The item's URL, with secrets scrubbed.
+    pub url: String,
+    /// Where the schema came from: `reflection` or `protos`.
+    pub source: String,
+    /// The services by name, each with its methods in declared order.
+    pub services: Vec<ServiceDoc>,
+    /// Services left out of `services` to keep it within 256 KiB.
+    pub omitted: u64,
+    /// The chosen method and its example input, when the schema has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<MethodDoc>,
+    /// Notes about the listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// One service of the schema.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct ServiceDoc {
+    /// The service's full name, such as `echo.Echo`.
+    pub name: String,
+    /// Its methods in declared order.
+    pub methods: Vec<MethodInfoDoc>,
+}
+
+/// One method of a service.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct MethodInfoDoc {
+    /// The method's own name, such as `Unary`.
+    pub name: String,
+    /// The call path, `/echo.Echo/Unary`.
+    pub path: String,
+    /// `unary`, `client-streaming`, `server-streaming` or `bidi-streaming`.
+    pub kind: String,
+}
+
+/// The chosen method.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct MethodDoc {
+    /// The call path, `/package.Service/Method`.
+    pub path: String,
+    /// `unary`, `client-streaming`, `server-streaming` or `bidi-streaming`.
+    pub kind: String,
+    /// Example input JSON, scrubbed; absent when none can be built (an `Any` input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
+}
+
+/// `method` as `/service/Method` when it has that shape after trimming, a leading `/` optional.
+fn canonical_method(method: &str) -> Option<String> {
+    let bare = method.trim();
+    let bare = bare.strip_prefix('/').unwrap_or(bare);
+    match bare.split_once('/') {
+        Some((service, name)) if !service.is_empty() && !name.is_empty() && !name.contains('/') => {
+            Some(format!("/{bare}"))
+        }
+        _ => None,
+    }
+}
+
+/// Refuses a blank or malformed `method` argument; accepts an absent one.
+pub(crate) fn method_arg(method: Option<&str>) -> Result<(), String> {
+    match method {
+        Some(m) if canonical_method(m).is_none() => {
+            Err("`method` must be written as /package.Service/Method; nothing was sent".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The result from a prepared schema: `asked` or else the saved method chooses `method`.
+///
+/// A blank saved method chooses nothing; a chosen method the schema lacks is a warning.
+pub(crate) fn methods_doc<C>(
+    p: &Prepared<C>,
+    asked: Option<&str>,
+    seen: &Redactor,
+) -> GrpcMethodsDoc {
+    let mut kept = Capped::new(SERVICES_CAP);
+    for service in p.schema.services() {
+        let methods = (service.methods.into_iter())
+            .map(|m| MethodInfoDoc {
+                name: m.name,
+                path: m.path,
+                kind: m.kind.as_str().to_owned(),
+            })
+            .collect();
+        kept.keep(ServiceDoc {
+            name: service.name,
+            methods,
+        });
+    }
+    let chosen = asked.map_or_else(|| p.file.grpc_method(), str::to_owned);
+    let mut warnings = Vec::new();
+    let mut method = None;
+    if !chosen.trim().is_empty() {
+        // A saved method of another shape has no canonical path, so it is quoted as written.
+        let path = canonical_method(&chosen).unwrap_or_else(|| chosen.trim().to_owned());
+        match p.schema.method_type(&path) {
+            Some(kind) => {
+                method = Some(MethodDoc {
+                    kind: kind.as_str().to_owned(),
+                    example: p.schema.example_json(&path).map(|e| seen.scrub(&e)),
+                    path,
+                });
+            }
+            None => warnings.push(seen.scrub(&format!(
+                "`{path}` is not in the schema, so no example is given"
+            ))),
+        }
+    }
+    GrpcMethodsDoc {
+        url: seen.scrub(p.target.url()),
+        source: if p.reflection { "reflection" } else { "protos" }.to_owned(),
+        services: kept.events,
+        omitted: kept.dropped,
+        method,
+        warnings,
+    }
 }
 
 /// One message to send: a saved message by index, or JSON text.
