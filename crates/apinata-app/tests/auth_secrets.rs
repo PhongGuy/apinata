@@ -588,6 +588,7 @@ fn a_folder_run_never_takes_a_request_drafts_secret(cx: &mut TestAppContext) {
         &model,
         Command::PlanSaved {
             item: ip("f"),
+            grpc: false,
             reply,
         },
     );

@@ -542,21 +542,20 @@ fn the_results_table_names_each_requests_result(cx: &mut TestAppContext) {
 fn a_request_the_app_cannot_send_shows_as_a_muted_skip_note(cx: &mut TestAppContext) {
     http_ready(cx);
     let server = mock_server(cx, ResponseTemplate::new(200));
+    let sio = format!(
+        "info:\n  name: Say hello\n  type: socketio\n  seq: 2\n\nsocketio:\n  url: \"{}/chat\"\n  auth: inherit\n",
+        server.uri()
+    );
     let col = write_tree(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("A", &format!("{}/a", server.uri()))),
-        (
-            "hello.yml",
-            "info:\n  name: Say hello\n  type: grpc\n  seq: 2\n",
-        ),
+        ("hello.yml", &sio),
     ]);
     let s = started(cx, &col);
     run_to_end(cx, &s, ItemPath::root());
     assert_eq!(
         label(cx, &s, ("run-skipped", 0usize)).as_deref(),
-        Some(
-            "Say hello (gRPC) was skipped: gRPC requests are not run here; open it to call it, or use `apinata run`"
-        )
+        Some("Say hello (Socket.IO) was skipped: Socket.IO requests are not run")
     );
     assert!(!present(cx, s.win, ("run-load-error", 0usize)));
 }

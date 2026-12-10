@@ -207,3 +207,40 @@ fn the_app_report_matches_a_direct_core_run(cx: &mut TestAppContext) {
     };
     assert_eq!(sections(&app.to_text()), sections(&direct.to_text()));
 }
+
+#[gpui_kit::test]
+fn a_load_run_leaves_grpc_items_out(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let g = grpc_echo(cx);
+    let p = "protos/echo.proto";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (p, ECHO_PROTO),
+        ("a.yml", &request("A", &format!("{}/a", server.uri()))),
+        (
+            "g.yml",
+            &echo_item(
+                "G",
+                &g.url(false),
+                "Unary",
+                "unary",
+                p,
+                &["{\"text\":\"hi\"}"],
+            ),
+        ),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = load(cx, &ws, &root);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Iterations(2), cx);
+    });
+    start(cx, &m);
+    let LoadState::Finished(report) = finished(cx, &m) else {
+        panic!("not finished")
+    };
+    assert_eq!(report.counts.sent, 2);
+    assert_eq!(m.read_with(cx, |m, _| m.plan_requests()), 1);
+    assert!(g.seen.all().is_empty(), "the load run called the gRPC item");
+}

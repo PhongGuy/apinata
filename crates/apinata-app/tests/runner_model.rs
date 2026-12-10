@@ -182,15 +182,18 @@ fn requests_of_a_type_the_app_cannot_send_are_named_as_skipped(cx: &mut TestAppC
     let (errors, skipped) =
         m.read_with(cx, |m, _| (m.load_errors().to_vec(), m.skipped().to_vec()));
     assert!(errors.is_empty(), "{errors:?}");
+    // A gRPC file is now a run member, so only the WebSocket request is a skip.
     assert_eq!(
         skipped,
-        // A gRPC request and a WebSocket request are both runner skips, sub-folder items first,
-        // each named as the sidebar names it.
-        [
-            "Chat (WebSocket) was skipped: WebSocket requests are not run",
-            "Say hello (gRPC) was skipped: gRPC requests are not run here; open it to call it, or use `apinata run`",
-        ]
+        ["Chat (WebSocket) was skipped: WebSocket requests are not run"]
     );
+    let hello = m.read_with(cx, |m, _| {
+        m.rows()
+            .iter()
+            .find(|r| r.path == ip("hello.yml"))
+            .map(|r| matches!(&r.state, RowState::Done(x) if x.outcome == Outcome::Errored))
+    });
+    assert_eq!(hello, Some(true), "the URL-less gRPC file runs and errors");
 }
 
 #[gpui_kit::test]

@@ -155,7 +155,15 @@ fn a_run_plan_is_not_pending_and_keeps_the_cached_context(cx: &mut TestAppContex
     plan(cx, &model, "a.yml").expect("planned");
     let (reply, answer) = async_channel::bounded(1);
     let item = ip("a.yml");
-    send(cx, &model, Command::PlanSaved { item, reply });
+    send(
+        cx,
+        &model,
+        Command::PlanSaved {
+            item,
+            grpc: false,
+            reply,
+        },
+    );
     assert_eq!(
         model.read_with(cx, |m, _| m.pending()),
         0,
