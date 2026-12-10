@@ -2,7 +2,7 @@ use crate::support;
 
 use apinata_app::command::{Command, PlanError, Planned};
 use apinata_app::model::CollectionModel;
-use apinata_core::ItemPath;
+use apinata_core::{ItemPath, PlanOptions};
 use gpui_kit::{Entity, TestAppContext};
 use support::*;
 
@@ -18,7 +18,7 @@ fn plan_items(
         model,
         Command::PlanSavedItems {
             items,
-            grpc: false,
+            options: PlanOptions::new(),
             reply,
         },
     );
@@ -73,7 +73,7 @@ fn the_command_is_not_pending_work(cx: &mut TestAppContext) {
         &model,
         Command::PlanSavedItems {
             items: vec![ip("a.yml")],
-            grpc: false,
+            options: PlanOptions::new(),
             reply,
         },
     );
@@ -110,17 +110,31 @@ fn a_runner_plan_keeps_grpc_items_and_a_load_plan_skips_them(cx: &mut TestAppCon
         v
     };
     for grpc in [true, false] {
+        let options = PlanOptions::new().grpc(grpc).load_test(!grpc);
         let (reply, answer) = async_channel::bounded(1);
         let items = vec![ip("a.yml"), ip("g.yml")];
         let planned = ask(
             cx,
             &model,
-            Command::PlanSavedItems { items, grpc, reply },
+            Command::PlanSavedItems {
+                items,
+                options: options.clone(),
+                reply,
+            },
             answer,
         );
         let (reply, answer) = async_channel::bounded(1);
         let item = ItemPath::root();
-        let scoped = ask(cx, &model, Command::PlanSaved { item, grpc, reply }, answer);
+        let scoped = ask(
+            cx,
+            &model,
+            Command::PlanSaved {
+                item,
+                options,
+                reply,
+            },
+            answer,
+        );
         for p in [&planned, &scoped] {
             if grpc {
                 assert_eq!(sorted(p), ["a.yml", "g.yml"]);

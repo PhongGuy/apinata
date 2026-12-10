@@ -2610,7 +2610,8 @@ impl ApinataServer {
                 let env = environment.as_deref();
                 let ctx =
                     send::context(c, env, &no_vars, &options, store, runtime, tokens, overlay)?;
-                let plan = run::plan(c, &path, &filter, tests_only, &PlanOptions::new())?;
+                let load = PlanOptions::new().load_test(true);
+                let plan = run::plan(c, &path, &filter, tests_only, &load)?;
                 Ok((ctx, plan))
             })
             .await?;

@@ -519,12 +519,20 @@ impl Actor {
                 let _ = reply.try_send(self.grpc_prepare(&item));
                 Ok(())
             }
-            Command::PlanSaved { item, grpc, reply } => {
-                let _ = reply.try_send(self.plan_saved(&item, grpc));
+            Command::PlanSaved {
+                item,
+                options,
+                reply,
+            } => {
+                let _ = reply.try_send(self.plan_saved(&item, &options));
                 Ok(())
             }
-            Command::PlanSavedItems { items, grpc, reply } => {
-                let _ = reply.try_send(self.plan_saved_items(&items, grpc));
+            Command::PlanSavedItems {
+                items,
+                options,
+                reply,
+            } => {
+                let _ = reply.try_send(self.plan_saved_items(&items, &options));
                 Ok(())
             }
             Command::Variables { item, reply } => {
@@ -826,23 +834,27 @@ impl Actor {
     }
 
     /// A run plan for `item` from the files on disk, with a context built for this plan
-    /// alone: the actor's drafts and cached context stay as they are. `grpc` keeps gRPC items.
-    fn plan_saved(&mut self, item: &ItemPath, grpc: bool) -> Result<Planned, PlanError> {
+    /// alone: the actor's drafts and cached context stay as they are, planned under `options`.
+    fn plan_saved(&mut self, item: &ItemPath, options: &PlanOptions) -> Result<Planned, PlanError> {
         let c = self.open_saved()?;
         if c.folder(item).is_none() && c.request(item).is_none() {
             return Err(PlanError::NotFound(item.clone()));
         }
         let plan = c
-            .plan_with(&item.to_path(c.root()), &PlanOptions::new().grpc(grpc))
+            .plan_with(&item.to_path(c.root()), options)
             .map_err(|e| PlanError::Select(e.to_string()))?;
         let context = self.saved_context(&c)?;
         Ok(Planned { plan, context })
     }
 
     /// Plan a set of items from a fresh open of the saved files; stale items plan to nothing.
-    fn plan_saved_items(&mut self, items: &[ItemPath], grpc: bool) -> Result<Planned, PlanError> {
+    fn plan_saved_items(
+        &mut self,
+        items: &[ItemPath],
+        options: &PlanOptions,
+    ) -> Result<Planned, PlanError> {
         let c = self.open_saved()?;
-        let plan = c.plan_selected_with(items, &PlanOptions::new().grpc(grpc));
+        let plan = c.plan_selected_with(items, options);
         let context = self.saved_context(&c)?;
         Ok(Planned { plan, context })
     }
@@ -1066,14 +1078,22 @@ impl Actor {
                 conversion,
                 reply,
             },
-            Command::PlanSaved { item, grpc, reply } => Command::PlanSaved {
+            Command::PlanSaved {
+                item,
+                options,
+                reply,
+            } => Command::PlanSaved {
                 item: p(item),
-                grpc,
+                options,
                 reply,
             },
-            Command::PlanSavedItems { items, grpc, reply } => Command::PlanSavedItems {
+            Command::PlanSavedItems {
+                items,
+                options,
+                reply,
+            } => Command::PlanSavedItems {
                 items: items.into_iter().map(p).collect(),
-                grpc,
+                options,
                 reply,
             },
             Command::Variables { item, reply } => Command::Variables {

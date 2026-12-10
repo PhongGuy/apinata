@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadOptions, LoadReport, LoadSnapshot,
-    RunOptions, TagFilter,
+    PlanOptions, RunOptions, TagFilter,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
@@ -215,7 +215,9 @@ impl LoadModel {
         };
         let unchecked = self.workspace.read(cx).run_unchecked(&self.root);
         let target = RunTarget::Scope(self.target.clone());
-        let (sent, answer) = run_prep::send_plan(&self.workspace, &self.root, &target, false, cx);
+        // A load test leaves gRPC items out and says so in its skip notes.
+        let load = PlanOptions::new().load_test(true);
+        let (sent, answer) = run_prep::send_plan(&self.workspace, &self.root, &target, load, cx);
         if sent.is_none() {
             self.set_state(LoadState::Failed(PLAN_UNANSWERED.into()), cx);
             return true;
