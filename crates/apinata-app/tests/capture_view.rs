@@ -1,0 +1,211 @@
+//! The Capture tab: the CLI's options as inputs, start and stop, live rows, import, and a
+//! close that stops the proxy.
+
+use crate::capture_model::via_proxy;
+use crate::support;
+
+use apinata_app::capture_model::{CaptureState, ImportState};
+use apinata_app::capture_view::CaptureView;
+use apinata_app::session::{SavedPanelKind, Session};
+use apinata_app::tabs::TabKind;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use std::net::TcpStream;
+use std::time::Duration;
+use support::*;
+use wiremock::ResponseTemplate;
+
+pub(crate) fn capture_tab(cx: &mut TestAppContext, s: &Started) -> Entity<CaptureView> {
+    let tab =
+        s.ws.update(cx, |w, cx| w.open_capture(&s.root, cx))
+            .expect("a capture tab");
+    frame(cx, s.win);
+    s.shell
+        .read_with(cx, |v, cx| v.tab_area().read(cx).capture(tab).cloned())
+        .expect("a capture view")
+}
+
+fn click(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    cx.update_window(s.win, |_, w, cx| w.click(id, cx)).unwrap();
+    frame(cx, s.win);
+}
+
+fn running(cx: &mut TestAppContext, view: &Entity<CaptureView>) -> std::net::SocketAddr {
+    let m = view.read_with(cx, |v, _| v.model().clone());
+    wait_real(cx, |cx| {
+        matches!(
+            m.read_with(cx, |m, _| m.state().clone()),
+            CaptureState::Running(_)
+        )
+    });
+    match m.read_with(cx, |m, _| m.state().clone()) {
+        CaptureState::Running(addr) => addr,
+        other => panic!("not running: {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn the_tab_shows_the_cli_options_and_start(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    capture_tab(cx, &s);
+    for id in [
+        "capture-bind",
+        "capture-port",
+        "capture-allow-non-loopback",
+        "capture-upstream",
+        "capture-insecure",
+        "capture-body-bytes",
+        "capture-max-entries",
+        "capture-max-bytes",
+        "capture-start",
+    ] {
+        assert!(present(cx, s.win, id), "{id}");
+    }
+    assert!(!present(cx, s.win, "capture-stop"));
+    assert!(!present(cx, s.win, "capture-import"));
+}
+
+#[gpui_kit::test]
+fn the_inputs_write_the_settings(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    replace_input(cx, s.win, None, "capture-port", "0");
+    replace_input(cx, s.win, None, "capture-upstream", "http://127.0.0.1:9");
+    replace_input(cx, s.win, None, "capture-max-entries", "12");
+    replace_input(cx, s.win, None, "capture-body-bytes", "2MiB");
+    click(cx, &s, "capture-insecure");
+    let settings = view.read_with(cx, |v, cx| v.model().read(cx).settings().clone());
+    assert_eq!(settings.port, "0");
+    assert_eq!(settings.upstream, "http://127.0.0.1:9");
+    assert_eq!(settings.max_entries, "12");
+    assert_eq!(settings.body_bytes, "2MiB");
+    assert!(settings.insecure);
+    assert!(!settings.allow_non_loopback);
+}
+
+#[gpui_kit::test]
+fn start_watch_stop_and_import_from_the_tab(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    let m = view.read_with(cx, |v, _| v.model().clone());
+    replace_input(cx, s.win, None, "capture-port", "0");
+    click(cx, &s, "capture-start");
+    let addr = running(cx, &view);
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "capture-address"));
+    assert!(present(cx, s.win, "capture-stop"));
+    via_proxy(addr, &format!("{}/ok", server.uri()));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| m.exchanges() == 1));
+    frame(cx, s.win);
+    assert!(present(cx, s.win, ("capture-row", 0usize)));
+    click(cx, &s, "capture-stop");
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.state() == CaptureState::Stopped)
+    });
+    frame(cx, s.win);
+    replace_input(cx, s.win, None, "capture-import-folder", "captures");
+    click(cx, &s, "capture-import");
+    wait_real(cx, |cx| {
+        matches!(
+            m.read_with(cx, |m, _| m.import_state().clone()),
+            ImportState::Done { .. } | ImportState::Failed(_)
+        )
+    });
+    assert!(
+        matches!(
+            m.read_with(cx, |m, _| m.import_state().clone()),
+            ImportState::Done { .. }
+        ),
+        "{:?}",
+        m.read_with(cx, |m, _| m.import_state().clone())
+    );
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "capture-import-result"));
+    assert!(col.path().join("captures/Capture").is_dir());
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_stops_the_proxy(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    replace_input(cx, s.win, None, "capture-port", "0");
+    click(cx, &s, "capture-start");
+    let addr = running(cx, &view);
+    drop(view);
+    cx.dispatch_action(s.win, apinata_app::tab_area::CloseTab);
+    frame(cx, s.win);
+    wait_real(cx, |_| {
+        TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err()
+    });
+}
+
+#[gpui_kit::test]
+fn the_capture_tab_is_not_remembered(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    capture_tab(cx, &s);
+    let kinds = s.ws.read_with(cx, |w, _| {
+        w.tabs()
+            .entries()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>()
+    });
+    assert!(kinds.contains(&TabKind::Capture));
+    assert_eq!(SavedPanelKind::from_tab_kind(&TabKind::Capture), None);
+}
+
+#[gpui_kit::test]
+fn a_closed_capture_tab_is_not_remembered_for_reopen(cx: &mut TestAppContext) {
+    let a = open_area(cx);
+    let id =
+        a.ws.update(cx, |w, cx| w.open_capture(&a.root, cx))
+            .expect("a capture tab");
+    a.ws.update(cx, |w, cx| w.update_tabs(cx, |t| t.close(id)));
+    assert_eq!(a.ws.update(cx, |w, cx| w.reopen_tab(cx)), None);
+    assert!(a.ws.read_with(cx, |w, cx| w.closed_tabs(cx)).is_empty());
+}
+
+#[gpui_kit::test]
+fn the_session_never_records_or_restores_a_capture_tab(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let state = tempfile::tempdir().unwrap();
+    let session = session_at(cx, &state, Session::default());
+    let ws = workspace(cx, &session);
+    let root = col.path().to_path_buf();
+    ws.update(cx, |w, cx| w.open(root.clone(), cx));
+    cx.run_until_parked();
+    ws.update(cx, |w, cx| w.open_item(&root, ip("a.yml"), false, cx))
+        .expect("a request tab");
+    ws.update(cx, |w, cx| w.open_capture(&root, cx))
+        .expect("a capture tab");
+    cx.run_until_parked();
+    let saved = session_value(cx, &session);
+    let collection = saved.collections.get(&root).cloned().unwrap_or_default();
+    assert_eq!(collection.tabs, ["a.yml"], "only the request tab is saved");
+    assert!(collection.panels.is_empty(), "{:?}", collection.panels);
+
+    // A fresh window over that session brings back the request tab and nothing else.
+    let again = session_at(cx, &state, saved);
+    let ws = workspace(cx, &again);
+    ws.update(cx, |w, cx| w.open(root.clone(), cx));
+    cx.run_until_parked();
+    let kinds = ws.read_with(cx, |w, _| {
+        w.tabs()
+            .entries()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(kinds, [TabKind::Request(ip("a.yml"))]);
+}

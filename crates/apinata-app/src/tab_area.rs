@@ -22,6 +22,7 @@ use gpui_kit::{
 
 use crate::broken_view::BrokenView;
 use crate::cached_part::{Part, PartOwner, Slot};
+use crate::capture_view::CaptureView;
 use crate::changes_dialog::open_changes;
 use crate::closing;
 use crate::command::{Command, Target, TreeOp};
@@ -198,7 +199,7 @@ fn reveal_path(kind: &TabKind) -> Option<ItemPath> {
         }
         TabKind::Folder(path) | TabKind::Runner(path) => Some(path.clone()),
         TabKind::Collection => Some(ItemPath::root()),
-        TabKind::Environments | TabKind::RunSelection(_) => None,
+        TabKind::Environments | TabKind::RunSelection(_) | TabKind::Capture => None,
     }
 }
 
@@ -307,6 +308,7 @@ enum TabView {
     Runner(Entity<RunnerView>),
     Example(Entity<ExampleView>),
     Broken(Entity<BrokenView>),
+    Capture(Entity<CaptureView>),
 }
 
 impl TabView {
@@ -327,6 +329,7 @@ impl TabView {
             TabView::Runner(e) => e.clone().into(),
             TabView::Example(e) => e.clone().into(),
             TabView::Broken(e) => e.clone().into(),
+            TabView::Capture(e) => e.clone().into(),
         }
     }
 
@@ -339,6 +342,7 @@ impl TabView {
             TabView::Runner(e) => e.focus_handle(cx),
             TabView::Example(e) => e.focus_handle(cx),
             TabView::Broken(e) => e.focus_handle(cx),
+            TabView::Capture(e) => e.focus_handle(cx),
         }
     }
 }
@@ -587,6 +591,14 @@ impl TabArea {
     pub fn runner(&self, id: TabId) -> Option<&Entity<RunnerView>> {
         match self.editors.get(&id).map(|(_, v)| v)? {
             TabView::Runner(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The capture view of tab `id`, once that Capture tab has been shown.
+    pub fn capture(&self, id: TabId) -> Option<&Entity<CaptureView>> {
+        match self.editors.get(&id).map(|(_, v)| v)? {
+            TabView::Capture(e) => Some(e),
             _ => None,
         }
     }
@@ -2200,7 +2212,7 @@ impl TabArea {
         (entries.iter().zip(tab_details(entries, labels, &places)))
             .map(|(e, detail)| {
                 let whole = match &e.kind {
-                    TabKind::Collection | TabKind::Environments => true,
+                    TabKind::Collection | TabKind::Environments | TabKind::Capture => true,
                     TabKind::Runner(path) => path.is_root(),
                     TabKind::Folder(_) => return detail.or_else(|| tags.get(&e.root).cloned()),
                     _ => false,
@@ -2277,6 +2289,10 @@ impl TabArea {
                 let name = content.and_then(|c| c.collection.name.as_deref());
                 format!("Run {}", label_or_dir(name, &entry.root))
             }
+            TabKind::Capture => {
+                let name = content.and_then(|c| c.collection.name.as_deref());
+                format!("Capture {}", label_or_dir(name, &entry.root))
+            }
             TabKind::Runner(path) => {
                 let name = content
                     .and_then(|c| c.folders.get(path))
@@ -2337,6 +2353,7 @@ impl TabArea {
                 let target = target.clone();
                 TabView::Runner(cx.new(|cx| RunnerView::new(ws, root, target, cx)))
             }
+            TabKind::Capture => TabView::Capture(cx.new(|cx| CaptureView::new(ws, root, cx))),
             TabKind::RunSelection(items) => {
                 let items = items.clone();
                 TabView::Runner(cx.new(|cx| RunnerView::for_items(ws, root, items, cx)))
@@ -3097,7 +3114,8 @@ fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
         TabKind::Runner(_)
         | TabKind::RunSelection(_)
         | TabKind::Example { .. }
-        | TabKind::Broken(_) => Vec::new(),
+        | TabKind::Broken(_)
+        | TabKind::Capture => Vec::new(),
         TabKind::Environments => content
             .environments
             .iter()

@@ -2449,6 +2449,12 @@ impl Workspace {
         Some(self.update_tabs(cx, |t| t.open(&root, kind, false)))
     }
 
+    /// Opens the Capture tab of the collection at `root`, or activates it; `None` for a root that
+    /// is not open.
+    pub fn open_capture(&mut self, root: &Path, cx: &mut Context<Self>) -> Option<TabId> {
+        self.open_settings(root, TabKind::Capture, cx)
+    }
+
     /// Targets the selected collection environment, else the first, which becomes selected so
     /// the next send uses it, else a new one; stores the intent for `root` and opens its
     /// Environments tab. Never a global environment.
@@ -4585,7 +4591,7 @@ impl Workspace {
                     let earlier = |i: &ItemPath| before.is_some_and(|b| b.contains(i));
                     !items.iter().any(covered) || !items.iter().all(|i| earlier(i) || covered(i))
                 }
-                TabKind::Collection | TabKind::Environments => true,
+                TabKind::Collection | TabKind::Environments | TabKind::Capture => true,
             })
             .collect();
         // Recomputed from the new content, so a member restored by undo counts as present.
@@ -5208,7 +5214,7 @@ fn shows(content: &Content, kind: &TabKind) -> bool {
             .requests
             .get(item)
             .is_some_and(|r| *index < r.examples.len()),
-        TabKind::Collection | TabKind::Environments => true,
+        TabKind::Collection | TabKind::Environments | TabKind::Capture => true,
     }
 }
 

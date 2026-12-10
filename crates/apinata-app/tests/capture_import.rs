@@ -159,3 +159,45 @@ fn an_empty_capture_offers_no_import(cx: &mut TestAppContext) {
     );
     assert!(!col.path().join("captures").exists());
 }
+
+#[gpui_kit::test]
+fn an_import_in_flight_locks_a_second_one(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = captured_collection(&server.uri());
+    let (_state, m) = model(cx, &col);
+    let addr = start_on_free_port(cx, &m);
+    via_proxy(addr, &format!("{}/ok", server.uri()));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| m.exchanges() == 1));
+    stopped(cx, &m);
+    m.update(cx, |m, cx| m.import("captures", cx));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.import_state().clone()),
+        ImportState::Importing
+    );
+    assert!(
+        !m.read_with(cx, |m, _| m.can_import()),
+        "not while importing"
+    );
+    // A second press while the first is in flight sends nothing, so one folder is placed.
+    m.update(cx, |m, cx| m.import("captures", cx));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.import_state().clone()),
+        ImportState::Importing
+    );
+    wait_real(cx, |cx| {
+        matches!(
+            m.read_with(cx, |m, _| m.import_state().clone()),
+            ImportState::Done { .. } | ImportState::Failed(_)
+        )
+    });
+    assert_eq!(
+        m.read_with(cx, |m, _| m.import_state().clone()),
+        ImportState::Done {
+            folders: vec!["captures/Capture".into()],
+            requests: 1
+        }
+    );
+    cx.run_until_parked();
+    assert!(!col.path().join("captures/Capture 1").exists());
+}

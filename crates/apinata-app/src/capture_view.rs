@@ -1,0 +1,384 @@
+//! The Capture tab: the recording proxy's options as `apinata capture` takes them, Start and
+//! Stop, the live rows the model has masked, and importing a stopped capture into a folder.
+
+use std::path::PathBuf;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Entity, FocusHandle, Focusable, Hsla, ScrollHandle, Subscription,
+    TestSupportExt as _, Window, div,
+};
+
+use crate::capture_model::{CaptureModel, CaptureSettings, CaptureState, ImportState, RowKind};
+use crate::runner_view::{option_label, option_row, option_slot};
+use crate::style;
+use crate::ui;
+use crate::ui::LockButton as _;
+use crate::ui::SolidRing as _;
+use crate::workspace::Workspace;
+
+const NOTE: &str = "HTTPS passes through as a tunnel and is not recorded. Credentials are \
+    redacted by name (headers, query, form and JSON fields), and this collection's secret \
+    values are masked.";
+
+/// The tab's text inputs, made on first render since they need a window.
+struct CaptureInputs {
+    bind: Entity<InputState>,
+    port: Entity<InputState>,
+    upstream: Entity<InputState>,
+    body_bytes: Entity<InputState>,
+    max_entries: Entity<InputState>,
+    max_bytes: Entity<InputState>,
+    folder: Entity<InputState>,
+    _subs: [Subscription; 6],
+}
+
+/// A setting a text input writes.
+type Field = fn(&mut CaptureSettings) -> &mut String;
+
+impl CaptureInputs {
+    // Each field starts from the model's settings and writes every edit straight back.
+    fn new(
+        model: &Entity<CaptureModel>,
+        window: &mut Window,
+        cx: &mut Context<CaptureView>,
+    ) -> Self {
+        let s = model.read(cx).settings().clone();
+        let mut input = |text: &str, hint: &str| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(hint.to_owned())
+                    .default_value(text.to_owned())
+            })
+        };
+        let bind = input(&s.bind, "127.0.0.1");
+        let port = input(&s.port, "8888");
+        let upstream = input(&s.upstream, "Blank runs a forward proxy");
+        let body_bytes = input(&s.body_bytes, "1MiB");
+        let max_entries = input(&s.max_entries, "5000");
+        let max_bytes = input(&s.max_bytes, "64MiB");
+        let folder = input("captures", "Blank imports into the collection root");
+        let mut watch = |input: &Entity<InputState>, field: Field| {
+            let model = model.clone();
+            cx.subscribe_in(input, window, move |_, input, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    model.update(cx, |m, cx| {
+                        let mut settings = m.settings().clone();
+                        *field(&mut settings) = text;
+                        m.set_settings(settings, cx);
+                    });
+                }
+            })
+        };
+        let subs = [
+            watch(&bind, |s| &mut s.bind),
+            watch(&port, |s| &mut s.port),
+            watch(&upstream, |s| &mut s.upstream),
+            watch(&body_bytes, |s| &mut s.body_bytes),
+            watch(&max_entries, |s| &mut s.max_entries),
+            watch(&max_bytes, |s| &mut s.max_bytes),
+        ];
+        CaptureInputs {
+            bind,
+            port,
+            upstream,
+            body_bytes,
+            max_entries,
+            max_bytes,
+            folder,
+            _subs: subs,
+        }
+    }
+}
+
+/// A Capture tab over one collection. It owns its model, so closing the tab drops the model
+/// and its handle, which stops the proxy.
+pub struct CaptureView {
+    model: Entity<CaptureModel>,
+    inputs: Option<CaptureInputs>,
+    focus: FocusHandle,
+    rows_scroll: ScrollHandle,
+    // The upstream the latest Start ran with, for the how-to line while it runs.
+    started_upstream: String,
+    _observer: Subscription,
+}
+
+impl CaptureView {
+    /// An idle capture for the collection at `root`.
+    pub fn new(workspace: Entity<Workspace>, root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let model = cx.new(|_| CaptureModel::new(workspace, root));
+        let observer = cx.observe(&model, |_, _, cx| cx.notify());
+        CaptureView {
+            model,
+            inputs: None,
+            focus: cx.focus_handle().tab_stop(true),
+            rows_scroll: ScrollHandle::new(),
+            started_upstream: String::new(),
+            _observer: observer,
+        }
+    }
+
+    /// The capture this tab runs.
+    pub fn model(&self) -> &Entity<CaptureModel> {
+        &self.model
+    }
+
+    // Start in Idle, Stopped and Failed; Stop while starting or running.
+    fn action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.clone();
+        match self.model.read(cx).state() {
+            CaptureState::Starting | CaptureState::Running(_) => Button::new("capture-stop")
+                .solid_ring(cx)
+                .min_w(style::SEND_SLOT_WIDTH)
+                .label("Stop")
+                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.stop(cx)))
+                .into_any_element(),
+            CaptureState::Stopping => Button::new("capture-stopping")
+                .solid_ring(cx)
+                .min_w(style::SEND_SLOT_WIDTH)
+                .label("Stopping\u{2026}")
+                .lock(true, cx)
+                .into_any_element(),
+            _ => {
+                let view = cx.entity().downgrade();
+                Button::new("capture-start")
+                    .solid_ring(cx)
+                    .primary()
+                    .min_w(style::SEND_SLOT_WIDTH)
+                    .label("Start capture")
+                    .on_click(move |_, _, cx| {
+                        let upstream = model.read(cx).settings().upstream.trim().to_owned();
+                        let _ = view.update(cx, |v, _| v.started_upstream = upstream);
+                        model.update(cx, |m, cx| m.start(cx));
+                    })
+                    .into_any_element()
+            }
+        }
+    }
+
+    // The checkboxes write their setting into the model.
+    fn switch(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        field: fn(&mut CaptureSettings) -> &mut bool,
+    ) -> impl IntoElement + use<> {
+        let model = self.model.clone();
+        ui::checkbox(id, checked)
+            .label(label)
+            .on_click(move |on: &bool, _, cx| {
+                let on = *on;
+                model.update(cx, |m, cx| {
+                    let mut settings = m.settings().clone();
+                    *field(&mut settings) = on;
+                    m.set_settings(settings, cx);
+                });
+            })
+    }
+}
+
+/// The how-to line under the address, worded as the CLI prints it.
+fn how_to(addr: &str, upstream: &str) -> String {
+    if upstream.is_empty() {
+        format!(
+            "Set {addr} as the client's HTTP proxy. HTTPS passes through as a tunnel and is not recorded; to record an HTTPS API, set an upstream https://<host> and point the client at this address."
+        )
+    } else {
+        format!("Point the client's base URL at {addr}; requests go to {upstream}.")
+    }
+}
+
+fn import_text(state: &ImportState) -> Option<String> {
+    match state {
+        ImportState::Done { folders, requests } => Some(format!(
+            "Imported {requests} request(s) into {}",
+            folders.join(", ")
+        )),
+        ImportState::Failed(why) => Some(why.clone()),
+        _ => None,
+    }
+}
+
+// A wrapped line of text, findable by `id`, in `color` or the default text color.
+fn line(id: &'static str, text: String, color: Option<Hsla>) -> impl IntoElement + Styled {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(text.clone())
+        .whitespace_normal()
+        .when_some(color, |d, c| d.text_color(c))
+        .child(text)
+}
+
+impl Focusable for CaptureView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for CaptureView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.inputs.is_none() {
+            self.inputs = Some(CaptureInputs::new(&self.model, window, cx));
+        }
+        let action = self.action(cx);
+        let m = self.model.read(cx);
+        let settings = m.settings().clone();
+        let allow = self.switch(
+            "capture-allow-non-loopback",
+            "Allow non-loopback",
+            settings.allow_non_loopback,
+            |s| &mut s.allow_non_loopback,
+        );
+        let insecure = self.switch(
+            "capture-insecure",
+            "Skip upstream certificate checks",
+            settings.insecure,
+            |s| &mut s.insecure,
+        );
+        let Some(inputs) = self.inputs.as_ref() else {
+            return div().into_any_element();
+        };
+        let field = |state: &Entity<InputState>, id: &'static str| {
+            ui::padded_input(
+                Input::new(state)
+                    .id(id)
+                    .w(style::FORM_INPUT_WIDTH)
+                    .bg(ui::field_fill(false, cx)),
+                state,
+            )
+        };
+        let theme = cx.theme();
+        let (danger, muted) = (theme.danger, theme.muted_foreground);
+        let status = match m.state() {
+            CaptureState::Running(addr) => {
+                let addr = format!("http://{addr}");
+                let text = format!(
+                    "Capturing on {addr}. {}",
+                    how_to(&addr, &self.started_upstream)
+                );
+                Some(line("capture-address", text, None))
+            }
+            CaptureState::Failed(why) => Some(line("capture-error", why.clone(), Some(danger))),
+            _ => None,
+        };
+        let rows = (m.rows().iter().enumerate()).map(|(i, row)| {
+            let color = match row.kind {
+                RowKind::Exchange => None,
+                RowKind::Tunnel => Some(muted),
+                RowKind::Failed | RowKind::Refused => Some(danger),
+                RowKind::Warning => Some(theme.warning),
+            };
+            div()
+                .id(("capture-row", i))
+                .test_support()
+                .aria_label(row.text.clone())
+                .whitespace_normal()
+                .when_some(color, |d, c| d.text_color(c))
+                .child(row.text.clone())
+        });
+        let import = m.can_import().then(|| {
+            let (model, folder) = (self.model.clone(), inputs.folder.clone());
+            option_row()
+                .child(option_slot(
+                    Some(option_label(
+                        "capture-import-folder-label",
+                        "Into folder",
+                        cx,
+                    )),
+                    field(&inputs.folder, "capture-import-folder"),
+                ))
+                .child(
+                    Button::new("capture-import")
+                        .solid_ring(cx)
+                        .label("Import into the collection")
+                        .on_click(move |_, _, cx| {
+                            let into = folder.read(cx).value().to_string();
+                            model.update(cx, |m, cx| m.import(&into, cx));
+                        }),
+                )
+        });
+        let result = import_text(m.import_state()).map(|text| {
+            let failed = matches!(m.import_state(), ImportState::Failed(_));
+            line("capture-import-result", text, failed.then_some(danger))
+        });
+        v_flex()
+            .id("capture")
+            .test_support()
+            .track_focus(&self.focus)
+            .size_full()
+            .p(style::PANE_INSET)
+            .pl(style::tab_content_inset(window))
+            .pt(style::tab_content_inset(window))
+            .gap_2()
+            .child(h_flex().w_full().flex_none().justify_end().child(action))
+            .child(
+                option_row()
+                    .child(option_slot(
+                        Some(option_label("capture-bind-label", "Listen address", cx)),
+                        field(&inputs.bind, "capture-bind"),
+                    ))
+                    .child(option_slot(
+                        Some(option_label("capture-port-label", "Port", cx)),
+                        field(&inputs.port, "capture-port"),
+                    ))
+                    .child(allow),
+            )
+            .child(
+                option_row()
+                    .child(option_slot(
+                        Some(option_label("capture-upstream-label", "Upstream", cx)),
+                        field(&inputs.upstream, "capture-upstream"),
+                    ))
+                    .child(insecure),
+            )
+            .child(
+                option_row()
+                    .child(option_slot(
+                        Some(option_label("capture-body-bytes-label", "Body limit", cx)),
+                        field(&inputs.body_bytes, "capture-body-bytes"),
+                    ))
+                    .child(option_slot(
+                        Some(option_label(
+                            "capture-max-entries-label",
+                            "Most exchanges",
+                            cx,
+                        )),
+                        field(&inputs.max_entries, "capture-max-entries"),
+                    ))
+                    .child(option_slot(
+                        Some(option_label("capture-max-bytes-label", "Most bytes", cx)),
+                        field(&inputs.max_bytes, "capture-max-bytes"),
+                    )),
+            )
+            .child(
+                line("capture-note", NOTE.to_owned(), Some(muted))
+                    .flex_none()
+                    .text_size(style::TEXT_SMALL),
+            )
+            .children(status)
+            .children(import)
+            .children(result)
+            .child(
+                v_flex()
+                    .id("capture-rows")
+                    .test_support()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .pr(style::SCROLLBAR_GUTTER)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.rows_scroll)
+                    .gap_1()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(theme.mono_font_size)
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}

@@ -428,9 +428,12 @@ impl CaptureModel {
         }
     }
 
-    /// Stopped, with a recording that holds at least one exchange.
+    /// Stopped, with a recording that holds at least one exchange, and no import in flight.
     pub fn can_import(&self) -> bool {
-        self.state == CaptureState::Stopped && self.exchanges > 0 && self.har.is_some()
+        self.state == CaptureState::Stopped
+            && self.exchanges > 0
+            && self.har.is_some()
+            && self.import != ImportState::Importing
     }
 
     /// Where importing stands.
@@ -441,8 +444,11 @@ impl CaptureModel {
     /// Sends the kept HAR to the actor for `into`, a `/`-separated folder path (blank or `/`
     /// alone is the root; outer `/` and spaces trimmed). Without `can_import`: Failed "Stop the
     /// capture first" while one runs, else "Nothing was recorded to import". A new `start`
-    /// resets it to Idle.
+    /// resets it to Idle. A call while an import is in flight does nothing.
     pub fn import(&mut self, into: &str, cx: &mut Context<Self>) {
+        if self.import == ImportState::Importing {
+            return;
+        }
         let har = match (&self.har, self.can_import()) {
             (Some(har), true) => Arc::clone(har),
             _ => {
