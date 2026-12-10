@@ -892,7 +892,7 @@ fn the_toolchain_action_is_pinned_to_a_master_commit_named_by_its_tag() {
         {
             assert!(
                 line.trim_end().ends_with(
-                    "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1"
+                    "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1"
                 ),
                 "{name}: {line}"
             );
