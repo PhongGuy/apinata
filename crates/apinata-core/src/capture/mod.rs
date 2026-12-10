@@ -294,12 +294,13 @@ impl CaptureHandle {
         self.shared.recorder.har()
     }
 
-    /// Aborts the tunnels, the autosave and the accept task, and waits for the task to end.
+    /// Aborts the timer, the tunnels, the autosave and the accept task, waits for the timer and
+    /// the accept task to end, and only then unlists the port, so it is never unlisted while open.
     async fn halt(&mut self) {
         if let Some(timer) = self.timer.take() {
             timer.abort();
+            let _ = timer.await;
         }
-        self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -308,6 +309,7 @@ impl CaptureHandle {
             task.abort();
             let _ = task.await;
         }
+        self.shared.release_listener();
     }
 }
 
@@ -377,7 +379,8 @@ pub async fn start(
 }
 
 /// Waits out the time limit, then ends the capture as `stop` does but keeps the recording, and
-/// reports `Expired`. `stop` and drop abort this task, so a stopped capture never expires.
+/// reports `Expired`. The port is unlisted only once the accept task, which owns the listener,
+/// has been dropped. `stop` and drop abort this task, so a stopped capture never expires.
 async fn expire_after(
     limit: Duration,
     shared: Arc<server::Shared>,
@@ -385,12 +388,20 @@ async fn expire_after(
     autosave: Option<tokio::task::AbortHandle>,
 ) {
     tokio::time::sleep(limit).await;
-    shared.release_listener();
     shared.abort_tunnels();
     if let Some(save) = autosave {
         save.abort();
     }
     accept.abort();
+    // Abort only schedules the cancellation; give the runtime up to five seconds to drop it. A
+    // listener still open then keeps its listing, failing closed, until `stop` or drop.
+    for _ in 0..5000 {
+        if accept.is_finished() {
+            shared.release_listener();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     (shared.events)(CaptureEvent::Expired);
 }
 

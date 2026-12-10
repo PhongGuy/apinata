@@ -123,7 +123,7 @@ async fn a_listed_reverse_upstream_is_relayed() {
 #[tokio::test]
 async fn the_time_limit_stops_the_proxy_once_and_keeps_the_recording() {
     let server = upstream().await;
-    let r = run(CaptureOptions::new().time_limit(Duration::from_secs(1))).await;
+    let r = run(CaptureOptions::new().time_limit(Duration::from_secs(2))).await;
     let addr = r.addr();
     proxied(&r)
         .get(format!("{}/x", server.uri()))
@@ -180,4 +180,41 @@ async fn exchanges_are_readable_while_running() {
     let got = r.handle.exchanges();
     assert_eq!(got.len(), 1);
     assert!(!got[0].url.contains("abc"), "redacted: {}", got[0].url);
+}
+
+#[tokio::test]
+async fn the_listener_is_closed_before_expired_is_reported() {
+    // The callback probes the port as Expired arrives, so a listener still open while its
+    // registration is already gone shows up as a successful connect.
+    let bound = std::sync::Arc::new(std::sync::OnceLock::<std::net::SocketAddr>::new());
+    let probed = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+    let (b, p) = (
+        std::sync::Arc::clone(&bound),
+        std::sync::Arc::clone(&probed),
+    );
+    let handle = capture::start(
+        CaptureOptions::new()
+            .port(0)
+            .time_limit(Duration::from_secs(1)),
+        move |e| {
+            if matches!(e, CaptureEvent::Expired) {
+                let addr = *b.get().expect("bound before expiry");
+                *p.lock().unwrap() = Some(std::net::TcpStream::connect(addr).is_ok());
+            }
+        },
+    )
+    .await
+    .expect("starts");
+    bound.set(handle.addr()).unwrap();
+    for _ in 0..500 {
+        if probed.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *probed.lock().unwrap(),
+        Some(false),
+        "listener open at Expired"
+    );
 }
