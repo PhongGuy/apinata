@@ -22,7 +22,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, Div, Entity, FocusHandle, Focusable, PathPromptOptions, Rems,
+    Action, AnyElement, App, Div, Entity, FocusHandle, Focusable, Hsla, PathPromptOptions, Rems,
     ScrollHandle, Subscription, TestSupportExt, Window, div, px, rems,
 };
 
@@ -544,6 +544,19 @@ pub fn row_time(r: &RequestResult) -> Option<String> {
         return Some(body_text::format_time(g.duration));
     }
     (r.response.as_ref()).map(|resp| body_text::format_time(resp.response_time()))
+}
+
+// The Status cell's colour: a gRPC call is OK or not, a reply is coloured by its code class.
+fn status_colour(r: &RequestResult, cx: &App) -> Option<Hsla> {
+    if let Some(g) = &r.grpc {
+        let tone = if g.status == Some(0) {
+            ui::Tone::Success
+        } else {
+            ui::Tone::Danger
+        };
+        return Some(tone.colour(cx));
+    }
+    (r.response.as_ref()).map(|resp| ui::status_class(resp.status()).color(cx))
 }
 
 /// A gRPC row's `N sent, M received` line; `None` for every other row.
@@ -1747,26 +1760,27 @@ impl Render for RunnerView {
             let view = view.clone();
             let name = format!("{} {}", row.method.to_ascii_uppercase(), row.name);
             // The reason sits on its own line so a long one wraps instead of widening the row.
-            let (reason, checks, warning, response) = match &row.state {
+            let (reason, checks, counts, warning, status, time, colour) = match &row.state {
                 RowState::Done(r) => (
                     failure_reason(r, env.as_deref()),
                     row_checks(r),
+                    row_counts(r),
                     row_warning(r),
-                    r.response.as_ref(),
+                    row_status(r),
+                    row_time(r),
+                    status_colour(r, cx),
                 ),
-                _ => (None, None, None, None),
+                _ => (None, None, None, None, None, None, None),
             };
-            let status = response.map(|resp| {
-                let code = resp.status();
+            let status = status.map(|text| {
                 cell(col)
                     .id(("run-status", ix))
                     .test_support()
-                    .aria_label(code.to_string())
-                    .text_color(ui::status_class(code).color(cx))
-                    .child(code.to_string())
+                    .aria_label(text.clone())
+                    .when_some(colour, |d, c| d.text_color(c))
+                    .child(text)
             });
-            let time = response.map(|resp| {
-                let text = body_text::format_time(resp.response_time());
+            let time = time.map(|text| {
                 cell(col)
                     .id(("run-time", ix))
                     .test_support()
@@ -1828,6 +1842,7 @@ impl Render for RunnerView {
                             [
                                 ("run-reason", reason),
                                 ("run-checks", checks),
+                                ("run-counts", counts),
                                 ("run-warning", warning),
                             ]
                             .into_iter()
