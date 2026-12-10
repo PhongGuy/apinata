@@ -33,6 +33,58 @@ pub struct Placed {
     pub requests: usize,
 }
 
+/// Why [`place_bundles`] stopped. Bundles placed before the failing one stay.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum PlaceError {
+    /// The `into` folder cannot be used or made ([`ensure_folder`]'s error).
+    #[error("{0}")]
+    Into(ImportError),
+    /// A bundle's own folder could not be created inside `into`.
+    #[error("{0}")]
+    Folder(TreeError),
+    /// A bundle's items could not be written; that bundle's folder was removed.
+    #[error("cannot write the imported items: {0}")]
+    Items(ImportError),
+}
+
+/// Each bundle as a new folder named after its collection (made unique) inside `into`, created
+/// where missing, through [`place_items`]; the collection is reloaded whether or not it succeeds.
+pub fn place_bundles(
+    collection: &mut Collection,
+    into: &[String],
+    bundles: &[ImportBundle],
+    secrets: &dyn SecretStore,
+) -> Result<Vec<Placed>, PlaceError> {
+    let outcome = place_each(collection, into, bundles, secrets);
+    // Even a failed import may have left files behind that the tree should show or drop.
+    collection.reload();
+    outcome
+}
+
+fn place_each(
+    collection: &mut Collection,
+    into: &[String],
+    bundles: &[ImportBundle],
+    secrets: &dyn SecretStore,
+) -> Result<Vec<Placed>, PlaceError> {
+    let into = ensure_folder(collection, into).map_err(PlaceError::Into)?;
+    let mut placed = Vec::with_capacity(bundles.len());
+    for bundle in bundles {
+        let folder = collection
+            .create_folder(&into, &bundle.collection.name)
+            .map_err(PlaceError::Folder)?;
+        match place_items(collection, &folder, bundle, secrets) {
+            Ok(one) => placed.push(one),
+            Err(e) => {
+                let _ = fs::remove_dir_all(collection.root().join(folder.as_str()));
+                return Err(PlaceError::Items(e));
+            }
+        }
+    }
+    Ok(placed)
+}
+
 /// The folder at `segments` under the root, created where missing. Fails with
 /// [`ImportError::Folder`] when a name is invalid, passes through a symlink, is a file, or the
 /// result resolves outside the collection.

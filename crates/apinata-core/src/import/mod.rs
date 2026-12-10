@@ -35,7 +35,7 @@ pub use format::{
     ParsedRequest, RequestFormat, parse_collection, parse_collections, parse_environment,
     parse_environments, parse_request,
 };
-pub use place::{Placed, ensure_folder, place_items};
+pub use place::{PlaceError, Placed, ensure_folder, place_bundles, place_items};
 pub use postman::{parse_postman, parse_postman_environment};
 pub use postman_export::{
     ExportError, PostmanExport, looks_like_postman_export, parse_postman_export,

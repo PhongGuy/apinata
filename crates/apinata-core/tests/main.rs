@@ -342,6 +342,7 @@ mod import_openapi_servers;
 mod import_openapi_structure;
 mod import_parity;
 mod import_place;
+mod import_place_bundles;
 mod import_place_root;
 mod import_plain_words;
 mod import_postman;
