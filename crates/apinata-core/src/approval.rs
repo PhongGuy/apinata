@@ -30,6 +30,9 @@ fn cap_display(text: &str) -> String {
 /// How long a capture request stays pending before it is hidden and pruned.
 pub const CAPTURE_REQUEST_TTL: Duration = Duration::from_secs(3600);
 
+/// How long a granted capture stays available for the agent to start before it expires.
+pub const CAPTURE_GRANT_TTL: Duration = Duration::from_secs(600);
+
 /// Most hosts one capture may be limited to.
 const CAPTURE_MAX_HOSTS: usize = 16;
 
@@ -209,6 +212,19 @@ struct CaptureApprovalFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upstream: Option<String>,
     requested_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureGrantFile {
+    version: u32,
+    kind: String,
+    collection: String,
+    hosts: Vec<String>,
+    minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upstream: Option<String>,
+    granted_at: String,
 }
 
 /// Any kind of pending entry, so pruning and removal walk them all.
@@ -448,6 +464,97 @@ impl ApprovalInbox {
         remove_file(&approval.file)
     }
 
+    /// Writes `<dir>/grants/<entry name>` (version 3, kind `capture-grant`, the approval's
+    /// collection, hosts, minutes, upstream and the grant time), then removes the entry.
+    pub fn grant_capture(&self, approval: &CaptureApproval) -> Result<(), TrustError> {
+        let grant = self
+            .grant_path(&approval.file)
+            .ok_or_else(|| io_error(&approval.file, "not an approval entry file name"))?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let file = CaptureGrantFile {
+            version: 3,
+            kind: "capture-grant".to_owned(),
+            collection: approval.collection.to_string_lossy().into_owned(),
+            hosts: approval.request.hosts.clone(),
+            minutes: approval.request.minutes,
+            upstream: approval.request.upstream.clone(),
+            granted_at: rfc3339(now.as_secs()),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| io_error(&grant, e))?;
+        bytes.push(b'\n');
+        write_atomic(&grant, &bytes)?;
+        remove_file(&approval.file)?;
+        Ok(())
+    }
+
+    /// True once: a grant for `entry`'s file name that parses, matches `collection` and `req`
+    /// exactly and is younger than [`CAPTURE_GRANT_TTL`] by mtime, deleted by this call.
+    /// Anything else, including losing a race to another taker, is false.
+    pub fn take_capture_grant(
+        &self,
+        entry: &Path,
+        collection: &Path,
+        req: &CaptureRequest,
+    ) -> Result<bool, TrustError> {
+        let Some(grant) = self.grant_path(entry) else {
+            return Ok(false);
+        };
+        // Only a fresh regular file counts; a missing, linked or aged one is no grant.
+        let fresh = fs::symlink_metadata(&grant)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .and_then(|_| file_age(&grant))
+            .is_some_and(|age| age <= CAPTURE_GRANT_TTL);
+        if !fresh {
+            return Ok(false);
+        }
+        let Some(file) = fs::read_to_string(&grant)
+            .ok()
+            .and_then(|text| serde_json::from_str::<CaptureGrantFile>(&text).ok())
+        else {
+            return Ok(false);
+        };
+        let matches = file.version == 3
+            && file.kind == "capture-grant"
+            && file.collection == canonical(collection).to_string_lossy()
+            && file.hosts == req.hosts
+            && file.minutes == req.minutes
+            && file.upstream == req.upstream;
+        // Validation comes before deletion, and only this call's own delete makes it the
+        // winner, so of two racing takers at most one sees true.
+        Ok(matches && remove_file(&grant)?)
+    }
+
+    /// Where the grant for the entry file `entry` lives: its file name under `grants/`, or
+    /// `None` when that name is not an entry name.
+    fn grant_path(&self, entry: &Path) -> Option<PathBuf> {
+        let name = entry.file_name()?.to_str()?;
+        (!name.starts_with('.') && name.ends_with(".json"))
+            .then(|| self.dir.join("grants").join(name))
+    }
+
+    /// Delete grant files older than [`CAPTURE_GRANT_TTL`], parsable or not, returning how
+    /// many. Dot-files are left to the atomic writer that owns them.
+    fn prune_grants(&self) -> Result<usize, TrustError> {
+        let dir = self.dir.join("grants");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(io_error(&dir, e)),
+        };
+        let mut removed = 0;
+        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(".");
+            let stale = file_age(&path).is_some_and(|age| age > CAPTURE_GRANT_TTL);
+            if !name.starts_with('.') && path.is_file() && stale && remove_file(&path)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Write the entry `build` makes from the filing time to a new `<pid>-<unix-nanos>.json`.
     fn write_entry<T: Serialize>(
         &self,
@@ -558,13 +665,15 @@ impl ApprovalInbox {
     }
 
     /// Delete pending requests whose file was last modified more than `older_than` ago, and
-    /// capture requests past [`CAPTURE_REQUEST_TTL`], returning how many. Age is the mtime,
-    /// so a hand-edited stamp cannot keep a file alive.
+    /// capture requests past [`CAPTURE_REQUEST_TTL`] and capture grants past
+    /// [`CAPTURE_GRANT_TTL`], returning how many. Age is the mtime, so a hand-edited stamp
+    /// cannot keep a file alive.
     pub fn prune(&self, older_than: Duration) -> Result<usize, TrustError> {
-        self.remove_where(|e| {
+        let entries = self.remove_where(|e| {
             file_age(e.file()).is_some_and(|age| age > older_than)
                 || matches!(e, Entry::Capture(a) if is_stale(&a.file))
-        })
+        })?;
+        Ok(entries + self.prune_grants()?)
     }
 
     /// Delete the pending requests of every kind that `doomed` picks. A file already gone was

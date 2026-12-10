@@ -1,7 +1,8 @@
 //! Version 3 capture requests and their one-shot grants in the approval inbox.
 
 use apinata_core::{
-    ApprovalInbox, CAPTURE_REQUEST_TTL, CaptureRequest, Filing, TrustError, TrustStore,
+    ApprovalInbox, CAPTURE_GRANT_TTL, CAPTURE_REQUEST_TTL, CaptureRequest, Filing, TrustError,
+    TrustStore,
 };
 use std::fs;
 use std::time::{Duration, SystemTime};
@@ -254,4 +255,110 @@ fn remove_and_prune_cover_capture_entries() {
         1,
         "past the TTL"
     );
+}
+
+fn granted(f: &Fixture) -> std::path::PathBuf {
+    let entry = written(
+        f.inbox
+            .request_capture(&f.store, f.coll.path(), &req())
+            .unwrap(),
+    );
+    let approval = f.inbox.pending_captures().unwrap().remove(0);
+    f.inbox.grant_capture(&approval).unwrap();
+    assert!(!entry.exists(), "granting removes the request");
+    entry
+}
+
+#[test]
+fn a_grant_is_taken_exactly_once() {
+    let f = fixture();
+    let entry = granted(&f);
+    assert!(
+        f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap()
+    );
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_grant_never_matches_other_arguments_collections_or_entries() {
+    let f = fixture();
+    let entry = granted(&f);
+    let other = CaptureRequest::new(&["api.example.com"], 10, None).unwrap();
+    let elsewhere = TempDir::new().unwrap();
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &other)
+            .unwrap()
+    );
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, elsewhere.path(), &req())
+            .unwrap()
+    );
+    assert!(
+        !f.inbox
+            .take_capture_grant(&f.inbox.dir().join("1-1.json"), f.coll.path(), &req())
+            .unwrap()
+    );
+    assert!(
+        f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap(),
+        "still there for the right call"
+    );
+}
+
+#[test]
+fn a_stale_or_extended_grant_is_refused() {
+    let f = fixture();
+    let entry = granted(&f);
+    let grant = f
+        .inbox
+        .dir()
+        .join("grants")
+        .join(entry.file_name().unwrap());
+    age(&grant, CAPTURE_GRANT_TTL + Duration::from_secs(1));
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap()
+    );
+
+    let entry = granted(&f);
+    let grant = f
+        .inbox
+        .dir()
+        .join("grants")
+        .join(entry.file_name().unwrap());
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&grant).unwrap()).unwrap();
+    json["extra"] = serde_json::json!(true);
+    fs::write(&grant, json.to_string()).unwrap();
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap()
+    );
+}
+
+#[test]
+fn grants_are_never_read_as_requests_and_prune_drops_stale_ones() {
+    let f = fixture();
+    let entry = granted(&f);
+    assert!(f.inbox.pending_captures().unwrap().is_empty());
+    assert!(f.inbox.pending().unwrap().is_empty());
+    let grant = f
+        .inbox
+        .dir()
+        .join("grants")
+        .join(entry.file_name().unwrap());
+    age(&grant, CAPTURE_GRANT_TTL + Duration::from_secs(1));
+    assert_eq!(f.inbox.prune(Duration::from_secs(7 * 86_400)).unwrap(), 1);
+    assert!(!grant.exists());
 }
