@@ -69,6 +69,7 @@ pub struct CaptureOptions {
     max_entries: usize,
     max_bytes: usize,
     autosave: Option<PathBuf>,
+    allow_hosts: Option<Vec<String>>,
 }
 
 impl Default for CaptureOptions {
@@ -91,6 +92,7 @@ impl CaptureOptions {
             max_entries: 5000,
             max_bytes: 64 * 1024 * 1024,
             autosave: None,
+            allow_hosts: None,
         }
     }
 
@@ -147,6 +149,13 @@ impl CaptureOptions {
     /// is private and replaced atomically.
     pub fn autosave(mut self, path: impl Into<PathBuf>) -> Self {
         self.autosave = Some(path.into());
+        self
+    }
+
+    /// Only these hosts may be reached (compared after `normalize_host`, any port); unset means
+    /// no limit, empty refuses every target. Entries must pass `trust::normalize_bare_host`.
+    pub fn allow_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.allow_hosts = Some(hosts);
         self
     }
 }
@@ -220,6 +229,9 @@ pub enum CaptureError {
     /// The reverse-proxy upstream is not a usable URL.
     #[error("{0}")]
     BadUpstream(String),
+    /// An approved-host entry is not a bare host, or the reverse upstream is not on the list.
+    #[error("{0}")]
+    BadHosts(String),
     /// The HAR file could not be written.
     #[error("{0}")]
     Write(String),
@@ -288,7 +300,7 @@ impl Drop for CaptureHandle {
 /// Binds the listener and starts proxying; `on_event` hears every [`CaptureEvent`].
 ///
 /// The loopback guard runs before anything else. Fails with [`CaptureError::NonLoopbackBind`],
-/// [`CaptureError::Bind`] or [`CaptureError::BadUpstream`].
+/// [`CaptureError::Bind`], [`CaptureError::BadUpstream`] or [`CaptureError::BadHosts`].
 pub async fn start(
     options: CaptureOptions,
     on_event: impl Fn(CaptureEvent) + Send + Sync + 'static,

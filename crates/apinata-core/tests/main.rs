@@ -67,6 +67,7 @@ mod auth_modes_edit;
 mod body_filter;
 mod capture_guard;
 mod capture_har;
+mod capture_limits;
 mod capture_proxy;
 mod capture_record;
 mod capture_size;
