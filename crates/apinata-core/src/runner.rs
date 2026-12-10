@@ -3,6 +3,7 @@
 use crate::assertion::{AssertionOutcome, Verdict, evaluate, evaluate_scripted};
 use crate::cancel::CancelHandle;
 use crate::collection::{Collection, Folder};
+use crate::connect_hint::ReachFailure;
 use crate::context::VarContext;
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::error::{FileError, ResolveError, UndefinedHint};
@@ -909,6 +910,8 @@ pub enum RunError {
     Grpc {
         /// Why, with the call's sensitive values masked.
         message: String,
+        /// The short line when the server could not be reached, masked as `message` is.
+        reach: Option<ReachFailure>,
     },
 }
 
@@ -930,6 +933,16 @@ impl RunError {
                 Some("pass --allow-outside-files to read files outside the collection".to_owned())
             }
             RunError::Resolve(e) | RunError::OAuth2(OAuth2Error::Resolve(e)) => e.cli_hint(),
+            _ => None,
+        }
+    }
+
+    /// The short `Couldn't reach host:port: reason` line when the request never reached its
+    /// server; `None` for every other error. Its server text is unredacted for an HTTP send.
+    pub fn reach_failure(&self) -> Option<ReachFailure> {
+        match self {
+            RunError::Exec(e) => e.reach_failure(),
+            RunError::Grpc { reach, .. } => reach.clone(),
             _ => None,
         }
     }
@@ -962,9 +975,10 @@ impl fmt::Debug for RunError {
                 .debug_struct("Subscription")
                 .field("message_len", &message.len())
                 .finish(),
-            RunError::Grpc { message } => f
+            RunError::Grpc { message, reach } => f
                 .debug_struct("Grpc")
                 .field("message_len", &message.len())
+                .field("reach", reach)
                 .finish(),
         }
     }
@@ -2021,7 +2035,10 @@ async fn send_grpc(
     } else {
         let message =
             (session.last_error()).unwrap_or_else(|| "the call ended without a status".to_owned());
-        result.error = Some(RunError::Grpc { message });
+        result.error = Some(RunError::Grpc {
+            message,
+            reach: None,
+        });
     }
     result
 }
@@ -2076,6 +2093,7 @@ async fn start_grpc(
         crate::GrpcSchemaError::Refused(e) => RunError::Exec(e),
         e => RunError::Grpc {
             message: mask.redact(&e.to_string()),
+            reach: (e.reach_failure().cloned()).map(|r| r.masked(|text| mask.redact(text))),
         },
     };
     let source =
@@ -2089,13 +2107,17 @@ async fn start_grpc(
     let method = request.grpc_method();
     let Some(kind) = schema.method_type(&method) else {
         let message = GrpcError::UnknownMethod { method }.to_string();
-        return Err(Some(RunError::Grpc { message }));
+        return Err(Some(RunError::Grpc {
+            message,
+            reach: None,
+        }));
     };
     let chosen = default_grpc_messages(request, kind);
     if chosen.is_empty() {
         return Err(Some(RunError::Grpc {
             message: "this request has no messages to send (blank saved messages are skipped)"
                 .to_owned(),
+            reach: None,
         }));
     }
     // The call target is judged again: its metadata may differ from the connection's.
@@ -2167,6 +2189,7 @@ fn grpc_error(e: GrpcError, mask: &Redactor) -> RunError {
         GrpcError::OAuth2(e) => RunError::OAuth2(e),
         e => RunError::Grpc {
             message: mask.redact(&e.to_string()),
+            reach: None,
         },
     }
 }

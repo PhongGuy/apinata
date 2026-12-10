@@ -6,7 +6,8 @@ use crate::support;
 use std::sync::Arc;
 
 use apinata_app::response_pane::ResponsePane;
-use apinata_app::runner_model::RunState;
+use apinata_app::runner_model::{RowState, RunState};
+use apinata_app::runner_view::failure_detail;
 use apinata_core::ItemPath;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
@@ -86,7 +87,14 @@ fn a_runner_row_redacts_a_secret_host(cx: &mut TestAppContext) {
                 .to_owned()
         })
         .unwrap();
-    assert!(why.starts_with("Connection refused: "), "{why}");
-    assert!(why.contains("[redacted]"), "{why}");
+    assert!(why.starts_with("Couldn't reach [redacted]:"), "{why}");
     assert!(!why.contains(SECRET_HOST), "{why}");
+    // The whole chain kept for the row's tooltip is redacted the same way.
+    let full = model.read_with(cx, |m, _| match &m.rows()[0].state {
+        RowState::Done(r) => failure_detail(r),
+        _ => None,
+    });
+    let full = full.expect("the whole chain");
+    assert!(full.contains("[redacted]"), "{full}");
+    assert!(!full.contains(SECRET_HOST), "{full}");
 }

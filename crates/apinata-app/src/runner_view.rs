@@ -6,6 +6,7 @@
 
 use crate::ui::LockButton as _;
 use crate::ui::SolidRing as _;
+use crate::ui::wrapped_text_tooltip;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -737,8 +738,12 @@ fn outcome_word(outcome: Outcome) -> &'static str {
 }
 
 // A run error as the response pane names it, redacted as the session log redacts it. The
-// sentence quotes the error's own fields, such as a secret host.
+// sentence quotes the error's own fields, such as a secret host. A server never reached reads
+// as the short reach line the gRPC and MCP views use; `failure_detail` keeps the whole chain.
 fn error_line(e: &RunError, r: &RequestResult, env: Option<&str>) -> String {
+    if let Some(reach) = e.reach_failure() {
+        return r.redact(&reach.to_string());
+    }
     let view = describe_error(e, &r.redact(&e.to_string()), env);
     match view.sentence {
         Some(sentence) => r.redact(&format!("{}: {sentence}", view.title)),
@@ -779,6 +784,20 @@ pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
         Some(earlier) => format!("{detail}; last attempt: {earlier}"),
         None => detail,
     })
+}
+
+/// The whole error chain behind a finished row's short reach line, redacted as the reason is;
+/// `None` when the reason already says all there is.
+pub fn failure_detail(r: &RequestResult) -> Option<String> {
+    let full = |e: &RunError| e.reach_failure().map(|_| r.redact(&e.to_string()));
+    let now = r.error.as_ref().and_then(full);
+    let earlier = r.last_attempt_error.as_ref().and_then(full);
+    match (now, earlier) {
+        (None, None) => None,
+        (Some(now), None) => Some(now),
+        (None, Some(earlier)) => Some(format!("last attempt: {earlier}")),
+        (Some(now), Some(earlier)) => Some(format!("{now}; last attempt: {earlier}")),
+    }
 }
 
 // A gRPC call's status as the CLI writes it; core already masked and escaped the message.
@@ -1772,6 +1791,11 @@ impl Render for RunnerView {
                 ),
                 _ => (None, None, None, None, None, None, None),
             };
+            // The whole chain behind a short reach line stays readable on hover.
+            let detail = match &row.state {
+                RowState::Done(r) => failure_detail(r),
+                _ => None,
+            };
             let status = status.map(|text| {
                 cell(col)
                     .id(("run-status", ix))
@@ -1848,6 +1872,7 @@ impl Render for RunnerView {
                             .into_iter()
                             .filter_map(|(id, text)| Some((id, text?)))
                             .map(|(id, text)| {
+                                let full = detail.clone().filter(|_| id == "run-reason");
                                 h_flex().gap_2().child(cell(col)).child(
                                     div()
                                         .id((id, ix))
@@ -1857,6 +1882,12 @@ impl Render for RunnerView {
                                         .min_w_0()
                                         .text_size(style::TEXT_SMALL)
                                         .text_color(muted)
+                                        .when_some(full, |d, full| {
+                                            d.tooltip(wrapped_text_tooltip(
+                                                format!("run-reason-tooltip-{ix}"),
+                                                full,
+                                            ))
+                                        })
                                         .child(text),
                                 )
                             }),
@@ -1996,8 +2027,8 @@ impl RunnerView {
 mod tests {
     use super::{
         ItemPath, Outcome, RequestResult, RowState, RunRow, Tally, all_rows_text,
-        data_summary_text, failure_reason, iteration_header, iterations_hint_text, plan_count_text,
-        result_word, row_checks, row_tone, summary_line, summary_tone, tally,
+        data_summary_text, failure_detail, failure_reason, iteration_header, iterations_hint_text,
+        plan_count_text, result_word, row_checks, row_tone, summary_line, summary_tone, tally,
     };
     use crate::ui::Tone;
     use apinata_core::{Assertion, AssertionOutcome, RunStop, Verdict};
@@ -2036,8 +2067,10 @@ mod tests {
         )));
         assert_eq!(
             failure_reason(&r, None).as_deref(),
-            Some("Connection refused: Nothing is listening at 127.0.0.1:1. Is the server running?")
+            Some("Couldn't reach 127.0.0.1:1: connection refused")
         );
+        let full = failure_detail(&r).expect("the whole chain");
+        assert!(full.contains("tcp connect error"), "{full}");
         r.error = Some(RunError::Resolve(ResolveError::UndefinedVariable {
             name: "missing".into(),
             hint: None,
@@ -2046,6 +2079,7 @@ mod tests {
             failure_reason(&r, Some("dev")).as_deref(),
             Some("Undefined variable: missing is not defined in dev.")
         );
+        assert_eq!(failure_detail(&r), None);
     }
 
     #[test]
@@ -2066,9 +2100,7 @@ mod tests {
         let reason = failure_reason(&r, None).expect("a reason");
         assert!(reason.contains("cancelled; last attempt: "), "{reason}");
         assert!(
-            reason.ends_with(
-                "last attempt: Connection refused: Nothing is listening at 127.0.0.1:1. Is the server running?"
-            ),
+            reason.ends_with("last attempt: Couldn't reach 127.0.0.1:1: connection refused"),
             "{reason}"
         );
         r.last_attempt_error = None;
