@@ -25,6 +25,7 @@ pub mod branch_picker;
 pub mod broken_view;
 pub mod busy;
 pub mod cached_part;
+pub mod capture_model;
 pub mod changes_dialog;
 pub mod check_dialog;
 pub mod clone_dialog;
