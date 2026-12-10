@@ -66,8 +66,13 @@ async fn right_click_row(platform: Rc<PilotPlatform>, mut cx: AsyncApp) -> (bool
     let window = platform.main_window().expect("the app opened a window");
     let row = wait_for(&platform, &window, &mut cx, ROW).await;
     window.set_a11y_active(true);
-    let events =
-        gpui_pilot_host::click_events(row.center(), MouseButton::Right, 1, Default::default());
+    let events = gpui_pilot_host::click_events(
+        row.center(),
+        MouseButton::Right,
+        1,
+        Default::default(),
+        Default::default(),
+    );
     cx.update_window(window.handle(), |_, w, cx| {
         gpui_pilot_host::dispatch_events(w, cx, events)
     })
