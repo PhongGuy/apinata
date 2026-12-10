@@ -156,7 +156,9 @@ actions!(
         /// Starts the current collection's mock server, or stops it when it runs.
         ToggleMockServer,
         /// Opens the current team collection's sync dialog.
-        ShowTeamSync
+        ShowTeamSync,
+        /// Opens the traffic capture tab of the current collection.
+        CaptureTraffic
     ]
 );
 
@@ -1554,6 +1556,17 @@ impl Shell {
         }
         self.workspace
             .update(cx, |w, cx| w.open_runner(&root, path, cx));
+    }
+
+    // Opens the current collection's Capture tab; the scratch pad has no collection to import into.
+    fn open_capture_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.read(cx).current_root() else {
+            return;
+        };
+        if crate::scratch::refuse(&self.workspace, &root, window, cx) {
+            return;
+        }
+        self.workspace.update(cx, |w, cx| w.open_capture(&root, cx));
     }
 
     /// Re-reads the names of the recent collections into the in-memory cache. Render only
@@ -3400,6 +3413,11 @@ impl Render for Shell {
             }))
             .on_action(
                 cx.listener(|this, _: &RunFolder, window, cx| this.run_current(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CaptureTraffic, window, cx| {
+                    this.open_capture_tab(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &ExportCollection, window, cx| {
                 if let Some(root) = this.workspace.read(cx).current_root() {

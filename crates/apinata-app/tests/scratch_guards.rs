@@ -92,6 +92,14 @@ fn run_collection_on_a_scratch_tab_shows_a_notice(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn capture_traffic_on_a_scratch_tab_shows_a_notice(cx: &mut TestAppContext) {
+    let s = scratch_open(cx);
+    assert_refused(cx, &s, |cx| {
+        dispatch(cx, &s, apinata_app::shell::CaptureTraffic)
+    });
+}
+
+#[gpui_kit::test]
 fn collection_settings_on_a_scratch_tab_shows_a_notice(cx: &mut TestAppContext) {
     let s = scratch_open(cx);
     assert_refused(cx, &s, |cx| {
@@ -145,6 +153,7 @@ fn the_scratch_row_menu_disables_collection_only_entries(cx: &mut TestAppContext
     let s = scratch_open(cx);
     for entry in [
         MenuEntry::RunCollection,
+        MenuEntry::CaptureTraffic,
         MenuEntry::CollectionSettings,
         MenuEntry::ExportPostman,
         MenuEntry::ExportPostmanKeepScripts,

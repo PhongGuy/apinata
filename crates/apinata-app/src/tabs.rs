@@ -46,6 +46,8 @@ pub enum TabKind {
         /// The example's position in the request's `examples`.
         index: usize,
     },
+    /// The collection's traffic capture panel; one per collection, never remembered.
+    Capture,
 }
 
 /// One open tab.
@@ -114,7 +116,10 @@ pub fn tab_place(entry: &TabEntry, tag: &str, content: Option<&Content>) -> Vec<
             place.push(request.map_or_else(|| item.file_name().to_owned(), |r| r.name.clone()));
             place
         }
-        TabKind::Collection | TabKind::Environments | TabKind::RunSelection(_) => {
+        TabKind::Collection
+        | TabKind::Environments
+        | TabKind::RunSelection(_)
+        | TabKind::Capture => {
             vec![tag.to_owned()]
         }
     }
@@ -195,13 +200,13 @@ impl Tabs {
     }
 
     // An open target is always visitable; a closed one only if it reopens, which a draft or
-    // runner never does since its content went with the tab.
+    // runner or capture never does since its content went with the tab.
     fn can_visit(&self, ix: usize, reachable: &impl Fn(&Path, &TabKind) -> bool) -> bool {
         let (root, kind) = &self.visits[ix];
         let open = (self.entries.iter()).any(|e| e.root == *root && e.kind == *kind);
         let gone_with_tab = match kind {
             TabKind::Request(path) => path.is_draft(),
-            TabKind::Runner(_) | TabKind::RunSelection(_) => true,
+            TabKind::Runner(_) | TabKind::RunSelection(_) | TabKind::Capture => true,
             _ => false,
         };
         open || (!gone_with_tab && reachable(root, kind))
@@ -505,8 +510,8 @@ impl Tabs {
         self.entries.iter().map(|e| e.id).ne(before)
     }
 
-    /// Close a tab and remember it for reopening, unless it is a runner or a draft; the right
-    /// neighbour, else the left, becomes active when it was the active tab.
+    /// Close a tab and remember it for reopening, unless it is a runner, a capture or a draft;
+    /// the right neighbour, else the left, becomes active when it was the active tab.
     pub fn close(&mut self, id: TabId) -> Option<TabEntry> {
         let ix = self.entries.iter().position(|e| e.id == id)?;
         let entry = self.entries.remove(ix);
@@ -515,7 +520,11 @@ impl Tabs {
             self.active = self.entries.get(ix).or(self.entries.last()).map(|e| e.id);
         }
         let draft = entry.item().is_some_and(ItemPath::is_draft);
-        if !matches!(entry.kind, TabKind::Runner(_) | TabKind::RunSelection(_)) && !draft {
+        let gone_with_tab = matches!(
+            entry.kind,
+            TabKind::Runner(_) | TabKind::RunSelection(_) | TabKind::Capture
+        );
+        if !gone_with_tab && !draft {
             self.closed.push((entry.root.clone(), entry.kind.clone()));
         }
         Some(entry)

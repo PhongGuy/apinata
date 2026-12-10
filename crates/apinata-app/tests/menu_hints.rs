@@ -70,7 +70,8 @@ fn the_collection_menu_is_split_into_groups(cx: &mut TestAppContext) {
                 "Run collection",
                 "Check collection…",
                 "Collection settings",
-                "Start mock server"
+                "Start mock server",
+                "Capture traffic"
             ]),
             some(&[apinata_app::app_menu::EXPORT_MENU]),
             some(&["Show in file manager", "Open in terminal", "Copy path"]),

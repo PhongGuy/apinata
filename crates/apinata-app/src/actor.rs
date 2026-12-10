@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apinata_core::import::{
-    ImportBundle, ImportReport, ImportedEnvironment, ImportedRequest, ImportedSecret,
-    PrunedRequest, TakeSpec, UpdateOptions, UpdateSummary, add_environment, apply_update,
-    auth_secret_fields, can_update, claim_secret_names_besides, plan_update, recorded_spec,
-    replace_auth_secret, secret_environment, secret_name_base, store_request_secrets,
+    CollectionFormat, CollectionOptions, ImportBundle, ImportReport, ImportedEnvironment,
+    ImportedRequest, ImportedSecret, Placed, PrunedRequest, TakeSpec, UpdateOptions, UpdateSummary,
+    add_environment, apply_update, auth_secret_fields, can_update, claim_secret_names_besides,
+    parse_collections, place_bundles, plan_update, recorded_spec, replace_auth_secret,
+    secret_environment, secret_name_base, store_request_secrets,
 };
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
@@ -32,6 +33,7 @@ use crate::env_table;
 use crate::model::OPEN_PANIC_MESSAGE;
 use crate::network_secrets;
 use crate::orphan_section::{FilelessGroup, ListOnce, fileless_groups};
+use crate::scrub;
 use crate::snapshot::{CollectionSnapshot, SnapshotCache};
 use crate::stale::{Reloaded, StaleLedger, is_within, moved};
 
@@ -429,6 +431,10 @@ impl Actor {
                 let _ = reply.try_send(done);
                 Ok(())
             }
+            Command::ImportCapture { har, into, reply } => {
+                let _ = reply.try_send(self.import_capture(&har, &into));
+                Ok(())
+            }
             Command::Save(target) => {
                 self.discard_stale(&target);
                 self.save(id, &target)
@@ -558,15 +564,7 @@ impl Actor {
                 Ok(())
             }
             Command::SecretValues { reply } => {
-                let held: Vec<String> = (self.held_dotenv.values().cloned())
-                    .chain(self.held_env.values().map(|h| h.value.clone()))
-                    .collect();
-                let values = self
-                    .context
-                    .get(&self.collection, self.selected.as_deref(), &self.store)
-                    .map(|context| with_held_values(context.secret_values(), held))
-                    .map_err(|e| e.to_string());
-                let _ = reply.try_send(values);
+                let _ = reply.try_send(self.secret_values());
                 Ok(())
             }
             Command::ReadRaw { item, reply } => {
@@ -1775,6 +1773,35 @@ impl Actor {
             self.notices.push(Notice { command: id, kind });
         }
         Ok(summary)
+    }
+
+    /// Every secret value the context knows, held edits included, or the context error's text.
+    fn secret_values(&mut self) -> Result<Vec<String>, String> {
+        let held: Vec<String> = (self.held_dotenv.values().cloned())
+            .chain(self.held_env.values().map(|h| h.value.clone()))
+            .collect();
+        self.context
+            .get(&self.collection, self.selected.as_deref(), &self.store)
+            .map(|context| with_held_values(context.secret_values(), held))
+            .map_err(|e| e.to_string())
+    }
+
+    /// A capture's HAR placed as a new `Capture` folder inside `into`. The secret values are
+    /// masked before the text is parsed, and unsaved edits refuse it because placing reloads.
+    fn import_capture(&mut self, har: &str, into: &[String]) -> Result<Vec<Placed>, String> {
+        if self.collection.file().is_dirty() || folder_unsaved(self.collection.tree()) {
+            return Err(UNSAVED_UPDATE.to_owned());
+        }
+        let text = scrub::scrub_text(har, &self.secret_values()?);
+        let mut options = CollectionOptions::default();
+        options.name = Some("Capture".into());
+        let bundles = parse_collections(Some(CollectionFormat::Har), text.as_bytes(), &options)
+            .map_err(|e| e.to_string())?;
+        let placed = place_bundles(&mut self.collection, into, &bundles, &*self.store)
+            .map_err(|e| e.to_string());
+        // place_bundles reloads the open collection itself; only the view cache needs a nudge.
+        self.cache.touch_all();
+        placed
     }
 
     // The keys `.env` defines, read again only after it changed.

@@ -462,12 +462,13 @@ impl Availability {
 }
 
 /// Commands beyond the app menu's COLLECTION_ONLY that also do nothing without a collection.
-const ALSO_COLLECTION_SCOPED: [&str; 6] = [
+const ALSO_COLLECTION_SCOPED: [&str; 7] = [
     "collection.collapse_all",
     "collection.expand_all",
     "collection.new_folder",
     "collection.sort_by_name",
     "collection.run_folder",
+    "collection.capture",
     "view.search_collection",
 ];
 

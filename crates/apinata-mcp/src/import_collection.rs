@@ -6,14 +6,13 @@
 //! environments are added to the collection. Imported credentials become secret variables
 //! whose values go to the server's secret store.
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use apinata_core::import::{
-    CollectionFormat, CollectionOptions, GroupBy, ImportBundle, ImportError, SpecLocation,
-    TakeSpec, UpdateOptions, UpdateSummary, apply_update, can_update, ensure_folder,
-    parse_collections, place_items, plan_update, recorded_spec,
+    CollectionFormat, CollectionOptions, GroupBy, ImportBundle, ImportError, PlaceError,
+    SpecLocation, TakeSpec, UpdateOptions, UpdateSummary, apply_update, can_update,
+    parse_collections, place_bundles, plan_update, recorded_spec,
 };
 use apinata_core::{Collection, FileAccess, FileReadError, ItemPath, SecretStore, Trash, TrashLog};
 use schemars::JsonSchema;
@@ -459,68 +458,40 @@ fn existing_folder(segments: Option<&[String]>) -> Result<ItemPath, String> {
         })
 }
 
-/// Add each bundle's items to `c` under `plan.into`, one new folder per bundle, then reload so
-/// the new requests are part of the tree.
+/// Add each bundle's items to `c` under `plan.into`, one new folder per bundle (core reloads
+/// the tree afterwards, failed or not).
 pub(crate) fn place(
     c: &mut Collection,
     plan: &Plan,
     bundles: &[ImportBundle],
     secrets: &dyn SecretStore,
 ) -> Result<ImportedCollections, String> {
-    let outcome = place_bundles(c, plan, bundles, secrets);
-    // Even a failed import may have left files behind that the tree should show or drop.
-    c.reload();
-    outcome
-}
-
-fn place_bundles(
-    c: &mut Collection,
-    plan: &Plan,
-    bundles: &[ImportBundle],
-    secrets: &dyn SecretStore,
-) -> Result<ImportedCollections, String> {
-    let into = ensure_folder(c, &plan.into).map_err(folder_error)?;
+    let placed = place_bundles(c, &plan.into, bundles, secrets).map_err(|e| match e {
+        // The tool words a bad folder as a problem with its `into` argument.
+        PlaceError::Into(ImportError::Folder { problem }) => format!("`into` {problem}"),
+        other => other.to_string(),
+    })?;
     let mut result = ImportedCollections {
         collections: Vec::new(),
         notes: Vec::new(),
         update: None,
     };
-    for bundle in bundles {
-        let folder = c
-            .create_folder(&into, &bundle.collection.name)
-            .map_err(|e| e.to_string())?;
-        let placed = match place_items(c, &folder, bundle, secrets) {
-            Ok(placed) => placed,
-            Err(e) => {
-                let _ = fs::remove_dir_all(c.root().join(folder.as_str()));
-                return Err(format!("cannot write the imported items: {e}"));
-            }
-        };
+    for one in placed {
         result.collections.push(ImportedFolder {
-            path: folder.to_string(),
-            requests: placed.requests,
-            folders: placed.report.items.len() - placed.requests,
-            environments: placed.report.environments,
+            path: one.folder.to_string(),
+            requests: one.requests,
+            folders: one.report.items.len() - one.requests,
+            environments: one.report.environments,
         });
-        result
-            .notes
-            .extend(placed.report.notes.into_iter().map(|n| {
-                NoteEntry::Import(NoteDoc {
-                    source: n.source,
-                    kind: n.kind.id().to_owned(),
-                    detail: n.detail,
-                })
-            }));
+        result.notes.extend(one.report.notes.into_iter().map(|n| {
+            NoteEntry::Import(NoteDoc {
+                source: n.source,
+                kind: n.kind.id().to_owned(),
+                detail: n.detail,
+            })
+        }));
     }
     Ok(result)
-}
-
-/// A core folder error as this tool words it, naming the `into` argument.
-fn folder_error(e: ImportError) -> String {
-    match e {
-        ImportError::Folder { problem } => format!("`into` {problem}"),
-        other => other.to_string(),
-    }
 }
 
 #[cfg(test)]

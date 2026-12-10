@@ -37,7 +37,7 @@ use crate::request_editor::{
 use crate::row_move::{MoveRowDown, MoveRowUp};
 use crate::search_dialog::OpenCollectionSearch;
 use crate::shell::{
-    CloneRepository, CloseCollection, ExportCollection, ExportCollectionHtml,
+    CaptureTraffic, CloneRepository, CloseCollection, ExportCollection, ExportCollectionHtml,
     ExportCollectionOpenApi, ExportCollectionPostmanKeepScripts, ExportEnvironment,
     ExportEnvironments, ImportCollection, ImportCurl, ImportEnvironment, InitGitRepository,
     JoinTeamServer, NewCollection, OpenCollection, OpenCookies, OpenDemoCollection,
@@ -565,6 +565,13 @@ pub fn registry() -> Vec<Command> {
             "Run folder",
             Collection,
             shell(RunFolder),
+            &[],
+        ),
+        command(
+            "collection.capture",
+            "Capture traffic",
+            Collection,
+            shell(CaptureTraffic),
             &[],
         ),
         command(

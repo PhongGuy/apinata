@@ -243,7 +243,9 @@ impl SavedPanelKind {
                 }
                 SavedPanelKind::Selection(saved)
             }
-            _ => return None,
+            // A capture's recording dies with its tab, so there is nothing to bring back.
+            TabKind::Capture => return None,
+            TabKind::Request(_) | TabKind::Broken(_) | TabKind::Example { .. } => return None,
         })
     }
 }
