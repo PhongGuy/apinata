@@ -9,7 +9,7 @@ use apinata_app::capture_view::CaptureView;
 use apinata_app::session::{SavedPanelKind, Session};
 use apinata_app::tabs::TabKind;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext};
 use std::net::TcpStream;
 use std::time::Duration;
 use support::*;
@@ -268,4 +268,60 @@ fn the_settings_lock_while_the_proxy_runs(cx: &mut TestAppContext) {
             "{id} is open again once stopped"
         );
     }
+}
+
+fn dispatch(cx: &mut TestAppContext, s: &Started, action: impl gpui_kit::Action) {
+    let shell = s.shell.clone();
+    cx.update_window(s.win, |_, w, cx| {
+        shell.read(cx).focus_handle(cx).focus(w, cx);
+        w.dispatch_action(action.boxed_clone(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_command_opens_the_current_collections_capture_tab(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    dispatch(cx, &s, apinata_app::shell::CaptureTraffic);
+    frame(cx, s.win);
+    let active =
+        s.ws.read_with(cx, |w, _| w.tabs().active().map(|t| t.kind.clone()));
+    assert_eq!(active, Some(apinata_app::tabs::TabKind::Capture));
+    assert!(present(cx, s.win, "capture-start"));
+}
+
+#[test]
+fn the_command_is_in_the_palette_and_scoped_to_a_collection() {
+    let ids: Vec<&str> = apinata_app::commands::registry()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert!(ids.contains(&"collection.capture"));
+    assert!(apinata_app::palette::collection_scoped_ids().contains(&"collection.capture"));
+}
+
+#[gpui_kit::test]
+fn the_collection_menu_opens_its_capture_tab(cx: &mut TestAppContext) {
+    use apinata_app::sidebar::menu::MenuEntry;
+    use apinata_app::sidebar::model::NodeKind;
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    assert_eq!(MenuEntry::CaptureTraffic.label(), "Capture traffic");
+    choose_menu(
+        cx,
+        s.win,
+        "",
+        NodeKind::Collection,
+        MenuEntry::CaptureTraffic,
+    );
+    frame(cx, s.win);
+    let active = s.ws.read_with(cx, |w, _| {
+        w.tabs().active().map(|t| (t.root.clone(), t.kind.clone()))
+    });
+    assert_eq!(active, Some((s.root.clone(), TabKind::Capture)));
+    assert!(present(cx, s.win, "capture-start"));
 }

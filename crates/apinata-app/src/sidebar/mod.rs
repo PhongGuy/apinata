@@ -1878,6 +1878,9 @@ impl Sidebar {
                 });
             }
             MenuEntry::MockServer => self.workspace.update(cx, |w, cx| w.toggle_mock(&root, cx)),
+            MenuEntry::CaptureTraffic => {
+                self.workspace.update(cx, |w, cx| w.open_capture(&root, cx));
+            }
             MenuEntry::RunFolder => {
                 let folder = Some(path);
                 cx.emit(SidebarEvent::Run { root, folder });

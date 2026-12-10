@@ -57,6 +57,7 @@ const IDS: &[&str] = &[
     "collection.check",
     "collection.check_secret_renames",
     "collection.run_folder",
+    "collection.capture",
     "request.send",
     "request.stop",
     "request.cancel",

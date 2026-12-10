@@ -61,6 +61,7 @@ fn entries_follow_the_row_kind() {
             E::CheckCollection,
             E::CollectionSettings,
             E::MockServer,
+            E::CaptureTraffic,
             E::ExportPostman,
             E::ExportPostmanKeepScripts,
             E::ExportOpenApi,
@@ -418,6 +419,7 @@ fn tree_entries_take_the_registry_names() {
         (E::RunCollection, "collection.run"),
         (E::RunFolder, "collection.run_folder"),
         (E::CheckCollection, "collection.check"),
+        (E::CaptureTraffic, "collection.capture"),
         (E::CollectionSettings, "collection.settings"),
         (E::ExportPostman, "collection.export"),
         (
