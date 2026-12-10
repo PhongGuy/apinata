@@ -88,6 +88,8 @@ pub(crate) struct Shared {
     pub(crate) recorder: Arc<Recorder>,
     /// Upgraded connections, which outlive their accept-loop task; `stop` aborts them.
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
+    /// The listing of the bound port as a capture listener; whichever ends the capture takes it.
+    pub(crate) registration: std::sync::Mutex<Option<crate::capture::Registration>>,
 }
 
 impl Shared {
@@ -122,7 +124,18 @@ impl Shared {
             resolve: system_resolver(),
             recorder,
             tunnels: std::sync::Mutex::new(JoinSet::new()),
+            registration: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Unlists the bound port, once, whether `stop` or a drop gets here first.
+    pub(crate) fn release_listener(&self) {
+        drop(
+            self.registration
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+        );
     }
 
     /// Ends every upgraded connection.

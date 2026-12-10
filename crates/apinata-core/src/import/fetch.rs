@@ -199,7 +199,7 @@ async fn follow(
     loop {
         let refused = |host| FetchError::HostNotAllowed { host, hop };
         if let Some(policy) = &opts.host_policy {
-            judge(&url, policy).map_err(refused)?;
+            judge(&url, policy).map_err(|r| refused(r.host))?;
         }
         // Under PAC the script picks this hop's proxy, after the target passed the policy.
         let rule = match rule {
@@ -213,7 +213,7 @@ async fn follow(
                     if let Ok(pac_url) = Url::parse(source.as_str())
                         && pac_url.scheme() != "file"
                     {
-                        judge(&pac_url, policy).map_err(pac_refused)?;
+                        judge(&pac_url, policy).map_err(|r| pac_refused(r.host))?;
                     }
                     fetch_opts = fetch_opts.gated(Arc::clone(policy), Arc::new(SystemLookup));
                 }
@@ -238,7 +238,7 @@ async fn follow(
         };
         // A proxy is judged by its own address, so a bypassed hop never asks about it.
         if let (Some(policy), Some(proxy)) = (&opts.host_policy, route(&rule, &system, &url)) {
-            judge(&proxy.address(), policy).map_err(refused)?;
+            judge(&proxy.address(), policy).map_err(|r| refused(r.host))?;
         }
         let client = client(opts, &rule, &system)?;
         let response = client

@@ -168,10 +168,11 @@ fn client(opts: &FetchOptions) -> Result<Client, String> {
             .and_then(|policy| judge(attempt.url(), policy).err());
         if !matches!(attempt.url().scheme(), "http" | "https") {
             attempt.error("redirect to a non-http URL")
-        } else if let Some(host) = refused {
+        } else if let Some(refusal) = refused {
             attempt.error(Refused {
-                host,
+                host: refusal.host,
                 mapped_from: None,
+                listener: None,
             })
         } else if attempt.previous().len() > 3 {
             attempt.error("too many redirects")

@@ -1100,7 +1100,7 @@ impl Executor {
             if let Ok(pac_url) = Url::parse(source.as_str())
                 && pac_url.scheme() != "file"
             {
-                judge(&pac_url, &policy).map_err(refused)?;
+                judge(&pac_url, &policy).map_err(|r| refused(r.host))?;
             }
             fetch_opts = fetch_opts.gated(policy, Arc::clone(&self.lookup));
         }

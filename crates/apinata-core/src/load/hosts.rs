@@ -19,10 +19,10 @@ pub fn load_hosts(plan: &RunPlan, ctx: &VarContext, network: &NetworkSettings) -
     let deny_all: HostPolicy = Arc::new(|_: &str| false);
     let mut hosts = BTreeSet::new();
     let mut note = |url: &Url| {
-        if let Err(host) = judge(url, &deny_all)
-            && !host.is_empty()
+        if let Err(refusal) = judge(url, &deny_all)
+            && !refusal.host.is_empty()
         {
-            hosts.insert(host);
+            hosts.insert(refusal.host);
         }
     };
     // Every send may fetch the PAC file, so its host is listed whichever requests inherit it; a

@@ -268,6 +268,7 @@ impl Resolve for OverrideResolve {
                 return Err(Box::new(Refused {
                     host: refusal.host,
                     mapped_from: refusal.mapped_from,
+                    listener: refusal.listener,
                 })
                     as Box<dyn std::error::Error + Send + Sync>);
             }

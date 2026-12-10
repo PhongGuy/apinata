@@ -11,6 +11,7 @@ use std::sync::Arc;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::{Host, Url};
 
+use crate::capture::is_listener_port;
 use crate::network::{ResolvedHostOverride, overridden};
 use crate::trust::{is_loopback, normalize_host};
 
@@ -23,29 +24,60 @@ pub(crate) fn is_local_name(host: &str) -> bool {
 }
 
 /// Passes `url` when its host is a loopback literal, a local name or one `policy` trusts;
-/// otherwise returns the normalised host, empty when the URL has none. The policy is never
-/// asked about loopback or local hosts.
-pub(crate) fn judge(url: &Url, policy: &HostPolicy) -> Result<(), String> {
+/// otherwise refuses with the normalised host, empty when the URL has none. The policy is never
+/// asked about loopback or local hosts, and one of those on a capture listener's port is refused
+/// with `listener` set before the policy is consulted.
+pub(crate) fn judge(url: &Url, policy: &HostPolicy) -> Result<(), Refusal> {
     // A socket is asked about by its path and never counts as local: some give root.
     if let Ok(Some(target)) = crate::network::uds::split(url) {
         let key = target.trust_key();
-        return if policy(&key) { Ok(()) } else { Err(key) };
+        return if policy(&key) {
+            Ok(())
+        } else {
+            Err(Refusal::host(key))
+        };
     }
     let name = url.host_str().and_then(normalize_host).unwrap_or_default();
-    let allowed = match url.host() {
-        Some(Host::Ipv4(ip)) => is_loopback(ip.into()) || policy(&name),
-        Some(Host::Ipv6(ip)) => is_loopback(ip.into()) || policy(&name),
-        Some(Host::Domain(_)) => is_local_name(&name) || policy(&name),
-        None => false,
+    let local = match url.host() {
+        Some(Host::Ipv4(ip)) => is_loopback(ip.into()),
+        Some(Host::Ipv6(ip)) => is_loopback(ip.into()),
+        Some(Host::Domain(_)) => is_local_name(&name),
+        None => return Err(Refusal::host(name)),
     };
-    if allowed { Ok(()) } else { Err(name) }
+    // A send policy exists to keep a client from feeding its own capture proxy, so a local hop
+    // to a listening capture port is refused however trusted the host is.
+    if local && let Some(port) = url.port_or_known_default().filter(|&p| is_listener_port(p)) {
+        return Err(Refusal {
+            host: name,
+            mapped_from: None,
+            listener: Some(port),
+        });
+    }
+    if local || policy(&name) {
+        Ok(())
+    } else {
+        Err(Refusal::host(name))
+    }
 }
 
-/// A refused hop: the host the policy said no to and, for an overridden name, that name.
+/// A refused hop: the host the policy said no to and, for an overridden name, that name. A hop
+/// refused because it targets a running capture listener carries that port in `listener`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) host: String,
     pub(crate) mapped_from: Option<String>,
+    pub(crate) listener: Option<u16>,
+}
+
+impl Refusal {
+    /// An ordinary refusal of `host`, not overridden and not a listener.
+    fn host(host: String) -> Refusal {
+        Refusal {
+            host,
+            mapped_from: None,
+            listener: None,
+        }
+    }
 }
 
 /// [`judge`] for a send with host overrides. An overridden name is judged by where it will
@@ -61,12 +93,33 @@ pub(crate) fn judge_with_overrides(
     if let (false, Some(Host::Domain(_)), Some(found)) =
         (socket, url.host(), overridden(overrides, &name))
     {
+        // An override is judged by where it connects, so a mapping onto a capture listener is
+        // refused here; the port is the URL's when the mapping leaves it as 0.
+        for addr in found.addresses() {
+            let port = match addr.port() {
+                0 => url.port_or_known_default().unwrap_or(0),
+                port => port,
+            };
+            if is_loopback(addr.ip()) && is_listener_port(port) {
+                return Err(Refusal {
+                    host: address_host(addr.ip()),
+                    mapped_from: Some(found.host().to_owned()),
+                    listener: Some(port),
+                });
+            }
+        }
         return judge_addresses(found, policy);
     }
-    judge(url, policy).map_err(|host| Refusal {
-        host,
-        mapped_from: None,
-    })
+    judge(url, policy)
+}
+
+/// An address as a URL host: IPv6 in brackets.
+fn address_host(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => Host::<String>::Ipv4(v4),
+        IpAddr::V6(v6) => Host::Ipv6(v6),
+    }
+    .to_string()
 }
 
 /// The address half of [`judge_with_overrides`], also asked again when the connection resolves.
@@ -76,16 +129,13 @@ pub(crate) fn judge_addresses(
 ) -> Result<(), Refusal> {
     for addr in found.addresses() {
         let ip = addr.ip();
-        let host = match ip {
-            IpAddr::V4(v4) => Host::<String>::Ipv4(v4),
-            IpAddr::V6(v6) => Host::Ipv6(v6),
-        }
-        .to_string();
+        let host = address_host(ip);
         let allowed = !ip.to_canonical().is_unspecified() && (is_loopback(ip) || policy(&host));
         if !allowed {
             return Err(Refusal {
                 host,
                 mapped_from: Some(found.host().to_owned()),
+                listener: None,
             });
         }
     }
@@ -126,6 +176,7 @@ pub(crate) struct Guard {
 pub(crate) struct Refused {
     pub(crate) host: String,
     pub(crate) mapped_from: Option<String>,
+    pub(crate) listener: Option<u16>,
 }
 
 impl Resolve for Guard {
@@ -146,6 +197,7 @@ impl Resolve for Guard {
                 return Err(Box::new(Refused {
                     host,
                     mapped_from: None,
+                    listener: None,
                 }) as Box<dyn StdError + Send + Sync>);
             };
             // Port 0 is replaced by the URL's port.
@@ -159,10 +211,16 @@ impl Resolve for Guard {
 pub(crate) fn refusal_in(error: &(dyn StdError + 'static)) -> Option<Refusal> {
     let mut current = Some(error);
     while let Some(e) = current {
-        if let Some(Refused { host, mapped_from }) = e.downcast_ref::<Refused>() {
+        if let Some(Refused {
+            host,
+            mapped_from,
+            listener,
+        }) = e.downcast_ref::<Refused>()
+        {
             return Some(Refusal {
                 host: host.clone(),
                 mapped_from: mapped_from.clone(),
+                listener: *listener,
             });
         }
         current = e.source();
@@ -352,6 +410,56 @@ mod tests {
             "{err:?}"
         );
         assert!(names(&lookup).is_empty());
+    }
+
+    fn yes_counting() -> (HostPolicy, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let a = Arc::clone(&asked);
+        let policy: HostPolicy = Arc::new(move |_: &str| {
+            a.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        (policy, asked)
+    }
+
+    #[test]
+    fn a_loopback_or_local_hop_to_a_capture_listener_is_refused_before_the_policy() {
+        let held = crate::capture::register_listener(47_811);
+        let (policy, asked) = yes_counting();
+        for url in [
+            "http://127.0.0.1:47811/x",
+            "http://127.8.0.1:47811/",
+            "http://[::1]:47811/",
+            "http://[::ffff:127.0.0.1]:47811/",
+            "http://localhost:47811/",
+            "http://api.localhost:47811/",
+        ] {
+            let err = judge(&Url::parse(url).unwrap(), &policy).expect_err(url);
+            assert_eq!(err.listener, Some(47_811), "{url}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the policy is never asked");
+        assert!(judge(&Url::parse("http://127.0.0.1:47812/").unwrap(), &policy).is_ok());
+        assert!(judge(&Url::parse("http://example.com:47811/").unwrap(), &policy).is_ok());
+        drop(held);
+        assert!(judge(&Url::parse("http://127.0.0.1:47811/").unwrap(), &policy).is_ok());
+    }
+
+    #[test]
+    fn registrations_of_two_ports_are_independent() {
+        let a = crate::capture::register_listener(47_821);
+        let b = crate::capture::register_listener(47_822);
+        drop(a);
+        assert!(!crate::capture::is_listener_port(47_821));
+        assert!(crate::capture::is_listener_port(47_822));
+        drop(b);
+        assert!(!crate::capture::is_listener_port(47_822));
+    }
+
+    #[test]
+    fn an_ordinary_refusal_has_no_listener() {
+        let no: HostPolicy = Arc::new(|_: &str| false);
+        let err = judge(&Url::parse("http://elsewhere.test/").unwrap(), &no).unwrap_err();
+        assert_eq!((err.host.as_str(), err.listener), ("elsewhere.test", None));
     }
 
     /// A lookup that fails every name, as an unknown host does.

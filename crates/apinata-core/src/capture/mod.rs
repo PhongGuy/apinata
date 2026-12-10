@@ -20,6 +20,42 @@ use std::time::Duration;
 
 use crate::export::HarExchange;
 
+// Every port a running capture listens on, as a multiset: a port bound twice stays listed until
+// both registrations are dropped, so one capture stopping never unlists another's port.
+static LISTENERS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// One listing of a capture listener's port; dropping it removes that one listing.
+#[derive(Debug)]
+pub(crate) struct Registration {
+    port: u16,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut ports = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = ports.iter().position(|&p| p == self.port) {
+            ports.swap_remove(i);
+        }
+    }
+}
+
+/// Lists `port` as a capture listener until the returned registration is dropped.
+pub(crate) fn register_listener(port: u16) -> Registration {
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(port);
+    Registration { port }
+}
+
+/// Whether a running capture in this process listens on `port`.
+pub(crate) fn is_listener_port(port: u16) -> bool {
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&port)
+}
+
 /// Where the proxy listens, where it forwards, and how much it records.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -224,6 +260,7 @@ impl CaptureHandle {
 
     /// Aborts the tunnels, the autosave and the accept task, and waits for the task to end.
     async fn halt(&mut self) {
+        self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -237,6 +274,7 @@ impl CaptureHandle {
 
 impl Drop for CaptureHandle {
     fn drop(&mut self) {
+        self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -267,6 +305,10 @@ pub async fn start(
         .map_err(|e| CaptureError::Bind(format!("cannot listen on {want}: {e}")))?;
 
     let shared = Arc::new(server::Shared::new(&options, addr, Arc::new(on_event))?);
+    *shared
+        .registration
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(register_listener(addr.port()));
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     let autosave = options.autosave.map(|path| {
         tokio::spawn(har_file::autosave(
