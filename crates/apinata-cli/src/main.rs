@@ -116,7 +116,7 @@ enum Command {
         2  a request errored\n    \
         3  usage error, collection or file that failed to load, a report file could not be written, or no request matched\n  \
         130  watch stopped with Ctrl+C before any run finished\n  \
-        In a load test (--users): 0 clean, 1 a failed or errored request, a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, no request matched, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
+        In a load test (--users): 0 clean and every limit met, 1 a limit not met, a failed or errored request (unless --max-error-rate is set), a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, no request matched, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
     Run(Box<RunArgs>),
     /// Send one request from a URL and flags, or a curl command, without a collection.
     ///
@@ -1714,6 +1714,23 @@ pub struct RunArgs {
     /// hosts need no confirmation.
     #[arg(long, value_name = "HOST", requires = "users")]
     pub load_host: Vec<String>,
+    /// Load test: exit 1 when the 95th percentile latency is above MS milliseconds.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..), requires = "users")]
+    pub max_p95: Option<u64>,
+    /// Load test: exit 1 when the 99th percentile latency is above MS milliseconds.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..), requires = "users")]
+    pub max_p99: Option<u64>,
+    /// Load test: exit 1 when the mean latency is above MS milliseconds.
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..), requires = "users")]
+    pub max_avg: Option<u64>,
+    /// Load test: exit 1 when more than PCT percent (0 to 100) of completed requests fail or
+    /// error; failed requests within it no longer fail the run on their own.
+    #[arg(long, value_name = "PCT", value_parser = load_cmd::parse_percent, requires = "users")]
+    pub max_error_rate: Option<f64>,
+    /// Load test: exit 1 when fewer than N requests per second complete, counted over the whole
+    /// run including ramp-up.
+    #[arg(long, value_name = "N", value_parser = load_cmd::parse_rps, requires = "users")]
+    pub min_rps: Option<f64>,
     /// Print each network exchange to stderr, with its connection details.
     #[arg(long)]
     pub verbose: bool,

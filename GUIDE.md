@@ -588,8 +588,8 @@ exit 0.
 In a load test (`run --users`) the codes differ from the `run` row: an errored
 request exits 1 rather than 2, a request file that fails to load exits 1 while
 the rest of the test still runs (3 only when nothing at all loaded), an
-unconfirmed host exits 3 before anything is sent, and Ctrl+C prints the partial
-report and exits 130. See [Load testing](#load-testing).
+unconfirmed host exits 3 before anything is sent, a limit not met exits 1, and
+Ctrl+C prints the partial report and exits 130. See [Load testing](#load-testing).
 
 ### Shell completions
 
@@ -780,11 +780,21 @@ apinata run ./api --users 5 --iterations 100 --delay 250 --format json
 | `--iterations <N>` | End the run after N passes over the requests in total, across all users, not N per user. |
 | `--delay <MS>` | Each user's think time: how long it waits after one request before it sends the next. |
 | `--load-host <HOST>` | Confirm one non-local host the run may reach. Repeat it for each host. |
+| `--max-p95 <MS>` | Fail the run when the 95th percentile latency is above MS milliseconds. |
+| `--max-p99 <MS>` | Fail the run when the 99th percentile latency is above MS milliseconds. |
+| `--max-avg <MS>` | Fail the run when the mean latency is above MS milliseconds. |
+| `--max-error-rate <PCT>` | Fail the run when more than PCT percent (0 to 100) of completed requests fail or error. |
+| `--min-rps <N>` | Fail the run when fewer than N requests per second complete, counted over the whole run including ramp-up. |
 
 A load test needs `--duration`, `--iterations` or both; with both, whichever is
 reached first ends it. `--duration`, `--ramp-up` and `--load-host` work only
 with `--users`. When the run ends, requests still in flight get 10 seconds to
 finish and then count as interrupted.
+
+The five limit flags also work only with `--users`. The report lists each
+limit with its measured value and whether it was met, and a limit not met
+exits 1. Without `--max-error-rate`, any failed or errored request exits 1;
+with it, failed requests exit 1 only when their share is above the limit.
 
 Local hosts (`localhost`, a name under `.localhost`, and loopback addresses such
 as `127.0.0.1` and `::1`) need no confirmation. Every other host the requests
