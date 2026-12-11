@@ -55,6 +55,7 @@ fn is_refusal(error: &ExecError) -> bool {
         ExecError::HostNotAllowed { .. }
         | ExecError::ProxyNotAllowed { .. }
         | ExecError::PacNotAllowed { .. }
+        | ExecError::CaptureListener { .. }
         | ExecError::SecretInHost { .. }
         | ExecError::SecretInProxy
         | ExecError::InsecureNotAllowed { .. }
@@ -120,6 +121,7 @@ fn exec_text(error: &ExecError) -> String {
         ExecError::HostNotAllowed { .. }
         | ExecError::ProxyNotAllowed { .. }
         | ExecError::PacNotAllowed { .. }
+        | ExecError::CaptureListener { .. }
         | ExecError::SecretInHost { .. }
         | ExecError::SecretInProxy
         | ExecError::InsecureNotAllowed { .. }

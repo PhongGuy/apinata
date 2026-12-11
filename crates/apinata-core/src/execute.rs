@@ -29,7 +29,7 @@ use crate::file_access::FileReadError;
 use crate::grpc::transport::{GrpcLeg, NOT_H2, NotH2, RequireH2};
 use crate::hawk;
 use crate::host_guard::{
-    Guard, HostPolicy, Lookup, SystemLookup, judge, judge_with_overrides, refusal_in,
+    Guard, HostPolicy, Lookup, Refusal, SystemLookup, judge, judge_with_overrides, refusal_in,
 };
 use crate::http_version::{HttpVersion, HttpVersionPolicy};
 use crate::import::SourceFetch;
@@ -505,6 +505,16 @@ pub enum ExecError {
         /// The refused host, normalised.
         host: String,
     },
+    /// Under a host policy, a hop, its proxy or its PAC file targeted the port of a capture
+    /// listener running in this process, so nothing was sent to it.
+    #[error("port {port} is an active capture listener and cannot be sent to (hop {hop})")]
+    #[non_exhaustive]
+    CaptureListener {
+        /// The redirects followed before the refused hop; 0 is the request itself.
+        hop: usize,
+        /// The listener's port.
+        port: u16,
+    },
     /// A hop's host has a host override but goes through a proxy, which resolves it instead.
     #[error(
         "host `{host}` has a host override but hop {hop} goes through a proxy, which ignores it"
@@ -557,15 +567,16 @@ pub enum ExecError {
 }
 
 impl ExecError {
-    /// True when the executor refused to send because of the host, proxy or PAC policy, a host
-    /// override behind a proxy, a secret in the host or proxy, or certificate checks turned off
-    /// for a non-local hop: nothing was sent.
+    /// True when the executor refused to send because of the host, proxy or PAC policy, a capture
+    /// listener, a host override behind a proxy, a secret in the host or proxy, or certificate
+    /// checks turned off for a non-local hop: nothing was sent.
     pub fn is_refusal(&self) -> bool {
         matches!(
             self,
             Self::HostNotAllowed { .. }
                 | Self::ProxyNotAllowed { .. }
                 | Self::PacNotAllowed { .. }
+                | Self::CaptureListener { .. }
                 | Self::HostOverrideViaProxy { .. }
                 | Self::SecretInHost { .. }
                 | Self::SecretInProxy
@@ -1023,11 +1034,11 @@ impl Executor {
     ) -> Result<(), ExecError> {
         match self.hop_policy() {
             Some(policy) => judge_with_overrides(url, &policy, overrides).map_err(|r| {
-                ExecError::HostNotAllowed {
+                listener_or(hop, r, |r| ExecError::HostNotAllowed {
                     hop,
                     host: r.host,
                     mapped_from: r.mapped_from,
-                }
+                })
             }),
             None => Ok(()),
         }
@@ -1095,7 +1106,8 @@ impl Executor {
         );
         // Under a host policy or load gate the PAC file's host is judged on every hop, cached
         // script or not, and its download may follow redirects only to hosts that pass too.
-        let refused = |host| ExecError::PacNotAllowed { hop, host };
+        let refused =
+            |r: Refusal| listener_or(hop, r, |r| ExecError::PacNotAllowed { hop, host: r.host });
         if let Some(policy) = self.hop_policy() {
             if let Ok(pac_url) = Url::parse(source.as_str())
                 && pac_url.scheme() != "file"
@@ -1164,7 +1176,8 @@ impl Executor {
         }
         let local_only: HostPolicy = Arc::new(|_: &str| false);
         let refused = |host: String| ExecError::InsecureNotAllowed { hop, host };
-        judge_with_overrides(url, &local_only, overrides).map_err(|r| refused(r.host))?;
+        judge_with_overrides(url, &local_only, overrides)
+            .map_err(|r| listener_or(hop, r, |r| refused(r.host)))?;
         if proxied {
             return Err(refused(
                 url.host_str().and_then(normalize_host).unwrap_or_default(),
@@ -2872,6 +2885,19 @@ fn run_wide_note(cap: Option<Duration>) -> String {
     })
 }
 
+/// A refusal at `hop` as `CaptureListener` when it hit a capture listener's port, otherwise as
+/// `other` builds it, so no listener refusal reads as an untrusted host.
+fn listener_or(
+    hop: usize,
+    refusal: Refusal,
+    other: impl FnOnce(Refusal) -> ExecError,
+) -> ExecError {
+    match refusal.listener {
+        Some(port) => ExecError::CaptureListener { hop, port },
+        None => other(refusal),
+    }
+}
+
 /// Sorts a reqwest failure on hop `hop` to `url` into a resolver refusal, a timeout, a
 /// connect failure (a proxy failure when the hop went through `proxy`) or the rest. Only a
 /// gRPC call (`grpc`) has a missing HTTP/2 named, so other requests keep their own text.
@@ -2885,6 +2911,9 @@ fn classify(
     // Through local-DNS SOCKS the guard resolver refuses the target on the dial, so the
     // refusal names the proxy it went through, as a pre-check refusal of the proxy does.
     if let Some(refusal) = refusal_in(&error) {
+        if let Some(port) = refusal.listener {
+            return ExecError::CaptureListener { hop, port };
+        }
         let host = refusal.host;
         return match proxy {
             Some(p) => ExecError::ProxyNotAllowed {

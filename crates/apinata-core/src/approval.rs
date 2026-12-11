@@ -1,8 +1,11 @@
-//! The approval inbox: one JSON file per host an agent asked to reach (version 1) or per set
-//! of script texts it asked to run (version 2), which the app watches and answers.
+//! The approval inbox: one JSON file per host an agent asked to reach (version 1), per set
+//! of script texts it asked to run (version 2) or per capture it asked to start (version 3),
+//! which the app watches and answers.
 
 use crate::script_trust::{ScriptDecision, ScriptTrust, is_script_hash};
-use crate::trust::{TrustError, TrustStore, normalize_host, write_atomic};
+use crate::trust::{
+    TrustError, TrustStore, normalize_bare_host, normalize_host, typed_host, write_atomic,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::ErrorKind;
@@ -22,6 +25,97 @@ fn cap_display(text: &str) -> String {
     let mut cut: String = text.chars().take(DISPLAY_MAX_CHARS - 1).collect();
     cut.push('\u{2026}');
     cut
+}
+
+/// How long a capture request stays pending before it is hidden and pruned.
+pub const CAPTURE_REQUEST_TTL: Duration = Duration::from_secs(3600);
+
+/// How long a granted capture stays available for the agent to start before it expires.
+pub const CAPTURE_GRANT_TTL: Duration = Duration::from_secs(600);
+
+/// Most hosts one capture may be limited to.
+const CAPTURE_MAX_HOSTS: usize = 16;
+
+/// Longest capture time limit, in minutes, a request may ask for.
+const CAPTURE_MAX_MINUTES: u32 = 60;
+
+/// A validated request to capture traffic to some hosts for a while.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CaptureRequest {
+    /// The hosts the capture may reach, normalised, sorted and unique.
+    pub hosts: Vec<String>,
+    /// The time limit, 1 to 60 minutes.
+    pub minutes: u32,
+    /// The `http` or `https` URL the capture forwards to, whose host is one of `hosts`.
+    pub upstream: Option<String>,
+}
+
+impl CaptureRequest {
+    /// Hosts through [`normalize_bare_host`], sorted and deduplicated, 1 to 16 of them;
+    /// `minutes` 1 to 60; an `upstream`, when given, an `http` or `https` URL of at most
+    /// [`DISPLAY_MAX_CHARS`] chars whose host is listed. Else `InvalidCapture`.
+    pub fn new(
+        hosts: &[&str],
+        minutes: u32,
+        upstream: Option<&str>,
+    ) -> Result<CaptureRequest, TrustError> {
+        let invalid = |reason: String| TrustError::InvalidCapture { reason };
+        let mut normal = hosts
+            .iter()
+            .map(|h| normalize_bare_host(h).ok_or_else(|| invalid(format!("not a host: {h}"))))
+            .collect::<Result<Vec<_>, _>>()?;
+        normal.sort();
+        normal.dedup();
+        if normal.is_empty() || normal.len() > CAPTURE_MAX_HOSTS {
+            return Err(invalid(format!(
+                "between 1 and {CAPTURE_MAX_HOSTS} hosts are needed"
+            )));
+        }
+        if !(1..=CAPTURE_MAX_MINUTES).contains(&minutes) {
+            return Err(invalid(format!(
+                "the time limit must be 1 to {CAPTURE_MAX_MINUTES} minutes"
+            )));
+        }
+        if let Some(upstream) = upstream {
+            // The entry stores the upstream verbatim, so one too long to keep whole is refused
+            // rather than cut into a different URL.
+            if upstream.chars().count() > DISPLAY_MAX_CHARS {
+                return Err(invalid("the upstream URL is too long".to_owned()));
+            }
+            // A bare host is not an upstream, so it must parse as a whole URL first.
+            url::Url::parse(upstream).map_err(|_| invalid(format!("not a URL: {upstream}")))?;
+            // As on the trust lists, a user name could hide the real host, and a password
+            // would sit on disk in plain text; only an http(s) URL without either passes.
+            let host = typed_host(upstream).map_err(|_| {
+                invalid("the upstream must be an http or https URL without a user name".to_owned())
+            })?;
+            if !normal.contains(&host) {
+                return Err(invalid(
+                    "the upstream's host is not one of the capture's hosts".to_owned(),
+                ));
+            }
+        }
+        Ok(CaptureRequest {
+            hosts: normal,
+            minutes,
+            upstream: upstream.map(str::to_owned),
+        })
+    }
+}
+
+/// One pending capture request, as read from its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CaptureApproval {
+    /// The collection's canonical root.
+    pub collection: PathBuf,
+    /// What the agent asked to capture.
+    pub request: CaptureRequest,
+    /// When it was filed, RFC 3339 in UTC to the second.
+    pub requested_at: String,
+    /// The file holding it.
+    pub file: PathBuf,
 }
 
 /// A directory of pending approval requests.
@@ -107,10 +201,37 @@ struct ScriptApprovalFile {
     requested_at: String,
 }
 
-/// Either kind of pending entry, so pruning and removal walk both.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureApprovalFile {
+    version: u32,
+    kind: String,
+    collection: String,
+    hosts: Vec<String>,
+    minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upstream: Option<String>,
+    requested_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureGrantFile {
+    version: u32,
+    kind: String,
+    collection: String,
+    hosts: Vec<String>,
+    minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upstream: Option<String>,
+    granted_at: String,
+}
+
+/// Any kind of pending entry, so pruning and removal walk them all.
 enum Entry {
     Host(Approval),
     Scripts(ScriptApproval),
+    Capture(CaptureApproval),
 }
 
 impl Entry {
@@ -118,6 +239,7 @@ impl Entry {
         match self {
             Entry::Host(a) => &a.file,
             Entry::Scripts(a) => &a.file,
+            Entry::Capture(a) => &a.file,
         }
     }
 }
@@ -262,6 +384,188 @@ impl ApprovalInbox {
         })
     }
 
+    /// File a request to capture `req` for `collection` as a version 3 entry. `Denied` when
+    /// `store` denies any of its hosts for the collection. Otherwise this process's capture
+    /// entries older than [`CAPTURE_REQUEST_TTL`] are deleted, and an identical one it filed
+    /// that is still pending is reused (`Pending`); another process's entry never is.
+    pub fn request_capture(
+        &self,
+        store: &TrustStore,
+        collection: &Path,
+        req: &CaptureRequest,
+    ) -> Result<Filing, TrustError> {
+        if req.hosts.iter().any(|h| store.is_denied(collection, h)) {
+            return Ok(Filing::Denied);
+        }
+        let collection = canonical(collection);
+        let own = format!("{}-", std::process::id());
+        let is_own = |a: &CaptureApproval| {
+            a.file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&own))
+        };
+        self.remove_where(|e| matches!(e, Entry::Capture(a) if is_own(a) && is_stale(&a.file)))?;
+        if self
+            .pending_captures()?
+            .iter()
+            .any(|a| is_own(a) && a.collection == collection && a.request == *req)
+        {
+            return Ok(Filing::Pending);
+        }
+        self.write_entry(|requested_at| CaptureApprovalFile {
+            version: 3,
+            kind: "capture".to_owned(),
+            collection: collection.to_string_lossy().into_owned(),
+            hosts: req.hosts.clone(),
+            minutes: req.minutes,
+            upstream: req.upstream.as_deref().map(cap_display),
+            requested_at,
+        })
+    }
+
+    /// Every pending capture request younger than [`CAPTURE_REQUEST_TTL`] by mtime, sorted by
+    /// file name. Entries that are not a valid version 3 `kind: capture` are skipped.
+    pub fn pending_captures(&self) -> Result<Vec<CaptureApproval>, TrustError> {
+        let mut found = self.all_captures()?;
+        found.retain(|a| !is_stale(&a.file));
+        Ok(found)
+    }
+
+    /// Every valid capture entry, stale ones included, sorted by file name. An entry is
+    /// valid only when [`CaptureRequest::new`] reproduces its stored values exactly.
+    fn all_captures(&self) -> Result<Vec<CaptureApproval>, TrustError> {
+        let mut found: Vec<CaptureApproval> = self
+            .entry_files()?
+            .into_iter()
+            .filter_map(|path| {
+                let file: CaptureApprovalFile =
+                    serde_json::from_str(&fs::read_to_string(&path).ok()?).ok()?;
+                if file.version != 3 || file.kind != "capture" {
+                    return None;
+                }
+                let hosts: Vec<&str> = file.hosts.iter().map(String::as_str).collect();
+                let request =
+                    CaptureRequest::new(&hosts, file.minutes, file.upstream.as_deref()).ok()?;
+                (request.hosts == file.hosts).then(|| CaptureApproval {
+                    collection: PathBuf::from(file.collection),
+                    request,
+                    requested_at: file.requested_at,
+                    file: path,
+                })
+            })
+            .collect();
+        found.sort_by(|a, b| a.file.cmp(&b.file));
+        Ok(found)
+    }
+
+    /// Delete `approval`'s file; `false` when it was already gone.
+    pub fn remove_capture(&self, approval: &CaptureApproval) -> Result<bool, TrustError> {
+        remove_file(&approval.file)
+    }
+
+    /// Writes `<dir>/grants/<entry name>` (version 3, kind `capture-grant`, the approval's
+    /// collection, hosts, minutes, upstream and the grant time), then removes the entry.
+    pub fn grant_capture(&self, approval: &CaptureApproval) -> Result<(), TrustError> {
+        let grant = self
+            .grant_path(&approval.file)
+            .ok_or_else(|| io_error(&approval.file, "not an approval entry file name"))?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let file = CaptureGrantFile {
+            version: 3,
+            kind: "capture-grant".to_owned(),
+            collection: approval.collection.to_string_lossy().into_owned(),
+            hosts: approval.request.hosts.clone(),
+            minutes: approval.request.minutes,
+            upstream: approval.request.upstream.clone(),
+            granted_at: rfc3339(now.as_secs()),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| io_error(&grant, e))?;
+        bytes.push(b'\n');
+        write_atomic(&grant, &bytes)?;
+        // The grant lands before the entry goes, so a crash never loses an approval; but an
+        // entry already denied, pruned or granted elsewhere withdraws the grant just written.
+        let failure = match remove_file(&approval.file) {
+            Ok(true) => return Ok(()),
+            Ok(false) => TrustError::InvalidCapture {
+                reason: "the capture request is no longer pending".to_owned(),
+            },
+            Err(e) => e,
+        };
+        remove_file(&grant)?;
+        Err(failure)
+    }
+
+    /// True once: a grant for `entry`'s file name that parses, matches `collection` and `req`
+    /// exactly and is younger than [`CAPTURE_GRANT_TTL`] by mtime, deleted by this call.
+    /// Anything else, including losing a race to another taker, is false.
+    pub fn take_capture_grant(
+        &self,
+        entry: &Path,
+        collection: &Path,
+        req: &CaptureRequest,
+    ) -> Result<bool, TrustError> {
+        let Some(grant) = self.grant_path(entry) else {
+            return Ok(false);
+        };
+        // Only a fresh regular file counts; a missing, linked or aged one is no grant.
+        let fresh = fs::symlink_metadata(&grant)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .and_then(|_| file_age(&grant))
+            .is_some_and(|age| age <= CAPTURE_GRANT_TTL);
+        if !fresh {
+            return Ok(false);
+        }
+        let Some(file) = fs::read_to_string(&grant)
+            .ok()
+            .and_then(|text| serde_json::from_str::<CaptureGrantFile>(&text).ok())
+        else {
+            return Ok(false);
+        };
+        let matches = file.version == 3
+            && file.kind == "capture-grant"
+            && file.collection == canonical(collection).to_string_lossy()
+            && file.hosts == req.hosts
+            && file.minutes == req.minutes
+            && file.upstream == req.upstream;
+        // Validation comes before deletion, and only this call's own delete makes it the
+        // winner, so of two racing takers at most one sees true.
+        Ok(matches && remove_file(&grant)?)
+    }
+
+    /// Where the grant for the entry file `entry` lives: its file name under `grants/`, or
+    /// `None` when that name is not an entry name.
+    fn grant_path(&self, entry: &Path) -> Option<PathBuf> {
+        let name = entry.file_name()?.to_str()?;
+        (!name.starts_with('.') && name.ends_with(".json"))
+            .then(|| self.dir.join("grants").join(name))
+    }
+
+    /// Delete grant files older than [`CAPTURE_GRANT_TTL`], parsable or not, returning how
+    /// many. Dot-files are left to the atomic writer that owns them.
+    fn prune_grants(&self) -> Result<usize, TrustError> {
+        let dir = self.dir.join("grants");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(io_error(&dir, e)),
+        };
+        let mut removed = 0;
+        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(".");
+            // A grant dated far in the future can never be taken, so it is litter like a stale
+            // one; a small skew is left alone so a fresh grant is never swept.
+            let stale = file_skew(&path).is_some_and(|skew| skew > CAPTURE_GRANT_TTL);
+            if !name.starts_with('.') && path.is_file() && stale && remove_file(&path)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Write the entry `build` makes from the filing time to a new `<pid>-<unix-nanos>.json`.
     fn write_entry<T: Serialize>(
         &self,
@@ -339,11 +643,7 @@ impl ApprovalInbox {
 
     /// Delete `approval`'s file; `false` when it was already gone.
     pub fn remove_scripts(&self, approval: &ScriptApproval) -> Result<bool, TrustError> {
-        match fs::remove_file(&approval.file) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(io_error(&approval.file, e)),
-        }
+        remove_file(&approval.file)
     }
 
     /// The candidate entry files: `.json` files in the inbox that are not dot-files. A
@@ -375,25 +675,24 @@ impl ApprovalInbox {
         )
     }
 
-    /// Delete pending host and script requests whose file was last modified more than
-    /// `older_than` ago, returning how many. Age is the mtime, so a hand-edited stamp cannot
-    /// keep a file alive.
+    /// Delete pending requests whose file was last modified more than `older_than` ago, and
+    /// capture requests past [`CAPTURE_REQUEST_TTL`] and capture grants past
+    /// [`CAPTURE_GRANT_TTL`], returning how many. Age is the mtime, so a hand-edited stamp
+    /// cannot keep a file alive.
     pub fn prune(&self, older_than: Duration) -> Result<usize, TrustError> {
-        let now = SystemTime::now();
-        self.remove_where(|e| {
-            fs::metadata(e.file())
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|at| now.duration_since(at).ok())
-                .is_some_and(|age| age > older_than)
-        })
+        let entries = self.remove_where(|e| {
+            file_age(e.file()).is_some_and(|age| age > older_than)
+                || matches!(e, Entry::Capture(a) if is_stale(&a.file))
+        })?;
+        Ok(entries + self.prune_grants()?)
     }
 
-    /// Delete the pending host and script requests `doomed` picks. A file already gone was
+    /// Delete the pending requests of every kind that `doomed` picks. A file already gone was
     /// removed by another process and is not counted.
     fn remove_where(&self, doomed: impl Fn(&Entry) -> bool) -> Result<usize, TrustError> {
         let mut entries: Vec<Entry> = self.pending()?.into_iter().map(Entry::Host).collect();
         entries.extend(self.pending_scripts()?.into_iter().map(Entry::Scripts));
+        entries.extend(self.all_captures()?.into_iter().map(Entry::Capture));
         let mut removed = 0;
         for entry in entries.iter().filter(|e| doomed(e)) {
             match fs::remove_file(entry.file()) {
@@ -403,6 +702,35 @@ impl ApprovalInbox {
             }
         }
         Ok(removed)
+    }
+}
+
+/// How long ago `path` was last modified; `None` when unknown or in the future.
+fn file_age(path: &Path) -> Option<Duration> {
+    let at = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    SystemTime::now().duration_since(at).ok()
+}
+
+/// How far `path`'s mtime is from now in either direction; `None` when unknown.
+fn file_skew(path: &Path) -> Option<Duration> {
+    let at = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let now = SystemTime::now();
+    now.duration_since(at)
+        .or_else(|_| at.duration_since(now))
+        .ok()
+}
+
+/// Whether a capture entry's file is past [`CAPTURE_REQUEST_TTL`].
+fn is_stale(path: &Path) -> bool {
+    file_age(path).is_some_and(|age| age > CAPTURE_REQUEST_TTL)
+}
+
+/// Delete `path`; `false` when it was already gone.
+fn remove_file(path: &Path) -> Result<bool, TrustError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_error(path, e)),
     }
 }
 
