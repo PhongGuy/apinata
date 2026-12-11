@@ -167,7 +167,8 @@ pub(crate) fn spawn(
         (shared.events)(CaptureEvent::Intercepted { authority });
         serve_with(tls, peer, shared, slot, activity, Some(origin)).await;
     };
-    // No connection outlives the window: dropping it drops its resolver, and the leaf key with it.
+    // No decrypted connection outlives the window: this task ends at it, and a relay it upgraded
+    // into ends there too, so the resolver and the leaf key go with them.
     let task = async move {
         tokio::select! {
             () = work => {}
@@ -196,38 +197,44 @@ fn server_config(resolver: Arc<OneHost>) -> Result<ServerConfig, rustls::Error> 
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn an_open_connection_ends_and_lets_go_of_the_leaf_key_when_the_window_closes() {
-        use crate::capture::CaptureOptions;
-        use crate::capture::server::serve;
-        use crate::capture::testkit::kit;
-        use futures_util::future::BoxFuture;
-        use rustls::pki_types::pem::PemObject as _;
-        use rustls::pki_types::{CertificateDer, ServerName};
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        use tokio::time::Instant;
+    use crate::capture::CaptureOptions;
+    use crate::capture::server::serve;
+    use crate::capture::testkit::{Kit, kit};
+    use futures_util::future::BoxFuture;
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+    use tokio::time::Instant;
+    use tokio_rustls::client::TlsStream;
 
-        let kit = kit(
-            CaptureOptions::new().intercept(vec!["a.test".into()]),
-            |s| {
+    // A capture intercepting a.test, which resolves to `upstream`, whose window closes 60 s
+    // from now and whose idle cut is far enough away that only the window can end a connection.
+    fn windowed(upstream: SocketAddr) -> Kit {
+        kit(
+            CaptureOptions::new()
+                .intercept(vec!["a.test".into()])
+                .insecure(true),
+            move |s| {
                 s.intercept.as_mut().expect("intercepting").stop_at =
                     Instant::now() + Duration::from_secs(60);
                 s.limits.idle = Duration::from_secs(48 * 3600);
                 s.resolve = Arc::new(
-                    |_: String, _: u16| -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> {
-                        Box::pin(async { Ok(vec!["127.0.0.1:443".parse().unwrap()]) })
+                    move |_: String, _: u16| -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> {
+                        Box::pin(async move { Ok(vec![upstream]) })
                     },
                 );
             },
-        );
+        )
+    }
+
+    // CONNECT a.test:443 through `serve` over a duplex, then TLS that trusts the capture CA.
+    async fn decrypted(kit: &Kit) -> TlsStream<DuplexStream> {
         let intercept = kit.shared.intercept.as_ref().unwrap();
-        let signer = Arc::clone(&intercept.authority.leaf("a.test").unwrap().key);
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(intercept.authority.ca_pem().as_bytes()) {
             roots.add(cert.unwrap()).unwrap();
         }
-
         let (mut client, server) = tokio::io::duplex(1 << 16);
         tokio::spawn(serve(
             server,
@@ -239,10 +246,7 @@ mod tests {
             .write_all(b"CONNECT a.test:443 HTTP/1.1\r\nHost: a.test:443\r\n\r\n")
             .await
             .unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(client.read_u8().await.unwrap());
-        }
+        let head = read_head(&mut client).await;
         assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -251,22 +255,111 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from("a.test").unwrap(), client)
             .await
-            .expect("trusted");
+            .expect("trusted")
+    }
 
-        // Idle but open: nothing but the window may end it.
-        tokio::time::sleep(Duration::from_secs(61)).await;
+    async fn read_head<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Vec<u8> {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(r.read_u8().await.unwrap());
+        }
+        head
+    }
+
+    // Past the window the client must see the stream end, and once the authority retires no
+    // connection may still hold the leaf's signing key.
+    async fn assert_ended_and_key_released(
+        kit: &Kit,
+        signer: &Arc<dyn rustls::sign::SigningKey>,
+        tls: &mut TlsStream<DuplexStream>,
+    ) {
         let mut byte = [0u8; 1];
         let ended = tokio::time::timeout(Duration::from_secs(5), tls.read(&mut byte)).await;
         assert!(matches!(ended, Ok(Ok(0)) | Ok(Err(_))), "closed: {ended:?}");
-        intercept.authority.retire();
+        kit.shared.intercept.as_ref().unwrap().authority.retire();
         assert_eq!(
-            Arc::strong_count(&signer),
+            Arc::strong_count(signer),
             1,
             "no connection holds the leaf key"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_connection_ends_and_lets_go_of_the_leaf_key_when_the_window_closes() {
+        let kit = windowed("127.0.0.1:443".parse().unwrap());
+        let intercept = kit.shared.intercept.as_ref().unwrap();
+        let signer = Arc::clone(&intercept.authority.leaf("a.test").unwrap().key);
+        let mut tls = decrypted(&kit).await;
+        // Idle but open: nothing but the window may end it.
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert_ended_and_key_released(&kit, &signer, &mut tls).await;
+    }
+
+    // An upstream on 127.0.0.1 with a throwaway certificate (the capture runs insecure) that
+    // answers the first head with 101 and then echoes every byte.
+    async fn websocket_upstream() -> SocketAddr {
+        let generated = rcgen::generate_simple_self_signed(vec!["a.test".to_owned()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(generated.signing_key.serialize_der())
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![generated.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    read_head(&mut tls).await;
+                    let switched = b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n";
+                    if tls.write_all(switched).await.is_err() {
+                        return;
+                    }
+                    let mut buf = [0u8; 64];
+                    while let Ok(n) = tls.read(&mut buf).await {
+                        if n == 0 || tls.write_all(&buf[..n]).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    // The upgrade runs on the real clock over real sockets; only the window step is paused,
+    // so the clock cannot leap ahead while loopback I/O is in flight.
+    #[tokio::test]
+    async fn a_decrypted_websocket_ends_and_lets_go_of_the_leaf_key_when_the_window_closes() {
+        let kit = windowed(websocket_upstream().await);
+        let intercept = kit.shared.intercept.as_ref().unwrap();
+        let signer = Arc::clone(&intercept.authority.leaf("a.test").unwrap().key);
+        let mut tls = decrypted(&kit).await;
+        tls.write_all(
+            b"GET /chat HTTP/1.1\r\nHost: a.test\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let head = read_head(&mut tls).await;
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{head:?}");
+        tls.write_all(b"ping").await.unwrap();
+        let mut echo = [0u8; 4];
+        tls.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"ping", "relayed before the window closes");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert_ended_and_key_released(&kit, &signer, &mut tls).await;
     }
 
     #[test]

@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use super::CaptureEvent;
 use super::forward::{Denied, Origin, addresses, denied};
 use super::intercept;
-use super::server::{Activity, ConnSlot, INTERCEPT_WINDOW, IdleIo, Shared, text};
+use super::server::{Activity, ConnSlot, INTERCEPT_WINDOW, IdleIo, Shared, WindowEnd, text};
 use super::upstream::{Body, connect_any, empty};
 
 /// CONNECT host:port: `forward::addresses` (403 + `Refused` when refused; 502, no event, when
@@ -114,9 +114,10 @@ pub(crate) async fn connect(
 
 /// Copies bytes between the upgraded client connection and the target `target` yields, in a
 /// task held by `shared.tunnels`, until either side closes or the connection is idle for
-/// `limits.idle`; `done` then hears the client-to-target and target-to-client byte counts and
-/// how long the copy ran. The task keeps the connection slot found in the request's
-/// `extensions` until it ends.
+/// `limits.idle`, or the intercept window closes when the request came over a decrypted
+/// connection (a `WindowEnd` in `extensions`); `done` then hears the client-to-target and
+/// target-to-client byte counts and how long the copy ran. The task keeps the connection slot
+/// found in the request's `extensions` until it ends.
 pub(crate) fn relay<T, F>(
     shared: &Shared,
     extensions: &http::Extensions,
@@ -133,6 +134,7 @@ pub(crate) fn relay<T, F>(
         .cloned()
         .unwrap_or_else(Activity::new);
     let idle = shared.limits.idle;
+    let window = extensions.get::<WindowEnd>().map(|end| end.0);
     let task = async move {
         let _slot = slot;
         let started = Instant::now();
@@ -143,10 +145,18 @@ pub(crate) fn relay<T, F>(
         let received = Arc::new(AtomicU64::new(0));
         let mut client = Counted::new(TokioIo::new(client), Arc::clone(&sent));
         let mut target = Counted::new(IdleIo::new(target, activity.clone()), Arc::clone(&received));
+        // A blind tunnel has no window; a decrypted one is dropped at it, leaf key and all.
+        let closes = async move {
+            match window {
+                Some(end) => tokio::time::sleep_until(end).await,
+                None => std::future::pending().await,
+            }
+        };
         // The counters live outside the copy so an idle cut still reports what moved.
         tokio::select! {
             _ = tokio::io::copy_bidirectional(&mut client, &mut target) => {}
             () = activity.idle_for(idle) => {}
+            () = closes => {}
         }
         done(
             sent.load(Ordering::Relaxed),

@@ -376,8 +376,16 @@ pub(crate) async fn serve_with<I>(
     let idle = shared.limits.idle;
     let head_bytes = shared.limits.head_bytes;
     let clock = activity.clone();
+    // A decrypted connection carries the intercept window to any relay it upgrades into.
+    let window = origin
+        .as_ref()
+        .and(shared.intercept.as_ref())
+        .map(|intercept| WindowEnd(intercept.stop_at));
     let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         req.extensions_mut().insert(clock.clone());
+        if let Some(window) = window {
+            req.extensions_mut().insert(window);
+        }
         if let Some(slot) = &slot {
             req.extensions_mut().insert(slot.clone());
         }
@@ -478,6 +486,11 @@ pub(crate) fn text(status: StatusCode, body: String) -> Response<Body> {
     );
     response
 }
+
+/// When the intercept window closes, on a request of a decrypted connection: anything that
+/// connection becomes must end by then.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowEnd(pub(crate) Instant);
 
 /// The last-I/O clock of one connection, shared by its socket and any tunnel it becomes.
 #[derive(Clone)]
