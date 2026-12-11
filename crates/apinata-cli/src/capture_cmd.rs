@@ -3,7 +3,7 @@
 
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +36,11 @@ pub struct CaptureArgs {
     /// Replace --out when it already exists.
     #[arg(long)]
     pub force: bool,
-    /// Accept any TLS certificate from the --upstream server.
+    /// Decrypt and record HTTPS to these hosts (comma-separated, repeatable) with a CA made
+    /// for this capture; other HTTPS passes through as a tunnel. Forward mode only.
+    #[arg(long, value_name = "HOST,...", value_delimiter = ',')]
+    pub intercept: Vec<String>,
+    /// Accept any TLS certificate from the --upstream server or an intercepted host.
     #[arg(long)]
     pub insecure: bool,
     /// The most bytes of each body kept in the file: bytes, or a number with KiB, MiB or GiB.
@@ -74,6 +78,17 @@ pub fn run(args: &CaptureArgs) -> ExitCode {
         );
         return ExitCode::from(EXIT_USAGE);
     }
+    // The CA file is checked like --out, so a refusal never replaces a file the user keeps.
+    if !args.intercept.is_empty()
+        && !args.force
+        && std::fs::symlink_metadata(ca_path(&args.out)).is_ok()
+    {
+        eprintln!(
+            "error: {} already exists; pass --force to replace it",
+            ca_path(&args.out).display()
+        );
+        return ExitCode::from(EXIT_USAGE);
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -100,6 +115,9 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     if let Some(upstream) = &args.upstream {
         options = options.upstream(upstream.clone());
     }
+    if !args.intercept.is_empty() {
+        options = options.intercept(args.intercept.clone());
+    }
     let exchanges = Arc::new(AtomicUsize::new(0));
     let handle = match capture::start(options, event_printer(args, &exchanges)).await {
         Ok(handle) => handle,
@@ -119,6 +137,16 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
         handle.stop().await;
         return ExitCode::from(EXIT_USAGE);
     }
+    // The CA file comes after the empty HAR and before the first line, so a failed HAR write
+    // leaves no CA behind and nothing after this point can fail before Ctrl+C.
+    let ca_file = ca_path(&args.out);
+    if let Some(pem) = handle.ca_pem() {
+        if let Err(e) = write_ca(&ca_file, &pem) {
+            eprintln!("error: cannot write {}: {e}", ca_file.display());
+            handle.stop().await;
+            return ExitCode::from(EXIT_USAGE);
+        }
+    }
     // Registered before the first line, so a signal sent right after it is not lost.
     let mut interrupt = Interrupt::new();
     announce(args, handle.addr());
@@ -128,6 +156,7 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     let count = exchanges.load(Ordering::Relaxed);
     let saved = handle.write_har(&args.out);
     handle.stop().await;
+    remove_ca(&ca_file);
     match saved {
         Ok(()) => {
             conclude(args, count);
@@ -138,6 +167,45 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
             ExitCode::from(EXIT_USAGE)
         }
     }
+}
+
+/// The CA file for `out`: `<out stem>.ca.pem` in the same directory.
+pub(crate) fn ca_path(out: &Path) -> PathBuf {
+    let stem = out.file_stem().map_or_else(
+        || "capture".to_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    out.with_file_name(format!("{stem}.ca.pem"))
+}
+
+/// Writes the public CA world-readable so any client user can trust it. An existing file is
+/// removed first, so `--force` never writes through a symlink; a directory fails the removal.
+fn write_ca(path: &Path, pem: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+    let written = options
+        .open(path)
+        .and_then(|mut file| file.write_all(pem.as_bytes()));
+    // The creation mode is masked by the umask, so 0644 is set again explicitly.
+    #[cfg(unix)]
+    let written = written.and_then(|()| {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// Removes the CA file once the run ends; one already gone is fine.
+fn remove_ca(path: &Path) {
+    let _ = std::fs::remove_file(path);
 }
 
 /// A line on stdout; a closed stdout must not stop a capture, so write errors are ignored.
@@ -298,5 +366,38 @@ mod tests {
         assert_eq!(shell_word("-x.har"), "./-x.har");
         assert_eq!(shell_word("-my capture.har"), "'./-my capture.har'");
         assert_eq!(shell_word("a-b.har"), "a-b.har");
+    }
+
+    #[test]
+    fn intercept_takes_commas_and_repeats() {
+        use clap::Parser as _;
+        let argv = [
+            "apinata",
+            "capture",
+            "--intercept",
+            "a.test,b.test",
+            "--intercept",
+            "c.test",
+        ];
+        match crate::Cli::try_parse_from(argv).expect("parses").command {
+            crate::Command::Capture(args) => {
+                assert_eq!(args.intercept, ["a.test", "b.test", "c.test"]);
+            }
+            _ => unreachable!("a capture command"),
+        }
+    }
+
+    #[test]
+    fn the_ca_file_sits_next_to_out() {
+        use std::path::Path;
+        assert_eq!(
+            ca_path(Path::new("capture.har")),
+            PathBuf::from("capture.ca.pem")
+        );
+        assert_eq!(
+            ca_path(Path::new("/tmp/x/my.run.har")),
+            PathBuf::from("/tmp/x/my.run.ca.pem")
+        );
+        assert_eq!(ca_path(Path::new("out")), PathBuf::from("out.ca.pem"));
     }
 }

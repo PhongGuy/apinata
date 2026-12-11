@@ -463,3 +463,78 @@ async fn a_failed_save_warns_and_a_failing_final_write_exits_3() {
     assert!(s.stderr.contains("error: cannot write"), "{}", s.stderr);
     assert!(!s.stdout.contains("Next:"), "{}", s.stdout);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn intercept_writes_a_public_ca_next_to_out_and_removes_it_on_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Capture::start(dir.path(), &["--intercept", "localhost"]).await;
+    // The CA file is written before `announce`, so it exists once the last setup line shows.
+    c.line_with("Press Ctrl+C").await;
+    let pem = dir.path().join("capture.ca.pem");
+    let text = std::fs::read_to_string(&pem).unwrap();
+    assert!(text.starts_with("-----BEGIN CERTIFICATE-----"), "{text}");
+    assert!(!text.contains("PRIVATE"), "no key");
+    assert_eq!(mode(&pem), 0o644);
+    let s = c.interrupt().await;
+    assert_eq!(s.code, Some(0), "{}", s.stderr);
+    assert!(!pem.exists(), "removed on stop");
+}
+
+#[test]
+fn an_existing_ca_file_exits_3_without_force_and_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let pem = dir.path().join("capture.ca.pem");
+    std::fs::write(&pem, "keep me").unwrap();
+    apinata()
+        .current_dir(dir.path())
+        .args(["capture", "--port", "0", "--intercept", "a.test"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .code(3)
+        .stderr(contains("--force"));
+    assert_eq!(std::fs::read_to_string(&pem).unwrap(), "keep me");
+}
+
+#[test]
+fn intercept_with_upstream_or_an_ip_exits_3_and_writes_nothing() {
+    for extra in [
+        &["--upstream", "http://127.0.0.1:9", "--intercept", "a.test"][..],
+        &["--intercept", "127.0.0.1"][..],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let want = if extra.contains(&"--upstream") {
+            "upstream"
+        } else {
+            "127.0.0.1"
+        };
+        apinata()
+            .current_dir(dir.path())
+            .args(["capture", "--port", "0"])
+            .args(extra)
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .code(3)
+            .stderr(contains(want));
+        assert!(!dir.path().join("capture.ca.pem").exists(), "{extra:?}");
+    }
+}
+
+#[test]
+fn a_ca_file_that_cannot_be_written_exits_3_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    // A directory at the CA path survives the remove-then-create, so the CA write fails after
+    // the proxy started; the run must stop and exit 3 rather than capture without its CA.
+    std::fs::create_dir(dir.path().join("capture.ca.pem")).unwrap();
+    apinata()
+        .current_dir(dir.path())
+        .args(["capture", "--port", "0", "--force", "--intercept", "a.test"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .code(3)
+        .stderr(contains("capture.ca.pem"));
+    assert!(
+        dir.path().join("capture.ca.pem").is_dir(),
+        "a directory is never removed"
+    );
+}
