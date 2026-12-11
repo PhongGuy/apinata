@@ -179,6 +179,10 @@ impl LoadReport {
                 ));
             }
         }
+        if !self.limits.is_empty() {
+            lines.push("Limits:".into());
+            lines.extend(self.limits.iter().map(limit_line));
+        }
         match &self.stop {
             LoadStop::Completed => {}
             LoadStop::Cancelled => lines.push("Stopped: cancelled".into()),
@@ -246,6 +250,21 @@ impl LoadReport {
                 .skipped_files
                 .iter()
                 .map(|e| json!({"path": e.path().display().to_string(), "message": e.message()}))
+                .collect();
+        }
+        // Limits, like skipped files, appear only when the run set some.
+        if !self.limits.is_empty() {
+            value["limits"] = self
+                .limits
+                .iter()
+                .map(|v| {
+                    json!({
+                        "metric": v.metric.as_str(),
+                        "limit": v.limit,
+                        "actual": v.actual,
+                        "passed": v.passed,
+                    })
+                })
                 .collect();
         }
         // Serializing a `Value` cannot fail; the rate guards only keep empty-run rates at 0
@@ -364,6 +383,37 @@ fn latency_json(p: &Percentiles) -> Value {
         "p99": ms(p.p99),
         "max": ms(p.max),
     })
+}
+
+/// One indented verdict line: the figure, the limit, and met, failed by the overshoot, or no data.
+fn limit_line(v: &LimitVerdict) -> String {
+    // Error rates are fractions shown as percentages; latency and rps print as they are.
+    let (scale, unit) = match v.metric {
+        LoadMetric::ErrorRate => (100.0, "%"),
+        LoadMetric::RequestsPerSecond => (1.0, "/s"),
+        _ => (1.0, " ms"),
+    };
+    let limit = v.limit * scale;
+    let Some(actual) = v.actual.map(|a| a * scale) else {
+        return format!(
+            "  {} no data, limit {limit:.1}{unit}: failed, no data",
+            v.metric.label()
+        );
+    };
+    let outcome = if v.passed {
+        "met".to_string()
+    } else {
+        // Throughput is a floor, so its shortfall is the limit minus the figure.
+        let by = match v.metric {
+            LoadMetric::RequestsPerSecond => limit - actual,
+            _ => actual - limit,
+        };
+        format!("failed by {by:.1}{unit}")
+    };
+    format!(
+        "  {} {actual:.1}{unit}, limit {limit:.1}{unit}: {outcome}",
+        v.metric.label()
+    )
 }
 
 /// "1 iteration" or "N iterations".
@@ -697,5 +747,58 @@ Per request:
         report.stop = LoadStop::Cancelled;
         report.limits[0].passed = false;
         assert_eq!(report.exit_code(), 130);
+    }
+
+    fn limit(metric: LoadMetric, limit: f64, actual: Option<f64>, passed: bool) -> LimitVerdict {
+        LimitVerdict {
+            metric,
+            limit,
+            actual,
+            passed,
+        }
+    }
+
+    #[test]
+    fn the_text_report_lists_each_limit_before_the_stop() {
+        let mut report = fixture();
+        report.stop = LoadStop::Cancelled;
+        report.limits = vec![
+            limit(LoadMetric::P95, 300.0, Some(412.0), false),
+            limit(LoadMetric::P99, 500.0, None, false),
+            limit(LoadMetric::Mean, 100.0, Some(80.0), true),
+            limit(LoadMetric::ErrorRate, 0.05, Some(10.0 / 60.0), false),
+            limit(LoadMetric::RequestsPerSecond, 10.0, Some(6.0), false),
+        ];
+        let text = report.to_text();
+        let tail = "\
+  users/create.yml  sent 30  passed 20  failed 6  errored 4  p50 40.00  p95 80.00  p99 100.00  max 120.00
+Limits:
+  p95 412.0 ms, limit 300.0 ms: failed by 112.0 ms
+  p99 no data, limit 500.0 ms: failed, no data
+  mean 80.0 ms, limit 100.0 ms: met
+  error rate 16.7%, limit 5.0%: failed by 11.7%
+  rps 6.0/s, limit 10.0/s: failed by 4.0/s
+Stopped: cancelled
+";
+        assert!(text.ends_with(tail), "{text}");
+        assert!(!fixture().to_text().contains("Limits:"));
+    }
+
+    #[test]
+    fn the_json_report_lists_each_limit_only_when_set() {
+        assert!(!fixture().to_json().contains("\"limits\""));
+        let mut report = fixture();
+        report.limits = vec![
+            limit(LoadMetric::P95, 300.0, Some(412.0), false),
+            limit(LoadMetric::ErrorRate, 0.05, None, false),
+        ];
+        let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(
+            json["limits"],
+            json!([
+                {"metric": "p95_ms", "limit": 300.0, "actual": 412.0, "passed": false},
+                {"metric": "error_rate", "limit": 0.05, "actual": null, "passed": false},
+            ])
+        );
     }
 }
