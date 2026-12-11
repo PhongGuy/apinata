@@ -164,6 +164,7 @@ mod broken_rows;
 mod broken_tab;
 mod busy;
 mod button_focus_ring;
+mod capture_approvals;
 mod capture_import;
 mod capture_model;
 mod capture_view;
