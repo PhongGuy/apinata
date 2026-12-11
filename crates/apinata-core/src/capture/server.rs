@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hyper::body::Incoming;
+use hyper::header::HOST;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -21,7 +22,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use url::{Host, Url};
 
-use super::forward::{self, Target};
+use super::forward::{self, Misfit, Origin, Target};
 use super::guard::is_local_client;
 use super::record::Recorder;
 use super::tunnel;
@@ -346,6 +347,21 @@ pub(crate) async fn serve<I>(io: I, peer: SocketAddr, shared: Arc<Shared>, slot:
 where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    serve_with(io, peer, shared, slot, Activity::new(), None).await;
+}
+
+/// `serve`, for a stream that already has a connection slot and idle clock, optionally bound
+/// to an intercept `origin` (then `route` takes only requests for that origin).
+pub(crate) async fn serve_with<I>(
+    io: I,
+    peer: SocketAddr,
+    shared: Arc<Shared>,
+    slot: Option<ConnSlot>,
+    activity: Activity,
+    origin: Option<Origin>,
+) where
+    I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     if !is_local_client(peer.ip()) {
         (shared.events)(CaptureEvent::Refused {
             peer,
@@ -356,7 +372,6 @@ where
         });
         return;
     }
-    let activity = Activity::new();
     let io = TokioIo::new(IdleIo::new(io, activity.clone()));
     let idle = shared.limits.idle;
     let head_bytes = shared.limits.head_bytes;
@@ -367,7 +382,8 @@ where
             req.extensions_mut().insert(slot.clone());
         }
         let shared = Arc::clone(&shared);
-        async move { Ok::<_, Infallible>(route(shared, req, peer).await) }
+        let origin = origin.clone();
+        async move { Ok::<_, Infallible>(route(shared, req, peer, origin.as_ref()).await) }
     });
     // `max_buf_size` alone only bounds a head still arriving; `max_header_size` also
     // refuses one that came whole in a single read.
@@ -384,8 +400,40 @@ where
 }
 
 // Forward mode takes absolute-form `http://` and authority-form CONNECT, reverse mode
-// origin-form only; anything else learns how this proxy is meant to be used.
-async fn route(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
+// origin-form only; anything else learns how this proxy is meant to be used. A decrypted
+// connection takes only requests for the authority it was opened to.
+async fn route(
+    shared: Arc<Shared>,
+    req: Request<Incoming>,
+    peer: SocketAddr,
+    origin: Option<&Origin>,
+) -> Response<Body> {
+    if let Some(origin) = origin {
+        // A `Host` that is not text cannot name this origin, so it stands in as a mismatch.
+        let host = req
+            .headers()
+            .get(HOST)
+            .map(|v| v.to_str().unwrap_or("\u{fffd}"));
+        let fit = if req.method() == Method::CONNECT {
+            Err(Misfit::Form)
+        } else {
+            Target::intercepted(origin, req.uri(), host)
+        };
+        return match fit {
+            Ok(target) => forward::forward(req, target, peer, shared).await,
+            Err(Misfit::Form) => text(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "This connection is decrypted for https://{}:{}; send only requests \
+                     for that origin on it.\n",
+                    origin.host, origin.port
+                ),
+            ),
+            Err(Misfit::Authority(reason)) => {
+                forward::denied(forward::Denied::Refused(reason), peer, &shared)
+            }
+        };
+    }
     let connect = req.method() == Method::CONNECT;
     let absolute = !connect && req.uri().scheme().is_some();
     let origin_form = !connect && !absolute && req.uri().path().starts_with('/');
@@ -534,6 +582,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for IdleIo<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::forward::Origin;
     use crate::capture::testkit::kit;
     use crate::capture::upstream::UpstreamError;
     use crate::capture::{CaptureEvent, CaptureOptions};
@@ -541,6 +590,40 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn a_decrypted_connection_refuses_connect_and_plain_http() {
+        let kit = kit(CaptureOptions::new(), |_| {});
+        for request in [
+            "CONNECT b.test:443 HTTP/1.1\r\nHost: b.test:443\r\nConnection: close\r\n\r\n",
+            "GET http://a.test/ HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n",
+        ] {
+            let origin = Origin {
+                host: "a.test".into(),
+                port: 443,
+            };
+            let reply = kit.raw_intercepted("127.0.0.1:4000", origin, request).await;
+            assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        }
+        assert!(kit.events().is_empty(), "{:?}", kit.events());
+    }
+
+    #[tokio::test]
+    async fn a_host_for_another_authority_gets_403_and_refused() {
+        let kit = kit(CaptureOptions::new(), |_| {});
+        let origin = Origin {
+            host: "a.test".into(),
+            port: 443,
+        };
+        let request = "GET / HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n";
+        let reply = kit.raw_intercepted("127.0.0.1:4000", origin, request).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        let events = kit.events();
+        assert!(
+            matches!(&events[..], [CaptureEvent::Refused { reason, .. }] if reason.contains("b.test")),
+            "{events:?}"
+        );
+    }
 
     #[tokio::test]
     async fn intercepting_gives_forward_mode_a_tls_client() {

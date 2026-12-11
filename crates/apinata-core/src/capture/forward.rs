@@ -19,6 +19,21 @@ use super::tunnel::relay;
 use super::upstream::Body;
 use crate::export::HarExchange;
 
+/// The CONNECT target a decrypted connection is bound to; `host` is bracketless.
+#[derive(Clone, Debug)]
+pub(crate) struct Origin {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+}
+
+/// Why a request on a decrypted connection is not forwarded.
+pub(crate) enum Misfit {
+    /// Not origin-form or absolute `https://` (a nested CONNECT, `http://`, `*`): 400.
+    Form,
+    /// `Host` or the absolute-form authority names another authority: 403 and `Refused`.
+    Authority(String),
+}
+
 /// Where one request is forwarded and how it is recorded.
 pub(crate) struct Target {
     pub(crate) https: bool,
@@ -68,6 +83,47 @@ impl Target {
         }
     }
 
+    /// Origin-form, or absolute `https://` to the same authority, as an https target at
+    /// `origin`. Hosts compare ASCII case-insensitively, a missing port is 443, and a missing
+    /// `Host` passes. `host_header` and the recorded URL use `authority()` (443 left out).
+    pub(crate) fn intercepted(
+        origin: &Origin,
+        uri: &http::Uri,
+        host: Option<&str>,
+    ) -> Result<Target, Misfit> {
+        let origin_form = uri.scheme().is_none() && uri.path().starts_with('/');
+        let absolute_https = uri.scheme_str() == Some("https");
+        if !origin_form && !absolute_https {
+            return Err(Misfit::Form);
+        }
+        // The connection was opened to one authority, so every name the request carries
+        // must be that one; anything else would forward under a certificate minted for it.
+        if absolute_https {
+            let named = uri.authority().map_or("", |a| a.as_str());
+            if !uri.authority().is_some_and(|a| same_authority(origin, a)) {
+                return Err(misfit_authority(origin, named));
+            }
+        }
+        if let Some(host) = host {
+            match host.parse::<http::uri::Authority>() {
+                Ok(a) if same_authority(origin, &a) => {}
+                _ => return Err(misfit_authority(origin, host)),
+            }
+        }
+        let mut target = Target {
+            https: true,
+            host: origin.host.clone(),
+            port: origin.port,
+            path_and_query: uri.path_and_query().map_or("/", |p| p.as_str()).to_string(),
+            host_header: None,
+            url: String::new(),
+        };
+        let authority = target.authority();
+        target.url = format!("https://{authority}{}", target.path_and_query);
+        target.host_header = Some(authority);
+        Ok(target)
+    }
+
     // `host[:port]` without userinfo, the default port left out.
     fn authority(&self) -> String {
         let host = if self.host.contains(':') {
@@ -82,6 +138,19 @@ impl Target {
             format!("{host}:{}", self.port)
         }
     }
+}
+
+// The host and port, brackets and ASCII case aside, are the CONNECT authority's.
+fn same_authority(origin: &Origin, a: &http::uri::Authority) -> bool {
+    let host = a.host().trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case(&origin.host) && a.port_u16().unwrap_or(443) == origin.port
+}
+
+fn misfit_authority(origin: &Origin, named: &str) -> Misfit {
+    Misfit::Authority(format!(
+        "{named} is not {}:{}, the host this connection was opened to",
+        origin.host, origin.port
+    ))
 }
 
 /// Why a target was not dialled.
@@ -672,5 +741,80 @@ mod tests {
             1,
             "resolved once, dialled what passed"
         );
+    }
+}
+
+#[cfg(test)]
+mod intercepted_tests {
+    use super::*;
+
+    fn origin(host: &str, port: u16) -> Origin {
+        Origin {
+            host: host.into(),
+            port,
+        }
+    }
+
+    fn uri(s: &str) -> http::Uri {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn an_origin_form_request_goes_to_the_connect_authority() {
+        let Ok(t) =
+            Target::intercepted(&origin("a.test", 8443), &uri("/p?q=1"), Some("A.test:8443"))
+        else {
+            panic!("refused")
+        };
+        assert!(t.https, "https");
+        assert_eq!(
+            (t.host.as_str(), t.port),
+            ("a.test", 8443),
+            "the CONNECT authority"
+        );
+        assert_eq!(t.path_and_query, "/p?q=1", "path kept");
+        assert_eq!(t.host_header.as_deref(), Some("a.test:8443"), "Host sent");
+        assert_eq!(t.url, "https://a.test:8443/p?q=1", "recorded URL");
+    }
+
+    #[test]
+    fn port_443_matches_a_bare_host_and_a_missing_host_passes() {
+        for host in [Some("a.test"), Some("a.test:443"), None] {
+            let Ok(t) = Target::intercepted(&origin("a.test", 443), &uri("/"), host) else {
+                panic!("{host:?} refused")
+            };
+            assert_eq!(t.url, "https://a.test/", "{host:?}");
+            assert_eq!(t.host_header.as_deref(), Some("a.test"), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn absolute_https_to_the_same_authority_is_accepted() {
+        let Ok(t) =
+            Target::intercepted(&origin("a.test", 8443), &uri("https://a.test:8443/x"), None)
+        else {
+            panic!("refused")
+        };
+        assert_eq!(t.url, "https://a.test:8443/x", "recorded URL");
+    }
+
+    #[test]
+    fn another_authority_is_refused() {
+        for (u, host) in [
+            ("/", Some("b.test:8443")),
+            ("/", Some("a.test")),
+            ("https://b.test:8443/", None),
+        ] {
+            let got = Target::intercepted(&origin("a.test", 8443), &uri(u), host);
+            assert!(matches!(got, Err(Misfit::Authority(_))), "{u} {host:?}");
+        }
+    }
+
+    #[test]
+    fn plain_http_and_other_forms_are_refused() {
+        for u in ["http://a.test:8443/", "a.test:8443", "*"] {
+            let got = Target::intercepted(&origin("a.test", 8443), &uri(u), Some("a.test:8443"));
+            assert!(matches!(got, Err(Misfit::Form)), "{u}");
+        }
     }
 }
