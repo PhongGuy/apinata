@@ -103,8 +103,6 @@ pub(crate) struct Shared {
     pub(crate) allow_hosts: Option<Vec<String>>,
     /// Upgraded connections, which outlive their accept-loop task; `stop` aborts them.
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
-    /// The listing of the bound port as a capture listener; whichever ends the capture takes it.
-    pub(crate) registration: std::sync::Mutex<Option<crate::capture::Registration>>,
     /// Set when the intercept list is non-empty; `None` keeps every tunnel blind.
     pub(crate) intercept: Option<Intercept>,
 }
@@ -163,7 +161,6 @@ impl Shared {
             recorder,
             allow_hosts,
             tunnels: std::sync::Mutex::new(JoinSet::new()),
-            registration: std::sync::Mutex::new(None),
             intercept,
         })
     }
@@ -173,16 +170,6 @@ impl Shared {
         if let Some(intercept) = &self.intercept {
             intercept.authority.retire();
         }
-    }
-
-    /// Unlists the bound port, once, whether `stop` or a drop gets here first.
-    pub(crate) fn release_listener(&self) {
-        drop(
-            self.registration
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take(),
-        );
     }
 
     /// Ends every upgraded connection.
@@ -309,9 +296,17 @@ pub(crate) struct ConnSlot {
     _permit: Arc<OwnedSemaphorePermit>,
 }
 
+/// The bound listener with its listing as a capture listener's port. Fields drop in order, so
+/// the socket is closed before the port is unlisted, even if the task never ran.
+pub(crate) struct Listening {
+    pub(crate) listener: TcpListener,
+    pub(crate) _listed: Option<crate::capture::Registration>,
+}
+
 /// Accepts while a slot of `limits.max_conns` is free; every connection runs in a JoinSet
 /// owned here, so aborting the task closes the listener and every connection together.
-pub(crate) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+pub(crate) async fn accept_loop(listening: Listening, shared: Arc<Shared>) {
+    let listener = &listening.listener;
     let slots = Arc::new(Semaphore::new(shared.limits.max_conns));
     let mut conns = JoinSet::new();
     loop {
@@ -835,7 +830,13 @@ mod tests {
         let kit = kit(CaptureOptions::new(), |s| s.limits.max_conns = 2);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(accept_loop(listener, Arc::clone(&kit.shared)));
+        tokio::spawn(accept_loop(
+            Listening {
+                listener,
+                _listed: None,
+            },
+            Arc::clone(&kit.shared),
+        ));
         let first = TcpStream::connect(addr).await.unwrap();
         let _second = TcpStream::connect(addr).await.unwrap();
         let mut third = TcpStream::connect(addr).await.unwrap();

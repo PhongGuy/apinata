@@ -1009,3 +1009,27 @@ async fn a_duration_too_long_to_schedule_runs_until_cancelled() {
     .await;
     assert_eq!(report.unwrap().stop, LoadStop::Cancelled);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_to_a_capture_listener_stops_the_run_on_its_port() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _listed = crate::capture::register_listener(port);
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "a.yml",
+            &req("a", 1, &format!("http://127.0.0.1:{port}/x"), ""),
+        ),
+    ]);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(1).iterations(5),
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(report.unwrap().stop, LoadStop::CaptureListener { port });
+}

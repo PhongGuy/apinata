@@ -63,6 +63,11 @@ pub enum LoadStop {
         /// The refused host, redacted.
         host: String,
     },
+    /// A request was aimed at a capture listener running in this process.
+    CaptureListener {
+        /// The listener's port.
+        port: u16,
+    },
 }
 
 /// What a load run measured. Holds no header, body or secret value; error messages carry no
@@ -177,6 +182,9 @@ impl LoadReport {
             LoadStop::HostRefused { host } => lines.push(format!(
                 "Stopped: host `{host}` is not confirmed for this load run"
             )),
+            LoadStop::CaptureListener { port } => lines.push(format!(
+                "Stopped: a request was aimed at the capture listener on port {port}"
+            )),
         }
         let mut text = lines.join("\n");
         text.push('\n');
@@ -189,6 +197,9 @@ impl LoadReport {
             LoadStop::Completed => json!({"reason": "completed"}),
             LoadStop::Cancelled => json!({"reason": "cancelled"}),
             LoadStop::HostRefused { host } => json!({"reason": "host_refused", "host": host}),
+            LoadStop::CaptureListener { port } => {
+                json!({"reason": "capture_listener", "port": port})
+            }
         };
         let statuses: serde_json::Map<String, Value> = self
             .statuses
@@ -241,13 +252,13 @@ impl LoadReport {
         text
     }
 
-    /// 130 when cancelled; else 1 for a refused host, any failed or errored request or any
-    /// load error; else 0.
+    /// 130 when cancelled; else 1 for a refused host or capture listener, any failed or
+    /// errored request or any load error; else 0.
     pub fn exit_code(&self) -> u8 {
         let failed = self.counts.failed + self.counts.errored > 0;
         match self.stop {
             LoadStop::Cancelled => 130,
-            LoadStop::HostRefused { .. } => 1,
+            LoadStop::HostRefused { .. } | LoadStop::CaptureListener { .. } => 1,
             LoadStop::Completed if failed || !self.load_errors.is_empty() => 1,
             LoadStop::Completed => 0,
         }
@@ -598,6 +609,25 @@ Per request:
         report.stop = LoadStop::Cancelled;
         let json: Value = serde_json::from_str(&report.to_json()).unwrap();
         assert_eq!(json["stop"], json!({"reason": "cancelled"}));
+        report.stop = LoadStop::CaptureListener { port: 47_840 };
+        let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(
+            json["stop"],
+            json!({"reason": "capture_listener", "port": 47_840})
+        );
+    }
+
+    #[test]
+    fn a_capture_listener_stop_names_the_port_not_a_host() {
+        let mut report = fixture();
+        report.stop = LoadStop::CaptureListener { port: 47_840 };
+        let text = report.to_text();
+        assert!(
+            text.ends_with("Stopped: a request was aimed at the capture listener on port 47840\n"),
+            "{text}"
+        );
+        assert!(!text.contains("host"), "{text}");
+        assert_eq!(report.exit_code(), 1);
     }
 
     #[test]

@@ -462,6 +462,7 @@ dependencies = [
  "tonic-prost",
  "tonic-reflection",
  "tower",
+ "tracing",
  "trash",
  "unicode-properties",
  "uppsala",

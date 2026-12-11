@@ -217,7 +217,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Counted<I> {
 #[cfg(test)]
 mod tests {
     use crate::capture::CaptureOptions;
-    use crate::capture::server::accept_loop;
+    use crate::capture::server::{Listening, accept_loop};
     use crate::capture::testkit::kit;
     use std::sync::Arc;
     use std::time::Duration;
@@ -240,7 +240,13 @@ mod tests {
         let kit = kit(CaptureOptions::new(), |s| s.limits.max_conns = 2);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(accept_loop(listener, Arc::clone(&kit.shared)));
+        tokio::spawn(accept_loop(
+            Listening {
+                listener,
+                _listed: None,
+            },
+            Arc::clone(&kit.shared),
+        ));
         let mut tunnels = Vec::new();
         for _ in 0..2 {
             let mut tcp = TcpStream::connect(addr).await.unwrap();

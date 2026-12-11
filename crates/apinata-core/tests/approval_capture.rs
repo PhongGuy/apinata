@@ -257,6 +257,55 @@ fn remove_and_prune_cover_capture_entries() {
     );
 }
 
+fn date_ahead(path: &std::path::Path, by: Duration) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() + by)
+        .unwrap();
+}
+
+#[test]
+fn an_entry_dated_past_the_clock_skew_is_hidden_and_pruned() {
+    let f = fixture();
+    let entry = written(
+        f.inbox
+            .request_capture(&f.store, f.coll.path(), &req())
+            .unwrap(),
+    );
+    date_ahead(&entry, Duration::from_secs(60));
+    assert_eq!(
+        f.inbox.pending_captures().unwrap().len(),
+        1,
+        "a small skew is shown"
+    );
+    assert_eq!(f.inbox.prune(Duration::from_secs(7 * 86_400)).unwrap(), 0);
+    date_ahead(&entry, Duration::from_secs(3600));
+    assert!(
+        f.inbox.pending_captures().unwrap().is_empty(),
+        "dated an hour ahead is not shown"
+    );
+    assert_eq!(f.inbox.prune(Duration::from_secs(7 * 86_400)).unwrap(), 1);
+    assert!(!entry.exists());
+}
+
+#[test]
+fn a_host_request_dated_past_the_clock_skew_is_pruned() {
+    let f = fixture();
+    let entry = written(
+        f.inbox
+            .request(&f.store, f.coll.path(), "ahead.example", "a.yml")
+            .unwrap(),
+    );
+    let week = Duration::from_secs(7 * 86_400);
+    date_ahead(&entry, Duration::from_secs(60));
+    assert_eq!(f.inbox.prune(week).unwrap(), 0, "a small skew is kept");
+    date_ahead(&entry, Duration::from_secs(3600));
+    assert_eq!(f.inbox.prune(week).unwrap(), 1);
+    assert!(f.inbox.pending().unwrap().is_empty());
+}
+
 fn granted(f: &Fixture) -> std::path::PathBuf {
     let entry = written(
         f.inbox

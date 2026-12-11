@@ -162,9 +162,9 @@ pub(crate) enum Denied {
     Unreachable(String),
 }
 
-/// The addresses to dial: an IP literal as is, else one resolver call; for a non-loopback peer only
-/// `upstream_allowed` ones; never an unspecified address or the proxy itself. Empty after
-/// filtering is `Refused`.
+/// The addresses to dial for the normalised host: an IP literal as is, else one resolver call;
+/// for a non-loopback peer only `upstream_allowed` ones; never an unspecified address or the
+/// proxy itself. Empty after filtering is `Refused`.
 pub(crate) async fn addresses(
     host: &str,
     port: u16,
@@ -179,11 +179,17 @@ pub(crate) async fn addresses(
             "{host} is not an approved host for this capture"
         )));
     }
+    // The name the allow-list judged is the name resolved, so a percent-encoded or numeric
+    // spelling can neither slip past the list nor reach the resolver as written.
+    let Some(name) = crate::trust::normalize_host(host) else {
+        return Err(Denied::Refused(format!("{host} is not a valid host name")));
+    };
+    let name = name.trim_start_matches('[').trim_end_matches(']');
     // Resolved once here; the connect gets exactly these addresses, so a second lookup
     // cannot swap in one the guard never saw.
-    let resolved = match host.parse::<IpAddr>() {
+    let resolved = match name.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => (shared.resolve)(host.to_string(), port)
+        Err(_) => (shared.resolve)(name.to_string(), port)
             .await
             .map_err(|e| Denied::Unreachable(format!("cannot resolve {host}: {e}")))?,
     };
@@ -716,6 +722,84 @@ mod tests {
             let got = addresses(host, 9, peer, &kit.shared).await;
             assert!(matches!(got, Err(Denied::Refused(_))), "{host}: {got:?}");
         }
+    }
+
+    // A resolver that answers 10.0.0.1 for every name and keeps each name it was asked.
+    fn recording(names: Arc<std::sync::Mutex<Vec<String>>>) -> Resolve {
+        Arc::new(
+            move |host: String,
+                  port: u16|
+                  -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+                names.lock().unwrap().push(host);
+                Box::pin(async move { Ok(vec![SocketAddr::from(([10, 0, 0, 1], port))]) })
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_name_never_reaches_the_resolver() {
+        let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = Arc::clone(&names);
+        let options = CaptureOptions::new().allow_hosts(vec!["example.test".into()]);
+        let kit = kit(options, move |s| s.resolve = recording(asked));
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for host in [
+            "other.test",
+            "example.test.evil",
+            "%65xample.test%2e%2e",
+            "exa mple.test",
+        ] {
+            let got = addresses(host, 80, peer, &kit.shared).await;
+            assert!(matches!(got, Err(Denied::Refused(_))), "{host}: {got:?}");
+        }
+        assert!(
+            names.lock().unwrap().is_empty(),
+            "{:?}",
+            names.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_resolver_gets_the_name_the_allow_list_approved() {
+        let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = Arc::clone(&names);
+        let options = CaptureOptions::new().allow_hosts(vec!["example.test".into()]);
+        let kit = kit(options, move |s| s.resolve = recording(asked));
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for host in ["ex%61mple.test", "EXAMPLE.test."] {
+            let got = addresses(host, 80, peer, &kit.shared).await;
+            assert!(got.is_ok(), "{host}: {got:?}");
+        }
+        assert_eq!(*names.lock().unwrap(), ["example.test", "example.test"]);
+    }
+
+    #[tokio::test]
+    async fn numeric_ipv4_forms_are_judged_as_the_address_they_name() {
+        // `2130706433`, `0x7f.1` and `127.1` all spell 127.0.0.1, so none is looked up.
+        let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = Arc::clone(&names);
+        let kit = kit(CaptureOptions::new(), move |s| s.resolve = recording(asked));
+        let lan: SocketAddr = "192.168.1.20:5000".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for host in ["2130706433", "0x7f.1", "127.1"] {
+            let got = addresses(host, 8080, lan, &kit.shared).await;
+            assert!(matches!(got, Err(Denied::Refused(_))), "{host}: {got:?}");
+            let got = addresses(host, 8080, local, &kit.shared).await;
+            assert_eq!(
+                got.unwrap(),
+                [SocketAddr::from(([127, 0, 0, 1], 8080))],
+                "{host}"
+            );
+        }
+        assert!(
+            names.lock().unwrap().is_empty(),
+            "{:?}",
+            names.lock().unwrap()
+        );
+        let listed = CaptureOptions::new().allow_hosts(vec!["127.0.0.1".into()]);
+        let approved = crate::capture::testkit::kit(listed, |_| {});
+        let got = addresses("2130706433", 8080, local, &approved.shared).await;
+        assert!(got.is_ok(), "approved as 127.0.0.1: {got:?}");
     }
 
     #[tokio::test]

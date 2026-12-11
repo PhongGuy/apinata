@@ -148,6 +148,34 @@ async fn an_import_fetch_from_the_listener_is_refused() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn an_import_fetch_redirected_to_the_listener_is_refused_at_its_hop() {
+    let server = upstream().await;
+    let r = run(CaptureOptions::new().upstream(server.uri())).await;
+    let port = r.addr().port();
+    let origin = MockServer::start().await;
+    let hop = |from: &str, to: String| {
+        Mock::given(wiremock::matchers::path(from.to_owned()))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", to))
+    };
+    hop("/one", format!("http://127.0.0.1:{port}/spec"))
+        .mount(&origin)
+        .await;
+    hop("/two", format!("{}/one", origin.uri()))
+        .mount(&origin)
+        .await;
+    let opts = SourceFetch::default().host_policy(|_| true);
+    for (start, at) in [("/one", 1), ("/two", 2)] {
+        let got = fetch_source(&format!("{}{start}", origin.uri()), &opts).await;
+        assert_eq!(
+            got,
+            Err(FetchError::CaptureListener { hop: at, port }),
+            "{start}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 fn through_pac(url: &str) -> SourceFetch {
     let pac = GlobalProxy::Pac {
         source: PacSource::parse(url, None).expect("source"),
