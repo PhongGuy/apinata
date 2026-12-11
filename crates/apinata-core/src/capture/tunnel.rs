@@ -19,15 +19,15 @@ use tokio::time::Instant;
 use super::CaptureEvent;
 use super::forward::{Denied, Origin, addresses, denied};
 use super::intercept;
-use super::server::{Activity, ConnSlot, IdleIo, Shared, text};
+use super::server::{Activity, ConnSlot, INTERCEPT_WINDOW, IdleIo, Shared, text};
 use super::upstream::{Body, connect_any, empty};
 
 /// CONNECT host:port: `forward::addresses` (403 + `Refused` when refused; 502, no event, when
 /// nothing accepts), then 200. A listed intercept host gets TLS termination (403 + `Refused`
 /// once the intercept window has closed). Any other host gets a byte-for-byte copy until either
 /// side closes or the connection's `Activity` (from the request extensions) is idle for
-/// `limits.idle`; then one
-/// `Tunnel { authority, sent: client-to-target bytes, received: target-to-client bytes, duration }`.
+/// `limits.idle`; then one `Tunnel { authority, sent: client-to-target bytes, received:
+/// target-to-client bytes, duration }`.
 pub(crate) async fn connect(
     mut req: Request<Incoming>,
     peer: SocketAddr,
@@ -62,8 +62,9 @@ pub(crate) async fn connect(
         && Instant::now() >= intercept.stop_at
     {
         intercept.authority.retire();
+        let hours = INTERCEPT_WINDOW.as_secs() / 3600;
         let reason = format!(
-            "{host} is no longer intercepted: interception ended 22 hours after the capture started"
+            "{host} is no longer intercepted: interception ended {hours} hours after the capture started"
         );
         return denied(Denied::Refused(reason), peer, &shared);
     }

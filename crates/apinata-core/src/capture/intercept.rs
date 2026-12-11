@@ -97,7 +97,8 @@ fn classify(err: &io::Error, presented: bool, mismatch: Option<&str>, authority:
 /// After the 200 to a CONNECT for listed `origin`: TLS with the capture's leaf for
 /// `origin.host`, then the decrypted stream served by `serve_with` bound to `origin`. Runs in
 /// `shared.tunnels`, holding the request's `ConnSlot` and `Activity` (from `extensions`),
-/// so `stop` aborts it and the idle cut applies; `authority` names it in events.
+/// so `stop` aborts it and the idle cut applies; it ends at the intercept window, dropping the
+/// leaf with it. `authority` names it in events.
 pub(crate) fn spawn(
     shared: Arc<Shared>,
     extensions: &http::Extensions,
@@ -112,8 +113,11 @@ pub(crate) fn spawn(
         .cloned()
         .unwrap_or_else(Activity::new);
     let idle = shared.limits.idle;
+    let Some(stop_at) = shared.intercept.as_ref().map(|intercept| intercept.stop_at) else {
+        return;
+    };
     let held = Arc::clone(&shared);
-    let task = async move {
+    let work = async move {
         let Ok(upgraded) = client.await else {
             return;
         };
@@ -163,6 +167,13 @@ pub(crate) fn spawn(
         (shared.events)(CaptureEvent::Intercepted { authority });
         serve_with(tls, peer, shared, slot, activity, Some(origin)).await;
     };
+    // No connection outlives the window: dropping it drops its resolver, and the leaf key with it.
+    let task = async move {
+        tokio::select! {
+            () = work => {}
+            () = tokio::time::sleep_until(stop_at) => {}
+        }
+    };
     let mut tunnels = held.tunnels.lock().unwrap_or_else(|e| e.into_inner());
     // Finished tunnels are reaped here so a long capture does not pile them up.
     while tunnels.try_join_next().is_some() {}
@@ -184,6 +195,79 @@ fn server_config(resolver: Arc<OneHost>) -> Result<ServerConfig, rustls::Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_connection_ends_and_lets_go_of_the_leaf_key_when_the_window_closes() {
+        use crate::capture::CaptureOptions;
+        use crate::capture::server::serve;
+        use crate::capture::testkit::kit;
+        use futures_util::future::BoxFuture;
+        use rustls::pki_types::pem::PemObject as _;
+        use rustls::pki_types::{CertificateDer, ServerName};
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::time::Instant;
+
+        let kit = kit(
+            CaptureOptions::new().intercept(vec!["a.test".into()]),
+            |s| {
+                s.intercept.as_mut().expect("intercepting").stop_at =
+                    Instant::now() + Duration::from_secs(60);
+                s.limits.idle = Duration::from_secs(48 * 3600);
+                s.resolve = Arc::new(
+                    |_: String, _: u16| -> BoxFuture<'static, io::Result<Vec<SocketAddr>>> {
+                        Box::pin(async { Ok(vec!["127.0.0.1:443".parse().unwrap()]) })
+                    },
+                );
+            },
+        );
+        let intercept = kit.shared.intercept.as_ref().unwrap();
+        let signer = Arc::clone(&intercept.authority.leaf("a.test").unwrap().key);
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(intercept.authority.ca_pem().as_bytes()) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(serve(
+            server,
+            "127.0.0.1:4000".parse().unwrap(),
+            Arc::clone(&kit.shared),
+            None,
+        ));
+        client
+            .write_all(b"CONNECT a.test:443 HTTP/1.1\r\nHost: a.test:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(client.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("a.test").unwrap(), client)
+            .await
+            .expect("trusted");
+
+        // Idle but open: nothing but the window may end it.
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), tls.read(&mut byte)).await;
+        assert!(matches!(ended, Ok(Ok(0)) | Ok(Err(_))), "closed: {ended:?}");
+        intercept.authority.retire();
+        assert_eq!(
+            Arc::strong_count(&signer),
+            1,
+            "no connection holds the leaf key"
+        );
+    }
 
     #[test]
     fn an_idle_cut_is_rejected_only_after_the_leaf_went_out() {
