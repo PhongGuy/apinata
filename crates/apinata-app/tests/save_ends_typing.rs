@@ -1,6 +1,7 @@
 //! A save ends the typing run: one undo after it takes back only what was typed since.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_core::AuthSpec;
@@ -345,11 +346,12 @@ mod config {
         let (ws2, r) = (ws.clone(), root.clone());
         let (win, ed) = cx
             .update(|cx| {
-                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                     let t = ConfigTarget::Folder(ip("users"));
                     cx.new(|cx| ConfigEditor::new(ws2.clone(), r.clone(), t, w, cx))
                 })
             })
+            .opened(cx)
             .unwrap();
         cx.run_until_parked();
         ed.update(cx, |e, cx| e.set_section(section, cx));
@@ -479,10 +481,11 @@ mod config {
         let (ws2, r, t) = (w.ws.clone(), w.root.clone(), target.clone());
         let (win, ed) = cx
             .update(|cx| {
-                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                     cx.new(|cx| ConfigEditor::new(ws2.clone(), r.clone(), t.clone(), w, cx))
                 })
             })
+            .opened(cx)
             .unwrap();
         cx.run_until_parked();
         ed.update(cx, |e, cx| e.set_section(ConfigSection::Auth, cx));

@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::{AppState, start, window_options};
 use apinata_app::persist::{Paths, save_json};
@@ -31,6 +32,7 @@ fn start_restores_the_window_the_split_and_the_collections(cx: &mut TestAppConte
     save_json(&paths.session, &s).unwrap();
     let (win, shell) = cx
         .update(|cx| start(&paths, Arc::new(MemoryStore::new()), Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -67,6 +69,7 @@ fn notices_after_restoring(cx: &mut TestAppContext, dirs: Vec<std::path::PathBuf
     save_json(&paths.session, &s).unwrap();
     let (win, _) = cx
         .update(|cx| start(&paths, Arc::new(MemoryStore::new()), Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.notifications(cx).len())
@@ -101,6 +104,7 @@ fn a_corrupt_settings_file_is_set_aside_and_reported(cx: &mut TestAppContext) {
     let notes = vec!["The keychain is unavailable; secrets last until quit.".to_string()];
     let (win, _) = cx
         .update(|cx| start(&paths, Arc::new(MemoryStore::new()), notes, cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert!(files.path().join("settings.json.bad").exists());
@@ -143,6 +147,7 @@ fn quitting_writes_a_change_still_waiting_to_be_saved(cx: &mut TestAppContext) {
     let files = tempfile::tempdir().unwrap();
     let paths = Paths::in_dir(files.path());
     cx.update(|cx| start(&paths, Arc::new(MemoryStore::new()), Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let session = cx.update(|cx| cx.global::<AppState>().session.clone());

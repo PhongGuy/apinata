@@ -1,6 +1,7 @@
 //! The timing bar in the response header row.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::ResponsePane;
 use apinata_app::timing_bar::{Phases, tooltip_lines};
@@ -21,6 +22,7 @@ fn pane(cx: &mut TestAppContext, s: &Sent) -> (AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

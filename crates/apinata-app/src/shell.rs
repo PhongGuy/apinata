@@ -276,6 +276,12 @@ impl Shell {
         });
         let dock_split = cx.new(|_| ResizableState::default());
         let session = workspace.read(cx).session().clone();
+        // The kit's root keeps focus inside an open dialog from its own focus-lost listener.
+        // Registered after the root's, this one runs last, so its choice of stop stands.
+        cx.defer_in(window, |this, window, cx| {
+            let repair = cx.on_focus_lost(window, Self::focus_lost);
+            this._subscriptions.push(repair);
+        });
         let mut subscriptions = vec![
             // A single click previews a request and a double click keeps its tab open.
             cx.subscribe_in(
@@ -358,27 +364,6 @@ impl Shell {
                     }
                 },
             ),
-            // A loss inside an open dialog goes back into that dialog. Otherwise, with no
-            // collection open nothing below the shell can hold focus, so a loss lands on the
-            // shell itself, which keeps the app-wide keys reachable.
-            cx.on_focus_lost(window, |this, window, cx| {
-                if crate::dialog_focus::repair_lost(window, cx) {
-                    return;
-                }
-                if this.workspace.read(cx).shows_empty_state(cx) {
-                    this.focus.focus(window, cx);
-                    crate::focus_redraw::after_draw_move(window, cx);
-                    return;
-                }
-                // A closing dialog can hand focus back to a control gone from the window. Once
-                // the tab area has had its say, the shell takes what is left. Focus dropped on
-                // purpose, on a spot that takes none, stays dropped.
-                cx.defer_in(window, |this, window, cx| {
-                    if window.focused(cx).is_some() {
-                        this.take_stranded_focus(window, cx);
-                    }
-                });
-            }),
             cx.observe(&workspace, |this, _, cx| {
                 // A finished git run is how the watcher reports a HEAD move, so HEAD is
                 // re-read with the changed-file count and the two stay in step.
@@ -649,6 +634,28 @@ impl Shell {
         shell.refresh_branch(true, cx);
         shell.cache_missing_recent_names(cx);
         shell
+    }
+
+    // A loss inside an open dialog goes back into that dialog. Otherwise, with no collection
+    // open nothing below the shell can hold focus, so a loss lands on the shell itself, which
+    // keeps the app-wide keys reachable.
+    fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::dialog_focus::repair_lost(window, cx) {
+            return;
+        }
+        if self.workspace.read(cx).shows_empty_state(cx) {
+            self.focus.focus(window, cx);
+            crate::focus_redraw::after_draw_move(window, cx);
+            return;
+        }
+        // A closing dialog can hand focus back to a control gone from the window. Once the tab
+        // area has had its say, the shell takes what is left. Focus dropped on purpose, on a
+        // spot that takes none, stays dropped.
+        cx.defer_in(window, |this, window, cx| {
+            if window.focused(cx).is_some() {
+                this.take_stranded_focus(window, cx);
+            }
+        });
     }
 
     /// The git branch label for the current collection, if it sits in a repository.
@@ -3786,7 +3793,7 @@ impl Render for Shell {
                                                     .id("sidebar")
                                                     .test_support()
                                                     .size_full()
-                                                    .child(ui::cached(&self.sidebar)),
+                                                    .child(ui::cached(&self.sidebar, window)),
                                             ),
                                     )
                                     .child(resizable_panel().child(
@@ -3807,7 +3814,7 @@ impl Render for Shell {
                                 .visible(self.dock_open)
                                 .size(dock_height)
                                 .size_range(dock_range)
-                                .child(ui::cached(&self.dock)),
+                                .child(ui::cached(&self.dock, window)),
                         ),
                 ),
             )

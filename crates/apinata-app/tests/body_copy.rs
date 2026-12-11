@@ -1,6 +1,7 @@
 //! Copy takes exactly the text the body shows: pretty or raw, filtered, long or short.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ fn shown(cx: &mut TestAppContext, body: &str, ct: &str) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let response = Response::new(200)
         .with_header("content-type", ct)

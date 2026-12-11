@@ -2,6 +2,7 @@
 //! missing, else the folder's basename.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -82,6 +83,7 @@ fn same_named_collections_each_show_their_own_path(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| {

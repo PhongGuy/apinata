@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -129,6 +130,7 @@ fn shown(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view, model)

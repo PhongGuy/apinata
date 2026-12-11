@@ -2,6 +2,7 @@
 //! overflow menu reaches every tab.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::tab_area::TabArea;
 use apinata_app::workspace::Workspace;
@@ -59,6 +60,7 @@ fn strip_named(cx: &mut TestAppContext, names: &[String], open: usize, width: f3
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     for i in 0..open {
         open_tab(cx, &ws, &root, &format!("r{i}.yml"));

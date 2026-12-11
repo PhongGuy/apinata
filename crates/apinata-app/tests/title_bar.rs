@@ -2,6 +2,7 @@
 //! window options suit a client-drawn title bar.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::app::window_options;
@@ -40,6 +41,7 @@ fn shell_with(
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (state, win)
@@ -477,10 +479,11 @@ fn drag_off_bare(cx: &mut TestAppContext, marked: bool) -> String {
     support::init(cx);
     let (win, _) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
                 cx.new(|_| BareBar { marked })
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let centre = cx

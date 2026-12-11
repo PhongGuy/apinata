@@ -2,6 +2,7 @@
 //! that follows HEAD across window activations.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::fs;
 
@@ -132,6 +133,7 @@ fn the_title_bar_follows_head_across_activations(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert_eq!(

@@ -9,7 +9,7 @@ use apinata_app::persist::{Paths, save_json};
 use apinata_app::session::Session;
 use apinata_app::watch::set::notify_factory;
 use apinata_core::{GitOptions, SecretStore};
-use gpui_kit::{App, AssetSource};
+use gpui_kit::{AnyWindowHandle, App, AssetSource, Task};
 use gpui_pilot_host::{Launch, PilotApp};
 
 pub mod folder_trash;
@@ -30,35 +30,47 @@ impl PilotApp for Apinata {
         apinata_app::tokio_bridge::init(cx);
     }
 
-    fn open(&self, launch: &Launch, cx: &mut App) -> anyhow::Result<()> {
+    fn open(&self, launch: Launch, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>> {
         open_app(&launch.data_dir, &launch.args, launch.reused, cx)
     }
 }
 
 /// Opens Apinata's window on `data_dir` with the collection roots `args`, as a launch does;
-/// `reused` keeps the saved session and secrets of a kept data dir.
+/// `reused` keeps the saved session and secrets of a kept data dir. The task resolves to the
+/// window once it is open and set up; a bad data dir fails it before anything opens.
 pub fn open_app(
     data_dir: &Path,
     args: &[String],
     reused: bool,
     cx: &mut App,
-) -> anyhow::Result<()> {
+) -> Task<anyhow::Result<AnyWindowHandle>> {
     let paths = Paths::in_dir(data_dir);
-    prepare_session(&paths, args, reused)?;
+    if let Err(e) = prepare_session(&paths, args, reused) {
+        return Task::ready(Err(e));
+    }
     // Secrets live in a file in the launch data dir and no update checker is installed, so
     // a piloted run never reaches the keyring or the network on its own.
-    let secrets = launch_secrets(data_dir, reused)?;
+    let secrets = match launch_secrets(data_dir, reused) {
+        Ok(secrets) => secrets,
+        Err(e) => return Task::ready(Err(e)),
+    };
     // Deletes go to a folder in the data dir, so Undo works without the platform trash.
     let trash = Arc::new(folder_trash::FolderTrash::new(data_dir.join("pilot-trash")));
-    let (_, shell) = start_with_trash(&paths, secrets, Vec::new(), trash, cx)?;
-    let workspace = shell.read(cx).workspace().clone();
-    workspace.update(cx, |w, cx| w.set_watch_factory(Some(notify_factory()), cx));
-    // Git status as in the real app, so a piloted run shows letters and the change count.
-    workspace.update(cx, |w, cx| w.set_git(Some(GitOptions::new()), cx));
-    let approvals = cx.global::<AppState>().approvals.clone();
-    approvals.update(cx, |a, cx| a.set_watch_factory(Some(notify_factory()), cx));
-    install_opener(data_dir, cx)?;
-    Ok(())
+    let started = start_with_trash(&paths, secrets, Vec::new(), trash, cx);
+    let data_dir = data_dir.to_owned();
+    cx.spawn(async move |cx| {
+        let (window, shell) = started.await?;
+        cx.update(|cx| {
+            let workspace = shell.read(cx).workspace().clone();
+            workspace.update(cx, |w, cx| w.set_watch_factory(Some(notify_factory()), cx));
+            // Git status as in the real app, so a piloted run shows letters and the change count.
+            workspace.update(cx, |w, cx| w.set_git(Some(GitOptions::new()), cx));
+            let approvals = cx.global::<AppState>().approvals.clone();
+            approvals.update(cx, |a, cx| a.set_watch_factory(Some(notify_factory()), cx));
+            install_opener(&data_dir, cx)?;
+            Ok(window)
+        })
+    })
 }
 
 /// Installs the system opener so "Open in browser" shows: bodies are written under

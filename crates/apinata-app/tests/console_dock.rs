@@ -1,6 +1,7 @@
 //! The dock's model: polling only while open, separate cursors, clear and eviction.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ fn open_dock(cx: &mut TestAppContext, log: SessionLog) -> (AnyWindowHandle, Enti
                 cx.new(|cx| ConsoleDock::new(log, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, dock)

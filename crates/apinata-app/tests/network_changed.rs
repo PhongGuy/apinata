@@ -2,6 +2,7 @@
 //! says so, and the next send asks once. Edits made in the app never raise the notice.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::config_editor::ConfigSection;
@@ -565,6 +566,7 @@ fn pane_of(
                 cx.new(|cx| apinata_app::response_pane::ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view

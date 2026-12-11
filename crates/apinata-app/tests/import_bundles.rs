@@ -1,6 +1,7 @@
 //! The app's Import collection and Import environment over files holding several of each.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_picker::IMPORT_ENVIRONMENT;
 use apinata_app::session::Session;
@@ -39,6 +40,7 @@ fn shell(
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (files, win, view)

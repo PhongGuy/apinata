@@ -1,6 +1,7 @@
 //! The Script section shows one phase at a time under a Pre-request / Post-response switch.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::script_section::{ScriptSection, default_side};
@@ -127,10 +128,11 @@ fn the_chosen_side_is_kept_for_the_request(cx: &mut TestAppContext) {
     let shared = ws.clone();
     let (_win2, ed2) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| RequestEditor::new(shared, tab, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(shown(cx, &ed2), Some(PostResponse));

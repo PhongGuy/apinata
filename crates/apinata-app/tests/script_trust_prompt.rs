@@ -2,6 +2,7 @@
 //! answered by the user, changeable in collection settings and silenced by Preferences.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::command::Command;
@@ -219,6 +220,7 @@ fn the_pane_waits_without_a_timer_while_the_question_is_open(cx: &mut TestAppCon
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx));
     wait_real(cx, |cx| asked(cx, &s));
@@ -490,6 +492,7 @@ fn the_not_executed_notice_offers_ask_again_for_a_blocked_collection(cx: &mut Te
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ScriptTrust::update(s.files.path().join("script-trust.json"), |t| {
         t.set_decision(&s.root, Some(ScriptDecision::Blocked))
@@ -531,6 +534,7 @@ fn blocked_notice(cx: &mut TestAppContext) -> (Started, AnyWindowHandle, tempfil
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ScriptTrust::update(s.files.path().join("script-trust.json"), |t| {
         t.set_decision(&s.root, Some(ScriptDecision::Blocked))

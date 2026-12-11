@@ -1,6 +1,7 @@
 //! Ctrl+F finds in the response body and still reaches the sidebar filter and Preferences.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::{BodyView, Shown};
 use apinata_app::request_editor::SendRequest;
@@ -181,6 +182,7 @@ fn ctrl_f_reaches_long_body_rows_after_a_click(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {
@@ -271,6 +273,7 @@ fn the_find_keys_step_rows_after_a_click(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

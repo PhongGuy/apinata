@@ -2,6 +2,7 @@
 //! environment tabs, the breadcrumb and the palette's request rows carry the folder hint, and
 //! the sidebar root keeps its hint whole while the name gives way.
 
+use crate::support::Opened as _;
 use crate::support::{self, *};
 
 use apinata_app::session::Session;
@@ -41,6 +42,7 @@ fn twins(cx: &mut TestAppContext, sidebar_width: Option<f32>) -> Twins {
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     Twins {
@@ -324,6 +326,7 @@ fn twins_in_folders_named_after_them_are_told_apart_by_their_parents(cx: &mut Te
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     for root in &roots {
         ws.update(cx, |w, cx| w.open_runner(root, ItemPath::root(), cx))

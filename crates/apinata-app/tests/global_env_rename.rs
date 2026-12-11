@@ -2,6 +2,7 @@
 //! field, and the error line belongs to the dialog that showed it.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -60,6 +61,7 @@ fn globals(cx: &mut TestAppContext, names: &[&str], active: &str, selected: &str
     });
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let editor = open(cx, &ws, win);
     cx.update_window(win, |_, w, cx| {

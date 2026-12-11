@@ -1,6 +1,7 @@
 //! The cookie dialog's domain search.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::cookie_jar::{CookieJarView, domain_matches, open_cookie_jar};
 use apinata_app::executor::SharedExecutor;
@@ -37,6 +38,7 @@ fn searched(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<CookieJarView>)
     cx.update(|cx| cx.set_global(SharedExecutor(exec)));
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let view = cx
         .update_window(win, |_, w, cx| open_cookie_jar(w, cx))

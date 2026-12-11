@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -122,11 +123,12 @@ fn host_with(
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            open_window(WindowOptions::default(), cx, |w, cx| {
+            open_window(WindowOptions::default(), cx, move |w, cx| {
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(text));
                 cx.new(|_| Host { input, vars })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

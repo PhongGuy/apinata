@@ -2,6 +2,7 @@
 //! session store's debounce and come back when the collection opens, minus vanished folders.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::{CollectionSession, Session};
 use apinata_app::sidebar::{CollapseAll, ExpandAll, Sidebar};
@@ -50,6 +51,7 @@ fn open_with_saved(
                 cx.new(|cx| Sidebar::new(shared, window, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     SidebarHarness {

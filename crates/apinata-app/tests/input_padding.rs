@@ -6,6 +6,7 @@
 //! presses 4px in and reads the text back after typing or deleting.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -230,6 +231,7 @@ fn the_folder_tag_field_takes_edge_presses(cx: &mut TestAppContext) {
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Folder(ip("users")), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Tags, cx));
     frame(cx, win);
@@ -251,6 +253,7 @@ fn the_trusted_hosts_field_takes_edge_presses(cx: &mut TestAppContext) {
                 cx.new(|cx| TrustedHostsView::new(file, root, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     both(cx, win, "hosts-add");
@@ -276,6 +279,7 @@ fn the_prompt_dialog_fields_take_edge_presses(cx: &mut TestAppContext) {
                 cx.new(|_| Blank)
             })
         })
+        .opened(cx)
         .unwrap();
     let (labels, memory) = (vec!["code".to_owned()], PromptMemory::default());
     let _rx = cx
@@ -507,6 +511,7 @@ fn a_drag_from_the_lock_icon_selects(cx: &mut TestAppContext) {
                 cx.new(|_| LockedHost { state })
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let state = host.read_with(cx, |h, _| h.state.clone());

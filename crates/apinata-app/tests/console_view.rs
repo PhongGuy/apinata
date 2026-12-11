@@ -3,6 +3,7 @@
 
 use crate::console_dock_tabs::{SECRET, scripted_app, secret_app};
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::console_dock::{ConsoleDock, DockTab};
 use apinata_app::keymap::ToggleConsole;
@@ -35,6 +36,7 @@ fn both(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     pane.update(cx, |p, cx| p.set_tab(ResponseTab::Console, cx));
     frame(cx, win);
@@ -173,6 +175,7 @@ fn the_tab_keeps_the_newest_lines_as_the_dock_does(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     pane.update(cx, |p, cx| p.set_tab(ResponseTab::Console, cx));
     let rows = labels(cx, win, "console");

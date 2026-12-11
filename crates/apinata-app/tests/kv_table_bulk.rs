@@ -1,6 +1,7 @@
 //! The table's bulk text mode: toggle, emit, echo, and where it is offered.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::kv_table::{KvColumns, KvEvent, KvRow, KvTable, RowEntry};
 use apinata_core::KeyValue;
@@ -59,6 +60,7 @@ fn host(cx: &mut TestAppContext, rows: Vec<KvRow>) -> (AnyWindowHandle, Entity<H
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);

@@ -1,6 +1,7 @@
 //! The body bar names the detected format, copies text bodies and saves any body.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::BodyView;
 use gpui_kit::test::TestWindowExt;
@@ -20,6 +21,7 @@ fn show_body(
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

@@ -1,5 +1,6 @@
 //! The log pane renders the tab's events: rows, expansion, search, Clear, the badge.
 
+use crate::support::Opened as _;
 use crate::support::*;
 
 use apinata_app::body_text::format_size;
@@ -52,6 +53,7 @@ fn empty_pane(
                 cx.new(|cx| WsLogView::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     (win, model, col, state)
 }
@@ -335,6 +337,7 @@ fn a_socketio_pane_has_no_composer(cx: &mut TestAppContext) {
                 cx.new(|cx| WsLogView::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(shown(cx, win, ("ws-row", 0usize)));

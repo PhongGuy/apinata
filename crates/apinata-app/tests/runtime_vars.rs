@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::ResponsePane;
 use apinata_core::Outcome;
@@ -83,6 +84,7 @@ fn the_response_pane_lists_a_skipped_capture_with_the_warnings(cx: &mut TestAppC
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(

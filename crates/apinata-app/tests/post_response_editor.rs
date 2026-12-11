@@ -1,6 +1,7 @@
 //! The Post-response table in the Vars tabs.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::request_editor::Section;
 use apinata_core::{Collection, PostResponseVar};
@@ -166,6 +167,7 @@ fn config_editor(
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, view)

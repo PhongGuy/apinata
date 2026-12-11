@@ -2,6 +2,7 @@
 //! and the area scrolls just far enough to show it.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::request_editor::Section;
@@ -230,6 +231,7 @@ fn tabbing_through_the_global_environment_editor_keeps_each_variable_in_view(
                 cx.new(|_| Blank)
             })
         })
+        .opened(cx)
         .unwrap();
     gpui_kit::VisualTestContext::from_window(win, cx).simulate_resize(size(px(1280.), px(420.)));
     let editor = cx
@@ -325,6 +327,7 @@ fn focus_moves_the_area_sideways_just_enough(cx: &mut TestAppContext) {
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     let focus = |cx: &mut TestAppContext, pick: fn(&Sideways) -> &gpui_kit::FocusHandle| {
         let handle = view.read_with(cx, |v, _| pick(v).clone());

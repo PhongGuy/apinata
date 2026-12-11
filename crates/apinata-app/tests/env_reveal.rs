@@ -2,6 +2,7 @@
 //! is an injected seam, so nothing real is launched.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -85,6 +86,7 @@ fn the_global_editor_shows_the_global_environments_folder(cx: &mut TestAppContex
     cx.run_until_parked();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx

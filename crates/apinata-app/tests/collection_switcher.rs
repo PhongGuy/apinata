@@ -1,6 +1,7 @@
 //! The title bar's collection switcher: open collections and the recents not open.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -31,6 +32,7 @@ fn the_switcher_lists_open_and_recent_collections(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let open_switcher = |cx: &mut TestAppContext| {
@@ -165,6 +167,7 @@ fn with_nothing_to_list_the_switcher_has_no_divider(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| {
@@ -196,6 +199,7 @@ fn the_switcher_names_the_collection_by_its_file(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert_eq!(
@@ -309,6 +313,7 @@ fn a_recent_switcher_entry_shows_the_collection_name(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| {
@@ -342,6 +347,7 @@ fn switcher_paths_start_under_their_names(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     open_switcher(cx, win);

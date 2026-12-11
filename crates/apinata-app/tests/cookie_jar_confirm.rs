@@ -1,6 +1,7 @@
 //! The cookie dialog asks before a domain delete or a clear, naming what goes and how many.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::cookie_jar::open_cookie_jar;
 use apinata_app::executor::SharedExecutor;
@@ -33,6 +34,7 @@ fn jar(cx: &mut TestAppContext) -> (AnyWindowHandle, Arc<Executor>) {
     cx.update(|cx| cx.set_global(SharedExecutor(exec.clone())));
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| open_cookie_jar(w, cx))
         .unwrap();

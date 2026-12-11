@@ -1,6 +1,7 @@
 //! The docs explorer: pages for the root, a type and a field; navigation and the deprecated toggle.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::graphql_docs::{DocRow, DocsPanel, DocsView, page};
 use apinata_app::graphql_schema_store::SchemaStore;
@@ -202,6 +203,7 @@ fn the_panel_navigates_goes_back_and_toggles_deprecated(cx: &mut TestAppContext)
                 cx.new(|cx| DocsPanel::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     panel.update(cx, |p, cx| p.set_url(url.into(), cx));
     assert!(present(cx, win, "graphql-docs-load"));
@@ -249,6 +251,7 @@ fn the_rows_sit_inside_the_lists_focus_border(cx: &mut TestAppContext) {
                 cx.new(|cx| DocsPanel::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     panel.update(cx, |p, cx| p.set_url(url.into(), cx));
     cx.update(|cx| {

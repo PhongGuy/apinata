@@ -2,6 +2,7 @@
 //! arrows move focus, and Enter or Space opens the focused tab.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{ResponsePane, ResponseTab};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px, size};
@@ -17,6 +18,7 @@ fn pane(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ResponsePane>, Sent
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(1400.), px(600.)));
     frame(cx, win);

@@ -2,6 +2,7 @@
 //! Run in release: `cargo test -p apinata-app --release --test large_body -- --ignored --nocapture`.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_text::{BodyKind, EDITOR_MAX_BYTES, EDITOR_MAX_LINES, Prepared, prepare};
 use gpui_kit::component::input::{Editor, EditorState};
@@ -42,11 +43,12 @@ fn set_value_ms(cx: &mut TestAppContext, text: String, language: &'static str) -
     support::init(cx);
     let (win, host) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 let ed = cx.new(|cx| EditorState::new(w, cx).language(language));
                 cx.new(|_| Host(ed))
             })
         })
+        .opened(cx)
         .unwrap();
     let ed = host.read_with(cx, |h, _| h.0.clone());
     let started = Instant::now();

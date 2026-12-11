@@ -84,13 +84,14 @@ pub fn window_decorations(choice: LinuxTitleBar) -> Option<WindowDecorations> {
 
 /// Loads the files at `paths`, opens the main window and reopens the session's
 /// collections. Each of `notes`, and any file recovery message, is shown as a warning.
-/// The caller has run `gpui_kit::init`; this binds every key.
+/// The caller has run `gpui_kit::init`; this binds every key. The window opens on a later
+/// tick: the task resolves to it and its shell once restored, or to the open's error.
 pub fn start(
     paths: &Paths,
     store: Arc<dyn SecretStore>,
     notes: Vec<String>,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>> {
     start_with_trash(paths, store, notes, Arc::new(crate::workspace::NoTrash), cx)
 }
 
@@ -102,7 +103,7 @@ pub fn start_with_trash(
     mut notes: Vec<String>,
     trash: Arc<dyn apinata_core::Trash>,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>> {
     crate::keymap::init(cx);
     crate::zoom::install_dialog_zoom(cx);
     crate::input_rest::install(cx);
@@ -251,7 +252,7 @@ pub fn start_with_trash(
 
     let global_dir = paths.global_environments.clone();
     let scratch_dir = paths.scratch.clone();
-    let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
+    let open = gpui_kit::open_window(options, cx, move |window, cx| {
         // X11 takes its window class only from this call, never from the options' app id.
         window.set_app_id(APP_ID);
         let workspace = cx.new(|cx| {
@@ -263,31 +264,37 @@ pub fn start_with_trash(
         });
         drafts.update(cx, |d, cx| d.attach(&workspace, cx));
         cx.new(|cx| Shell::new(workspace, window, cx))
-    })?;
-    // Restoring after the shell exists lets it hear the notices restore emits; the window's
-    // notifications need the open window's root.
-    let workspace = shell.read(cx).workspace().clone();
-    *quit_workspace.borrow_mut() = Some(workspace.downgrade());
-    window.update(cx, |_, _, cx| workspace.update(cx, |w, cx| w.restore(cx)))?;
-    crate::oauth2_signin::install(window, cx);
-    crate::script_gate::install(window, cx);
-    crate::network_gate::attach(workspace.downgrade(), cx);
-    if late_password {
-        let late = LatePassword {
-            store: store_for_password,
-            jar: jar_for_password,
-            settings: late_settings,
-            window,
-        };
-        late.spawn(cx);
-    }
-    // Notifications live on the window's root, which exists only once the window is open.
-    window.update(cx, |_, window, cx| {
-        for note in notes {
-            window.push_notification(Notification::warning(note), cx);
-        }
-    })?;
-    Ok((window, shell))
+    });
+    // The window opens on a later tick; everything that needs it or its shell waits for it here,
+    // so the main thread never blocks and a failed open reaches the caller as the task's error.
+    cx.spawn(async move |cx| {
+        let (window, shell) = open.await?;
+        cx.update(|cx| {
+            // Restoring after the shell exists lets it hear the notices restore emits; the
+            // window's notifications need the open window's root.
+            let workspace = shell.read(cx).workspace().clone();
+            *quit_workspace.borrow_mut() = Some(workspace.downgrade());
+            window.update(cx, |_, _, cx| workspace.update(cx, |w, cx| w.restore(cx)))?;
+            crate::oauth2_signin::install(window, cx);
+            crate::script_gate::install(window, cx);
+            crate::network_gate::attach(workspace.downgrade(), cx);
+            if late_password {
+                let late = LatePassword {
+                    store: store_for_password,
+                    jar: jar_for_password,
+                    settings: late_settings,
+                    window,
+                };
+                late.spawn(cx);
+            }
+            window.update(cx, |_, window, cx| {
+                for note in notes {
+                    window.push_notification(Notification::warning(note), cx);
+                }
+            })?;
+            Ok((window, shell))
+        })
+    })
 }
 
 /// The proxy password read that follows a startup install made without it.
@@ -348,4 +355,92 @@ pub fn note_dropped_cookies(count: usize, cx: &mut App) {
 
 fn displays(cx: &App) -> Vec<Bounds<Pixels>> {
     cx.displays().iter().map(|d| d.bounds()).collect()
+}
+
+/// Waits out a window open or a `start` in a unit test: runs the app only until the task
+/// resolves and returns its result.
+#[cfg(test)]
+pub(crate) fn opened<T: 'static>(
+    task: Task<gpui_kit::Result<T>>,
+    cx: &gpui_kit::TestAppContext,
+) -> gpui_kit::Result<T> {
+    cx.foreground_executor().block_test(task)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start;
+    use crate::network_gate::NoticeWorkspace;
+    use crate::oauth2_signin::SignIn;
+    use crate::persist::{Paths, save_json};
+    use crate::script_gate::dialog_window;
+    use crate::session::Session;
+    use crate::shell::Shell;
+    use apinata_core::MemoryStore;
+    use gpui_kit::{App, TestAppContext};
+    use std::sync::Arc;
+
+    // Which of restore and the gates `start` has reached, read from the app's globals.
+    fn gates(cx: &App) -> [bool; 3] {
+        [
+            cx.has_global::<SignIn>(),
+            dialog_window(cx).is_some(),
+            cx.has_global::<NoticeWorkspace>(),
+        ]
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install(cx);
+            cx.set_reduce_motion(true);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn restore_and_the_gates_wait_for_the_window(cx: &mut TestAppContext) {
+        init(cx);
+        let (files, col) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            col.path().join("opencollection.yml"),
+            "opencollection: 1.0.0\ninfo:\n  name: c\n",
+        )
+        .unwrap();
+        let paths = Paths::in_dir(files.path());
+        let session = Session {
+            open: vec![col.path().to_path_buf()],
+            ..Session::default()
+        };
+        save_json(&paths.session, &session).unwrap();
+        let task = cx.update(|cx| start(&paths, Arc::new(MemoryStore::new()), Vec::new(), cx));
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(cx.update(|cx| gates(cx)), [false; 3]);
+        let (window, shell) = super::opened(task, cx).unwrap();
+        assert_eq!(cx.update(|cx| cx.windows()), vec![window]);
+        assert_eq!(cx.update(|cx| gates(cx)), [true; 3]);
+        assert_eq!(cx.update(|cx| dialog_window(cx)), Some(window));
+        let restored = shell.read_with(cx, |s, cx| s.workspace().read(cx).collections().len());
+        assert_eq!(restored, 1);
+    }
+
+    // The test platform never refuses a window, so this one is closed as it opens: the open
+    // succeeds, the restore that follows fails, and the start fails with no gates installed.
+    #[gpui_kit::test]
+    fn a_window_gone_before_setup_fails_the_start(cx: &mut TestAppContext) {
+        init(cx);
+        let files = tempfile::tempdir().unwrap();
+        let paths = Paths::in_dir(files.path());
+        cx.update(|cx| {
+            cx.observe_new(|_: &mut Shell, window, cx| {
+                let window = window.expect("the shell is built in its window");
+                window.defer(cx, |window, _| window.remove_window());
+            })
+            .detach()
+        });
+        let task = cx.update(|cx| start(&paths, Arc::new(MemoryStore::new()), Vec::new(), cx));
+        let started = super::opened(task, cx);
+        assert!(started.is_err());
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(cx.update(|cx| gates(cx)), [false; 3]);
+    }
 }

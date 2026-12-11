@@ -2,6 +2,7 @@
 //! per runner target, and nothing is written into the collection.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::persist::load_json;
 use apinata_app::runner_model::RunnerModel;
@@ -50,6 +51,7 @@ fn open_with(
                 cx.new(|cx| RunnerView::new(shared, root, target, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let model = view.read_with(cx, |v, _| v.model().clone());
@@ -272,6 +274,7 @@ fn a_runner_of_a_selection_neither_saves_nor_restores(cx: &mut TestAppContext) {
                 cx.new(|cx| RunnerView::for_items(shared, root, items, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let model = view.read_with(cx, |v, _| v.model().clone());
     model.read_with(cx, |m, _| assert_eq!(m.retries(), 0));

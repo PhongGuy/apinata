@@ -2,6 +2,7 @@
 //! wiremock server, handing the bytes to the same parse and write path as Browse.
 
 use crate::import_collection::create_in;
+use crate::support::Opened as _;
 use crate::support::*;
 
 use apinata_app::import_link::{self, ImportLinkDialog, Phase};
@@ -38,6 +39,7 @@ fn shell(cx: &mut TestAppContext) -> (tempfile::TempDir, AnyWindowHandle, Entity
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (files, win, view)

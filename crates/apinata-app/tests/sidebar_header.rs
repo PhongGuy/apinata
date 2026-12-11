@@ -2,6 +2,7 @@
 //! spinner that stays still under reduced motion.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::shell::collection_row;
 use apinata_core::ItemPath;
@@ -59,6 +60,7 @@ fn the_busy_spinner_is_static_under_reduced_motion(cx: &mut TestAppContext) {
     support::init(cx);
     let (win, _view) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Busy)))
+        .opened(cx)
         .unwrap();
     assert!(present(cx, win, ("busy", 0usize)));
     assert_eq!(frames_requested(cx, win), 0);

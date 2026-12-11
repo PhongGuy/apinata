@@ -1,6 +1,7 @@
 //! The response header row: tabs with counts, then the status pill, time and size.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{ResponsePane, ResponseTab};
 use gpui_kit::test::TestWindowExt;
@@ -17,6 +18,7 @@ fn pane(cx: &mut TestAppContext, s: &Sent) -> (AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

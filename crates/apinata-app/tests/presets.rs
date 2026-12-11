@@ -1,6 +1,7 @@
 //! The collection's Presets tab: the request type and URL new requests start with.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, NoticeKind, Target, TreeOp};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
@@ -130,6 +131,7 @@ fn editor(
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

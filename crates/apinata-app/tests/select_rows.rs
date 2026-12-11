@@ -1,6 +1,7 @@
 //! Every select's dropdown rows carry `{select}-option-{key}` ids, and a click on one picks it.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::auth_section::{AuthMode, AuthSection};
 use apinata_app::body_section::{BodyMode, BodySection};
@@ -240,6 +241,7 @@ fn folders_that_differ_only_in_punctuation_get_distinct_rows(cx: &mut TestAppCon
                 cx.new(|cx| SaveDraftForm::new(folders, ItemPath::root(), "r", w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     open_and_pick(

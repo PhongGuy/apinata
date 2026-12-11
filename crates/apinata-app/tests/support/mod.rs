@@ -318,6 +318,7 @@ pub fn open_sidebar_trash(
                 cx.new(|cx| apinata_app::sidebar::Sidebar::new(shared, window, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     SidebarHarness {
@@ -454,10 +455,11 @@ pub fn editor_for(
     let ws = ws.clone();
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| apinata_app::request_editor::RequestEditor::new(ws, tab, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -523,6 +525,7 @@ pub fn open_area_of(cx: &mut gpui_kit::TestAppContext, col: TempDir) -> Area {
                 cx.new(|cx| apinata_app::tab_area::TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     Area {
@@ -912,7 +915,7 @@ impl<V: gpui_kit::Render> gpui_kit::Render for SectionHost<V> {
 
 pub fn host_section<V>(
     cx: &mut gpui_kit::TestAppContext,
-    build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::Context<V>) -> V,
+    build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::Context<V>) -> V + 'static,
 ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<SectionHost<V>>)
 where
     V: gpui_kit::Render + gpui_kit::EventEmitter<apinata_app::section::SectionEdit>,
@@ -922,7 +925,7 @@ where
     init(cx);
     let (win, host) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| {
                     let view = cx.new(|cx| build(w, cx));
                     let sub = cx.subscribe(
@@ -943,6 +946,7 @@ where
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -1037,6 +1041,7 @@ pub fn env_editor(
                 cx.new(|cx| apinata_app::env_editor::EnvEditor::new(ws, root, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -1240,6 +1245,7 @@ pub fn pane_for(
                 cx.new(|cx| apinata_app::response_pane::ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     (win, pane, model, root)
 }
@@ -1412,6 +1418,7 @@ fn start_session(
     apinata_app::persist::save_json(&paths.session, &session).unwrap();
     let (win, shell) = cx
         .update(|cx| apinata_app::app::start(&paths, store, Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -1443,6 +1450,7 @@ pub fn started_blank(cx: &mut gpui_kit::TestAppContext, files: TempDir) -> Start
     let store = std::sync::Arc::new(apinata_core::MemoryStore::new());
     let (win, shell) = cx
         .update(|cx| apinata_app::app::start(&paths, store, Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -2815,4 +2823,16 @@ pub fn pid_gone(pid: u32) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     false
+}
+
+/// Waits out a window open or an `app::start` in a test: the window opens on a later tick,
+/// so this runs the app only until the task resolves, leaving later work pending as before.
+pub trait Opened<T> {
+    fn opened(self, cx: &gpui_kit::TestAppContext) -> gpui_kit::Result<T>;
+}
+
+impl<T: 'static> Opened<T> for gpui_kit::Task<gpui_kit::Result<T>> {
+    fn opened(self, cx: &gpui_kit::TestAppContext) -> gpui_kit::Result<T> {
+        cx.foreground_executor().block_test(self)
+    }
 }

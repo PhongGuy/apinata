@@ -1,6 +1,7 @@
 //! The collection's script grants reach an app send, and a refusal is kept on its result.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::ConfigSection;
 use apinata_app::keymap::OpenScriptSettings;
@@ -174,6 +175,7 @@ fn pane_after_send(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx));
     finished(cx, &model);
