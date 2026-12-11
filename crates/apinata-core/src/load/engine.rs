@@ -110,6 +110,7 @@ pub async fn run_load(
             stop: LoadStop::Cancelled,
             load_errors,
             skipped_files,
+            limits: load.limits,
         });
         on_event(LoadEvent::Finished(LoadSummary {
             elapsed: report.elapsed,
@@ -210,6 +211,7 @@ pub async fn run_load(
         stop,
         load_errors,
         skipped_files,
+        limits: load.limits,
     });
     on_event(LoadEvent::Finished(LoadSummary {
         elapsed: report.elapsed,

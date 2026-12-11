@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::latency::Percentiles;
+use super::limits::{LimitVerdict, LoadMetric};
 use super::options::LoadShape;
 use super::tally::ErrorTally;
 use crate::{FileError, ItemPath};
@@ -99,6 +100,8 @@ pub struct LoadReport {
     pub load_errors: Vec<FileError>,
     /// Selected files the runner skips, each with a note; they never change the exit code.
     pub skipped_files: Vec<FileError>,
+    /// One verdict per limit set for the run, p95, p99, mean, error rate, rps; empty without limits.
+    pub limits: Vec<LimitVerdict>,
 }
 
 impl LoadReport {
@@ -252,14 +255,20 @@ impl LoadReport {
         text
     }
 
-    /// 130 when cancelled; else 1 for a refused host or capture listener, any failed or
-    /// errored request or any load error; else 0.
+    /// 130 when cancelled; else 1 for a refused host or capture listener, a load error, a failed
+    /// limit, or a failed or errored request when no error-rate limit is set; else 0.
     pub fn exit_code(&self) -> u8 {
-        let failed = self.counts.failed + self.counts.errored > 0;
+        // An error-rate limit takes over judging failed requests; without one, any failure fails.
+        let rate_limited = self
+            .limits
+            .iter()
+            .any(|v| v.metric == LoadMetric::ErrorRate);
+        let failed = !rate_limited && self.counts.failed + self.counts.errored > 0;
+        let breached = self.limits.iter().any(|v| !v.passed);
         match self.stop {
             LoadStop::Cancelled => 130,
             LoadStop::HostRefused { .. } | LoadStop::CaptureListener { .. } => 1,
-            LoadStop::Completed if failed || !self.load_errors.is_empty() => 1,
+            LoadStop::Completed if failed || breached || !self.load_errors.is_empty() => 1,
             LoadStop::Completed => 0,
         }
     }
@@ -460,6 +469,7 @@ mod tests {
             stop: LoadStop::Completed,
             load_errors: Vec::new(),
             skipped_files: Vec::new(),
+            limits: Vec::new(),
         }
     }
 
@@ -647,5 +657,45 @@ Per request:
         report.counts = counts(10, 0, 0, 0);
         report.load_errors = vec![FileError::new(Path::new("bad.yml"), "not YAML")];
         assert_eq!(report.exit_code(), 1);
+    }
+
+    fn verdict(metric: LoadMetric, passed: bool) -> LimitVerdict {
+        LimitVerdict {
+            metric,
+            limit: 1.0,
+            actual: Some(1.0),
+            passed,
+        }
+    }
+
+    #[test]
+    fn a_failed_limit_exits_1_and_an_error_rate_limit_replaces_the_failure_rule() {
+        let mut report = fixture();
+        report.counts = counts(10, 0, 0, 0);
+        report.limits = vec![verdict(LoadMetric::P95, true)];
+        assert_eq!(report.exit_code(), 0);
+        report.limits = vec![verdict(LoadMetric::P95, false)];
+        assert_eq!(report.exit_code(), 1);
+        report.counts = counts(10, 1, 1, 0);
+        report.limits = vec![verdict(LoadMetric::P95, true)];
+        assert_eq!(report.exit_code(), 1);
+        report.limits = vec![
+            verdict(LoadMetric::P95, true),
+            verdict(LoadMetric::ErrorRate, true),
+        ];
+        assert_eq!(report.exit_code(), 0);
+        report.limits[1].passed = false;
+        assert_eq!(report.exit_code(), 1);
+        report.limits[1].passed = true;
+        report.load_errors = vec![FileError::new(Path::new("bad.yml"), "not YAML")];
+        assert_eq!(report.exit_code(), 1);
+        report.load_errors.clear();
+        report.stop = LoadStop::HostRefused {
+            host: "remote.test".into(),
+        };
+        assert_eq!(report.exit_code(), 1);
+        report.stop = LoadStop::Cancelled;
+        report.limits[0].passed = false;
+        assert_eq!(report.exit_code(), 130);
     }
 }

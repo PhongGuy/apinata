@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::latency::{Latency, Percentiles};
+use super::limits::LoadLimits;
 use super::options::LoadShape;
 use super::report::{LoadCounts, LoadReport, LoadStop, RequestStats};
 use super::tally::{LoadErrorKind, Tallies, classify, tally_text};
@@ -83,6 +84,7 @@ pub(crate) struct Finish {
     pub(crate) stop: LoadStop,
     pub(crate) load_errors: Vec<FileError>,
     pub(crate) skipped_files: Vec<FileError>,
+    pub(crate) limits: LoadLimits,
 }
 
 /// One plan item's running figures.
@@ -158,19 +160,23 @@ impl Aggregator {
                 latency: slot.latency.percentiles(),
             })
             .collect();
+        let latency = self.latency.percentiles();
+        let replies = self.latency.count();
+        let limits = (finish.limits).judge(&self.counts, &latency, replies, finish.elapsed);
         LoadReport {
             shape: finish.shape,
             elapsed: finish.elapsed,
             peak_users: finish.peak_users,
             iterations: finish.iterations,
             counts: self.counts,
-            latency: self.latency.percentiles(),
+            latency,
             by_request,
             statuses: self.statuses,
             errors: self.tallies.to_vec(),
             stop: finish.stop,
             load_errors: finish.load_errors,
             skipped_files: finish.skipped_files,
+            limits,
         }
     }
 }
@@ -189,6 +195,7 @@ fn bump(counts: &mut LoadCounts, class: &SampleClass) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load::limits::LoadLimits;
     use crate::load::options::LoadOptions;
     use crate::{ExecError, Outcome, Response, RunError, ScriptPhase};
 
@@ -229,6 +236,7 @@ mod tests {
             stop: LoadStop::Completed,
             load_errors: Vec::new(),
             skipped_files: Vec::new(),
+            limits: LoadLimits::new(),
         }
     }
 
@@ -412,5 +420,34 @@ mod tests {
             !message.contains(SECRET) && !message.contains("127.0.0.1"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn finish_judges_the_limits_against_the_replies() {
+        let mut agg = Aggregator::new(vec![path("a.yml")]);
+        agg.record(Sample::of(0, &reply("a.yml", Outcome::Passed, 200, 400)).unwrap());
+        agg.record(Sample::of(0, &failure("a.yml", Outcome::Errored, Some(transport()))).unwrap());
+        let mut f = finish();
+        f.limits = LoadLimits::new().max_p95(ms(300)).max_error_rate(0.5);
+        let report = agg.finish(f);
+        assert_eq!(report.limits.len(), 2);
+        assert_eq!(
+            (report.limits[0].actual, report.limits[0].passed),
+            (Some(400.0), false)
+        );
+        assert_eq!(
+            (report.limits[1].actual, report.limits[1].passed),
+            (Some(0.5), true)
+        );
+    }
+
+    #[test]
+    fn finish_without_replies_judges_latency_as_no_data() {
+        let agg = Aggregator::new(vec![path("a.yml")]);
+        let mut f = finish();
+        f.limits = LoadLimits::new().max_mean(ms(100));
+        let report = agg.finish(f);
+        assert_eq!(report.limits[0].actual, None);
+        assert!(!report.limits[0].passed);
     }
 }
