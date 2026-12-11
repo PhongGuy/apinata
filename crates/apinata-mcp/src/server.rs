@@ -4,19 +4,20 @@ use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use apinata_core::capture::{self as core_capture, CaptureEvent, CaptureOptions};
 use apinata_core::import::{
     FetchError, SourceFetch, SpecLocation, default_import_name, fetch_source,
 };
 use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
-    ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
-    ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions, RequestKind,
-    RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind,
-    SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values,
-    introspect, prepare_ws, request_secrets, script_texts, send_one,
+    ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, CaptureRequest, Collection,
+    CookieJar, EnvOverlay, ExecError, ExecOptions, ExecutionMode, Executor, Filing, GitOptions,
+    IntrospectGuard, IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions,
+    RequestKind, RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase,
+    ScriptTextKind, SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions,
+    assertion_sensitive_values, introspect, prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -36,6 +37,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::apply::{ConfigPatch, RequestPatch};
+use crate::capture::{self, CaptureSession, CaptureStartArgs, CaptureStarted};
 use crate::check::{self, CheckArgs};
 use crate::cookies::{
     self, ClearArgs, Cleared, CookieDeleted, CookieList, CookieSet, DeleteArgs, SetArgs,
@@ -101,6 +103,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "run_load",
     "mock_start",
     "mock_stop",
+    "capture_start",
     "clear_cookies",
     "set_cookie",
     "delete_cookie",
@@ -178,6 +181,8 @@ pub struct ApinataServer {
     pub(crate) tokens: TokenCache,
     /// The one loopback mock this session may run; dropping the last clone stops it.
     mock: Arc<Mutex<Option<MockHandle>>>,
+    /// The one loopback capture this session may run, and the approvals it filed.
+    capture: Arc<Mutex<CaptureSession>>,
     /// Each request's last completed send, unredacted, for `save_example` to scrub and save.
     last_sends: LastSends,
     /// The resource URIs the client subscribed to; shared by every clone of the server.
@@ -310,6 +315,7 @@ impl ApinataServer {
             overlay: EnvOverlay::new(),
             tokens,
             mock: Arc::new(Mutex::new(None)),
+            capture: Arc::default(),
             last_sends: LastSends::default(),
             subscriptions: Arc::new(std::sync::Mutex::new(HashSet::new())),
             listed: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -863,6 +869,125 @@ impl ApinataServer {
         };
         handle.stop().await;
         Ok(Json(stopped))
+    }
+
+    #[tool(
+        description = "Start a loopback capture proxy on 127.0.0.1 that records the HTTP traffic \
+                       sent through it to the listed hosts, for at most `minutes`. The first \
+                       call files an approval in the Apinata app and starts nothing; after the \
+                       user approves, call again with the same arguments. Each approval starts \
+                       one capture. With `upstream` it is a reverse proxy in front of that URL; \
+                       without, a forward HTTP proxy through which HTTPS passes unrecorded. Only \
+                       one capture runs at a time.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn capture_start(
+        &self,
+        Parameters(args): Parameters<CaptureStartArgs>,
+    ) -> Result<Json<CaptureStarted>, String> {
+        let hosts: Vec<&str> = args.hosts.iter().map(String::as_str).collect();
+        let minutes = args.minutes.unwrap_or(capture::DEFAULT_MINUTES);
+        let req = CaptureRequest::new(&hosts, minutes, args.upstream.as_deref())
+            .map_err(|e| e.to_string())?;
+        // Held through `start` so two racing calls cannot both take a grant and bind.
+        let mut session = self.capture.lock().await;
+        if session.running.is_some() {
+            return Err(capture::CAPTURE_RUNNING.to_owned());
+        }
+        let Some(inbox) = self.inbox.as_ref() else {
+            return Err("no approval directory; no capture was requested".to_owned());
+        };
+        // Recorded traffic may carry the default environment's secrets, so they are learned
+        // before a grant is spent; every later result is scrubbed of them.
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let ctx = self
+            .with_collection(move |c| {
+                send::context(
+                    c,
+                    None,
+                    &Default::default(),
+                    &options,
+                    store,
+                    RuntimeVars::new(),
+                    TokenCache::in_memory(),
+                    EnvOverlay::new(),
+                )
+                .map_err(|e| match e.strip_suffix("; nothing was sent") {
+                    Some(stripped) => format!("{stripped}; no capture was started"),
+                    None => e,
+                })
+            })
+            .await?;
+        let mut secrets = Redactor::default();
+        secrets.add_values(ctx.secret_values());
+        self.remember(&secrets);
+
+        // Only a grant for an entry this server filed, matching these exact arguments, starts a
+        // capture, and taking it deletes it, so one approval starts one capture.
+        let root = self.options.root();
+        let mut granted = None;
+        for (at, entry) in session.filed.iter().enumerate().rev() {
+            if inbox
+                .take_capture_grant(entry, root, &req)
+                .map_err(|e| e.to_string())?
+            {
+                granted = Some(at);
+                break;
+            }
+        }
+        let Some(at) = granted else {
+            return match self.trust.request_capture(inbox, &req) {
+                Ok(Filing::Written(path)) => {
+                    session.filed.push(path);
+                    Err(capture::CAPTURE_REQUESTED.to_owned())
+                }
+                Ok(Filing::Pending) => Err(capture::CAPTURE_PENDING.to_owned()),
+                Ok(Filing::Denied) => Err(capture::CAPTURE_DENIED.to_owned()),
+                Ok(_) => Err(
+                    "the approval request could not be filed; no capture was requested".to_owned(),
+                ),
+                Err(e) => Err(format!(
+                    "the approval request could not be filed ({e}); no capture was requested"
+                )),
+            };
+        };
+        session.filed.remove(at);
+
+        // Core's capture has no interception: HTTPS through the forward proxy is tunnelled unrecorded.
+        let limit = Duration::from_secs(u64::from(req.minutes) * 60);
+        let mut options = CaptureOptions::new()
+            .port(args.port.unwrap_or(0))
+            .allow_hosts(req.hosts.clone())
+            .time_limit(limit);
+        if let Some(upstream) = &req.upstream {
+            options = options.upstream(upstream.clone());
+        }
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&events);
+        let handle = core_capture::start(options, move |event| {
+            if !matches!(event, CaptureEvent::Exchange(_)) {
+                log.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+            }
+        })
+        .await
+        .map_err(|e| format!("{e}; no capture was started"))?;
+        let proxy = format!("http://{}", handle.addr());
+        let started = CaptureStarted {
+            how_to_use: capture::how_to_use(&proxy, req.upstream.is_some()),
+            proxy,
+            hosts: req.hosts,
+            upstream: req.upstream,
+            expires_at: crate::ws::stamp(SystemTime::now() + limit),
+        };
+        session.events = events;
+        session.last.clear();
+        session.last_har.clear();
+        session.running = Some(handle);
+        Ok(Json(started))
     }
 
     #[tool(
