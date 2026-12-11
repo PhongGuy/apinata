@@ -20,6 +20,45 @@ use std::time::Duration;
 
 use crate::export::HarExchange;
 
+// Every port a running capture listens on, as a multiset: a port bound twice stays listed until
+// both registrations are dropped, so one capture stopping never unlists another's port.
+static LISTENERS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// One listing of a capture listener's port; dropping it removes that one listing.
+#[derive(Debug)]
+pub(crate) struct Registration {
+    port: u16,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut ports = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = ports.iter().position(|&p| p == self.port) {
+            ports.swap_remove(i);
+        }
+    }
+}
+
+/// Lists `port` as a capture listener until the returned registration is dropped.
+pub(crate) fn register_listener(port: u16) -> Registration {
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(port);
+    Registration { port }
+}
+
+/// Whether a running capture in this process listens on `port`.
+pub(crate) fn is_listener_port(port: u16) -> bool {
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&port)
+}
+
+/// The longest a capture may run before it stops by itself.
+pub const MAX_CAPTURE_TIME: Duration = Duration::from_secs(60 * 60);
+
 /// Where the proxy listens, where it forwards, and how much it records.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -33,6 +72,8 @@ pub struct CaptureOptions {
     max_entries: usize,
     max_bytes: usize,
     autosave: Option<PathBuf>,
+    allow_hosts: Option<Vec<String>>,
+    time_limit: Option<Duration>,
 }
 
 impl Default for CaptureOptions {
@@ -55,6 +96,8 @@ impl CaptureOptions {
             max_entries: 5000,
             max_bytes: 64 * 1024 * 1024,
             autosave: None,
+            allow_hosts: None,
+            time_limit: None,
         }
     }
 
@@ -113,6 +156,19 @@ impl CaptureOptions {
         self.autosave = Some(path.into());
         self
     }
+
+    /// Only these hosts may be reached (compared after `normalize_host`, any port); unset means
+    /// no limit, empty refuses every target. Entries must pass `trust::normalize_bare_host`.
+    pub fn allow_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.allow_hosts = Some(hosts);
+        self
+    }
+
+    /// Stop by itself after `limit`, clamped to 1 s ..= [`MAX_CAPTURE_TIME`].
+    pub fn time_limit(mut self, limit: Duration) -> Self {
+        self.time_limit = Some(limit.clamp(Duration::from_secs(1), MAX_CAPTURE_TIME));
+        self
+    }
 }
 
 /// Something the proxy did, reported as it happens.
@@ -149,6 +205,8 @@ pub enum CaptureEvent {
         /// Which file and why, for a person to read.
         reason: String,
     },
+    /// The time limit stopped the proxy; fired once. The recording stays readable.
+    Expired,
 }
 
 /// Which recording cap was reached.
@@ -184,6 +242,9 @@ pub enum CaptureError {
     /// The reverse-proxy upstream is not a usable URL.
     #[error("{0}")]
     BadUpstream(String),
+    /// An approved-host entry is not a bare host, or the reverse upstream is not on the list.
+    #[error("{0}")]
+    BadHosts(String),
     /// The HAR file could not be written.
     #[error("{0}")]
     Write(String),
@@ -195,12 +256,23 @@ pub struct CaptureHandle {
     shared: Arc<server::Shared>,
     task: Option<tokio::task::JoinHandle<()>>,
     autosave: Option<tokio::task::JoinHandle<()>>,
+    timer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl CaptureHandle {
     /// The address actually bound.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Every recorded exchange so far, redacted; works while running and after expiry.
+    pub fn exchanges(&self) -> Vec<HarExchange> {
+        self.shared.recorder.entries()
+    }
+
+    /// The same exchanges as one HAR document, the text `write_har` writes.
+    pub fn har(&self) -> String {
+        self.shared.recorder.har()
     }
 
     /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
@@ -222,8 +294,13 @@ impl CaptureHandle {
         self.shared.recorder.har()
     }
 
-    /// Aborts the tunnels, the autosave and the accept task, and waits for the task to end.
+    /// Aborts the timer, the tunnels, the autosave and the accept task, waits for the timer and
+    /// the accept task to end, and only then unlists the port, so it is never unlisted while open.
     async fn halt(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+            let _ = timer.await;
+        }
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -232,11 +309,16 @@ impl CaptureHandle {
             task.abort();
             let _ = task.await;
         }
+        self.shared.release_listener();
     }
 }
 
 impl Drop for CaptureHandle {
     fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
+        self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -250,7 +332,7 @@ impl Drop for CaptureHandle {
 /// Binds the listener and starts proxying; `on_event` hears every [`CaptureEvent`].
 ///
 /// The loopback guard runs before anything else. Fails with [`CaptureError::NonLoopbackBind`],
-/// [`CaptureError::Bind`] or [`CaptureError::BadUpstream`].
+/// [`CaptureError::Bind`], [`CaptureError::BadUpstream`] or [`CaptureError::BadHosts`].
 pub async fn start(
     options: CaptureOptions,
     on_event: impl Fn(CaptureEvent) + Send + Sync + 'static,
@@ -267,6 +349,10 @@ pub async fn start(
         .map_err(|e| CaptureError::Bind(format!("cannot listen on {want}: {e}")))?;
 
     let shared = Arc::new(server::Shared::new(&options, addr, Arc::new(on_event))?);
+    *shared
+        .registration
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(register_listener(addr.port()));
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     let autosave = options.autosave.map(|path| {
         tokio::spawn(har_file::autosave(
@@ -275,12 +361,48 @@ pub async fn start(
             Duration::from_secs(5),
         ))
     });
+    let timer = options.time_limit.map(|limit| {
+        tokio::spawn(expire_after(
+            limit,
+            Arc::clone(&shared),
+            task.abort_handle(),
+            autosave.as_ref().map(|save| save.abort_handle()),
+        ))
+    });
     Ok(CaptureHandle {
         addr,
         shared,
         task: Some(task),
         autosave,
+        timer,
     })
+}
+
+/// Waits out the time limit, then ends the capture as `stop` does but keeps the recording, and
+/// reports `Expired`. The port is unlisted only once the accept task, which owns the listener,
+/// has been dropped. `stop` and drop abort this task, so a stopped capture never expires.
+async fn expire_after(
+    limit: Duration,
+    shared: Arc<server::Shared>,
+    accept: tokio::task::AbortHandle,
+    autosave: Option<tokio::task::AbortHandle>,
+) {
+    tokio::time::sleep(limit).await;
+    shared.abort_tunnels();
+    if let Some(save) = autosave {
+        save.abort();
+    }
+    accept.abort();
+    // Abort only schedules the cancellation; give the runtime up to five seconds to drop it. A
+    // listener still open then keeps its listing, failing closed, until `stop` or drop.
+    for _ in 0..5000 {
+        if accept.is_finished() {
+            shared.release_listener();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    (shared.events)(CaptureEvent::Expired);
 }
 
 /// A size in whole bytes, or a whole number followed by `KiB`, `MiB` or `GiB`; the error is a
@@ -299,4 +421,24 @@ pub fn parse_size(s: &str) -> Result<usize, String> {
         .ok()
         .and_then(|n| n.checked_mul(unit))
         .ok_or_else(|| "too large".into())
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_time_limit_is_clamped() {
+        assert_eq!(
+            CaptureOptions::new()
+                .time_limit(Duration::from_secs(7200))
+                .time_limit,
+            Some(MAX_CAPTURE_TIME)
+        );
+        assert_eq!(
+            CaptureOptions::new().time_limit(Duration::ZERO).time_limit,
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(CaptureOptions::new().time_limit, None);
+    }
 }

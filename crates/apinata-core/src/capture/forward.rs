@@ -14,7 +14,7 @@ use hyper_util::rt::TokioIo;
 use super::CaptureEvent;
 use super::guard::{is_proxy_itself, upstream_allowed};
 use super::record::{Copied, Slot};
-use super::server::{Reverse, Shared, text};
+use super::server::{Reverse, Shared, is_approved, text};
 use super::tunnel::relay;
 use super::upstream::Body;
 use crate::export::HarExchange;
@@ -102,6 +102,14 @@ pub(crate) async fn addresses(
     peer: SocketAddr,
     shared: &Shared,
 ) -> Result<Vec<SocketAddr>, Denied> {
+    // The approved-host check comes first, so an unlisted name never reaches the resolver.
+    if let Some(list) = &shared.allow_hosts
+        && !is_approved(list, host)
+    {
+        return Err(Denied::Refused(format!(
+            "{host} is not an approved host for this capture"
+        )));
+    }
     // Resolved once here; the connect gets exactly these addresses, so a second lookup
     // cannot swap in one the guard never saw.
     let resolved = match host.parse::<IpAddr>() {

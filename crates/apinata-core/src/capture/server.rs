@@ -86,8 +86,12 @@ pub(crate) struct Shared {
     pub(crate) events: Events,
     pub(crate) resolve: Resolve,
     pub(crate) recorder: Arc<Recorder>,
+    /// The normalised hosts a target must be one of; `None` sets no limit.
+    pub(crate) allow_hosts: Option<Vec<String>>,
     /// Upgraded connections, which outlive their accept-loop task; `stop` aborts them.
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
+    /// The listing of the bound port as a capture listener; whichever ends the capture takes it.
+    pub(crate) registration: std::sync::Mutex<Option<crate::capture::Registration>>,
 }
 
 impl Shared {
@@ -101,6 +105,11 @@ impl Shared {
             .upstream
             .as_deref()
             .map(parse_upstream)
+            .transpose()?;
+        let allow_hosts = options
+            .allow_hosts
+            .as_deref()
+            .map(|hosts| approved_hosts(hosts, reverse.as_ref()))
             .transpose()?;
         let client = match &reverse {
             Some(r) if r.https => Upstream::tls(options.insecure)
@@ -121,8 +130,20 @@ impl Shared {
             events,
             resolve: system_resolver(),
             recorder,
+            allow_hosts,
             tunnels: std::sync::Mutex::new(JoinSet::new()),
+            registration: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Unlists the bound port, once, whether `stop` or a drop gets here first.
+    pub(crate) fn release_listener(&self) {
+        drop(
+            self.registration
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+        );
     }
 
     /// Ends every upgraded connection.
@@ -132,6 +153,36 @@ impl Shared {
             .unwrap_or_else(|e| e.into_inner())
             .abort_all();
     }
+}
+
+/// Normalises each approved-host entry, refusing one that is not a bare host, and refuses a
+/// reverse upstream the list does not hold, since every request would then be refused.
+fn approved_hosts(
+    hosts: &[String],
+    reverse: Option<&Reverse>,
+) -> Result<Vec<String>, CaptureError> {
+    let list = hosts
+        .iter()
+        .map(|entry| {
+            crate::trust::normalize_bare_host(entry).ok_or_else(|| {
+                CaptureError::BadHosts(format!("{entry:?} is not a bare host name or address"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(reverse) = reverse
+        && !is_approved(&list, &reverse.host)
+    {
+        return Err(CaptureError::BadHosts(format!(
+            "the upstream host {} is not an approved host for this capture",
+            reverse.host
+        )));
+    }
+    Ok(list)
+}
+
+/// Whether `host` (bracketless, as a target carries it) normalises to an entry of `list`.
+pub(crate) fn is_approved(list: &[String], host: &str) -> bool {
+    crate::trust::normalize_host(host).is_some_and(|host| list.contains(&host))
 }
 
 // Only a plain origin is accepted: anything the proxy would have to drop or guess at

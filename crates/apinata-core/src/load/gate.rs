@@ -43,6 +43,7 @@ pub(crate) fn gate_refusal(result: &RequestResult) -> Option<String> {
         ExecError::HostNotAllowed { host, .. }
         | ExecError::ProxyNotAllowed { host, .. }
         | ExecError::PacNotAllowed { host, .. } => Some(host.clone()),
+        ExecError::CaptureListener { port, .. } => Some(format!("capture listener port {port}")),
         _ => None,
     };
     let in_error = match &result.error {
@@ -243,6 +244,25 @@ mod tests {
         }));
         assert_eq!(gate_refusal(&other), None);
         assert_eq!(gate_refusal(&blank()), None);
+    }
+
+    #[test]
+    fn a_capture_listener_refusal_stops_the_run() {
+        let mut result = crate::RequestResult::from_parts(
+            crate::ItemPath::new("a.yml").unwrap(),
+            "a",
+            crate::Outcome::Errored,
+            None,
+            Vec::new(),
+        );
+        result.error = Some(crate::RunError::Exec(ExecError::CaptureListener {
+            hop: 0,
+            port: 47_840,
+        }));
+        assert_eq!(
+            gate_refusal(&result).as_deref(),
+            Some("capture listener port 47840")
+        );
     }
 
     #[tokio::test]

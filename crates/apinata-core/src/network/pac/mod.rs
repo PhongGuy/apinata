@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use url::Url;
 
+use crate::host_guard::Refusal;
 use crate::network::ResolvedProxy;
 pub(crate) use cache::{PAC_CACHE, PacCache};
 use eval::EvalError;
@@ -94,22 +95,22 @@ impl PacSend {
 }
 
 /// The proxy PAC sends `url` through (`None` is direct) and the line `Hop.pac` records:
-/// the route (`DIRECT`, `scheme://host:port`) or the fallback's cause. `Err` is the host the
-/// fetch's gate refused, which never falls back to direct.
+/// the route (`DIRECT`, `scheme://host:port`) or the fallback's cause. `Err` is the fetch
+/// gate's refusal, which never falls back to direct.
 pub(crate) async fn resolve_hop(
     cache: &PacCache,
     source: &PacSource,
     fetch_opts: &FetchOptions,
     url: &Url,
     send: &mut PacSend,
-) -> Result<(Option<ResolvedProxy>, String), String> {
+) -> Result<(Option<ResolvedProxy>, String), Refusal> {
     match answer_for(cache, source, fetch_opts, url, send).await {
         Ok(Some(proxy)) => {
             let note = proxy.to_string();
             Ok((Some(proxy), note))
         }
         Ok(None) => Ok((None, "DIRECT".to_owned())),
-        Err(Answer::Refused(host)) => Err(host),
+        Err(Answer::Refused(refusal)) => Err(refusal),
         Err(Answer::Warning(warning)) => {
             send.record(&warning);
             Ok((None, warning.to_string()))
@@ -120,7 +121,7 @@ pub(crate) async fn resolve_hop(
 /// Why a hop got no route from the script.
 enum Answer {
     Warning(PacWarning),
-    Refused(String),
+    Refused(Refusal),
 }
 
 impl From<PacWarning> for Answer {
@@ -151,7 +152,7 @@ async fn answer_for(
     };
     let script = match cache.get(&key, || fetch(source, fetch_opts)).await {
         Ok(script) => script,
-        Err(FetchFailure::Refused(host)) => return Err(Answer::Refused(host)),
+        Err(FetchFailure::Refused(refusal)) => return Err(Answer::Refused(refusal)),
         Err(FetchFailure::Failed(message)) => {
             send.fetch_failed = Some(message.clone());
             return Err(PacWarning::Fetch { message }.into());
@@ -377,7 +378,7 @@ mod tests {
             resolve_hop(&cache, &source, &gated, &target, &mut first),
             resolve_hop(&cache, &source, &ungated, &target, &mut second),
         );
-        assert_eq!(refused, Err("0.0.0.0".to_owned()));
+        assert_eq!(refused, Err(Refusal::host("0.0.0.0".to_owned())));
         assert_eq!(plain, Ok((None, "DIRECT".to_owned())));
     }
 }

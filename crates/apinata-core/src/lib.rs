@@ -157,7 +157,10 @@ mod wsse;
 mod xml_filter;
 mod yaml;
 
-pub use approval::{Approval, ApprovalInbox, DISPLAY_MAX_CHARS, Filing, ScriptApproval};
+pub use approval::{
+    Approval, ApprovalInbox, CAPTURE_GRANT_TTL, CAPTURE_REQUEST_TTL, CaptureApproval,
+    CaptureRequest, DISPLAY_MAX_CHARS, Filing, ScriptApproval,
+};
 pub use assertion::{
     Assertion, AssertionOutcome, Verdict, assertion_operators, assertion_sensitive_values,
     evaluate, lacks_expression,

@@ -38,6 +38,13 @@ pub enum TrustError {
         /// The text as given.
         host: String,
     },
+    /// A capture request names no host, too many, a bad time limit or an upstream outside
+    /// its hosts.
+    #[error("invalid capture request: {reason}")]
+    InvalidCapture {
+        /// Why it was refused.
+        reason: String,
+    },
 }
 
 /// Whether `ip` is a loopback address: `127.0.0.0/8`, `::1`, or an IPv4-mapped `127.0.0.0/8`.

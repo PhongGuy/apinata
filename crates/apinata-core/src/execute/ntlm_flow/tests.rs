@@ -118,7 +118,7 @@ async fn a_host_policy_and_prior_knowledge_do_not_change_the_pinning() {
 
 #[tokio::test]
 async fn the_handshake_client_keeps_the_host_guard_resolver() {
-    use crate::host_guard::{Lookup, refused_host};
+    use crate::host_guard::{Lookup, refusal_in};
     use std::future::Future;
     use std::net::IpAddr;
     use std::pin::Pin;
@@ -139,6 +139,9 @@ async fn the_handshake_client_keeps_the_host_guard_resolver() {
     let exec = Executor::with_lookup(opts, Arc::new(Never(Arc::clone(&asked)))).unwrap();
     let c = exec.build_handshake_client(&key()).unwrap();
     let err = c.get("http://evil.example:1/").send().await.unwrap_err();
-    assert_eq!(refused_host(&err).as_deref(), Some("evil.example"));
+    assert_eq!(
+        refusal_in(&err).map(|r| r.host).as_deref(),
+        Some("evil.example")
+    );
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }

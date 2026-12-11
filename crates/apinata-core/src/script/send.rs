@@ -194,15 +194,23 @@ fn response_bytes(body: &[u8], text: &str, truncated: bool, always: bool) -> Opt
 
 /// Keeps a host policy refusal of `error` on the send's state, once per host and proxy.
 pub(super) fn record_refusal(state: &HostState, error: &ExecError) {
+    let mut refused = state.refused.lock().unwrap_or_else(PoisonError::into_inner);
+    remember_refusal(&mut refused, error);
+}
+
+/// Adds `error` to `refused` when it is a refusal whose host and proxy are not there yet.
+fn remember_refusal(refused: &mut Vec<ExecError>, error: &ExecError) {
     let key = |e: &ExecError| match e {
         ExecError::HostNotAllowed { host, .. } | ExecError::PacNotAllowed { host, .. } => {
             Some((host.clone(), None))
         }
         ExecError::ProxyNotAllowed { host, proxy, .. } => Some((host.clone(), Some(proxy.clone()))),
+        ExecError::CaptureListener { port, .. } => {
+            Some((format!("capture listener port {port}"), None))
+        }
         _ => None,
     };
     let Some(wanted) = key(error) else { return };
-    let mut refused = state.refused.lock().unwrap_or_else(PoisonError::into_inner);
     if !refused.iter().any(|e| key(e).as_ref() == Some(&wanted)) {
         refused.push(error.clone());
     }
@@ -211,6 +219,16 @@ pub(super) fn record_refusal(state: &HostState, error: &ExecError) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_listener_refusal_is_kept_once_per_port() {
+        let listener = |port| ExecError::CaptureListener { hop: 0, port };
+        let mut refused = Vec::new();
+        for error in [listener(47_842), listener(47_842), listener(47_843)] {
+            remember_refusal(&mut refused, &error);
+        }
+        assert_eq!(refused, vec![listener(47_842), listener(47_843)]);
+    }
 
     #[test]
     fn an_over_cap_body_is_refused_before_it_is_decoded() {
