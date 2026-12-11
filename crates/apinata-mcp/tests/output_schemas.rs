@@ -422,6 +422,10 @@ async fn every_tool_result_matches_its_output_schema() {
     let pending = inbox.pending_captures().expect("inbox");
     inbox.grant_capture(&pending[0]).expect("grant");
     ex.run(&server, "capture_start", capture).await;
+    ex.run(&server, "capture_read", json!({})).await;
+    ex.run(&server, "capture_stop", json!({})).await;
+    ex.run(&server, "capture_read", json!({"offset": 0, "limit": 50}))
+        .await;
 
     // Runtime state: empty, then set, then cleared.
     ex.run(&server, "list_runtime_variables", json!({})).await;

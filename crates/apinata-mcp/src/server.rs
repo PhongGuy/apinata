@@ -37,7 +37,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::apply::{ConfigPatch, RequestPatch};
-use crate::capture::{self, CaptureSession, CaptureStartArgs, CaptureStarted};
+use crate::capture::{
+    self, CaptureRead, CaptureReadArgs, CaptureSession, CaptureStartArgs, CaptureStarted,
+    CaptureStopped,
+};
 use crate::check::{self, CheckArgs};
 use crate::cookies::{
     self, ClearArgs, Cleared, CookieDeleted, CookieList, CookieSet, DeleteArgs, SetArgs,
@@ -104,6 +107,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "mock_start",
     "mock_stop",
     "capture_start",
+    "capture_stop",
     "clear_cookies",
     "set_cookie",
     "delete_cookie",
@@ -997,6 +1001,63 @@ impl ApinataServer {
         session.last_har.clear();
         session.running = Some(handle);
         Ok(Json(started))
+    }
+
+    #[tool(
+        description = "Read the capture's recorded exchanges, oldest first, `limit` (1 to 50, \
+                       default 20) from `offset`, with its tunnels, refusals and limits. \
+                       Credentials and known secrets are masked and bodies cut at 4 KiB. After \
+                       capture_stop it reads the stopped recording.",
+        annotations(read_only_hint = true)
+    )]
+    async fn capture_read(
+        &self,
+        Parameters(args): Parameters<CaptureReadArgs>,
+    ) -> Result<Json<CaptureRead>, String> {
+        let session = self.capture.lock().await;
+        let events = session
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // A capture the time limit ended keeps its handle until stopped, but records no more.
+        let (running, exchanges) = match &session.running {
+            Some(handle) => (capture::stopped_by(&events) == "tool", handle.exchanges()),
+            None if !session.last_har.is_empty() => (false, session.last.clone()),
+            None => return Err(capture::NO_CAPTURE.to_owned()),
+        };
+        drop(session);
+        capture::read(&args, running, &exchanges, &events, &self.seen()).map(Json)
+    }
+
+    #[tool(
+        description = "Stop the running capture, close its port, and keep its recording to read. \
+                       Returns how many exchanges, tunnels and refusals it saw and whether the \
+                       tool or the time limit stopped it.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn capture_stop(&self) -> Result<Json<CaptureStopped>, String> {
+        let mut session = self.capture.lock().await;
+        match session.running.take() {
+            Some(handle) => {
+                session.last = handle.exchanges();
+                session.last_har = handle.har();
+                handle.stop().await;
+            }
+            None if session.last_har.is_empty() => return Err(capture::NO_CAPTURE.to_owned()),
+            None => {}
+        }
+        // Read after the stop: an expiry fires before it returns or never.
+        let events = session
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(Json(capture::stopped(session.last.len(), &events)))
     }
 
     #[tool(

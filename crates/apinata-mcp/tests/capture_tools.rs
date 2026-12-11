@@ -174,3 +174,79 @@ async fn a_failed_start_after_the_grant_asks_for_a_new_approval() {
     let message = server.err("capture_start", busy).await;
     assert!(message.contains("new approval"), "{message}");
 }
+
+#[tokio::test]
+async fn read_returns_redacted_exchanges_while_running_and_after_stop() {
+    let server = served().await;
+    let up = upstream().await;
+    let proxy = started(&server, &up).await;
+    get(
+        &proxy,
+        "/items?token=abc",
+        "Authorization: Bearer hunter2\r\n",
+    )
+    .await;
+    let mut read = Value::Null;
+    for _ in 0..100 {
+        read = server.ok("capture_read", json!({})).await;
+        if read["total"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(read["running"], true);
+    assert_eq!(read["total"], 1);
+    let text = read.to_string();
+    assert!(!text.contains("abc") && !text.contains("hunter2"), "{text}");
+    assert_eq!(read["exchanges"][0]["status"], 200);
+    let stopped = server.ok("capture_stop", json!({})).await;
+    assert_eq!(stopped["exchanges"], 1);
+    assert_eq!(stopped["stopped_by"], "tool");
+    let after = server.ok("capture_read", json!({})).await;
+    assert_eq!(
+        (after["running"].clone(), after["total"].clone()),
+        (json!(false), json!(1))
+    );
+}
+
+#[tokio::test]
+async fn changed_arguments_file_a_new_request_and_a_grant_is_used_once() {
+    let server = served().await;
+    let up = upstream().await;
+    server.err("capture_start", args(&up)).await;
+    approve(&server);
+    let changed = json!({ "hosts": ["127.0.0.1"], "minutes": 6, "upstream": up.uri() });
+    let message = server.err("capture_start", changed).await;
+    assert!(message.contains("Capture approval requested"), "{message}");
+    server.ok("capture_start", args(&up)).await;
+    server.ok("capture_stop", json!({})).await;
+    let again = server.err("capture_start", args(&up)).await;
+    assert!(again.contains("Capture approval requested"), "{again}");
+}
+
+#[tokio::test]
+async fn read_past_the_end_is_empty_and_a_limit_over_50_is_refused() {
+    let server = served().await;
+    let up = upstream().await;
+    started(&server, &up).await;
+    let read = server.ok("capture_read", json!({ "offset": 5 })).await;
+    assert_eq!(read["exchanges"], json!([]));
+    server.err("capture_read", json!({ "limit": 51 })).await;
+}
+
+#[tokio::test]
+async fn read_and_stop_without_a_capture_say_so() {
+    let server = served().await;
+    assert!(
+        server
+            .err("capture_read", json!({}))
+            .await
+            .contains("no capture")
+    );
+    assert!(
+        server
+            .err("capture_stop", json!({}))
+            .await
+            .contains("no capture")
+    );
+}

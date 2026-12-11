@@ -4,10 +4,14 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use apinata_core::capture::{CaptureEvent, CaptureHandle};
+use apinata_core::capture::{CaptureEvent, CaptureHandle, CaptureLimit};
 use apinata_core::export::HarExchange;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::capped::Capped;
+use crate::redact::{self, Redactor};
+use crate::send::HeaderDoc;
 
 /// `capture_start`'s arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -66,11 +70,207 @@ pub(crate) struct CaptureSession {
     pub last_har: String,
 }
 
+/// `capture_read`'s arguments.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureReadArgs {
+    /// The first exchange to return, counted from 0; 0 when absent.
+    pub offset: Option<usize>,
+    /// How many exchanges to return, 1 to 50; 20 when absent.
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<usize>,
+}
+
+/// What `capture_read` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct CaptureRead {
+    /// Whether the proxy still records: false after a stop or once the time limit ended it.
+    pub running: bool,
+    /// How many exchanges are recorded in all.
+    pub total: usize,
+    /// The requested page of exchanges, oldest first.
+    pub exchanges: Vec<CapturedDoc>,
+    /// Tunnels, refusals, reached caps and the time limit, oldest first.
+    pub events: Vec<CaptureEventDoc>,
+    /// Events left out to keep the result small.
+    pub omitted_events: u64,
+}
+
+/// One recorded exchange, masked.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct CapturedDoc {
+    pub method: String,
+    pub url: String,
+    pub status: u16,
+    pub request_headers: Vec<HeaderDoc>,
+    pub response_headers: Vec<HeaderDoc>,
+    pub request_body: String,
+    pub response_body: String,
+    /// Whether either body is cut short.
+    pub body_cut: bool,
+}
+
+/// Something the proxy did other than record an exchange.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum CaptureEventDoc {
+    /// A CONNECT tunnel closed; its traffic was not recorded.
+    Tunnel {
+        authority: String,
+        sent: u64,
+        received: u64,
+    },
+    /// A connection or request was refused without being forwarded.
+    Refused { reason: String },
+    /// A recording cap was reached: `entries` or `bytes`.
+    Limit { which: String },
+    /// The time limit stopped the proxy.
+    Expired,
+}
+
+/// What `capture_stop` returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct CaptureStopped {
+    pub exchanges: usize,
+    pub tunnels: usize,
+    pub refused: usize,
+    /// `time_limit` when the time limit ended it first, else `tool`.
+    pub stopped_by: String,
+}
+
+/// The page size when `limit` is absent, and the most a read returns.
+const DEFAULT_LIMIT: usize = 20;
+const MAX_LIMIT: usize = 50;
+/// The most a body shows, and the most the event list may take serialized.
+const BODY_MAX: usize = 4096;
+const EVENTS_CAP: usize = 64 * 1024;
+
+pub(crate) const NO_CAPTURE: &str = "no capture; start one with capture_start";
+
+/// "time_limit" when the event log holds `Expired`, else "tool".
+pub(crate) fn stopped_by(events: &[CaptureEvent]) -> &'static str {
+    if events.iter().any(|e| matches!(e, CaptureEvent::Expired)) {
+        "time_limit"
+    } else {
+        "tool"
+    }
+}
+
+/// The page `args` asks for out of `exchanges`, every value masked by `seen`.
+pub(crate) fn read(
+    args: &CaptureReadArgs,
+    running: bool,
+    exchanges: &[HarExchange],
+    events: &[CaptureEvent],
+    seen: &Redactor,
+) -> Result<CaptureRead, String> {
+    let limit = args.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err("limit must be 1 to 50".to_owned());
+    }
+    let mut kept = Capped::new(EVENTS_CAP);
+    for doc in events.iter().filter_map(event_doc) {
+        kept.keep(doc);
+    }
+    Ok(CaptureRead {
+        running,
+        total: exchanges.len(),
+        exchanges: exchanges
+            .iter()
+            .skip(args.offset.unwrap_or(0))
+            .take(limit)
+            .map(|x| captured_doc(x, seen))
+            .collect(),
+        events: kept.events,
+        omitted_events: kept.dropped,
+    })
+}
+
+/// The counts `capture_stop` reports for a recording and its event log.
+pub(crate) fn stopped(exchanges: usize, events: &[CaptureEvent]) -> CaptureStopped {
+    let count = |f: fn(&CaptureEvent) -> bool| events.iter().filter(|e| f(e)).count();
+    CaptureStopped {
+        exchanges,
+        tunnels: count(|e| matches!(e, CaptureEvent::Tunnel { .. })),
+        refused: count(|e| matches!(e, CaptureEvent::Refused { .. })),
+        stopped_by: stopped_by(events).to_owned(),
+    }
+}
+
+// Credential headers and cookies are masked as send results mask them, and bodies cut where a
+// secret could be left half shown; the tool result is scrubbed of session secrets on top.
+fn captured_doc(x: &HarExchange, seen: &Redactor) -> CapturedDoc {
+    let headers = |pairs: Vec<(String, String)>| {
+        pairs
+            .into_iter()
+            .map(|(name, value)| HeaderDoc { name, value })
+            .collect()
+    };
+    let body =
+        |bytes: &[u8], cut: bool| seen.scrub_cut(&String::from_utf8_lossy(bytes), BODY_MAX, cut);
+    let (request_body, request_cut) = body(&x.request_body, x.request_size.is_some());
+    let (response_body, response_cut) = body(
+        &x.response_body,
+        x.response_truncated || x.response_size.is_some(),
+    );
+    CapturedDoc {
+        method: x.method.clone(),
+        url: x.url.clone(),
+        status: x.status,
+        request_headers: headers(redact::request_headers(&x.request_headers)),
+        response_headers: headers(redact::response_headers(&x.response_headers)),
+        request_body,
+        response_body,
+        body_cut: request_cut || response_cut,
+    }
+}
+
+// Exchanges are read from the recording, and a failed autosave concerns only the app's file.
+fn event_doc(event: &CaptureEvent) -> Option<CaptureEventDoc> {
+    Some(match event {
+        CaptureEvent::Tunnel {
+            authority,
+            sent,
+            received,
+            ..
+        } => CaptureEventDoc::Tunnel {
+            authority: authority.clone(),
+            sent: *sent,
+            received: *received,
+        },
+        CaptureEvent::Refused { reason, .. } => CaptureEventDoc::Refused {
+            reason: reason.clone(),
+        },
+        CaptureEvent::Limit(limit) => CaptureEventDoc::Limit {
+            which: match limit {
+                CaptureLimit::Entries => "entries",
+                CaptureLimit::Bytes => "bytes",
+                _ => "other",
+            }
+            .to_owned(),
+        },
+        CaptureEvent::Expired => CaptureEventDoc::Expired,
+        _ => return None,
+    })
+}
+
 /// How to point a client at a proxy started at `proxy`.
 pub(crate) fn how_to_use(proxy: &str, reverse: bool) -> String {
     if reverse {
         format!("Point the app's base URL at {proxy}")
     } else {
         format!("Set {proxy} as the app's HTTP proxy; HTTPS passes through unrecorded")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apinata_core::capture::CaptureEvent;
+
+    #[test]
+    fn an_expired_log_reads_as_the_time_limit() {
+        assert_eq!(stopped_by(&[]), "tool");
+        assert_eq!(stopped_by(&[CaptureEvent::Expired]), "time_limit");
     }
 }
