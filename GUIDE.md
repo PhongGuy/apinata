@@ -845,8 +845,9 @@ The report gives the settings, the requests sent and the iterations finished,
 the rate per second, the passed, failed, errored and interrupted counts with
 their share, latency in milliseconds (p50, p95, p99 and max), a count per status
 code, each kind of error with how often it happened and the first request it
-hit, the same figures per request, any request file that failed to load, and why
-the run stopped. It is always redacted: secret values never appear in it, not
+hit, the same figures per request, any request file that failed to load, a
+`Limits:` block with each limit's verdict when limits are set, and why the run
+stopped. It is always redacted: secret values never appear in it, not
 even in an error message or a host name. The text report goes to stdout.
 `--format json` writes it as JSON instead, and `--reporter-json <PATH>` also
 writes the JSON to a file; with `--reporter-json -` the JSON goes to stdout and
@@ -854,14 +855,15 @@ the text report moves to stderr.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Every request passed. |
-| `1` | A request failed or errored, a request file failed to load while others ran, or a redirect reached a host that is not confirmed. |
+| `0` | Every request passed and every limit was met; with `--max-error-rate`, failed or errored requests within the limit still exit 0. |
+| `1` | A limit was not met, a request failed or errored (without `--max-error-rate`), a request file failed to load while others ran, or a redirect reached a host that is not confirmed. |
 | `3` | A usage error, an unconfirmed host, a blocked or unsupported request, or no request to run (nothing matched, or nothing loaded), all refused before anything is sent; or a report file that could not be written. |
 | `130` | Stopped with Ctrl+C; the partial report still prints. |
 
 In the desktop app, a collection or folder runner tab switches between Run and
 Load test. Load test takes Users, Ends after (a Duration in seconds or a count of
-Iterations), Ramp-up, Delay and Remote hosts, and shares the tab's tag filter and
+Iterations), Ramp-up, Delay, Remote hosts and the same five limits (Max p95, Max
+p99 and Max avg in ms, Max errors in %, Min rps), and shares the tab's tag filter and
 Only requests with tests; the runner's Parallel, retries and data file do not
 apply to it. Remote hosts lists the hosts the requests reach only by a redirect or
 a script. When the run would reach any host that is not local, Start load test
@@ -869,12 +871,16 @@ names those hosts in a confirmation every time, and the answer is never
 remembered. While it runs, a live strip shows the active users, requests sent,
 rate per second, error rate and latency (p50, p95 and p99). Cancel stops it and
 keeps the report so far. The finished report is the same text
-`apinata run --users` prints, with Copy and Export JSON. The app runs one load test at a time,
+`apinata run --users` prints, with Copy and Export JSON; when limits are set, its
+headline ends in a green "limits met" or a red "limits failed" naming the limits
+that were not met. The app runs one load test at a time,
 and closing a window with one still going asks to stop it first.
 
 Over MCP, `run_load` requires `users` (1 to 64) and `duration_secs` (1 to 300),
 and optionally takes `environment`, `iterations` (1 to 100000), `ramp_up_secs` (shorter than the
-duration), `delay_ms`, `skip_scripts` and `fail_on_status` (`error`, `4xx` or `5xx`). It reaches local hosts only, reports progress about once a
+duration), `delay_ms`, `skip_scripts`, `fail_on_status` (`error`, `4xx` or `5xx`) and the
+limits `max_p95_ms`, `max_p99_ms`, `max_avg_ms`, `max_error_rate_pct` (0 to 100)
+and `min_rps` (above 0), whose verdicts come back in the report's `limits`. It reaches local hosts only, reports progress about once a
 second, stops when the client cancels, and runs one load test at a time per
 server.
 
