@@ -36,14 +36,22 @@ impl LoadGate {
     }
 }
 
-/// The host a gate or policy refused in `result`: its error first (also under OAuth2), then
-/// its script sends; the engine stops the run on it.
-pub(crate) fn gate_refusal(result: &RequestResult) -> Option<String> {
+/// What a gate or policy refused, which the engine stops the run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GateRefusal {
+    /// A host not confirmed for the run, unredacted.
+    Host(String),
+    /// The port of a capture listener running in this process.
+    Listener(u16),
+}
+
+/// The refusal in `result`: its error first (also under OAuth2), then its script sends.
+pub(crate) fn gate_refusal(result: &RequestResult) -> Option<GateRefusal> {
     let refused = |e: &ExecError| match e {
         ExecError::HostNotAllowed { host, .. }
         | ExecError::ProxyNotAllowed { host, .. }
-        | ExecError::PacNotAllowed { host, .. } => Some(host.clone()),
-        ExecError::CaptureListener { port, .. } => Some(format!("capture listener port {port}")),
+        | ExecError::PacNotAllowed { host, .. } => Some(GateRefusal::Host(host.clone())),
+        ExecError::CaptureListener { port, .. } => Some(GateRefusal::Listener(*port)),
         _ => None,
     };
     let in_error = match &result.error {
@@ -236,7 +244,10 @@ mod tests {
         };
         let mut nested = blank();
         nested.error = Some(crate::RunError::OAuth2(crate::OAuth2Error::Exec(refused)));
-        assert_eq!(gate_refusal(&nested).as_deref(), Some("auth.test"));
+        assert_eq!(
+            gate_refusal(&nested),
+            Some(GateRefusal::Host("auth.test".into()))
+        );
         let mut other = blank();
         other.error = Some(crate::RunError::Exec(ExecError::Transport {
             url: "http://127.0.0.1/".into(),
@@ -259,10 +270,7 @@ mod tests {
             hop: 0,
             port: 47_840,
         }));
-        assert_eq!(
-            gate_refusal(&result).as_deref(),
-            Some("capture listener port 47840")
-        );
+        assert_eq!(gate_refusal(&result), Some(GateRefusal::Listener(47_840)));
     }
 
     #[tokio::test]

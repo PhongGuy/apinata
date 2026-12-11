@@ -420,6 +420,9 @@ fn headline(r: &LoadReport) -> String {
         LoadStop::HostRefused { host } => {
             text.push_str(&format!(" \u{b7} stopped: host refused {host}"));
         }
+        LoadStop::CaptureListener { port } => {
+            text.push_str(&format!(" \u{b7} stopped: capture listener on port {port}"));
+        }
         _ => text.push_str(" \u{b7} stopped"),
     }
     text

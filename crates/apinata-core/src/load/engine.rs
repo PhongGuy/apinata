@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::aggregate::{Aggregator, Finish, LoadSnapshot, Sample};
 use super::checks::{precheck, resolved_checks};
-use super::gate::{LoadGate, gate_refusal};
+use super::gate::{GateRefusal, LoadGate, gate_refusal};
 use super::options::{LoadError, LoadOptions, start_offsets};
 use super::report::{LoadCounts, LoadReport, LoadStop};
 use crate::runner::{RunStop, Walk};
@@ -65,8 +65,8 @@ struct Shared {
     iterations: AtomicU64,
     active: AtomicUsize,
     peak: AtomicUsize,
-    /// The first host a gate refused, redacted.
-    refused: OnceLock<String>,
+    /// Why the first gate refusal stops the run, its host redacted.
+    refused: OnceLock<LoadStop>,
     inner: CancelHandle,
     /// Stops every user before its next request, without cutting one in flight.
     halt: CancelHandle,
@@ -199,7 +199,7 @@ pub async fn run_load(
     }
     let stop = match shared.refused.get() {
         _ if cancelled => LoadStop::Cancelled,
-        Some(host) => LoadStop::HostRefused { host: host.clone() },
+        Some(stop) => stop.clone(),
         None => LoadStop::Completed,
     };
     let report = aggregator.finish(Finish {
@@ -236,9 +236,15 @@ async fn user(
     let sink = {
         let (buffer, shared) = (Arc::clone(&buffer), Arc::clone(&shared));
         move |index: usize, result: &RequestResult| {
-            // The first refusal names the host; every user then stops starting requests.
-            if let Some(host) = gate_refusal(result) {
-                let _ = shared.refused.set(result.redact(&host));
+            // The first refusal names the stop; every user then stops starting requests.
+            if let Some(refusal) = gate_refusal(result) {
+                let stop = match refusal {
+                    GateRefusal::Host(host) => LoadStop::HostRefused {
+                        host: result.redact(&host),
+                    },
+                    GateRefusal::Listener(port) => LoadStop::CaptureListener { port },
+                };
+                let _ = shared.refused.set(stop);
                 shared.halt.cancel();
             }
             if let Some(sample) = Sample::of(index, result) {
