@@ -206,6 +206,38 @@ fn tunnels_refusals_and_caps_read_like_the_cli() {
     assert!(masked.text.contains("[redacted]"), "{}", masked.text);
 }
 
+#[test]
+fn interception_events_become_rows_with_secrets_masked() {
+    let secrets = vec![TOKEN.to_owned()];
+    let authority = format!("{TOKEN}.test:443");
+    let row = event_row(
+        &CaptureEvent::Intercepted {
+            authority: authority.clone(),
+        },
+        10,
+        10,
+        &secrets,
+    )
+    .expect("a row");
+    assert_eq!(row.kind, RowKind::Intercepted);
+    assert!(
+        row.text.contains("decrypted with the capture CA"),
+        "{}",
+        row.text
+    );
+    assert!(!row.text.contains(TOKEN), "masked: {}", row.text);
+    let row = event_row(
+        &CaptureEvent::ClientRejectedCert { authority },
+        10,
+        10,
+        &secrets,
+    )
+    .expect("a row");
+    assert_eq!(row.kind, RowKind::Refused);
+    assert!(row.text.contains("refused the capture CA"), "{}", row.text);
+    assert!(!row.text.contains(TOKEN), "masked: {}", row.text);
+}
+
 #[gpui_kit::test]
 fn a_capture_lists_each_exchange_redacted_and_masked_then_stops(cx: &mut TestAppContext) {
     http_ready(cx);

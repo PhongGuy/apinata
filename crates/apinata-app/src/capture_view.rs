@@ -286,7 +286,7 @@ impl Render for CaptureView {
         };
         let rows = (m.rows().iter().enumerate()).map(|(i, row)| {
             let color = match row.kind {
-                RowKind::Exchange => None,
+                RowKind::Exchange | RowKind::Intercepted => None,
                 RowKind::Tunnel => Some(muted),
                 RowKind::Failed | RowKind::Refused => Some(danger),
                 RowKind::Warning => Some(theme.warning),

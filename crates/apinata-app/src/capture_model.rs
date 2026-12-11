@@ -152,6 +152,8 @@ pub enum RowKind {
     Tunnel,
     /// A refused connection or request.
     Refused,
+    /// A CONNECT decrypted with the capture's CA.
+    Intercepted,
     /// A recording cap was reached.
     Warning,
 }
@@ -206,6 +208,16 @@ pub fn event_row(
         CaptureEvent::Refused { peer, reason } => {
             (RowKind::Refused, format!("refused {peer}: {reason}"))
         }
+        CaptureEvent::Intercepted { authority } => (
+            RowKind::Intercepted,
+            format!("CONNECT {authority} decrypted with the capture CA"),
+        ),
+        CaptureEvent::ClientRejectedCert { authority } => (
+            RowKind::Refused,
+            format!(
+                "CONNECT {authority}: the client refused the capture CA; trust the CA file above in that client"
+            ),
+        ),
         CaptureEvent::Limit(CaptureLimit::Entries) => (
             RowKind::Warning,
             format!(
