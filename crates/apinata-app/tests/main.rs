@@ -167,6 +167,7 @@ mod button_focus_ring;
 mod capture_approvals;
 mod capture_import;
 mod capture_model;
+mod capture_prompt;
 mod capture_view;
 mod changes_dialog;
 mod changes_dialog_commit;

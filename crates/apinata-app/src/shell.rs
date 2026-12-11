@@ -39,7 +39,7 @@ use gpui_kit::{
 };
 
 use crate::app::{AppState, window_decorations};
-use crate::approvals::{Approvals, ApprovalsEvent, Prompt, ScriptPrompt};
+use crate::approvals::{Approvals, ApprovalsEvent, CapturePrompt, Prompt, ScriptPrompt};
 use crate::autosave::Autosave;
 use crate::cached_part::{Part, PartOwner, Slot};
 use crate::changes_dialog::open_changes;
@@ -225,6 +225,7 @@ pub struct Shell {
     approvals: Option<Entity<Approvals>>,
     showing: Option<Prompt>,
     showing_script: Option<ScriptPrompt>,
+    showing_capture: Option<CapturePrompt>,
     updates: Option<Entity<Updates>>,
     last_import: Option<ImportReport>,
     // Whether files from the desktop hover over the window, so the drop overlay shows.
@@ -549,6 +550,9 @@ impl Shell {
                 if let Some(prompt) = this.showing_script.take() {
                     approvals.update(cx, |a, cx| a.dismiss_scripts(&prompt, cx));
                 }
+                if let Some(prompt) = this.showing_capture.take() {
+                    approvals.update(cx, |a, cx| a.dismiss_capture(&prompt, cx));
+                }
             }));
         }
         let updates = cx.try_global::<AppState>().map(|s| s.updates.clone());
@@ -617,6 +621,7 @@ impl Shell {
             approvals,
             showing: None,
             showing_script: None,
+            showing_capture: None,
             updates,
             last_import: None,
             drop_hover: false,
@@ -749,6 +754,11 @@ impl Shell {
         self.showing_script.as_ref()
     }
 
+    /// The capture approval prompt on screen, if any.
+    pub fn capture_approval_shown(&self) -> Option<&CapturePrompt> {
+        self.showing_capture.as_ref()
+    }
+
     /// The report of the last collection imported in this window, if any.
     pub fn last_import(&self) -> Option<&ImportReport> {
         self.last_import.as_ref()
@@ -764,6 +774,11 @@ impl Shell {
         self.showing_script = None;
     }
 
+    /// Forgets the capture prompt on screen; called by it before it records its answer.
+    pub(crate) fn capture_approval_answered(&mut self) {
+        self.showing_capture = None;
+    }
+
     /// Replaces the home directory used to abbreviate paths; tests inject theirs.
     pub fn set_home(&mut self, home: Option<PathBuf>) {
         self.home = home;
@@ -776,7 +791,7 @@ impl Shell {
     }
 
     // One prompt at a time: the head of a queue opens only once the last one is answered,
-    // host prompts before script prompts.
+    // host prompts, then script prompts, then capture prompts.
     fn show_next_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(approvals) = self.approvals.clone() else {
             return;
@@ -784,6 +799,7 @@ impl Shell {
         // The sign-in dialog closes itself with `close_dialog`, so nothing may stack on it.
         if self.showing.is_some()
             || self.showing_script.is_some()
+            || self.showing_capture.is_some()
             || crate::oauth2_signin::showing(cx).is_some()
         {
             return;
@@ -803,6 +819,13 @@ impl Shell {
                 .read(cx)
                 .collection_name(&head.collection, cx);
             crate::script_prompt::open(shell, approvals, head, name, window, cx);
+        } else if let Some(head) = approvals.read(cx).capture_queue().first().cloned() {
+            self.showing_capture = Some(head.clone());
+            let name = self
+                .workspace
+                .read(cx)
+                .collection_name(&head.collection, cx);
+            crate::capture_prompt::open(shell, approvals, head, name, window, cx);
         }
     }
 

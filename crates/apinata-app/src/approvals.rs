@@ -69,11 +69,10 @@ pub struct CapturePrompt {
 }
 
 impl CapturePrompt {
-    // The grant must repeat the entry as filed, so only the shown root is canonicalised.
+    // Core files the canonical root, so the shown root is the entry's own.
     fn new(approval: CaptureApproval) -> CapturePrompt {
         CapturePrompt {
-            collection: fs::canonicalize(&approval.collection)
-                .unwrap_or_else(|_| approval.collection.clone()),
+            collection: approval.collection.clone(),
             hosts: approval.request.hosts.clone(),
             minutes: approval.request.minutes,
             upstream: approval.request.upstream.clone(),
