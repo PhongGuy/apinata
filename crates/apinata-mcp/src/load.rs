@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use apinata_core::{LoadOptions, StatusRule, TagFilter};
+use apinata_core::{LoadLimits, LoadOptions, StatusRule, TagFilter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +59,21 @@ pub(crate) struct LoadArgs {
     /// timeout and this value applies; a request with none gets the cap.
     #[schemars(range(min = 1, max = 86400))]
     pub timeout_secs: Option<u64>,
+    /// Fail the run when the 95th percentile latency is above this many milliseconds, 1 or more.
+    #[schemars(range(min = 1))]
+    pub max_p95_ms: Option<u64>,
+    /// Fail the run when the 99th percentile latency is above this many milliseconds, 1 or more.
+    #[schemars(range(min = 1))]
+    pub max_p99_ms: Option<u64>,
+    /// Fail the run when the mean latency is above this many milliseconds, 1 or more.
+    #[schemars(range(min = 1))]
+    pub max_avg_ms: Option<u64>,
+    /// Fail the run when more than this percent of completed requests fail or error, 0 to 100.
+    /// When set, failed requests within it no longer fail the run on their own.
+    #[schemars(range(min = 0, max = 100))]
+    pub max_error_rate_pct: Option<f64>,
+    /// Fail the run when fewer requests per second complete, ramp-up included; above 0.
+    pub min_rps: Option<f64>,
 }
 
 impl LoadArgs {
@@ -87,7 +102,43 @@ impl LoadArgs {
             }
             options = options.iterations(n);
         }
-        Ok(options)
+        Ok(options.limits(self.limits()?))
+    }
+
+    /// The pass/fail limits, or the message naming the field out of range. Percent becomes a
+    /// fraction here, so core sees only fractions.
+    fn limits(&self) -> Result<LoadLimits, String> {
+        let mut limits = LoadLimits::new();
+        let latency = [
+            (
+                "max_p95_ms",
+                self.max_p95_ms,
+                LoadLimits::max_p95 as fn(LoadLimits, Duration) -> LoadLimits,
+            ),
+            ("max_p99_ms", self.max_p99_ms, LoadLimits::max_p99),
+            ("max_avg_ms", self.max_avg_ms, LoadLimits::max_mean),
+        ];
+        for (field, ms, set) in latency {
+            if let Some(ms) = ms {
+                if ms == 0 {
+                    return Err(format!("`{field}` must be 1 or more"));
+                }
+                limits = set(limits, Duration::from_millis(ms));
+            }
+        }
+        if let Some(pct) = self.max_error_rate_pct {
+            if !(0.0..=100.0).contains(&pct) {
+                return Err("`max_error_rate_pct` must be 0 to 100".to_owned());
+            }
+            limits = limits.max_error_rate(pct / 100.0);
+        }
+        if let Some(rps) = self.min_rps {
+            if rps <= 0.0 {
+                return Err("`min_rps` must be above 0".to_owned());
+            }
+            limits = limits.min_rps(rps);
+        }
+        Ok(limits)
     }
 
     /// The include and exclude tags as core's filter, each entry split as a tag list.
@@ -220,6 +271,46 @@ mod tests {
             let err = args(value.clone()).options().expect_err("refused");
             assert_eq!(err, message, "{value}");
         }
+    }
+
+    #[test]
+    fn each_limit_out_of_range_names_its_field() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"path": "", "users": 1, "duration_secs": 5});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let cases = [
+            (json!({"max_p95_ms": 0}), "`max_p95_ms` must be 1 or more"),
+            (json!({"max_p99_ms": 0}), "`max_p99_ms` must be 1 or more"),
+            (json!({"max_avg_ms": 0}), "`max_avg_ms` must be 1 or more"),
+            (
+                json!({"max_error_rate_pct": 100.5}),
+                "`max_error_rate_pct` must be 0 to 100",
+            ),
+            (
+                json!({"max_error_rate_pct": -1}),
+                "`max_error_rate_pct` must be 0 to 100",
+            ),
+            (json!({"min_rps": 0}), "`min_rps` must be above 0"),
+            (json!({"min_rps": -3.5}), "`min_rps` must be above 0"),
+        ];
+        for (extra, message) in cases {
+            let value = base(extra);
+            let err = args(value.clone()).options().expect_err("refused");
+            assert_eq!(err, message, "{value}");
+        }
+    }
+
+    #[test]
+    fn limits_in_range_are_accepted() {
+        let value = json!({"path": "", "users": 1, "duration_secs": 5, "max_p95_ms": 1,
+            "max_p99_ms": 1, "max_avg_ms": 1, "max_error_rate_pct": 0, "min_rps": 0.01});
+        args(value).options().expect("accepted");
+        let value = json!({"path": "", "users": 1, "duration_secs": 5, "max_error_rate_pct": 100});
+        args(value).options().expect("accepted");
     }
 
     #[test]

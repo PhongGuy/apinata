@@ -2794,7 +2794,9 @@ impl ApinataServer {
                        without scripts, `fail_on_status` (`error`, `4xx` or `5xx`) counts a \
                        reply in range as failed, `tags`, `exclude_tags` and `tests_only` filter \
                        the requests, and `timeout_secs` (1 to 86400) caps every request's \
-                       timeout.",
+                       timeout. `max_p95_ms`, `max_p99_ms`, `max_avg_ms`, `max_error_rate_pct` \
+                       and `min_rps` set limits; the report's `limits` lists each with whether \
+                       it passed.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

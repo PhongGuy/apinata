@@ -302,3 +302,52 @@ async fn a_client_cancel_stops_the_users() {
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert_eq!(s.received_requests().await.expect("recorded").len(), after);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn limits_come_back_as_verdicts_not_tool_errors() {
+    let s = ok_mock().await;
+    let server = start_one(&request("r", 1, "GET", &format!("{}/ok", s.uri()))).await;
+    let report = server
+        .ok(
+            "run_load",
+            json!({"path": "", "users": 2, "duration_secs": 30, "iterations": 4,
+                   "max_p95_ms": 60000, "max_avg_ms": 60000, "max_error_rate_pct": 5,
+                   "min_rps": 1000000}),
+        )
+        .await;
+    let limits = report["limits"].as_array().expect("limits array");
+    let got: Vec<(&str, bool)> = limits
+        .iter()
+        .map(|l| {
+            (
+                l["metric"].as_str().unwrap(),
+                l["passed"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("p95_ms", true),
+            ("mean_ms", true),
+            ("error_rate", true),
+            ("requests_per_second", false)
+        ]
+    );
+    assert_eq!(limits[2]["limit"], 0.05);
+}
+
+#[tokio::test]
+async fn a_bad_limit_is_refused_before_anything_is_sent() {
+    let s = ok_mock().await;
+    let server = start_one(&request("r", 1, "GET", &format!("{}/ok", s.uri()))).await;
+    let err = server
+        .err(
+            "run_load",
+            json!({"path": "", "users": 1, "duration_secs": 5, "min_rps": 0}),
+        )
+        .await;
+    assert!(err.contains("`min_rps` must be above 0"), "{err}");
+    assert!(s.received_requests().await.expect("recorded").is_empty());
+    assert!(server.inbox().pending().expect("inbox").is_empty());
+}
