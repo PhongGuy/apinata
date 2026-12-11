@@ -256,3 +256,206 @@ async fn stop_ends_an_open_intercepted_connection() {
     let ended = tokio::time::timeout(Duration::from_secs(5), tls.read(&mut byte)).await;
     assert!(matches!(ended, Ok(Ok(0)) | Ok(Err(_))), "closed: {ended:?}");
 }
+
+#[tokio::test]
+async fn a_client_that_distrusts_the_ca_is_reported_and_nothing_is_forwarded() {
+    let upstream = tls_server(false).await;
+    let r = run(intercepting()).await;
+    let authority = format!("localhost:{}", upstream.port);
+    let tcp = tunnel(&r, &authority).await;
+    let refused = client(RootCertStore::empty(), H1)
+        .connect(localhost(), tcp)
+        .await;
+    assert!(refused.is_err(), "the client distrusts the leaf");
+    r.events
+        .wait(
+            1,
+            |e| matches!(e, CaptureEvent::ClientRejectedCert { authority: a } if *a == authority),
+        )
+        .await;
+    assert_eq!(upstream.connections(), 0, "nothing forwarded");
+    let all = r.events.all();
+    assert!(
+        !all.iter().any(|e| matches!(
+            e,
+            CaptureEvent::Intercepted { .. }
+                | CaptureEvent::Exchange(_)
+                | CaptureEvent::Tunnel { .. }
+        )),
+        "{all:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_h2_only_client_is_refused_not_rejected() {
+    let upstream = tls_server(false).await;
+    let r = run(intercepting()).await;
+    let tcp = tunnel(&r, &format!("localhost:{}", upstream.port)).await;
+    let refused = client(ca_roots(&r), &[b"h2"])
+        .connect(localhost(), tcp)
+        .await;
+    assert!(refused.is_err(), "no shared ALPN");
+    r.events
+        .wait(
+            1,
+            |e| matches!(e, CaptureEvent::Refused { reason, .. } if reason.contains("HTTP/2")),
+        )
+        .await;
+    assert!(
+        !r.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, CaptureEvent::ClientRejectedCert { .. }))
+    );
+}
+
+#[tokio::test]
+async fn an_sni_for_another_host_is_refused_not_rejected() {
+    let upstream = tls_server(false).await;
+    let r = run(intercepting()).await;
+    let tcp = tunnel(&r, &format!("localhost:{}", upstream.port)).await;
+    let other = ServerName::try_from("other.test").unwrap();
+    let refused = client(ca_roots(&r), H1).connect(other, tcp).await;
+    assert!(refused.is_err(), "access_denied");
+    r.events
+        .wait(
+            1,
+            |e| matches!(e, CaptureEvent::Refused { reason, .. } if reason.contains("other.test")),
+        )
+        .await;
+    assert!(
+        !r.events
+            .all()
+            .iter()
+            .any(|e| matches!(e, CaptureEvent::ClientRejectedCert { .. }))
+    );
+}
+
+#[tokio::test]
+async fn an_untrusted_upstream_gets_502_and_a_recorded_error() {
+    let upstream = tls_server(false).await;
+    let r = run(CaptureOptions::new().intercept(vec!["localhost".into()])).await;
+    let authority = format!("localhost:{}", upstream.port);
+    let tcp = tunnel(&r, &authority).await;
+    let mut tls = client(ca_roots(&r), H1)
+        .connect(localhost(), tcp)
+        .await
+        .expect("trusted");
+    let request = format!("GET / HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    let reply = exchange(&mut tls, &request, |_| false).await;
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+    let x = &r.recorded(1).await[0];
+    assert_eq!(x.exchange.url, format!("https://{authority}/"));
+    assert!(
+        x.error.as_deref().is_some_and(|e| e.contains("TLS")),
+        "{:?}",
+        x.error
+    );
+}
+
+/// A TLS server on 127.0.0.1 with the test PKI's `localhost` certificate that answers the
+/// first head with 101 and then echoes every byte.
+async fn tls_upgrade_server() -> u16 {
+    use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+    let pki = crate::network_support::pki;
+    let certs = CertificateDer::pem_file_iter(pki("server.pem"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_file(pki("server.key")).unwrap();
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let _ = read_head(&mut tls).await;
+                let switched = b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n";
+                if tls.write_all(switched).await.is_err() {
+                    return;
+                }
+                let mut buf = [0u8; 64];
+                while let Ok(n) = tls.read(&mut buf).await {
+                    if n == 0 || tls.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_websocket_upgrade_on_an_intercepted_connection_is_relayed() {
+    let port = tls_upgrade_server().await;
+    let r = run(intercepting()).await;
+    let authority = format!("localhost:{port}");
+    let tcp = tunnel(&r, &authority).await;
+    let mut tls = client(ca_roots(&r), H1)
+        .connect(localhost(), tcp)
+        .await
+        .expect("trusted");
+    let upgrade = format!(
+        "GET /chat HTTP/1.1\r\nHost: {authority}\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    tls.write_all(upgrade.as_bytes()).await.unwrap();
+    let head = read_head(&mut tls).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    tls.write_all(b"ping").await.unwrap();
+    let mut echo = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut echo))
+        .await
+        .expect("echo")
+        .unwrap();
+    assert_eq!(&echo, b"ping", "bytes flow both ways after the 101");
+    let x = &r.recorded(1).await[0];
+    assert_eq!(x.exchange.url, format!("https://{authority}/chat"));
+    assert_eq!(x.exchange.status, 101);
+}
+
+#[tokio::test]
+async fn connect_host_spelling_is_normalised_but_an_ip_is_not_a_listed_name() {
+    let upstream = tls_server(false).await;
+    let r = run(intercepting()).await;
+    // Case and a trailing dot still name the listed host.
+    let spelled = format!("LOCALHOST.:{}", upstream.port);
+    let tcp = tunnel(&r, &spelled).await;
+    client(ca_roots(&r), H1)
+        .connect(localhost(), tcp)
+        .await
+        .expect("the capture's leaf");
+    r.events
+        .wait(1, |e| matches!(e, CaptureEvent::Intercepted { .. }))
+        .await;
+    // The loopback IP is a different name, so it gets the upstream's own certificate.
+    let ip = format!("127.0.0.1:{}", upstream.port);
+    let tcp = tunnel(&r, &ip).await;
+    let tls = client(test_roots(), H1)
+        .connect(localhost(), tcp)
+        .await
+        .expect("the upstream's own cert");
+    drop(tls);
+    r.events
+        .wait(
+            1,
+            |e| matches!(e, CaptureEvent::Tunnel { authority: a, .. } if *a == ip),
+        )
+        .await;
+    let intercepted = r
+        .events
+        .all()
+        .iter()
+        .filter(|e| matches!(e, CaptureEvent::Intercepted { .. }))
+        .count();
+    assert_eq!(intercepted, 1, "only the spelled name was intercepted");
+}

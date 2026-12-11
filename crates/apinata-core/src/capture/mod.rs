@@ -208,6 +208,11 @@ pub enum CaptureEvent {
         /// The `host:port` the client asked for.
         authority: String,
     },
+    /// The client refused the capture's certificate (not trusted, or pinned).
+    ClientRejectedCert {
+        /// The `host:port` the client asked for.
+        authority: String,
+    },
     /// A connection or request was refused without being forwarded.
     Refused {
         /// The client's address.
