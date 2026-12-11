@@ -162,9 +162,9 @@ pub(crate) enum Denied {
     Unreachable(String),
 }
 
-/// The addresses to dial: an IP literal as is, else one resolver call; for a non-loopback peer only
-/// `upstream_allowed` ones; never an unspecified address or the proxy itself. Empty after
-/// filtering is `Refused`.
+/// The addresses to dial for the normalised host: an IP literal as is, else one resolver call;
+/// for a non-loopback peer only `upstream_allowed` ones; never an unspecified address or the
+/// proxy itself. Empty after filtering is `Refused`.
 pub(crate) async fn addresses(
     host: &str,
     port: u16,

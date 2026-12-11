@@ -533,6 +533,8 @@ mod listing_tests {
         panic!("port {port} stayed listed");
     }
 
+    // Guards against the handle's drop unlisting the port itself; the field order inside
+    // `Listening` is not observable here, as both fields drop in one task drop.
     #[tokio::test]
     async fn a_dropped_capture_unlists_its_port_only_with_the_listener() {
         let handle = start(CaptureOptions::new().port(0), |_| {})
