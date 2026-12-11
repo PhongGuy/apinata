@@ -485,8 +485,17 @@ impl ApprovalInbox {
         let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| io_error(&grant, e))?;
         bytes.push(b'\n');
         write_atomic(&grant, &bytes)?;
-        remove_file(&approval.file)?;
-        Ok(())
+        // The grant lands before the entry goes, so a crash never loses an approval; but an
+        // entry already denied, pruned or granted elsewhere withdraws the grant just written.
+        let failure = match remove_file(&approval.file) {
+            Ok(true) => return Ok(()),
+            Ok(false) => TrustError::InvalidCapture {
+                reason: "the capture request is no longer pending".to_owned(),
+            },
+            Err(e) => e,
+        };
+        remove_file(&grant)?;
+        Err(failure)
     }
 
     /// True once: a grant for `entry`'s file name that parses, matches `collection` and `req`
@@ -547,7 +556,9 @@ impl ApprovalInbox {
         let mut removed = 0;
         for path in entries.filter_map(Result::ok).map(|e| e.path()) {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(".");
-            let stale = file_age(&path).is_some_and(|age| age > CAPTURE_GRANT_TTL);
+            // A grant dated far in the future can never be taken, so it is litter like a stale
+            // one; a small skew is left alone so a fresh grant is never swept.
+            let stale = file_skew(&path).is_some_and(|skew| skew > CAPTURE_GRANT_TTL);
             if !name.starts_with('.') && path.is_file() && stale && remove_file(&path)? {
                 removed += 1;
             }
@@ -698,6 +709,15 @@ impl ApprovalInbox {
 fn file_age(path: &Path) -> Option<Duration> {
     let at = fs::metadata(path).and_then(|m| m.modified()).ok()?;
     SystemTime::now().duration_since(at).ok()
+}
+
+/// How far `path`'s mtime is from now in either direction; `None` when unknown.
+fn file_skew(path: &Path) -> Option<Duration> {
+    let at = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let now = SystemTime::now();
+    now.duration_since(at)
+        .or_else(|_| at.duration_since(now))
+        .ok()
 }
 
 /// Whether a capture entry's file is past [`CAPTURE_REQUEST_TTL`].

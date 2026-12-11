@@ -362,3 +362,60 @@ fn grants_are_never_read_as_requests_and_prune_drops_stale_ones() {
     assert_eq!(f.inbox.prune(Duration::from_secs(7 * 86_400)).unwrap(), 1);
     assert!(!grant.exists());
 }
+
+#[test]
+fn a_request_already_gone_is_not_granted() {
+    let f = fixture();
+    let entry = written(
+        f.inbox
+            .request_capture(&f.store, f.coll.path(), &req())
+            .unwrap(),
+    );
+    let approval = f.inbox.pending_captures().unwrap().remove(0);
+    assert!(f.inbox.remove_capture(&approval).unwrap());
+    assert!(f.inbox.grant_capture(&approval).is_err());
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_grant_is_refused() {
+    let f = fixture();
+    let entry = granted(&f);
+    let grant = f
+        .inbox
+        .dir()
+        .join("grants")
+        .join(entry.file_name().unwrap());
+    let real = f.inbox.dir().join("elsewhere.json");
+    fs::rename(&grant, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &grant).unwrap();
+    assert!(
+        !f.inbox
+            .take_capture_grant(&entry, f.coll.path(), &req())
+            .unwrap()
+    );
+}
+
+#[test]
+fn prune_drops_a_grant_dated_in_the_future() {
+    let f = fixture();
+    let entry = granted(&f);
+    let grant = f
+        .inbox
+        .dir()
+        .join("grants")
+        .join(entry.file_name().unwrap());
+    fs::File::options()
+        .write(true)
+        .open(&grant)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    assert_eq!(f.inbox.prune(Duration::from_secs(7 * 86_400)).unwrap(), 1);
+    assert!(!grant.exists());
+}
