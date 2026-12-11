@@ -149,7 +149,18 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     }
     // Registered before the first line, so a signal sent right after it is not lost.
     let mut interrupt = Interrupt::new();
-    announce(args, handle.addr());
+    // Recipes name the absolute path so they work from any directory.
+    let trust = handle.ca_pem().zip(handle.spki_pin()).map(|(_, pin)| {
+        (
+            std::path::absolute(&ca_file).unwrap_or_else(|_| ca_file.clone()),
+            pin,
+        )
+    });
+    announce(
+        args,
+        handle.addr(),
+        trust.as_ref().map(|(p, pin)| (p.as_path(), pin.as_str())),
+    );
     interrupt.recv().await;
     // The handle is consumed by stop, so the final write comes first; the count is read before
     // it so the end line never claims an exchange that the file does not hold.
@@ -223,13 +234,26 @@ const REDACTION: &str =
     "Credentials are redacted by name only (headers, query, form and JSON fields); review";
 
 /// The start lines. The address line comes first so a caller can read the picked port from it.
-fn announce(args: &CaptureArgs, addr: SocketAddr) {
+fn announce(args: &CaptureArgs, addr: SocketAddr, trust: Option<(&Path, &str)>) {
     say(&format!("Capturing on http://{addr}"));
-    match &args.upstream {
-        None => say(&format!(
+    match (&args.upstream, trust) {
+        (None, Some((pem, pin))) => {
+            say(&format!(
+                "Set http://{addr} as the client's HTTP proxy. HTTPS to {} is decrypted and recorded; other HTTPS passes through as a tunnel and is not recorded.",
+                args.intercept.join(", ")
+            ));
+            say(&format!(
+                "Trust this capture's CA (it expires within a day and is deleted on stop): {}",
+                pem.display()
+            ));
+            for recipe in capture::trust_recipes(pem, pin, addr) {
+                say(&format!("  {}", recipe_line(&recipe)));
+            }
+        }
+        (None, None) => say(&format!(
             "Set http://{addr} as the client's HTTP proxy. HTTPS passes through as a tunnel and is not recorded; to record an HTTPS API, run with --upstream https://<host> and point the client at this address."
         )),
-        Some(up) => say(&format!(
+        (Some(up), _) => say(&format!(
             "Point the client's base URL at http://{addr}; requests go to {up}."
         )),
     }
@@ -238,6 +262,23 @@ fn announce(args: &CaptureArgs, addr: SocketAddr) {
         args.out.display()
     ));
     say("Press Ctrl+C to stop and save.");
+}
+
+/// `{client}: {setting} ({note})`, where the setting is `name=value` for an env var or a flag
+/// and `name value` for an import, the value quoted with `shell_word`.
+fn recipe_line(r: &capture::TrustRecipe) -> String {
+    let sep = if r.kind == capture::RecipeKind::Import {
+        ' '
+    } else {
+        '='
+    };
+    format!(
+        "{}: {}{sep}{} ({})",
+        r.client,
+        r.name,
+        shell_word(&r.value),
+        r.note
+    )
 }
 
 /// The end lines, printed only once the file is saved.
@@ -260,6 +301,10 @@ fn event_printer(
     let exchanges = Arc::clone(exchanges);
     let max_entries = args.max_entries;
     let max_bytes = size_text(args.max_bytes);
+    let ca_file = {
+        let p = ca_path(&args.out);
+        std::path::absolute(&p).unwrap_or(p)
+    };
     move |event| match event {
         CaptureEvent::Exchange(captured) => {
             exchanges.fetch_add(1, Ordering::Relaxed);
@@ -286,6 +331,15 @@ fn event_printer(
             duration.as_millis()
         )),
         CaptureEvent::Refused { peer, reason } => say(&format!("refused {peer}: {reason}")),
+        CaptureEvent::Intercepted { authority } => {
+            say(&format!(
+                "CONNECT {authority} decrypted with the capture CA"
+            ));
+        }
+        CaptureEvent::ClientRejectedCert { authority } => say(&format!(
+            "CONNECT {authority}: the client refused the capture CA; trust {} in that client",
+            ca_file.display()
+        )),
         CaptureEvent::Limit(CaptureLimit::Entries) => warn(&format!(
             "warning: reached --max-entries ({max_entries}); later exchanges are forwarded but not recorded"
         )),
@@ -384,6 +438,24 @@ mod tests {
                 assert_eq!(args.intercept, ["a.test", "b.test", "c.test"]);
             }
             _ => unreachable!("a capture command"),
+        }
+    }
+
+    #[test]
+    fn every_recipe_renders_with_its_value_quoted() {
+        let addr: SocketAddr = "127.0.0.1:8888".parse().unwrap();
+        let pem = Path::new("/tmp/my dir/c.ca.pem");
+        let recipes = capture::trust_recipes(pem, "ab+/c=", addr);
+        assert!(!recipes.is_empty(), "core lists recipes");
+        for r in &recipes {
+            let line = recipe_line(r);
+            assert!(line.starts_with(&format!("{}: ", r.client)), "{line}");
+            assert!(line.contains(&r.name), "{line}");
+            assert!(
+                line.contains(&shell_word(&r.value)),
+                "the value, quoted: {line}"
+            );
+            assert!(line.ends_with(&format!("({})", r.note)), "{line}");
         }
     }
 
