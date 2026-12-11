@@ -17,13 +17,16 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
 use super::CaptureEvent;
-use super::forward::{addresses, denied};
+use super::forward::{Denied, Origin, addresses, denied};
+use super::intercept;
 use super::server::{Activity, ConnSlot, IdleIo, Shared, text};
 use super::upstream::{Body, connect_any, empty};
 
-/// CONNECT host:port: `forward::addresses` (403 + `Refused` when refused; 502, no event, when nothing
-/// accepts), then 200 and a byte-for-byte copy until either side closes or the connection's
-/// `Activity` (from the request extensions) is idle for `limits.idle`; then one
+/// CONNECT host:port: `forward::addresses` (403 + `Refused` when refused; 502, no event, when
+/// nothing accepts), then 200. A listed intercept host gets TLS termination (403 + `Refused`
+/// once the intercept window has closed). Any other host gets a byte-for-byte copy until either
+/// side closes or the connection's `Activity` (from the request extensions) is idle for
+/// `limits.idle`; then one
 /// `Tunnel { authority, sent: client-to-target bytes, received: target-to-client bytes, duration }`.
 pub(crate) async fn connect(
     mut req: Request<Incoming>,
@@ -47,10 +50,44 @@ pub(crate) async fn connect(
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
+    // A listed host, normalised as the leaf and the decrypted origin will name it.
+    let listed = shared.intercept.as_ref().and_then(|intercept| {
+        crate::trust::normalize_host(&host)
+            .filter(|h| intercept.hosts.contains(h))
+            .map(|h| (intercept, h))
+    });
+    // Past the window the keys must go, and a listed host is never quietly downgraded to a
+    // blind tunnel the client did not ask for.
+    if let Some((intercept, _)) = &listed
+        && Instant::now() >= intercept.stop_at
+    {
+        intercept.authority.retire();
+        let reason = format!(
+            "{host} is no longer intercepted: interception ended 22 hours after the capture started"
+        );
+        return denied(Denied::Refused(reason), peer, &shared);
+    }
     let addrs = match addresses(&host, port, peer, &shared).await {
         Ok(addrs) => addrs,
         Err(why) => return denied(why, peer, &shared),
     };
+    // A listed host is decrypted here and forwarded per request, so nothing is dialled yet.
+    if let Some((_, normalized)) = listed {
+        let client = hyper::upgrade::on(&mut req);
+        let origin = Origin {
+            host: normalized,
+            port,
+        };
+        intercept::spawn(
+            Arc::clone(&shared),
+            req.extensions(),
+            client,
+            origin,
+            authority,
+            peer,
+        );
+        return Response::new(empty());
+    }
     let target = match connect_any(&addrs).await {
         Ok(tcp) => tcp,
         Err(e) => return text(StatusCode::BAD_GATEWAY, format!("{e}\n")),

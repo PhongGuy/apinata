@@ -120,11 +120,11 @@ impl Authority {
         let mut guard = self.keys.lock().unwrap_or_else(|e| e.into_inner());
         let keys = guard.as_mut().ok_or("the capture CA has been retired")?;
         if let Some(leaf) = keys.leaves.get(&host) {
-            return Ok(leaf.clone());
+            return Ok(Arc::clone(leaf));
         }
         let der = mint(keys, &host)?;
-        let leaf = Arc::new(CertifiedKey::new(vec![der], keys.signer.clone()));
-        keys.leaves.insert(host, leaf.clone());
+        let leaf = Arc::new(CertifiedKey::new(vec![der], Arc::clone(&keys.signer)));
+        keys.leaves.insert(host, Arc::clone(&leaf));
         Ok(leaf)
     }
 
@@ -133,6 +133,7 @@ impl Authority {
         *self.keys.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    #[cfg(test)]
     pub(crate) fn is_retired(&self) -> bool {
         self.keys
             .lock()

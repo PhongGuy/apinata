@@ -626,6 +626,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_absolute_uri_for_the_origin_with_another_host_header_is_refused() {
+        let kit = kit(CaptureOptions::new(), |_| {});
+        let origin = Origin {
+            host: "a.test".into(),
+            port: 443,
+        };
+        let request = "GET https://a.test/ HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n";
+        let reply = kit.raw_intercepted("127.0.0.1:4000", origin, request).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        let events = kit.events();
+        assert!(
+            matches!(&events[..], [CaptureEvent::Refused { reason, .. }] if reason.contains("b.test")),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_host_is_refused_once_the_window_closes() {
+        let kit = kit(
+            CaptureOptions::new().intercept(vec!["a.test".into()]),
+            |s| {
+                s.intercept.as_mut().expect("intercepting").stop_at = Instant::now();
+            },
+        );
+        let connect =
+            "CONNECT a.test:443 HTTP/1.1\r\nHost: a.test:443\r\nConnection: close\r\n\r\n";
+        let reply = kit.raw("127.0.0.1:4000", connect).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        let events = kit.events();
+        assert!(
+            matches!(&events[..], [CaptureEvent::Refused { reason, .. }] if reason.contains("a.test")),
+            "{events:?}"
+        );
+        assert!(
+            kit.shared
+                .intercept
+                .as_ref()
+                .unwrap()
+                .authority
+                .is_retired(),
+            "both keys dropped"
+        );
+    }
+
+    #[tokio::test]
     async fn intercepting_gives_forward_mode_a_tls_client() {
         let dead = TcpListener::bind("127.0.0.1:0")
             .await

@@ -5,6 +5,7 @@ mod authority;
 mod forward;
 mod guard;
 mod har_file;
+mod intercept;
 mod record;
 mod redact;
 mod server;
@@ -201,6 +202,11 @@ pub enum CaptureEvent {
         received: u64,
         /// How long the tunnel was open.
         duration: Duration,
+    },
+    /// A listed host's TLS handshake completed with the capture's certificate.
+    Intercepted {
+        /// The `host:port` the client asked for.
+        authority: String,
     },
     /// A connection or request was refused without being forwarded.
     Refused {
