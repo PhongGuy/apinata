@@ -90,6 +90,7 @@ pub fn counting<R>(f: impl FnOnce() -> R) -> (R, Allocated) {
     (out, tally)
 }
 
+mod a11y_cached_views;
 mod about;
 mod actor;
 mod actor_context;

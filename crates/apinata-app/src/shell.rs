@@ -3770,7 +3770,7 @@ impl Render for Shell {
                                                     .id("sidebar")
                                                     .test_support()
                                                     .size_full()
-                                                    .child(ui::cached(&self.sidebar)),
+                                                    .child(ui::cached(&self.sidebar, window)),
                                             ),
                                     )
                                     .child(resizable_panel().child(
@@ -3791,7 +3791,7 @@ impl Render for Shell {
                                 .visible(self.dock_open)
                                 .size(dock_height)
                                 .size_range(dock_range)
-                                .child(ui::cached(&self.dock)),
+                                .child(ui::cached(&self.dock, window)),
                         ),
                 ),
             )

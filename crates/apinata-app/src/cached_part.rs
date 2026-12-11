@@ -3,7 +3,8 @@
 //!
 //! A cached view's box is sized by its parent's style alone, so each part records the size
 //! its content took; the owner draws a part uncached (laid out by content, and measured)
-//! whenever its inputs or that size moved, and cached at the measured size otherwise.
+//! whenever its inputs or that size moved or assistive technology is connected, and cached
+//! at the measured size otherwise.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -149,8 +150,9 @@ impl<O: PartOwner, I: PartialEq> Slot<O, I> {
     }
 
     /// The part for this frame. It is reused from its last frame only while `inputs`, the
-    /// layout and its measured size are what its cached box was last styled with; otherwise
-    /// it is drawn inside a box `outer` styles and laid out by its content, which measures it.
+    /// layout and its measured size are what its cached box was last styled with, and no
+    /// assistive technology is connected; otherwise it is drawn inside a box `outer` styles
+    /// and laid out by its content, which measures it.
     pub(crate) fn element(
         &mut self,
         inputs: I,
@@ -164,7 +166,10 @@ impl<O: PartOwner, I: PartialEq> Slot<O, I> {
             .size
             .get()
             .map(|s| Part::<O>::extent(part.by_content, s));
+        // A reused frame leaves the part's nodes out of the accessibility tree, so while
+        // assistive technology is connected the part is drawn by content every frame.
         let reuse = took.is_some()
+            && !window.is_a11y_active()
             && self.seen.as_ref() == Some(&seen)
             && self.styled.is_none_or(|styled| Some(styled) == took);
         self.seen = Some(seen);

@@ -4417,11 +4417,19 @@ pub fn focused_tab<'a>(
     under.next().is_none().then_some(first)
 }
 
-/// `view` drawn from its last frame until it is notified, so a key typed elsewhere in the
-/// window does not lay it out and paint it again; it fills its parent.
-pub(crate) fn cached<V: Render>(view: &Entity<V>) -> impl IntoElement + use<V> {
-    view.clone()
-        .cached(gpui_kit::StyleRefinement::default().size_full())
+/// `view` drawn from its last frame until it is notified, unless assistive technology is
+/// connected, so a key typed elsewhere in the window does not lay it out and paint it again;
+/// it fills its parent.
+pub(crate) fn cached<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement {
+    let full = gpui_kit::StyleRefinement::default().size_full();
+    // A view reused from its last frame leaves its nodes out of the accessibility tree, so
+    // while assistive technology is connected it is drawn afresh every frame.
+    if window.is_a11y_active() {
+        let mut wrapper = div();
+        *wrapper.style() = full;
+        return wrapper.child(view.clone()).into_any_element();
+    }
+    view.clone().cached(full).into_any_element()
 }
 
 /// Redraws the calling view on every settings change. A view drawn `cached` needs it:

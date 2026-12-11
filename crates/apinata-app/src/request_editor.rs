@@ -3815,10 +3815,12 @@ impl Render for RequestEditor {
             .ring_room(RingSides::TOP)
             // Session kinds swap the HTTP response for their own log pane.
             .map(|d| match kind {
-                RequestKind::Websocket | RequestKind::SocketIo => d.child(ui::cached(&self.ws_log)),
-                RequestKind::Mcp => d.child(ui::cached(&self.mcp_output)),
-                RequestKind::Grpc => d.child(ui::cached(&self.grpc_log)),
-                _ => d.child(ui::cached(&self.response)),
+                RequestKind::Websocket | RequestKind::SocketIo => {
+                    d.child(ui::cached(&self.ws_log, window))
+                }
+                RequestKind::Mcp => d.child(ui::cached(&self.mcp_output, window)),
+                RequestKind::Grpc => d.child(ui::cached(&self.grpc_log, window)),
+                _ => d.child(ui::cached(&self.response, window)),
             });
         root.child(
             div().flex_1().min_h_0().min_w_0().child(
