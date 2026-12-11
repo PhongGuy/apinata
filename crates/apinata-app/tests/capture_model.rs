@@ -323,3 +323,137 @@ fn a_bad_intercept_host_fails_the_start_with_cores_reason(cx: &mut TestAppContex
     };
     assert!(why.contains("127.0.0.1"), "{why}");
 }
+
+/// Installs `ca` as the CA directory, turns interception on for localhost and starts `m`.
+fn intercepting(
+    cx: &mut TestAppContext,
+    m: &Entity<CaptureModel>,
+    ca: &std::path::Path,
+) -> SocketAddr {
+    cx.update(|cx| apinata_app::capture_model::install_ca_dir(ca.to_path_buf(), cx));
+    m.update(cx, |m, cx| {
+        let mut s = m.settings().clone();
+        s.intercept = true;
+        s.intercept_hosts = "localhost".into();
+        m.set_settings(s, cx);
+    });
+    start_on_free_port(cx, m)
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_ca_file_is_public_while_running_and_gone_after_stop(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    let ca = tempfile::tempdir().unwrap();
+    intercepting(cx, &m, ca.path());
+    let file = m
+        .read_with(cx, |m, _| m.ca_file().map(|p| p.to_path_buf()))
+        .expect("a CA file");
+    assert!(file.starts_with(ca.path()), "{file:?}");
+    let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(
+        name.starts_with("capture-") && name.ends_with(".pem"),
+        "{name}"
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----")
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert!(m.read_with(cx, |m, _| m.spki_pin().is_some()));
+    stopped(cx, &m);
+    assert!(!file.exists(), "removed on stop");
+    assert!(m.read_with(cx, |m, _| m.ca_file().is_none() && m.spki_pin().is_none()));
+}
+
+#[gpui_kit::test]
+fn dropping_the_model_removes_the_ca_file(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    let ca = tempfile::tempdir().unwrap();
+    intercepting(cx, &m, ca.path());
+    let file = m
+        .read_with(cx, |m, _| m.ca_file().map(|p| p.to_path_buf()))
+        .expect("a CA file");
+    let weak = m.downgrade();
+    // Released entities are dropped when the app flushes its effects, as at the end of an update.
+    cx.update(|_| drop(m));
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none(), "the model is released");
+    assert!(!file.exists(), "removed with the model");
+}
+
+#[gpui_kit::test]
+fn without_interception_no_ca_file_is_made(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    let ca = tempfile::tempdir().unwrap();
+    cx.update(|cx| apinata_app::capture_model::install_ca_dir(ca.path().to_path_buf(), cx));
+    start_on_free_port(cx, &m);
+    assert!(m.read_with(cx, |m, _| m.ca_file().is_none()));
+    assert_eq!(std::fs::read_dir(ca.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn the_sweep_removes_only_old_capture_files() {
+    use std::time::SystemTime;
+    let dir = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let aged = |name: &str, age: Duration| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(now - age)
+            .unwrap();
+        path
+    };
+    let old = aged("capture-old.pem", Duration::from_secs(25 * 3600));
+    let young = aged("capture-young.pem", Duration::from_secs(3600));
+    let other = aged("notes.txt", Duration::from_secs(48 * 3600));
+    apinata_app::capture_model::sweep_ca_dir(dir.path(), now);
+    assert!(!old.exists(), "a day-old CA file is swept");
+    assert!(young.exists(), "a live one stays");
+    assert!(other.exists(), "foreign files stay");
+    apinata_app::capture_model::sweep_ca_dir(&dir.path().join("missing"), now);
+}
+
+#[gpui_kit::test]
+fn intercepting_without_a_ca_directory_fails_the_start(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    m.update(cx, |m, cx| {
+        let mut s = m.settings().clone();
+        s.port = "0".into();
+        s.intercept = true;
+        s.intercept_hosts = "localhost".into();
+        m.set_settings(s, cx);
+        m.start(cx);
+    });
+    wait_real(cx, |cx| {
+        matches!(
+            state(cx, &m),
+            CaptureState::Running(_) | CaptureState::Failed(_)
+        )
+    });
+    match state(cx, &m) {
+        CaptureState::Failed(why) => assert!(
+            why.starts_with("Intercept hosts: no directory for the CA certificate"),
+            "{why}"
+        ),
+        other => panic!("expected a failed start: {other:?}"),
+    }
+    assert!(m.read_with(cx, |m, _| m.ca_file().is_none()));
+}
