@@ -794,7 +794,7 @@ finish and then count as interrupted.
 The five limit flags also work only with `--users`. The report lists each
 limit with its measured value and whether it was met, and a limit not met
 exits 1. Without `--max-error-rate`, any failed or errored request exits 1;
-with it, failed requests exit 1 only when their share is above the limit.
+with it, failed or errored requests exit 1 only when their share is above the limit.
 
 Local hosts (`localhost`, a name under `.localhost`, and loopback addresses such
 as `127.0.0.1` and `::1`) need no confirmation. Every other host the requests
