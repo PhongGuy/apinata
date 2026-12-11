@@ -320,6 +320,12 @@ you approve it in the desktop app, or you trust the host (or the socket, as
 apinata trust add api.example.com --collection ./my-api
 ```
 
+An agent can also record an app's traffic with `capture_start`,
+`capture_read`, `capture_stop` and `capture_import`. Every capture needs your
+approval in the app first; it then listens on `127.0.0.1` for the hosts you
+approved only, until its time limit, and the agent can import what it recorded
+as requests.
+
 The tools, resources and prompts the server offers are in
 [MCP server](GUIDE.md#mcp-server).
 

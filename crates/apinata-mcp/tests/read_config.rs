@@ -135,7 +135,8 @@ async fn read_environment_names_an_unknown_environment() {
 
 #[tokio::test]
 async fn every_read_tool_is_listed_read_only_with_an_output_schema() {
-    const READS: [&str; 22] = [
+    const READS: [&str; 23] = [
+        "capture_read",
         "check_collection",
         "export_har",
         "export_openapi",

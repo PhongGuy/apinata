@@ -4,19 +4,20 @@ use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use apinata_core::capture::{self as core_capture, CaptureEvent, CaptureOptions};
 use apinata_core::import::{
     FetchError, SourceFetch, SpecLocation, default_import_name, fetch_source,
 };
 use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
-    ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, Collection, CookieJar, EnvOverlay,
-    ExecError, ExecOptions, ExecutionMode, Executor, GitOptions, IntrospectGuard,
-    IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions, RequestKind,
-    RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase, ScriptTextKind,
-    SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions, assertion_sensitive_values,
-    introspect, prepare_ws, request_secrets, script_texts, send_one,
+    ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, CaptureRequest, Collection,
+    CookieJar, EnvOverlay, ExecError, ExecOptions, ExecutionMode, Executor, Filing, GitOptions,
+    IntrospectGuard, IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions,
+    RequestKind, RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase,
+    ScriptTextKind, SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions,
+    assertion_sensitive_values, introspect, prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -36,6 +37,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::apply::{ConfigPatch, RequestPatch};
+use crate::capture::{
+    self, CaptureImportArgs, CaptureRead, CaptureReadArgs, CaptureSession, CaptureStartArgs,
+    CaptureStarted, CaptureStopped,
+};
 use crate::check::{self, CheckArgs};
 use crate::cookies::{
     self, ClearArgs, Cleared, CookieDeleted, CookieList, CookieSet, DeleteArgs, SetArgs,
@@ -101,6 +106,8 @@ const NO_FILE_WRITES: &[&str] = &[
     "run_load",
     "mock_start",
     "mock_stop",
+    "capture_start",
+    "capture_stop",
     "clear_cookies",
     "set_cookie",
     "delete_cookie",
@@ -123,6 +130,7 @@ const NO_FILE_WRITES: &[&str] = &[
 /// the policy test reads it: any other non-read-only tool notifies by default.
 #[cfg(test)]
 const WRITES_FILES: &[&str] = &[
+    "capture_import",
     "graphql_format",
     "replace",
     "update_request",
@@ -178,6 +186,8 @@ pub struct ApinataServer {
     pub(crate) tokens: TokenCache,
     /// The one loopback mock this session may run; dropping the last clone stops it.
     mock: Arc<Mutex<Option<MockHandle>>>,
+    /// The one loopback capture this session may run, and the approvals it filed.
+    capture: Arc<Mutex<CaptureSession>>,
     /// Each request's last completed send, unredacted, for `save_example` to scrub and save.
     last_sends: LastSends,
     /// The resource URIs the client subscribed to; shared by every clone of the server.
@@ -310,6 +320,7 @@ impl ApinataServer {
             overlay: EnvOverlay::new(),
             tokens,
             mock: Arc::new(Mutex::new(None)),
+            capture: Arc::default(),
             last_sends: LastSends::default(),
             subscriptions: Arc::new(std::sync::Mutex::new(HashSet::new())),
             listed: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -522,6 +533,31 @@ impl ApinataServer {
 }
 
 impl ApinataServer {
+    /// The default environment's secret values, which recorded traffic may carry; a failure to
+    /// resolve them names `outcome` in place of "nothing was sent".
+    async fn capture_secrets(&self, outcome: &'static str) -> Result<Vec<String>, String> {
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let ctx = self
+            .with_collection(move |c| {
+                send::context(
+                    c,
+                    None,
+                    &Default::default(),
+                    &options,
+                    store,
+                    RuntimeVars::new(),
+                    TokenCache::in_memory(),
+                    EnvOverlay::new(),
+                )
+                .map_err(|e| match e.strip_suffix("; nothing was sent") {
+                    Some(stripped) => format!("{stripped}; {outcome}"),
+                    None => e,
+                })
+            })
+            .await?;
+        Ok(ctx.secret_values())
+    }
+
     /// Fetch an import link under the host-trust policy, with the proxy, CA and insecure flag
     /// sends use. A host that is not trusted files an approval; `what` names the link in any
     /// other failure.
@@ -631,9 +667,9 @@ impl ApinataServer {
 const INSTRUCTIONS: &str = "Apinata serves one API collection of YAML request files. Start \
     with get_collection or list_items, read a request with read_request before changing it \
     with update_request, and send with send_request or run_folder. Sending to a host that is \
-    not local, and running a script, needs the user's approval in the Apinata app; a refusal \
-    says so, and the call can be retried once approved. A JavaScript assertion is reported \
-    skipped until the user approves it in the app.";
+    not local, running a script, and starting a capture with capture_start need the user's \
+    approval in the Apinata app; a refusal says so, and the call can be retried once \
+    approved. A JavaScript assertion is reported skipped until the user approves it in the app.";
 
 #[tool_router]
 impl ApinataServer {
@@ -863,6 +899,196 @@ impl ApinataServer {
         };
         handle.stop().await;
         Ok(Json(stopped))
+    }
+
+    #[tool(
+        description = "Start a loopback capture proxy on 127.0.0.1 that records the HTTP traffic \
+                       sent through it to the listed hosts, for at most `minutes`. The first \
+                       call files an approval in the Apinata app and starts nothing; after the \
+                       user approves, call again with the same arguments. Each approval starts \
+                       one capture. With `upstream` it is a reverse proxy in front of that URL; \
+                       without, a forward HTTP proxy through which HTTPS passes unrecorded. Only \
+                       one capture runs at a time.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn capture_start(
+        &self,
+        Parameters(args): Parameters<CaptureStartArgs>,
+    ) -> Result<Json<CaptureStarted>, String> {
+        let hosts: Vec<&str> = args.hosts.iter().map(String::as_str).collect();
+        let minutes = args.minutes.unwrap_or(capture::DEFAULT_MINUTES);
+        let req = CaptureRequest::new(&hosts, minutes, args.upstream.as_deref())
+            .map_err(|e| e.to_string())?;
+        // Held through `start` so two racing calls cannot both take a grant and bind.
+        let mut session = self.capture.lock().await;
+        if session.live().await {
+            return Err(capture::CAPTURE_RUNNING.to_owned());
+        }
+        let Some(inbox) = self.inbox.as_ref() else {
+            return Err("no approval directory; no capture was requested".to_owned());
+        };
+        // Recorded traffic may carry the default environment's secrets, so they are learned
+        // before a grant is spent; every later result is scrubbed of them.
+        self.learn(self.capture_secrets("no capture was started").await?);
+
+        // A host denied since the approval wins: the grant is left untaken to expire on its own.
+        if self.trust.denies_any(&req.hosts) {
+            return Err(capture::CAPTURE_DENIED.to_owned());
+        }
+        // Only a grant for an entry this server filed, matching these exact arguments, starts a
+        // capture, and taking it deletes it, so one approval starts one capture.
+        let root = self.options.root();
+        let mut granted = None;
+        for (at, entry) in session.filed.iter().enumerate().rev() {
+            if inbox
+                .take_capture_grant(entry, root, &req)
+                .map_err(|e| e.to_string())?
+            {
+                granted = Some(at);
+                break;
+            }
+        }
+        let Some(at) = granted else {
+            return match self.trust.request_capture(inbox, &req) {
+                Ok(Filing::Written(path)) => {
+                    session.filed.push(path);
+                    Err(capture::CAPTURE_REQUESTED.to_owned())
+                }
+                Ok(Filing::Pending) => Err(capture::CAPTURE_PENDING.to_owned()),
+                Ok(Filing::Denied) => Err(capture::CAPTURE_DENIED.to_owned()),
+                Ok(_) => Err(
+                    "the approval request could not be filed; no capture was requested".to_owned(),
+                ),
+                Err(e) => Err(format!(
+                    "the approval request could not be filed ({e}); no capture was requested"
+                )),
+            };
+        };
+        session.filed.remove(at);
+
+        // Core's capture has no interception: HTTPS through the forward proxy is tunnelled unrecorded.
+        let limit = Duration::from_secs(u64::from(req.minutes) * 60);
+        let mut options = CaptureOptions::new()
+            .port(args.port.unwrap_or(0))
+            .allow_hosts(req.hosts.clone())
+            .time_limit(limit);
+        if let Some(upstream) = &req.upstream {
+            options = options.upstream(upstream.clone());
+        }
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&events);
+        let handle = core_capture::start(options, move |event| {
+            if !matches!(event, CaptureEvent::Exchange(_)) {
+                log.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+            }
+        })
+        .await
+        .map_err(|e| {
+            format!(
+                "{e}; no capture was started, and its approval was used, so a new approval \
+                 is needed"
+            )
+        })?;
+        let proxy = format!("http://{}", handle.addr());
+        let started = CaptureStarted {
+            how_to_use: capture::how_to_use(&proxy, req.upstream.is_some()),
+            proxy,
+            hosts: req.hosts,
+            upstream: req.upstream,
+            expires_at: crate::ws::stamp(SystemTime::now() + limit),
+        };
+        session.events = events;
+        session.last.clear();
+        session.last_har.clear();
+        session.running = Some(handle);
+        Ok(Json(started))
+    }
+
+    #[tool(
+        description = "Read the capture's recorded exchanges, oldest first, `limit` (1 to 50, \
+                       default 20) from `offset`, with its tunnels, refusals and limits. \
+                       Credentials and known secrets are masked and bodies cut at 4 KiB. After \
+                       capture_stop it reads the stopped recording.",
+        annotations(read_only_hint = true)
+    )]
+    async fn capture_read(
+        &self,
+        Parameters(args): Parameters<CaptureReadArgs>,
+    ) -> Result<Json<CaptureRead>, String> {
+        let session = self.capture.lock().await;
+        let events = session
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // A capture the time limit ended keeps its handle until stopped, but records no more.
+        let (running, exchanges) = match &session.running {
+            Some(handle) => (capture::stopped_by(&events) == "tool", handle.exchanges()),
+            None if !session.last_har.is_empty() => (false, session.last.clone()),
+            None => return Err(capture::NO_CAPTURE.to_owned()),
+        };
+        drop(session);
+        capture::read(&args, running, &exchanges, &events, &self.seen()).map(Json)
+    }
+
+    #[tool(
+        description = "Stop the running capture, close its port, and keep its recording to read \
+                       or to import with capture_import. Returns how many exchanges, tunnels \
+                       and refusals it saw and whether the tool or the time limit stopped it.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn capture_stop(&self) -> Result<Json<CaptureStopped>, String> {
+        let mut session = self.capture.lock().await;
+        if session.running.is_none() && session.last_har.is_empty() {
+            return Err(capture::NO_CAPTURE.to_owned());
+        }
+        session.finish().await;
+        // Read after the stop: an expiry fires before it returns or never.
+        let events = session
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(Json(capture::stopped(session.last.len(), &events)))
+    }
+
+    #[tool(
+        description = "Import the stopped capture's recording into the collection as requests, \
+                       one new folder in `into` (`imports` when absent), named `name` or after \
+                       the recording. Needs a stopped capture with at least one exchange. \
+                       Returns what import_collection returns.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn capture_import(
+        &self,
+        Parameters(args): Parameters<CaptureImportArgs>,
+    ) -> Result<Json<ImportedCollections>, String> {
+        let har = capture::importable(&*self.capture.lock().await)?.to_owned();
+        // Core redacted credentials by name only; a known secret sent under an ordinary name is
+        // masked by value here, exactly as the app's capture import masks it.
+        let secrets = self.capture_secrets("nothing was imported").await?;
+        let har = apinata_core::scrub_secret_values(&har, &secrets);
+        // The recording goes through import_collection's own HAR path, so placement, secret
+        // handling and its errors are the same as importing a HAR file.
+        let import: ImportCollectionArgs = serde_json::from_value(serde_json::json!({
+            "text": har, "format": "har", "into": args.into, "name": args.name,
+        }))
+        .map_err(|e| e.to_string())?;
+        let plan = import_collection::plan(&import)?;
+        let bundles = import_collection::parse(&plan, har.as_bytes(), None, None)?;
+        let store = Arc::clone(&self.store);
+        self.with_collection_write(move |c| {
+            import_collection::place(c, &plan, &bundles, store.as_ref()).map(Json)
+        })
+        .await
     }
 
     #[tool(

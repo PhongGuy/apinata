@@ -25,6 +25,7 @@ mod asap_auth;
 mod assertion_checks;
 mod bodies;
 mod body_filter;
+mod capture_tools;
 mod check;
 mod cookies;
 mod default_env;

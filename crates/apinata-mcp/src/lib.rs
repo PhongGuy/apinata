@@ -6,6 +6,7 @@
 
 mod apply;
 mod capped;
+mod capture;
 mod check;
 mod cookies;
 mod dto;

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{
-    Approval, ApprovalInbox, Collection, ContextOptions, ItemPath, ScriptApproval, ScriptDecision,
-    ScriptText, ScriptTrust, SecretStore, TrustStore, VarContext, normalize_host,
+    Approval, ApprovalInbox, CaptureApproval, Collection, ContextOptions, ItemPath, ScriptApproval,
+    ScriptDecision, ScriptText, ScriptTrust, SecretStore, TrustStore, VarContext, normalize_host,
     plan_script_texts_across,
 };
 use gpui_kit::{AppContext, Context, EventEmitter, Task};
@@ -51,6 +51,34 @@ pub struct ScriptPrompt {
     /// The texts to approve, each with the first item that needs it.
     pub texts: Vec<(ItemPath, ScriptText)>,
     entry: ScriptApproval,
+}
+
+/// One filed capture request waiting for a human answer; allowing it grants one capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CapturePrompt {
+    /// The collection's canonical root.
+    pub collection: PathBuf,
+    /// The hosts the capture may reach, normalised.
+    pub hosts: Vec<String>,
+    /// How long the capture may run.
+    pub minutes: u32,
+    /// The upstream proxy the capture forwards through; untrusted.
+    pub upstream: Option<String>,
+    approval: CaptureApproval,
+}
+
+impl CapturePrompt {
+    // Core files the canonical root, so the shown root is the entry's own.
+    fn new(approval: CaptureApproval) -> CapturePrompt {
+        CapturePrompt {
+            collection: approval.collection.clone(),
+            hosts: approval.request.hosts.clone(),
+            minutes: approval.request.minutes,
+            upstream: approval.request.upstream.clone(),
+            approval,
+        }
+    }
 }
 
 /// A lasting answer to a prompt.
@@ -96,6 +124,9 @@ pub struct Approvals {
     // Entry files whose approval failed to save; not shown again this run.
     scripts_set_aside: HashSet<PathBuf>,
     script_generation: u64,
+    capture_queue: Vec<CapturePrompt>,
+    // Capture entries whose answer failed to save; not shown again this run.
+    captures_set_aside: HashSet<PathBuf>,
     watch: Option<Box<dyn Watch>>,
     pump: Option<Task<()>>,
     watch_failed: Option<String>,
@@ -119,6 +150,8 @@ impl Approvals {
             script_queue: Vec::new(),
             scripts_set_aside: HashSet::new(),
             script_generation: 0,
+            capture_queue: Vec::new(),
+            captures_set_aside: HashSet::new(),
             watch: None,
             pump: None,
             watch_failed: None,
@@ -191,6 +224,48 @@ impl Approvals {
     /// `set_script_trust` named a trust file.
     pub fn script_queue(&self) -> &[ScriptPrompt] {
         &self.script_queue
+    }
+
+    /// Pending capture requests, oldest file first; filled by the same reloads as the host queue.
+    pub fn capture_queue(&self) -> &[CapturePrompt] {
+        &self.capture_queue
+    }
+
+    /// Writes the one-shot grant and drops the prompt. A request already gone (denied, pruned
+    /// or answered elsewhere) or a store error grants nothing and returns the error text.
+    pub fn allow_capture(
+        &mut self,
+        prompt: &CapturePrompt,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let granted = ApprovalInbox::new(self.inbox_dir.clone()).grant_capture(&prompt.approval);
+        if granted.is_err() {
+            self.captures_set_aside.insert(prompt.approval.file.clone());
+        }
+        self.drop_capture(&prompt.approval.file, cx);
+        self.refresh(cx);
+        granted.map_err(|e| e.to_string())
+    }
+
+    /// Removes the request and writes nothing else. A request that cannot be removed is set
+    /// aside for this run, so the next read does not show it again.
+    pub fn dismiss_capture(&mut self, prompt: &CapturePrompt, cx: &mut Context<Self>) {
+        if ApprovalInbox::new(self.inbox_dir.clone())
+            .remove_capture(&prompt.approval)
+            .is_err()
+        {
+            self.captures_set_aside.insert(prompt.approval.file.clone());
+        }
+        self.drop_capture(&prompt.approval.file, cx);
+        self.refresh(cx);
+    }
+
+    fn drop_capture(&mut self, file: &Path, cx: &mut Context<Self>) {
+        let before = self.capture_queue.len();
+        self.capture_queue.retain(|p| p.approval.file != file);
+        if self.capture_queue.len() != before {
+            cx.notify();
+        }
     }
 
     /// Allow an undecided collection, approve the shown hashes, save, delete the entry. A
@@ -406,15 +481,17 @@ impl Approvals {
                 let _ = inbox.prune(PRUNE_AFTER);
             }
             let pending = inbox.pending().unwrap_or_default();
+            let captures = inbox.pending_captures().unwrap_or_default();
             let store =
                 TrustStore::load(&trust_file).unwrap_or_else(|_| TrustStore::empty(trust_file));
-            (pending, store)
+            (pending, captures, store)
         });
         cx.spawn(async move |this, cx| {
-            let (pending, store) = read.await;
+            let (pending, captures, store) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.rebuild(pending, &store, cx);
+                    this.rebuild_captures(captures, cx);
                 }
             });
         })
@@ -521,6 +598,18 @@ impl Approvals {
         remove_files(&doomed);
         if queue != self.queue {
             self.queue = queue;
+            cx.notify();
+        }
+    }
+
+    fn rebuild_captures(&mut self, pending: Vec<CaptureApproval>, cx: &mut Context<Self>) {
+        let queue: Vec<CapturePrompt> = pending
+            .into_iter()
+            .filter(|a| !self.captures_set_aside.contains(&a.file))
+            .map(CapturePrompt::new)
+            .collect();
+        if queue != self.capture_queue {
+            self.capture_queue = queue;
             cx.notify();
         }
     }

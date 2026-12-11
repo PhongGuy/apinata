@@ -33,7 +33,6 @@ use crate::env_table;
 use crate::model::OPEN_PANIC_MESSAGE;
 use crate::network_secrets;
 use crate::orphan_section::{FilelessGroup, ListOnce, fileless_groups};
-use crate::scrub;
 use crate::snapshot::{CollectionSnapshot, SnapshotCache};
 use crate::stale::{Reloaded, StaleLedger, is_within, moved};
 
@@ -1792,7 +1791,7 @@ impl Actor {
         if self.collection.file().is_dirty() || folder_unsaved(self.collection.tree()) {
             return Err(UNSAVED_UPDATE.to_owned());
         }
-        let text = scrub::scrub_text(har, &self.secret_values()?);
+        let text = apinata_core::scrub_secret_values(har, &self.secret_values()?);
         let mut options = CollectionOptions::default();
         options.name = Some("Capture".into());
         let bundles = parse_collections(Some(CollectionFormat::Har), text.as_bytes(), &options)

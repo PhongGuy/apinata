@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use apinata_core::{ApprovalInbox, ExecError, Filing, TrustStore, display_host, normalize_host};
+use apinata_core::{
+    ApprovalInbox, CaptureRequest, ExecError, Filing, TrustError, TrustStore, display_host,
+    normalize_host,
+};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -259,6 +262,27 @@ impl HostTrust {
         } else {
             message
         }
+    }
+
+    /// File a capture request for the served collection in `inbox`, unless one of its hosts is
+    /// denied or the same request is still pending. The trust file is re-read first, so a
+    /// denial made after the server started counts.
+    pub(crate) fn request_capture(
+        &self,
+        inbox: &ApprovalInbox,
+        req: &CaptureRequest,
+    ) -> Result<Filing, TrustError> {
+        self.refresh();
+        let store = self.store.read().unwrap_or_else(|e| e.into_inner());
+        inbox.request_capture(&store, &self.root, req)
+    }
+
+    /// Whether any of `hosts` is denied for the served collection, after re-reading the trust
+    /// file so a denial made since an approval counts.
+    pub(crate) fn denies_any(&self, hosts: &[String]) -> bool {
+        self.refresh();
+        let store = self.store.read().unwrap_or_else(|e| e.into_inner());
+        hosts.iter().any(|h| store.is_denied(&self.root, h))
     }
 
     fn filed_hosts(&self) -> MutexGuard<'_, HashSet<String>> {

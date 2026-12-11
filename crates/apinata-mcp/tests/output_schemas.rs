@@ -415,6 +415,18 @@ async fn every_tool_result_matches_its_output_schema() {
     ex.run(&server, "mock_hits", json!({})).await;
     ex.run(&server, "mock_stop", json!({})).await;
 
+    // A forward capture: filed, approved as the app does, then started.
+    let capture = json!({"hosts": ["127.0.0.1"], "minutes": 1});
+    server.err("capture_start", capture.clone()).await;
+    let inbox = server.inbox();
+    let pending = inbox.pending_captures().expect("inbox");
+    inbox.grant_capture(&pending[0]).expect("grant");
+    ex.run(&server, "capture_start", capture).await;
+    ex.run(&server, "capture_read", json!({})).await;
+    ex.run(&server, "capture_stop", json!({})).await;
+    ex.run(&server, "capture_read", json!({"offset": 0, "limit": 50}))
+        .await;
+
     // Runtime state: empty, then set, then cleared.
     ex.run(&server, "list_runtime_variables", json!({})).await;
     ex.run(
@@ -708,6 +720,24 @@ async fn every_tool_result_matches_its_output_schema() {
     ex.run(&server, "grpc_methods", json!({"path": "g.yml"}))
         .await;
     ex.run(&server, "run_folder", json!({"path": "g.yml"}))
+        .await;
+
+    // A capture: filed, approved as the app's "Allow once" does, started, read, stopped, imported.
+    let capture_args = json!({"hosts": ["127.0.0.1"], "minutes": 5, "upstream": up.uri()});
+    server.err("capture_start", capture_args.clone()).await;
+    let inbox = server.inbox();
+    let pending = inbox.pending_captures().expect("inbox");
+    inbox.grant_capture(&pending[0]).expect("grant");
+    let started = ex.run(&server, "capture_start", capture_args).await;
+    http_get(port_of(started["proxy"].as_str().expect("proxy")), "/plain").await;
+    for _ in 0..100 {
+        if ex.run(&server, "capture_read", json!({})).await["total"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    ex.run(&server, "capture_stop", json!({})).await;
+    ex.run(&server, "capture_import", json!({"into": "recorded"}))
         .await;
 
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();

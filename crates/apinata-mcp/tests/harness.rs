@@ -47,6 +47,10 @@ async fn the_server_lists_the_read_and_write_tools_of_the_spec() {
     assert_eq!(
         names,
         [
+            "capture_import",
+            "capture_read",
+            "capture_start",
+            "capture_stop",
             "check_collection",
             "clear_cookies",
             "clear_runtime_variables",
@@ -135,6 +139,7 @@ async fn send_and_run_are_open_world_and_the_listings_read_only() {
     assert_eq!(hints("list_trusted_hosts").0, Some(true));
     assert_eq!(hints("list_cookies").0, Some(true));
     assert_eq!(hints("mock_hits").0, Some(true));
+    assert_eq!(hints("capture_read").0, Some(true));
     assert_eq!(hints("generate_code"), (Some(true), Some(false)));
     assert_eq!(hints("graphql_schema"), (Some(false), Some(true)));
     assert_eq!(hints("graphql_format"), (Some(false), Some(false)));
