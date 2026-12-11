@@ -1,6 +1,7 @@
 //! The capture approval prompt: a modal asking the human to let an agent start one
 //! host-limited capture, showing the hosts, the time limit and any upstream proxy it asked for.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
@@ -104,20 +105,26 @@ pub fn open(
                             .test_support()
                             .track_focus(&focus)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .children(hosts.iter().map(|h| div().child(h.clone()))),
+                            .children(
+                                hosts
+                                    .iter()
+                                    .map(|h| div().child(h.clone()).test_text(h.clone())),
+                            ),
                     )
                     .child(
                         div()
                             .id("capture-approval-duration")
                             .test_support()
-                            .child(format!("For up to {duration}")),
+                            .child(format!("For up to {duration}"))
+                            .test_text(format!("For up to {duration}")),
                     )
                     .when_some(upstream.clone(), |el, upstream| {
                         el.child(
                             div()
                                 .id("capture-approval-upstream")
                                 .test_support()
-                                .child(format!("Through upstream proxy {upstream}")),
+                                .child(format!("Through upstream proxy {upstream}"))
+                                .test_text(format!("Through upstream proxy {upstream}")),
                         )
                     })
                     .child(

@@ -143,3 +143,79 @@ fn a_host_prompt_goes_first(cx: &mut TestAppContext) {
             .read_with(cx, |v, _| v.capture_approval_shown().is_none())
     );
 }
+
+// The painted text under element `id`.
+fn shown_text(cx: &mut TestAppContext, s: &Started, id: &'static str) -> String {
+    let id = gpui_kit::ElementId::from(id);
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .filter(|t| t.path().contains(&id))
+            .map(|t| t.text().to_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_duration_and_upstream_show_what_was_asked(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    file(cx, &s, &s.root, Some("https://api.example.com"));
+    let duration = shown_text(cx, &s, "capture-approval-duration");
+    assert!(duration.contains("15 minutes"), "{duration}");
+    let upstream = shown_text(cx, &s, "capture-approval-upstream");
+    assert!(upstream.contains("https://api.example.com"), "{upstream}");
+    let hosts = shown_text(cx, &s, "capture-approval-hosts");
+    assert!(
+        hosts.contains("api.example.com") && hosts.contains("localhost"),
+        "{hosts}"
+    );
+}
+
+#[gpui_kit::test]
+fn allowing_a_request_that_is_gone_reports_it_and_grants_nothing(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let entry = file(cx, &s, &s.root, None);
+    // As another process denying it would, while the prompt is open.
+    let filed = inbox(&s).pending_captures().unwrap().remove(0);
+    inbox(&s).remove_capture(&filed).unwrap();
+    let before = cx
+        .update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap();
+    click(cx, &s, "capture-approval-allow");
+    assert!(!dialog_open(cx, &s));
+    let after = cx
+        .update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap();
+    assert_eq!(after, before + 1, "the failed grant is reported");
+    assert!(
+        !inbox(&s)
+            .take_capture_grant(&entry, &s.root, &req(None))
+            .unwrap()
+    );
+}
+
+#[gpui_kit::test]
+fn answering_one_capture_prompt_opens_the_next(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let other = two_requests();
+    file(cx, &s, &s.root, None);
+    file(cx, &s, other.path(), None);
+    let first = s
+        .shell
+        .read_with(cx, |v, _| v.capture_approval_shown().cloned())
+        .expect("first");
+    click(cx, &s, "capture-approval-dismiss");
+    assert!(dialog_open(cx, &s));
+    let second = s
+        .shell
+        .read_with(cx, |v, _| v.capture_approval_shown().cloned())
+        .expect("second");
+    assert_ne!(first.collection, second.collection);
+    assert_eq!(inbox(&s).pending_captures().unwrap().len(), 1);
+}
