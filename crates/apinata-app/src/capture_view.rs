@@ -319,9 +319,9 @@ impl Render for CaptureView {
         // running proxy lists them.
         let ca = m.ca_file().map(|file| {
             let path = file.to_string_lossy().into_owned();
-            let recipes = match m.state() {
-                CaptureState::Running(addr) => {
-                    capture::trust_recipes(file, m.spki_pin().unwrap_or_default(), *addr)
+            let recipes = match (m.state(), m.spki_pin()) {
+                (CaptureState::Running(addr), Some(pin)) => {
+                    capture::trust_recipes(file, pin, *addr)
                 }
                 _ => Vec::new(),
             };
