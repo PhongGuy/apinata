@@ -415,6 +415,14 @@ async fn every_tool_result_matches_its_output_schema() {
     ex.run(&server, "mock_hits", json!({})).await;
     ex.run(&server, "mock_stop", json!({})).await;
 
+    // A forward capture: filed, approved as the app does, then started.
+    let capture = json!({"hosts": ["127.0.0.1"], "minutes": 1});
+    server.err("capture_start", capture.clone()).await;
+    let inbox = server.inbox();
+    let pending = inbox.pending_captures().expect("inbox");
+    inbox.grant_capture(&pending[0]).expect("grant");
+    ex.run(&server, "capture_start", capture).await;
+
     // Runtime state: empty, then set, then cleared.
     ex.run(&server, "list_runtime_variables", json!({})).await;
     ex.run(

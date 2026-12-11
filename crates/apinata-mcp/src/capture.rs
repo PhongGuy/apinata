@@ -13,9 +13,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CaptureStartArgs {
-    /// Hosts the proxy may reach, 1 to 16, as bare host names or IP literals.
+    /// Hosts the proxy may reach, at least one and at most 16, as bare host names or IP
+    /// literals.
+    #[schemars(length(min = 1, max = 16))]
     pub hosts: Vec<String>,
     /// How long it may run, 1 to 60 minutes; 10 when absent.
+    #[schemars(range(min = 1, max = 60))]
     pub minutes: Option<u32>,
     /// Run as a reverse proxy in front of this http(s) URL; its host must be in `hosts`.
     pub upstream: Option<String>,
