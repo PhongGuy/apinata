@@ -5,9 +5,10 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use apinata_core::capture::{self, CaptureEvent, CaptureLimit, CaptureOptions};
-use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
+use gpui_kit::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEntity};
 
 use crate::command::Command;
 use crate::scrub;
@@ -36,6 +37,10 @@ pub struct CaptureSettings {
     pub max_entries: String,
     /// The most bytes recorded in all.
     pub max_bytes: String,
+    /// Whether HTTPS to `intercept_hosts` is decrypted with a CA made for this run.
+    pub intercept: bool,
+    /// The hosts to decrypt, separated by commas or spaces; ignored while `intercept` is off.
+    pub intercept_hosts: String,
 }
 
 impl Default for CaptureSettings {
@@ -49,6 +54,8 @@ impl Default for CaptureSettings {
             body_bytes: "1MiB".into(),
             max_entries: "5000".into(),
             max_bytes: "64MiB".into(),
+            intercept: false,
+            intercept_hosts: String::new(),
         }
     }
 }
@@ -62,8 +69,8 @@ struct Checked {
 
 impl CaptureSettings {
     /// Each field checked; an error starts with the field's label: "Listen address: ",
-    /// "Port: ", "Body limit: ", "Most exchanges: " or "Most bytes: ". A non-loopback address
-    /// without `allow_non_loopback` is refused here, before anything binds. A blank upstream is none.
+    /// "Port: ", "Body limit: ", "Most exchanges: ", "Most bytes: " or "Intercept hosts: ". A
+    /// non-loopback address without `allow_non_loopback` is refused here, before anything binds. A blank upstream is none.
     pub fn options(&self) -> Result<CaptureOptions, String> {
         self.check().map(|c| c.options)
     }
@@ -101,6 +108,25 @@ impl CaptureSettings {
         if !upstream.is_empty() {
             options = options.upstream(upstream);
         }
+        // Decrypting needs the proxy to see CONNECT, so a reverse-proxy upstream rules it out.
+        if self.intercept {
+            let hosts: Vec<String> = self
+                .intercept_hosts
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if hosts.is_empty() {
+                return Err("Intercept hosts: list at least one host name to decrypt".into());
+            }
+            if !upstream.is_empty() {
+                return Err(
+                    "Intercept hosts: decrypting works only as a forward proxy; clear Upstream"
+                        .into(),
+                );
+            }
+            options = options.intercept(hosts);
+        }
         Ok(Checked {
             options,
             max_entries,
@@ -126,6 +152,8 @@ pub enum RowKind {
     Tunnel,
     /// A refused connection or request.
     Refused,
+    /// A CONNECT decrypted with the capture's CA.
+    Intercepted,
     /// A recording cap was reached.
     Warning,
 }
@@ -180,6 +208,16 @@ pub fn event_row(
         CaptureEvent::Refused { peer, reason } => {
             (RowKind::Refused, format!("refused {peer}: {reason}"))
         }
+        CaptureEvent::Intercepted { authority } => (
+            RowKind::Intercepted,
+            format!("CONNECT {authority} decrypted with the capture CA"),
+        ),
+        CaptureEvent::ClientRejectedCert { authority } => (
+            RowKind::Refused,
+            format!(
+                "CONNECT {authority}: the client refused the capture CA; trust the CA file above in that client"
+            ),
+        ),
         CaptureEvent::Limit(CaptureLimit::Entries) => (
             RowKind::Warning,
             format!(
@@ -208,6 +246,87 @@ fn size_text(n: usize) -> String {
     } else {
         format!("{n} bytes")
     }
+}
+
+/// The directory per-run CA files are written in.
+struct CaDir(PathBuf);
+
+impl Global for CaDir {}
+
+/// `{client}: {setting} ({note})`, formatted as the CLI does: the setting is `name=value` for
+/// an env var or a flag and `name value` for an import, the value quoted with `shell_word`.
+pub fn recipe_line(r: &capture::TrustRecipe) -> String {
+    let sep = if r.kind == capture::RecipeKind::Import {
+        ' '
+    } else {
+        '='
+    };
+    let value = apinata_core::shell_word(&r.value);
+    format!("{}: {}{sep}{value} ({})", r.client, r.name, r.note)
+}
+
+/// How old a CA file must be before the startup sweep removes it; a live run's file is younger.
+const CA_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// Sets the directory for per-run CA files and sweeps it in the background.
+pub fn install_ca_dir(dir: PathBuf, cx: &mut App) {
+    cx.set_global(CaDir(dir.clone()));
+    cx.background_spawn(async move { sweep_ca_dir(&dir, SystemTime::now()) })
+        .detach();
+}
+
+/// Removes `capture-*.pem` files in `dir` last modified over 24 hours before `now`; other
+/// files and errors are left alone.
+pub fn sweep_ca_dir(dir: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .is_some_and(|n| n.starts_with("capture-") && n.ends_with(".pem"));
+        let expired = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > CA_FILE_MAX_AGE);
+        if ours && expired {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Writes `pem` to a new world-readable `capture-<random>.pem` in `dir`, so any client the user
+/// points at it can read it; a failure leaves no file behind and says why.
+fn write_ca_file(dir: Option<&Path>, pem: &str) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    let dir = dir.ok_or("Intercept hosts: no directory for the CA certificate")?;
+    let why = |e: std::io::Error| {
+        format!(
+            "Could not write the CA certificate in {}: {e}",
+            dir.display()
+        )
+    };
+    std::fs::create_dir_all(dir).map_err(why)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("capture-")
+        .suffix(".pem")
+        .tempfile_in(dir)
+        .map_err(why)?;
+    file.write_all(pem.as_bytes()).map_err(why)?;
+    let (_, path) = file.keep().map_err(|e| why(e.error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let public = std::fs::Permissions::from_mode(0o644);
+        if let Err(e) = std::fs::set_permissions(&path, public) {
+            let _ = std::fs::remove_file(&path);
+            return Err(why(e));
+        }
+    }
+    Ok(path)
 }
 
 /// Where the proxy stands.
@@ -245,7 +364,8 @@ pub enum ImportState {
     Failed(String),
 }
 
-/// The proxy of one Capture tab. Dropping the model drops its handle, which stops the proxy.
+/// The proxy of one Capture tab. Dropping the model drops its handle, which stops the proxy,
+/// and removes its CA file.
 pub struct CaptureModel {
     workspace: Entity<Workspace>,
     root: PathBuf,
@@ -256,6 +376,8 @@ pub struct CaptureModel {
     secrets: Vec<String>,
     caps: (usize, usize),
     handle: Option<capture::CaptureHandle>,
+    ca_file: Option<PathBuf>,
+    spki_pin: Option<String>,
     har: Option<Arc<str>>,
     task: Option<Task<()>>,
     stop_task: Option<Task<()>>,
@@ -276,6 +398,8 @@ impl CaptureModel {
             secrets: Vec::new(),
             caps: (0, 0),
             handle: None,
+            ca_file: None,
+            spki_pin: None,
             har: None,
             task: None,
             stop_task: None,
@@ -320,6 +444,24 @@ impl CaptureModel {
         self.har.as_ref()
     }
 
+    /// The running or stopping capture's CA file, while it exists.
+    pub fn ca_file(&self) -> Option<&Path> {
+        self.ca_file.as_deref()
+    }
+
+    /// The running capture's SPKI pin, while intercepting.
+    pub fn spki_pin(&self) -> Option<&str> {
+        self.spki_pin.as_deref()
+    }
+
+    /// Deletes the CA file, if one is held, and forgets the pin.
+    fn remove_ca_file(&mut self) {
+        self.spki_pin = None;
+        if let Some(path) = self.ca_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     fn set_state(&mut self, state: CaptureState, cx: &mut Context<Self>) {
         self.state = state;
         cx.notify();
@@ -360,6 +502,7 @@ impl CaptureModel {
             );
         }
         self.set_state(CaptureState::Starting, cx);
+        let ca_dir = cx.try_global::<CaDir>().map(|d| d.0.clone());
         let Checked {
             options,
             max_entries,
@@ -382,15 +525,29 @@ impl CaptureModel {
                 Ok(Err(e)) => return fail(&this, e.to_string(), cx),
                 Err(e) => return fail(&this, e.to_string(), cx),
             };
+            // An intercepting run's CA is on disk before it is announced, so a recipe never
+            // names a missing file; when it cannot be written, returning drops the handle.
+            let ca = match handle.ca_pem() {
+                Some(pem) => match write_ca_file(ca_dir.as_deref(), &pem) {
+                    Ok(path) => Some((path, handle.spki_pin())),
+                    Err(why) => return fail(&this, why, cx),
+                },
+                None => None,
+            };
+            let ca_path = ca.as_ref().map(|(path, _)| path.clone());
             // The secrets land before the first event is applied, so every row is masked.
             let running = this.update(cx, |m, cx| {
                 m.secrets = secrets;
                 m.caps = (max_entries, max_bytes);
+                (m.ca_file, m.spki_pin) = ca.map_or((None, None), |(path, pin)| (Some(path), pin));
                 let addr = handle.addr();
                 m.handle = Some(handle);
                 m.set_state(CaptureState::Running(addr), cx);
             });
             if running.is_err() {
+                if let Some(path) = ca_path {
+                    let _ = std::fs::remove_file(path);
+                }
                 return;
             }
             // `finish` drops the handle and with it the sender, which ends this loop.
@@ -416,6 +573,7 @@ impl CaptureModel {
                     let har = finish.await.ok().map(Arc::<str>::from);
                     let _ = this.update(cx, |m, cx| {
                         m.har = har;
+                        m.remove_ca_file();
                         m.set_state(CaptureState::Stopped, cx);
                     });
                 }));
@@ -507,6 +665,12 @@ impl CaptureModel {
             }
         }
         cx.notify();
+    }
+}
+
+impl Drop for CaptureModel {
+    fn drop(&mut self) {
+        self.remove_ca_file();
     }
 }
 

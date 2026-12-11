@@ -232,6 +232,7 @@ pub fn start_with_trash(
 
     let responses = crate::last_response::ResponseStore::new(paths.responses.clone());
     crate::last_response::install(responses.clone(), cx);
+    crate::capture_model::install_ca_dir(paths.capture_ca.clone(), cx);
     // The digest key reads the keychain, so it loads off the UI thread; until it does, or when
     // it cannot, sends are kept without digests. A volatile run makes no key it would lose.
     if !cx.has_global::<VolatileSecrets>() {

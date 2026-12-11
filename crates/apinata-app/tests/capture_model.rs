@@ -206,6 +206,38 @@ fn tunnels_refusals_and_caps_read_like_the_cli() {
     assert!(masked.text.contains("[redacted]"), "{}", masked.text);
 }
 
+#[test]
+fn interception_events_become_rows_with_secrets_masked() {
+    let secrets = vec![TOKEN.to_owned()];
+    let authority = format!("{TOKEN}.test:443");
+    let row = event_row(
+        &CaptureEvent::Intercepted {
+            authority: authority.clone(),
+        },
+        10,
+        10,
+        &secrets,
+    )
+    .expect("a row");
+    assert_eq!(row.kind, RowKind::Intercepted);
+    assert!(
+        row.text.contains("decrypted with the capture CA"),
+        "{}",
+        row.text
+    );
+    assert!(!row.text.contains(TOKEN), "masked: {}", row.text);
+    let row = event_row(
+        &CaptureEvent::ClientRejectedCert { authority },
+        10,
+        10,
+        &secrets,
+    )
+    .expect("a row");
+    assert_eq!(row.kind, RowKind::Refused);
+    assert!(row.text.contains("refused the capture CA"), "{}", row.text);
+    assert!(!row.text.contains(TOKEN), "masked: {}", row.text);
+}
+
 #[gpui_kit::test]
 fn a_capture_lists_each_exchange_redacted_and_masked_then_stops(cx: &mut TestAppContext) {
     http_ready(cx);
@@ -275,4 +307,199 @@ fn bad_settings_and_a_busy_port_fail_with_the_reason(cx: &mut TestAppContext) {
         unreachable!()
     };
     assert!(why.contains("cannot listen"), "{why}");
+}
+
+#[test]
+fn intercept_needs_hosts_and_a_forward_proxy() {
+    let mut s = CaptureSettings {
+        intercept: true,
+        ..CaptureSettings::default()
+    };
+    let err = s.options().unwrap_err();
+    assert!(err.starts_with("Intercept hosts: "), "{err}");
+    s.intercept_hosts = " a.test, b.test  c.test ,".into();
+    assert!(s.options().is_ok());
+    s.upstream = "http://127.0.0.1:9".into();
+    let err = s.options().unwrap_err();
+    assert!(
+        err.starts_with("Intercept hosts: ") && err.contains("Upstream"),
+        "{err}"
+    );
+    s.intercept = false;
+    assert!(s.options().is_ok(), "the hosts are ignored while off");
+}
+
+#[test]
+fn intercept_is_off_by_default() {
+    let s = CaptureSettings::default();
+    assert!(!s.intercept);
+    assert!(s.intercept_hosts.is_empty());
+}
+
+#[gpui_kit::test]
+fn a_bad_intercept_host_fails_the_start_with_cores_reason(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    m.update(cx, |m, cx| {
+        let mut s = m.settings().clone();
+        s.port = "0".into();
+        s.intercept = true;
+        s.intercept_hosts = "127.0.0.1".into();
+        m.set_settings(s, cx);
+        m.start(cx);
+    });
+    wait_real(cx, |cx| matches!(state(cx, &m), CaptureState::Failed(_)));
+    let CaptureState::Failed(why) = state(cx, &m) else {
+        unreachable!()
+    };
+    assert!(why.contains("127.0.0.1"), "{why}");
+}
+
+/// Installs `ca` as the CA directory, turns interception on for localhost and starts `m`.
+fn intercepting(
+    cx: &mut TestAppContext,
+    m: &Entity<CaptureModel>,
+    ca: &std::path::Path,
+) -> SocketAddr {
+    cx.update(|cx| apinata_app::capture_model::install_ca_dir(ca.to_path_buf(), cx));
+    m.update(cx, |m, cx| {
+        let mut s = m.settings().clone();
+        s.intercept = true;
+        s.intercept_hosts = "localhost".into();
+        m.set_settings(s, cx);
+    });
+    start_on_free_port(cx, m)
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_ca_file_is_public_while_running_and_gone_after_stop(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    let ca = tempfile::tempdir().unwrap();
+    intercepting(cx, &m, ca.path());
+    let file = m
+        .read_with(cx, |m, _| m.ca_file().map(|p| p.to_path_buf()))
+        .expect("a CA file");
+    assert!(file.starts_with(ca.path()), "{file:?}");
+    let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(
+        name.starts_with("capture-") && name.ends_with(".pem"),
+        "{name}"
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----")
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert!(m.read_with(cx, |m, _| m.spki_pin().is_some()));
+    stopped(cx, &m);
+    assert!(!file.exists(), "removed on stop");
+    assert!(m.read_with(cx, |m, _| m.ca_file().is_none() && m.spki_pin().is_none()));
+}
+
+#[gpui_kit::test]
+fn dropping_the_model_removes_the_ca_file(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    let ca = tempfile::tempdir().unwrap();
+    intercepting(cx, &m, ca.path());
+    let file = m
+        .read_with(cx, |m, _| m.ca_file().map(|p| p.to_path_buf()))
+        .expect("a CA file");
+    let weak = m.downgrade();
+    // Released entities are dropped when the app flushes its effects, as at the end of an update.
+    cx.update(|_| drop(m));
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none(), "the model is released");
+    assert!(!file.exists(), "removed with the model");
+}
+
+#[gpui_kit::test]
+fn without_interception_no_ca_file_is_made(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    let ca = tempfile::tempdir().unwrap();
+    cx.update(|cx| apinata_app::capture_model::install_ca_dir(ca.path().to_path_buf(), cx));
+    start_on_free_port(cx, &m);
+    assert!(m.read_with(cx, |m, _| m.ca_file().is_none()));
+    assert_eq!(std::fs::read_dir(ca.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn the_sweep_removes_only_old_capture_files() {
+    use std::time::SystemTime;
+    let dir = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let aged = |name: &str, age: Duration| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(now - age)
+            .unwrap();
+        path
+    };
+    let old = aged("capture-old.pem", Duration::from_secs(25 * 3600));
+    let young = aged("capture-young.pem", Duration::from_secs(3600));
+    let other = aged("notes.txt", Duration::from_secs(48 * 3600));
+    apinata_app::capture_model::sweep_ca_dir(dir.path(), now);
+    assert!(!old.exists(), "a day-old CA file is swept");
+    assert!(young.exists(), "a live one stays");
+    assert!(other.exists(), "foreign files stay");
+    apinata_app::capture_model::sweep_ca_dir(&dir.path().join("missing"), now);
+}
+
+#[gpui_kit::test]
+fn intercepting_without_a_ca_directory_fails_the_start(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    m.update(cx, |m, cx| {
+        let mut s = m.settings().clone();
+        s.port = "0".into();
+        s.intercept = true;
+        s.intercept_hosts = "localhost".into();
+        m.set_settings(s, cx);
+        m.start(cx);
+    });
+    wait_real(cx, |cx| {
+        matches!(
+            state(cx, &m),
+            CaptureState::Running(_) | CaptureState::Failed(_)
+        )
+    });
+    match state(cx, &m) {
+        CaptureState::Failed(why) => assert!(
+            why.starts_with("Intercept hosts: no directory for the CA certificate"),
+            "{why}"
+        ),
+        other => panic!("expected a failed start: {other:?}"),
+    }
+    assert!(m.read_with(cx, |m, _| m.ca_file().is_none()));
+}
+
+#[test]
+fn every_recipe_renders_as_one_line() {
+    let addr: SocketAddr = "127.0.0.1:8888".parse().unwrap();
+    let pem = std::path::Path::new("/tmp/my dir/c.pem");
+    let recipes = apinata_core::capture::trust_recipes(pem, "ab+/c=", addr);
+    assert!(!recipes.is_empty(), "core lists recipes");
+    for r in &recipes {
+        let line = apinata_app::capture_model::recipe_line(r);
+        assert!(line.starts_with(&format!("{}: ", r.client)), "{line}");
+        assert!(line.contains(&apinata_core::shell_word(&r.value)), "{line}");
+        assert!(line.ends_with(&format!("({})", r.note)), "{line}");
+    }
 }

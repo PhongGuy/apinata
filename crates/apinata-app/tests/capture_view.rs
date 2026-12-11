@@ -325,3 +325,101 @@ fn the_collection_menu_opens_its_capture_tab(cx: &mut TestAppContext) {
     assert_eq!(active, Some((s.root.clone(), TabKind::Capture)));
     assert!(present(cx, s.win, "capture-start"));
 }
+
+#[gpui_kit::test]
+fn the_intercept_controls_write_the_settings(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    assert!(present(cx, s.win, "capture-intercept"));
+    assert!(present(cx, s.win, "capture-intercept-hosts"));
+    click(cx, &s, "capture-intercept");
+    replace_input(
+        cx,
+        s.win,
+        None,
+        "capture-intercept-hosts",
+        "localhost, a.test",
+    );
+    let settings = view.read_with(cx, |v, cx| v.model().read(cx).settings().clone());
+    assert!(settings.intercept);
+    assert_eq!(settings.intercept_hosts, "localhost, a.test");
+    assert!(!present(cx, s.win, "capture-ca-path"), "no CA before start");
+}
+
+#[gpui_kit::test]
+fn a_running_intercept_shows_the_ca_its_copy_and_the_recipes(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    replace_input(cx, s.win, None, "capture-port", "0");
+    click(cx, &s, "capture-intercept");
+    replace_input(cx, s.win, None, "capture-intercept-hosts", "localhost");
+    click(cx, &s, "capture-start");
+    running(cx, &view);
+    frame(cx, s.win);
+    let file = view
+        .read_with(cx, |v, cx| {
+            v.model().read(cx).ca_file().map(|p| p.to_path_buf())
+        })
+        .expect("a CA file");
+    assert!(
+        file.starts_with(s.files.path().join("capture-ca")),
+        "{file:?}"
+    );
+    assert!(present(cx, s.win, "capture-ca-path"));
+    assert!(present(cx, s.win, "capture-recipes"));
+    let shown =
+        apinata_core::capture::trust_recipes(&file, "p", "127.0.0.1:1".parse().unwrap()).len();
+    for i in 0..shown {
+        assert!(
+            present(cx, s.win, ("capture-recipe", i)),
+            "recipe {i} rendered"
+        );
+    }
+    assert!(
+        !present(cx, s.win, ("capture-recipe", shown)),
+        "one row per recipe"
+    );
+    click(cx, &s, "capture-ca-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some(file.to_string_lossy().into_owned())
+    );
+    click(cx, &s, "capture-stop");
+    let m = view.read_with(cx, |v, _| v.model().clone());
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| *m.state() == CaptureState::Stopped)
+    });
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "capture-ca-path"), "gone after stop");
+    assert!(!file.exists());
+}
+
+#[gpui_kit::test]
+fn the_intercept_controls_lock_while_running(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let view = capture_tab(cx, &s);
+    replace_input(cx, s.win, None, "capture-port", "0");
+    click(cx, &s, "capture-start");
+    running(cx, &view);
+    frame(cx, s.win);
+    assert!(
+        disabled(cx, &s, &view, "capture-intercept"),
+        "the toggle locks"
+    );
+    assert!(
+        disabled(cx, &s, &view, "capture-intercept-hosts"),
+        "the hosts input locks"
+    );
+    click(cx, &s, "capture-intercept");
+    let settings = view.read_with(cx, |v, cx| v.model().read(cx).settings().clone());
+    assert!(
+        !settings.intercept,
+        "a locked toggle does not change the setting"
+    );
+}
