@@ -376,4 +376,28 @@ mod tests {
             "the public PEM stays"
         );
     }
+
+    #[test]
+    #[ignore = "measurement; run in release through heavy"]
+    fn leaf_mint_cost() {
+        let hosts: Vec<String> = (0..200).map(|i| format!("h{i}.test")).collect();
+        let a = Authority::new(&hosts, time::OffsetDateTime::now_utc()).unwrap();
+        let time = |host: &str| {
+            let t = std::time::Instant::now();
+            a.leaf(host).unwrap();
+            t.elapsed()
+        };
+        let mut first: Vec<std::time::Duration> = hosts.iter().map(|h| time(h)).collect();
+        let mut cached: Vec<std::time::Duration> = hosts.iter().map(|h| time(h)).collect();
+        first.sort();
+        cached.sort();
+        let at = |v: &[std::time::Duration], p: usize| v[(v.len() * p / 100).min(v.len() - 1)];
+        println!(
+            "first mint p50 {:?} p99 {:?}; cached p50 {:?} p99 {:?}",
+            at(&first, 50),
+            at(&first, 99),
+            at(&cached, 50),
+            at(&cached, 99)
+        );
+    }
 }
