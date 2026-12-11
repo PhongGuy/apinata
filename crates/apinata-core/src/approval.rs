@@ -424,8 +424,9 @@ impl ApprovalInbox {
         })
     }
 
-    /// Every pending capture request younger than [`CAPTURE_REQUEST_TTL`] by mtime, sorted by
-    /// file name. Entries that are not a valid version 3 `kind: capture` are skipped.
+    /// Every pending capture request younger than [`CAPTURE_REQUEST_TTL`] by mtime and not
+    /// dated ahead of the clock, sorted by file name. Entries that are not a valid version 3
+    /// `kind: capture` are skipped.
     pub fn pending_captures(&self) -> Result<Vec<CaptureApproval>, TrustError> {
         let mut found = self.all_captures()?;
         found.retain(|a| !is_stale(&a.file));
@@ -678,10 +679,11 @@ impl ApprovalInbox {
     /// Delete pending requests whose file was last modified more than `older_than` ago, and
     /// capture requests past [`CAPTURE_REQUEST_TTL`] and capture grants past
     /// [`CAPTURE_GRANT_TTL`], returning how many. Age is the mtime, so a hand-edited stamp
-    /// cannot keep a file alive.
+    /// cannot keep a file alive, and an entry dated more than five minutes ahead is stale.
     pub fn prune(&self, older_than: Duration) -> Result<usize, TrustError> {
         let entries = self.remove_where(|e| {
             file_age(e.file()).is_some_and(|age| age > older_than)
+                || dated_ahead(e.file())
                 || matches!(e, Entry::Capture(a) if is_stale(&a.file))
         })?;
         Ok(entries + self.prune_grants()?)
@@ -705,6 +707,19 @@ impl ApprovalInbox {
     }
 }
 
+/// How far ahead of this clock an entry's mtime may be before it counts as stale.
+const CLOCK_SKEW: Duration = Duration::from_secs(300);
+
+/// Whether `path` was last modified further in the future than [`CLOCK_SKEW`]; such an entry
+/// would otherwise never age, so it is treated as stale.
+fn dated_ahead(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|at| at.duration_since(SystemTime::now()).ok())
+        .is_some_and(|ahead| ahead > CLOCK_SKEW)
+}
+
 /// How long ago `path` was last modified; `None` when unknown or in the future.
 fn file_age(path: &Path) -> Option<Duration> {
     let at = fs::metadata(path).and_then(|m| m.modified()).ok()?;
@@ -720,9 +735,9 @@ fn file_skew(path: &Path) -> Option<Duration> {
         .ok()
 }
 
-/// Whether a capture entry's file is past [`CAPTURE_REQUEST_TTL`].
+/// Whether a capture entry's file is past [`CAPTURE_REQUEST_TTL`] or dated ahead.
 fn is_stale(path: &Path) -> bool {
-    file_age(path).is_some_and(|age| age > CAPTURE_REQUEST_TTL)
+    file_age(path).is_some_and(|age| age > CAPTURE_REQUEST_TTL) || dated_ahead(path)
 }
 
 /// Delete `path`; `false` when it was already gone.
