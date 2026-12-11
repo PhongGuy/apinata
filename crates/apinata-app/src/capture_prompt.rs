@@ -6,8 +6,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Entity, FocusHandle, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, WeakEntity, Window, div,
+    App, Entity, FocusHandle, InteractiveElement, ParentElement, SharedString, Styled,
+    TestSupportExt, WeakEntity, Window, div,
 };
 
 use crate::approval_prompt::{ESCAPE_HINT, untrusted_text};
