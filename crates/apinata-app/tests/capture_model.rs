@@ -489,3 +489,17 @@ fn intercepting_without_a_ca_directory_fails_the_start(cx: &mut TestAppContext) 
     }
     assert!(m.read_with(cx, |m, _| m.ca_file().is_none()));
 }
+
+#[test]
+fn every_recipe_renders_as_one_line() {
+    let addr: SocketAddr = "127.0.0.1:8888".parse().unwrap();
+    let pem = std::path::Path::new("/tmp/my dir/c.pem");
+    let recipes = apinata_core::capture::trust_recipes(pem, "ab+/c=", addr);
+    assert!(!recipes.is_empty(), "core lists recipes");
+    for r in &recipes {
+        let line = apinata_app::capture_model::recipe_line(r);
+        assert!(line.starts_with(&format!("{}: ", r.client)), "{line}");
+        assert!(line.contains(&apinata_core::shell_word(&r.value)), "{line}");
+        assert!(line.ends_with(&format!("({})", r.note)), "{line}");
+    }
+}

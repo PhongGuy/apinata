@@ -8,11 +8,15 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Entity, FocusHandle, Focusable, Hsla, ScrollHandle, Subscription,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, ClipboardItem, ElementId, Entity, FocusHandle, Focusable, Hsla, ScrollHandle,
+    Subscription, TestSupportExt as _, Window, div,
 };
 
-use crate::capture_model::{CaptureModel, CaptureSettings, CaptureState, ImportState, RowKind};
+use apinata_core::capture;
+
+use crate::capture_model::{
+    CaptureModel, CaptureSettings, CaptureState, ImportState, RowKind, recipe_line,
+};
 use crate::runner_view::{option_label, option_row, option_slot};
 use crate::style;
 use crate::ui;
@@ -20,9 +24,9 @@ use crate::ui::LockButton as _;
 use crate::ui::SolidRing as _;
 use crate::workspace::Workspace;
 
-const NOTE: &str = "HTTPS passes through as a tunnel and is not recorded. Credentials are \
-    redacted by name (headers, query, form and JSON fields), and this collection's secret \
-    values are masked.";
+const NOTE: &str = "HTTPS passes through as a tunnel and is not recorded unless its host is \
+    listed to decrypt. Credentials are redacted by name (headers, query, form and JSON fields), \
+    and this collection's secret values are masked.";
 
 /// The tab's text inputs, made on first render since they need a window.
 struct CaptureInputs {
@@ -32,8 +36,9 @@ struct CaptureInputs {
     body_bytes: Entity<InputState>,
     max_entries: Entity<InputState>,
     max_bytes: Entity<InputState>,
+    intercept_hosts: Entity<InputState>,
     folder: Entity<InputState>,
-    _subs: [Subscription; 6],
+    _subs: [Subscription; 7],
 }
 
 /// A setting a text input writes.
@@ -60,6 +65,7 @@ impl CaptureInputs {
         let body_bytes = input(&s.body_bytes, "1MiB");
         let max_entries = input(&s.max_entries, "5000");
         let max_bytes = input(&s.max_bytes, "64MiB");
+        let intercept_hosts = input(&s.intercept_hosts, "api.example.com, auth.example.com");
         let folder = input("captures", "Blank imports into the collection root");
         let mut watch = |input: &Entity<InputState>, field: Field| {
             let model = model.clone();
@@ -81,6 +87,7 @@ impl CaptureInputs {
             watch(&body_bytes, |s| &mut s.body_bytes),
             watch(&max_entries, |s| &mut s.max_entries),
             watch(&max_bytes, |s| &mut s.max_bytes),
+            watch(&intercept_hosts, |s| &mut s.intercept_hosts),
         ];
         CaptureInputs {
             bind,
@@ -89,6 +96,7 @@ impl CaptureInputs {
             body_bytes,
             max_entries,
             max_bytes,
+            intercept_hosts,
             folder,
             _subs: subs,
         }
@@ -134,6 +142,7 @@ impl CaptureView {
             "capture-body-bytes" => &i.body_bytes,
             "capture-max-entries" => &i.max_entries,
             "capture-max-bytes" => &i.max_bytes,
+            "capture-intercept-hosts" => &i.intercept_hosts,
             "capture-import-folder" => &i.folder,
             _ => return None,
         })
@@ -189,9 +198,14 @@ impl CaptureView {
     }
 }
 
-/// The how-to line under the address, worded as the CLI prints it.
-fn how_to(addr: &str, upstream: &str) -> String {
-    if upstream.is_empty() {
+/// The how-to line under the address, worded as the CLI prints it; `decrypted` lists the hosts
+/// of an intercepting run.
+fn how_to(addr: &str, upstream: &str, decrypted: Option<&str>) -> String {
+    if let Some(hosts) = decrypted {
+        format!(
+            "Set {addr} as the client's HTTP proxy. HTTPS to {hosts} is decrypted and recorded; other HTTPS passes through as a tunnel and is not recorded."
+        )
+    } else if upstream.is_empty() {
         format!(
             "Set {addr} as the client's HTTP proxy. HTTPS passes through as a tunnel and is not recorded; to record an HTTPS API, set an upstream https://<host> and point the client at this address."
         )
@@ -212,7 +226,7 @@ fn import_text(state: &ImportState) -> Option<String> {
 }
 
 // A wrapped line of text, findable by `id`, in `color` or the default text color.
-fn line(id: &'static str, text: String, color: Option<Hsla>) -> impl IntoElement + Styled {
+fn line(id: impl Into<ElementId>, text: String, color: Option<Hsla>) -> impl IntoElement + Styled {
     div()
         .id(id)
         .test_support()
@@ -256,6 +270,13 @@ impl Render for CaptureView {
             locked,
             |s| &mut s.insecure,
         );
+        let intercept = self.switch(
+            "capture-intercept",
+            "Decrypt HTTPS for hosts",
+            settings.intercept,
+            locked,
+            |s| &mut s.intercept,
+        );
         let Some(inputs) = self.inputs.as_ref() else {
             return div().into_any_element();
         };
@@ -275,15 +296,73 @@ impl Render for CaptureView {
         let status = match m.state() {
             CaptureState::Running(addr) => {
                 let addr = format!("http://{addr}");
+                // Only a run that made a CA decrypts, and the locked settings name its hosts.
+                let hosts = m.ca_file().map(|_| {
+                    let hosts = settings
+                        .intercept_hosts
+                        .split(|c: char| c == ',' || c.is_whitespace());
+                    hosts
+                        .filter(|h| !h.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                });
                 let text = format!(
                     "Capturing on {addr}. {}",
-                    how_to(&addr, settings.upstream.trim())
+                    how_to(&addr, settings.upstream.trim(), hosts.as_deref())
                 );
                 Some(line("capture-address", text, None))
             }
             CaptureState::Failed(why) => Some(line("capture-error", why.clone(), Some(danger))),
             _ => None,
         };
+        // The CA line holds while the file exists; its recipes need the address, so only a
+        // running proxy lists them.
+        let ca = m.ca_file().map(|file| {
+            let path = file.to_string_lossy().into_owned();
+            let recipes = match m.state() {
+                CaptureState::Running(addr) => {
+                    capture::trust_recipes(file, m.spki_pin().unwrap_or_default(), *addr)
+                }
+                _ => Vec::new(),
+            };
+            let copy = Button::new("capture-ca-copy")
+                .solid_ring(cx)
+                .label("Copy path")
+                .on_click({
+                    let path = path.clone();
+                    move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
+                });
+            v_flex()
+                .w_full()
+                .flex_none()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            line(
+                                "capture-ca-path",
+                                format!("CA for this capture: {path}"),
+                                None,
+                            )
+                            .flex_1()
+                            .min_w_0(),
+                        )
+                        .child(copy),
+                )
+                .child(
+                    v_flex()
+                        .id("capture-recipes")
+                        .test_support()
+                        .w_full()
+                        .gap_1()
+                        .text_size(style::TEXT_SMALL)
+                        .children(recipes.into_iter().enumerate().map(|(i, r)| {
+                            line(("capture-recipe", i), recipe_line(&r), Some(muted))
+                        })),
+                )
+        });
         let rows = (m.rows().iter().enumerate()).map(|(i, row)| {
             let color = match row.kind {
                 RowKind::Exchange | RowKind::Intercepted => None,
@@ -356,6 +435,11 @@ impl Render for CaptureView {
             )
             .child(
                 option_row()
+                    .child(intercept)
+                    .child(field(&inputs.intercept_hosts, "capture-intercept-hosts")),
+            )
+            .child(
+                option_row()
                     .child(option_slot(
                         Some(option_label("capture-body-bytes-label", "Body limit", cx)),
                         field(&inputs.body_bytes, "capture-body-bytes"),
@@ -379,6 +463,7 @@ impl Render for CaptureView {
                     .text_size(style::TEXT_SMALL),
             )
             .children(status)
+            .children(ca)
             .children(import)
             .children(result)
             .child(

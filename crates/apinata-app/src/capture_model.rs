@@ -253,6 +253,18 @@ struct CaDir(PathBuf);
 
 impl Global for CaDir {}
 
+/// `{client}: {setting} ({note})`, formatted as the CLI does: the setting is `name=value` for
+/// an env var or a flag and `name value` for an import, the value quoted with `shell_word`.
+pub fn recipe_line(r: &capture::TrustRecipe) -> String {
+    let sep = if r.kind == capture::RecipeKind::Import {
+        ' '
+    } else {
+        '='
+    };
+    let value = apinata_core::shell_word(&r.value);
+    format!("{}: {}{sep}{value} ({})", r.client, r.name, r.note)
+}
+
 /// How old a CA file must be before the startup sweep removes it; a live run's file is younger.
 const CA_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 
