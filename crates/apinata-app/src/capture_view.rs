@@ -343,7 +343,9 @@ impl Render for CaptureView {
                         .child(
                             line(
                                 "capture-ca-path",
-                                format!("CA for this capture: {path}"),
+                                format!(
+                                    "CA for this capture (it expires within a day and is deleted on stop): {path}"
+                                ),
                                 None,
                             )
                             .flex_1()
