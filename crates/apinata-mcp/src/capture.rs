@@ -80,6 +80,31 @@ pub(crate) struct CaptureImportArgs {
     pub name: Option<String>,
 }
 
+impl CaptureSession {
+    /// Whether a capture still records. One its time limit ended is finished as capture_stop
+    /// finishes it, so its recording stays readable and importable.
+    pub(crate) async fn live(&mut self) -> bool {
+        if self.running.is_none() {
+            return false;
+        }
+        let expired =
+            stopped_by(&self.events.lock().unwrap_or_else(|e| e.into_inner())) == "time_limit";
+        if expired {
+            self.finish().await;
+        }
+        !expired
+    }
+
+    /// Stop the running capture, keeping its exchanges and HAR text as the last recording.
+    pub(crate) async fn finish(&mut self) {
+        if let Some(handle) = self.running.take() {
+            self.last = handle.exchanges();
+            self.last_har = handle.har();
+            handle.stop().await;
+        }
+    }
+}
+
 /// `capture_read`'s arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -294,6 +319,34 @@ pub(crate) fn how_to_use(proxy: &str, reverse: bool) -> String {
 mod tests {
     use super::*;
     use apinata_core::capture::CaptureEvent;
+
+    #[tokio::test]
+    async fn a_capture_its_time_limit_ended_is_finished_and_kept() {
+        use apinata_core::capture::{CaptureOptions, start};
+        let mut session = CaptureSession::default();
+        let log = Arc::clone(&session.events);
+        let options = CaptureOptions::new()
+            .port(0)
+            .allow_hosts(vec!["127.0.0.1".to_owned()])
+            .time_limit(std::time::Duration::from_secs(1));
+        let handle = start(options, move |e| log.lock().unwrap().push(e))
+            .await
+            .expect("start");
+        session.running = Some(handle);
+        assert!(
+            session.live().await,
+            "a capture within its time limit is live"
+        );
+        for _ in 0..100 {
+            if stopped_by(&session.events.lock().unwrap()) == "time_limit" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!session.live().await, "an expired capture is not live");
+        assert!(session.running.is_none());
+        assert!(!session.last_har.is_empty(), "its recording is kept");
+    }
 
     #[test]
     fn only_a_stopped_recording_with_an_exchange_imports() {

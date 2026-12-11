@@ -642,9 +642,9 @@ impl ApinataServer {
 const INSTRUCTIONS: &str = "Apinata serves one API collection of YAML request files. Start \
     with get_collection or list_items, read a request with read_request before changing it \
     with update_request, and send with send_request or run_folder. Sending to a host that is \
-    not local, and running a script, needs the user's approval in the Apinata app; a refusal \
-    says so, and the call can be retried once approved. A JavaScript assertion is reported \
-    skipped until the user approves it in the app.";
+    not local, running a script, and starting a capture with capture_start need the user's \
+    approval in the Apinata app; a refusal says so, and the call can be retried once \
+    approved. A JavaScript assertion is reported skipped until the user approves it in the app.";
 
 #[tool_router]
 impl ApinataServer {
@@ -900,7 +900,7 @@ impl ApinataServer {
             .map_err(|e| e.to_string())?;
         // Held through `start` so two racing calls cannot both take a grant and bind.
         let mut session = self.capture.lock().await;
-        if session.running.is_some() {
+        if session.live().await {
             return Err(capture::CAPTURE_RUNNING.to_owned());
         }
         let Some(inbox) = self.inbox.as_ref() else {
@@ -1043,15 +1043,10 @@ impl ApinataServer {
     )]
     async fn capture_stop(&self) -> Result<Json<CaptureStopped>, String> {
         let mut session = self.capture.lock().await;
-        match session.running.take() {
-            Some(handle) => {
-                session.last = handle.exchanges();
-                session.last_har = handle.har();
-                handle.stop().await;
-            }
-            None if session.last_har.is_empty() => return Err(capture::NO_CAPTURE.to_owned()),
-            None => {}
+        if session.running.is_none() && session.last_har.is_empty() {
+            return Err(capture::NO_CAPTURE.to_owned());
         }
+        session.finish().await;
         // Read after the stop: an expiry fires before it returns or never.
         let events = session
             .events
