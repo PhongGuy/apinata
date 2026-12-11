@@ -126,6 +126,7 @@ mod search;
 mod secret_forms;
 mod secret_names;
 mod secret_renames;
+mod secret_scrub;
 mod secrets;
 mod sequence;
 mod session_log;
@@ -379,6 +380,7 @@ pub use secret_names::{
 pub use secret_renames::{
     PullRange, RenameStatus, SecretName, SecretRename, SecretRenames, TargetState,
 };
+pub use secret_scrub::{SCRUBBED, SecretScrubber, scrub_secret_values};
 pub use secrets::{EnvWarning, MemoryStore, SecretError, SecretKey, SecretStore};
 pub use session_log::{
     ConsoleLine, LogLimits, LogSlice, LoggedBody, LoggedHop, NetworkEntry, SecretMask, SendSource,

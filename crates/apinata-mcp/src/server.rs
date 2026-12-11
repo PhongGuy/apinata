@@ -533,6 +533,31 @@ impl ApinataServer {
 }
 
 impl ApinataServer {
+    /// The default environment's secret values, which recorded traffic may carry; a failure to
+    /// resolve them names `outcome` in place of "nothing was sent".
+    async fn capture_secrets(&self, outcome: &'static str) -> Result<Vec<String>, String> {
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let ctx = self
+            .with_collection(move |c| {
+                send::context(
+                    c,
+                    None,
+                    &Default::default(),
+                    &options,
+                    store,
+                    RuntimeVars::new(),
+                    TokenCache::in_memory(),
+                    EnvOverlay::new(),
+                )
+                .map_err(|e| match e.strip_suffix("; nothing was sent") {
+                    Some(stripped) => format!("{stripped}; {outcome}"),
+                    None => e,
+                })
+            })
+            .await?;
+        Ok(ctx.secret_values())
+    }
+
     /// Fetch an import link under the host-trust policy, with the proxy, CA and insecure flag
     /// sends use. A host that is not trusted files an approval; `what` names the link in any
     /// other failure.
@@ -908,28 +933,7 @@ impl ApinataServer {
         };
         // Recorded traffic may carry the default environment's secrets, so they are learned
         // before a grant is spent; every later result is scrubbed of them.
-        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
-        let ctx = self
-            .with_collection(move |c| {
-                send::context(
-                    c,
-                    None,
-                    &Default::default(),
-                    &options,
-                    store,
-                    RuntimeVars::new(),
-                    TokenCache::in_memory(),
-                    EnvOverlay::new(),
-                )
-                .map_err(|e| match e.strip_suffix("; nothing was sent") {
-                    Some(stripped) => format!("{stripped}; no capture was started"),
-                    None => e,
-                })
-            })
-            .await?;
-        let mut secrets = Redactor::default();
-        secrets.add_values(ctx.secret_values());
-        self.remember(&secrets);
+        self.learn(self.capture_secrets("no capture was started").await?);
 
         // A host denied since the approval wins: the grant is left untaken to expire on its own.
         if self.trust.denies_any(&req.hosts) {
@@ -1068,6 +1072,10 @@ impl ApinataServer {
         Parameters(args): Parameters<CaptureImportArgs>,
     ) -> Result<Json<ImportedCollections>, String> {
         let har = capture::importable(&*self.capture.lock().await)?.to_owned();
+        // Core redacted credentials by name only; a known secret sent under an ordinary name is
+        // masked by value here, exactly as the app's capture import masks it.
+        let secrets = self.capture_secrets("nothing was imported").await?;
+        let har = apinata_core::scrub_secret_values(&har, &secrets);
         // The recording goes through import_collection's own HAR path, so placement, secret
         // handling and its errors are the same as importing a HAR file.
         let import: ImportCollectionArgs = serde_json::from_value(serde_json::json!({

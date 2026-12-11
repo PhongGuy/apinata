@@ -27,13 +27,24 @@ async fn served() -> TestServer {
 /// GETs `path` through `proxy` (`http://127.0.0.1:PORT`) with extra header lines, each ending
 /// in CRLF; returns the status code.
 async fn get(proxy: &str, path: &str, headers: &str) -> u16 {
+    send(proxy, "GET", path, headers, "").await
+}
+
+/// Sends `method path` through `proxy` with extra header lines and `body`; returns the status.
+async fn send(proxy: &str, method: &str, path: &str, headers: &str, body: &str) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let port: u16 = proxy.rsplit(':').next().unwrap().parse().unwrap();
     let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
-    let head =
-        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}Connection: close\r\n\r\n");
+    let length = if body.is_empty() {
+        String::new()
+    } else {
+        format!("Content-Length: {}\r\n", body.len())
+    };
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}{length}Connection: close\r\n\r\n{body}"
+    );
     tcp.write_all(head.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     tcp.read_to_end(&mut raw).await.unwrap();
@@ -279,6 +290,72 @@ async fn import_writes_the_stopped_recording_as_requests() {
     assert!(folder.starts_with("recorded/"), "{imported}");
     assert_eq!(imported["collections"][0]["requests"], 1, "{imported}");
     assert!(server.root().join(&folder).is_dir());
+}
+
+/// Every file under `dir` that holds `needle`, relative to `dir`.
+fn files_holding(dir: &std::path::Path, needle: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for entry in std::fs::read_dir(&at).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(needle)) {
+                found.push(path.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    found
+}
+
+// A known secret sent under ordinary names (a query parameter, a plain header, a JSON body
+// field) passes core's name-based redaction, so the import must mask it by value.
+#[tokio::test]
+async fn import_masks_the_collections_secret_values_sent_under_ordinary_names() {
+    const SECRET: &str = "Zebra-Quartz-7741";
+    let root = "opencollection: \"1.0.0\"\ninfo:\n  name: shop\nextensions:\n  bruno:\n    presets:\n      defaultEnvironment: dev\n";
+    let env = "name: dev\nvariables:\n  - name: apiKey\n    secret: true\n";
+    let server =
+        TestServer::start(&[("opencollection.yml", root), ("environments/dev.yml", env)]).await;
+    server.set_secret("dev", "apiKey", SECRET);
+    let up = upstream().await;
+    let proxy = started(&server, &up).await;
+    send(
+        &proxy,
+        "POST",
+        &format!("/items?q={SECRET}"),
+        &format!("X-Note: {SECRET}\r\nContent-Type: application/json\r\n"),
+        &format!("{{\"note\":\"{SECRET}\"}}"),
+    )
+    .await;
+    for _ in 0..100 {
+        if server.ok("capture_read", json!({})).await["total"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    server.ok("capture_stop", json!({})).await;
+    let imported = server
+        .ok("capture_import", json!({ "into": "recorded" }))
+        .await;
+    assert_eq!(imported["collections"][0]["requests"], 1, "{imported}");
+    let leaked = files_holding(server.root(), SECRET);
+    assert!(leaked.is_empty(), "the secret reached {leaked:?}");
+    // Each field is still there, carrying the placeholder rather than having gone missing.
+    let written = files_holding(&server.root().join("recorded"), "[redacted]");
+    assert_eq!(written.len(), 1, "{written:?}");
+    let text = std::fs::read_to_string(server.root().join("recorded").join(&written[0]))
+        .expect("request file");
+    for field in [
+        "url: http://127.0.0.1",
+        "?q=[redacted]\n",
+        "- name: x-note\n      value: \"[redacted]\"",
+        "- name: q\n      value: \"[redacted]\"",
+        "data: '{\"note\":\"[redacted]\"}'",
+    ] {
+        assert!(text.contains(field), "{field:?} missing from {text}");
+    }
 }
 
 #[tokio::test]

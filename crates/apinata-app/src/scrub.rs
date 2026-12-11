@@ -1,9 +1,8 @@
 //! Scrubbing of secret values from text and URLs before the app writes them to disk.
 
-use apinata_core::{FormKind, FormPolicy};
 use percent_encoding::percent_decode_str;
 
-pub(crate) const REDACTED: &str = "[redacted]";
+pub(crate) const REDACTED: &str = apinata_core::SCRUBBED;
 
 /// Whether `text` holds the placeholder a scrub leaves where a secret was.
 pub(crate) fn holds_placeholder(text: &str) -> bool {
@@ -33,135 +32,24 @@ pub fn without_password(text: &str) -> String {
 }
 
 /// Every wire form of a secret list, built once so a caller scrubbing many fields reuses it.
-pub struct Forms {
-    /// Longest first; Text needles are stored upper-cased, since they match in any ASCII case.
-    needles: Vec<(String, FormKind)>,
-    /// The secrets themselves, for the base64 run scan that finds short values.
-    values: Vec<String>,
-    /// Core's matcher, for a copy that shows only once its escapes are decoded.
-    mask: apinata_core::SecretMask,
-}
+pub struct Forms(apinata_core::SecretScrubber);
 
 impl Forms {
-    /// The generator's forms of every non-empty secret, ordered longest first.
+    /// The forms of every non-empty secret, as core's scrubber builds them.
     pub fn new(secrets: &[String]) -> Forms {
         #[cfg(test)]
         tests::BUILT.with(|n| n.set(n.get() + 1));
-        let mut needles: Vec<(String, FormKind)> = Vec::new();
-        let mut values = Vec::new();
-        for secret in secrets.iter().filter(|s| !s.is_empty()) {
-            values.push(secret.clone());
-            for form in apinata_core::wire_forms(secret, FormPolicy::new(4, 6)) {
-                let text = match form.kind {
-                    FormKind::Text => form.text.to_ascii_uppercase(),
-                    _ => form.text,
-                };
-                let entry = (text, form.kind);
-                if !needles.contains(&entry) {
-                    needles.push(entry);
-                }
-            }
-        }
-        // Longest first over every form, so a short secret's form cannot split a longer one.
-        needles.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
-        let mask = apinata_core::SecretMask::new(&values);
-        Forms {
-            needles,
-            values,
-            mask,
-        }
+        Forms(apinata_core::SecretScrubber::new(secrets))
     }
 
-    /// `text` with every form replaced by `[redacted]`, then each base64 run decoding to
-    /// text that holds a secret (the only way to see a 4 byte value inside a credential).
+    /// `text` with every form replaced by `[redacted]`.
     pub fn scrub(&self, text: &str) -> String {
-        // Each written placeholder is parked as a stand-in char while later needles run, so a
-        // short secret such as `acted` cannot match inside it; none free means no parking.
-        let parked = self.stand_in(text);
-        let mark = parked.map_or(REDACTED.to_owned(), String::from);
-        // A punycoded host label holding a secret goes whole first, as no form matches it.
-        let values: Vec<&str> = self.values.iter().map(String::as_str).collect();
-        let labelled = apinata_core::redact_punycode_labels(text, &values, &mark);
-        let out =
-            self.needles
-                .iter()
-                .fold(
-                    self.escapes_masked(&labelled, &mark),
-                    |t, (form, kind)| match kind {
-                        FormKind::Text => apinata_core::replace_ascii_ci(&t, form, &mark),
-                        FormKind::Base64Fragment => {
-                            apinata_core::replace_base64_fragment(&t, form, &mark)
-                        }
-                        _ => t.replace(form.as_str(), &mark),
-                    },
-                );
-        let out = apinata_core::redact_base64_runs(&out, &values, REDACTED);
-        match parked {
-            Some(c) => out.replace(c, REDACTED),
-            None => out,
-        }
+        self.0.scrub(text)
     }
 
-    // `text` with each merged match run that holds a copy written with JSON escapes, XML
-    // references or percent escapes replaced by `mark`, so another secret's plain match beside
-    // it leaves no tail.
-    fn escapes_masked(&self, text: &str, mark: &str) -> String {
-        if self.values.is_empty() || !text.contains(['\\', '&', '%', '+']) {
-            return text.to_owned();
-        }
-        let escaped = self.mask.escaped_spans(text);
-        if escaped.is_empty() {
-            return text.to_owned();
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut kept = 0;
-        for run in self.mask.byte_spans(text.as_bytes()) {
-            if !escaped
-                .iter()
-                .any(|e| e.start < run.end && run.start < e.end)
-            {
-                continue;
-            }
-            // Widened outward to char boundaries, so a byte match never cuts a char in two.
-            let start = (0..=run.start).rev().find(|&i| text.is_char_boundary(i));
-            let end = (run.end..=text.len()).find(|&i| text.is_char_boundary(i));
-            let (start, end) = (start.unwrap_or(0).max(kept), end.unwrap_or(text.len()));
-            out.push_str(&text[kept..start]);
-            out.push_str(mark);
-            kept = end.max(kept);
-        }
-        out.push_str(&text[kept..]);
-        out
-    }
-
-    /// A private-use char found in neither `text` nor any form, to stand for a placeholder.
-    fn stand_in(&self, text: &str) -> Option<char> {
-        ('\u{E000}'..='\u{F8FF}').find(|c| {
-            !text.contains(*c)
-                && !self.needles.iter().any(|(f, _)| f.contains(*c))
-                && !self.values.iter().any(|v| v.contains(*c))
-        })
-    }
-
-    /// Whether `bytes` contain any form's bytes or a base64 run holding a secret, for a body
-    /// that may not be UTF-8. Never reports absence where `scrub` would change the text.
+    /// Whether `bytes` hold any form, for a body that may not be UTF-8.
     pub fn in_bytes(&self, bytes: &[u8]) -> bool {
-        let folded = bytes.to_ascii_uppercase();
-        let found = self.needles.iter().any(|(form, kind)| {
-            let haystack = if *kind == FormKind::Text {
-                &folded
-            } else {
-                bytes
-            };
-            !form.is_empty()
-                && haystack
-                    .windows(form.len())
-                    .any(|window| window == form.as_bytes())
-        });
-        found || {
-            let text = String::from_utf8_lossy(bytes);
-            self.scrub(&text) != text
-        }
+        self.0.in_bytes(bytes)
     }
 }
 
