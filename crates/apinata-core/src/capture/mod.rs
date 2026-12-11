@@ -337,8 +337,8 @@ impl CaptureHandle {
         self.shared.recorder.har()
     }
 
-    /// Aborts the timer, the tunnels, the autosave and the accept task, waits for the timer and
-    /// the accept task to end, and only then unlists the port, so it is never unlisted while open.
+    /// Aborts the timer, the tunnels, the autosave and the accept task, and waits for the timer
+    /// and the accept task to end; the port is unlisted as the accept task drops the listener.
     /// The CA keys are dropped first.
     async fn halt(&mut self) {
         self.shared.retire_intercept();
@@ -357,7 +357,6 @@ impl CaptureHandle {
             task.abort();
             let _ = task.await;
         }
-        self.shared.release_listener();
     }
 }
 
@@ -370,7 +369,6 @@ impl Drop for CaptureHandle {
         if let Some(timer) = self.timer.take() {
             timer.abort();
         }
-        self.shared.release_listener();
         self.shared.abort_tunnels();
         if let Some(save) = self.autosave.take() {
             save.abort();
@@ -403,11 +401,11 @@ pub async fn start(
         .map_err(|e| CaptureError::Bind(format!("cannot listen on {want}: {e}")))?;
 
     let shared = Arc::new(server::Shared::new(&options, addr, Arc::new(on_event))?);
-    *shared
-        .registration
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(register_listener(addr.port()));
-    let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
+    let listening = server::Listening {
+        listener,
+        _listed: Some(register_listener(addr.port())),
+    };
+    let task = tokio::spawn(server::accept_loop(listening, Arc::clone(&shared)));
     let autosave = options.autosave.map(|path| {
         tokio::spawn(har_file::autosave(
             Arc::clone(&shared.recorder),
@@ -443,8 +441,8 @@ pub async fn start(
 }
 
 /// Waits out the time limit, then ends the capture as `stop` does but keeps the recording, and
-/// reports `Expired`. The port is unlisted only once the accept task, which owns the listener,
-/// has been dropped. `stop` and drop abort this task, so a stopped capture never expires.
+/// reports `Expired`. The port is unlisted with the listener when the accept task is dropped.
+/// `stop` and drop abort this task, so a stopped capture never expires.
 async fn expire_after(
     limit: Duration,
     shared: Arc<server::Shared>,
@@ -458,11 +456,10 @@ async fn expire_after(
         save.abort();
     }
     accept.abort();
-    // Abort only schedules the cancellation; give the runtime up to five seconds to drop it. A
-    // listener still open then keeps its listing, failing closed, until `stop` or drop.
+    // Abort only schedules the cancellation; give the runtime up to five seconds to drop the
+    // listener, so `Expired` is reported with the port closed and unlisted.
     for _ in 0..5000 {
         if accept.is_finished() {
-            shared.release_listener();
             break;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -505,6 +502,49 @@ mod limit_tests {
             Some(Duration::from_secs(1))
         );
         assert_eq!(CaptureOptions::new().time_limit, None);
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    // Watches `port` until it is unlisted, failing if it is ever unlisted while it still accepts.
+    async fn unlisted_only_once_closed(port: u16) {
+        for _ in 0..5000 {
+            let open = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+            if !is_listener_port(port) {
+                assert!(
+                    !open,
+                    "port {port} unlisted while the listener still accepts"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("port {port} stayed listed");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_capture_unlists_its_port_only_with_the_listener() {
+        let handle = start(CaptureOptions::new().port(0), |_| {})
+            .await
+            .expect("starts");
+        let port = handle.addr().port();
+        drop(handle);
+        unlisted_only_once_closed(port).await;
+    }
+
+    #[tokio::test]
+    async fn a_stopped_capture_is_unlisted_and_closed() {
+        let handle = start(CaptureOptions::new().port(0), |_| {})
+            .await
+            .expect("starts");
+        let port = handle.addr().port();
+        assert!(is_listener_port(port), "listed while running");
+        handle.stop().await;
+        assert!(!is_listener_port(port), "unlisted once stop returns");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 }
 
