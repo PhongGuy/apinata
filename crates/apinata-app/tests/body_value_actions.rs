@@ -2,6 +2,7 @@
 //! node menu for the caret line (editor) or the hovered row (rows), with no right-click.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,6 +27,7 @@ fn shown(cx: &mut TestAppContext, body: &str, ct: &str) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     view.update(cx, |v, _| v.set_assert_offered(true));
     let response = Response::new(200)

@@ -2,6 +2,7 @@
 //! row click that copies the value.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -131,6 +132,7 @@ fn pane(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     if let Some(w) = width {
         cx.simulate_window_resize(win, size(px(w), px(700.)));

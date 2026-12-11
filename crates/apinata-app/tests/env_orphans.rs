@@ -1,6 +1,7 @@
 //! The orphan section of the environment editor.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::env_editor::EnvEditor;
@@ -272,6 +273,7 @@ pub(crate) fn global_editor_with_ws(
     cx.run_until_parked();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx

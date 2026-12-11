@@ -1,6 +1,7 @@
 //! New collection through its dialog, and environment files imported into the open collection.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_picker::{IMPORT_ENVIRONMENT, MANAGE_ENVIRONMENTS, NO_ENVIRONMENT, option_id};
 use apinata_app::session::Session;
@@ -36,6 +37,7 @@ fn shell(
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (files, win, view)

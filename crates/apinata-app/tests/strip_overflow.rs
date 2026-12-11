@@ -2,6 +2,7 @@
 //! menu lists all of them.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::config_editor::{ConfigEditor, ConfigTarget};
@@ -91,6 +92,7 @@ fn a_narrow_response_strip_reaches_tests(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(1400.), px(600.)));
     settle(cx, win);
@@ -206,6 +208,7 @@ fn the_response_strip_fades_toward_its_hidden_tabs(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(1400.), px(600.)));
     assert_eq!(
@@ -255,6 +258,7 @@ fn a_vertical_wheel_scrolls_the_response_strip(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(300.), px(600.)));
     settle(cx, win);
@@ -298,6 +302,7 @@ fn a_partly_clipped_response_tab_keeps_its_label(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let console = ("response-tab", ResponseTab::Console as usize);
     let tests = ("response-tab", ResponseTab::Tests as usize);
@@ -443,6 +448,7 @@ fn a_cut_selected_response_tab_paints_a_clipped_underline(cx: &mut TestAppContex
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(300.), px(600.)));
     settle(cx, win);
@@ -594,6 +600,7 @@ fn focus_moved_onto_a_hidden_response_tab_scrolls_it_into_view(cx: &mut TestAppC
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(300.), px(600.)));
     settle(cx, win);
@@ -679,6 +686,7 @@ fn a_narrow_settings_strip_reaches_every_section(cx: &mut TestAppContext) {
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(1400.), px(700.)));
     settle(cx, win);
@@ -724,6 +732,7 @@ fn the_response_overflow_menu_carries_each_tabs_badge(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(300.), px(600.)));
     settle(cx, win);

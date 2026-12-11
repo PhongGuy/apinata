@@ -2,6 +2,7 @@
 //! the buttons and Space presses the focused one.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::confirm::{Ask, Choice, ask};
 use apinata_app::style::{SPACE_3, at_zoom};
@@ -52,6 +53,7 @@ fn opened(cx: &mut TestAppContext, spec: Ask) -> (AnyWindowHandle, async_channel
                 cx.new(|_| Blank)
             })
         })
+        .opened(cx)
         .unwrap();
     let rx = cx.update_window(win, |_, w, cx| ask(spec, w, cx)).unwrap();
     cx.run_until_parked();

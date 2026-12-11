@@ -1,6 +1,7 @@
 //! Large bodies show a fixed-width line-number gutter.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::{BodyView, Shown, gutter_digits};
 use gpui_kit::component::Theme;
@@ -35,6 +36,7 @@ fn every_row_has_a_line_number_of_one_width(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {
@@ -72,6 +74,7 @@ fn rows_follow_the_mono_font_size(cx: &mut TestAppContext) {
                     cx.new(|cx| BodyView::new(w, cx))
                 })
             })
+            .opened(cx)
             .unwrap();
         let r = s.result.clone();
         cx.update_window(win, |_, w, cx| {
@@ -172,6 +175,7 @@ fn the_gutter_follows_the_fonts_digit_advance_not_an_estimate() {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(&cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

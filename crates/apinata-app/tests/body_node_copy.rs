@@ -2,6 +2,7 @@
 //! against the text on screen in the editor and in the rows list.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ fn shown(cx: &mut TestAppContext, body: &str, ct: &str) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let response = Response::new(200)
         .with_header("content-type", ct)

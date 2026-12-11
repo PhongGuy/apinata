@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 use crate::support::sse_server::{Script, Step, event};
 use crate::support::*;
 use apinata_app::live_stream::{
@@ -124,6 +125,7 @@ fn open_pane(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     (win, pane, model, root, server, col)
 }

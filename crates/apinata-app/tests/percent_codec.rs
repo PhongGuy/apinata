@@ -2,6 +2,7 @@
 //! that leaves the rest of the text alone, and nothing at all on a masked or locked field.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::percent_codec::{PercentDecode, PercentEncode, codec_entries, offered};
 use gpui_kit::component::WindowExt as _;
@@ -48,7 +49,7 @@ fn window_with(
                 ))),
                 ..WindowOptions::default()
             };
-            gpui_kit::open_window(options, cx, |w, cx| {
+            gpui_kit::open_window(options, cx, move |w, cx| {
                 cx.new(|cx| {
                     let input = cx.new(|cx| {
                         let mut s = InputState::new(w, cx).masked(field.masked);
@@ -62,6 +63,7 @@ fn window_with(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, _| w.activate_window())
         .unwrap();

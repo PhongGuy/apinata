@@ -2,6 +2,7 @@
 //! elements' ids, sizes and dispatch.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,7 +46,7 @@ fn host(cx: &mut TestAppContext, build: fn(&App) -> AnyElement) -> (AnyWindowHan
     cx.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-k", Ping, None)]));
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
                 cx.new(|cx| Host {
                     focus: cx.focus_handle(),
                     pings: 0,
@@ -53,6 +54,7 @@ fn host(cx: &mut TestAppContext, build: fn(&App) -> AnyElement) -> (AnyWindowHan
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| {
         let focus = view.read(cx).focus.clone();

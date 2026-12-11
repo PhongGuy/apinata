@@ -1,6 +1,7 @@
 //! Key-value rows are one row high, delete is an icon, and the trailing empty row lines up.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::kv_table::{KvRow, KvTable};
 use apinata_app::style::{ROW_HEIGHT, at_zoom};
@@ -45,6 +46,7 @@ fn host(cx: &mut TestAppContext, rows: Vec<KvRow>) -> AnyWindowHandle {
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     support::frame(cx, win);
     win

@@ -1,6 +1,7 @@
 //! The response body is read-only until Edit is chosen; scratch edits feed copy and save.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::BodyView;
 use gpui_kit::component::input::EditorState;
@@ -16,6 +17,7 @@ fn host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<BodyView>) {
             cx.new(|cx| BodyView::new(w, cx))
         })
     })
+    .opened(cx)
     .unwrap()
 }
 

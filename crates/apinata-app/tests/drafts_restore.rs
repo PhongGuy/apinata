@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,6 +70,7 @@ fn restarted(cx: &mut TestAppContext, files: tempfile::TempDir, root: PathBuf) -
     let store = Arc::new(MemoryStore::new());
     let (win, shell) = cx
         .update(|cx| apinata_app::app::start(&paths, store, Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

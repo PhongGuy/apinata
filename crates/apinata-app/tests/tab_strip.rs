@@ -2,6 +2,7 @@
 //! dirty dot in its place on inactive dirty tabs until hovered.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::style::{TAB_MAX_WIDTH, at_zoom};
 use apinata_app::tabs::TabKind;
@@ -144,6 +145,7 @@ fn duplicate_area(
                 cx.new(|cx| apinata_app::tab_area::TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (col, state, ws, root, win)

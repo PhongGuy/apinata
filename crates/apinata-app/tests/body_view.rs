@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_text::{ImageInfo, ImageKind};
 use apinata_app::body_view::{BodyMode, BodyView, Shown};
@@ -15,6 +16,7 @@ fn host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<BodyView>) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     (win, view)
 }

@@ -1,6 +1,7 @@
 //! The runtime variables dialog: lists a collection's runtime store and clears it.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::palette::palette_items;
 use apinata_app::runtime_vars::open_runtime_vars;
@@ -27,6 +28,7 @@ fn the_dialog_lists_runtime_variables_and_clears_them(cx: &mut TestAppContext) {
     vars.set_text("id", "42");
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let handle = vars.clone();
     let view = cx
@@ -96,6 +98,7 @@ fn dialog_with_globals(
     support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let (v, o) = (vars.clone(), overlay.clone());
     let secrets = secrets.iter().map(|s| s.to_string()).collect();

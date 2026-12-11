@@ -2,6 +2,7 @@
 //! unless the file changed that very value.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
 use apinata_app::network_section::{CertField, HostField, NetworkField};
@@ -43,10 +44,11 @@ fn rig(
     let (ws2, r) = (w.ws.clone(), w.root.clone());
     let (win, ed) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| ConfigEditor::new(ws2.clone(), r.clone(), target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     ed.update(cx, |e, cx| e.set_section(section, cx));

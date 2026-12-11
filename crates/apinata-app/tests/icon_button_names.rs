@@ -1,6 +1,7 @@
 //! Every icon-only button has an accessible name, and `icon_button` refuses an empty tooltip.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::BodyView;
 use apinata_app::settings_section::SettingsSection;
@@ -80,6 +81,7 @@ fn the_body_bar_copy_button_is_named(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

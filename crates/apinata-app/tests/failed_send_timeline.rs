@@ -2,6 +2,7 @@
 //! request left unanswered, masked as an answered send's are, and the Console stays reachable.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -59,10 +60,11 @@ fn shown(cx: &mut TestAppContext) -> Fx {
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| ResponsePane::new(model.clone(), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Timeline, cx));

@@ -2,6 +2,7 @@
 //! verdict filter.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{
     ResponsePane, ResponseTab, TEST_FILTERS, TestFilter, shows_no_tests, test_filter_keeps,
@@ -64,6 +65,7 @@ fn shown(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Tests, cx));
     cx.run_until_parked();
@@ -512,6 +514,7 @@ fn a_warning_reads_as_a_sentence(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(
@@ -539,6 +542,7 @@ fn a_warning_that_starts_with_a_file_key_keeps_its_case(cx: &mut TestAppContext)
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(
@@ -565,6 +569,7 @@ fn dropped_url_credentials_read_as_a_sentence(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(

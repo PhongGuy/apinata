@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -65,6 +66,7 @@ fn the_shell_hosts_the_sidebar(cx: &mut TestAppContext) {
                 cx.new(|cx| Shell::new(ws, window, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let inside = cx

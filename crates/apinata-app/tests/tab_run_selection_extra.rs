@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target, TreeOp};
 use apinata_app::tab_area::TabArea;
@@ -327,6 +328,7 @@ fn a_member_restored_by_undo_returns_to_the_selection_body(cx: &mut TestAppConte
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ws.update(cx, |w, cx| {
         w.open_runner_items(&root, vec![ip("a.yml"), ip("b.yml")], cx)
@@ -375,6 +377,7 @@ fn area_of(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Area {
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     Area {
@@ -779,6 +782,7 @@ fn a_restored_folder_runner_does_not_replan(cx: &mut TestAppContext) {
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let a = Area {
         col,
@@ -972,6 +976,7 @@ fn a_restored_selection_shows_its_rows_and_does_not_replan(cx: &mut TestAppConte
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let a = Area {
         col,

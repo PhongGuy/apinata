@@ -2,6 +2,7 @@
 
 use crate::git_support;
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::Path;
 
@@ -69,6 +70,7 @@ fn git_sidebar(cx: &mut TestAppContext, repo: bool, change: impl FnOnce(&Path)) 
                 cx.new(|cx| Sidebar::new(shared, window, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     GitSidebar {

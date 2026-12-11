@@ -4,6 +4,7 @@
 //! check reads the frame the platform drew next.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -321,6 +322,7 @@ fn pair(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Pair>) {
                 cx.new(|_| Pair { locked: false })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);

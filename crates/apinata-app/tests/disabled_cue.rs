@@ -3,6 +3,7 @@
 //! inset; ghost and text buttons stay edgeless). Nothing disabled is dashed. The standard
 //! themes keep their dimmed look.
 
+use crate::support::Opened as _;
 use apinata_app::theme::{DARK, HC_DARK, HC_LIGHT, LIGHT};
 use apinata_app::ui::{
     LockButton as _, checkbox_look, disabled_edge, lock_look, menu_item, menu_item_look,
@@ -120,10 +121,11 @@ fn painted_button(
     }
     let win = cx
         .update(|cx| {
-            open_window(WindowOptions::default(), cx, |_, cx| {
+            open_window(WindowOptions::default(), cx, move |_, cx| {
                 cx.new(|_| Host(variant, disabled))
             })
         })
+        .opened(cx)
         .unwrap()
         .0;
     cx.run_until_parked();
@@ -484,7 +486,7 @@ fn dashed_quads(
     }
     let win = cx
         .update(|cx| {
-            open_window(WindowOptions::default(), cx, |w, cx| {
+            open_window(WindowOptions::default(), cx, move |w, cx| {
                 let input = cx.new(|cx| InputState::new(w, cx).default_value("value"));
                 let area = cx.new(|cx| TextareaState::new(w, cx));
                 cx.new(|_| Host {
@@ -495,6 +497,7 @@ fn dashed_quads(
                 })
             })
         })
+        .opened(cx)
         .unwrap()
         .0;
     cx.run_until_parked();

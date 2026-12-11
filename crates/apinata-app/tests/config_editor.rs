@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::auth_section::AuthMode;
 use apinata_app::command::{Command, Target};
@@ -35,6 +36,7 @@ fn editor(
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

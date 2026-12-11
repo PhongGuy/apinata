@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -63,7 +64,7 @@ fn field(
     let (dir, vars) = vars();
     let (win, view) = cx
         .update(|cx| {
-            open_window(WindowOptions::default(), cx, |w, cx| {
+            open_window(WindowOptions::default(), cx, move |w, cx| {
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(text));
                 cx.new(|cx| {
                     let _enter = cx.subscribe(&input, |h: &mut Host, _, e: &InputEvent, _| {
@@ -80,6 +81,7 @@ fn field(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| {

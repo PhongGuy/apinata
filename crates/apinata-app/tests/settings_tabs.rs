@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target, TreeOp};
 use apinata_app::tab_area::TabArea;
@@ -117,6 +118,7 @@ fn closing_a_dirty_environments_tab_prompts(cx: &mut TestAppContext) {
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let id = ws
         .update(cx, |w, cx| {
@@ -172,6 +174,7 @@ fn secret_typing_survives(cx: &mut TestAppContext, action: impl gpui_kit::Action
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     open(cx, &ws, &root, TabKind::Environments).unwrap();
     frame(cx, win);
@@ -221,6 +224,7 @@ fn close_with_unsaved_secret(
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     open(cx, &ws, &root, TabKind::Environments).unwrap();
     frame(cx, win);
@@ -290,6 +294,7 @@ fn a_folder_tab_edits_its_folder_after_a_rename(cx: &mut TestAppContext) {
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let id = open(cx, &ws, &root, TabKind::Folder(ip("users"))).unwrap();
     frame(cx, win);
@@ -408,6 +413,7 @@ fn closing_settings_with_a_passphrase_being_typed_asks_and_save_keeps_it(cx: &mu
                 cx.new(|cx| TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let id = open(cx, &ws, &root, TabKind::Collection).unwrap();
     frame(cx, win);

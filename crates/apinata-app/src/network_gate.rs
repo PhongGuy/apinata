@@ -29,7 +29,7 @@ struct AckFile(PathBuf);
 impl Global for AckFile {}
 
 // The workspace whose Network sections look again once a question was answered.
-struct NoticeWorkspace(WeakEntity<Workspace>);
+pub(crate) struct NoticeWorkspace(WeakEntity<Workspace>);
 
 impl Global for NoticeWorkspace {}
 

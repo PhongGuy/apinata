@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::Command;
 use apinata_app::shell::Shell;
@@ -71,6 +72,7 @@ fn the_shell_opens_sidebar_clicks_as_tabs_and_reports_closed_tabs(cx: &mut TestA
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| {

@@ -1,6 +1,7 @@
 //! The token panel under the OAuth 2.0 editor.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::{ConfigEditor, ConfigTarget};
 use apinata_app::request_editor::{RequestEditor, Section};
@@ -345,6 +346,7 @@ fn config_editor(
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, view)

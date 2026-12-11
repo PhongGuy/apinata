@@ -1,5 +1,6 @@
 //! The gRPC log pane: rows, expansion, the badge, Clear and the dropped count.
 
+use crate::support::Opened as _;
 use crate::support::*;
 
 use apinata_app::grpc_call_model::GrpcCallModel;
@@ -44,6 +45,7 @@ fn pane(
                 cx.new(|cx| GrpcLogView::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     model.update(cx, |m, cx| m.absorb(&GrpcBatch::new(events, dropped), cx));
     frame(cx, win);

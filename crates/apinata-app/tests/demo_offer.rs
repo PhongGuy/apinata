@@ -1,6 +1,7 @@
 //! The bundled demo collection: its embedded copy, the copy helper and the empty-state entry.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::demo_collection;
 use apinata_app::session::Session;
@@ -100,6 +101,7 @@ fn welcome(
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view, state)

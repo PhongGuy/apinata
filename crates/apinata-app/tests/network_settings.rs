@@ -1,6 +1,7 @@
 //! The global proxy and CA settings, the executor built from them, and the error titles.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::executor::{self, network_settings, proxy_password_key};
@@ -60,6 +61,7 @@ fn pane_after_send(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view

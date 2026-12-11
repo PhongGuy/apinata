@@ -2,6 +2,7 @@
 //! to the start, so returning by keyboard shows it and a click or key moves it as usual.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_table::{EnvRow, EnvVarTable};
 use gpui_kit::component::input::InputState;
@@ -52,6 +53,7 @@ fn opened(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<EnvVarTable>) {
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     // Focus changes are only seen while the window is active.
     cx.update_window(win, |_, w, _| w.activate_window())

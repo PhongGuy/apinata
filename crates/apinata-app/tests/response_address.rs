@@ -1,6 +1,7 @@
 //! The address a response came from: in the status row and on every Timeline hop row.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{ResponsePane, ResponseTab};
 use gpui_kit::test::TestWindowExt as _;
@@ -17,6 +18,7 @@ fn pane(cx: &mut TestAppContext, s: &Sent) -> (AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, view)

@@ -1,6 +1,7 @@
 //! The Console tab: the last send's script output, filtered by level and copied.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{
     CONSOLE_PANE_CHARS, CONSOLE_PANE_LINES, CONSOLE_ROW_CHARS, CONSOLE_ROW_LINES, ResponsePane,
@@ -42,6 +43,7 @@ fn shown(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Console, cx));
     cx.run_until_parked();

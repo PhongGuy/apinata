@@ -1,6 +1,7 @@
 //! Import curl: a dialog that parses a curl command into a new draft.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::request_editor::URL_PLACEHOLDER;
 use apinata_app::session::Session;
@@ -116,12 +117,14 @@ fn without_a_collection_the_import_dialog_opens_on_the_scratch(cx: &mut TestAppC
     ws.update(cx, |w, cx| {
         w.set_scratch_dir(state.path().join("scratch"), cx)
     });
+    let opened_ws = ws.clone();
     let (win, shell) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                cx.new(|cx| Shell::new(ws.clone(), w, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                cx.new(|cx| Shell::new(opened_ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     import_curl(cx, win, &shell);

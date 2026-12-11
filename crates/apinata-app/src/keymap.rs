@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui_kit::base::actions::Confirm as SelectConfirm;
 use gpui_kit::component::input::GoToDefinition;
-#[cfg(not(target_os = "macos"))]
 use gpui_kit::component::input::Redo as EditorRedo;
+use gpui_kit::component::input::Undo as EditorUndo;
 use gpui_kit::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, NoAction, actions};
 
 use crate::app::AppState;
@@ -299,6 +299,10 @@ pub fn init(cx: &mut App) {
             .cloned()
             .collect();
         cx.set_global(KitBindings(kit));
+        // A text input with nothing to undo or redo passes the key on, where an enclosing
+        // view's structured undo would take it; ending it here keeps the key the input's.
+        cx.on_action(|_: &EditorUndo, _| {});
+        cx.on_action(|_: &EditorRedo, _| {});
     }
     apply(&Overrides::new(), cx);
 }

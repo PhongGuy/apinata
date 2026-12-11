@@ -2,6 +2,7 @@
 //! layout that never moves under the pointer.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::token_panel::TokenPanel;
@@ -225,6 +226,7 @@ fn a_folder_get_token_scrolls_the_first_missing_field_into_view(cx: &mut TestApp
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Folder(ip("f")), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(600.)));
     view.update(cx, |e, cx| e.set_section(ConfigSection::Auth, cx));
@@ -454,6 +456,7 @@ fn a_folder_get_token_marks_its_missing_fields(cx: &mut TestAppContext) {
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Folder(ip("f")), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let editor = view.read_with(cx, |v, cx| v.auth().read(cx).oauth2().clone());

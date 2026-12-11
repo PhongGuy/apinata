@@ -2,6 +2,7 @@
 //! as a driver delivers them: the app's keys must work with no click in between.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::Shown;
 use apinata_app::menu_focus::{self, Before};
@@ -229,6 +230,7 @@ fn settle_after_a_move(cx: &mut TestAppContext, before: Before) -> (bool, bool) 
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let (menu, target) = host.read_with(cx, |h, _| (h.menu.clone(), h.target.clone()));

@@ -2,6 +2,7 @@
 //! or SVG body as an inert browser copy. Tests install a recorder, so nothing is ever launched.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,7 @@ fn host(cx: &mut TestAppContext, r: Arc<RequestResult>) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| {
         view.update(cx, |v, cx| v.show(Some(r), w, cx))

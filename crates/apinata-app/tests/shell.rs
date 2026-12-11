@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Field, NoticeKind, Target};
 use apinata_app::session::Session;
@@ -25,6 +26,7 @@ fn shell(
                 cx.new(|cx| Shell::new(ws, window, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))
@@ -178,6 +180,7 @@ fn the_busy_marker_shows_only_on_busy_rows(cx: &mut TestAppContext) {
     support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Rows)))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

@@ -896,9 +896,8 @@ mod tests {
             crate::theme::install(cx);
             cx.set_reduce_motion(true);
         });
-        let (win, shell) = cx
-            .update(|cx| crate::app::start(&paths, secrets, Vec::new(), cx))
-            .unwrap();
+        let started = cx.update(|cx| crate::app::start(&paths, secrets, Vec::new(), cx));
+        let (win, shell) = crate::app::opened(started, cx).unwrap();
         cx.run_until_parked();
         cx.update_window(win, |_, w, cx| w.render_frame(cx))
             .unwrap();
@@ -983,9 +982,8 @@ mod tests {
             crate::theme::install(cx);
             cx.set_reduce_motion(true);
         });
-        let (win, shell) = cx
-            .update(|cx| crate::app::start(&paths, secrets, Vec::new(), cx))
-            .unwrap();
+        let started = cx.update(|cx| crate::app::start(&paths, secrets, Vec::new(), cx));
+        let (win, shell) = crate::app::opened(started, cx).unwrap();
         cx.run_until_parked();
         cx.update_window(win, |_, w, cx| w.render_frame(cx))
             .unwrap();
@@ -1077,9 +1075,8 @@ mod tests {
             crate::theme::install(cx);
             cx.set_reduce_motion(true);
         });
-        let (win, shell) = cx
-            .update(|cx| crate::app::start(&paths, secrets, Vec::new(), cx))
-            .unwrap();
+        let started = cx.update(|cx| crate::app::start(&paths, secrets, Vec::new(), cx));
+        let (win, shell) = crate::app::opened(started, cx).unwrap();
         cx.run_until_parked();
         cx.update_window(win, |_, w, cx| w.render_frame(cx))
             .unwrap();
