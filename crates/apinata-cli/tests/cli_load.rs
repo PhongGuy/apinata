@@ -549,3 +549,135 @@ async fn fail_on_status_judges_each_load_request() {
             > 0
     );
 }
+
+#[test]
+fn limit_flags_need_users_and_refuse_bad_values() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let run = ["--users", "2", "--iterations", "1"];
+    let alone: &[&[&str]] = &[
+        &["--max-p95", "300"],
+        &["--max-p99", "300"],
+        &["--max-avg", "300"],
+        &["--max-error-rate", "5"],
+        &["--min-rps", "10"],
+    ];
+    let bad: &[&[&str]] = &[
+        &["--max-p95", "0"],
+        &["--max-p99", "1.5"],
+        &["--max-avg", "fast"],
+        &["--max-error-rate", "101"],
+        &["--max-error-rate", "NaN"],
+        &["--min-rps", "0"],
+        &["--min-rps", "inf"],
+    ];
+    let mut cases: Vec<Vec<&str>> = alone.iter().map(|a| a.to_vec()).collect();
+    cases.extend(bad.iter().map(|b| [&run[..], *b].concat()));
+    for args in cases {
+        let (code, stdout, stderr) = load(dir.path(), &args);
+        assert_eq!(code, 3, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_breached_limit_exits_1_and_names_the_limit() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &["--users", "2", "--iterations", "4", "--min-rps", "1000000"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.contains("\nLimits:\n  rps "), "{stdout}");
+    assert!(
+        stdout.contains(", limit 1000000.0/s: failed by "),
+        "{stdout}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn met_limits_exit_0_and_the_json_carries_each_verdict() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &[
+            "--users",
+            "2",
+            "--iterations",
+            "4",
+            "--format",
+            "json",
+            "--max-p95",
+            "60000",
+            "--max-p99",
+            "60000",
+            "--max-avg",
+            "60000",
+            "--max-error-rate",
+            "5",
+            "--min-rps",
+            "0.001",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let report = json_of(&stdout);
+    let limits = report["limits"].as_array().expect("limits array");
+    let metrics: Vec<&str> = limits
+        .iter()
+        .map(|l| l["metric"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        metrics,
+        [
+            "p95_ms",
+            "p99_ms",
+            "mean_ms",
+            "error_rate",
+            "requests_per_second"
+        ]
+    );
+    assert!(limits.iter().all(|l| l["passed"] == true), "{report}");
+    assert_eq!(limits[0]["limit"], 60000.0);
+    assert_eq!(limits[3]["limit"], 0.05);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_rate_limit_decides_whether_failing_requests_fail_the_run() {
+    let s = server().await;
+    // Every request gets a 404 and fails its status assertion: an error rate of 100%.
+    let dir = collection(&format!("{}/missing", s.uri()), 1);
+    let base = ["--users", "2", "--iterations", "4"];
+    let (code, _, stderr) = load(dir.path(), &base);
+    assert_eq!(code, 1, "{stderr}");
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &[&base[..], &["--max-error-rate", "100"][..]].concat(),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("  error rate 100.0%, limit 100.0%: met"),
+        "{stdout}"
+    );
+    let (code, _, stderr) = load(
+        dir.path(),
+        &[&base[..], &["--max-error-rate", "50"][..]].concat(),
+    );
+    assert_eq!(code, 1, "{stderr}");
+}
+
+#[test]
+fn run_help_documents_the_limits() {
+    let out = apinata().args(["run", "--help"]).output().expect("runs");
+    let help = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "--max-p95 <MS>",
+        "--max-p99 <MS>",
+        "--max-avg <MS>",
+        "--max-error-rate <PCT>",
+        "--min-rps <N>",
+        "limit not met",
+    ] {
+        assert!(help.contains(needle), "{needle} missing from:\n{help}");
+    }
+}

@@ -1,6 +1,7 @@
 //! Load run settings: users, ramp-up, bounds and confirmed hosts, and why they can be refused.
 use std::time::Duration;
 
+use super::limits::{LoadLimits, LoadMetric};
 use crate::ItemPath;
 
 /// The most virtual users one load run may start.
@@ -12,7 +13,7 @@ pub(crate) const DEFAULT_GRACE: Duration = Duration::from_secs(10);
 pub(crate) const DEFAULT_TICK: Duration = Duration::from_secs(1);
 
 /// How many virtual users a load run starts, how they ramp up and when it ends.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LoadOptions {
     pub(crate) users: usize,
@@ -22,6 +23,7 @@ pub struct LoadOptions {
     pub(crate) confirmed: Vec<String>,
     pub(crate) grace: Duration,
     pub(crate) tick: Duration,
+    pub(crate) limits: LoadLimits,
 }
 
 impl LoadOptions {
@@ -35,6 +37,7 @@ impl LoadOptions {
             confirmed: Vec::new(),
             grace: DEFAULT_GRACE,
             tick: DEFAULT_TICK,
+            limits: LoadLimits::new(),
         }
     }
 
@@ -53,6 +56,12 @@ impl LoadOptions {
     /// Spreads the start of the users evenly over this long.
     pub fn ramp_up(mut self, d: Duration) -> LoadOptions {
         self.ramp_up = d;
+        self
+    }
+
+    /// Judges the run against these limits once it ends.
+    pub fn limits(mut self, limits: LoadLimits) -> LoadOptions {
+        self.limits = limits;
         self
     }
 
@@ -86,7 +95,7 @@ impl LoadOptions {
         }
     }
 
-    /// Checks users first, then the bounds, then the ramp.
+    /// Checks users first, then the bounds, then the ramp, then the limits.
     pub(crate) fn validate(&self) -> Result<(), LoadError> {
         if !(1..=MAX_USERS).contains(&self.users) {
             return Err(LoadError::Users { n: self.users });
@@ -99,7 +108,7 @@ impl LoadOptions {
         if self.duration.is_some_and(|d| self.ramp_up >= d) {
             return Err(LoadError::RampNotShorter);
         }
-        Ok(())
+        self.limits.check()
     }
 }
 
@@ -176,6 +185,12 @@ pub enum LoadError {
         /// Why it cannot.
         reason: String,
     },
+    /// A limit outside the range its metric allows.
+    #[error("the {} limit must be {}", .metric.label(), .metric.range_text())]
+    Limit {
+        /// The metric the limit bounds.
+        metric: LoadMetric,
+    },
     /// There is nothing to run.
     #[error("{message}")]
     Empty {
@@ -187,6 +202,7 @@ pub enum LoadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::load::limits::{LoadLimits, LoadMetric};
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
@@ -288,6 +304,59 @@ mod tests {
         );
         assert_eq!(options.confirmed, ["a.test", "b.test"]);
         assert_eq!(options.grace, DEFAULT_GRACE);
+    }
+
+    #[test]
+    fn limits_out_of_range_are_refused_after_the_other_checks() {
+        let with = |limits| LoadOptions::new(2).iterations(1).limits(limits).validate();
+        for rate in [-0.01, 1.01, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                with(LoadLimits::new().max_error_rate(rate)),
+                Err(LoadError::Limit {
+                    metric: LoadMetric::ErrorRate
+                }),
+                "{rate}"
+            );
+        }
+        for rps in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                with(LoadLimits::new().min_rps(rps)),
+                Err(LoadError::Limit {
+                    metric: LoadMetric::RequestsPerSecond
+                }),
+                "{rps}"
+            );
+        }
+        assert_eq!(
+            with(LoadLimits::new().max_error_rate(0.0).min_rps(0.0)),
+            Ok(())
+        );
+        assert_eq!(with(LoadLimits::new().max_error_rate(1.0)), Ok(()));
+        assert_eq!(
+            LoadOptions::new(0)
+                .iterations(1)
+                .limits(LoadLimits::new().min_rps(-1.0))
+                .validate(),
+            Err(LoadError::Users { n: 0 })
+        );
+    }
+
+    #[test]
+    fn limit_errors_name_the_limit_and_its_range() {
+        let rate = LoadError::Limit {
+            metric: LoadMetric::ErrorRate,
+        };
+        let rps = LoadError::Limit {
+            metric: LoadMetric::RequestsPerSecond,
+        };
+        assert_eq!(
+            rate.to_string(),
+            "the error rate limit must be from 0% to 100%"
+        );
+        assert_eq!(
+            rps.to_string(),
+            "the rps limit must be a number of zero or more"
+        );
     }
 
     #[test]

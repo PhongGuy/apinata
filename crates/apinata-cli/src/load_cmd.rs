@@ -1,9 +1,11 @@
-//! Load mode of `apinata run`: the duration parser and the load run itself.
+//! Load mode of `apinata run`: its value parsers and the load run itself.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use apinata_core::{CancelHandle, Executor, LoadError, LoadEvent, LoadOptions, PlanOptions};
+use apinata_core::{
+    CancelHandle, Executor, LoadError, LoadEvent, LoadLimits, LoadOptions, PlanOptions,
+};
 
 use crate::run::{NothingToRun, base_exec, base_options, data_file, note_untested, tag_filter};
 use crate::watch::Interrupt;
@@ -84,6 +86,24 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
     if let Some(n) = args.iterations {
         load = load.iterations(u64::from(n));
     }
+    // The shell takes whole milliseconds and a percentage; core takes durations and a fraction.
+    let mut limits = LoadLimits::new();
+    if let Some(ms) = args.max_p95 {
+        limits = limits.max_p95(Duration::from_millis(ms));
+    }
+    if let Some(ms) = args.max_p99 {
+        limits = limits.max_p99(Duration::from_millis(ms));
+    }
+    if let Some(ms) = args.max_avg {
+        limits = limits.max_mean(Duration::from_millis(ms));
+    }
+    if let Some(pct) = args.max_error_rate {
+        limits = limits.max_error_rate(pct / 100.0);
+    }
+    if let Some(n) = args.min_rps {
+        limits = limits.min_rps(n);
+    }
+    load = load.limits(limits);
     let on_event: Box<dyn FnMut(LoadEvent) + Send> = Box::new(|event| {
         if let LoadEvent::Started { users } = event {
             eprintln!(
@@ -137,9 +157,25 @@ pub(crate) fn parse_duration(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
+/// Parse a load-test percentage: a finite number from 0 to 100.
+pub(crate) fn parse_percent(s: &str) -> Result<f64, String> {
+    s.parse::<f64>()
+        .ok()
+        .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))
+        .ok_or_else(|| format!("invalid percentage `{s}`: expected a number from 0 to 100"))
+}
+
+/// Parse a load-test rate in requests per second: a finite number above 0.
+pub(crate) fn parse_rps(s: &str) -> Result<f64, String> {
+    s.parse::<f64>()
+        .ok()
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .ok_or_else(|| format!("invalid rate `{s}`: expected a number above 0"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_duration;
+    use super::{parse_duration, parse_percent, parse_rps};
     use std::time::Duration;
 
     #[test]
@@ -165,6 +201,23 @@ mod tests {
         ] {
             let err = parse_duration(bad).expect_err(bad);
             assert!(err.contains("30s, 5m, 1h"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn percentages_take_0_to_100_and_rates_must_be_above_0() {
+        assert_eq!(parse_percent("5"), Ok(5.0));
+        assert_eq!(parse_percent("0"), Ok(0.0));
+        assert_eq!(parse_percent("100"), Ok(100.0));
+        assert_eq!(parse_percent("2.5"), Ok(2.5));
+        for bad in ["", "-1", "100.1", "NaN", "inf", "5%"] {
+            let err = parse_percent(bad).expect_err(bad);
+            assert!(err.contains("0 to 100"), "{bad}: {err}");
+        }
+        assert_eq!(parse_rps("0.5"), Ok(0.5));
+        for bad in ["", "0", "-2", "NaN", "inf", "fast"] {
+            let err = parse_rps(bad).expect_err(bad);
+            assert!(err.contains("above 0"), "{bad}: {err}");
         }
     }
 }

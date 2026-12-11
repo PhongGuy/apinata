@@ -5,6 +5,7 @@ use crate::load::LoadErrorKind;
 use crate::load::testkit::{
     ROOT, load_in, names, oauth2_cc, ok_server, plain, recorded, req, write_tree,
 };
+use crate::load::{LoadLimits, LoadMetric};
 use std::collections::BTreeSet;
 use wiremock::matchers::path;
 use wiremock::matchers::path_regex;
@@ -1032,4 +1033,67 @@ async fn a_request_to_a_capture_listener_stops_the_run_on_its_port() {
     ))
     .await;
     assert_eq!(report.unwrap().stop, LoadStop::CaptureListener { port });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_judges_its_limits_and_a_breach_exits_1() {
+    let s = ok_server().await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{u}/a"), "")),
+    ]);
+    // No local mock sustains a million completed requests per second, so this limit fails.
+    let limits = LoadLimits::new().max_error_rate(0.0).min_rps(1_000_000.0);
+    let load = LoadOptions::new(2).iterations(4).limits(limits);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.counts.passed, 4);
+    let got: Vec<(LoadMetric, bool)> = report.limits.iter().map(|v| (v.metric, v.passed)).collect();
+    assert_eq!(
+        got,
+        [
+            (LoadMetric::ErrorRate, true),
+            (LoadMetric::RequestsPerSecond, false)
+        ]
+    );
+    assert_eq!(report.exit_code(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_limit_refuses_the_run_before_anything_is_sent() {
+    let s = ok_server().await;
+    let u = s.uri();
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{u}/a"), "")),
+    ]);
+    let load = LoadOptions::new(1)
+        .iterations(1)
+        .limits(LoadLimits::new().max_error_rate(2.0));
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(
+        report.unwrap_err(),
+        LoadError::Limit {
+            metric: LoadMetric::ErrorRate
+        }
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert!(s.received_requests().await.unwrap().is_empty());
 }
