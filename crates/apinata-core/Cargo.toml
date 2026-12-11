@@ -55,6 +55,7 @@ aws-lc-rs.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs"] }
 tokio-rustls.workspace = true
+rcgen.workspace = true
 rustls-platform-verifier.workspace = true
 cookie_store.workspace = true
 cookie.workspace = true
@@ -150,6 +151,7 @@ cpu-time = "1"
 tokio = { workspace = true, features = ["time", "test-util"] }
 bytes.workspace = true
 http-body-util = { workspace = true, features = ["channel"] }
+x509-parser.workspace = true
 wiremock.workspace = true
 flate2.workspace = true
 tar.workspace = true
