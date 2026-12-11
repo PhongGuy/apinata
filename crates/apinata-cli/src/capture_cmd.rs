@@ -12,7 +12,6 @@ use apinata_core::capture::{
     self, CaptureError, CaptureEvent, CaptureLimit, CaptureOptions, parse_size,
 };
 
-use crate::watch::Interrupt;
 use crate::{EXIT_USAGE, plural};
 
 #[derive(clap::Args)]
@@ -54,7 +53,8 @@ pub struct CaptureArgs {
     pub max_bytes: usize,
 }
 
-/// Capture until Ctrl+C: 0 once the HAR file is written, 3 on a usage or setup error.
+/// Capture until Ctrl+C (or SIGTERM or SIGHUP): 0 once the HAR file is written, 3 on a usage or
+/// setup error.
 pub fn run(args: &CaptureArgs) -> ExitCode {
     // Both checks precede binding, so a refusal neither opens a port nor touches the file.
     if !args.allow_non_loopback && !args.bind.is_loopback() {
@@ -137,18 +137,21 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
         handle.stop().await;
         return ExitCode::from(EXIT_USAGE);
     }
+    // Registered before the CA file exists, so no stop signal can end the run while it is on
+    // disk without the removal below.
+    let mut stop = StopSignal::new();
     // The CA file comes after the empty HAR and before the first line, so a failed HAR write
-    // leaves no CA behind and nothing after this point can fail before Ctrl+C.
+    // leaves no CA behind and nothing after this point can fail before a stop signal.
     let ca_file = ca_path(&args.out);
-    if let Some(pem) = handle.ca_pem()
-        && let Err(e) = write_ca(&ca_file, &pem)
-    {
-        eprintln!("error: cannot write {}: {e}", ca_file.display());
-        handle.stop().await;
-        return ExitCode::from(EXIT_USAGE);
+    let mut ca_guard = None;
+    if let Some(pem) = handle.ca_pem() {
+        if let Err(e) = write_ca(&ca_file, &pem) {
+            eprintln!("error: cannot write {}: {e}", ca_file.display());
+            handle.stop().await;
+            return ExitCode::from(EXIT_USAGE);
+        }
+        ca_guard = Some(CaFile(ca_file.clone()));
     }
-    // Registered before the first line, so a signal sent right after it is not lost.
-    let mut interrupt = Interrupt::new();
     // Recipes name the absolute path so they work from any directory.
     let trust = handle.ca_pem().zip(handle.spki_pin()).map(|(_, pin)| {
         (
@@ -161,13 +164,14 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
         handle.addr(),
         trust.as_ref().map(|(p, pin)| (p.as_path(), pin.as_str())),
     );
-    interrupt.recv().await;
+    stop.recv().await;
     // The handle is consumed by stop, so the final write comes first; the count is read before
-    // it so the end line never claims an exchange that the file does not hold.
+    // it so the end line never claims an exchange that the file does not hold. The CA goes last,
+    // once nothing can be decrypted with it any more.
     let count = exchanges.load(Ordering::Relaxed);
     let saved = handle.write_har(&args.out);
     handle.stop().await;
-    remove_ca(&ca_file);
+    drop(ca_guard);
     match saved {
         Ok(()) => {
             conclude(args, count);
@@ -189,6 +193,65 @@ pub(crate) fn ca_path(out: &Path) -> PathBuf {
     out.with_file_name(format!("{stem}.ca.pem"))
 }
 
+/// SIGINT, SIGTERM and SIGHUP on unix (Ctrl+C elsewhere): each one ends a capture the same
+/// way, so a `kill` or a closed terminal still saves the HAR and removes the CA file.
+struct StopSignal {
+    #[cfg(unix)]
+    signals: [Option<tokio::signal::unix::Signal>; 3],
+}
+
+impl StopSignal {
+    fn new() -> StopSignal {
+        #[cfg(unix)]
+        use tokio::signal::unix::{SignalKind, signal};
+        StopSignal {
+            #[cfg(unix)]
+            signals: [
+                SignalKind::interrupt(),
+                SignalKind::terminate(),
+                SignalKind::hangup(),
+            ]
+            .map(|kind| signal(kind).ok()),
+        }
+    }
+
+    /// Waits for the first stop signal; one that could not be registered never fires.
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        {
+            async fn next(signal: &mut Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }
+            if self.signals.iter().any(Option::is_some) {
+                let [int, term, hup] = &mut self.signals;
+                tokio::select! {
+                    () = next(int) => {}
+                    () = next(term) => {}
+                    () = next(hup) => {}
+                }
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// The CA file while the capture runs: dropping it removes the file, so an early return or a
+/// panic unwinding through the run cleans up as well as a normal stop.
+struct CaFile(PathBuf);
+
+impl Drop for CaFile {
+    fn drop(&mut self) {
+        // One already gone is fine.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Writes the public CA world-readable so any client user can trust it. An existing file is
 /// removed first, so `--force` never writes through a symlink; a directory fails the removal.
 fn write_ca(path: &Path, pem: &str) -> std::io::Result<()> {
@@ -200,9 +263,10 @@ fn write_ca(path: &Path, pem: &str) -> std::io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
-    let written = options
-        .open(path)
-        .and_then(|mut file| file.write_all(pem.as_bytes()));
+    // A failed open returns before the cleanup below, so a file someone else created in the
+    // meantime is never removed; only one this call created is.
+    let mut file = options.open(path)?;
+    let written = file.write_all(pem.as_bytes());
     // The creation mode is masked by the umask, so 0644 is set again explicitly.
     #[cfg(unix)]
     let written = written.and_then(|()| {
@@ -212,11 +276,6 @@ fn write_ca(path: &Path, pem: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(path);
     }
     written
-}
-
-/// Removes the CA file once the run ends; one already gone is fine.
-fn remove_ca(path: &Path) {
-    let _ = std::fs::remove_file(path);
 }
 
 /// A line on stdout; a closed stdout must not stop a capture, so write errors are ignored.

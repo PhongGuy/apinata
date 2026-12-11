@@ -78,6 +78,12 @@ impl Capture {
 
     /// Sends SIGINT by the child's own PID and collects the rest of the output and the exit code.
     pub(crate) async fn interrupt(self) -> Stopped {
+        self.signal("INT").await
+    }
+
+    /// Sends the signal `name` (as `kill -<name>` spells it) by the child's own PID and collects
+    /// the rest of the output and the exit code.
+    pub(crate) async fn signal(self, name: &str) -> Stopped {
         let Capture {
             mut child,
             mut out,
@@ -86,7 +92,7 @@ impl Capture {
         } = self;
         let pid = child.id().expect("still running").to_string();
         let sent = tokio::process::Command::new("kill")
-            .args(["-INT", &pid])
+            .args([&format!("-{name}"), &pid])
             .status()
             .await
             .unwrap();
@@ -479,6 +485,38 @@ async fn intercept_writes_a_public_ca_next_to_out_and_removes_it_on_stop() {
     let s = c.interrupt().await;
     assert_eq!(s.code, Some(0), "{}", s.stderr);
     assert!(!pem.exists(), "removed on stop");
+}
+
+/// A plain `kill` (SIGTERM) or a closed terminal (SIGHUP) stops an intercepting capture like
+/// Ctrl+C: exit 0, the HAR saved and the CA file removed, so it cannot block the next run.
+#[cfg(unix)]
+async fn a_stop_signal_saves_the_har_and_removes_the_ca(name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Capture::start(dir.path(), &["--intercept", "localhost"]).await;
+    c.line_with("Press Ctrl+C").await;
+    let pem = dir.path().join("capture.ca.pem");
+    assert!(pem.exists(), "written at start");
+    let s = c.signal(name).await;
+    assert_eq!(s.code, Some(0), "{}", s.stderr);
+    assert!(
+        s.stdout.contains("Saved 0 exchanges to capture.har"),
+        "{}",
+        s.stdout
+    );
+    assert!(!pem.exists(), "removed on SIG{name}");
+    assert!(har_entries(&dir.path().join("capture.har")).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_saves_the_har_and_removes_the_ca() {
+    a_stop_signal_saves_the_har_and_removes_the_ca("TERM").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sighup_saves_the_har_and_removes_the_ca() {
+    a_stop_signal_saves_the_har_and_removes_the_ca("HUP").await;
 }
 
 #[test]
