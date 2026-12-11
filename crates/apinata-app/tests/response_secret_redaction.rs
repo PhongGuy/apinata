@@ -3,6 +3,7 @@
 //! and the runner's row reasons.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -81,6 +82,7 @@ fn pane_for(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (result, win, view)

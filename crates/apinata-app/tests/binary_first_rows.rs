@@ -3,6 +3,7 @@
 //! Run in release: `cargo test -p apinata-app --release --test integration binary_first_rows -- --ignored --nocapture`.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,6 +42,7 @@ fn binary_first_rows(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     for n in [256usize << 10, 4 << 20] {
         let body = random(n);

@@ -1,6 +1,7 @@
 //! The collection's Network tab: the proxy choice and fields, and moving literal secrets.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Edit, NetworkSlot};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
@@ -106,6 +107,7 @@ fn editor(
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

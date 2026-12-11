@@ -1,6 +1,7 @@
 //! The heading checkbox that enables or disables every row at once.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::kv_table::{KvColumns, KvEvent, KvRow, KvTable, Tri, enabled_state};
 use gpui_kit::test::TestWindowExt;
@@ -52,6 +53,7 @@ fn host(cx: &mut TestAppContext, rows: Vec<KvRow>) -> (AnyWindowHandle, Entity<H
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);

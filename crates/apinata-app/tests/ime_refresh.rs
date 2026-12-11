@@ -2,6 +2,7 @@
 //! composition and its caret alone, and committing it lands the composed text in the model.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_core::{BodySpec, ScriptPhase};
@@ -249,6 +250,7 @@ fn a_save_leaves_an_open_composition_in_the_presets_url_alone(cx: &mut TestAppCo
                 cx.new(|cx| ConfigEditor::new(ws2, r, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Presets, cx));
@@ -293,6 +295,7 @@ fn a_reveal_leaves_an_open_composition_in_a_runtime_value_alone(cx: &mut TestApp
                 cx.new(|_| Blank)
             })
         })
+        .opened(cx)
         .unwrap();
     let v = vars.clone();
     let view = cx

@@ -2,6 +2,7 @@
 //! delete is permanent when there is no trash.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use crate::support::fake_trash::FakeTrash;
 use apinata_app::command::{Command, TreeOp};
@@ -60,6 +61,7 @@ fn shell_with_trash_files(
                 cx.new(|cx| apinata_app::shell::Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let view = shell.read_with(cx, |s, _| s.sidebar().clone());

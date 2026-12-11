@@ -2,6 +2,7 @@
 //! copy of a secret, and the eye shows the raw bytes on request.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -80,6 +81,7 @@ fn host(cx: &mut TestAppContext, r: Arc<RequestResult>) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| {
         view.update(cx, |v, cx| v.show(Some(r), w, cx))

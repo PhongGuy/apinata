@@ -3,6 +3,7 @@
 //! on one line.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_editor::{ENV_MENU_RENAME, EnvEditor};
 use apinata_app::global_env_editor::{GlobalEnvEditor, open_global_env_editor};
@@ -267,6 +268,7 @@ fn globals(cx: &mut TestAppContext) -> Globals {
     cx.run_until_parked();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let ed = cx
         .update_window(win, |_, w, cx| open_global_env_editor(ws.clone(), w, cx))

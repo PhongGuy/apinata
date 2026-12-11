@@ -2,6 +2,7 @@
 //! with the banner's own Reload and Overwrite, in all three editors.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, EnvOp, Target};
 use apinata_app::compare_dialog::CompareDialog;
@@ -78,6 +79,7 @@ fn folder_rig(cx: &mut TestAppContext) -> Rig {
                 cx.new(|cx| ConfigEditor::new(w2, r2, ConfigTarget::Folder(ip("users")), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     Rig {

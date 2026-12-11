@@ -357,7 +357,8 @@ fn a_resolved_path_inside_a_symlinked_collection_shows_no_notice(cx: &mut TestAp
     std::fs::write(real.join("certs").join("cert.pem"), "pem").unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let (win, host) = host_section(cx, |w, cx| NetworkSection::new(link.clone(), w, cx));
+    let section_link = link.clone();
+    let (win, host) = host_section(cx, move |w, cx| NetworkSection::new(section_link, w, cx));
     let s = host.read_with(cx, |h, _| h.view.clone());
     let cert = real.join("certs").join("cert.pem");
     let mut network = CollectionNetwork::default();
@@ -386,7 +387,8 @@ fn a_missing_certificate_falls_back_to_the_plain_comparison(cx: &mut TestAppCont
     std::fs::create_dir_all(real.join("certs")).unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let (win, host) = host_section(cx, |w, cx| NetworkSection::new(link.clone(), w, cx));
+    let section_link = link.clone();
+    let (win, host) = host_section(cx, move |w, cx| NetworkSection::new(section_link, w, cx));
     let s = host.read_with(cx, |h, _| h.view.clone());
     let paths = [
         dir.path().join("elsewhere").join("gone.pem"),
@@ -425,7 +427,8 @@ fn the_outside_check_runs_once_per_path_not_per_render(cx: &mut TestAppContext) 
     std::fs::write(&cert, "pem").unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let (win, host) = host_section(cx, |w, cx| NetworkSection::new(link.clone(), w, cx));
+    let section_link = link.clone();
+    let (win, host) = host_section(cx, move |w, cx| NetworkSection::new(section_link, w, cx));
     let s = host.read_with(cx, |h, _| h.view.clone());
     let mut network = CollectionNetwork::default();
     network.certificates = vec![ClientCertificate::pem("a.test", cert.to_string_lossy(), "")];

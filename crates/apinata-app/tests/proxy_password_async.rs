@@ -2,6 +2,7 @@
 //! installed at once, and the password arrives later through a reinstall.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::{AppState, start};
 use apinata_app::executor::{self, proxy_password_key};
@@ -99,6 +100,7 @@ fn start_gated(cx: &mut TestAppContext, store: Arc<GatedStore>) -> Started {
     let began = Instant::now();
     let (win, _) = cx
         .update(|cx| start(&paths, store, Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     Started {
         win,

@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 use crate::support::sse_server::{Script, Step, event};
 use crate::support::*;
 use apinata_app::response_pane::{ResponsePane, ResponseTab};
@@ -38,6 +39,7 @@ fn open_stream(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     model.update(cx, |m, cx| m.send(&root, ip("a.yml"), cx));
     wait_real(cx, |cx| {

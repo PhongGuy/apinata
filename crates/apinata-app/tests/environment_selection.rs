@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, EnvOp};
 use apinata_app::session::{CollectionSession, Session};
@@ -189,6 +190,7 @@ fn a_selected_environment_deleted_on_disk_shows_no_environment(cx: &mut TestAppC
                 cx.new(|cx| EnvPicker::new(ws, win, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(

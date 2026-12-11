@@ -2,6 +2,7 @@
 //! the status line marks a cut on the size itself.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ fn host(cx: &mut TestAppContext, r: Arc<RequestResult>) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| {
         view.update(cx, |v, cx| v.show(Some(r), w, cx))
@@ -130,6 +132,7 @@ fn the_status_line_names_the_cut_on_the_size(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let (size, cut) = size_labels(5000, 1000, true);

@@ -2,6 +2,7 @@
 //! start, and re-chunked rows for bodies too large for the editor.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::body_text::{EDITOR_MAX_LINES, ROW_WIDTH};
@@ -34,6 +35,7 @@ fn open_view(cx: &mut TestAppContext, s: Sent) -> (AnyWindowHandle, Entity<BodyV
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

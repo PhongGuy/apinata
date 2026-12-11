@@ -3,6 +3,7 @@
 //! `ui::invalid_input`: the host override rows, the proxy port and the Preferences fields.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::network_section::NetworkSection;
@@ -261,6 +262,7 @@ fn the_body_filter_marks_an_invalid_expression(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {
@@ -341,6 +343,7 @@ fn the_body_filter_keeps_its_bounds_when_marked(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

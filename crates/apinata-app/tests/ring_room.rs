@@ -1,6 +1,7 @@
 //! Room for the kit's keyboard ring around controls that sit at a clipping edge, and the
 //! app's accent ring width across zoom levels.
 
+use crate::support::Opened as _;
 use crate::support::*;
 
 use apinata_app::request_editor::Section;
@@ -152,6 +153,7 @@ fn the_response_chevron_keeps_its_ring_inside_the_window(cx: &mut TestAppContext
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(380.), px(600.)));
     frame(cx, win);
@@ -252,6 +254,7 @@ fn the_response_chevron_ring_clears_the_fade_and_the_tabs(cx: &mut TestAppContex
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(380.), px(600.)));
     frame(cx, win);

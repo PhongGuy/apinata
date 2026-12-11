@@ -2,6 +2,7 @@
 //! checkerboard only behind images that can be transparent.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -54,6 +55,7 @@ fn host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<BodyView>) {
             cx.new(|cx| BodyView::new(w, cx))
         })
     })
+    .opened(cx)
     .unwrap()
 }
 

@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::auth_section::{AuthMode, AuthSection};
 use apinata_app::command::{Command, Edit, Target};
@@ -807,6 +808,7 @@ fn tab_area_secret_survives(
                 cx.new(|cx| apinata_app::tab_area::TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     open_tab(cx, &ws, &root, "a.yml");
     frame(cx, win);

@@ -2,6 +2,7 @@
 //! time, header and body size on the size, and how the answer travelled on the address.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::ResponsePane;
 use apinata_app::send_model::Restored;
@@ -60,6 +61,7 @@ fn pane(cx: &mut TestAppContext, s: &Sent) -> (AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

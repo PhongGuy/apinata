@@ -2,6 +2,7 @@
 //! reason otherwise, and emitting the unfiltered response text.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,6 +30,7 @@ fn shown(
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     view.update(cx, |v, cx| v.set_compact(compact, cx));
     let r = Arc::new(RequestResult::from_parts(

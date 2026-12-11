@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::VolatileSecrets;
 use apinata_app::cookie_jar::{
@@ -43,6 +44,7 @@ fn dialog(
     }
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let view = cx
         .update_window(win, |_, w, cx| open_cookie_jar(w, cx))
@@ -163,6 +165,7 @@ fn a_full_jar_scrolls_inside_the_dialog(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(SharedExecutor(exec.clone())));
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(400.)));
     cx.update_window(win, |_, w, cx| open_cookie_jar(w, cx))
@@ -463,6 +466,7 @@ fn while_the_jar_loads_editing_is_disabled_and_the_footer_says_so(cx: &mut TestA
     cx.update(|cx| cx.set_global(SharedExecutor(exec)));
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let view = dialog_on(cx, win);
     assert_eq!(
@@ -608,6 +612,7 @@ fn dialog_view_over(
     cx.update(|cx| cx.set_global(SharedExecutor(exec.clone())));
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let view = cx
         .update_window(win, |_, w, cx| open_cookie_jar(w, cx))

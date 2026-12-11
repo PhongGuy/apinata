@@ -2,6 +2,7 @@
 //! no-request state.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -28,6 +29,7 @@ fn with_no_collection_the_window_offers_open_and_recents(cx: &mut TestAppContext
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, _| {
@@ -155,6 +157,7 @@ fn shell_with_recents(
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     win
@@ -266,6 +269,7 @@ fn render_reads_recent_names_from_memory_until_a_refresh(cx: &mut TestAppContext
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let label = |cx: &mut TestAppContext| {
         cx.update_window(win, |_, w, _| {

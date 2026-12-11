@@ -2,6 +2,7 @@
 //! as well as by key, in all four themes. Buttons keep their pointer-quiet rings.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::focus_mode::{Modality, set};
 use apinata_app::theme;
@@ -179,11 +180,12 @@ fn a_disabled_input_gets_no_ring_and_an_enabled_one_does(cx: &mut TestAppContext
         support::init(cx);
         let (win, _view) = cx
             .update(|cx| {
-                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                     let state = cx.new(|cx| InputState::new(w, cx));
                     cx.new(|_| Probe { state, disabled })
                 })
             })
+            .opened(cx)
             .unwrap();
         frame(cx, win);
         let state = _view.read_with(cx, |p, _| p.state.clone());
@@ -265,6 +267,7 @@ fn a_clicked_kv_cell_shows_the_two_pixel_accent_ring(cx: &mut TestAppContext) {
                 cx.new(|_| H(t))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     for name in THEMES {
@@ -310,6 +313,7 @@ fn a_clicked_env_cell_shows_the_two_pixel_accent_ring(cx: &mut TestAppContext) {
                 cx.new(|_| H(t))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     for name in THEMES {
@@ -384,6 +388,7 @@ fn resting_hosts(
                 cx.new(|_| H(t))
             })
         })
+        .opened(cx)
         .unwrap();
     let (env, _h2) = cx
         .update(|cx| {
@@ -401,6 +406,7 @@ fn resting_hosts(
                 cx.new(|_| H(t))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, kv);
     frame(cx, env);

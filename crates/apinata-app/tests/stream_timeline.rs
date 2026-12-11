@@ -1,6 +1,7 @@
 //! A stream's Timeline shows the hops before its final response while the stream is open.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,6 +73,7 @@ fn a_redirected_stream_shows_its_masked_redirect_hop_before_it_ends(cx: &mut Tes
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     wait_real(cx, |cx| {

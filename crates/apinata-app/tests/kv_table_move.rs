@@ -1,6 +1,7 @@
 //! Moving key/value rows: the drag handle, the drop line, and Alt+Up and Alt+Down.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::kv_table::{KvEvent, KvRow, KvTable};
 use apinata_app::tabs::Side;
@@ -54,6 +55,7 @@ pub(crate) fn host(cx: &mut TestAppContext, rows: Vec<KvRow>) -> (AnyWindowHandl
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);

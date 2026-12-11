@@ -1,6 +1,7 @@
 //! The global section of the title bar's environment picker.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_picker::{NO_GLOBAL_ENVIRONMENT, global_option_id as option_id};
 use apinata_app::shell::Shell;
@@ -34,6 +35,7 @@ fn shell_with_globals(
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (col, globals, state, win, ws, shell)

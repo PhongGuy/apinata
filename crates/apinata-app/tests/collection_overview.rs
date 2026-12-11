@@ -2,6 +2,7 @@
 //! and Export actions.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
@@ -64,6 +65,7 @@ fn folder_editor(cx: &mut TestAppContext, s: &Started) -> (AnyWindowHandle, Enti
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Folder(ip("users")), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

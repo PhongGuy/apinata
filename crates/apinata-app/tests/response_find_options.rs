@@ -2,6 +2,7 @@
 //! the stepping, in the editor and in long-body rows.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_find::{FIND_HIT_CAP, find_selection};
 use apinata_app::body_view::{BodyView, SETTLE, Shown};
@@ -32,6 +33,7 @@ fn host_with(
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

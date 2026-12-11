@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::kv_table::{
     KvEvent, KvRow, KvTable, header_rows, headers_from, param_rows, params_from, var_rows,
@@ -108,6 +109,7 @@ fn host(cx: &mut TestAppContext, rows: Vec<KvRow>) -> (AnyWindowHandle, Entity<H
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

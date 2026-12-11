@@ -2,6 +2,7 @@
 //! icon, fills on hover, and sets its two sections and its actions apart in the open menu.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_picker::{
     ACTIONS_GROUP, COLLECTION_GROUP, ENV_SELECT_TIP, GLOBAL_GROUP, NO_GLOBAL_ENVIRONMENT,
@@ -53,6 +54,7 @@ fn bar_from(cx: &mut TestAppContext, prod: &str, globals: &[(&str, &str)]) -> Ba
                 cx.new(|cx| Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     Bar {

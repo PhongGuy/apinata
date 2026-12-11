@@ -1,6 +1,7 @@
 //! Moving environment variable rows: the drag handle and Alt+Up and Alt+Down.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_table::{EnvRow, EnvTableEvent, EnvVarTable};
 use apinata_app::tabs::Side;
@@ -64,6 +65,7 @@ fn host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Host>, Entity<EnvVa
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);

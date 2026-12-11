@@ -2,6 +2,7 @@
 //! top-right corner, so the body starts right under the response header.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_text::BodyKind;
 use apinata_app::body_view::BodyView;
@@ -43,6 +44,7 @@ fn show_body(
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

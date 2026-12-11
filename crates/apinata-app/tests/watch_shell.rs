@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -27,6 +28,7 @@ fn shell_on(
                 cx.new(|cx| Shell::new(shell_ws, window, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ws.update(cx, |w, cx| w.open(root.to_path_buf(), cx));
     cx.run_until_parked();

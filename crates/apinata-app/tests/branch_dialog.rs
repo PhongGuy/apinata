@@ -1,6 +1,7 @@
 //! The branch picker dialog over a clone of a local bare repository.
 
 use crate::git_support::{Sandbox, path_with, write};
+use crate::support::Opened as _;
 use crate::support::*;
 
 use apinata_app::branch_dialog;
@@ -53,6 +54,7 @@ fn rig(cx: &mut TestAppContext, sb: &Sandbox, prep: impl FnOnce(&Sandbox)) -> Ri
                 cx.new(|_| Blank)
             })
         })
+        .opened(cx)
         .unwrap();
     Rig { dir, ws, win }
 }

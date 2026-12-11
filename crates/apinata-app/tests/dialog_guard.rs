@@ -3,6 +3,7 @@
 //! save as you go keep what was typed when they close.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -108,6 +109,7 @@ fn globals(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Globals {
     cx.run_until_parked();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx
@@ -549,6 +551,7 @@ fn runtime_vars(cx: &mut TestAppContext) -> (AnyWindowHandle, RuntimeVars) {
     vars.set_text("id", "42");
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let v = vars.clone();
     cx.update_window(win, |_, w, cx| {

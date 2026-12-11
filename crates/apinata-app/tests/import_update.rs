@@ -1,6 +1,7 @@
 //! Updating an open collection from the Import dialog: the dialog only sends commands to the
 //! collection's actor, with a fake trash and the spec served from a local wiremock.
 
+use crate::support::Opened as _;
 use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
@@ -46,6 +47,7 @@ pub(crate) fn rig(cx: &mut TestAppContext) -> Rig {
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     Rig {

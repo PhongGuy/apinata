@@ -2,6 +2,7 @@
 //! the bar closed the key passes on to the ancestors.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -54,6 +55,7 @@ fn open(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     let view = host.read_with(cx, |h, _| h.body.clone());
     let r = Arc::new(RequestResult::from_parts(

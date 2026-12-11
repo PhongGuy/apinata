@@ -1,6 +1,7 @@
 //! The trusted-hosts settings: this collection's lists from the per-user trust file.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::ConfigSection;
 use apinata_app::tabs::TabKind;
@@ -42,6 +43,7 @@ fn view(cx: &mut TestAppContext, fx: &Fx) -> (AnyWindowHandle, Entity<TrustedHos
                 cx.new(|cx| TrustedHostsView::new(file, root, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

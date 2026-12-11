@@ -2,6 +2,7 @@
 //! measures what the user sees. Painted quads are read, not the style the code intended.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::theme::{HC_DARK, select_open_fill};
 use apinata_app::ui;
@@ -36,6 +37,7 @@ fn open_select(cx: &mut TestAppContext, theme: &str) -> AnyWindowHandle {
     support::use_theme(cx, theme);
     let (win, _view) = cx
         .update(|cx| open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Host)))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| {

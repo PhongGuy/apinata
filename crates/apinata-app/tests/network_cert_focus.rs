@@ -1,6 +1,7 @@
 //! Removing a client certificate row keeps focus in the Network tab, so the save key works.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
 use gpui_kit::test::TestWindowExt as _;
@@ -31,6 +32,7 @@ fn open_network(
                 cx.new(|cx| ConfigEditor::new(ws, path, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap()
     };
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Network, cx));

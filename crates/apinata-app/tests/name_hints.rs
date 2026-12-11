@@ -1,5 +1,6 @@
 //! Items that show the same name get the shortest part of their place that tells them apart.
 
+use crate::support::Opened as _;
 use crate::support::{self, *};
 
 use std::path::Path;
@@ -181,6 +182,7 @@ fn the_title_bar_and_switcher_tell_two_shop_collections_apart(cx: &mut TestAppCo
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(

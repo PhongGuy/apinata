@@ -1,6 +1,7 @@
 //! "Add to environment": the intent, the editor applying it, and the error block's button.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, EnvOp};
 use apinata_app::env_editor::EnvEditor;
@@ -201,6 +202,7 @@ fn pane_after_undefined(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, ws, root, state)

@@ -1,6 +1,7 @@
 //! The collection's Script trust settings: one labelled row, explained.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::script_settings::ScriptSettingsView;
 use gpui_kit::test::TestWindowExt as _;
@@ -19,6 +20,7 @@ fn view(cx: &mut TestAppContext, files: &tempfile::TempDir) -> AnyWindowHandle {
                 cx.new(|cx| ScriptSettingsView::new(file, root, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     win

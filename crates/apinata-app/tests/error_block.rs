@@ -1,6 +1,7 @@
 //! The error block's disclosure and Retry, and stale errors clearing on an edit.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::response_pane::{ErrorKind, ResponsePane};
@@ -44,6 +45,7 @@ fn details_open_on_demand_and_retry_is_offered(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let shown = view
@@ -143,6 +145,7 @@ fn the_pane_names_the_selected_environment(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let shown = view
@@ -260,6 +263,7 @@ fn a_run_result_opened_in_a_fresh_tab_names_the_selected_environment(cx: &mut Te
                 cx.new(|cx| apinata_app::tab_area::TabArea::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let tab = ws
         .update(cx, |w, cx| w.open_item(&root, ip("a.yml"), false, cx))
@@ -318,6 +322,7 @@ fn the_retry_outline_is_visible_in_both_themes(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
@@ -524,6 +529,7 @@ fn the_details_sit_in_an_outlined_box(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.click("response-error-details-toggle", cx))

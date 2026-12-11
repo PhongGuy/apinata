@@ -1,5 +1,6 @@
 //! The shared path display: home as "~", middle elision, and its three call sites.
 
+use crate::support::Opened as _;
 use crate::support::{self, *};
 
 use std::path::{Path, PathBuf};
@@ -110,6 +111,7 @@ fn shell(
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update(|cx| view.update(cx, |s, _| s.set_home(Some(home))));
     frame(cx, win);

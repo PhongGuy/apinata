@@ -423,11 +423,10 @@ mod tests {
             crate::theme::install(cx);
             cx.set_reduce_motion(true);
         });
-        let (win, _) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank))
-            })
-            .unwrap();
+        let open = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank))
+        });
+        let (win, _) = crate::app::opened(open, cx).unwrap();
         let opened = Arc::new(AtomicU64::new(0));
         let seen = Arc::clone(&opened);
         cx.update(|cx| {
@@ -500,16 +499,15 @@ mod tests {
     #[gpui_kit::test]
     fn closing_the_dialog_focuses_its_opener(cx: &mut TestAppContext) {
         window(cx);
-        let (win, form) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                    cx.new(|cx| Form {
-                        field: cx.focus_handle(),
-                        opener: cx.focus_handle(),
-                    })
+        let open = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| Form {
+                    field: cx.focus_handle(),
+                    opener: cx.focus_handle(),
                 })
             })
-            .unwrap();
+        });
+        let (win, form) = crate::app::opened(open, cx).unwrap();
         let (field, opener) = cx.update(|cx| {
             let f = form.read(cx);
             (f.field.clone(), f.opener.clone())

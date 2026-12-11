@@ -2,6 +2,7 @@
 //! folder, the collection opened, a report.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -43,6 +44,7 @@ fn shell(cx: &mut TestAppContext) -> (tempfile::TempDir, AnyWindowHandle, Entity
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (files, win, view)

@@ -1,6 +1,7 @@
 //! Creating, renaming, deleting and saving global environments from the app.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_picker::{
     EnvPicker, global_option_id as option_id, manage_global_environments,
@@ -247,6 +248,7 @@ fn the_editor_loads_rows_and_saves_them(cx: &mut TestAppContext) {
     );
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx
@@ -319,6 +321,7 @@ fn the_manage_row_opens_the_editor(cx: &mut TestAppContext) {
     let (_c, _g, _s, ws) = start(cx, &[("g.yml", "name: g\n")]);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let sel = cx
@@ -399,6 +402,7 @@ fn the_editor_reveals_a_stored_global_secret(cx: &mut TestAppContext) {
     store.set(&globals.secret_key("g", "tok"), "s3").unwrap();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx
@@ -473,6 +477,7 @@ fn open_editor(
 ) {
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx
@@ -665,6 +670,7 @@ fn the_manage_row_fits_the_menu(cx: &mut TestAppContext) {
                 cx.new(|cx| EnvPicker::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| {
@@ -748,6 +754,7 @@ fn the_menus_duplicate_copies_the_selected_global_environment(cx: &mut TestAppCo
     let (_c, g, _s, ws) = start(cx, &[("g.yml", body)]);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx
@@ -1281,6 +1288,7 @@ fn open_editor_unselected(
 ) {
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx
@@ -2038,6 +2046,7 @@ fn the_globals_picker_row_shows_the_dot(cx: &mut TestAppContext) {
                 cx.new(|cx| EnvPicker::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| {

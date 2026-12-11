@@ -1,6 +1,7 @@
 //! Opening a legacy collection: the conversion dialog, both targets and the failure alert.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::legacy_convert::{
     conversion_failure, failure_text, in_place_detail, offer_detail,
@@ -41,6 +42,7 @@ fn shell(cx: &mut TestAppContext) -> (tempfile::TempDir, AnyWindowHandle, Entity
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (files, win, view)

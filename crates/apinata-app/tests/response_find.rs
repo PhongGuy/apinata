@@ -1,6 +1,7 @@
 //! The response find bar counts, highlights and steps through matches.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_find::{find_matches, find_selection};
 use apinata_app::body_view::{BodyView, SETTLE, Shown};
@@ -30,6 +31,7 @@ fn host_with(
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {

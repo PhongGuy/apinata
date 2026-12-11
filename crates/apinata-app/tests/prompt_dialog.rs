@@ -1,6 +1,7 @@
 //! The "Input required" dialog: one pre-filled field per label, Continue and Cancel.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::prompt_vars::{PromptForm, PromptMemory, ask};
 use gpui_kit::component::WindowExt as _;
@@ -40,6 +41,7 @@ fn opened(cx: &mut TestAppContext) -> (AnyWindowHandle, Answers) {
                 cx.new(|_| Blank)
             })
         })
+        .opened(cx)
         .unwrap();
     let (labels, memory) = (labels(), remembered());
     let rx = cx
@@ -63,10 +65,11 @@ fn the_form_prefills_from_memory_and_answers_as_typed(cx: &mut TestAppContext) {
     let (labels, memory) = (labels(), remembered());
     let (win, form) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| PromptForm::new(&labels, &memory, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let values = form.read_with(cx, |f, cx| f.values(cx));
