@@ -36,6 +36,10 @@ pub struct CaptureSettings {
     pub max_entries: String,
     /// The most bytes recorded in all.
     pub max_bytes: String,
+    /// Whether HTTPS to `intercept_hosts` is decrypted with a CA made for this run.
+    pub intercept: bool,
+    /// The hosts to decrypt, separated by commas or spaces; ignored while `intercept` is off.
+    pub intercept_hosts: String,
 }
 
 impl Default for CaptureSettings {
@@ -49,6 +53,8 @@ impl Default for CaptureSettings {
             body_bytes: "1MiB".into(),
             max_entries: "5000".into(),
             max_bytes: "64MiB".into(),
+            intercept: false,
+            intercept_hosts: String::new(),
         }
     }
 }
@@ -62,8 +68,8 @@ struct Checked {
 
 impl CaptureSettings {
     /// Each field checked; an error starts with the field's label: "Listen address: ",
-    /// "Port: ", "Body limit: ", "Most exchanges: " or "Most bytes: ". A non-loopback address
-    /// without `allow_non_loopback` is refused here, before anything binds. A blank upstream is none.
+    /// "Port: ", "Body limit: ", "Most exchanges: ", "Most bytes: " or "Intercept hosts: ". A
+    /// non-loopback address without `allow_non_loopback` is refused here, before anything binds. A blank upstream is none.
     pub fn options(&self) -> Result<CaptureOptions, String> {
         self.check().map(|c| c.options)
     }
@@ -100,6 +106,25 @@ impl CaptureSettings {
         let upstream = self.upstream.trim();
         if !upstream.is_empty() {
             options = options.upstream(upstream);
+        }
+        // Decrypting needs the proxy to see CONNECT, so a reverse-proxy upstream rules it out.
+        if self.intercept {
+            let hosts: Vec<String> = self
+                .intercept_hosts
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if hosts.is_empty() {
+                return Err("Intercept hosts: list at least one host name to decrypt".into());
+            }
+            if !upstream.is_empty() {
+                return Err(
+                    "Intercept hosts: decrypting works only as a forward proxy; clear Upstream"
+                        .into(),
+                );
+            }
+            options = options.intercept(hosts);
         }
         Ok(Checked {
             options,

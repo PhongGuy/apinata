@@ -276,3 +276,50 @@ fn bad_settings_and_a_busy_port_fail_with_the_reason(cx: &mut TestAppContext) {
     };
     assert!(why.contains("cannot listen"), "{why}");
 }
+
+#[test]
+fn intercept_needs_hosts_and_a_forward_proxy() {
+    let mut s = CaptureSettings {
+        intercept: true,
+        ..CaptureSettings::default()
+    };
+    let err = s.options().unwrap_err();
+    assert!(err.starts_with("Intercept hosts: "), "{err}");
+    s.intercept_hosts = " a.test, b.test  c.test ,".into();
+    assert!(s.options().is_ok());
+    s.upstream = "http://127.0.0.1:9".into();
+    let err = s.options().unwrap_err();
+    assert!(
+        err.starts_with("Intercept hosts: ") && err.contains("Upstream"),
+        "{err}"
+    );
+    s.intercept = false;
+    assert!(s.options().is_ok(), "the hosts are ignored while off");
+}
+
+#[test]
+fn intercept_is_off_by_default() {
+    let s = CaptureSettings::default();
+    assert!(!s.intercept);
+    assert!(s.intercept_hosts.is_empty());
+}
+
+#[gpui_kit::test]
+fn a_bad_intercept_host_fails_the_start_with_cores_reason(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = captured_collection("http://127.0.0.1:9");
+    let (_state, m) = model(cx, &col);
+    m.update(cx, |m, cx| {
+        let mut s = m.settings().clone();
+        s.port = "0".into();
+        s.intercept = true;
+        s.intercept_hosts = "127.0.0.1".into();
+        m.set_settings(s, cx);
+        m.start(cx);
+    });
+    wait_real(cx, |cx| matches!(state(cx, &m), CaptureState::Failed(_)));
+    let CaptureState::Failed(why) = state(cx, &m) else {
+        unreachable!()
+    };
+    assert!(why.contains("127.0.0.1"), "{why}");
+}
