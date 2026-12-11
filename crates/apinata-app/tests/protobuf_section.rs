@@ -1,6 +1,7 @@
 //! The collection's Protobuf tab: proto files and import paths picked inside the collection.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
@@ -143,6 +144,7 @@ fn the_collection_settings_offer_protobuf_and_save_it(cx: &mut TestAppContext) {
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap()
     };
     let (_fw, folder) = open(cx, ConfigTarget::Folder(ip("users")));
@@ -232,6 +234,7 @@ fn refused_in_settings(
                 cx.new(|cx| ConfigEditor::new(ws2, root2, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Protobuf, cx));
     frame(cx, win);

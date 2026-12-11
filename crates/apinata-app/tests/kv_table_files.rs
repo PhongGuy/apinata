@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::kv_table::{
     KvColumns, KvEvent, KvRow, KvTable, PickFiles, file_rows, files_from, multipart_from,
@@ -111,7 +112,7 @@ fn host(
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| {
                     let table = cx.new(|cx| KvTable::new(w, cx));
                     table.update(cx, |t, cx| {
@@ -134,6 +135,7 @@ fn host(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

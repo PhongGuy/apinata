@@ -1,6 +1,7 @@
 //! Folder and collection settings edit their scripts and save what core saves.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
 use apinata_app::workspace::Workspace;
@@ -32,6 +33,7 @@ fn editor(
                 cx.new(|cx| ConfigEditor::new(ws, root, target, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);

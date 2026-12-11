@@ -1,6 +1,7 @@
 //! The read-only key-value view: headed columns, text and flag cells, and a hover delete.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -60,6 +61,7 @@ fn host(cx: &mut TestAppContext) -> AnyWindowHandle {
     support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Host)))
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     win
@@ -139,6 +141,7 @@ fn a_wrapped_value_keeps_its_name_on_the_first_line(cx: &mut TestAppContext) {
     support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Long)))
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, _| {
@@ -168,6 +171,7 @@ fn a_long_value_keeps_a_right_gutter(cx: &mut TestAppContext) {
     support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Long)))
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, _| {

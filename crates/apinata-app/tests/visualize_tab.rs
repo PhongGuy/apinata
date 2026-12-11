@@ -2,6 +2,7 @@
 //! through the HTML preview with the send's secrets masked.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -56,12 +57,14 @@ fn send_and_pane(
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     let result = finished(cx, &model);
     assert!(result.error.is_none(), "{:?}", result.error);
+    let pane_model = model.clone();
     let (win, pane) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                cx.new(|cx| ResponsePane::new(model.clone(), w, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                cx.new(|cx| ResponsePane::new(pane_model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (model, win, pane)
@@ -166,12 +169,14 @@ fn the_page_is_prepared_off_the_ui_thread(cx: &mut TestAppContext) {
     let model = sender(cx, &s.ws);
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     finished(cx, &model);
+    let pane_model = model.clone();
     let (win, pane) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                cx.new(|cx| ResponsePane::new(model.clone(), w, cx))
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                cx.new(|cx| ResponsePane::new(pane_model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     pane.update(cx, |p, cx| p.set_tab(ResponseTab::Visualize, cx));
     // Until the background job lands, the tab says it is preparing and has no page.

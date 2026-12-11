@@ -2,6 +2,7 @@
 //! result lines wrap inside the pane, and a script parse error reads as a sentence.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{ResponsePane, ResponseTab, assertion_line};
 use apinata_core::{Assertion, AssertionOutcome, Verdict};
@@ -124,6 +125,7 @@ fn tests_pane(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.simulate_window_resize(win, size(px(width), px(600.)));
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Tests, cx));

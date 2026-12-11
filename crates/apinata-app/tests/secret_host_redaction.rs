@@ -2,6 +2,7 @@
 //! response pane's error block and of the runner's row reasons.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -48,6 +49,7 @@ fn the_error_block_sentence_redacts_a_secret_host(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let error = view

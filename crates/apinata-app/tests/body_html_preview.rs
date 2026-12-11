@@ -2,6 +2,7 @@
 //! that open nothing and images that load only from data: URLs.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -38,6 +39,7 @@ fn host(cx: &mut TestAppContext, r: Arc<RequestResult>) -> (AnyWindowHandle, Ent
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| {
         view.update(cx, |v, cx| v.show(Some(r), w, cx))
@@ -247,7 +249,7 @@ fn show_images(
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
                 cx.new(|_| Shown {
                     markdown,
                     shown: true,
@@ -256,6 +258,7 @@ fn show_images(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     settle(cx, win);
     (view, win)

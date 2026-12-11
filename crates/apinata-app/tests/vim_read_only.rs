@@ -3,6 +3,7 @@
 //! follows it: Vim edits in Edit mode, only moves in View mode.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::BodyView;
 use apinata_app::editor_keys::{self, EditorKeys};
@@ -40,14 +41,16 @@ struct Ro {
 
 fn read_only(cx: &mut TestAppContext, text: &str) -> Ro {
     support::init(cx);
+    let text = text.to_string();
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                let editor = cx.new(|cx| EditorState::new(w, cx).default_value(text.to_string()));
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                let editor = cx.new(|cx| EditorState::new(w, cx).default_value(text));
                 let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
                 cx.new(|_| ReadOnly { editor, keys })
             })
         })
+        .opened(cx)
         .unwrap();
     let (editor, keys) = view.read_with(cx, |v, _| (v.editor.clone(), v.keys.clone()));
     cx.update_window(win, |_, w, cx| {
@@ -128,6 +131,7 @@ fn response(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<BodyView>) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let result = s.result.clone();
     cx.update_window(win, |_, w, cx| {

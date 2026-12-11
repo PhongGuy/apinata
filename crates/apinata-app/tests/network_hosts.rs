@@ -2,6 +2,7 @@
 //! timeline line a send through one shows.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, NoticeKind, Target};
 use apinata_app::network_section::{HostField, NetworkSection};
@@ -213,6 +214,7 @@ fn a_send_through_an_override_shows_it_on_the_timeline(cx: &mut TestAppContext) 
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let lines = pane.read_with(cx, |p, cx| p.hop_override_lines(cx));

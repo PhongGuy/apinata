@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::app::AppState;
 use apinata_app::body_view::BodyView;
@@ -121,6 +122,7 @@ fn start_applies_the_saved_zoom(cx: &mut TestAppContext) {
     };
     save_json(&paths.settings, &saved).unwrap();
     cx.update(|cx| apinata_app::app::start(&paths, Arc::new(MemoryStore::new()), Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert_eq!(theme_sizes(cx), (px(19.5), px(17.0625)));

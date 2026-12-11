@@ -1,6 +1,7 @@
 //! Opening a folder with `workspace.yml`: its collections, and its environments in the picker.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::Command;
 use apinata_app::env_picker::EnvPicker;
@@ -237,6 +238,7 @@ fn the_picker_lists_workspace_environments(cx: &mut TestAppContext) {
     let shared = s.ws.clone();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let sel = cx
         .update_window(win, |_, w, cx| cx.new(|cx| EnvPicker::new(shared, w, cx)))

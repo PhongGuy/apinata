@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::executor;
 use apinata_app::response_pane::{
@@ -44,6 +45,7 @@ fn the_tab_lists_the_hosts_cookies_and_deletes_one(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));
@@ -109,6 +111,7 @@ fn the_cookie_table_has_headed_columns(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));
@@ -160,6 +163,7 @@ fn cookie_pane(cx: &mut TestAppContext, set_cookie: &str) -> gpui_kit::Entity<Re
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view
@@ -203,6 +207,7 @@ fn cookie_flags_read_yes_or_no_and_delete_waits_for_hover(cx: &mut TestAppContex
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));
@@ -246,6 +251,7 @@ fn a_focused_cookie_delete_shows_without_hover(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));
@@ -295,6 +301,7 @@ fn guard_deleting_a_cookie_leaves_something_focused(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));
@@ -389,6 +396,7 @@ fn redirect_pane_to(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Cookies, cx));
@@ -514,6 +522,7 @@ fn a_response_without_cookies_says_so(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Cookies, cx));
@@ -564,10 +573,11 @@ fn secret_path_pane(
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| ResponsePane::new(model.clone(), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Cookies, cx));
@@ -883,6 +893,7 @@ fn a_script_cookie_row_reads_its_phase_script_with_its_verdict(cx: &mut TestAppC
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Cookies, cx));
@@ -943,6 +954,7 @@ fn a_failed_send_lists_its_script_cookies_under_the_error_without_values(cx: &mu
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(present(cx, win, "response-error"));
@@ -976,6 +988,7 @@ fn a_failed_send_without_script_cookies_shows_no_cookie_list(cx: &mut TestAppCon
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(present(cx, win, "response-error"));
@@ -1022,7 +1035,7 @@ fn boxed_cookies(
     let m = sent.model.clone();
     let (win, boxed) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 let pane = cx.new(|cx| ResponsePane::new(m, w, cx));
                 cx.new(|_| Boxed {
                     pane,
@@ -1030,6 +1043,7 @@ fn boxed_cookies(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     VisualTestContext::from_window(win, cx).simulate_resize(size(px(1280.), px(800.)));
@@ -1129,6 +1143,7 @@ fn jar_pane(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));

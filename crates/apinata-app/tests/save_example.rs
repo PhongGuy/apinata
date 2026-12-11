@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, TreeOp};
 use apinata_app::save_example::{
@@ -75,6 +76,7 @@ fn the_form_answers_trimmed_text_and_needs_a_name(cx: &mut TestAppContext) {
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(present(cx, win, "save-example-note"));
@@ -398,6 +400,7 @@ fn the_form_lists_the_secret_labels(cx: &mut TestAppContext) {
                 cx.new(|cx| SaveExampleForm::new("example", found, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(present(cx, win, "example-secrets"));
@@ -854,6 +857,7 @@ fn the_unchecked_finding_names_the_withheld_body(cx: &mut TestAppContext) {
                 cx.new(|cx| SaveExampleForm::new("example", check, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(present(cx, win, "example-unchecked"));
@@ -920,6 +924,7 @@ fn an_unchecked_reason_ending_in_a_period_is_not_doubled(cx: &mut TestAppContext
                 cx.new(|cx| SaveExampleForm::new("example", check, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let text = form.read_with(cx, |f, _| f.finding()).expect("a finding");
     assert!(text.contains("undefined variable. Saving"), "{text}");

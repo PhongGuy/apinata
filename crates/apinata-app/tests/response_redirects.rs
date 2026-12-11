@@ -1,6 +1,7 @@
 //! The redirect count beside the status and the note when the redirect limit ended a chain.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -25,6 +26,7 @@ fn pane(
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

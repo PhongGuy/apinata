@@ -63,8 +63,12 @@ fn main() {
                     }
                 };
                 notes.extend(arg_notes);
+                let started = cx.update(|cx| {
+                    start_with_trash(&paths, store, notes, Arc::new(SystemTrash::new()), cx)
+                });
+                let started = started.await;
                 cx.update(|cx| {
-                    match start_with_trash(&paths, store, notes, Arc::new(SystemTrash::new()), cx) {
+                    match started {
                         Ok((_, shell)) => {
                             let workspace = shell.read(cx).workspace().clone();
                             workspace.update(cx, |w, cx| {

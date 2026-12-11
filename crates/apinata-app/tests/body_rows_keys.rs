@@ -2,6 +2,7 @@
 //! page and home/end keys, kept in view, and followed by the value-actions button.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::sync::Arc;
 
@@ -37,6 +38,7 @@ fn open(cx: &mut TestAppContext, response: Response) -> (AnyWindowHandle, Entity
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     view.update(cx, |v, _| v.set_assert_offered(true));
     let r = Arc::new(RequestResult::from_parts(

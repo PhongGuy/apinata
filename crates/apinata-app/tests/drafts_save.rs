@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::save_draft::{self, SaveDraftForm};
@@ -60,6 +61,7 @@ fn the_form_answers_a_trimmed_name_and_the_chosen_folder(cx: &mut TestAppContext
                 cx.new(|cx| SaveDraftForm::new(folders, ip("users"), "Untitled request", w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert_eq!(form.read_with(cx, |f, cx| f.folder(cx)), ip("users"));

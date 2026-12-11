@@ -2,6 +2,7 @@
 //! value from the previous run.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -90,6 +91,7 @@ pub(crate) fn relaunch_with(
     let paths = Paths::in_dir(files.path());
     let (win, shell) = cx
         .update(|cx| apinata_app::app::start(&paths, store, Vec::new(), cx))
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

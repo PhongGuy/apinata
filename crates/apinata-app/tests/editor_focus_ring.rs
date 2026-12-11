@@ -2,6 +2,7 @@
 //! on every editor kind; an unfocused or disabled one shows none.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::focus_mode::{Modality, set};
 use apinata_app::theme;
@@ -150,6 +151,7 @@ fn the_kv_bulk_editor_rings_when_focused(cx: &mut TestAppContext) {
                 cx.new(|_| H(t))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| w.click("kv-bulk-toggle", cx))
@@ -224,6 +226,7 @@ fn the_response_body_editor_rings_when_focused(cx: &mut TestAppContext) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = sent.result.clone();
     cx.update_window(win, |_, w, cx| {
@@ -273,11 +276,12 @@ fn a_disabled_editor_gets_no_ring_and_an_enabled_one_does(cx: &mut TestAppContex
             support::init(cx);
             let (win, view) = cx
                 .update(|cx| {
-                    gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                    gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                         let state = cx.new(|cx| EditorState::new(w, cx));
                         cx.new(|_| Probe { state, disabled })
                     })
                 })
+                .opened(cx)
                 .unwrap();
             frame(cx, win);
             let state = view.read_with(cx, |p, _| p.state.clone());

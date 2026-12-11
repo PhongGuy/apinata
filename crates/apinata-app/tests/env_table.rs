@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_table::{
     EnvRow, EnvTableEvent, EnvVarTable, SECRET_HIDDEN, SECRET_UNSET, env_rows, env_vars_from,
@@ -56,6 +57,7 @@ fn host(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| w.render_frame(cx))

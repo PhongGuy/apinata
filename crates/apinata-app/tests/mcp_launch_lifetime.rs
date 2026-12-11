@@ -1,6 +1,7 @@
 //! What happens to a stdio session over its life: edits, forgetting approvals, tab close and quit.
 
 use crate::mcp_launch_connect::{answer, asked, connect, local, open_always, phase};
+use crate::support::Opened as _;
 use crate::support::*;
 
 use apinata_app::command::{Command, Edit, Target};
@@ -143,6 +144,7 @@ fn settings_window(
                 cx.new(|cx| ScriptSettingsView::new(trust, root, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)

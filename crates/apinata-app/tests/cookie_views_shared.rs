@@ -3,6 +3,7 @@
 //! eye, and a way from the view into the dialog filtered to the response's host.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::cookie_jar::{
     HTTP_ONLY_LABEL, HTTP_ONLY_TIP, SECURE_LABEL, SECURE_TIP, host_search, open_cookie_jar,
@@ -42,6 +43,7 @@ fn jar_view(cx: &mut TestAppContext) -> (Sent, AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     view.update(cx, |p, cx| jar_tab(p, ResponseTab::Cookies, cx));
     cx.run_until_parked();
@@ -60,6 +62,7 @@ fn dialog(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(|cx| cx.set_global(SharedExecutor(exec)));
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| open_cookie_jar(w, cx))
         .unwrap();

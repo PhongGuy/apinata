@@ -2,6 +2,7 @@
 //! menu's Duplicate, as the collection editor's list has them.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::env_editor::{ENV_SWATCH_NAMES, ENV_SWATCHES};
 use apinata_app::global_env_editor::{GlobalEnvEditor, open_global_env_editor};
@@ -43,6 +44,7 @@ fn opened(cx: &mut TestAppContext) -> Opened {
     cx.run_until_parked();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx

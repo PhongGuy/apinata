@@ -1,6 +1,7 @@
 //! Which cell the user is typing in, and the key context of the structured rows.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::assertions_section::AssertionsSection;
 use apinata_app::kv_table::{KvEvent, KvRow, KvTable};
@@ -65,6 +66,7 @@ fn host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Host>, Entity<KvTab
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     let table = host.read_with(cx, |h, _| h.table.clone());

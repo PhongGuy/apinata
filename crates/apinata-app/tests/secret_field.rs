@@ -2,6 +2,7 @@
 //! to a secret whose value is written only when the request is saved.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::auth_section::AuthScope;
 use apinata_app::command::{Command, Target};
@@ -390,6 +391,7 @@ fn open_network(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Net {
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Network, cx));
     frame(cx, win);
@@ -552,6 +554,7 @@ fn a_refused_network_move_leaves_the_draft_and_dotenv_alone(cx: &mut TestAppCont
                     cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Collection, w, cx))
                 })
             })
+            .opened(cx)
             .unwrap();
         ed.update(cx, |e, cx| e.set_section(ConfigSection::Network, cx));
         frame(cx, win);

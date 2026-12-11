@@ -1,6 +1,7 @@
 //! Controls that were click-only: each is a Tab stop and answers Enter and Space.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_view::BodyView;
 use apinata_app::console_dock::{ConsoleDock, DockTab};
@@ -143,6 +144,7 @@ fn kv_host(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Host>) {
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     cx.update_window(win, |_, w, cx| {
@@ -229,6 +231,7 @@ fn json_body(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<BodyView>) {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {
@@ -383,6 +386,7 @@ fn a_welcome_recent_collection_takes_tab_and_enter(cx: &mut TestAppContext) {
                 cx.new(|cx| apinata_app::shell::Shell::new(shared, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     assert!(
@@ -495,6 +499,7 @@ fn docs_panel(
                 cx.new(|cx| DocsPanel::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     panel.update(cx, |p, cx| p.set_url(url.into(), cx));
     seed_schema(cx, url);

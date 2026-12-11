@@ -2,6 +2,7 @@
 //! would store the collision is refused, in a collection environment and a global one.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Target};
 use apinata_app::env_table::{DUPLICATE_SECRET_NAME, DUPLICATE_SECRET_NAMES};
@@ -285,6 +286,7 @@ fn a_global_environment_refuses_two_secrets_of_one_name(cx: &mut TestAppContext)
     cx.run_until_parked();
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let shared = ws.clone();
     let editor = cx

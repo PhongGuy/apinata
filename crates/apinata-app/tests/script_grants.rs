@@ -3,6 +3,7 @@
 
 use crate::script_capabilities::{grant, scripted_collection};
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::script_gate::{
     GRANT_PARAGRAPH, Gate, GrantStep, grant_question, grant_step, trust_question,
@@ -392,6 +393,7 @@ fn a_run_without_send_shows_the_unreviewed_notice_without_the_settings_link(
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     wait_real(cx, |cx| shows(cx, &s, "script-grant-without"));

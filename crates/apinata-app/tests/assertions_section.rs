@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::assertions_section::{
     AssertionRow, AssertionsSection, OPERATORS, assertion_rows, assertions_from, is_unary,
@@ -495,6 +496,7 @@ fn the_heading_band_matches_the_key_value_tables(cx: &mut TestAppContext) {
                 table
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let height = |cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str| {

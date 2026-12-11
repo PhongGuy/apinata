@@ -1,6 +1,7 @@
 //! Opening an empty folder: the offer to create a collection there, and what stays refused.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::empty_folder::offer_detail;
 use apinata_app::model::CollectionModel;
@@ -35,6 +36,7 @@ fn shell(cx: &mut TestAppContext) -> (tempfile::TempDir, AnyWindowHandle, Entity
                 cx.new(|cx| Shell::new(ws, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (files, win, view)

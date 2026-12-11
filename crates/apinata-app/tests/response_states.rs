@@ -2,6 +2,7 @@
 //! still under reduced motion.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::ResponsePane;
 use apinata_app::response_pane::{ErrorKind, ErrorTone, ErrorView};
@@ -30,6 +31,7 @@ fn sending_shows_a_still_spinner_and_cancel_shows_retry(cx: &mut TestAppContext)
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     assert!(present(cx, win, "response-idle"));
     assert!(model.read_with(cx, |m, _| m.elapsed().is_none()));
@@ -101,6 +103,7 @@ fn a_cancel_mid_flight_is_neutral_and_has_no_tabs(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     model.update(cx, |m, cx| m.send(&root, ip("a.yml"), cx));
     wait_real(cx, |cx| served(cx, &server).len() == 1);
@@ -142,6 +145,7 @@ fn a_cancelled_done_result_is_neutral_and_has_no_tabs(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let shown = view
@@ -171,6 +175,7 @@ fn an_undefined_variable_offers_no_retry_and_no_tabs(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let shown = view

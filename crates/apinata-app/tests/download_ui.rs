@@ -1,5 +1,6 @@
 //! The Download full response button in a body's truncation notice.
 
+use crate::support::Opened as _;
 use crate::support::body_server::{Reply, pattern};
 use crate::support::*;
 use apinata_app::body_view::BodyView;
@@ -58,6 +59,7 @@ fn rig(cx: &mut TestAppContext, method: &str, reply: Reply) -> Rig {
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let (r, d) = (result.clone(), dl.clone());
     cx.update_window(win, |_, w, cx| {

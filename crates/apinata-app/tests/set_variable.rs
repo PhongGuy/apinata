@@ -1,6 +1,7 @@
 //! "Set as variable...": the name prefill, the targets, the writes and the dialog.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::body_node::{node_copies, prefill_name};
 use apinata_app::command::Command;
@@ -456,6 +457,7 @@ fn dialog(
     support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)))
+        .opened(cx)
         .unwrap();
     let (ws, root) = (ws.clone(), root.to_path_buf());
     let form = cx
@@ -543,10 +545,11 @@ fn the_response_pane_opens_the_dialog_when_the_body_asks(cx: &mut TestAppContext
     support::init(cx);
     let (win, pane) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| ResponsePane::new(model.clone(), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let body = pane.read_with(cx, |p, _| p.body().clone());

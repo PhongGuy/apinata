@@ -2,6 +2,7 @@
 //! indentation, Ctrl+Tab and Ctrl+Shift+Tab leave any of them, and a read-only one passes Tab on.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::collections::BTreeSet;
 
@@ -326,6 +327,7 @@ fn tab_reaches_the_collection_docs_editor(cx: &mut TestAppContext) {
                 cx.new(|cx| ConfigEditor::new(ws, root, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     view.update(cx, |v, cx| v.set_section(ConfigSection::Docs, cx));
@@ -382,6 +384,7 @@ fn the_kv_bulk_editor_is_reached_indents_and_is_left(cx: &mut TestAppContext) {
                 cx.new(|_| H(t))
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     cx.update_window(win, |_, w, cx| w.click("kv-bulk-toggle", cx))
@@ -408,6 +411,7 @@ fn response_editor(cx: &mut TestAppContext) -> (AnyWindowHandle, FocusHandle, Se
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = sent.result.clone();
     cx.update_window(win, |_, w, cx| {

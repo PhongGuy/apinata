@@ -1,6 +1,7 @@
 //! The JSON filter field replaces the body with the matches of a JSONPath expression.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ fn shown_with(
                 cx.new(|cx| BodyView::new(w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = s.result.clone();
     cx.update_window(win, |_, w, cx| {
@@ -567,6 +569,7 @@ mod parsed_once {
                     cx.new(|cx| BodyView::new(w, cx))
                 })
             })
+            .opened(cx)
             .unwrap();
         show(cx, win, &view, &first);
         assert_eq!(parses(cx, &view), 0, "no filter, no parse");

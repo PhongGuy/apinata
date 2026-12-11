@@ -2,6 +2,7 @@
 //! notice of how many bytes came, and the send still counts as failed.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::io::{Read as _, Write as _};
 
@@ -53,6 +54,7 @@ fn a_cut_body_keeps_the_head_with_a_notice_in_the_body(cx: &mut TestAppContext) 
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let shown = view

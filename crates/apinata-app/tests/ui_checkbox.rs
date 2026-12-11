@@ -1,6 +1,7 @@
 //! `ui::checkbox`: the kit control's behaviour with a neutral look.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -56,6 +57,7 @@ fn host(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.update_window(win, |_, w, cx| {
         let focus = view.read(cx).focus.clone();

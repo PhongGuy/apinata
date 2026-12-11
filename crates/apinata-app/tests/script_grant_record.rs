@@ -3,6 +3,7 @@
 
 use crate::script_capabilities::{grant, grant_code};
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::download_model::DownloadModel;
 use apinata_app::load_model::{LoadBound, LoadModel};
@@ -113,6 +114,7 @@ fn a_module_rewritten_mid_run_is_refused_and_noticed(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     let result = finished(cx, &model);
@@ -158,6 +160,7 @@ fn the_settings_link_shows_when_another_notice_joins_the_unreviewed_one(cx: &mut
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
     finished(cx, &model);

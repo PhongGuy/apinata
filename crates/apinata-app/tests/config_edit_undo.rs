@@ -1,6 +1,7 @@
 //! Undo and redo of the structured edits of a folder's or the collection's settings.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::command::{Command, Edit};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
@@ -32,10 +33,11 @@ fn rig(cx: &mut TestAppContext, target: ConfigTarget) -> Rig {
     let (ws2, r, t) = (ws.clone(), root.clone(), target.clone());
     let (win, ed) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| ConfigEditor::new(ws2.clone(), r.clone(), t.clone(), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     Rig {
@@ -333,10 +335,11 @@ fn undo_after_a_disk_reload_keeps_the_outside_change(cx: &mut TestAppContext) {
     let (ws2, root2, t) = (w.ws.clone(), w.root.clone(), target.clone());
     let (win, ed) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |win, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |win, cx| {
                 cx.new(|cx| ConfigEditor::new(ws2.clone(), root2.clone(), t.clone(), win, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let r = Rig {
         _col: col,
@@ -497,10 +500,11 @@ fn race_rig(
     let (ws2, r, t) = (ws.clone(), root.clone(), target.clone());
     let (win, ed) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| ConfigEditor::new(ws2.clone(), r.clone(), t.clone(), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let second = on_outside_h3(cx, &ws, &root, &target, after);
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Headers, cx));
@@ -803,10 +807,11 @@ impl ConfigRace {
         let (ws2, r, t) = (ws.clone(), root.clone(), self.target.clone());
         let (win, ed) = cx
             .update(|cx| {
-                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                     cx.new(|cx| ConfigEditor::new(ws2.clone(), r.clone(), t.clone(), w, cx))
                 })
             })
+            .opened(cx)
             .unwrap();
         *slot.borrow_mut() = Some((ed.clone(), win));
         ed.update(cx, |e, cx| e.set_section(self.section, cx));

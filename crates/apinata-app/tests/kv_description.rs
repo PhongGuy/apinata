@@ -1,6 +1,7 @@
 //! The description column: last, on for headers, params and form bodies, and written back.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
 use apinata_app::kv_table::{
@@ -128,7 +129,7 @@ fn host(
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| {
                     let table = cx.new(|cx| KvTable::new(w, cx));
                     table.update(cx, |t, cx| {
@@ -147,6 +148,7 @@ fn host(
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     frame(cx, win);
     (win, view)
@@ -231,6 +233,7 @@ fn collection_headers_have_the_column(cx: &mut TestAppContext) {
                 cx.new(|cx| ConfigEditor::new(ws2, root2, ConfigTarget::Collection, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     let columns = ed.read_with(cx, |e, cx| {

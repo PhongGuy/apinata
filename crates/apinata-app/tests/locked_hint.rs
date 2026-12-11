@@ -1,6 +1,7 @@
 //! A focused locked input shows a lock hint, stays reachable by Tab, and still copies.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::theme::{DARK, HC_DARK, HC_LIGHT, LIGHT};
 use apinata_app::ui;
@@ -37,7 +38,7 @@ fn host(cx: &mut TestAppContext, theme: &str, lock: bool) -> (AnyWindowHandle, E
     use_theme(cx, theme);
     let (win, view) = cx
         .update(|cx| {
-            open_window(WindowOptions::default(), cx, |w, cx| {
+            open_window(WindowOptions::default(), cx, move |w, cx| {
                 let before = cx.new(|cx| InputState::new(w, cx).default_value("before"));
                 let locked = cx.new(|cx| InputState::new(w, cx).default_value("locked-value"));
                 let after = cx.new(|cx| InputState::new(w, cx).default_value("after"));
@@ -49,6 +50,7 @@ fn host(cx: &mut TestAppContext, theme: &str, lock: bool) -> (AnyWindowHandle, E
                 })
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     frame(cx, win);
@@ -453,6 +455,7 @@ fn a_locked_textarea_draws_muted_text_until_focused_in_every_theme(cx: &mut Test
                     cx.new(|_| AreaHost { area })
                 })
             })
+            .opened(cx)
             .unwrap();
         cx.run_until_parked();
         frame(cx, win);
@@ -542,6 +545,7 @@ fn a_focused_locked_textarea_hides_its_caret_until_unlocked(cx: &mut TestAppCont
                     cx.new(|_| RingedAreaHost { area, lock: true })
                 })
             })
+            .opened(cx)
             .unwrap();
         cx.run_until_parked();
         frame(cx, win);

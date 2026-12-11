@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::response_pane::{ResponsePane, ResponseTab, assertion_line};
 use apinata_core::header_description;
@@ -16,6 +17,7 @@ fn pane(cx: &mut TestAppContext, s: &Sent) -> (AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, view)
@@ -178,6 +180,7 @@ fn idle_and_sending_have_their_own_placeholders(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     assert!(present(cx, win, "response-idle"));
     model.update(cx, |m, cx| m.send(&root, ip("a.yml"), cx));
@@ -608,6 +611,7 @@ fn the_idle_send_shows_its_key_with_focus_elsewhere(cx: &mut TestAppContext) {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     let hinted = cx
         .update_window(win, |_, w, cx| {

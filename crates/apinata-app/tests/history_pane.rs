@@ -1,6 +1,7 @@
 //! The response pane lists a request's kept sends and shows a picked one.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -272,10 +273,11 @@ fn a_pane_without_a_target_offers_no_history(cx: &mut TestAppContext) {
     support::init(cx);
     let (win, view) = cx
         .update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
                 cx.new(|cx| apinata_app::response_pane::ResponsePane::new(model.clone(), w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     assert!(view.read_with(cx, |p, _| p.history().is_empty()));

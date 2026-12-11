@@ -1,6 +1,7 @@
 //! Each hop's negotiated version in the response timeline and the console dock.
 
 use crate::support;
+use crate::support::Opened as _;
 
 use apinata_app::executor;
 use apinata_app::response_pane::{ResponsePane, ResponseTab};
@@ -20,6 +21,7 @@ fn pane(cx: &mut TestAppContext, s: &Sent) -> (AnyWindowHandle, Entity<ResponseP
                 cx.new(|cx| ResponsePane::new(model, w, cx))
             })
         })
+        .opened(cx)
         .unwrap();
     cx.run_until_parked();
     (win, view)
