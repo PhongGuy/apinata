@@ -458,11 +458,19 @@ async fn expire_after(
     accept.abort();
     // Abort only schedules the cancellation; give the runtime up to five seconds to drop the
     // listener, so `Expired` is reported with the port closed and unlisted.
+    let mut closed = false;
     for _ in 0..5000 {
         if accept.is_finished() {
+            closed = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    if !closed {
+        tracing::warn!(
+            port = shared.local.port(),
+            "capture expired but its listener has not closed; the port stays listed until stop"
+        );
     }
     (shared.events)(CaptureEvent::Expired);
 }

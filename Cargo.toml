@@ -30,6 +30,7 @@ ryu-js = "1"
 hdrhistogram = { version = "7.6.0", default-features = false }
 socket2 = "0.6"
 thiserror = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 similar = "2.7"
 regress = { version = "0.12", features = ["utf16"] }
 markdown = "=1.0.0"
