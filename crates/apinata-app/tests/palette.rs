@@ -563,3 +563,150 @@ fn the_tab_switcher_reopens_a_closed_tab_and_drops_it_from_the_stack(cx: &mut Te
     open_switcher(cx, &s);
     assert!(switcher_rows(cx, &s, "tab-switch-closed").is_empty());
 }
+
+use apinata_app::keymap::ToggleConsole;
+use apinata_app::palette::{RECENT_SECTION, split_recent};
+use apinata_app::session::{RECENT_COMMANDS_LIMIT, Session};
+use gpui_kit::component::IndexPath;
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn remember_command_puts_the_newest_first_without_duplicates() {
+    let mut s = Session::default();
+    s.remember_command("a.x");
+    s.remember_command("b.y");
+    s.remember_command("a.x");
+    assert_eq!(s.recent_commands, ids(&["a.x", "b.y"]));
+}
+
+#[test]
+fn remember_command_keeps_only_the_newest_few() {
+    let mut s = Session::default();
+    for i in 0..RECENT_COMMANDS_LIMIT + 2 {
+        s.remember_command(&format!("c.{i}"));
+    }
+    assert_eq!(s.recent_commands.len(), RECENT_COMMANDS_LIMIT);
+    let newest = format!("c.{}", RECENT_COMMANDS_LIMIT + 1);
+    assert_eq!(s.recent_commands[0], newest);
+}
+
+#[test]
+fn recent_commands_of_an_unknown_shape_load_empty() {
+    let s: Session = serde_json::from_str(r#"{"recent_commands": 3, "open": ["/c"]}"#)
+        .expect("the session loads");
+    assert!(s.recent_commands.is_empty());
+    assert_eq!(s.open, [std::path::Path::new("/c")]);
+}
+
+#[test]
+fn a_recent_command_leaves_its_home_group() {
+    let recent = ids(&[
+        "view.toggle_console",
+        "no.such_command",
+        "view.toggle_sidebar",
+    ]);
+    let (first, rest) = split_recent(palette_items(), &recent);
+    let firsts: Vec<&str> = first.iter().map(|e| e.id).collect();
+    assert_eq!(firsts, ["view.toggle_console", "view.toggle_sidebar"]);
+    assert!(rest.iter().all(|e| !firsts.contains(&e.id)));
+    assert_eq!(rest.len() + 2, palette_items().len());
+}
+
+fn confirm_query(cx: &mut TestAppContext, s: &Started, query: &str) {
+    open_palette(cx, s);
+    type_query(cx, s, query);
+    cx.simulate_keystrokes(s.win, "enter");
+    frame(cx, s.win);
+}
+
+fn recent_commands(cx: &mut TestAppContext, s: &Started) -> Vec<String> {
+    s.ws.read_with(cx, |w, cx| {
+        w.session().read(cx).get().recent_commands.clone()
+    })
+}
+
+// Whether the key hint of `action`'s row sits inside the Recently used row `row`.
+fn in_recent_row(cx: &mut TestAppContext, s: &Started, row: usize, action: &dyn Action) -> bool {
+    let ix = ix_of(action);
+    cx.update_window(s.win, |_, w, _| {
+        let palette = w.within("command-palette");
+        let Some(row) = palette.try_find(IndexPath::new(row).section(RECENT_SECTION)) else {
+            return false;
+        };
+        let (row, hint) = (row.bounds(), palette.find(("palette-kbd", ix)).bounds());
+        row.top() <= hint.top() && hint.bottom() <= row.bottom()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn confirmed_commands_lead_the_palette_newest_first(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    confirm_query(cx, &s, "toggle sidebar");
+    confirm_query(cx, &s, "toggle console");
+    assert_eq!(
+        recent_commands(cx, &s),
+        ids(&["view.toggle_console", "view.toggle_sidebar"])
+    );
+    open_palette(cx, &s);
+    assert!(in_recent_row(cx, &s, 0, &ToggleConsole), "console first");
+    assert!(in_recent_row(cx, &s, 1, &ToggleSidebar), "sidebar second");
+}
+
+// The kit keeps model order, so a recent match comes before every other match of the query.
+#[gpui_kit::test]
+fn a_recent_command_comes_first_among_matches(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    confirm_query(cx, &s, "toggle console");
+    open_palette(cx, &s);
+    type_query(cx, &s, "toggle");
+    let (console, sidebar) = (ix_of(&ToggleConsole), ix_of(&ToggleSidebar));
+    cx.update_window(s.win, |_, w, _| {
+        let palette = w.within("command-palette");
+        let top = |ix: usize| palette.find(("palette-kbd", ix)).bounds().top();
+        assert!(top(console) < top(sidebar), "the recent console row leads");
+    })
+    .unwrap();
+}
+
+// The list is saved in session.json, so a fresh start shows it.
+#[gpui_kit::test]
+fn recent_commands_survive_a_restart(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started_with_saved_session(cx, &col, |session| {
+        session.recent_commands = ids(&["view.toggle_sidebar"]);
+    });
+    open_palette(cx, &s);
+    assert!(in_recent_row(cx, &s, 0, &ToggleSidebar));
+}
+
+// A recent command with nothing to do now is not shown, yet stays remembered.
+#[gpui_kit::test]
+fn a_recent_command_that_does_not_apply_is_hidden(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started_with_saved_session(cx, &col, |session| {
+        session.recent_commands = ids(&["tabs.close", "view.toggle_sidebar"]);
+    });
+    open_palette(cx, &s);
+    assert!(
+        in_recent_row(cx, &s, 0, &ToggleSidebar),
+        "Close tab is skipped"
+    );
+    let second = cx
+        .update_window(s.win, |_, w, _| {
+            (w.within("command-palette"))
+                .try_find(IndexPath::new(1).section(RECENT_SECTION))
+                .is_some()
+        })
+        .unwrap();
+    assert!(!second, "no tab is open, so Close tab is not listed");
+    assert_eq!(
+        recent_commands(cx, &s),
+        ids(&["tabs.close", "view.toggle_sidebar"])
+    );
+}
