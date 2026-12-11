@@ -98,9 +98,10 @@ fn a_rows_context_menu_opens_with_accessibility_active() {
         Application::with_platform(platform.clone()).with_assets(apinata_app::icons::AppAssets);
     app.run(move |cx| {
         Apinata.init(cx);
-        open_app(&data_dir, &[root], false, cx).expect("the app opens");
+        let opened = open_app(&data_dir, &[root], false, cx);
         let body_cx = cx.to_async();
         cx.spawn(async move |cx| {
+            opened.await.expect("the app opens");
             done.send(right_click_row(platform, body_cx).await).ok();
             cx.update(|cx| cx.quit());
         })
