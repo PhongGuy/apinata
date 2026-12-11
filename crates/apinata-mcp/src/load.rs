@@ -133,7 +133,7 @@ impl LoadArgs {
             limits = limits.max_error_rate(pct / 100.0);
         }
         if let Some(rps) = self.min_rps {
-            if rps <= 0.0 {
+            if !(rps.is_finite() && rps > 0.0) {
                 return Err("`min_rps` must be above 0".to_owned());
             }
             limits = limits.min_rps(rps);
