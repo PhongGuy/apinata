@@ -164,7 +164,10 @@ impl<O: PartOwner, I: PartialEq> Slot<O, I> {
             .size
             .get()
             .map(|s| Part::<O>::extent(part.by_content, s));
+        // A reused frame leaves the part's nodes out of the accessibility tree, so while
+        // assistive technology is connected the part is drawn by content every frame.
         let reuse = took.is_some()
+            && !window.is_a11y_active()
             && self.seen.as_ref() == Some(&seen)
             && self.styled.is_none_or(|styled| Some(styled) == took);
         self.seen = Some(seen);
