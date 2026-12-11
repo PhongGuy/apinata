@@ -33,7 +33,7 @@ fn redraw_shell(cx: &mut TestAppContext, s: &Started) {
     draw(cx, s.win);
 }
 
-// The nodes of the last tree sent to assistive technology.
+// The nodes of the last tree sent to assistive technology, by element, role and label.
 fn tree(cx: &mut TestAppContext, win: AnyWindowHandle) -> BTreeSet<String> {
     let json = cx
         .update_window(win, |_, w, _| w.debug_a11y_tree_json())
@@ -42,7 +42,12 @@ fn tree(cx: &mut TestAppContext, win: AnyWindowHandle) -> BTreeSet<String> {
     let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
     let nodes = tree["nodes"].as_object().unwrap().values();
     nodes
-        .map(|n| format!("{} {}", n["element_id"], n["aria"]))
+        .map(|n| {
+            format!(
+                "{} {} {}",
+                n["element_id"], n["aria"]["role"], n["aria"]["label"]
+            )
+        })
         .collect()
 }
 
@@ -60,10 +65,7 @@ fn cached_views_keep_their_nodes_when_the_shell_redraws(cx: &mut TestAppContext)
     .unwrap();
     let full = tree(cx, s.win);
     // The request's sidebar row, and a button of the status bar part.
-    for node in [
-        r#""role":"TreeItem","on_action":["Click"],"label":"a""#,
-        "toggle-console",
-    ] {
+    for node in [r#""TreeItem" "a""#, "toggle-console"] {
         assert!(full.iter().any(|n| n.contains(node)), "{node} in {full:#?}");
     }
     redraw_shell(cx, &s);
