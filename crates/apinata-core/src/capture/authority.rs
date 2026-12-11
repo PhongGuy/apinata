@@ -37,7 +37,11 @@ impl Authority {
     /// Generates the P-256 CA (CA:TRUE pathlen 0, keyCertSign only, critical NameConstraints
     /// permitting each of `hosts` as dNSName and excluding 0.0.0.0/0 and ::/0, valid from
     /// `now` - 1 h for exactly 24 h) and the shared P-256 leaf key. `hosts` are already normalised.
+    /// An empty `hosts` is refused: without permitted subtrees the CA would be unconstrained.
     pub(crate) fn new(hosts: &[String], now: OffsetDateTime) -> Result<Authority, String> {
+        if hosts.is_empty() {
+            return Err("could not create the capture CA: no host to intercept".into());
+        }
         let failed = |e: rcgen::Error| format!("could not create the capture CA: {e}");
         // Start an hour back so a client clock running slightly behind still accepts the chain.
         let not_before =
@@ -347,6 +351,15 @@ mod tests {
             verify(&unlisted, "b.test").is_err(),
             "outside the permitted subtree"
         );
+    }
+
+    // rcgen writes no permittedSubtrees for an empty list, which would leave the CA unconstrained.
+    #[test]
+    fn an_empty_host_list_is_refused() {
+        let err = Authority::new(&[], time::OffsetDateTime::now_utc())
+            .err()
+            .expect("no CA without hosts");
+        assert!(err.contains("no host"), "{err}");
     }
 
     #[test]

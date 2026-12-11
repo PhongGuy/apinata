@@ -77,6 +77,18 @@ pub(crate) struct Reverse {
     pub(crate) origin: String,
 }
 
+/// HTTPS interception state: the listed hosts, the per-capture CA, and when its keys go.
+pub(crate) struct Intercept {
+    /// Normalised and deduplicated.
+    pub(crate) hosts: Vec<String>,
+    pub(crate) authority: super::authority::Authority,
+    /// Construction plus 22 hours; the keys are dropped then even if the capture still runs.
+    pub(crate) stop_at: Instant,
+}
+
+/// How long the CA keys may live, inside the 24-hour validity of the certificates they sign.
+pub(crate) const INTERCEPT_WINDOW: Duration = Duration::from_secs(22 * 3600);
+
 /// Everything a connection needs, shared across tasks.
 pub(crate) struct Shared {
     pub(crate) local: SocketAddr,
@@ -92,10 +104,13 @@ pub(crate) struct Shared {
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
     /// The listing of the bound port as a capture listener; whichever ends the capture takes it.
     pub(crate) registration: std::sync::Mutex<Option<crate::capture::Registration>>,
+    /// Set when the intercept list is non-empty; `None` keeps every tunnel blind.
+    pub(crate) intercept: Option<Intercept>,
 }
 
 impl Shared {
-    /// Parses the reverse upstream, if any, and builds a TLS client only for an https one.
+    /// Parses the reverse upstream and the intercept list, makes the CA when intercepting, and
+    /// builds a TLS client for an https upstream or for interception.
     pub(crate) fn new(
         options: &CaptureOptions,
         local: SocketAddr,
@@ -111,9 +126,24 @@ impl Shared {
             .as_deref()
             .map(|hosts| approved_hosts(hosts, reverse.as_ref()))
             .transpose()?;
+        let hosts = intercept_hosts(&options.intercept, options.upstream.is_some())?;
+        let intercept = if hosts.is_empty() {
+            None
+        } else {
+            let authority =
+                super::authority::Authority::new(&hosts, time::OffsetDateTime::now_utc())
+                    .map_err(CaptureError::Intercept)?;
+            Some(Intercept {
+                hosts,
+                authority,
+                stop_at: Instant::now() + INTERCEPT_WINDOW,
+            })
+        };
         let client = match &reverse {
             Some(r) if r.https => Upstream::tls(options.insecure)
                 .map_err(|e| CaptureError::BadUpstream(format!("cannot set up TLS: {e}")))?,
+            _ if intercept.is_some() => Upstream::tls(options.insecure)
+                .map_err(|e| CaptureError::Intercept(format!("cannot set up TLS: {e}")))?,
             _ => Upstream::plain(),
         };
         let recorder = Arc::new(Recorder::new(
@@ -133,7 +163,15 @@ impl Shared {
             allow_hosts,
             tunnels: std::sync::Mutex::new(JoinSet::new()),
             registration: std::sync::Mutex::new(None),
+            intercept,
         })
+    }
+
+    /// Drops the CA keys when intercepting; the public PEM and pin stay readable.
+    pub(crate) fn retire_intercept(&self) {
+        if let Some(intercept) = &self.intercept {
+            intercept.authority.retire();
+        }
     }
 
     /// Unlists the bound port, once, whether `stop` or a drop gets here first.
@@ -178,6 +216,33 @@ fn approved_hosts(
         )));
     }
     Ok(list)
+}
+
+/// Normalised intercept hosts, or `CaptureError::Intercept` naming the bad entry. Only DNS
+/// names pass: an IP literal, a port, a path or a wildcard is refused, as is any list given
+/// together with a reverse `upstream`. Duplicates are dropped.
+pub(crate) fn intercept_hosts(
+    entries: &[String],
+    upstream: bool,
+) -> Result<Vec<String>, CaptureError> {
+    if upstream && !entries.is_empty() {
+        return Err(CaptureError::Intercept(
+            "interception works only as a forward proxy; drop the upstream".into(),
+        ));
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for entry in entries {
+        let host = crate::trust::normalize_bare_host(entry)
+            .filter(|h| h.parse::<std::net::IpAddr>().is_err())
+            .filter(|h| !h.contains([':', '/', '[']))
+            .ok_or_else(|| {
+                CaptureError::Intercept(format!("{entry:?} is not a DNS host name to intercept"))
+            })?;
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
 }
 
 /// Whether `host` (bracketless, as a target carries it) normalises to an entry of `list`.
@@ -470,10 +535,76 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for IdleIo<I> {
 mod tests {
     use super::*;
     use crate::capture::testkit::kit;
+    use crate::capture::upstream::UpstreamError;
     use crate::capture::{CaptureEvent, CaptureOptions};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn intercepting_gives_forward_mode_a_tls_client() {
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let plain = kit(CaptureOptions::new(), |_| {});
+        let err = plain
+            .shared
+            .client
+            .connect(&[dead], Some("a.test"))
+            .await
+            .err()
+            .expect("no TLS");
+        assert!(matches!(err, UpstreamError::Tls(_)), "{err:?}");
+        let tls = kit(
+            CaptureOptions::new().intercept(vec!["a.test".into()]),
+            |_| {},
+        );
+        let err = tls
+            .shared
+            .client
+            .connect(&[dead], Some("a.test"))
+            .await
+            .err()
+            .expect("dead");
+        assert!(
+            matches!(err, UpstreamError::Connect(_)),
+            "TLS is configured: {err:?}"
+        );
+        let err = tls
+            .shared
+            .client
+            .connect(&[dead], None)
+            .await
+            .err()
+            .expect("dead");
+        assert!(
+            matches!(err, UpstreamError::Connect(_)),
+            "plain http still dials: {err:?}"
+        );
+    }
+
+    #[test]
+    fn interception_stops_22_hours_after_the_start() {
+        let tuned = kit(
+            CaptureOptions::new().intercept(vec!["A.test".into(), "a.test".into()]),
+            |_| {},
+        );
+        let intercept = tuned.shared.intercept.as_ref().expect("intercepting");
+        assert_eq!(intercept.hosts, ["a.test"], "normalised and deduplicated");
+        let left = intercept.stop_at - Instant::now();
+        assert!(left <= Duration::from_secs(22 * 3600), "{left:?}");
+        assert!(left > Duration::from_secs(22 * 3600 - 60), "{left:?}");
+        assert!(
+            kit(CaptureOptions::new(), |_| {})
+                .shared
+                .intercept
+                .is_none(),
+            "no list, no intercept"
+        );
+    }
 
     const ORIGIN_FORM: &str = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 

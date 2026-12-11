@@ -75,6 +75,7 @@ pub struct CaptureOptions {
     autosave: Option<PathBuf>,
     allow_hosts: Option<Vec<String>>,
     time_limit: Option<Duration>,
+    intercept: Vec<String>,
 }
 
 impl Default for CaptureOptions {
@@ -99,6 +100,7 @@ impl CaptureOptions {
             autosave: None,
             allow_hosts: None,
             time_limit: None,
+            intercept: Vec::new(),
         }
     }
 
@@ -168,6 +170,14 @@ impl CaptureOptions {
     /// Stop by itself after `limit`, clamped to 1 s ..= [`MAX_CAPTURE_TIME`].
     pub fn time_limit(mut self, limit: Duration) -> Self {
         self.time_limit = Some(limit.clamp(Duration::from_secs(1), MAX_CAPTURE_TIME));
+        self
+    }
+
+    /// Hosts whose CONNECT tunnels are decrypted and recorded: DNS names only, without
+    /// scheme, port, path or wildcard; matched case-insensitively, any port.
+    /// Empty (the default) keeps every tunnel blind. Forward mode only.
+    pub fn intercept(mut self, hosts: Vec<String>) -> Self {
+        self.intercept = hosts;
         self
     }
 }
@@ -249,6 +259,9 @@ pub enum CaptureError {
     /// The HAR file could not be written.
     #[error("{0}")]
     Write(String),
+    /// The intercept list is malformed, was given with `upstream`, or the CA could not be made.
+    #[error("{0}")]
+    Intercept(String),
 }
 
 /// A running proxy. Dropping it stops the proxy.
@@ -258,6 +271,7 @@ pub struct CaptureHandle {
     task: Option<tokio::task::JoinHandle<()>>,
     autosave: Option<tokio::task::JoinHandle<()>>,
     timer: Option<tokio::task::JoinHandle<()>>,
+    retirer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl CaptureHandle {
@@ -274,6 +288,23 @@ impl CaptureHandle {
     /// The same exchanges as one HAR document, the text `write_har` writes.
     pub fn har(&self) -> String {
         self.shared.recorder.har()
+    }
+
+    /// The per-capture CA certificate as PEM; `None` when nothing is intercepted.
+    pub fn ca_pem(&self) -> Option<String> {
+        self.shared
+            .intercept
+            .as_ref()
+            .map(|i| i.authority.ca_pem().to_owned())
+    }
+
+    /// Base64 SHA-256 of the shared leaf key's SubjectPublicKeyInfo, for Chromium's
+    /// `--ignore-certificate-errors-spki-list`; `None` when nothing is intercepted.
+    pub fn spki_pin(&self) -> Option<String> {
+        self.shared
+            .intercept
+            .as_ref()
+            .map(|i| i.authority.spki_pin().to_owned())
     }
 
     /// Writes every recorded exchange (never tunnels or refusals) as one HAR through
@@ -297,7 +328,12 @@ impl CaptureHandle {
 
     /// Aborts the timer, the tunnels, the autosave and the accept task, waits for the timer and
     /// the accept task to end, and only then unlists the port, so it is never unlisted while open.
+    /// The CA keys are dropped first.
     async fn halt(&mut self) {
+        self.shared.retire_intercept();
+        if let Some(retirer) = self.retirer.take() {
+            retirer.abort();
+        }
         if let Some(timer) = self.timer.take() {
             timer.abort();
             let _ = timer.await;
@@ -316,6 +352,10 @@ impl CaptureHandle {
 
 impl Drop for CaptureHandle {
     fn drop(&mut self) {
+        self.shared.retire_intercept();
+        if let Some(retirer) = self.retirer.take() {
+            retirer.abort();
+        }
         if let Some(timer) = self.timer.take() {
             timer.abort();
         }
@@ -332,7 +372,8 @@ impl Drop for CaptureHandle {
 
 /// Binds the listener and starts proxying; `on_event` hears every [`CaptureEvent`].
 ///
-/// The loopback guard runs before anything else. Fails with [`CaptureError::NonLoopbackBind`],
+/// The loopback guard runs before anything else, and the intercept list is checked before the
+/// bind. Fails with [`CaptureError::NonLoopbackBind`], [`CaptureError::Intercept`],
 /// [`CaptureError::Bind`], [`CaptureError::BadUpstream`] or [`CaptureError::BadHosts`].
 pub async fn start(
     options: CaptureOptions,
@@ -341,6 +382,7 @@ pub async fn start(
     if !options.allow_non_loopback && !crate::trust::is_loopback(options.ip) {
         return Err(CaptureError::NonLoopbackBind);
     }
+    server::intercept_hosts(&options.intercept, options.upstream.is_some())?;
     let want = SocketAddr::new(options.ip, options.port);
     let listener = tokio::net::TcpListener::bind(want)
         .await
@@ -370,12 +412,22 @@ pub async fn start(
             autosave.as_ref().map(|save| save.abort_handle()),
         ))
     });
+    // Drop the CA keys when the intercept window closes, even if no CONNECT ever arrives.
+    let retirer = shared.intercept.as_ref().map(|intercept| {
+        let stop_at = intercept.stop_at;
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(stop_at).await;
+            shared.retire_intercept();
+        })
+    });
     Ok(CaptureHandle {
         addr,
         shared,
         task: Some(task),
         autosave,
         timer,
+        retirer,
     })
 }
 
@@ -389,6 +441,7 @@ async fn expire_after(
     autosave: Option<tokio::task::AbortHandle>,
 ) {
     tokio::time::sleep(limit).await;
+    shared.retire_intercept();
     shared.abort_tunnels();
     if let Some(save) = autosave {
         save.abort();
@@ -441,5 +494,60 @@ mod limit_tests {
             Some(Duration::from_secs(1))
         );
         assert_eq!(CaptureOptions::new().time_limit, None);
+    }
+}
+
+#[cfg(test)]
+mod intercept_tests {
+    use super::*;
+
+    fn retired(shared: &server::Shared) -> bool {
+        shared
+            .intercept
+            .as_ref()
+            .expect("intercepting")
+            .authority
+            .is_retired()
+    }
+
+    async fn intercepting() -> CaptureHandle {
+        let options = CaptureOptions::new()
+            .port(0)
+            .intercept(vec!["a.test".into()]);
+        start(options, |_| {}).await.expect("starts")
+    }
+
+    #[tokio::test]
+    async fn stop_and_drop_drop_the_keys() {
+        let handle = intercepting().await;
+        let shared = Arc::clone(&handle.shared);
+        assert!(!retired(&shared), "live while running");
+        handle.stop().await;
+        assert!(retired(&shared), "stop drops the keys");
+        let handle = intercepting().await;
+        let shared = Arc::clone(&handle.shared);
+        drop(handle);
+        assert!(retired(&shared), "drop drops the keys");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_keys_go_22_hours_after_the_start_without_any_connect() {
+        let handle = intercepting().await;
+        tokio::time::sleep(Duration::from_secs(22 * 3600 - 60)).await;
+        assert!(!retired(&handle.shared), "live inside the window");
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert!(retired(&handle.shared), "dropped once the window closes");
+        assert!(handle.ca_pem().is_some(), "the public PEM stays readable");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_capture_drops_the_keys() {
+        let options = CaptureOptions::new()
+            .port(0)
+            .intercept(vec!["a.test".into()])
+            .time_limit(Duration::from_secs(5));
+        let handle = start(options, |_| {}).await.expect("starts");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(retired(&handle.shared), "expiry drops the keys");
     }
 }
