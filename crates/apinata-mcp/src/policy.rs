@@ -277,6 +277,14 @@ impl HostTrust {
         inbox.request_capture(&store, &self.root, req)
     }
 
+    /// Whether any of `hosts` is denied for the served collection, after re-reading the trust
+    /// file so a denial made since an approval counts.
+    pub(crate) fn denies_any(&self, hosts: &[String]) -> bool {
+        self.refresh();
+        let store = self.store.read().unwrap_or_else(|e| e.into_inner());
+        hosts.iter().any(|h| store.is_denied(&self.root, h))
+    }
+
     fn filed_hosts(&self) -> MutexGuard<'_, HashSet<String>> {
         self.filed.lock().unwrap_or_else(|e| e.into_inner())
     }

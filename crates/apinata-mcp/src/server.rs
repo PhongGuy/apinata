@@ -926,6 +926,10 @@ impl ApinataServer {
         secrets.add_values(ctx.secret_values());
         self.remember(&secrets);
 
+        // A host denied since the approval wins: the grant is left untaken to expire on its own.
+        if self.trust.denies_any(&req.hosts) {
+            return Err(capture::CAPTURE_DENIED.to_owned());
+        }
         // Only a grant for an entry this server filed, matching these exact arguments, starts a
         // capture, and taking it deletes it, so one approval starts one capture.
         let root = self.options.root();
@@ -974,7 +978,12 @@ impl ApinataServer {
             }
         })
         .await
-        .map_err(|e| format!("{e}; no capture was started"))?;
+        .map_err(|e| {
+            format!(
+                "{e}; no capture was started, and its approval was used, so a new approval \
+                 is needed"
+            )
+        })?;
         let proxy = format!("http://{}", handle.addr());
         let started = CaptureStarted {
             how_to_use: capture::how_to_use(&proxy, req.upstream.is_some()),

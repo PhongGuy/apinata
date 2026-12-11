@@ -148,3 +148,29 @@ async fn a_userinfo_upstream_is_refused_as_invalid() {
     assert!(message.contains("without a user name"), "{message}");
     assert!(server.inbox().pending_captures().expect("inbox").is_empty());
 }
+
+#[tokio::test]
+async fn a_deny_after_approval_wins_over_the_grant() {
+    let server = served().await;
+    let up = upstream().await;
+    server.err("capture_start", args(&up)).await;
+    approve(&server);
+    server.deny("127.0.0.1");
+    let message = server.err("capture_start", args(&up)).await;
+    assert!(message.contains("denied"), "{message}");
+}
+
+#[tokio::test]
+async fn a_failed_start_after_the_grant_asks_for_a_new_approval() {
+    let server = served().await;
+    let up = upstream().await;
+    // The port is not part of the approval, so a taken one fails only after the grant is used.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut busy = args(&up);
+    busy["port"] = json!(port);
+    server.err("capture_start", busy.clone()).await;
+    approve(&server);
+    let message = server.err("capture_start", busy).await;
+    assert!(message.contains("new approval"), "{message}");
+}
