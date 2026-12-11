@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hyper::body::Incoming;
+use hyper::header::HOST;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -21,7 +22,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use url::{Host, Url};
 
-use super::forward::{self, Target};
+use super::forward::{self, Misfit, Origin, Target};
 use super::guard::is_local_client;
 use super::record::Recorder;
 use super::tunnel;
@@ -77,6 +78,18 @@ pub(crate) struct Reverse {
     pub(crate) origin: String,
 }
 
+/// HTTPS interception state: the listed hosts, the per-capture CA, and when its keys go.
+pub(crate) struct Intercept {
+    /// Normalised and deduplicated.
+    pub(crate) hosts: Vec<String>,
+    pub(crate) authority: super::authority::Authority,
+    /// Construction plus 22 hours; the keys are dropped then even if the capture still runs.
+    pub(crate) stop_at: Instant,
+}
+
+/// How long the CA keys may live, inside the 24-hour validity of the certificates they sign.
+pub(crate) const INTERCEPT_WINDOW: Duration = Duration::from_secs(22 * 3600);
+
 /// Everything a connection needs, shared across tasks.
 pub(crate) struct Shared {
     pub(crate) local: SocketAddr,
@@ -92,10 +105,13 @@ pub(crate) struct Shared {
     pub(crate) tunnels: std::sync::Mutex<JoinSet<()>>,
     /// The listing of the bound port as a capture listener; whichever ends the capture takes it.
     pub(crate) registration: std::sync::Mutex<Option<crate::capture::Registration>>,
+    /// Set when the intercept list is non-empty; `None` keeps every tunnel blind.
+    pub(crate) intercept: Option<Intercept>,
 }
 
 impl Shared {
-    /// Parses the reverse upstream, if any, and builds a TLS client only for an https one.
+    /// Parses the reverse upstream and the intercept list, makes the CA when intercepting, and
+    /// builds a TLS client for an https upstream or for interception.
     pub(crate) fn new(
         options: &CaptureOptions,
         local: SocketAddr,
@@ -111,9 +127,24 @@ impl Shared {
             .as_deref()
             .map(|hosts| approved_hosts(hosts, reverse.as_ref()))
             .transpose()?;
+        let hosts = intercept_hosts(&options.intercept, options.upstream.is_some())?;
+        let intercept = if hosts.is_empty() {
+            None
+        } else {
+            let authority =
+                super::authority::Authority::new(&hosts, time::OffsetDateTime::now_utc())
+                    .map_err(CaptureError::Intercept)?;
+            Some(Intercept {
+                hosts,
+                authority,
+                stop_at: Instant::now() + INTERCEPT_WINDOW,
+            })
+        };
         let client = match &reverse {
             Some(r) if r.https => Upstream::tls(options.insecure)
                 .map_err(|e| CaptureError::BadUpstream(format!("cannot set up TLS: {e}")))?,
+            _ if intercept.is_some() => Upstream::tls(options.insecure)
+                .map_err(|e| CaptureError::Intercept(format!("cannot set up TLS: {e}")))?,
             _ => Upstream::plain(),
         };
         let recorder = Arc::new(Recorder::new(
@@ -133,7 +164,15 @@ impl Shared {
             allow_hosts,
             tunnels: std::sync::Mutex::new(JoinSet::new()),
             registration: std::sync::Mutex::new(None),
+            intercept,
         })
+    }
+
+    /// Drops the CA keys when intercepting; the public PEM and pin stay readable.
+    pub(crate) fn retire_intercept(&self) {
+        if let Some(intercept) = &self.intercept {
+            intercept.authority.retire();
+        }
     }
 
     /// Unlists the bound port, once, whether `stop` or a drop gets here first.
@@ -178,6 +217,33 @@ fn approved_hosts(
         )));
     }
     Ok(list)
+}
+
+/// Normalised intercept hosts, or `CaptureError::Intercept` naming the bad entry. Only DNS
+/// names pass: an IP literal, a port, a path or a wildcard is refused, as is any list given
+/// together with a reverse `upstream`. Duplicates are dropped.
+pub(crate) fn intercept_hosts(
+    entries: &[String],
+    upstream: bool,
+) -> Result<Vec<String>, CaptureError> {
+    if upstream && !entries.is_empty() {
+        return Err(CaptureError::Intercept(
+            "interception works only as a forward proxy; drop the upstream".into(),
+        ));
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for entry in entries {
+        let host = crate::trust::normalize_bare_host(entry)
+            .filter(|h| h.parse::<std::net::IpAddr>().is_err())
+            .filter(|h| !h.contains([':', '/', '[']))
+            .ok_or_else(|| {
+                CaptureError::Intercept(format!("{entry:?} is not a DNS host name to intercept"))
+            })?;
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
 }
 
 /// Whether `host` (bracketless, as a target carries it) normalises to an entry of `list`.
@@ -281,6 +347,21 @@ pub(crate) async fn serve<I>(io: I, peer: SocketAddr, shared: Arc<Shared>, slot:
 where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    serve_with(io, peer, shared, slot, Activity::new(), None).await;
+}
+
+/// `serve`, for a stream that already has a connection slot and idle clock, optionally bound
+/// to an intercept `origin` (then `route` takes only requests for that origin).
+pub(crate) async fn serve_with<I>(
+    io: I,
+    peer: SocketAddr,
+    shared: Arc<Shared>,
+    slot: Option<ConnSlot>,
+    activity: Activity,
+    origin: Option<Origin>,
+) where
+    I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     if !is_local_client(peer.ip()) {
         (shared.events)(CaptureEvent::Refused {
             peer,
@@ -291,18 +372,26 @@ where
         });
         return;
     }
-    let activity = Activity::new();
     let io = TokioIo::new(IdleIo::new(io, activity.clone()));
     let idle = shared.limits.idle;
     let head_bytes = shared.limits.head_bytes;
     let clock = activity.clone();
+    // A decrypted connection carries the intercept window to any relay it upgrades into.
+    let window = origin
+        .as_ref()
+        .and(shared.intercept.as_ref())
+        .map(|intercept| WindowEnd(intercept.stop_at));
     let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         req.extensions_mut().insert(clock.clone());
+        if let Some(window) = window {
+            req.extensions_mut().insert(window);
+        }
         if let Some(slot) = &slot {
             req.extensions_mut().insert(slot.clone());
         }
         let shared = Arc::clone(&shared);
-        async move { Ok::<_, Infallible>(route(shared, req, peer).await) }
+        let origin = origin.clone();
+        async move { Ok::<_, Infallible>(route(shared, req, peer, origin.as_ref()).await) }
     });
     // `max_buf_size` alone only bounds a head still arriving; `max_header_size` also
     // refuses one that came whole in a single read.
@@ -319,8 +408,40 @@ where
 }
 
 // Forward mode takes absolute-form `http://` and authority-form CONNECT, reverse mode
-// origin-form only; anything else learns how this proxy is meant to be used.
-async fn route(shared: Arc<Shared>, req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
+// origin-form only; anything else learns how this proxy is meant to be used. A decrypted
+// connection takes only requests for the authority it was opened to.
+async fn route(
+    shared: Arc<Shared>,
+    req: Request<Incoming>,
+    peer: SocketAddr,
+    origin: Option<&Origin>,
+) -> Response<Body> {
+    if let Some(origin) = origin {
+        // A `Host` that is not text cannot name this origin, so it stands in as a mismatch.
+        let host = req
+            .headers()
+            .get(HOST)
+            .map(|v| v.to_str().unwrap_or("\u{fffd}"));
+        let fit = if req.method() == Method::CONNECT {
+            Err(Misfit::Form)
+        } else {
+            Target::intercepted(origin, req.uri(), host)
+        };
+        return match fit {
+            Ok(target) => forward::forward(req, target, peer, shared).await,
+            Err(Misfit::Form) => text(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "This connection is decrypted for https://{}:{}; send only requests \
+                     for that origin on it.\n",
+                    origin.host, origin.port
+                ),
+            ),
+            Err(Misfit::Authority(reason)) => {
+                forward::denied(forward::Denied::Refused(reason), peer, &shared)
+            }
+        };
+    }
     let connect = req.method() == Method::CONNECT;
     let absolute = !connect && req.uri().scheme().is_some();
     let origin_form = !connect && !absolute && req.uri().path().starts_with('/');
@@ -365,6 +486,11 @@ pub(crate) fn text(status: StatusCode, body: String) -> Response<Body> {
     );
     response
 }
+
+/// When the intercept window closes, on a request of a decrypted connection: anything that
+/// connection becomes must end by then.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowEnd(pub(crate) Instant);
 
 /// The last-I/O clock of one connection, shared by its socket and any tunnel it becomes.
 #[derive(Clone)]
@@ -469,11 +595,157 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for IdleIo<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::forward::Origin;
     use crate::capture::testkit::kit;
+    use crate::capture::upstream::UpstreamError;
     use crate::capture::{CaptureEvent, CaptureOptions};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn a_decrypted_connection_refuses_connect_and_plain_http() {
+        let kit = kit(CaptureOptions::new(), |_| {});
+        for request in [
+            "CONNECT b.test:443 HTTP/1.1\r\nHost: b.test:443\r\nConnection: close\r\n\r\n",
+            "GET http://a.test/ HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n",
+        ] {
+            let origin = Origin {
+                host: "a.test".into(),
+                port: 443,
+            };
+            let reply = kit.raw_intercepted("127.0.0.1:4000", origin, request).await;
+            assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        }
+        assert!(kit.events().is_empty(), "{:?}", kit.events());
+    }
+
+    #[tokio::test]
+    async fn a_host_for_another_authority_gets_403_and_refused() {
+        let kit = kit(CaptureOptions::new(), |_| {});
+        let origin = Origin {
+            host: "a.test".into(),
+            port: 443,
+        };
+        let request = "GET / HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n";
+        let reply = kit.raw_intercepted("127.0.0.1:4000", origin, request).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        let events = kit.events();
+        assert!(
+            matches!(&events[..], [CaptureEvent::Refused { reason, .. }] if reason.contains("b.test")),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_absolute_uri_for_the_origin_with_another_host_header_is_refused() {
+        let kit = kit(CaptureOptions::new(), |_| {});
+        let origin = Origin {
+            host: "a.test".into(),
+            port: 443,
+        };
+        let request = "GET https://a.test/ HTTP/1.1\r\nHost: b.test\r\nConnection: close\r\n\r\n";
+        let reply = kit.raw_intercepted("127.0.0.1:4000", origin, request).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        let events = kit.events();
+        assert!(
+            matches!(&events[..], [CaptureEvent::Refused { reason, .. }] if reason.contains("b.test")),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_host_is_refused_once_the_window_closes() {
+        let kit = kit(
+            CaptureOptions::new().intercept(vec!["a.test".into()]),
+            |s| {
+                s.intercept.as_mut().expect("intercepting").stop_at = Instant::now();
+            },
+        );
+        let connect =
+            "CONNECT a.test:443 HTTP/1.1\r\nHost: a.test:443\r\nConnection: close\r\n\r\n";
+        let reply = kit.raw("127.0.0.1:4000", connect).await;
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+        let events = kit.events();
+        assert!(
+            matches!(&events[..], [CaptureEvent::Refused { reason, .. }] if reason.contains("a.test")),
+            "{events:?}"
+        );
+        assert!(
+            kit.shared
+                .intercept
+                .as_ref()
+                .unwrap()
+                .authority
+                .is_retired(),
+            "both keys dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn intercepting_gives_forward_mode_a_tls_client() {
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let plain = kit(CaptureOptions::new(), |_| {});
+        let err = plain
+            .shared
+            .client
+            .connect(&[dead], Some("a.test"))
+            .await
+            .err()
+            .expect("no TLS");
+        assert!(matches!(err, UpstreamError::Tls(_)), "{err:?}");
+        let tls = kit(
+            CaptureOptions::new().intercept(vec!["a.test".into()]),
+            |_| {},
+        );
+        let err = tls
+            .shared
+            .client
+            .connect(&[dead], Some("a.test"))
+            .await
+            .err()
+            .expect("dead");
+        assert!(
+            matches!(err, UpstreamError::Connect(_)),
+            "TLS is configured: {err:?}"
+        );
+        let err = tls
+            .shared
+            .client
+            .connect(&[dead], None)
+            .await
+            .err()
+            .expect("dead");
+        assert!(
+            matches!(err, UpstreamError::Connect(_)),
+            "plain http still dials: {err:?}"
+        );
+    }
+
+    #[test]
+    fn interception_stops_22_hours_after_the_start() {
+        let tuned = kit(
+            CaptureOptions::new().intercept(vec!["A.test".into(), "a.test".into()]),
+            |_| {},
+        );
+        let intercept = tuned.shared.intercept.as_ref().expect("intercepting");
+        assert_eq!(intercept.hosts, ["a.test"], "normalised and deduplicated");
+        let left = intercept.stop_at - Instant::now();
+        assert!(left <= Duration::from_secs(22 * 3600), "{left:?}");
+        assert!(left > Duration::from_secs(22 * 3600 - 60), "{left:?}");
+        assert!(
+            kit(CaptureOptions::new(), |_| {})
+                .shared
+                .intercept
+                .is_none(),
+            "no list, no intercept"
+        );
+    }
 
     const ORIGIN_FORM: &str = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
 
