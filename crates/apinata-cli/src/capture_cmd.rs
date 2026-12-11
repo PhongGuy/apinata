@@ -140,12 +140,12 @@ async fn capture_until_interrupted(args: &CaptureArgs) -> ExitCode {
     // The CA file comes after the empty HAR and before the first line, so a failed HAR write
     // leaves no CA behind and nothing after this point can fail before Ctrl+C.
     let ca_file = ca_path(&args.out);
-    if let Some(pem) = handle.ca_pem() {
-        if let Err(e) = write_ca(&ca_file, &pem) {
-            eprintln!("error: cannot write {}: {e}", ca_file.display());
-            handle.stop().await;
-            return ExitCode::from(EXIT_USAGE);
-        }
+    if let Some(pem) = handle.ca_pem()
+        && let Err(e) = write_ca(&ca_file, &pem)
+    {
+        eprintln!("error: cannot write {}: {e}", ca_file.display());
+        handle.stop().await;
+        return ExitCode::from(EXIT_USAGE);
     }
     // Registered before the first line, so a signal sent right after it is not lost.
     let mut interrupt = Interrupt::new();
