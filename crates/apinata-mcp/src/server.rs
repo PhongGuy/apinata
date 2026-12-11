@@ -38,8 +38,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::apply::{ConfigPatch, RequestPatch};
 use crate::capture::{
-    self, CaptureRead, CaptureReadArgs, CaptureSession, CaptureStartArgs, CaptureStarted,
-    CaptureStopped,
+    self, CaptureImportArgs, CaptureRead, CaptureReadArgs, CaptureSession, CaptureStartArgs,
+    CaptureStarted, CaptureStopped,
 };
 use crate::check::{self, CheckArgs};
 use crate::cookies::{
@@ -130,6 +130,7 @@ const NO_FILE_WRITES: &[&str] = &[
 /// the policy test reads it: any other non-read-only tool notifies by default.
 #[cfg(test)]
 const WRITES_FILES: &[&str] = &[
+    "capture_import",
     "graphql_format",
     "replace",
     "update_request",
@@ -1031,9 +1032,9 @@ impl ApinataServer {
     }
 
     #[tool(
-        description = "Stop the running capture, close its port, and keep its recording to read. \
-                       Returns how many exchanges, tunnels and refusals it saw and whether the \
-                       tool or the time limit stopped it.",
+        description = "Stop the running capture, close its port, and keep its recording to read \
+                       or to import with capture_import. Returns how many exchanges, tunnels \
+                       and refusals it saw and whether the tool or the time limit stopped it.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1058,6 +1059,33 @@ impl ApinataServer {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         Ok(Json(capture::stopped(session.last.len(), &events)))
+    }
+
+    #[tool(
+        description = "Import the stopped capture's recording into the collection as requests, \
+                       one new folder in `into` (`imports` when absent), named `name` or after \
+                       the recording. Needs a stopped capture with at least one exchange. \
+                       Returns what import_collection returns.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn capture_import(
+        &self,
+        Parameters(args): Parameters<CaptureImportArgs>,
+    ) -> Result<Json<ImportedCollections>, String> {
+        let har = capture::importable(&*self.capture.lock().await)?.to_owned();
+        // The recording goes through import_collection's own HAR path, so placement, secret
+        // handling and its errors are the same as importing a HAR file.
+        let import: ImportCollectionArgs = serde_json::from_value(serde_json::json!({
+            "text": har, "format": "har", "into": args.into, "name": args.name,
+        }))
+        .map_err(|e| e.to_string())?;
+        let plan = import_collection::plan(&import)?;
+        let bundles = import_collection::parse(&plan, har.as_bytes(), None, None)?;
+        let store = Arc::clone(&self.store);
+        self.with_collection_write(move |c| {
+            import_collection::place(c, &plan, &bundles, store.as_ref()).map(Json)
+        })
+        .await
     }
 
     #[tool(

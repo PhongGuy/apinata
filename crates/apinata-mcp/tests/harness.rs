@@ -47,6 +47,7 @@ async fn the_server_lists_the_read_and_write_tools_of_the_spec() {
     assert_eq!(
         names,
         [
+            "capture_import",
             "capture_read",
             "capture_start",
             "capture_stop",

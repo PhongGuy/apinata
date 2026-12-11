@@ -70,6 +70,16 @@ pub(crate) struct CaptureSession {
     pub last_har: String,
 }
 
+/// `capture_import`'s arguments.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureImportArgs {
+    /// The folder to import into, relative to the root; `imports` when absent.
+    pub into: Option<String>,
+    /// The imported folder's name; from the recording when absent.
+    pub name: Option<String>,
+}
+
 /// `capture_read`'s arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -138,14 +148,31 @@ pub(crate) struct CaptureStopped {
     pub stopped_by: String,
 }
 
-/// The page size when `limit` is absent, and the most a read returns.
+/// The page size when `limit` is absent.
 const DEFAULT_LIMIT: usize = 20;
+/// The most a read returns.
 const MAX_LIMIT: usize = 50;
-/// The most a body shows, and the most the event list may take serialized.
+/// The most a body shows.
 const BODY_MAX: usize = 4096;
+/// The most the event list may take serialized.
 const EVENTS_CAP: usize = 64 * 1024;
 
 pub(crate) const NO_CAPTURE: &str = "no capture; start one with capture_start";
+pub(crate) const STOP_FIRST: &str = "stop the capture first; call capture_stop";
+pub(crate) const EMPTY_RECORDING: &str = "the recording is empty; nothing to import";
+
+/// The HAR text `capture_import` imports: only a stopped capture that recorded something.
+pub(crate) fn importable(session: &CaptureSession) -> Result<&str, &'static str> {
+    if session.running.is_some() {
+        Err(STOP_FIRST)
+    } else if session.last_har.is_empty() {
+        Err(NO_CAPTURE)
+    } else if session.last.is_empty() {
+        Err(EMPTY_RECORDING)
+    } else {
+        Ok(&session.last_har)
+    }
+}
 
 /// "time_limit" when the event log holds `Expired`, else "tool".
 pub(crate) fn stopped_by(events: &[CaptureEvent]) -> &'static str {
@@ -267,6 +294,14 @@ pub(crate) fn how_to_use(proxy: &str, reverse: bool) -> String {
 mod tests {
     use super::*;
     use apinata_core::capture::CaptureEvent;
+
+    #[test]
+    fn only_a_stopped_recording_with_an_exchange_imports() {
+        let mut session = CaptureSession::default();
+        assert_eq!(importable(&session), Err(NO_CAPTURE));
+        session.last_har = "{}".to_owned();
+        assert_eq!(importable(&session), Err(EMPTY_RECORDING));
+    }
 
     #[test]
     fn an_expired_log_reads_as_the_time_limit() {

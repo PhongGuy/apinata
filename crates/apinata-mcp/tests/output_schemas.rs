@@ -722,6 +722,24 @@ async fn every_tool_result_matches_its_output_schema() {
     ex.run(&server, "run_folder", json!({"path": "g.yml"}))
         .await;
 
+    // A capture: filed, approved as the app's "Allow once" does, started, read, stopped, imported.
+    let capture_args = json!({"hosts": ["127.0.0.1"], "minutes": 5, "upstream": up.uri()});
+    server.err("capture_start", capture_args.clone()).await;
+    let inbox = server.inbox();
+    let pending = inbox.pending_captures().expect("inbox");
+    inbox.grant_capture(&pending[0]).expect("grant");
+    let started = ex.run(&server, "capture_start", capture_args).await;
+    http_get(port_of(started["proxy"].as_str().expect("proxy")), "/plain").await;
+    for _ in 0..100 {
+        if ex.run(&server, "capture_read", json!({})).await["total"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    ex.run(&server, "capture_stop", json!({})).await;
+    ex.run(&server, "capture_import", json!({"into": "recorded"}))
+        .await;
+
     let listed: BTreeSet<String> = ex.schemas.keys().cloned().collect();
     let missed: Vec<&String> = listed.difference(&ex.seen).collect();
     assert!(

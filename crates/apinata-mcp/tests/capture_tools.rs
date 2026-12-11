@@ -250,3 +250,48 @@ async fn read_and_stop_without_a_capture_say_so() {
             .contains("no capture")
     );
 }
+
+#[tokio::test]
+async fn import_writes_the_stopped_recording_as_requests() {
+    let server = served().await;
+    let up = upstream().await;
+    let proxy = started(&server, &up).await;
+    let early = server.err("capture_import", json!({})).await;
+    assert!(early.contains("stop the capture first"), "{early}");
+    get(&proxy, "/items", "").await;
+    for _ in 0..100 {
+        if server.ok("capture_read", json!({})).await["total"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    server.ok("capture_stop", json!({})).await;
+    let imported = server
+        .ok(
+            "capture_import",
+            json!({ "into": "recorded", "name": "session" }),
+        )
+        .await;
+    let folder = imported["collections"][0]["path"]
+        .as_str()
+        .expect("path")
+        .to_owned();
+    assert!(folder.starts_with("recorded/"), "{imported}");
+    assert_eq!(imported["collections"][0]["requests"], 1, "{imported}");
+    assert!(server.root().join(&folder).is_dir());
+}
+
+#[tokio::test]
+async fn a_send_to_the_listener_is_refused_and_files_nothing() {
+    let up = upstream().await;
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let proxy = started(&server, &up).await;
+    server.write(
+        "r.yml",
+        &format!("info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: \"{proxy}/x\"\n"),
+    );
+    let message = server.err("send_request", json!({ "path": "r.yml" })).await;
+    assert!(message.contains("capture listener"), "{message}");
+    assert!(server.inbox().pending().expect("inbox").is_empty());
+    assert!(up.received_requests().await.unwrap().is_empty());
+}

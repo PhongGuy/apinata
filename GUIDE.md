@@ -2327,6 +2327,7 @@ Sending, examples and exports:
 - `export_openapi` and `export_postman`: the whole collection as OpenAPI 3.1 or Postman v2.1 text, without secret values.
 - `graphql_schema`, `graphql_format` and `graphql_validate`: fetch a GraphQL schema, and format or check a query.
 - `mock_start`, `mock_hits` and `mock_stop`: run the mock server on `127.0.0.1`, read what it answered, stop it.
+- `capture_start`, `capture_read`, `capture_stop` and `capture_import`: record an app's traffic through a proxy on `127.0.0.1` after you approve it, read it, stop it, and add the recording as requests.
 
 Session state:
 
@@ -2416,6 +2417,18 @@ collection's saved examples with `mock_start`, read what it was asked with
 `mock_hits`, and stop it with `mock_stop`. The mock always listens on
 `127.0.0.1`, only one runs per session, and it stops when the session ends.
 Starting it needs no approval because nothing leaves your machine.
+The agent can record another app's traffic the way `apinata capture` does.
+`capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
+minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first
+call only files a request: you approve it once in the desktop app with **Allow
+once**, and the agent calls `capture_start` again with the same arguments. The
+proxy listens on `127.0.0.1`, refuses every host you did not approve, passes
+HTTPS sent to it as a forward proxy through unrecorded, and stops at its time
+limit.
+`capture_read` pages through the recorded exchanges with credentials and secret
+values masked, `capture_stop` closes it, and `capture_import` adds the stopped
+recording to the collection as a new folder of requests, as `import_collection`
+does for a HAR file. A request sent to the capture's own port is refused.
 `save_example` keeps the last response `send_request` got for a request as a
 saved example, with every secret value the request knew replaced by its
 placeholder, and `read_request` lists a request's examples. `rename_example` and
