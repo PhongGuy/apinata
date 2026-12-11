@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadOptions, LoadReport, LoadSnapshot,
-    PlanOptions, RunOptions, TagFilter,
+    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadReport,
+    LoadSnapshot, PlanOptions, RunOptions, TagFilter,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
@@ -56,7 +56,7 @@ pub enum LoadState {
         snapshot: Option<LoadSnapshot>,
     },
     /// The run ended, cancelled or not.
-    Finished(LoadReport),
+    Finished(Box<LoadReport>),
     /// The run was refused or could not start.
     Failed(String),
 }
@@ -77,6 +77,11 @@ pub struct LoadModel {
     ramp_up: Duration,
     delay_ms: u64,
     remote_hosts: String,
+    max_p95_ms: Option<u64>,
+    max_p99_ms: Option<u64>,
+    max_avg_ms: Option<u64>,
+    max_error_pct: Option<f64>,
+    min_rps: Option<f64>,
     state: LoadState,
     // Requests in the running plan, which an iteration bound's progress counts against.
     plan_requests: usize,
@@ -100,6 +105,11 @@ impl LoadModel {
             ramp_up: Duration::ZERO,
             delay_ms: 0,
             remote_hosts: String::new(),
+            max_p95_ms: None,
+            max_p99_ms: None,
+            max_avg_ms: None,
+            max_error_pct: None,
+            min_rps: None,
             state: LoadState::Idle,
             plan_requests: 0,
             cancel: None,
@@ -168,6 +178,83 @@ impl LoadModel {
         cx.notify();
     }
 
+    /// The 95th percentile latency limit in milliseconds.
+    pub fn max_p95_ms(&self) -> Option<u64> {
+        self.max_p95_ms
+    }
+
+    /// Sets or clears the 95th percentile latency limit.
+    pub fn set_max_p95_ms(&mut self, v: Option<u64>, cx: &mut Context<Self>) {
+        self.max_p95_ms = v;
+        cx.notify();
+    }
+
+    /// The 99th percentile latency limit in milliseconds.
+    pub fn max_p99_ms(&self) -> Option<u64> {
+        self.max_p99_ms
+    }
+
+    /// Sets or clears the 99th percentile latency limit.
+    pub fn set_max_p99_ms(&mut self, v: Option<u64>, cx: &mut Context<Self>) {
+        self.max_p99_ms = v;
+        cx.notify();
+    }
+
+    /// The mean latency limit in milliseconds.
+    pub fn max_avg_ms(&self) -> Option<u64> {
+        self.max_avg_ms
+    }
+
+    /// Sets or clears the mean latency limit.
+    pub fn set_max_avg_ms(&mut self, v: Option<u64>, cx: &mut Context<Self>) {
+        self.max_avg_ms = v;
+        cx.notify();
+    }
+
+    /// The error rate limit as a percent, 0 to 100.
+    pub fn max_error_pct(&self) -> Option<f64> {
+        self.max_error_pct
+    }
+
+    /// Sets or clears the error rate limit, in percent.
+    pub fn set_max_error_pct(&mut self, v: Option<f64>, cx: &mut Context<Self>) {
+        self.max_error_pct = v;
+        cx.notify();
+    }
+
+    /// The least completed requests per second the run must reach.
+    pub fn min_rps(&self) -> Option<f64> {
+        self.min_rps
+    }
+
+    /// Sets or clears the throughput limit.
+    pub fn set_min_rps(&mut self, v: Option<f64>, cx: &mut Context<Self>) {
+        self.min_rps = v;
+        cx.notify();
+    }
+
+    /// The limits as core takes them; the error percent becomes a fraction here.
+    pub fn limits(&self) -> LoadLimits {
+        let ms = Duration::from_millis;
+        let mut limits = LoadLimits::new();
+        if let Some(v) = self.max_p95_ms {
+            limits = limits.max_p95(ms(v));
+        }
+        if let Some(v) = self.max_p99_ms {
+            limits = limits.max_p99(ms(v));
+        }
+        if let Some(v) = self.max_avg_ms {
+            limits = limits.max_mean(ms(v));
+        }
+        if let Some(pct) = self.max_error_pct {
+            limits = limits.max_error_rate(pct / 100.0);
+        }
+        if let Some(v) = self.min_rps {
+            limits = limits.min_rps(v);
+        }
+        limits
+    }
+
     /// Where the run stands.
     pub fn state(&self) -> &LoadState {
         &self.state
@@ -228,6 +315,7 @@ impl LoadModel {
         let root = self.root.clone();
         let (users, bound, ramp) = (self.users, self.bound.clone(), self.ramp_up);
         let delay = Duration::from_millis(self.delay_ms);
+        let limits = self.limits();
         let typed = parse_hosts(&self.remote_hosts);
         self.task = Some(cx.spawn(async move |this, cx| {
             let planned = match answer.recv().await {
@@ -273,7 +361,8 @@ impl LoadModel {
                 LoadBound::Iterations(n) => LoadOptions::new(users).iterations(n),
             }
             .ramp_up(ramp)
-            .confirm_hosts(hosts);
+            .confirm_hosts(hosts)
+            .limits(limits);
             let opts = RunOptions::new().delay(delay).scripts(scripts);
             let running = LoadState::Running {
                 snapshot: None,
@@ -300,7 +389,7 @@ impl LoadModel {
                 }
             }
             let end = match run.await {
-                Ok(Ok(report)) => LoadState::Finished(report),
+                Ok(Ok(report)) => LoadState::Finished(Box::new(report)),
                 // Hosts seen only after a token fetch or redirect missed the consent dialog, so
                 // the person confirms them in the panel and starts over.
                 Ok(Err(e @ LoadError::UnconfirmedHosts { .. })) => LoadState::Failed(format!(

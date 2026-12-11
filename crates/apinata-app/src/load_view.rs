@@ -30,6 +30,8 @@ const DEFAULT_SECONDS: u64 = 30;
 const DEFAULT_ITERATIONS: u64 = 100;
 // Start's hover text while another model holds the app's one load run.
 const LOAD_BUSY: &str = "Another load test is running";
+// An empty limit field judges nothing.
+const LIMIT_PLACEHOLDER: &str = "None";
 
 /// The load panel's text inputs, made on first render since they need a window.
 pub(crate) struct LoadInputs {
@@ -39,7 +41,12 @@ pub(crate) struct LoadInputs {
     ramp: Entity<InputState>,
     delay: Entity<InputState>,
     hosts: Entity<InputState>,
-    _subs: [Subscription; 6],
+    max_p95: Entity<InputState>,
+    max_p99: Entity<InputState>,
+    max_avg: Entity<InputState>,
+    max_error: Entity<InputState>,
+    min_rps: Entity<InputState>,
+    _subs: [Subscription; 11],
 }
 
 // A whole number typed as digits only; anything else is not a number.
@@ -48,6 +55,38 @@ fn number(text: &str) -> Option<u64> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
+}
+
+// A limit field's text: `Some(None)` when empty clears the limit, `Some(Some(v))` sets it,
+// and `None` for text out of range leaves the model as it was.
+fn latency_limit(text: &str) -> Option<Option<u64>> {
+    if text.trim().is_empty() {
+        return Some(None);
+    }
+    number(text).filter(|&n| n >= 1).map(Some)
+}
+
+fn percent_limit(text: &str) -> Option<Option<f64>> {
+    decimal_limit(text, |v| (0.0..=100.0).contains(&v))
+}
+
+fn rps_limit(text: &str) -> Option<Option<f64>> {
+    decimal_limit(text, |v| v > 0.0)
+}
+
+// A decimal limit field: empty clears, a finite number `in_range` accepts sets.
+fn decimal_limit(text: &str, in_range: fn(f64) -> bool) -> Option<Option<f64>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(None);
+    }
+    let v: f64 = text.parse().ok()?;
+    (v.is_finite() && in_range(v)).then_some(Some(v))
+}
+
+// A limit's seed text: empty while the limit is off.
+fn limit_text<T: ToString>(v: Option<T>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_default()
 }
 
 impl LoadInputs {
@@ -70,8 +109,25 @@ impl LoadInputs {
             (m.ramp_up().as_secs().to_string(), "0"),
             (m.delay_ms().to_string(), "0"),
             (m.remote_hosts().to_owned(), HOSTS_PLACEHOLDER),
+            (limit_text(m.max_p95_ms()), LIMIT_PLACEHOLDER),
+            (limit_text(m.max_p99_ms()), LIMIT_PLACEHOLDER),
+            (limit_text(m.max_avg_ms()), LIMIT_PLACEHOLDER),
+            (limit_text(m.max_error_pct()), LIMIT_PLACEHOLDER),
+            (limit_text(m.min_rps()), LIMIT_PLACEHOLDER),
         ];
-        let [users, duration, iterations, ramp, delay, hosts] = texts.map(|(text, hint)| {
+        let [
+            users,
+            duration,
+            iterations,
+            ramp,
+            delay,
+            hosts,
+            max_p95,
+            max_p99,
+            max_avg,
+            max_error,
+            min_rps,
+        ] = texts.map(|(text, hint)| {
             cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(hint)
@@ -147,6 +203,56 @@ impl LoadInputs {
                 window,
                 cx,
             ),
+            watch(
+                &max_p95,
+                |m, t, cx| {
+                    if let Some(v) = latency_limit(t) {
+                        m.set_max_p95_ms(v, cx);
+                    }
+                },
+                window,
+                cx,
+            ),
+            watch(
+                &max_p99,
+                |m, t, cx| {
+                    if let Some(v) = latency_limit(t) {
+                        m.set_max_p99_ms(v, cx);
+                    }
+                },
+                window,
+                cx,
+            ),
+            watch(
+                &max_avg,
+                |m, t, cx| {
+                    if let Some(v) = latency_limit(t) {
+                        m.set_max_avg_ms(v, cx);
+                    }
+                },
+                window,
+                cx,
+            ),
+            watch(
+                &max_error,
+                |m, t, cx| {
+                    if let Some(v) = percent_limit(t) {
+                        m.set_max_error_pct(v, cx);
+                    }
+                },
+                window,
+                cx,
+            ),
+            watch(
+                &min_rps,
+                |m, t, cx| {
+                    if let Some(v) = rps_limit(t) {
+                        m.set_min_rps(v, cx);
+                    }
+                },
+                window,
+                cx,
+            ),
         ];
         LoadInputs {
             users,
@@ -155,6 +261,11 @@ impl LoadInputs {
             ramp,
             delay,
             hosts,
+            max_p95,
+            max_p99,
+            max_avg,
+            max_error,
+            min_rps,
             _subs: subs,
         }
     }
@@ -303,6 +414,33 @@ pub(crate) fn panel(
             Some(option_label("load-hosts-label", "Remote hosts", cx)),
             field(&inputs.hosts, "load-hosts"),
         )))
+        .child(
+            option_row()
+                .child(option_slot(
+                    Some(option_label("load-max-p95-label", "Max p95 (ms)", cx)),
+                    field(&inputs.max_p95, "load-max-p95"),
+                ))
+                .child(option_slot(
+                    Some(option_label("load-max-p99-label", "Max p99 (ms)", cx)),
+                    field(&inputs.max_p99, "load-max-p99"),
+                ))
+                .child(option_slot(
+                    Some(option_label("load-max-avg-label", "Max avg (ms)", cx)),
+                    field(&inputs.max_avg, "load-max-avg"),
+                ))
+                .child(option_slot(
+                    Some(option_label(
+                        "load-max-error-rate-label",
+                        "Max errors (%)",
+                        cx,
+                    )),
+                    field(&inputs.max_error, "load-max-error-rate"),
+                ))
+                .child(option_slot(
+                    Some(option_label("load-min-rps-label", "Min rps", cx)),
+                    field(&inputs.min_rps, "load-min-rps"),
+                )),
+        )
         .children(error)
         .children(live(m, cx))
         .children(finished(m, runner, cx))
@@ -428,6 +566,28 @@ fn headline(r: &LoadReport) -> String {
     text
 }
 
+/// The headline's ending for a run judged against limits, and whether they all held:
+/// "limits met", or "limits failed:" and the labels of those breached.
+fn limits_suffix(r: &LoadReport) -> Option<(String, bool)> {
+    if r.limits.is_empty() {
+        return None;
+    }
+    let failed: Vec<&str> = r
+        .limits
+        .iter()
+        .filter(|v| !v.passed)
+        .map(|v| v.metric.label())
+        .collect();
+    Some(if failed.is_empty() {
+        (" \u{b7} limits met".to_owned(), true)
+    } else {
+        (
+            format!(" \u{b7} limits failed: {}", failed.join(", ")),
+            false,
+        )
+    })
+}
+
 // A finished run: the headline, Copy and Export JSON, then the report exactly as the CLI
 // prints it.
 fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<AnyElement> {
@@ -436,6 +596,20 @@ fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<Any
     };
     let text = report.to_text();
     let headline = headline(report);
+    let suffix = limits_suffix(report);
+    let label = match &suffix {
+        Some((end, _)) => format!("{headline}{end}"),
+        None => headline.clone(),
+    };
+    // The verdict on the limits reads in the success or danger colour after the base line.
+    let verdict = suffix.map(|(end, met)| {
+        let colour = if met {
+            cx.theme().success
+        } else {
+            cx.theme().danger
+        };
+        div().text_color(colour).child(end)
+    });
     let copy = {
         let text = text.clone();
         Button::new("load-copy")
@@ -476,10 +650,10 @@ fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<Any
                         div()
                             .id("load-headline")
                             .test_support()
-                            .aria_label(headline.clone())
+                            .aria_label(label)
                             .flex_1()
                             .whitespace_normal()
-                            .child(headline),
+                            .child(h_flex().flex_wrap().child(headline).children(verdict)),
                     )
                     .child(copy)
                     .child(export),
@@ -497,4 +671,30 @@ fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<Any
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{latency_limit, percent_limit, rps_limit};
+
+    #[test]
+    fn an_empty_field_clears_and_a_bad_one_changes_nothing() {
+        assert_eq!(latency_limit(""), Some(None));
+        assert_eq!(latency_limit(" 300 "), Some(Some(300)));
+        for bad in ["fast", "0", "1.5", "-3"] {
+            assert_eq!(latency_limit(bad), None, "{bad}");
+        }
+        assert_eq!(percent_limit(""), Some(None));
+        assert_eq!(percent_limit("2.5"), Some(Some(2.5)));
+        assert_eq!(percent_limit("0"), Some(Some(0.0)));
+        assert_eq!(percent_limit("100"), Some(Some(100.0)));
+        for bad in ["150", "-1", "NaN", "inf", "lots"] {
+            assert_eq!(percent_limit(bad), None, "{bad}");
+        }
+        assert_eq!(rps_limit(""), Some(None));
+        assert_eq!(rps_limit("40"), Some(Some(40.0)));
+        for bad in ["0", "-2", "NaN", "inf", "fast"] {
+            assert_eq!(rps_limit(bad), None, "{bad}");
+        }
+    }
 }

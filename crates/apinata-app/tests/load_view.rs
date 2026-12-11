@@ -4,6 +4,7 @@ use crate::support;
 
 use apinata_app::load_model::{LoadBound, LoadModel, LoadState};
 use apinata_core::ItemPath;
+use apinata_core::LoadLimits;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::time::Duration;
@@ -271,4 +272,83 @@ fn the_start_lock_follows_the_slot_held_elsewhere(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(LoadSlot(None)));
     frame(cx, s.win);
     assert!(!start_disabled(cx));
+}
+
+#[gpui_kit::test]
+fn the_limit_inputs_write_the_model(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    for id in [
+        "load-max-p95",
+        "load-max-p99",
+        "load-max-avg",
+        "load-max-error-rate",
+        "load-min-rps",
+    ] {
+        assert!(present(cx, s.win, id), "{id}");
+    }
+    replace_input(cx, s.win, None, "load-max-p95", "300");
+    replace_input(cx, s.win, None, "load-max-p99", "500");
+    replace_input(cx, s.win, None, "load-max-avg", "120");
+    replace_input(cx, s.win, None, "load-max-error-rate", "2.5");
+    replace_input(cx, s.win, None, "load-min-rps", "40");
+    frame(cx, s.win);
+    let ms = Duration::from_millis;
+    m.read_with(cx, |m, _| {
+        assert_eq!(
+            (m.max_p95_ms(), m.max_p99_ms(), m.max_avg_ms()),
+            (Some(300), Some(500), Some(120))
+        );
+        assert_eq!((m.max_error_pct(), m.min_rps()), (Some(2.5), Some(40.0)));
+        assert_eq!(
+            m.limits(),
+            LoadLimits::new()
+                .max_p95(ms(300))
+                .max_p99(ms(500))
+                .max_mean(ms(120))
+                .max_error_rate(0.025)
+                .min_rps(40.0)
+        );
+    });
+    replace_input(cx, s.win, None, "load-max-p95", "");
+    frame(cx, s.win);
+    assert_eq!(m.read_with(cx, |m, _| m.max_p95_ms()), None);
+}
+
+#[gpui_kit::test]
+fn the_headline_says_whether_the_limits_held(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Iterations(2), cx);
+        m.set_max_p95_ms(Some(60_000), cx);
+    });
+    cx.update_window(s.win, |_, w, cx| w.click("load-start", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Finished(_)))
+    });
+    frame(cx, s.win);
+    let met = element_text(cx, &s, "load-headline");
+    assert!(met.ends_with(" \u{b7} limits met"), "{met}");
+    // No local mock completes a million requests per second.
+    m.update(cx, |m, cx| m.set_min_rps(Some(1_000_000.0), cx));
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("load-start", cx))
+        .unwrap();
+    wait_real(cx, |cx| {
+        m.read_with(
+            cx,
+            |m, _| matches!(m.state(), LoadState::Finished(r) if r.limits.len() == 2),
+        )
+    });
+    frame(cx, s.win);
+    let failed = element_text(cx, &s, "load-headline");
+    assert!(failed.ends_with(" \u{b7} limits failed: rps"), "{failed}");
 }
