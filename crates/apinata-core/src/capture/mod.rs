@@ -6,6 +6,7 @@ mod forward;
 mod guard;
 mod har_file;
 mod intercept;
+mod recipes;
 mod record;
 mod redact;
 mod server;
@@ -19,6 +20,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+pub use recipes::{RecipeKind, TrustRecipe, trust_recipes};
 
 use crate::export::HarExchange;
 

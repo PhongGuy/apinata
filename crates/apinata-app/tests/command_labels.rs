@@ -28,6 +28,8 @@ const NOT_THE_COMMAND: &[(&str, &str)] = &[
     ("env_editor.rs", "Discard changes"),
     // Reveals the file an export just wrote, not the selected sidebar row.
     ("export.rs", "Show in file manager"),
+    // Copies the capture CA file's path, not the selected sidebar row's.
+    ("capture_view.rs", "Copy path"),
     // The history palette's group heading, inside the palette the command opens.
     ("history_palette.rs", "History"),
     // Exports one logged exchange from the console, not the active tab's response.

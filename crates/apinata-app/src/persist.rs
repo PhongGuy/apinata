@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Where the settings, keymap, session, trust file, approval inbox, update state, kept responses, schemas and cookie jar live.
+/// Where the settings, keymap, session, trust file, approval inbox, update state, kept responses, schemas, capture CA files and cookie jar live.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paths {
     /// The user's settings file.
@@ -47,6 +47,8 @@ pub struct Paths {
     pub conflicts: PathBuf,
     /// The team server accounts and the folders bound to their workspaces; never a token.
     pub team: PathBuf,
+    /// The directory of each running capture's CA certificate, removed on stop and swept daily.
+    pub capture_ca: PathBuf,
 }
 
 impl Paths {
@@ -73,6 +75,7 @@ impl Paths {
             schemas: dirs::data_local_dir()?.join("apinata/graphql-schemas"),
             conflicts: dirs::data_local_dir()?.join("apinata/conflicts"),
             team: TeamStore::default_path()?,
+            capture_ca: dirs::cache_dir()?.join("apinata/capture-ca"),
         })
     }
 
@@ -105,6 +108,7 @@ impl Paths {
             schemas: dir.join("graphql-schemas"),
             conflicts: dir.join("conflicts"),
             team: dir.join("team.json"),
+            capture_ca: dir.join("capture-ca"),
         }
     }
 }

@@ -78,6 +78,12 @@ impl Capture {
 
     /// Sends SIGINT by the child's own PID and collects the rest of the output and the exit code.
     pub(crate) async fn interrupt(self) -> Stopped {
+        self.signal("INT").await
+    }
+
+    /// Sends the signal `name` (as `kill -<name>` spells it) by the child's own PID and collects
+    /// the rest of the output and the exit code.
+    pub(crate) async fn signal(self, name: &str) -> Stopped {
         let Capture {
             mut child,
             mut out,
@@ -86,7 +92,7 @@ impl Capture {
         } = self;
         let pid = child.id().expect("still running").to_string();
         let sent = tokio::process::Command::new("kill")
-            .args(["-INT", &pid])
+            .args([&format!("-{name}"), &pid])
             .status()
             .await
             .unwrap();
@@ -462,4 +468,188 @@ async fn a_failed_save_warns_and_a_failing_final_write_exits_3() {
     assert!(s.stderr.contains("retried every 5 seconds"), "{}", s.stderr);
     assert!(s.stderr.contains("error: cannot write"), "{}", s.stderr);
     assert!(!s.stdout.contains("Next:"), "{}", s.stdout);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn intercept_writes_a_public_ca_next_to_out_and_removes_it_on_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Capture::start(dir.path(), &["--intercept", "localhost"]).await;
+    // The CA file is written before `announce`, so it exists once the last setup line shows.
+    c.line_with("Press Ctrl+C").await;
+    let pem = dir.path().join("capture.ca.pem");
+    let text = std::fs::read_to_string(&pem).unwrap();
+    assert!(text.starts_with("-----BEGIN CERTIFICATE-----"), "{text}");
+    assert!(!text.contains("PRIVATE"), "no key");
+    assert_eq!(mode(&pem), 0o644);
+    let s = c.interrupt().await;
+    assert_eq!(s.code, Some(0), "{}", s.stderr);
+    assert!(!pem.exists(), "removed on stop");
+}
+
+/// A plain `kill` (SIGTERM) or a closed terminal (SIGHUP) stops an intercepting capture like
+/// Ctrl+C: exit 0, the HAR saved and the CA file removed, so it cannot block the next run.
+#[cfg(unix)]
+async fn a_stop_signal_saves_the_har_and_removes_the_ca(name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Capture::start(dir.path(), &["--intercept", "localhost"]).await;
+    c.line_with("Press Ctrl+C").await;
+    let pem = dir.path().join("capture.ca.pem");
+    assert!(pem.exists(), "written at start");
+    let s = c.signal(name).await;
+    assert_eq!(s.code, Some(0), "{}", s.stderr);
+    assert!(
+        s.stdout.contains("Saved 0 exchanges to capture.har"),
+        "{}",
+        s.stdout
+    );
+    assert!(!pem.exists(), "removed on SIG{name}");
+    assert!(har_entries(&dir.path().join("capture.har")).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_saves_the_har_and_removes_the_ca() {
+    a_stop_signal_saves_the_har_and_removes_the_ca("TERM").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sighup_saves_the_har_and_removes_the_ca() {
+    a_stop_signal_saves_the_har_and_removes_the_ca("HUP").await;
+}
+
+#[test]
+fn an_existing_ca_file_exits_3_without_force_and_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let pem = dir.path().join("capture.ca.pem");
+    std::fs::write(&pem, "keep me").unwrap();
+    apinata()
+        .current_dir(dir.path())
+        .args(["capture", "--port", "0", "--intercept", "a.test"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .code(3)
+        .stderr(contains("--force"));
+    assert_eq!(std::fs::read_to_string(&pem).unwrap(), "keep me");
+}
+
+#[test]
+fn intercept_with_upstream_or_an_ip_exits_3_and_writes_nothing() {
+    for extra in [
+        &["--upstream", "http://127.0.0.1:9", "--intercept", "a.test"][..],
+        &["--intercept", "127.0.0.1"][..],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let want = if extra.contains(&"--upstream") {
+            "upstream"
+        } else {
+            "127.0.0.1"
+        };
+        apinata()
+            .current_dir(dir.path())
+            .args(["capture", "--port", "0"])
+            .args(extra)
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .code(3)
+            .stderr(contains(want));
+        assert!(!dir.path().join("capture.ca.pem").exists(), "{extra:?}");
+    }
+}
+
+#[test]
+fn a_ca_file_that_cannot_be_written_exits_3_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    // A directory at the CA path survives the remove-then-create, so the CA write fails after
+    // the proxy started; the run must stop and exit 3 rather than capture without its CA.
+    std::fs::create_dir(dir.path().join("capture.ca.pem")).unwrap();
+    apinata()
+        .current_dir(dir.path())
+        .args(["capture", "--port", "0", "--force", "--intercept", "a.test"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .code(3)
+        .stderr(contains("capture.ca.pem"));
+    assert!(
+        dir.path().join("capture.ca.pem").is_dir(),
+        "a directory is never removed"
+    );
+}
+
+/// A CONNECT tunnel to `authority` through the proxy at `proxy`, after its 200.
+async fn tunnel(proxy: SocketAddr, authority: &str) -> tokio::net::TcpStream {
+    let mut tcp = tokio::net::TcpStream::connect(proxy).await.unwrap();
+    tcp.write_all(format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        assert_eq!(tcp.read(&mut byte).await.unwrap(), 1, "closed mid-head");
+        head.push(byte[0]);
+    }
+    assert!(
+        head.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    tcp
+}
+
+/// A TLS client trusting only the PEM text `ca` (or nothing).
+fn tls_client(ca: Option<&str>) -> tokio_rustls::TlsConnector {
+    use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject as _};
+    let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+    for cert in ca
+        .map(|c| CertificateDer::pem_slice_iter(c.as_bytes()))
+        .into_iter()
+        .flatten()
+    {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let config = tokio_rustls::rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn intercept_prints_recipes_and_both_handshake_outcomes() {
+    let server = upstream().await;
+    let authority = format!("localhost:{}", server.address().port());
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Capture::start(dir.path(), &["--intercept", "localhost"]).await;
+    // The recipes come from core; the CLI must print every one of them.
+    let recipes = apinata_core::capture::trust_recipes(std::path::Path::new("x"), "p", c.addr);
+    c.line_with(&format!("{}: ", recipes.last().expect("recipes").client))
+        .await;
+    let pem = std::fs::read_to_string(dir.path().join("capture.ca.pem")).unwrap();
+    let name = tokio_rustls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let tls = tls_client(Some(&pem))
+        .connect(name.clone(), tunnel(c.addr, &authority).await)
+        .await
+        .expect("trusts the printed CA");
+    let line = c.line_with("decrypted with the capture CA").await;
+    assert!(line.contains(&authority), "{line}");
+    drop(tls);
+    let refused = tls_client(None)
+        .connect(name, tunnel(c.addr, &authority).await)
+        .await;
+    assert!(refused.is_err(), "an untrusting client fails");
+    let line = c.line_with("refused the capture CA").await;
+    assert!(line.contains("capture.ca.pem"), "{line}");
+    let s = c.interrupt().await;
+    assert_eq!(s.code, Some(0), "{}", s.stderr);
+    for r in &recipes {
+        let want = format!("{}: {}", r.client, r.name);
+        assert!(s.stdout.contains(&want), "{want} missing:\n{}", s.stdout);
+    }
+    assert!(
+        s.stdout
+            .contains("HTTPS to localhost is decrypted and recorded"),
+        "{}",
+        s.stdout
+    );
 }

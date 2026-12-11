@@ -190,13 +190,13 @@ enum Command {
     Mock(MockArgs),
     /// Record traffic through a local proxy into a HAR file, with credentials redacted.
     ///
-    /// Forward mode records plain HTTP and passes HTTPS through as an unrecorded tunnel; with
-    /// --upstream the proxy fronts one API and records it in clear, HTTPS included. Ctrl+C
-    /// saves the file. Credentials are redacted by name only, so review the file before
-    /// sharing it.
+    /// Forward mode records plain HTTP and passes HTTPS through as an unrecorded tunnel unless
+    /// --intercept names the host; with --upstream the proxy fronts one API and records it in
+    /// clear, HTTPS included. Ctrl+C saves the file. Credentials are redacted by name only,
+    /// so review the file before sharing it.
     #[command(after_help = "Exit codes:\n  \
         0  stopped with Ctrl+C and the HAR file written\n  \
-        3  usage or setup error: a refused or busy address, --out exists without --force, a bad --upstream, or the HAR file could not be written")]
+        3  usage or setup error: a refused or busy address, --out exists without --force, an existing CA file without --force, a bad --intercept, a bad --upstream, or the HAR file could not be written")]
     Capture(capture_cmd::CaptureArgs),
     /// Manage the hosts a collection may send to from MCP and approve its scripts.
     #[command(after_help = "Exit codes:\n  \
