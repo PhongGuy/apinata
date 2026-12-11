@@ -46,19 +46,13 @@ pub fn trust_recipes(ca_file: &Path, spki_pin: &str, proxy: SocketAddr) -> Vec<T
     let env = |client: &str, name: &str, note: &str| {
         make(client, RecipeKind::EnvVar, name, &path, note.to_owned())
     };
+    // These variables swap out the client's whole bundle rather than adding to it.
+    let replaced = "replaces the CA bundle, so HTTPS to hosts that are not intercepted fails";
     vec![
-        env(
-            "OpenSSL tools",
-            "SSL_CERT_FILE",
-            "replaces the default bundle",
-        ),
+        env("OpenSSL tools", "SSL_CERT_FILE", replaced),
         env("Node.js", "NODE_EXTRA_CA_CERTS", "adds to the bundle"),
-        env(
-            "Python requests",
-            "REQUESTS_CA_BUNDLE",
-            "replaces the bundle",
-        ),
-        env("curl", "CURL_CA_BUNDLE", "replaces the bundle"),
+        env("Python requests", "REQUESTS_CA_BUNDLE", replaced),
+        env("curl", "CURL_CA_BUNDLE", replaced),
         // The SPKI list accepts the pinned leaf for any host, so the profile must be disposable.
         make(
             "Chromium",
@@ -92,6 +86,20 @@ mod tests {
                 .into_iter()
                 .map(|r| (r.client, r.kind, r.name, r.value, r.note))
                 .collect();
+        // A variable that swaps out the client's whole bundle breaks HTTPS to every host the
+        // capture does not intercept, so exactly those notes must say so.
+        let warning = "replaces the CA bundle, so HTTPS to hosts that are not intercepted fails";
+        for (_, _, name, _, note) in &got {
+            let replaces = matches!(
+                name.as_str(),
+                "SSL_CERT_FILE" | "REQUESTS_CA_BUNDLE" | "CURL_CA_BUNDLE"
+            );
+            assert_eq!(
+                note.contains(warning),
+                replaces,
+                "{name}: the note must warn exactly when the bundle is replaced: {note}"
+            );
+        }
         let path = "/tmp/my dir/c.ca.pem";
         let row = |client: &str, kind: RecipeKind, name: &str, value: &str, note: &str| {
             (
@@ -108,7 +116,7 @@ mod tests {
                 RecipeKind::EnvVar,
                 "SSL_CERT_FILE",
                 path,
-                "replaces the default bundle",
+                "replaces the CA bundle, so HTTPS to hosts that are not intercepted fails",
             ),
             row(
                 "Node.js",
@@ -122,14 +130,14 @@ mod tests {
                 RecipeKind::EnvVar,
                 "REQUESTS_CA_BUNDLE",
                 path,
-                "replaces the bundle",
+                "replaces the CA bundle, so HTTPS to hosts that are not intercepted fails",
             ),
             row(
                 "curl",
                 RecipeKind::EnvVar,
                 "CURL_CA_BUNDLE",
                 path,
-                "replaces the bundle",
+                "replaces the CA bundle, so HTTPS to hosts that are not intercepted fails",
             ),
             row(
                 "Chromium",
