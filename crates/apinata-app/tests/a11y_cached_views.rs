@@ -6,7 +6,6 @@ use crate::support;
 
 use std::collections::BTreeSet;
 
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, TestAppContext, VisualTestContext};
 use support::*;
 
