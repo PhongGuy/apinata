@@ -408,11 +408,11 @@ async fn bail_stops_after_a_failed_grpc_item() {
 }
 
 #[tokio::test]
-async fn assertions_or_scripts_on_the_item_add_the_not_run_warning() {
+async fn only_per_message_hooks_add_the_not_run_warning() {
     let s = grpc_server().await;
-    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
-    let scripted =
-        "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
+    let message_hook = "runtime:\n  scripts:\n    - type: grpc:before-message-send\n      code: \"console.log(1)\"\n";
+    let call_hook =
+        "runtime:\n  scripts:\n    - type: grpc:after-call-end\n      code: \"console.log(1)\"\n";
     let dir = tree(&[
         (
             "a.yml",
@@ -422,7 +422,7 @@ async fn assertions_or_scripts_on_the_item_add_the_not_run_warning() {
                 &s.url(false),
                 UNARY,
                 &["{\"text\":\"hi\"}"],
-                asserted,
+                message_hook,
             ),
         ),
         (
@@ -433,7 +433,7 @@ async fn assertions_or_scripts_on_the_item_add_the_not_run_warning() {
                 &s.url(false),
                 UNARY,
                 &["{\"text\":\"hi\"}"],
-                scripted,
+                call_hook,
             ),
         ),
     ]);
@@ -444,14 +444,18 @@ async fn assertions_or_scripts_on_the_item_add_the_not_run_warning() {
         CancelHandle::new(),
     )
     .await;
-    for r in &report.results {
-        assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
-        assert_eq!(r.warnings, [Warning::GrpcChecksNotRun]);
-        assert!(r.assertions.is_empty() && r.tests.is_empty());
-    }
     assert_eq!(
-        Warning::GrpcChecksNotRun.to_string(),
-        "scripts and assertions don't run on gRPC requests yet"
+        report.results[0].warnings,
+        [Warning::GrpcMessageHooksNotRun]
+    );
+    assert!(
+        report.results[1].warnings.is_empty(),
+        "{:?}",
+        report.results[1].warnings
+    );
+    assert_eq!(
+        Warning::GrpcMessageHooksNotRun.to_string(),
+        "per-message gRPC hooks don't run in collection runs"
     );
 }
 

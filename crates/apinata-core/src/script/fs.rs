@@ -14,9 +14,11 @@ use super::fs_rules::{check_write_folder, relative_path};
 use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
 use super::host::{HostState, PhaseLive};
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
+use crate::grpc::target::{prepare_grpc_connection, prepare_grpc_connection_edited};
 use crate::resolve::resolve_prepared;
 use crate::secret_names::{
-    NamedSecret, bytes_hold_secret, derived_secrets, known_secrets, replace_secrets,
+    NamedSecret, bytes_hold_secret, context_secrets, derived_secrets, known_secrets,
+    replace_secrets,
 };
 
 const FS_JS: &str = include_str!("fs.js");
@@ -323,19 +325,35 @@ fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsErro
 /// finally sent substituted and derived, the response's derived credentials, and the context's
 /// cached OAuth 2.0 token fields. Built per call, since scripts change the context.
 fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
-    let mut secrets = known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?;
-    let prepared = (state.prepared.lock())
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let sent = resolve_prepared(prepared, &state.ctx).map_err(|e| e.to_string())?;
+    // A gRPC send is never prepared as HTTP, so its set is the context's secrets, the values
+    // scripts read, the call target's hidden values and the context's secret values.
+    let mut secrets = match state.http() {
+        Some(_) => known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?,
+        None => context_secrets(&state.request, &state.ctx),
+    };
     let mut values = (state.sensitive.lock())
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    values.extend_from_slice(sent.sensitive_values());
-    values.extend_from_slice(sent.auth_secrets());
-    values.extend_from_slice(sent.derived());
-    if let Some(response) = state.response.get() {
-        values.extend_from_slice(response.derived_credentials());
+    if let Some(http) = state.http() {
+        let prepared = (http.prepared.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let sent = resolve_prepared(prepared, &state.ctx).map_err(|e| e.to_string())?;
+        values.extend_from_slice(sent.sensitive_values());
+        values.extend_from_slice(sent.auth_secrets());
+        values.extend_from_slice(sent.derived());
+        if let Some(response) = http.response.get() {
+            values.extend_from_slice(response.derived_credentials());
+        }
+    }
+    // A gRPC call also hides what its target carries as the hook left it, literal auth included.
+    if let Some(call) = state.grpc() {
+        let (file, ctx) = (&state.request, &state.ctx);
+        let target = match call.edited() {
+            Some(prepared) => prepare_grpc_connection_edited(file, ctx, prepared),
+            None => prepare_grpc_connection(file, ctx),
+        };
+        values.extend(target.map_err(|e| e.to_string())?.hidden_values());
     }
     values.extend(state.ctx.secret_values());
     values.retain(|v| !secrets.iter().any(|s| s.value() == v));

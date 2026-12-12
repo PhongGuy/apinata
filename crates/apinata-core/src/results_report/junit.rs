@@ -26,12 +26,17 @@ struct Suite<'a> {
     last_attempt_error: Option<&'a str>,
     /// One `set-cookie` line per cookie the request's hops and scripts set.
     cookies: Vec<String>,
+    /// The non-OK gRPC status line, kept as a note when the row's checks passed it.
+    grpc_status: Option<String>,
 }
 
 impl Suite<'_> {
     /// Whether the suite has a `<system-out>` note to write.
     fn has_note(&self) -> bool {
-        self.attempts > 1 || self.last_attempt_error.is_some() || !self.cookies.is_empty()
+        self.attempts > 1
+            || self.last_attempt_error.is_some()
+            || !self.cookies.is_empty()
+            || self.grpc_status.is_some()
     }
 }
 
@@ -47,6 +52,7 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
         attempts: 1,
         last_attempt_error: None,
         cookies: Vec::new(),
+        grpc_status: None,
     });
     // A file the runner skipped is a suite of one skipped case, beside the load errors.
     let skipped_files = report.skipped_files.iter().map(|e| Suite {
@@ -63,6 +69,7 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
         attempts: 1,
         last_attempt_error: None,
         cookies: Vec::new(),
+        grpc_status: None,
     });
     let skip_message = if bail {
         "Request skipped due to bail"
@@ -107,6 +114,7 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
         attempts: r.attempts,
         last_attempt_error: r.last_attempt_error.as_deref(),
         cookies: r.cookies.iter().map(|c| c.line()).collect(),
+        grpc_status: None,
     };
     if r.outcome == Outcome::Errored {
         suite.errors = 1;
@@ -125,13 +133,14 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
         };
         suite.cases.push(verdict_case(name, a.verdict, &message));
     }
-    // Script tests run pre-request, then tests, then post-response; a stable sort keeps file
-    // order within each phase.
+    // Script tests follow run order: the before hook, the after-call hook, tests, then
+    // post-response; a stable sort keeps file order within each phase.
     let mut tests: Vec<_> = r.tests.iter().collect();
     tests.sort_by_key(|t| match t.phase {
-        "pre-request" => 0,
-        "tests" => 1,
-        _ => 2,
+        "pre-request" | "before-call-start" => 0,
+        "after-call-end" => 1,
+        "tests" => 2,
+        _ => 3,
     });
     for t in tests {
         let message = t.message.as_deref().unwrap_or_default();
@@ -144,12 +153,20 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
             .cases
             .push(verdict_case("[status]".into(), "fail", reason));
     }
-    // A gRPC call is judged by its final status alone, so that verdict gets a case of its own.
+    // A gRPC call's checks decide its row when any reached a verdict; only an unchecked call
+    // falls back to failing on a non-OK status, and a passed non-OK status stays as a note.
     if let Some(g) = &r.grpc {
+        let decided = |v: &str| v == "pass" || v == "fail";
+        let checked = r.assertions.iter().any(|a| decided(a.verdict))
+            || r.tests.iter().any(|t| decided(t.status));
+        let line = format!("gRPC status {}", g.status_line());
         let (status, message) = if g.ok() {
             ("pass", String::new())
+        } else if checked {
+            suite.grpc_status = Some(line);
+            ("pass", String::new())
         } else {
-            ("fail", format!("gRPC status {}", g.status_line()))
+            ("fail", line)
         };
         suite
             .cases
@@ -237,6 +254,7 @@ fn write_suite(out: &mut String, suite: &Suite, timestamp: &str, hostname: &str)
         note.push(format!("last attempt error: {error}"));
     }
     note.extend(suite.cookies.iter().cloned());
+    note.extend(suite.grpc_status.iter().cloned());
     if !note.is_empty() {
         let _ = writeln!(
             out,

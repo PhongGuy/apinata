@@ -1,10 +1,10 @@
 //! The checks that refuse a load run before any user sends.
 
 use crate::resolve::resolve;
-use crate::script::segments::segments;
+use crate::script::segments::{phases, segments};
 use crate::session_log::Redactor;
 use crate::subscription::is_subscription;
-use crate::{NetworkSettings, RunOptions, RunPlan, ScriptPhase, TagFilter, VarContext};
+use crate::{NetworkSettings, RunOptions, RunPlan, TagFilter, VarContext};
 
 use super::gate::LoadGate;
 use super::{LoadError, LoadOptions, load_hosts};
@@ -87,13 +87,8 @@ pub(crate) fn resolved_checks(
 /// the token cache is shared by every user.
 fn reset_blocker(plan: &RunPlan, ctx: &VarContext) -> Result<(), LoadError> {
     const RESET: &[&str] = &["resetOauth2Credential"];
-    let phases = [
-        ScriptPhase::PreRequest,
-        ScriptPhase::PostResponse,
-        ScriptPhase::Tests,
-    ];
     for (path, request) in plan.items().zip(plan.requests()) {
-        let found = phases.into_iter().find_map(|phase| {
+        let found = phases(request).into_iter().find_map(|phase| {
             segments(request, ctx, phase)
                 .iter()
                 .find_map(|segment| crate::js_scan::first_name(&segment.code, RESET))

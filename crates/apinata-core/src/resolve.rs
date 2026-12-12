@@ -182,8 +182,8 @@ pub enum Warning {
     NtlmProxyUnauthorized,
     /// The named `settings` key has a value that is not understood, so its safe default applies.
     SettingIgnored(&'static str),
-    /// A gRPC request in a run has its own assertions or scripts, which are not run on it.
-    GrpcChecksNotRun,
+    /// A gRPC request in a run has its own per-message hooks, which runs do not run.
+    GrpcMessageHooksNotRun,
 }
 
 impl fmt::Display for Warning {
@@ -225,7 +225,9 @@ impl fmt::Display for Warning {
             Warning::AwsProfileUnavailable => {
                 "the AWS profile could not be read; the auth fields were used"
             }
-            Warning::GrpcChecksNotRun => "scripts and assertions don't run on gRPC requests yet",
+            Warning::GrpcMessageHooksNotRun => {
+                "per-message gRPC hooks don't run in collection runs"
+            }
             Warning::NtlmProxyUnauthorized => {
                 "NTLM through an HTTP proxy ended in 401: the credentials may be wrong, or the \
                  proxy may not keep one connection to the server for the handshake; use https \
@@ -541,7 +543,16 @@ impl PreparedRequest {
     /// Sets a header as axios does: the first name matching in any case keeps its spelling and
     /// position and takes the value, and later matches are dropped so they cannot override it.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        let name = name.into();
+        self.put_header(name.into(), value.into(), false);
+    }
+
+    /// As [`PreparedRequest::set_header`], except that the first match also takes `name`'s
+    /// spelling, as a gRPC hook's metadata `upsert` does.
+    pub(crate) fn upsert_header(&mut self, name: &str, value: &str) {
+        self.put_header(name.to_owned(), value.to_owned(), true);
+    }
+
+    fn put_header(&mut self, name: String, value: String, respell: bool) {
         let first = self
             .headers
             .iter()
@@ -549,12 +560,15 @@ impl PreparedRequest {
         self.pristine = None;
         match first {
             Some(first) => {
-                self.headers[first].1 = value.into();
                 self.retain_headers(|i, existing| {
                     i <= first || !existing.eq_ignore_ascii_case(&name)
                 });
+                self.headers[first].1 = value;
+                if respell {
+                    self.headers[first].0 = name;
+                }
             }
-            None => self.headers.push((name, value.into())),
+            None => self.headers.push((name, value)),
         }
     }
 
@@ -681,6 +695,21 @@ impl PreparedRequest {
             },
             None => "none",
         }
+    }
+
+    /// The bearer token or apikey value as written, when it holds no variable: what a script
+    /// reading the merged headers sees in the clear, even when the request cannot resolve.
+    pub(crate) fn literal_auth_values(&self) -> Vec<String> {
+        let field = match self.auth_mode() {
+            "bearer" => "token",
+            "apikey" => "value",
+            _ => return Vec::new(),
+        };
+        let value = text(self.auth.as_ref().and_then(|auth| auth.get(field)));
+        if value.is_empty() || value.contains("{{") {
+            return Vec::new();
+        }
+        vec![value]
     }
 
     /// Where the effective apikey or oauth2 auth puts its credential, or `None` for any other

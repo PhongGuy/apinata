@@ -30,6 +30,7 @@ and a quick start, see the [README](README.md).
   - [WebSocket connections](#websocket-connections)
   - [Socket.IO connections](#socketio-connections)
   - [gRPC calls](#grpc-calls)
+  - [gRPC hooks and checks](#grpc-hooks-and-checks)
   - [MCP requests](#mcp-requests)
   - [Code generation](#code-generation)
   - [GraphQL schema](#graphql-schema)
@@ -550,7 +551,7 @@ the command never exits with that code.
 
 | Command | 0 | 1 | 2 | 3 |
 | --- | --- | --- | --- | --- |
-| `run` | all passed | an assertion or test failed, a reply matched `--fail-on-status`, or a gRPC call ended with a status other than OK | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
+| `run` | all passed | an assertion or test failed, a reply matched `--fail-on-status`, or a gRPC call whose checks gave no verdict ended with a status other than OK | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
 | `socketio` | stopped by count, idle gap, time limit or a normal disconnect | - | the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings | usage or collection error, not a Socket.IO request, or an unknown `--message` title |
@@ -629,11 +630,12 @@ apinata run ./my-api --env local --watch
 ```
 
 A gRPC request in the run calls its method with its saved messages, chosen as `apinata grpc`
-chooses them by default, then closes its side. It passes when the call ends with status OK and
-fails on any other status; a call that cannot start, such as an unreachable server or a schema
-that does not load, errors. The call's deadline is the lower of `--timeout` and
-`--stream-max-time`, and it has none when neither sets a limit. Its scripts and assertions do
-not run yet, and its report row says so in a warning. `--tests-only` leaves it out, and
+chooses them by default, then closes its side. Its call hooks, assertions and tests run as
+[gRPC hooks and checks](#grpc-hooks-and-checks) describes, and decide whether it passes; with no
+verdict from them, it passes when the call ends with status OK and fails on any other status. A
+call that cannot start, such as an unreachable server or a schema that does not load, errors.
+The call's deadline is the lower of `--timeout` and `--stream-max-time`, and it has none when
+neither sets a limit. `--tests-only` keeps it only when it has an assertion or a test, and
 `--http-version` does not apply, since gRPC always uses HTTP/2. In the JSON report its row
 carries a `grpc` object with `method`, `status`, `statusName`, `message` (left out when empty),
 `sent` and `received`; WebSocket, Socket.IO and MCP requests are still skipped with a note.
@@ -1225,7 +1227,9 @@ send. After
 the last message the request stream is closed. A message that does not
 resolve or does not fit the method's input type stops the sends and cancels
 the call, so nothing after it reaches the server. Scripts and assertions
-saved on the request do not run, and `grpc` says so on stderr.
+saved on the request do not run on a single call, and `grpc` says so on
+stderr; `apinata run` runs them, as
+[gRPC hooks and checks](#grpc-hooks-and-checks) describes.
 
 `--max-time S` is the call's deadline, sent to the server; without it the
 call runs until the server ends it or you press Ctrl+C. Ctrl+C at any point
@@ -1259,6 +1263,42 @@ apinata grpc ./my-api/greet.yml --list
 apinata grpc ./my-api/greet.yml --env local --message hello
 apinata grpc ./my-api/chat.yml --data '{"text":"hi"}' --json > chat.jsonl
 ```
+
+### gRPC hooks and checks
+
+In `apinata run`, the app's runner and the MCP server's `run_folder`, a gRPC
+request runs its own scripts around the call. Collection and folder scripts do
+not run on it.
+
+- A `grpc:before-call-start` script runs before the token fetch and the call.
+  It can edit the metadata the call sends, skip the request with
+  `bru.runner.skipRequest()`, or stop it by throwing, and then nothing is sent.
+  Variables it set before throwing are kept.
+- A `grpc:after-call-end` script runs once the call has ended with a status,
+  then the assertions, then the `tests` script.
+
+Hooks see the call as `bru.grpc.request` and `bru.grpc.response` (there is no
+`req` or `res`). `bru.grpc.request` has `url`, `method`, `methodType`, `name`,
+`protoPath`, `authMode`, `metadata` and `messages`, the messages sent so far.
+Before the call, `url` and metadata values are the templates before variables
+are filled in, and the metadata list takes `upsert`, `add`, `remove` and
+`clear`; after the call it is read-only. `bru.grpc.response` exists after the
+call, with `statusCode`, `statusText` (the status message), `messages` (those
+received), `metadata`, `trailers` and `duration` in milliseconds.
+
+Assertions read the call through the usual names: `res.status` is the gRPC
+status code (0 to 16), `res.statusText` the status message, `res.headers` the
+response metadata, `res.body` a JSON array of the received messages (even for
+a unary call) and `res.responseTime` the call's duration. Trailers are checked
+with `test()` through `bru.grpc.response.trailers`. Any other left-hand side is
+skipped.
+
+When an assertion or test gave a pass or a fail, those results alone decide the
+request, so `res.status eq 5` can pass a call that ended NOT_FOUND. When none
+did, a status other than OK fails it. `--no-scripts` runs the assertions only.
+
+Per-message hooks (`grpc:before-message-send` and `grpc:after-message-receive`)
+don't run in collection runs, and the report row says so in a warning.
 
 ### MCP requests
 
@@ -1964,8 +2004,9 @@ opens a new one.
 An MCP request with no transport the app can use is listed in the sidebar, but
 cannot be sent from the app: opening one says so, and the file is kept as it is.
 The app's runner calls gRPC requests with their saved messages, showing each
-call's status name, time and message counts (their scripts and assertions do
-not run), and skips WebSocket, MCP and Socket.IO requests with a note. Load runs
+call's status name, time and message counts, and runs their call hooks,
+assertions and tests as `apinata run` does; a single send from the request's
+tab runs none of them. It skips WebSocket, MCP and Socket.IO requests with a note. Load runs
 skip gRPC requests.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, and `apinata grpc --list` lists them, as `grpc_methods`
@@ -2336,7 +2377,7 @@ Sending, examples and exports:
 - `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
 - `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
 - `grpc_methods`: list a gRPC request's services and methods with their kinds, and one method's example input (the request's own method by default), from its proto file or by reflection; the list is capped at 256 KiB, a proto file reaches no host, and reflection to a host other than a local or trusted one needs approval as for `send_request`.
-- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages and pass on status OK; each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration.
+- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.

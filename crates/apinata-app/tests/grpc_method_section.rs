@@ -191,7 +191,7 @@ fn an_item_with_scripts_says_they_do_not_run(cx: &mut TestAppContext) {
     let f = fixture(cx, "g.yml", |v| v.runs_nothing = true);
     assert_eq!(
         label(cx, f.win, "grpc-runs-nothing").as_deref(),
-        Some("Scripts and assertions don't run on gRPC requests yet.")
+        Some("Scripts and assertions run in the collection runner, not on a single send.")
     );
 }
 

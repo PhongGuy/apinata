@@ -49,10 +49,10 @@ fn req_dispatch(state: &HostState, op: &str, args: &str) -> String {
         Err(e) => return json!({ "e": format!("invalid arguments for {op}: {e}") }).to_string(),
     };
     let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
-    let mut req = state
-        .prepared
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let Some(http) = state.http() else {
+        return json!({ "u": "req" }).to_string();
+    };
+    let mut req = http.prepared.lock().unwrap_or_else(PoisonError::into_inner);
     let answer = match op {
         "getUrl" => some(req.url().into()),
         "setUrl" => {
@@ -144,10 +144,13 @@ fn graphql_value(args: &[Value], json: bool) -> Value {
 /// Runs response operation `op`: `data` answers everything the getters read, and `setBody`
 /// records the body later phases and the assertions see.
 fn res_dispatch(state: &HostState, op: &str, args: &str) -> String {
-    let Some(response) = state.response.get() else {
+    let Some(http) = state.http() else {
+        return json!({ "u": "res" }).to_string();
+    };
+    let Some(response) = http.response.get() else {
         return json!({}).to_string();
     };
-    let mut body = state
+    let mut body = http
         .response_body
         .lock()
         .unwrap_or_else(PoisonError::into_inner);

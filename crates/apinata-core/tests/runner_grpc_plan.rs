@@ -3,8 +3,9 @@
 
 use crate::common::{ROOT, request, write_tree};
 use apinata_core::{
-    Collection, ContextOptions, GrpcMethodType, ItemPath, PlanOptions, VarContext,
-    default_grpc_messages, plan_script_texts,
+    Collection, ContextOptions, GrpcMethodType, ItemPath, ParallelBlocker, ParallelError,
+    PlanOptions, ScriptPhase, ScriptTextKind, VarContext, default_grpc_messages, plan_script_texts,
+    script_texts,
 };
 
 fn grpc(name: &str, seq: u32, under: &str, top: &str) -> String {
@@ -71,24 +72,64 @@ fn a_load_test_plan_says_load_tests_skip_grpc_items() {
 }
 
 #[test]
-fn tests_only_drops_grpc_items_even_with_assertions_or_test_calls() {
-    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
-    let tested = "runtime:\n  scripts:\n    - type: tests\n      code: \"test('x', () => {})\"\n";
+fn tests_only_keeps_asserted_or_tested_grpc_items() {
+    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
+    let tested = "runtime:\n  scripts:\n    - type: grpc:after-call-end\n      code: \"test('x', () => {})\"\n";
+    let old =
+        "runtime:\n  scripts:\n    - type: before-request\n      code: \"test('x', () => {})\"\n";
     let dir = write_tree(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &grpc("a", 1, "", asserted)),
         ("b.yml", &grpc("b", 2, "", tested)),
+        ("c.yml", &grpc("c", 3, "", old)),
     ]);
     let c = Collection::open(dir.path()).expect("opens");
     let plan = (c.plan_with(dir.path(), &PlanOptions::new().grpc(true)))
         .expect("plans")
         .retain_tested();
-    assert!(names(&plan).is_empty());
-    assert_eq!(plan.untested_dropped(), 2);
+    assert_eq!(names(&plan), ["a", "b"]);
+    assert_eq!(plan.untested_dropped(), 1);
 }
 
 #[test]
-fn a_grpc_item_with_a_shared_state_script_does_not_block_a_parallel_run() {
+fn a_grpc_hook_writing_shared_state_blocks_a_parallel_run() {
+    let script = "runtime:\n  scripts:\n    - type: grpc:after-call-end\n      code: \"bru.setVar('x', 1)\"\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("g.yml", &grpc("g", 1, "", script)),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let plan = || {
+        c.plan_with(dir.path(), &PlanOptions::new().grpc(true))
+            .expect("plans")
+    };
+    match plan().parallel(4, &ctx, true) {
+        Err(ParallelError::Blocked {
+            request,
+            reason: ParallelBlocker::ScriptCall { phase, call },
+            ..
+        }) => {
+            assert_eq!(request.as_str(), "g.yml");
+            assert_eq!(
+                (phase, call.as_str()),
+                (ScriptPhase::AfterCallEnd, "setVar")
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(
+        plan()
+            .parallel(4, &ctx, false)
+            .expect("scripts off")
+            .parallelism(),
+        4
+    );
+}
+
+// gRPC never runs an HTTP-phase script, so its shared-state write cannot race.
+#[test]
+fn a_grpc_item_with_an_http_phase_script_does_not_block_a_parallel_run() {
     let script =
         "runtime:\n  scripts:\n    - type: before-request\n      code: \"bru.setVar('x', 1)\"\n";
     let dir = write_tree(&[
@@ -100,6 +141,35 @@ fn a_grpc_item_with_a_shared_state_script_does_not_block_a_parallel_run() {
     let plan = c
         .plan_with(dir.path(), &PlanOptions::new().grpc(true))
         .expect("plans");
+    let plan = plan.parallel(4, &ctx, true).expect("no blocker");
+    assert_eq!(plan.parallelism(), 4);
+}
+
+// Only the item's own hooks and tests run on a gRPC call, so a collection-level block neither
+// shows up among its scripts nor blocks a parallel run.
+#[test]
+fn a_collection_level_grpc_block_is_not_listed_and_does_not_block_a_parallel_run() {
+    let root = format!(
+        "{ROOT}request:\n  scripts:\n    - type: grpc:before-call-start\n      code: \"bru.setVar('x', 1)\"\n    - type: tests\n      code: \"test('c', () => bru.setVar('y', 2))\"\n"
+    );
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("g.yml", &grpc("g", 1, "", "")),
+        ("h.yml", HTTP),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    // The HTTP item under the same root sees the root's tests block, so the root was read.
+    let http: Vec<String> = (script_texts(request(&c, "h.yml"), &ctx).into_iter())
+        .map(|t| t.text)
+        .collect();
+    assert!(http.iter().any(|t| t.contains("test('c'")), "{http:?}");
+    let plan = c
+        .plan_with(&dir.path().join("g.yml"), &PlanOptions::new().grpc(true))
+        .expect("plans");
+    assert_eq!(names(&plan), ["g"]);
+    assert!(plan_script_texts(&plan, &ctx).is_empty());
+    assert!(script_texts(request(&c, "g.yml"), &ctx).is_empty());
     let plan = plan.parallel(4, &ctx, true).expect("no blocker");
     assert_eq!(plan.parallelism(), 4);
 }
@@ -161,14 +231,16 @@ fn plan_selected_with_keeps_grpc_members_only_when_asked() {
 }
 
 #[test]
-fn plan_script_texts_leave_out_grpc_members() {
-    let script = |code: &str| {
-        format!("runtime:\n  scripts:\n    - type: before-request\n      code: \"{code}\"\n")
-    };
-    let http = format!("{HTTP}{}", script("console.log(2)"));
+fn plan_script_texts_list_grpc_hooks_and_tests_only() {
+    let folder = "info:\n  name: f\n  type: folder\nrequest:\n  scripts:\n    - type: tests\n      code: \"test('f', () => res.status)\"\n";
+    let hooks = "runtime:\n  scripts:\n    - type: grpc:before-call-start\n      code: \"console.log(1)\"\n    - type: tests\n      code: \"test('t', () => {})\"\n    - type: before-request\n      code: \"console.log(9)\"\n  assertions:\n    - expression: \"res.status + 1\"\n      operator: eq\n      value: \"1\"\n";
+    let http = format!(
+        "{HTTP}runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(2)\"\n"
+    );
     let dir = write_tree(&[
         ("opencollection.yml", ROOT),
-        ("g.yml", &grpc("g", 1, "", &script("console.log(1)"))),
+        ("f/folder.yml", folder),
+        ("f/g.yml", &grpc("g", 1, "", hooks)),
         ("h.yml", &http),
     ]);
     let c = Collection::open(dir.path()).expect("opens");
@@ -176,11 +248,34 @@ fn plan_script_texts_leave_out_grpc_members() {
     let plan = c
         .plan_with(dir.path(), &PlanOptions::new().grpc(true))
         .expect("plans");
-    assert_eq!(names(&plan), ["g", "h"]);
     let texts = plan_script_texts(&plan, &ctx);
-    let found: Vec<(&str, &str)> = texts
+    // Sorted, since the folder's place in run order is not what this test is about.
+    let mut found: Vec<(&str, &str)> = texts
         .iter()
         .map(|(item, t)| (item.as_str(), t.text.as_str()))
         .collect();
-    assert_eq!(found, [("h.yml", "console.log(2)")]);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("f/g.yml", "console.log(1)"),
+            ("f/g.yml", "test('t', () => {})"),
+            ("h.yml", "console.log(2)")
+        ]
+    );
+    let g = request(&c, "f/g.yml");
+    let kinds: Vec<ScriptTextKind> = script_texts(g, &ctx).into_iter().map(|t| t.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ScriptTextKind::Script {
+                phase: ScriptPhase::BeforeCallStart,
+                level: "request".to_owned()
+            },
+            ScriptTextKind::Script {
+                phase: ScriptPhase::Tests,
+                level: "request".to_owned()
+            },
+        ]
+    );
 }

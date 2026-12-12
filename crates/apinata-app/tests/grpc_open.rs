@@ -74,3 +74,32 @@ fn the_collection_view_carries_its_protobuf(cx: &mut TestAppContext) {
     assert_eq!(p.proto_files, ["protos/svc.proto"]);
     assert_eq!(p.import_paths[0].path, "vendor");
 }
+
+/// `a.yml`, a gRPC item holding one script of `kind`.
+fn scripted_runs_nothing(cx: &mut TestAppContext, kind: &str) -> bool {
+    let text = format!(
+        "{}\nruntime:\n  scripts:\n    - type: {kind}\n      code: \"console.log(1)\"\n",
+        grpc_item("A", "grpc://127.0.0.1:1", "")
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &text)]);
+    let model = open(cx, &col);
+    let grpc = snap(cx, &model).content.requests[&ip("a.yml")]
+        .grpc
+        .clone()
+        .expect("a gRPC view");
+    grpc.runs_nothing
+}
+
+#[gpui_kit::test]
+fn an_item_with_a_call_hook_runs_nothing_on_a_single_send(cx: &mut TestAppContext) {
+    assert!(scripted_runs_nothing(cx, "grpc:before-call-start"));
+    assert!(scripted_runs_nothing(cx, "grpc:after-call-end"));
+    assert!(scripted_runs_nothing(cx, "tests"));
+}
+
+// A run never executes an HTTP-phase script on a gRPC item, so it earns no note.
+#[gpui_kit::test]
+fn an_item_with_only_an_http_phase_script_has_no_note(cx: &mut TestAppContext) {
+    assert!(!scripted_runs_nothing(cx, "before-request"));
+    assert!(!scripted_runs_nothing(cx, "after-response"));
+}

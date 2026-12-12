@@ -1,5 +1,5 @@
 //! `run_folder` over gRPC items: outcomes by status, an unreachable or untrusted host, a
-//! fronted `host` metadata, a cancel, and `run_load` still skipping them.
+//! fronted `host` metadata, a cancel, hooks and assertions, and `run_load` still skipping them.
 
 use crate::common::grpc_server::grpc_server;
 use crate::common::{ROOT, TestServer};
@@ -200,10 +200,7 @@ async fn a_grpc_script_files_no_approval_and_the_item_runs() {
     let r = server.ok("run_folder", json!({"path": ""})).await;
     let g = &r["results"][0];
     assert_eq!(g["outcome"], "passed", "{r}");
-    assert_eq!(
-        g["warnings"],
-        json!(["scripts and assertions don't run on gRPC requests yet"])
-    );
+    assert!(g.get("warnings").is_none(), "{r}");
     assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
 }
 
@@ -264,4 +261,37 @@ async fn a_folder_script_shared_with_a_grpc_item_still_gates_the_http_item() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].hashes, vec![apinata_core::script_hash(CODE)]);
     assert!(s.seen.all().is_empty(), "the gRPC item ran before approval");
+}
+
+const HOOK: &str = "test('hook', () => expect(bru.grpc.response.statusCode).to.equal(0))";
+
+#[tokio::test]
+async fn a_grpc_hook_needs_approval_then_reports_its_tests() {
+    let s = grpc_server().await;
+    let script =
+        format!("runtime:\n  scripts:\n    - type: grpc:after-call-end\n      code: \"{HOOK}\"\n");
+    let server = collection(&[("g.yml", rpc("g", 1, &s.url(false), "hi", "", &script))]).await;
+    let message = server.err("run_folder", json!({"path": ""})).await;
+    assert!(message.contains("scripts need approval"), "{message}");
+    let pending = server.inbox().pending_scripts().expect("inbox");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].hashes, [apinata_core::script_hash(HOOK)]);
+    assert!(s.seen.all().is_empty());
+    server.approve_scripts(&[HOOK]);
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    let g = &r["results"][0];
+    assert_eq!(g["outcome"], "passed", "{r}");
+    assert_eq!(g["tests"][0]["name"], "hook");
+    assert_eq!(g["tests"][0]["status"], "pass");
+}
+
+#[tokio::test]
+async fn a_grpc_assertion_reports_its_verdict() {
+    let s = grpc_server().await;
+    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"5\"\n";
+    let server = collection(&[("g.yml", rpc("g", 1, &s.url(false), "fail", "", top))]).await;
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    let g = &r["results"][0];
+    assert_eq!(g["outcome"], "passed", "{r}");
+    assert_eq!(g["assertions"][0]["verdict"], "pass");
 }

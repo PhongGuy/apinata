@@ -238,6 +238,21 @@ pub fn known_secrets(
     ctx: &VarContext,
 ) -> Result<Vec<NamedSecret>, ResolveError> {
     let mut found = named_secrets(req, ctx)?;
+    add_context_secrets(&mut found, req, ctx);
+    Ok(found)
+}
+
+/// [`known_secrets`] less what resolving `req` as an HTTP request adds, for a send that is
+/// never prepared as one, such as a gRPC call.
+pub(crate) fn context_secrets(req: &RequestFile, ctx: &VarContext) -> Vec<NamedSecret> {
+    let mut found = Vec::new();
+    add_context_secrets(&mut found, req, ctx);
+    found
+}
+
+/// Joins every secret value `req`'s context knows to `found`, named, then orders the set as
+/// redaction wants it: named first, longest first.
+fn add_context_secrets(found: &mut Vec<NamedSecret>, req: &RequestFile, ctx: &VarContext) {
     for (name, value) in logged_candidates(req, ctx) {
         if value.chars().count() >= MIN_CHARS && !found.iter().any(|seen| seen.value == value) {
             found.push(NamedSecret {
@@ -248,7 +263,6 @@ pub fn known_secrets(
         }
     }
     found.sort_by_key(|s| (!s.named(), std::cmp::Reverse(s.value.chars().count())));
-    Ok(found)
 }
 
 /// Every secret an example of `req` must not hold: [`known_secrets`] followed by the

@@ -16,6 +16,7 @@ mod fs;
 mod fs_rules;
 mod fs_scope;
 mod grant_review;
+pub(crate) mod grpc_call;
 pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
@@ -56,7 +57,8 @@ pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
 };
 
-/// When a script runs: before the send, after the response, or as tests.
+/// When a script runs: before the send, after the response, or as tests; a gRPC item runs its
+/// before-call-start and after-call-end hooks in place of the first two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScriptPhase {
@@ -66,26 +68,40 @@ pub enum ScriptPhase {
     PostResponse,
     /// After assertions.
     Tests,
+    /// Before a gRPC call is resolved and started.
+    BeforeCallStart,
+    /// After a gRPC call ends, before assertions.
+    AfterCallEnd,
 }
 
 impl ScriptPhase {
-    /// The phase's name: `pre-request`, `post-response` or `tests`.
+    /// The phase's name: `pre-request`, `post-response`, `tests`, `before-call-start` or
+    /// `after-call-end`.
     pub fn as_str(self) -> &'static str {
         match self {
             ScriptPhase::PreRequest => "pre-request",
             ScriptPhase::PostResponse => "post-response",
             ScriptPhase::Tests => "tests",
+            ScriptPhase::BeforeCallStart => "before-call-start",
+            ScriptPhase::AfterCallEnd => "after-call-end",
         }
     }
 
-    /// How errors name this phase's script: `Pre-request script`, `Post-response script` or
-    /// `Test script`.
+    /// How errors name this phase's script: `Pre-request script`, `Post-response script`,
+    /// `Test script`, `Before-call-start hook` or `After-call-end hook`.
     pub(crate) fn script_label(self) -> &'static str {
         match self {
             ScriptPhase::PreRequest => "Pre-request script",
             ScriptPhase::PostResponse => "Post-response script",
             ScriptPhase::Tests => "Test script",
+            ScriptPhase::BeforeCallStart => "Before-call-start hook",
+            ScriptPhase::AfterCallEnd => "After-call-end hook",
         }
+    }
+
+    /// Whether the phase runs before anything is sent, so a failure there stops the send.
+    pub(crate) fn runs_before_send(self) -> bool {
+        matches!(self, ScriptPhase::PreRequest | ScriptPhase::BeforeCallStart)
     }
 
     /// The `type` of this phase's entries in a file's `scripts` list.
@@ -94,6 +110,8 @@ impl ScriptPhase {
             ScriptPhase::PreRequest => "before-request",
             ScriptPhase::PostResponse => "after-response",
             ScriptPhase::Tests => "tests",
+            ScriptPhase::BeforeCallStart => "grpc:before-call-start",
+            ScriptPhase::AfterCallEnd => "grpc:after-call-end",
         }
     }
 }
@@ -441,7 +459,7 @@ pub(crate) struct Record {
 
 impl Record {
     /// Runs `phase`'s scripts for the send `state` describes and records what they produced.
-    /// A failure in a later phase becomes an entry; one in the pre-request phase is returned.
+    /// A failure in a later phase becomes an entry; one in a phase before the send is returned.
     pub(crate) async fn run(
         &mut self,
         state: &Arc<HostState>,
@@ -458,7 +476,7 @@ impl Record {
         // Fail closed: one unapproved segment keeps the whole phase from running, since later
         // segments may depend on what it would have set.
         if let Some(denied) = segments.iter().find(|s| !opts.allows(&s.code)) {
-            if phase == ScriptPhase::PreRequest {
+            if phase.runs_before_send() {
                 return PhaseEnd::Failed(format!(
                     "{} is not approved; approve it in the Apinata app",
                     denied.name()
@@ -508,7 +526,7 @@ impl Record {
         // A refused shared-state call fails the send whether or not the script caught it: the
         // pre-request phase stops it unsent, a later phase errors it at the end.
         if let Some(message) = state.take_parallel_refusal() {
-            if phase == ScriptPhase::PreRequest {
+            if phase.runs_before_send() {
                 return PhaseEnd::Failed(message);
             }
             self.parallel_refused.get_or_insert((phase, message));
@@ -528,7 +546,7 @@ impl Record {
                 Failure::Thrown { message }
                 | Failure::Unsupported { message }
                 | Failure::Limit { message },
-            ) if phase == ScriptPhase::PreRequest => PhaseEnd::Failed(message),
+            ) if phase.runs_before_send() => PhaseEnd::Failed(message),
             Some(Failure::Unsupported { message }) => {
                 let entry = TestOutcome::skipped(phase, label.to_owned(), &message);
                 self.tests.push(entry);

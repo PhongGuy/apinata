@@ -20,7 +20,7 @@ use crate::grpc::codec::{JsonCodec, message_from_json, message_to_json, takes_ob
 use crate::grpc::event::{GrpcBatch, GrpcEventKind, GrpcLog, grpc_status_name};
 use crate::grpc::schema::GrpcSchema;
 use crate::grpc::target::{
-    GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, outgoing_text, prepare_grpc,
+    GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, outgoing_text,
 };
 use crate::grpc::transport::ExecService;
 use crate::loopback::CALLBACK_TIMEOUT;
@@ -471,7 +471,7 @@ impl Executor {
             .ok_or(GrpcError::DeadlineExceeded)??;
         // Re-resolving re-rolls dynamic variables, so a URL built from one could now point at a
         // host the caller never saw or approved; only the token may differ.
-        let fresh = prepare_grpc(file, vars)?;
+        let fresh = target.re_resolved()?;
         if fresh.origin() != target.origin() {
             return Err(GrpcError::OriginChanged {
                 name: file.name().to_owned(),

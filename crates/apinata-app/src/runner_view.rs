@@ -578,14 +578,17 @@ pub fn row_checks(r: &RequestResult) -> Option<String> {
 }
 
 /// A row's warning line when a parallel run's cookie change went unseen by the requests sent
-/// alongside it, else when a gRPC call's checks did not run; the opened result lists every
-/// warning.
+/// alongside it, else when a gRPC call's per-message hooks did not run; the opened result
+/// lists every warning.
 pub fn row_warning(r: &RequestResult) -> Option<String> {
     // The cookie warning wins because it says the run itself may be wrong.
-    [Warning::ParallelCookiesUnseen, Warning::GrpcChecksNotRun]
-        .into_iter()
-        .find(|w| r.warnings.contains(w))
-        .map(|w| crate::response_pane::sentence_case(&w.to_string()))
+    [
+        Warning::ParallelCookiesUnseen,
+        Warning::GrpcMessageHooksNotRun,
+    ]
+    .into_iter()
+    .find(|w| r.warnings.contains(w))
+    .map(|w| crate::response_pane::sentence_case(&w.to_string()))
 }
 
 /// Finished rows counted by their Result cell.

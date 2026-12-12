@@ -3,16 +3,17 @@
 
 use crate::support::*;
 
+use apinata_app::response_pane::test_source;
 use apinata_app::runner_model::{RowState, RunState, RunnerModel};
 use apinata_app::runner_view::{
     failure_detail, failure_reason, result_word, row_counts, row_status, row_time, row_warning,
 };
-use apinata_core::{Outcome, RequestResult};
+use apinata_core::{Outcome, RequestResult, ScriptPhase, Verdict};
 use gpui_kit::{AppContext as _, TestAppContext};
 use std::sync::Arc;
 
 const PROTO: &str = "protos/echo.proto";
-const ASSERTED: &str = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+const ASSERTED: &str = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
 
 /// Runs the whole collection of `files` in a runner and returns each row's finished result.
 fn run_all(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Vec<Arc<RequestResult>> {
@@ -70,10 +71,7 @@ fn a_passing_grpc_row_reads_ok_with_its_counts_time_and_warning(cx: &mut TestApp
         "{:?}",
         row_time(r)
     );
-    assert_eq!(
-        row_warning(r).as_deref(),
-        Some("Scripts and assertions don't run on gRPC requests yet")
-    );
+    assert_eq!(row_warning(r), None);
     assert_eq!(failure_reason(r, None), None);
 }
 
@@ -123,4 +121,71 @@ fn an_unreachable_grpc_row_reads_as_the_short_reach_line(cx: &mut TestAppContext
     assert_eq!(failure_reason(r, None).as_deref(), Some(short.as_str()));
     let full = failure_detail(r).expect("the whole chain");
     assert!(full.contains("reflection failed"), "{full}");
+}
+
+#[gpui_kit::test]
+fn a_grpc_row_carries_its_assertion_verdicts(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let failing = ASSERTED.replace("\"0\"", "\"3\"");
+    let ok = format!(
+        "{}{ASSERTED}",
+        echo_item(
+            "Ok",
+            &g.url(false),
+            "Unary",
+            "unary",
+            PROTO,
+            &["{\"text\":\"hi\"}"]
+        )
+    );
+    let bad = format!(
+        "{}{failing}",
+        echo_item(
+            "Bad",
+            &g.url(false),
+            "Unary",
+            "unary",
+            PROTO,
+            &["{\"text\":\"hi\"}"]
+        )
+    );
+    let rows = run_all(
+        cx,
+        &[
+            ("opencollection.yml", ROOT),
+            (PROTO, ECHO_PROTO),
+            ("ok.yml", &ok),
+            ("bad.yml", &bad),
+        ],
+    );
+    // Both items have seq 1, so rows are compared by name, not position.
+    let mut got: Vec<(String, Outcome, bool)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.name.clone(),
+                r.outcome,
+                matches!(r.assertions[0].verdict(), Verdict::Pass),
+            )
+        })
+        .collect();
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    let want = [
+        ("Bad".to_owned(), Outcome::Failed, false),
+        ("Ok".to_owned(), Outcome::Passed, true),
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
+fn hook_entries_name_their_hook() {
+    assert_eq!(
+        test_source(ScriptPhase::BeforeCallStart),
+        "Before-call-start hook"
+    );
+    assert_eq!(
+        test_source(ScriptPhase::AfterCallEnd),
+        "After-call-end hook"
+    );
 }

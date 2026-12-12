@@ -153,3 +153,22 @@ fn an_approval_keeps_a_trust_change_made_while_the_question_waits() {
     assert!(trust.is_approved(&fx.root(), &script_hash(COLL)));
     assert!(trust.is_approved(&fx.root(), &script_hash(TESTS)));
 }
+
+#[test]
+fn grpc_hook_texts_are_listed_for_approval() {
+    let hook = "console.log('hook')";
+    let g = format!(
+        "info:\n  name: g\n  type: grpc\n  seq: 1\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /echo.Echo/Unary\nruntime:\n  scripts:\n    - type: grpc:after-call-end\n      code: \"{hook}\"\n"
+    );
+    let coll = write_tree(&[("opencollection.yml", ROOT), ("g.yml", &g)]);
+    let state = TempDir::new().unwrap();
+    apinata()
+        .args(["trust", "scripts", "--yes", "--collection"])
+        .arg(coll.path())
+        .arg("--script-trust-file")
+        .arg(state.path().join("script-trust.json"))
+        .assert()
+        .code(0)
+        .stdout(contains("g.yml: after-call-end script (request)"))
+        .stdout(contains(format!("    {hook}")));
+}

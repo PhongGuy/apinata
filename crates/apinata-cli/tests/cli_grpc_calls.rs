@@ -197,6 +197,9 @@ async fn an_unknown_method_exits_2_naming_it() {
     assert!(r.stderr.contains("/echo.Echo/Missing"), "{}", r.stderr);
 }
 
+/// The note a single gRPC call prints when the item has scripts or assertions.
+const NOTE: &str = "note: scripts and assertions run in `apinata run`, not on a single gRPC call";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scripts_or_assertions_print_a_note_and_the_call_still_runs() {
     let s = grpc_server().await;
@@ -204,20 +207,21 @@ async fn scripts_or_assertions_print_a_note_and_the_call_still_runs() {
     let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
     let r = grpc(&collection(&s.url(false), "/echo.Echo/Unary", &m, top), &[]).await;
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert!(
-        r.stderr
-            .contains("note: scripts and assertions don't run on gRPC requests yet"),
-        "{}",
-        r.stderr
-    );
+    assert!(r.stderr.contains(NOTE), "{}", r.stderr);
+    // An HTTP-phase script never runs on a gRPC item, in a run or not, so it earns no note.
     let top = "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
     let r = grpc(&collection(&s.url(false), "/echo.Echo/Unary", &m, top), &[]).await;
     assert_eq!(r.code, 0, "{}", r.stderr);
-    assert!(
-        r.stderr.contains("note: scripts and assertions"),
-        "{}",
-        r.stderr
-    );
+    assert!(!r.stderr.contains("note:"), "{}", r.stderr);
+    let top = "runtime:\n  scripts:\n    - type: tests\n      code: \"console.log(1)\"\n";
+    let r = grpc(&collection(&s.url(false), "/echo.Echo/Unary", &m, top), &[]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains(NOTE), "{}", r.stderr);
+    let top =
+        "runtime:\n  scripts:\n    - type: grpc:after-call-end\n      code: \"console.log(1)\"\n";
+    let r = grpc(&collection(&s.url(false), "/echo.Echo/Unary", &m, top), &[]).await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stderr.contains(NOTE), "{}", r.stderr);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

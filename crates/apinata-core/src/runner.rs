@@ -8,10 +8,14 @@ use crate::context::VarContext;
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::error::{FileError, ResolveError, UndefinedHint};
 use crate::execute::{ExecError, Executor, SendTag};
-use crate::grpc::event::grpc_status_name;
+use crate::grpc::checks::{call_view, decide};
+use crate::grpc::event::{GrpcEventKind, grpc_status_name};
 use crate::grpc::session::{GrpcError, GrpcOptions, GrpcSession};
 use crate::grpc::source::{ProtobufConfig, SchemaSource};
-use crate::grpc::target::{GrpcTarget, prepare_grpc, prepare_grpc_connection};
+use crate::grpc::target::{
+    GrpcTarget, prepare_grpc, prepare_grpc_connection, prepare_grpc_connection_edited,
+    prepare_grpc_edited,
+};
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
@@ -23,8 +27,9 @@ use crate::resolve::{ResolvedRequest, Warning, prepare, resolve_prepared};
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
-use crate::script::host::HostState;
-use crate::script::segments::segments;
+use crate::script::grpc_call::{GrpcCallEnd, GrpcMessageAt};
+use crate::script::host::{Exchange, HostState};
+use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
     ScriptPhase, TestOutcome,
@@ -169,23 +174,14 @@ fn parallel_blocker(
     ctx: &VarContext,
     scripts: bool,
 ) -> Option<ParallelBlocker> {
-    // A gRPC call runs no scripts and captures nothing, so it shares no state.
-    if request.kind() == RequestKind::Grpc {
-        return None;
-    }
-    if !ctx.post_response_vars_for(request).is_empty() {
+    // A gRPC call captures no post-response variables; only its hooks can share state.
+    if request.kind() != RequestKind::Grpc && !ctx.post_response_vars_for(request).is_empty() {
         return Some(ParallelBlocker::PostResponseVars);
     }
     if !scripts {
         return None;
     }
-    [
-        ScriptPhase::PreRequest,
-        ScriptPhase::PostResponse,
-        ScriptPhase::Tests,
-    ]
-    .into_iter()
-    .find_map(|phase| {
+    phases(request).into_iter().find_map(|phase| {
         segments(request, ctx, phase).iter().find_map(|segment| {
             crate::js_scan::first_name(&segment.code, SHARED_STATE_CALLS).map(|call| {
                 ParallelBlocker::ScriptCall {
@@ -199,16 +195,9 @@ fn parallel_blocker(
 
 /// Whether `request` checks something itself: an enabled assertion or a `test(...)` call.
 fn has_tests(request: &RequestFile) -> bool {
-    // A gRPC call's checks do not run yet, so it never counts as tested.
-    request.kind() != RequestKind::Grpc
-        && (request.assertions().iter().any(|a| a.enabled())
-            || [
-                ScriptPhase::PreRequest,
-                ScriptPhase::PostResponse,
-                ScriptPhase::Tests,
-            ]
-            .into_iter()
-            .any(|phase| crate::js_scan::calls_test(&request.script(phase))))
+    request.assertions().iter().any(|a| a.enabled())
+        || (phases(request).into_iter())
+            .any(|phase| crate::js_scan::calls_test(&request.script(phase)))
 }
 
 impl RunPlan {
@@ -1967,9 +1956,10 @@ async fn send_streaming_one(
     result
 }
 
-/// Calls a gRPC plan member with its saved messages, half-closes, and judges it by the status
-/// it ends with: OK passes, any other fails; a call that cannot start or ends without a status
-/// errors. A run cancel cancels the call.
+/// Calls a gRPC plan member with its saved messages, half-closes, and judges it by its
+/// assertions and tests, or by its status when none gave a verdict; a call that cannot start
+/// or ends without a status errors. A run cancel cancels the call. With scripts on, the
+/// before-call-start hook runs first, and after-call-end and tests run once the call ends.
 async fn send_grpc(
     path: ItemPath,
     request: &RequestFile,
@@ -1990,20 +1980,141 @@ async fn send_grpc(
         });
         return result;
     }
-    if grpc_checks_set(request) {
-        result.warnings.push(Warning::GrpcChecksNotRun);
+    if message_hooks_set(request) {
+        result.warnings.push(Warning::GrpcMessageHooksNotRun);
+    }
+    // A top-level send opens the hold its script log items stage in, as `send_at` does.
+    let mut nesting = Nesting::top(opts);
+    let mut _hold_guard = None;
+    if nesting.hold.is_none()
+        && let Some(log) = exec.session_log()
+    {
+        let (hold, guard) = SendHold::open(log.clone());
+        nesting.hold = Some(hold);
+        _hold_guard = Some(guard);
+    }
+    let hold = nesting.hold.clone();
+    let mut record = Record::default();
+    let send = GrpcSend {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        protobuf,
+    };
+    call_grpc(&mut result, &mut record, send, nesting).await;
+    // The call's hidden values join the request's secret candidates. A row that stopped before
+    // the call started hides what its target carries, since the start hook saw that metadata.
+    let mut hidden = std::mem::take(&mut result.log_values);
+    if result.grpc.is_none() {
+        hidden.extend(unstarted_hidden(request, ctx, record.state.as_deref()));
+    }
+    settle(
+        &mut result,
+        record,
+        request,
+        ctx,
+        opts,
+        hold.as_ref(),
+        hidden,
+    );
+    result
+}
+
+/// The values a gRPC target as before-call-start left it hides, literal auth included; when
+/// that target cannot be resolved, the literal bearer or apikey value the hook could read.
+fn unstarted_hidden(
+    request: &RequestFile,
+    ctx: &VarContext,
+    hook: Option<&HostState>,
+) -> Vec<String> {
+    let edited = hook
+        .and_then(HostState::grpc)
+        .and_then(|call| call.edited());
+    let target = match &edited {
+        Some(prepared) => prepare_grpc_connection_edited(request, ctx, prepared.clone()),
+        None => prepare_grpc_connection(request, ctx),
+    };
+    match target {
+        Ok(target) => target.hidden_values(),
+        Err(_) => edited
+            .map(|prepared| prepared.literal_auth_values())
+            .unwrap_or_default(),
+    }
+}
+
+/// What one gRPC send works from.
+#[derive(Clone, Copy)]
+struct GrpcSend<'a> {
+    request: &'a RequestFile,
+    ctx: &'a VarContext,
+    exec: &'a Arc<Executor>,
+    opts: &'a RunOptions,
+    cancel: &'a CancelHandle,
+    protobuf: &'a ProtobufConfig,
+}
+
+/// The steps of [`send_grpc`], leaving the outcome, error, call summary and the call's hidden
+/// values (in `log_values`) in `result`.
+async fn call_grpc(
+    result: &mut RequestResult,
+    record: &mut Record,
+    send: GrpcSend<'_>,
+    nesting: Nesting,
+) {
+    let GrpcSend {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        protobuf: _,
+    } = send;
+    // With scripts on, before-call-start runs before the token fetch and may edit the
+    // metadata, stop the row unsent or skip it.
+    let state = opts.scripts.is_enabled().then(|| {
+        Arc::new(HostState::new(
+            ctx,
+            request,
+            Exchange::grpc(request, ctx),
+            opts.mode,
+            Arc::clone(exec),
+            opts.guard.clone(),
+            cancel.clone(),
+            nesting,
+        ))
+    });
+    record.state.clone_from(&state);
+    if let Some(state) = &state {
+        let phase = ScriptPhase::BeforeCallStart;
+        match record.run(state, phase, &opts.scripts, cancel).await {
+            PhaseEnd::Ran => {}
+            PhaseEnd::Failed(message) => {
+                result.error = Some(RunError::Script { phase, message });
+                return;
+            }
+            PhaseEnd::Cancelled => return cancelled(result),
+        }
+        // A skip ends the row unsent and drops any jump it set.
+        if opts.mode != ExecutionMode::Standalone {
+            let mut control = state.control.lock().unwrap_or_else(PoisonError::into_inner);
+            if control.skip {
+                control.next = None;
+                result.outcome = Outcome::Skipped;
+                return;
+            }
+        }
     }
     let (call_cancel, _call_guard) = cancel.child_until_dropped();
-    let started = match start_grpc(request, ctx, exec, opts, cancel, protobuf, call_cancel).await {
+    let hook = state.as_deref();
+    let started = match start_grpc(send, call_cancel, hook).await {
         Ok(started) => started,
         Err(Some(e)) => {
             result.error = Some(e);
-            return result;
+            return;
         }
-        Err(None) => {
-            cancelled(&mut result);
-            return result;
-        }
+        Err(None) => return cancelled(result),
     };
     let GrpcStarted {
         session,
@@ -2023,6 +2134,7 @@ async fn send_grpc(
     if interrupted {
         session.cancel().await;
     }
+    let duration = began.elapsed();
     // The session masked the status message with the call's hidden values when it logged it.
     let status = session.final_status();
     result.grpc = Some(GrpcCallSummary {
@@ -2034,21 +2146,38 @@ async fn send_grpc(
             .unwrap_or_default(),
         sent: session.sent_count(),
         received: session.received_count(),
-        duration: began.elapsed(),
+        duration,
     });
     result.log_values = hidden;
     if interrupted {
-        cancelled(&mut result);
+        cancelled(result);
     } else if let Some(e) = error {
         result.error = Some(e);
     } else if let Some(e) = session.exec_failure() {
         result.error = Some(RunError::Exec(e));
     } else if let Some((code, _)) = status {
-        result.outcome = if code == 0 {
-            Outcome::Passed
-        } else {
-            Outcome::Failed
-        };
+        // Only a call that ended with a status reaches the later phases and the assertions,
+        // which read how it ended; assertions run whether or not scripts are on.
+        let (end, cut) = call_end(&session, duration);
+        let view = call_view(&end, cut);
+        if let Some(state) = &state {
+            if let Some(call) = state.grpc() {
+                call.finish(end);
+            }
+            let phase = ScriptPhase::AfterCallEnd;
+            if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+                return cancelled(result);
+            }
+        }
+        result.assertions = evaluate(request, &view, ctx);
+        if let Some(state) = &state {
+            let _ = state.assertions.set(result.assertions.clone());
+            let phase = ScriptPhase::Tests;
+            if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+                return cancelled(result);
+            }
+        }
+        result.outcome = decide(code, &result.assertions, &record.tests);
     } else {
         let message =
             (session.last_error()).unwrap_or_else(|| "the call ended without a status".to_owned());
@@ -2057,7 +2186,52 @@ async fn send_grpc(
             reach: None,
         });
     }
-    result
+}
+
+/// The call as the session logged it, and whether a received message was evicted or cut.
+fn call_end(session: &GrpcSession, duration: Duration) -> (GrpcCallEnd, bool) {
+    let batch = session.events_since(0);
+    let mut cut = batch.dropped > 0;
+    let mut end = GrpcCallEnd {
+        sent: Vec::new(),
+        received: Vec::new(),
+        status: 0,
+        message: String::new(),
+        metadata: Vec::new(),
+        trailers: Vec::new(),
+        duration,
+    };
+    // A message that is not JSON, such as one cut for display, is kept as its text.
+    let data = |text: &str| {
+        serde_json::from_str(text).unwrap_or_else(|_| serde_json::Value::String(text.to_owned()))
+    };
+    for event in batch.events {
+        match event.kind {
+            GrpcEventKind::Sent { .. } => end.sent.push(GrpcMessageAt {
+                data: data(&event.data),
+                at: event.at,
+            }),
+            GrpcEventKind::Received => {
+                cut |= event.truncated;
+                end.received.push(GrpcMessageAt {
+                    data: data(&event.data),
+                    at: event.at,
+                });
+            }
+            GrpcEventKind::Headers { metadata } => end.metadata = metadata,
+            GrpcEventKind::Trailers {
+                status,
+                message,
+                metadata,
+            } => {
+                end.status = status;
+                end.message = message;
+                end.trailers = metadata;
+            }
+            _ => {}
+        }
+    }
+    (end, cut)
 }
 
 /// A gRPC call that has started, with what it will send.
@@ -2078,19 +2252,39 @@ fn check_grpc_target(opts: &RunOptions, target: &GrpcTarget) -> Result<(), Optio
 }
 
 /// Makes the token ready, loads the schema, chooses the saved messages and starts the call, so
-/// a choice that fails sends nothing. `Err(None)` means the run was cancelled first.
+/// a choice that fails sends nothing. `hook` is the script state before-call-start left, whose
+/// edited metadata is sent and whose read values are hidden. `Err(None)` means the run was
+/// cancelled first.
 async fn start_grpc(
-    request: &RequestFile,
-    ctx: &VarContext,
-    exec: &Arc<Executor>,
-    opts: &RunOptions,
-    cancel: &CancelHandle,
-    protobuf: &ProtobufConfig,
+    send: GrpcSend<'_>,
     call_cancel: CancelHandle,
+    hook: Option<&HostState>,
 ) -> Result<GrpcStarted, Option<RunError>> {
+    let GrpcSend {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        protobuf,
+    } = send;
     let hinted =
         |e: ResolveError| RunError::Resolve(e.with_hint(|n| ctx.undefined_hint(request, n)));
     let resolve = |e: ResolveError| Some(hinted(e));
+    // Both targets come from the hook's edits; an item it could not prepare is prepared again
+    // from the file, so that error surfaces.
+    let edited = hook
+        .and_then(HostState::grpc)
+        .and_then(|call| call.edited());
+    let read = hook.map(lock_sensitive).unwrap_or_default();
+    let connection_target = || match &edited {
+        Some(prepared) => prepare_grpc_connection_edited(request, ctx, prepared.clone()),
+        None => prepare_grpc_connection(request, ctx),
+    };
+    let call_target = || match &edited {
+        Some(prepared) => prepare_grpc_edited(request, ctx, prepared.clone()),
+        None => prepare_grpc(request, ctx),
+    };
     // The token is fetched first, so reflection carries it; the connection side names the
     // values to hide even before a token exists.
     if let Err(e) = (exec.prepare_auth(request, ctx, opts.authorize_options(), cancel)).await {
@@ -2102,7 +2296,8 @@ async fn start_grpc(
             e => RunError::OAuth2(e),
         }));
     }
-    let connection = prepare_grpc_connection(request, ctx).map_err(resolve)?;
+    let mut connection = connection_target().map_err(resolve)?;
+    connection.add_hidden(&read);
     // Judge the connection before any proto loads or reflection reaches the server.
     check_grpc_target(opts, &connection)?;
     let mask = Redactor::new(&connection.hidden_values());
@@ -2120,7 +2315,8 @@ async fn start_grpc(
         Some(schema) => schema.map_err(|e| Some(schema_failed(e)))?,
     };
     // The method's shape comes from the schema, which the server honours.
-    let target = prepare_grpc(request, ctx).map_err(resolve)?;
+    let mut target = call_target().map_err(resolve)?;
+    target.add_hidden(&read);
     let method = request.grpc_method();
     let Some(kind) = schema.method_type(&method) else {
         let message = GrpcError::UnknownMethod { method }.to_string();
@@ -2129,6 +2325,9 @@ async fn start_grpc(
             reach: None,
         }));
     };
+    if let Some(call) = hook.and_then(HostState::grpc) {
+        call.set_method_type(kind);
+    }
     let chosen = default_grpc_messages(request, kind);
     if chosen.is_empty() {
         return Err(Some(RunError::Grpc {
@@ -2187,16 +2386,20 @@ async fn send_chosen(
     None
 }
 
-/// Whether the item has its own assertions or a non-blank script, none of which run on gRPC.
-fn grpc_checks_set(request: &RequestFile) -> bool {
-    !request.assertions().is_empty()
-        || [
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ]
-        .into_iter()
-        .any(|p| !request.script(p).trim().is_empty())
+/// Whether the item has its own non-blank per-message hook, which a run does not run.
+fn message_hooks_set(request: &RequestFile) -> bool {
+    let Some(yaml_serde::Value::Sequence(items)) = request.document().get(&["runtime", "scripts"])
+    else {
+        return false;
+    };
+    items.iter().any(|item| {
+        let kind = item.get("type").and_then(yaml_serde::Value::as_str);
+        let code = item.get("code").and_then(yaml_serde::Value::as_str);
+        matches!(
+            kind,
+            Some("grpc:before-message-send" | "grpc:after-message-receive")
+        ) && code.is_some_and(|c| !c.trim().is_empty())
+    })
 }
 
 /// A call or send failure as a run error; a resolve failure keeps its hint.
@@ -2258,7 +2461,7 @@ pub(crate) struct Nesting {
 
 impl Nesting {
     /// The handle of a top-level send: depth 0, the send's options minus the run-only fields.
-    fn top(opts: &RunOptions) -> Nesting {
+    pub(crate) fn top(opts: &RunOptions) -> Nesting {
         let hold = opts.hold.clone();
         let opts = RunOptions {
             bail: false,
@@ -2414,6 +2617,30 @@ async fn send_at(
         nesting,
     )
     .await;
+    settle(
+        &mut result,
+        record,
+        request,
+        ctx,
+        opts,
+        hold.as_ref(),
+        Vec::new(),
+    );
+    result
+}
+
+/// What every send does once its phases are over: a late parallel refusal errors it, and the
+/// scripts' entries, console lines, runner control and read values reach `result`. The result
+/// hides the request's secret candidates plus `extra`; the console lines are staged on `hold`.
+fn settle(
+    result: &mut RequestResult,
+    mut record: Record,
+    request: &RequestFile,
+    ctx: &VarContext,
+    opts: &RunOptions,
+    hold: Option<&SendHold>,
+    extra: Vec<String>,
+) {
     // A shared-state call a parallel run refused after the request was sent errors it now, so
     // a script that caught the refusal cannot pass it off; expressions are checked here too.
     let late = record.parallel_refused.take().or_else(|| {
@@ -2458,8 +2685,9 @@ async fn send_at(
     result.tests = record.tests;
     result.script_sensitive = record.sensitive;
     // The result keeps what the session log hides, so a shell printing script text redacts
-    // it as the console dock does.
+    // it as the console dock does. The candidates are read after the taint above.
     result.log_values = log_values(request, ctx);
+    result.log_values.extend(extra);
     result.log_values.extend(record.substituted);
     let derived = result.derived_credentials().to_vec();
     result.log_values.extend(derived);
@@ -2468,7 +2696,7 @@ async fn send_at(
         .extend_from_slice(&result.script_sensitive);
     // Console lines are collected at the send's end, so they all carry one time. The values
     // scripts read join the hold before its guard drops, so every staged item loses them too.
-    if let Some(hold) = &hold {
+    if let Some(hold) = hold {
         let at = SystemTime::now();
         let r = Redactor::new(&result.log_values);
         for line in &result.console {
@@ -2484,7 +2712,6 @@ async fn send_at(
         }
         hold.learn(result.script_sensitive_values());
     }
-    result
 }
 
 /// The steps of [`send_one`], leaving the outcome, error, response and assertions in `result`.
@@ -2527,7 +2754,7 @@ async fn exchange(
         Arc::new(HostState::new(
             ctx,
             request,
-            prepared.clone(),
+            Exchange::http(prepared.clone()),
             opts.mode,
             Arc::clone(exec),
             opts.guard.clone(),
@@ -2551,11 +2778,12 @@ async fn exchange(
                 }
                 PhaseEnd::Cancelled => return cancelled(result),
             }
-            let edited = state
-                .prepared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            edited.clone()
+            match state.http() {
+                Some(http) => (http.prepared.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                None => prepared,
+            }
         }
     };
     // A pre-request skip ends the request before the token fetch and drops any jump it set.
@@ -2606,11 +2834,11 @@ async fn exchange(
     // Later phases read a GraphQL object body as it was sent.
     if let Some(state) = &state {
         resolved.add_sensitive_values(&lock_sensitive(state), &written_host);
-        state
-            .prepared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settle_graphql_body(resolved.body());
+        if let Some(http) = state.http() {
+            (http.prepared.lock())
+                .unwrap_or_else(PoisonError::into_inner)
+                .settle_graphql_body(resolved.body());
+        }
     }
     // What was substituted, OS environment values included, hides in the result as in the entry.
     record.substituted = resolved.sensitive_values().to_vec();
@@ -2688,7 +2916,9 @@ async fn exchange(
     // Capture before asserting so assertions see the new values through the context. With
     // scripts on, expressions read `res`, so the response is set first.
     let scripted = state.as_ref().map(|state| {
-        let _ = state.response.set(response.clone());
+        if let Some(http) = state.http() {
+            let _ = http.response.set(response.clone());
+        }
         Expressions::new(state, &opts.scripts)
     });
     result.post_response_vars =

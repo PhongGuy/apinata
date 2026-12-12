@@ -5,6 +5,7 @@
 #[path = "../../tests/common/grpc_server.rs"]
 pub(crate) mod test_server;
 
+pub(crate) mod checks;
 pub(crate) mod codec;
 pub(crate) mod event;
 pub(crate) mod protos;
