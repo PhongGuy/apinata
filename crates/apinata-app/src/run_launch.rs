@@ -1,13 +1,16 @@
 //! The stdio launches a run would start.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use apinata_core::{
     ItemPath, IterationData, LaunchConsent, McpLaunch, McpTarget, McpTransport, RequestFile,
     RunPlan, ScriptTrust, VarContext, iteration_total, prepare_mcp,
 };
 
+use crate::confirm::{Ask, Choice};
 use crate::mcp_launch::{LaunchRow, launch_rows};
+use crate::mcp_launch_dialog::LaunchGroup;
 
 /// The most command lines the run question lists.
 pub const MAX_LISTED: usize = 20;
@@ -144,4 +147,149 @@ pub fn pending_launches(
             .any(|(j, rows)| j != i && *rows == line.rows);
     }
     out
+}
+
+/// Element id of the Always allow button.
+pub const RUN_ALWAYS: &str = "run-launch-always";
+/// Element id of the Allow for this run button.
+pub const RUN_ONCE: &str = "run-launch-once";
+/// Element id of the Run without them button.
+pub const RUN_WITHOUT: &str = "run-launch-without";
+/// Element id of the Cancel run button.
+pub const RUN_CANCEL: &str = "run-launch-cancel";
+
+/// The run question's explanation under its title.
+pub const RUN_DETAIL: &str = "This run starts the programs below on your computer, with your \
+    user's access. Approve them only if you trust where this collection came from. Approval \
+    covers exactly these command lines. The files they read, and which program PATH finds, can \
+    still change.";
+
+/// The skip reason of an item whose command line was not allowed.
+pub const SKIP_NOTE: &str = "it runs a local command you did not allow";
+
+/// What the person chose in the run question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLaunchAnswer {
+    /// Store every listed line, then run.
+    Always,
+    /// Run the listed lines this time only.
+    ThisRun,
+    /// Run, skipping every item that starts an unstored line.
+    Without,
+    /// Run nothing.
+    Cancel,
+}
+
+/// The run question. Always is offered only when `always`; past the cap (`past_cap`) some
+/// lines are not shown, so neither allow is offered. Cancel run is last, default and cancel.
+pub fn run_ask(always: bool, past_cap: bool) -> Ask {
+    let choice = |id: &'static str, label: &'static str| Choice {
+        id,
+        label: label.into(),
+        danger: false,
+    };
+    let mut choices = Vec::new();
+    if !past_cap {
+        if always {
+            choices.push(choice(RUN_ALWAYS, "Always allow"));
+        }
+        choices.push(choice(RUN_ONCE, "Allow for this run"));
+    }
+    choices.push(choice(RUN_WITHOUT, "Run without them"));
+    choices.push(choice(RUN_CANCEL, "Cancel run"));
+    let last = choices.len() - 1;
+    Ask {
+        title: "Run local commands?".into(),
+        detail: Some(RUN_DETAIL.into()),
+        choices,
+        default: last,
+        cancel: last,
+    }
+}
+
+/// The answer chosen index `index` of `ask` means; anything unknown is Cancel.
+pub fn run_answer_of(ask: &Ask, index: usize) -> RunLaunchAnswer {
+    match ask.choices.get(index).map(|c| c.id) {
+        Some(RUN_ALWAYS) => RunLaunchAnswer::Always,
+        Some(RUN_ONCE) => RunLaunchAnswer::ThisRun,
+        Some(RUN_WITHOUT) => RunLaunchAnswer::Without,
+        _ => RunLaunchAnswer::Cancel,
+    }
+}
+
+/// The notes under the list: unresolved items counted, then whether lines went unshown.
+pub fn launch_notes(launches: &Launches) -> Vec<String> {
+    let mut notes = Vec::new();
+    match launches.unresolved.len() {
+        0 => {}
+        1 => notes.push(
+            "1 request builds its command line during the run and is not listed. It runs only \
+             if its command line was allowed with Always."
+                .to_owned(),
+        ),
+        n => notes.push(format!(
+            "{n} requests build their command lines during the run and are not listed. They \
+             run only if their command lines were allowed with Always."
+        )),
+    }
+    if launches.more {
+        notes.push("More command lines are not shown, so they cannot be allowed here.".to_owned());
+    }
+    notes
+}
+
+/// One group per `ask` entry, headed by its items' names joined with ", ".
+pub fn launch_groups(launches: &Launches, name: impl Fn(&ItemPath) -> String) -> Vec<LaunchGroup> {
+    (launches.ask.iter())
+        .map(|line| LaunchGroup {
+            heading: line.items.iter().map(&name).collect::<Vec<_>>().join(", "),
+            note: line
+                .secret_differs
+                .then(|| "differs in a secret value".to_owned()),
+            rows: line.rows.clone(),
+        })
+        .collect()
+}
+
+/// The items "Run without them" skips: those of every `ask` entry, then `hidden`, each once.
+pub fn declined_items(launches: &Launches) -> Vec<ItemPath> {
+    let mut out: Vec<ItemPath> = Vec::new();
+    let asked = launches.ask.iter().flat_map(|line| line.items.iter());
+    for item in asked.chain(&launches.hidden) {
+        if !out.contains(item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// What an answer approves: Always and ThisRun give `stored` plus each `ask` consent,
+/// Without gives `stored` only, Cancel nothing.
+pub fn approved_for(answer: RunLaunchAnswer, launches: &Launches) -> Vec<LaunchConsent> {
+    let asked = launches.ask.iter().map(|line| line.consent.clone());
+    match answer {
+        RunLaunchAnswer::Always | RunLaunchAnswer::ThisRun => {
+            launches.stored.iter().cloned().chain(asked).collect()
+        }
+        RunLaunchAnswer::Without => launches.stored.clone(),
+        RunLaunchAnswer::Cancel => Vec::new(),
+    }
+}
+
+/// The callback a run asks before it starts a stdio command line.
+pub type RunConsent = Arc<dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync>;
+
+/// The run's consent: an approved line, else one stored as Always (read at connect), else none.
+pub fn run_consent(
+    approved: Vec<LaunchConsent>,
+    root: PathBuf,
+    trust: Option<PathBuf>,
+) -> RunConsent {
+    // The approved set answers without file IO; only a miss reads the trust file, so a line
+    // stored as Always during the run (or one that resolved only at run time) still runs.
+    Arc::new(move |target: &McpTarget| {
+        let line = LaunchConsent::for_collection(&root, target);
+        line.filter(|c| approved.contains(c))
+            .or_else(|| crate::mcp_launch::approved(trust.as_deref(), &root, target))
+    })
 }

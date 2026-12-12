@@ -9,6 +9,12 @@ use apinata_core::{
 };
 use tempfile::TempDir;
 
+use crate::runner_mcp::with_calls;
+use apinata_app::mcp_launch_dialog::open_list;
+use apinata_app::run_launch::*;
+use apinata_core::LaunchConsent;
+use gpui_kit::AppContext as _;
+
 /// A stdio item `name` running `node <arg>` with `env` rows and one saved call.
 fn item(name: &str, seq: u32, arg: &str, env: &[(&str, &str)]) -> String {
     let q = |t: &str| serde_json::to_string(t).unwrap();
@@ -241,4 +247,161 @@ fn thirty_distinct_data_rows_stop_at_the_twenty_first() {
     assert!(l.more);
     assert_eq!(paths(&l.hidden), ["a.yml"]);
     assert!(l.unresolved.is_empty(), "{:?}", l.unresolved);
+}
+
+#[test]
+fn the_run_ask_offers_allow_only_when_every_line_is_shown() {
+    let ids = |a: &apinata_app::confirm::Ask| a.choices.iter().map(|c| c.id).collect::<Vec<_>>();
+    let full = run_ask(true, false);
+    assert_eq!(ids(&full), [RUN_ALWAYS, RUN_ONCE, RUN_WITHOUT, RUN_CANCEL]);
+    let labels: Vec<String> = full.choices.iter().map(|c| c.label.to_string()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Always allow",
+            "Allow for this run",
+            "Run without them",
+            "Cancel run"
+        ]
+    );
+    assert_eq!((full.default, full.cancel), (3, 3));
+    assert_eq!(full.title.to_string(), "Run local commands?");
+    assert_eq!(
+        ids(&run_ask(false, false)),
+        [RUN_ONCE, RUN_WITHOUT, RUN_CANCEL]
+    );
+    let past = run_ask(true, true);
+    assert_eq!(ids(&past), [RUN_WITHOUT, RUN_CANCEL]);
+    assert_eq!((past.default, past.cancel), (1, 1));
+    assert_eq!(run_answer_of(&full, 1), RunLaunchAnswer::ThisRun);
+    assert_eq!(run_answer_of(&past, 0), RunLaunchAnswer::Without);
+    assert_eq!(run_answer_of(&past, 9), RunLaunchAnswer::Cancel);
+    assert_eq!(full.detail.unwrap().to_string(), RUN_DETAIL);
+}
+
+#[test]
+fn notes_count_unresolved_requests_and_say_when_lines_are_not_shown() {
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "{{later}}", &[])),
+            ("b.yml", item("b", 2, "{{iteration}}", &[])),
+        ],
+        ContextOptions::new(),
+    );
+    let l = s.launches(None, Some(25));
+    assert_eq!(launch_notes(&l), [
+        "1 request builds its command line during the run and is not listed. It runs only if its command line was allowed with Always.".to_owned(),
+        "More command lines are not shown, so they cannot be allowed here.".to_owned(),
+    ]);
+    let groups = launch_groups(&l, |p| p.as_str().trim_end_matches(".yml").to_owned());
+    assert_eq!(groups.len(), MAX_LISTED);
+    assert_eq!(groups[0].heading, "b");
+}
+
+#[test]
+fn the_unresolved_note_counts_several_requests_in_the_plural() {
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "{{later}}", &[])),
+            ("b.yml", item("b", 2, "{{later}}", &[])),
+        ],
+        ContextOptions::new(),
+    );
+    assert_eq!(launch_notes(&s.launches(None, None)), [
+        "2 requests build their command lines during the run and are not listed. They run only if their command lines were allowed with Always.".to_owned(),
+    ]);
+}
+
+#[gpui_kit::test]
+fn the_list_opens_with_each_group_and_note(cx: &mut gpui_kit::TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+    ]);
+    let s = started(cx, &col);
+    let group = apinata_app::mcp_launch_dialog::LaunchGroup {
+        heading: "Local".into(),
+        note: Some("differs in a secret value".into()),
+        rows: vec![LaunchRow::new("Program", "node", None)],
+    };
+    let notes =
+        vec!["More command lines are not shown, so they cannot be allowed here.".to_owned()];
+    let (rx, _q) = cx
+        .update_window(s.win, |_, w, cx| {
+            open_list(run_ask(true, false), vec![group], notes, w, cx)
+        })
+        .unwrap();
+    frame(cx, s.win);
+    assert!(present(cx, s.win, ("run-launch-group", 0usize)));
+    assert!(present(cx, s.win, ("run-launch-note", 0usize)));
+    assert!(present(cx, s.win, "mcp-launch-rows"));
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(3));
+}
+
+#[test]
+fn without_skips_ask_and_hidden_once_and_approves_stored_only() {
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "x.js", &[])),
+            ("b.yml", item("b", 2, "y.js", &[])),
+        ],
+        ContextOptions::new(),
+    );
+    s.store("b", 0, 1);
+    let mut l = s.launches(None, None);
+    l.hidden = vec![
+        apinata_core::ItemPath::new("c.yml").unwrap(),
+        apinata_core::ItemPath::new("a.yml").unwrap(),
+    ];
+    assert_eq!(paths(&declined_items(&l)), ["a.yml", "c.yml"]);
+    assert_eq!(approved_for(RunLaunchAnswer::Without, &l), l.stored);
+    assert_eq!(approved_for(RunLaunchAnswer::ThisRun, &l).len(), 2);
+    assert_eq!(approved_for(RunLaunchAnswer::Always, &l).len(), 2);
+    assert!(approved_for(RunLaunchAnswer::Cancel, &l).is_empty());
+}
+
+/// The item at `dir/local.yml`, resolved.
+fn target(dir: &std::path::Path) -> apinata_core::McpTarget {
+    let c = Collection::open(dir).expect("opens");
+    let file = c
+        .tree()
+        .requests()
+        .iter()
+        .find(|r| r.path().ends_with("local.yml"))
+        .unwrap()
+        .clone();
+    prepare_mcp(
+        &file,
+        &VarContext::new(&c, ContextOptions::new()).unwrap(),
+        dir,
+    )
+    .expect("resolves")
+}
+
+#[test]
+fn the_callback_answers_approved_then_stored_lines_and_fails_closed_otherwise() {
+    let spot = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let trust = state.path().join("script-trust.json");
+    let col = stdio_collection(&spot.path().join("pid"), &[("A", "1")]);
+    let first = target(col.path());
+    let approved = LaunchConsent::for_collection(col.path(), &first).unwrap();
+    let ask = run_consent(
+        vec![approved],
+        col.path().to_path_buf(),
+        Some(trust.clone()),
+    );
+    assert!(ask(&first).is_some());
+    let edited = with_calls(
+        &stdio_item(&spot.path().join("pid"), &[("A", "2")]),
+        &[("pid", "pid", "{}")],
+    );
+    std::fs::write(col.path().join("local.yml"), edited).unwrap();
+    let changed = target(col.path());
+    assert!(ask(&changed).is_none(), "a line nobody approved is refused");
+    remember(&trust, col.path(), &changed).expect("stored");
+    assert!(ask(&changed).is_some(), "a line stored as Always runs");
 }

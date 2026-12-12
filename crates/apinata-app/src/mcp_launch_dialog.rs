@@ -48,6 +48,35 @@ impl Question {
     }
 }
 
+/// One command line in a list question, headed by what starts it.
+#[derive(Debug, Clone)]
+pub struct LaunchGroup {
+    /// The names of the items that start this line.
+    pub heading: String,
+    /// A remark shown under the heading.
+    pub note: Option<String>,
+    /// The line, one row per part.
+    pub rows: Vec<LaunchRow>,
+}
+
+/// A group as the builder draws it; the single-line question has no heading.
+struct Group {
+    heading: Option<SharedString>,
+    note: Option<SharedString>,
+    rows: Vec<(SharedString, SharedString, Option<SharedString>)>,
+}
+
+fn group(heading: Option<String>, note: Option<String>, rows: Vec<LaunchRow>) -> Group {
+    Group {
+        heading: heading.map(Into::into),
+        note: note.map(Into::into),
+        rows: rows
+            .into_iter()
+            .map(|r| (r.label.into(), r.value.into(), r.note.map(Into::into)))
+            .collect(),
+    }
+}
+
 /// Opens `ask` over a scrolling list of `rows` (id `mcp-launch-rows`), as `confirm::ask` opens
 /// its modal; Enter answers `ask.default`, Escape `ask.cancel`. Yields the chosen index once.
 pub fn open(
@@ -56,14 +85,36 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> (async_channel::Receiver<usize>, Question) {
+    build(ask, vec![group(None, None, rows)], Vec::new(), window, cx)
+}
+
+/// As `open`, the list grouped (heading id ("run-launch-group", ix)), then `notes`
+/// (id ("run-launch-note", ix)) under the list.
+pub fn open_list(
+    ask: Ask,
+    groups: Vec<LaunchGroup>,
+    notes: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (async_channel::Receiver<usize>, Question) {
+    let groups = (groups.into_iter())
+        .map(|g| group(Some(g.heading), g.note, g.rows))
+        .collect();
+    let notes = notes.into_iter().map(Into::into).collect();
+    build(ask, groups, notes, window, cx)
+}
+
+fn build(
+    ask: Ask,
+    groups: Vec<Group>,
+    notes: Vec<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
     let question = Question::default();
     let this = question.clone();
-    let rows: Vec<(SharedString, SharedString, Option<SharedString>)> = rows
-        .into_iter()
-        .map(|r| (r.label.into(), r.value.into(), r.note.map(Into::into)))
-        .collect();
     let scroll = ScrollHandle::new();
     window.defer(cx, move |window, cx| {
         if this.0.withdrawn.get() {
@@ -83,6 +134,7 @@ pub fn open(
             let room = crate::dialog_frame::titled_body_room(window)
                 - window.rem_size() * header
                 - window.rem_size() * 2.5
+                - window.rem_size() * 2.5 * notes.len() as f32
                 - crate::style::resolve(crate::style::DIALOG_FOOTER_GAP, window)
                 - crate::style::FOCUS_RING_ROOM;
             let dialog = if nested {
@@ -130,36 +182,68 @@ pub fn open(
             let mono = cx.theme().mono_font_family.clone();
             let border = cx.theme().border;
             // Each part reads as its label, then its value whole in a wrapping code block,
-            // then where the value came from.
-            let list = v_flex().gap_3().children(rows.iter().enumerate().map(
-                |(ix, (label, value, note))| {
+            // then where the value came from. Row ids count on across groups, so they stay unique.
+            let mut first_row = 0;
+            let list = v_flex()
+                .gap_4()
+                .children(groups.iter().enumerate().map(|(gix, g)| {
+                    let start = first_row;
+                    first_row += g.rows.len();
+                    let rows = v_flex().gap_3().children(g.rows.iter().enumerate().map(
+                        |(ix, (label, value, note))| {
+                            let ix = start + ix;
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id(("mcp-launch-label", ix))
+                                        .test_support()
+                                        .aria_label(label.clone())
+                                        .text_size(crate::style::TEXT_SMALL)
+                                        .text_color(muted)
+                                        .child(label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(("mcp-launch-value", ix))
+                                        .test_support()
+                                        .aria_label(value.clone())
+                                        .p_2()
+                                        .border_1()
+                                        .border_color(border)
+                                        .font_family(mono.clone())
+                                        .whitespace_normal()
+                                        .child(value.clone()),
+                                )
+                                .when_some(note.clone(), |el, note| {
+                                    el.child(
+                                        div()
+                                            .id(("mcp-launch-note", ix))
+                                            .test_support()
+                                            .aria_label(note.clone())
+                                            .text_size(crate::style::TEXT_SMALL)
+                                            .text_color(muted)
+                                            .child(note),
+                                    )
+                                })
+                        },
+                    ));
                     v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id(("mcp-launch-label", ix))
-                                .test_support()
-                                .aria_label(label.clone())
-                                .text_size(crate::style::TEXT_SMALL)
-                                .text_color(muted)
-                                .child(label.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(("mcp-launch-value", ix))
-                                .test_support()
-                                .aria_label(value.clone())
-                                .p_2()
-                                .border_1()
-                                .border_color(border)
-                                .font_family(mono.clone())
-                                .whitespace_normal()
-                                .child(value.clone()),
-                        )
-                        .when_some(note.clone(), |el, note| {
+                        .gap_2()
+                        .when_some(g.heading.clone(), |el, heading| {
                             el.child(
                                 div()
-                                    .id(("mcp-launch-note", ix))
+                                    .id(("run-launch-group", gix))
+                                    .test_support()
+                                    .aria_label(heading.clone())
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(heading),
+                            )
+                        })
+                        .when_some(g.note.clone(), |el, note| {
+                            el.child(
+                                div()
+                                    .id(("run-launch-group-note", gix))
                                     .test_support()
                                     .aria_label(note.clone())
                                     .text_size(crate::style::TEXT_SMALL)
@@ -167,8 +251,8 @@ pub fn open(
                                     .child(note),
                             )
                         })
-                },
-            ));
+                        .child(rows)
+                }));
             dialog
                 .title(ask.title.clone())
                 .close_button(false)
@@ -204,6 +288,15 @@ pub fn open(
                                 )
                                 .vertical_scrollbar(&scroll),
                         )
+                        .children(notes.iter().enumerate().map(|(ix, note)| {
+                            div()
+                                .id(("run-launch-note", ix))
+                                .test_support()
+                                .aria_label(note.clone())
+                                .text_size(crate::style::TEXT_SMALL)
+                                .text_color(muted)
+                                .child(note.clone())
+                        }))
                         .when_some(last, |el, last| {
                             el.child(dialog_footer(None, buttons, last))
                         }),
