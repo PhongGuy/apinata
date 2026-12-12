@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, anyhow, bail};
 use apinata_core::{
-    Collection, ContextOptions, PlanOptions, ScriptDecision, ScriptTextKind, ScriptTrust,
+    Collection, ContextOptions, McpPlan, PlanOptions, ScriptDecision, ScriptTextKind, ScriptTrust,
     TrustError, TrustStore, VarContext, is_hidden_char, is_variation_selector, plan_script_texts,
     typed_host,
 };
@@ -86,9 +86,9 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
     Ok(vec![line])
 }
 
-// Plan the whole collection as a fresh run would, gRPC items included, list each text the
-// trust file does not approve, and on confirmation allow scripts and approve exactly those
-// hashes.
+// Plan the whole collection as a fresh run would, gRPC and MCP items included (stdio ones too,
+// since planning only reads files), list each text the trust file does not approve, and on
+// confirmation allow scripts and approve exactly those hashes.
 fn scripts(args: &TrustArgs, yes: bool) -> anyhow::Result<()> {
     let root = collection_arg::with_hint(
         collection_root(args.collection.as_deref()),
@@ -101,7 +101,12 @@ fn scripts(args: &TrustArgs, yes: bool) -> anyhow::Result<()> {
     let trust = ScriptTrust::load(&file)?;
     let collection = Collection::open(&root)?;
     let ctx = VarContext::new(&collection, ContextOptions::new())?;
-    let plan = collection.plan_with(collection.root(), &PlanOptions::new().grpc(true))?;
+    let plan = collection.plan_with(
+        collection.root(),
+        &PlanOptions::new()
+            .grpc(true)
+            .mcp(McpPlan::new().stdio(true)),
+    )?;
     let pending: Vec<_> = plan_script_texts(&plan, &ctx)
         .into_iter()
         .filter(|(_, t)| !trust.is_approved(&root, &t.hash))

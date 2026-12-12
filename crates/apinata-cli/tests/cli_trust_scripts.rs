@@ -172,3 +172,32 @@ fn grpc_hook_texts_are_listed_for_approval() {
         .stdout(contains("g.yml: after-call-end script (request)"))
         .stdout(contains(format!("    {hook}")));
 }
+
+#[test]
+fn mcp_scripts_are_listed_for_approval_without_inherited_ones() {
+    use crate::common::mcp_peer::{item, stdio_block};
+    let root =
+        format!("{ROOT}request:\n  scripts:\n    - type: before-request\n      code: \"{COLL}\"\n");
+    let top = format!(
+        "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log('pre')\"\n    - type: tests\n      code: \"{TESTS}\"\n"
+    );
+    let peer = item(
+        &stdio_block("serve", &[]),
+        &[("sum", "add", r#"{"a": 1, "b": 2}"#)],
+        &top,
+    );
+    let coll = write_tree(&[("opencollection.yml", &root), ("peer.yml", &peer)]);
+    let state = TempDir::new().unwrap();
+    apinata()
+        .args(["trust", "scripts", "--yes", "--collection"])
+        .arg(coll.path())
+        .arg("--script-trust-file")
+        .arg(state.path().join("script-trust.json"))
+        .assert()
+        .code(0)
+        .stdout(contains("peer.yml: tests script (request)"))
+        .stdout(contains(format!("    {TESTS}")))
+        .stdout(contains("console.log('pre')").not())
+        .stdout(contains(COLL).not())
+        .stdout(contains("approved 1 script for"));
+}
