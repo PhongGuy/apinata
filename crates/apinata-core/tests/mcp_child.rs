@@ -73,7 +73,7 @@ async fn a_stderr_flood_is_capped_and_the_session_survives() {
             .await
             .expect("still open")
             .len(),
-        5
+        7
     );
     session.close().await;
 }

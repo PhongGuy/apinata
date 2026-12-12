@@ -1,8 +1,11 @@
 //! MCP items on disk for the MCP tests.
 
+use std::sync::Arc;
+
 use apinata_core::{
-    Collection, ContextOptions, ExecOptions, Executor, GlobalProxy, McpError, McpOptions,
-    McpSession, NetworkSettings, RequestFile, VarContext, prepare_mcp,
+    CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GlobalProxy, McpError,
+    McpOptions, McpSession, NetworkSettings, PlanOptions, RequestFile, RunOptions, RunReport,
+    VarContext, prepare_mcp, run,
 };
 use tempfile::TempDir;
 
@@ -60,4 +63,63 @@ pub async fn open(item: &McpItem) -> McpSession {
         Ok(session) => session,
         Err(e) => panic!("connect failed: {e}"),
     }
+}
+
+/// `"mcp:\n  transport: http\n  url: \"<url>\"\n"`.
+pub fn http_block(url: &str) -> String {
+    format!("mcp:\n  transport: http\n  url: \"{url}\"\n")
+}
+
+/// `"  calls:\n"` and one entry per (title, tool, arguments), each a JSON-quoted string with
+/// `selected: false`; empty for no calls.
+pub fn calls_yaml(calls: &[(&str, &str, &str)]) -> String {
+    if calls.is_empty() {
+        return String::new();
+    }
+    let quote = |text: &str| serde_json::to_string(text).expect("quote");
+    let mut text = String::from("  calls:\n");
+    for (title, tool, arguments) in calls {
+        text.push_str(&format!(
+            "    - title: {}\n      selected: false\n      tool: {}\n      arguments: {}\n",
+            quote(title),
+            quote(tool),
+            quote(arguments)
+        ));
+    }
+    text
+}
+
+/// An MCP item: `info` (name, type mcp, seq), then `block`, `calls_yaml(calls)` and `top`.
+pub fn mcp_yaml(
+    name: &str,
+    seq: u32,
+    block: &str,
+    calls: &[(&str, &str, &str)],
+    top: &str,
+) -> String {
+    format!(
+        "info:\n  name: {name}\n  type: mcp\n  seq: {seq}\n{block}{}{top}",
+        calls_yaml(calls)
+    )
+}
+
+/// Writes `ROOT` and `files`, plans the root with `plan` and runs it under `opts` and `ctx` on
+/// an executor built from `exec` with the system proxy off, bounded to 60 s.
+pub async fn run_items(
+    files: &[(&str, String)],
+    plan: &PlanOptions,
+    opts: RunOptions,
+    ctx: ContextOptions,
+    exec: ExecOptions,
+    cancel: CancelHandle,
+) -> RunReport {
+    let mut all: Vec<(&str, &str)> = vec![("opencollection.yml", ROOT)];
+    all.extend(files.iter().map(|(f, y)| (*f, y.as_str())));
+    let dir = write_tree(&all);
+    let c = Collection::open(dir.path()).expect("opens");
+    let planned = c.plan_with(dir.path(), plan).expect("plan");
+    let ctx = VarContext::new(&c, ctx).expect("context");
+    let network = NetworkSettings::new().proxy(GlobalProxy::Off);
+    let exec = Arc::new(Executor::new(exec.network(network)).expect("executor"));
+    bounded(run(planned, ctx, exec, opts, cancel, Box::new(|_| {}))).await
 }

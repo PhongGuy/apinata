@@ -2,7 +2,7 @@
 //! a few tools, one resource, one prompt, and switches for the failure cases.
 
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ pub struct McpSeen {
     pub cancelled: AtomicBool,
     /// The `capabilities` object of the client's `initialize`, as JSON.
     pub client_capabilities: Mutex<Option<Value>>,
+    /// Every `tools/list`, counted on arrival.
+    pub tool_lists: AtomicUsize,
 }
 
 /// Switches for the failure cases.
@@ -51,6 +53,8 @@ pub struct McpScript {
     pub no_tools: bool,
     /// `tools/list` drops `whoami` and gives `add` a third number, `c`.
     pub tools_changed: bool,
+    /// Capabilities omit tools, and `tools/list` fails.
+    pub tools_undeclared: bool,
 }
 
 /// A running fixture server: its MCP endpoint URL and what it saw.
@@ -137,7 +141,13 @@ async fn ask(context: &RequestContext<RoleServer>, request: Value) -> String {
 
 impl ServerHandler for Fixture {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = if self.script().tools_only {
+        let script = self.script();
+        let capabilities = if script.tools_undeclared {
+            ServerCapabilities::builder()
+                .enable_prompts()
+                .enable_resources()
+                .build()
+        } else if script.tools_only {
             ServerCapabilities::builder().enable_tools().build()
         } else {
             ServerCapabilities::builder()
@@ -167,6 +177,10 @@ impl ServerHandler for Fixture {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        self.seen.tool_lists.fetch_add(1, Ordering::SeqCst);
+        if self.script().tools_undeclared {
+            return Err(ErrorData::internal_error("tools are not offered", None));
+        }
         if self.script().lists_echo {
             return Err(echoed(&context));
         }

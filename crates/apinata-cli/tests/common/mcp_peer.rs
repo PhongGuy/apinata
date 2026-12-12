@@ -71,7 +71,18 @@ pub fn http_block(url: &str) -> String {
 /// An MCP item named `Peer` with `block`, saved `calls` rows (title, tool, arguments), then
 /// `top` lines at the top level.
 pub fn item(block: &str, calls: &[(&str, &str, &str)], top: &str) -> String {
-    let mut text = format!("info:\n  name: Peer\n  type: mcp\n  seq: 1\n{block}");
+    item_named("Peer", 1, block, calls, top)
+}
+
+/// `item` with its own name and seq.
+pub fn item_named(
+    name: &str,
+    seq: u32,
+    block: &str,
+    calls: &[(&str, &str, &str)],
+    top: &str,
+) -> String {
+    let mut text = format!("info:\n  name: {name}\n  type: mcp\n  seq: {seq}\n{block}");
     if !calls.is_empty() {
         text.push_str("  calls:\n");
         for (title, tool, arguments) in calls {

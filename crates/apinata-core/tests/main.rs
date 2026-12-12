@@ -406,6 +406,7 @@ mod mcp_child;
 mod mcp_consent;
 mod mcp_edit;
 mod mcp_failures;
+mod mcp_fixtures;
 mod mcp_launch;
 mod mcp_load;
 mod mcp_offers;
