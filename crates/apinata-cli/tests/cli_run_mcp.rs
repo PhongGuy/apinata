@@ -251,3 +251,24 @@ async fn run_reports_mcp_tests_and_console_in_json() {
         serde_json::json!([{"phase": "post-response", "level": "log", "text": "done"}])
     );
 }
+
+#[test]
+fn an_undefined_variable_in_the_target_hints_where_it_is_defined() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: base\n    value: b\n",
+        ),
+        (
+            "peer.yml",
+            &item(&http_block("http://127.0.0.1:1/{{base}}"), &[SUM], ""),
+        ),
+    ]);
+    let (code, report) = run_json(dir.path(), &[]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(
+        report["results"][0]["hint"], "base is defined in environment dev; pass --env dev",
+        "{report}"
+    );
+}
