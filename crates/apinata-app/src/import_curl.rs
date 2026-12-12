@@ -35,6 +35,7 @@ struct ImportCurlForm {
     keys: Entity<EditorKeys>,
     error: Option<SharedString>,
     _redraw: Subscription,
+    _line_numbers: Option<Subscription>,
 }
 
 impl ImportCurlForm {
@@ -93,6 +94,7 @@ pub fn open(workspace: &Entity<Workspace>, root: PathBuf, window: &mut Window, c
         ImportCurlForm {
             editor: editor.clone(),
             _redraw: cx.observe(&keys, |_, _, cx| cx.notify()),
+            _line_numbers: ui::follow_line_numbers(&editor, window, cx),
             keys,
             error: None,
         }

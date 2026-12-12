@@ -1226,6 +1226,16 @@ impl PreferencesView {
                     },
                 )),
             )
+            .row(
+                "pref-line-numbers",
+                "Show line numbers",
+                ui::checkbox("line-numbers", current.line_numbers).on_click(cx.listener(
+                    |this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.edit(|s| s.line_numbers = on, cx)
+                    },
+                )),
+            )
             .row("pref-editor-keymap", "Editor key map", editor_keymap);
         let run_scripts = ui::segmented(
             "run-scripts",

@@ -23,8 +23,8 @@ use crate::keymap::{
     DIALOG_CONTEXT, DiscardChanges, FocusResponse, FocusUrl, NewGraphqlRequest, NewGrpcRequest,
     NewMcpRequest, NewRequest, NewSocketIoRequest, NextSection, OpenCollectionSettings,
     OpenEnvironmentSelector, OpenEnvironments, PreviousSection, RedoActive, ResetZoom,
-    RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleOrientation,
-    ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
+    RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleLineNumbers,
+    ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::palette::{GoToRequest, OpenCommandPalette, OpenRecent, PaletteGroup, SwitchTab};
 use crate::percent_codec::{PercentDecode, PercentEncode};
@@ -1115,6 +1115,16 @@ pub fn registry() -> Vec<Command> {
                 "Toggle theme",
                 View,
                 shell(ToggleTheme),
+                &[],
+            ),
+        ),
+        found_by(
+            &["gutter"],
+            command(
+                "view.toggle_line_numbers",
+                "Toggle line numbers",
+                View,
+                shell(ToggleLineNumbers),
                 &[],
             ),
         ),

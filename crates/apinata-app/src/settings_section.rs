@@ -847,6 +847,7 @@ pub struct DocsSection {
     keys: Entity<EditorKeys>,
     _sub: Subscription,
     _keys_sub: Subscription,
+    _line_numbers: Option<Subscription>,
 }
 
 impl EventEmitter<SectionEdit> for DocsSection {}
@@ -867,6 +868,7 @@ impl DocsSection {
         });
         let keys = cx.new(|cx| EditorKeys::new(&code, cx));
         let keys_sub = cx.observe(&keys, |_, _, cx| cx.notify());
+        let line_numbers = ui::follow_line_numbers(&code, window, cx);
         DocsSection {
             code,
             mode: DocsMode::Edit,
@@ -874,6 +876,7 @@ impl DocsSection {
             keys,
             _sub: sub,
             _keys_sub: keys_sub,
+            _line_numbers: line_numbers,
         }
     }
 

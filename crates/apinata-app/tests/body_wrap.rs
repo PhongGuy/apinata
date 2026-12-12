@@ -688,3 +688,48 @@ fn the_line_numbers_keep_a_gap_from_the_left_border(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+// Wrap columns step by eight, which can swallow a one-digit gutter, so the pane is widened a
+// character at a time until a step falls between the two widths.
+#[gpui_kit::test]
+fn hidden_line_numbers_give_their_gutter_to_wrapped_rows(cx: &mut TestAppContext) {
+    use apinata_app::body_view::mono_advance;
+    let sent = send_once(
+        cx,
+        ResponseTemplate::new(200).set_body_raw(big_single_line(), "text/plain"),
+        "",
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let _app = started(cx, &col);
+    let (win, view) = open_view(cx, sent);
+    frame(cx, win);
+    assert!(matches!(
+        view.read_with(cx, |v, _| v.shown()),
+        Shown::Lines(_)
+    ));
+    let settings = cx.update(|cx| cx.global::<AppState>().settings.clone());
+    let advance = cx
+        .update_window(win, |_, w, cx| mono_advance(BodyView::font_size(cx), w, cx))
+        .unwrap();
+    let columns = |cx: &mut TestAppContext, numbers: bool| {
+        settings.update(cx, |p, cx| p.update(cx, |s| s.line_numbers = numbers));
+        frame(cx, win);
+        frame(cx, win);
+        view.read_with(cx, |v, _| v.wrap_columns())
+    };
+    let mut gained = false;
+    for step in 0..8 {
+        let width = gpui_kit::px(800.) + advance * step as f32;
+        gpui_kit::VisualTestContext::from_window(win, cx)
+            .simulate_resize(gpui_kit::size(width, gpui_kit::px(600.)));
+        let (numbered, bare) = (columns(cx, true), columns(cx, false));
+        assert!(bare >= numbered, "{bare} columns, {numbered} with numbers");
+        gained |= bare > numbered;
+    }
+    assert!(gained, "hiding the numbers never gave the rows a column");
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(("line-number", 0usize)).is_none());
+    })
+    .unwrap();
+}

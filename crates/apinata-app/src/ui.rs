@@ -4432,6 +4432,23 @@ pub(crate) fn cached<V: Render>(view: &Entity<V>, window: &Window) -> AnyElement
     view.clone().cached(full).into_any_element()
 }
 
+/// Shows or hides `editor`'s line numbers as Preferences says, now and after every settings
+/// change while the returned subscription lives. `None` without an `AppState`, where they show.
+pub fn follow_line_numbers<V: 'static>(
+    editor: &Entity<EditorState>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Option<gpui_kit::Subscription> {
+    let show = crate::settings::line_numbers(cx);
+    editor.update(cx, |e, cx| e.set_line_number(show, window, cx));
+    let settings = cx.try_global::<AppState>()?.settings.clone();
+    let editor = editor.downgrade();
+    Some(cx.observe_in(&settings, window, move |_, _, window, cx| {
+        let show = crate::settings::line_numbers(cx);
+        let _ = editor.update(cx, |e, cx| e.set_line_number(show, window, cx));
+    }))
+}
+
 /// Redraws the calling view on every settings change. A view drawn `cached` needs it:
 /// theme writes refresh every window, but a setting the theme does not carry refreshes
 /// nothing. `None` without an `AppState`.

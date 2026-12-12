@@ -39,6 +39,7 @@ struct Card {
     // The args' key map, so Vim and Emacs keys reach every card as they do other editors.
     keys: Entity<EditorKeys>,
     _subs: [Subscription; 4],
+    _line_numbers: Option<Subscription>,
 }
 
 // The columns of a card's event field and args editor in an edit's typing key, so a run of
@@ -136,6 +137,7 @@ impl SioMessagesSection {
                 .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&args, cx));
+        let line_numbers = ui::follow_line_numbers(&args, window, cx);
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus. The event name and args go out per keystroke.
         let subs = [
@@ -177,6 +179,7 @@ impl SioMessagesSection {
             args,
             keys,
             _subs: subs,
+            _line_numbers: line_numbers,
         }
     }
 

@@ -50,9 +50,13 @@ impl McpToolsSection {
                 .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&args, cx));
+        let numbers = [
+            ui::follow_line_numbers(&schema, window, cx),
+            ui::follow_line_numbers(&args, window, cx),
+        ];
         // The draft lives in the model; each side copies only text that differs from the
         // other, so a change never echoes back.
-        let subs = vec![
+        let mut subs = vec![
             cx.observe_in(&model, window, |this, _, window, cx| this.sync(window, cx)),
             cx.subscribe(&args, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -68,6 +72,7 @@ impl McpToolsSection {
             }),
             cx.observe(&keys, |_, _, cx| cx.notify()),
         ];
+        subs.extend(numbers.into_iter().flatten());
         let mut section = McpToolsSection {
             model,
             schema,

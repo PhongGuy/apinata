@@ -75,6 +75,7 @@ pub struct BrokenView {
     rename: Option<(Entity<InputState>, Subscription)>,
     focus: FocusHandle,
     _observer: Subscription,
+    _line_numbers: Option<Subscription>,
 }
 
 impl BrokenView {
@@ -88,6 +89,7 @@ impl BrokenView {
         // YAML lines stay whole and scroll sideways, as the file has them.
         let raw = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
         let observer = cx.observe(&workspace, |this, _, cx| this.sync(cx));
+        let line_numbers = ui::follow_line_numbers(&raw, window, cx);
         let mut view = BrokenView {
             workspace,
             tab,
@@ -98,6 +100,7 @@ impl BrokenView {
             rename: None,
             focus: cx.focus_handle().tab_stop(true),
             _observer: observer,
+            _line_numbers: line_numbers,
         };
         view.sync(cx);
         view
