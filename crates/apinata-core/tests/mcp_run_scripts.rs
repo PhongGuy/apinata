@@ -2,15 +2,15 @@
 //! values scripts carry between calls, and jumps.
 
 use apinata_core::{
-    CancelHandle, Collection, ContextOptions, ExecOptions, McpPlan, PlanOptions, RunOptions,
-    RunPlan, RunReport, ScriptPhase, ScriptTextKind, VarContext, Warning, plan_script_texts,
-    script_texts,
+    CancelHandle, Collection, ContextOptions, ExecOptions, McpPlan, Outcome, PlanOptions,
+    RunOptions, RunPlan, RunReport, ScriptPhase, ScriptTextKind, VarContext, Warning,
+    plan_script_texts, script_texts,
 };
 
 use crate::common::mcp::{http_block, mcp_yaml, run_items};
 use crate::common::mcp_server::{McpScript, mcp_server};
 use crate::common::{ROOT, request, write_tree};
-use crate::script_support::{folder, script};
+use crate::script_support::{folder, on, script, tests};
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
 
@@ -157,5 +157,114 @@ async fn an_own_before_request_script_warns_on_every_row() {
     assert_eq!(
         Warning::McpPreRequestNotRun.to_string(),
         "before-request scripts don't run on MCP calls"
+    );
+}
+
+#[tokio::test]
+async fn the_tests_script_reads_the_calls_assertion_results() {
+    let server = mcp_server(McpScript::default()).await;
+    let code = "const a = await bru.getAssertionResults();
+test('asserted', () => expect(a.results.length).to.equal(1));";
+    let top = format!(
+        "{}  assertions:\n    - expression: res.body.isError\n      operator: eq\n      value: \"false\"\n",
+        scripts(&[("tests", code)])
+    );
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM], &top);
+    let report = go(&[("m.yml", m)], on()).await;
+    assert_eq!(tests(&report.results[0]), ["tests asserted: pass"]);
+    assert_eq!(report.results[0].outcome, Outcome::Passed);
+}
+
+#[tokio::test]
+async fn a_variable_set_after_one_call_reaches_the_next_calls_arguments() {
+    let server = mcp_server(McpScript::default()).await;
+    let top = scripts(&[
+        (
+            "after-response",
+            "bru.setVar('n', bru.mcp.response.result.structuredContent.sum)",
+        ),
+        (
+            "tests",
+            "test('sum', () => expect(bru.mcp.response.result.structuredContent.sum).to.equal(bru.mcp.request.index === 0 ? 3 : 5))",
+        ),
+    ]);
+    let calls = [SUM, ("next", "add", r#"{"a": {{n}}, "b": 2}"#)];
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &calls, &top);
+    let report = go(&[("m.yml", m)], on()).await;
+    assert_eq!(rows(&report), ["m#0:Passed", "m#1:Passed"]);
+    assert_eq!(tests(&report.results[1]), ["tests sum: pass"]);
+}
+
+#[tokio::test]
+async fn only_the_items_own_scripts_run() {
+    let server = mcp_server(McpScript::default()).await;
+    let inherited = folder(&format!(
+        "{}{}",
+        script("before-request", "bru.setVar('inherited', '1')"),
+        script("tests", "test('folder', () => {})")
+    ));
+    let own = scripts(&[
+        ("before-request", "bru.setVar('pre', '1')"),
+        ("after-response", "console.log('after')"),
+        (
+            "tests",
+            "test('own', () => expect([bru.getVar('pre'), bru.getVar('inherited')]).to.deep.equal([undefined, undefined]))",
+        ),
+    ]);
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM], &own);
+    let report = go(&[("f/folder.yml", inherited), ("f/m.yml", m)], on()).await;
+    let r = &report.results[0];
+    assert_eq!(tests(r), ["tests own: pass"]);
+    let console: Vec<&str> = r.console.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(console, ["after"]);
+}
+
+#[tokio::test]
+async fn a_test_decides_over_is_error_and_a_missing_tool_runs_no_script() {
+    let server = mcp_server(McpScript::default()).await;
+    let expect_error =
+        "test('broke', () => expect(bru.mcp.response.result.isError).to.equal(true))";
+    let block = http_block(&server.url);
+    let report = go(
+        &[
+            (
+                "e.yml",
+                mcp_yaml(
+                    "e",
+                    1,
+                    &block,
+                    &[("oops", "fail", "")],
+                    &scripts(&[("tests", expect_error)]),
+                ),
+            ),
+            (
+                "b.yml",
+                mcp_yaml(
+                    "b",
+                    2,
+                    &block,
+                    &[SUM],
+                    &scripts(&[("tests", "test('bad', () => expect(1).to.equal(2))")]),
+                ),
+            ),
+            (
+                "x.yml",
+                mcp_yaml(
+                    "x",
+                    3,
+                    &block,
+                    &[("x", "nope", "{}")],
+                    &scripts(&[("tests", "test('ran', () => {})")]),
+                ),
+            ),
+        ],
+        on(),
+    )
+    .await;
+    assert_eq!(rows(&report), ["e#0:Passed", "b#0:Failed", "x#0:Failed"]);
+    assert!(
+        report.results[2].tests.is_empty(),
+        "{:?}",
+        tests(&report.results[2])
     );
 }

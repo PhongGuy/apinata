@@ -57,8 +57,6 @@ pub(crate) struct HostState {
 pub(crate) enum Exchange {
     Http(Box<HttpExchange>),
     GrpcCall(Box<GrpcCall>),
-    // Only tests build an MCP exchange until the runner sends MCP calls through scripts.
-    #[cfg_attr(not(test), allow(dead_code))]
     McpCall(Box<McpCallView>),
 }
 
@@ -88,8 +86,6 @@ impl Exchange {
     }
 
     /// A returned MCP call, as its after-response and tests scripts see it.
-    // Only tests build an MCP exchange until the runner sends MCP calls through scripts.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn mcp(view: McpCallView) -> Exchange {
         Exchange::McpCall(Box::new(view))
     }

@@ -229,3 +229,25 @@ async fn junit_names_each_suite_after_its_call() {
         "{xml}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_reports_mcp_tests_and_console_in_json() {
+    let url = http_peer().await;
+    let top = "runtime:\n  scripts:\n    - type: after-response\n      code: \"console.log('done'); test('hook', () => {})\"\n    - type: tests\n      code: \"test('bad', () => expect(1).to.equal(2))\"\n";
+    let dir = collection(&item(&http_block(&url), &[SUM], top));
+    let (code, report) = run_json(dir.path(), &[]);
+    assert_eq!(code, 1, "{report}");
+    let r = &report["results"][0];
+    assert_eq!(r["outcome"], "failed");
+    assert_eq!(
+        r["tests"],
+        serde_json::json!([
+            {"phase": "post-response", "name": "hook", "status": "pass"},
+            {"phase": "tests", "name": "bad", "status": "fail", "message": "expected 1 to equal 2"}
+        ])
+    );
+    assert_eq!(
+        r["console"],
+        serde_json::json!([{"phase": "post-response", "level": "log", "text": "done"}])
+    );
+}

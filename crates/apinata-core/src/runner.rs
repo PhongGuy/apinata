@@ -36,6 +36,7 @@ use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
 use crate::script::grpc_call::{GrpcCallEnd, GrpcMessageAt};
 use crate::script::host::{Exchange, HostState};
+use crate::script::mcp_call::McpCallView;
 use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
@@ -2320,6 +2321,18 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
     }
     let mut summary = mcp_summary(request, call);
     let mut extra = Vec::new();
+    // A top-level send opens the hold its script log items stage in, as `send_grpc` does.
+    let mut nesting = Nesting::top(opts);
+    let mut _hold_guard = None;
+    if nesting.hold.is_none()
+        && let Some(log) = exec.session_log()
+    {
+        let (hold, guard) = SendHold::open(log.clone());
+        nesting.hold = Some(hold);
+        _hold_guard = Some(guard);
+    }
+    let hold = nesting.hold.clone();
+    let mut record = Record::default();
     'row: {
         if slot.is_none() {
             // Boxed, as the call below is, so the session futures never sit on the walk stack.
@@ -2381,22 +2394,77 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                 summary.is_error = Some(answer.is_error);
                 let view = mcp_checks::call_view(&answer, round_trip);
                 result.assertions = mcp_checks::evaluate_call(request, &view, ctx);
-                result.outcome = mcp_checks::decide(answer.is_error, &result.assertions, &[]);
+                let state = opts.scripts.is_enabled().then(|| {
+                    let view = McpCallView::new(
+                        request,
+                        call,
+                        &outgoing,
+                        &answer,
+                        round_trip,
+                        extra.clone(),
+                    );
+                    let (mode, guard) = (opts.mode, opts.guard.clone());
+                    Arc::new(HostState::new(
+                        ctx,
+                        request,
+                        Exchange::mcp(view),
+                        mode,
+                        Arc::clone(exec),
+                        guard,
+                        cancel.clone(),
+                        nesting,
+                    ))
+                });
+                record.state.clone_from(&state);
+                let is_error = answer.is_error;
+                mcp_phases(
+                    &mut result,
+                    &mut record,
+                    state.as_ref(),
+                    is_error,
+                    opts,
+                    cancel,
+                )
+                .await;
             }
         }
     }
     settle(
         &mut result,
-        Record::default(),
+        record,
         request,
         ctx,
         opts,
-        None,
+        hold.as_ref(),
         extra,
     );
     summary.title = result.redact(&summary.title);
     result.mcp = Some(summary);
     result
+}
+
+/// Runs a returned call's after-response and tests phases around its assertions and decides
+/// the row by them and `is_error`; a cancel during a phase cancels the row instead.
+async fn mcp_phases(
+    result: &mut RequestResult,
+    record: &mut Record,
+    state: Option<&Arc<HostState>>,
+    is_error: bool,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+) {
+    if let Some(state) = state {
+        let phase = ScriptPhase::PostResponse;
+        if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+            return cancelled(result);
+        }
+        let _ = state.assertions.set(result.assertions.clone());
+        let phase = ScriptPhase::Tests;
+        if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+            return cancelled(result);
+        }
+    }
+    result.outcome = mcp_checks::decide(is_error, &result.assertions, &record.tests);
 }
 
 /// Sets up an MCP item's session for a run: resolves its target with the call timeout capped

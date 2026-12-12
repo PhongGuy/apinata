@@ -27,8 +27,6 @@ pub(crate) struct McpCallView {
 impl McpCallView {
     /// Call `index` of `request`, sent as `outgoing`, that returned `result` after `round_trip`;
     /// `hidden` is the target's and the call's hidden values.
-    // Only tests build a view until the runner sends MCP calls through scripts.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(
         request: &RequestFile,
         index: usize,
