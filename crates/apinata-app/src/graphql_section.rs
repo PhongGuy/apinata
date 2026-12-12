@@ -115,6 +115,7 @@ impl GraphqlSection {
     /// Two empty editors: the query as plain text, the variables as JSON.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| EditorState::new(window, cx).language("graphql"));
+        let query_numbers = crate::ui::follow_line_numbers(&query, window, cx);
         let completion_url = Rc::new(RefCell::new(String::new()));
         let provider = SchemaCompletions::new(Rc::clone(&completion_url));
         let squiggles = Rc::new(RefCell::new(Squiggles::default()));
@@ -137,6 +138,7 @@ impl GraphqlSection {
             lsp.show_document = Some(show_document);
         });
         let variables = cx.new(|cx| EditorState::new(window, cx).language("json"));
+        let variables_numbers = crate::ui::follow_line_numbers(&variables, window, cx);
         let tools = Rc::new(VariableTools::new(
             query.downgrade(),
             Rc::clone(&completion_url),
@@ -156,7 +158,7 @@ impl GraphqlSection {
         let builder = cx.new(|cx| BuilderPanel::new(query.clone(), window, cx));
         let query_keys = cx.new(|cx| EditorKeys::new(&query, cx));
         let variables_keys = cx.new(|cx| EditorKeys::new(&variables, cx));
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&query_keys, |_, _, cx| cx.notify()),
             cx.observe(&variables_keys, |_, _, cx| cx.notify()),
             cx.subscribe(&docs, |_, _, _: &SchemaAction, cx| {
@@ -190,6 +192,7 @@ impl GraphqlSection {
                 cx.notify();
             }),
         ];
+        subs.extend([query_numbers, variables_numbers].into_iter().flatten());
         GraphqlSection {
             query,
             variables,

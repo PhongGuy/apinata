@@ -129,6 +129,7 @@ pub struct GenerateCodeView {
     select: Entity<ui::IdSelect>,
     editor: Entity<EditorState>,
     _picked: Subscription,
+    _line_numbers: Option<Subscription>,
 }
 
 impl GenerateCodeView {
@@ -151,6 +152,7 @@ impl GenerateCodeView {
                 .searchable(false)
                 .soft_wrap(false)
         });
+        let line_numbers = ui::follow_line_numbers(&editor, window, cx);
         let picked = cx.subscribe_in(
             &select,
             window,
@@ -171,6 +173,7 @@ impl GenerateCodeView {
             select,
             editor,
             _picked: picked,
+            _line_numbers: line_numbers,
         };
         view.set_target(target, window, cx);
         view

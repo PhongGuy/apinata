@@ -70,8 +70,9 @@ impl SioSettingsSection {
             })
         };
         let auth_keys = cx.new(|cx| EditorKeys::new(&auth_editor, cx));
+        let follow_numbers = ui::follow_line_numbers(&auth_editor, window, cx);
         // The path and auth go out per keystroke, so Connect never reads a stale draft.
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&auth_keys, |_, _, cx| cx.notify()),
             cx.subscribe(&path_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -95,6 +96,7 @@ impl SioSettingsSection {
             watch(SioField::Timeout, &timeout, cx),
             watch(SioField::AckTimeout, &ack_timeout, cx),
         ];
+        subs.extend(follow_numbers);
         SioSettingsSection {
             path: String::new(),
             auth: None,

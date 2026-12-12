@@ -73,6 +73,7 @@ impl WsMessagesSection {
         });
         let keys = cx.new(|cx| EditorKeys::new(&data, cx));
         let mut subs = Vec::new();
+        subs.extend(ui::follow_line_numbers(&data, window, cx));
         if let Some(app) = cx.try_global::<crate::app::AppState>() {
             let settings = app.settings.clone();
             subs.push(cx.observe_in(&settings, window, |this, _, window, cx| {

@@ -159,9 +159,13 @@ impl McpOutputView {
                 (block.label.clone(), state)
             })
             .collect();
-        self.block_subs = (self.blocks.iter())
+        let mut subs: Vec<Subscription> = (self.blocks.iter())
             .map(|(_, state)| cx.observe(state, |_, _, cx| cx.notify()))
             .collect();
+        for (_, state) in &self.blocks {
+            subs.extend(ui::follow_line_numbers(state, window, cx));
+        }
+        self.block_subs = subs;
     }
 
     // A Preferences change reaches the blocks already shown, as it does the other editors.

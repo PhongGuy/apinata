@@ -268,6 +268,7 @@ impl BodySection {
             table
         });
         let mut subs = Vec::new();
+        subs.extend(crate::ui::follow_line_numbers(&code, window, cx));
         if let Some(app) = cx.try_global::<crate::app::AppState>() {
             let settings = app.settings.clone();
             subs.push(cx.observe_in(&settings, window, |this, _, window, cx| {

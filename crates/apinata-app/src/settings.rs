@@ -47,6 +47,8 @@ pub struct Settings {
     pub preview_tabs: bool,
     /// Wrap long lines in the body and script editors; each editor can still toggle it.
     pub wrap_editors: bool,
+    /// Show line numbers in the code editors and the response body.
+    pub line_numbers: bool,
     /// The key map of the body, script and docs editors.
     pub editor_keymap: EditorKeymap,
     /// The global proxy; its password lives in the secret store, never here.
@@ -102,6 +104,12 @@ pub fn wrap_editors(cx: &App) -> bool {
         .is_none_or(|state| state.settings.read(cx).get().wrap_editors)
 }
 
+/// Whether the code editors show line numbers; on when the app state is absent (tests).
+pub fn line_numbers(cx: &App) -> bool {
+    cx.try_global::<AppState>()
+        .is_none_or(|state| state.settings.read(cx).get().line_numbers)
+}
+
 /// The Preferences key map of the code editors; the default when the app state is absent
 /// (tests).
 pub fn editor_keymap(cx: &App) -> EditorKeymap {
@@ -155,6 +163,7 @@ impl Default for Settings {
             autosave: false,
             preview_tabs: true,
             wrap_editors: true,
+            line_numbers: true,
             editor_keymap: EditorKeymap::default(),
             proxy: ProxyPrefs::default(),
             ca_file: None,
