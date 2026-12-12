@@ -29,7 +29,7 @@ use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
 use crate::script::grpc_call::{GrpcCallEnd, GrpcMessageAt};
 use crate::script::host::{Exchange, HostState};
-use crate::script::segments::segments;
+use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
     ScriptPhase, TestOutcome,
@@ -174,23 +174,14 @@ fn parallel_blocker(
     ctx: &VarContext,
     scripts: bool,
 ) -> Option<ParallelBlocker> {
-    // A gRPC call runs no scripts and captures nothing, so it shares no state.
-    if request.kind() == RequestKind::Grpc {
-        return None;
-    }
-    if !ctx.post_response_vars_for(request).is_empty() {
+    // A gRPC call captures no post-response variables; only its hooks can share state.
+    if request.kind() != RequestKind::Grpc && !ctx.post_response_vars_for(request).is_empty() {
         return Some(ParallelBlocker::PostResponseVars);
     }
     if !scripts {
         return None;
     }
-    [
-        ScriptPhase::PreRequest,
-        ScriptPhase::PostResponse,
-        ScriptPhase::Tests,
-    ]
-    .into_iter()
-    .find_map(|phase| {
+    phases(request).into_iter().find_map(|phase| {
         segments(request, ctx, phase).iter().find_map(|segment| {
             crate::js_scan::first_name(&segment.code, SHARED_STATE_CALLS).map(|call| {
                 ParallelBlocker::ScriptCall {
@@ -204,16 +195,9 @@ fn parallel_blocker(
 
 /// Whether `request` checks something itself: an enabled assertion or a `test(...)` call.
 fn has_tests(request: &RequestFile) -> bool {
-    // A gRPC call's checks do not run yet, so it never counts as tested.
-    request.kind() != RequestKind::Grpc
-        && (request.assertions().iter().any(|a| a.enabled())
-            || [
-                ScriptPhase::PreRequest,
-                ScriptPhase::PostResponse,
-                ScriptPhase::Tests,
-            ]
-            .into_iter()
-            .any(|phase| crate::js_scan::calls_test(&request.script(phase))))
+    request.assertions().iter().any(|a| a.enabled())
+        || (phases(request).into_iter())
+            .any(|phase| crate::js_scan::calls_test(&request.script(phase)))
 }
 
 impl RunPlan {

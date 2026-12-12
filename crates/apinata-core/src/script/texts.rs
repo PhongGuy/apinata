@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::ScriptPhase;
-use super::segments::segments;
+use super::segments::{phases, segments};
 use crate::assertion::{lhs, rhs};
 use crate::script_trust::script_hash;
 use crate::{ItemPath, RequestFile, RequestKind, RunPlan, VarContext, js};
@@ -50,9 +50,10 @@ pub struct ScriptText {
 }
 
 /// Every text a send of `req` with scripts on could evaluate and that needs approval:
-/// segments of the three phases in run order, then post-response variable expressions
-/// that are not `res` chains, then per enabled assertion with an expression its left side
-/// (not a `res` chain) and its raw right side when it would run JavaScript. Deduplicated by hash, first kept.
+/// segments of its three phases in run order, then, for an HTTP request, post-response
+/// variable expressions that are not `res` chains, then per enabled assertion with an
+/// expression its left side (not a `res` chain) and its raw right side when it would run
+/// JavaScript. A gRPC item lists only its segments. Deduplicated by hash, first kept.
 pub fn script_texts(req: &RequestFile, ctx: &VarContext) -> Vec<ScriptText> {
     texts_masking(req, ctx, &sensitive_strings(req, ctx))
 }
@@ -60,11 +61,7 @@ pub fn script_texts(req: &RequestFile, ctx: &VarContext) -> Vec<ScriptText> {
 /// [`script_texts`] of `req` under `ctx`, each shown with `secrets` masked.
 fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec<ScriptText> {
     let mut found: Vec<(ScriptTextKind, String)> = Vec::new();
-    for phase in [
-        ScriptPhase::PreRequest,
-        ScriptPhase::PostResponse,
-        ScriptPhase::Tests,
-    ] {
+    for phase in phases(req) {
         found.extend(segments(req, ctx, phase).into_iter().map(|s| {
             let kind = ScriptTextKind::Script {
                 phase,
@@ -73,7 +70,14 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
             (kind, s.code)
         }));
     }
-    for var in ctx.post_response_vars_for(req) {
+    // A gRPC call captures no variables and judges its assertions without JavaScript.
+    let grpc = req.kind() == RequestKind::Grpc;
+    let vars = if grpc {
+        Vec::new()
+    } else {
+        ctx.post_response_vars_for(req)
+    };
+    for var in vars {
         let expression = js::js_trim(var.expression());
         if !lhs::supported_shape(expression) {
             let kind = ScriptTextKind::Variable {
@@ -82,7 +86,7 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
             found.push((kind, expression.to_owned()));
         }
     }
-    for assertion in req.assertions().iter().filter(|a| a.enabled()) {
+    for assertion in req.assertions().iter().filter(|a| !grpc && a.enabled()) {
         let expression = js::js_trim(assertion.expression());
         // A check without an expression is skipped, so neither of its sides runs.
         if expression.is_empty() {
@@ -115,15 +119,15 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
         .collect()
 }
 
-/// [`script_texts`] over the plan's requests except gRPC ones, deduplicated by hash, each with
-/// the first item needing it.
+/// [`script_texts`] over the plan's requests, deduplicated by hash, each with the first item
+/// needing it.
 pub fn plan_script_texts(plan: &RunPlan, ctx: &VarContext) -> Vec<(ItemPath, ScriptText)> {
     plan_script_texts_across(plan, std::slice::from_ref(ctx))
 }
 
 /// [`plan_script_texts`] under the first of `contexts`, each text shown with the sensitive
 /// values of every one of `contexts` masked, for a prompt that names no environment.
-/// gRPC items are left out, since they never run scripts. Empty when `contexts` is.
+/// Empty when `contexts` is.
 pub fn plan_script_texts_across(
     plan: &RunPlan,
     contexts: &[VarContext],
@@ -134,11 +138,6 @@ pub fn plan_script_texts_across(
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (item, req) in plan.items().zip(plan.requests()) {
-        // A gRPC item never runs its scripts, so its texts are not worth trusting. Skipping
-        // before the dedup keeps a text it shares with an HTTP item listed under that item.
-        if req.kind() == RequestKind::Grpc {
-            continue;
-        }
         let mut secrets: Vec<String> = contexts
             .iter()
             .flat_map(|ctx| sensitive_strings(req, ctx))
