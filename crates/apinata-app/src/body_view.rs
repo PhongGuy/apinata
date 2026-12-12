@@ -196,7 +196,21 @@ impl WrapBasis {
         };
         wrap_columns((self.room - gutter).max(Pixels::ZERO), self.advance)
     }
+
+    // The columns beside the editor's gutter; without numbers the kit still keeps a gap and
+    // the fold column, which the rows list does not have.
+    fn editor_columns(&self, lines: usize) -> usize {
+        if self.numbered {
+            return self.columns(lines);
+        }
+        let gutter = self.pad + EDITOR_BARE_GUTTER;
+        wrap_columns((self.room - gutter).max(Pixels::ZERO), self.advance)
+    }
 }
+
+/// What the kit's code editor reserves left of the text with line numbers off: its 6 px gap
+/// and 18 px fold column.
+pub const EDITOR_BARE_GUTTER: Pixels = px(24.);
 
 /// Rows holding no more text than this are re-cut on the main thread; a few hundred kilobytes
 /// take well under a frame.
@@ -3467,16 +3481,17 @@ impl BodyView {
         let bottom = inset + overlay.height;
         // A row is never shorter than the font, so this over-counts the rows beside it.
         let beside = (bottom / Self::font_size(cx)).ceil() as usize;
-        let (lines, widths): (usize, Vec<usize>) = match self.shown {
+        let (columns, widths): (usize, Vec<usize>) = match self.shown {
             // The rows are already cut at the wrap width.
             Shown::Lines(_) => (
-                self.line_count,
+                basis.columns(self.line_count),
                 (self.chunked.rows.iter().take(beside))
                     .map(|row| cells(row))
                     .collect(),
             ),
             Shown::Editor => {
-                let columns = basis.columns(self.editor_lines).max(1);
+                let total = basis.editor_columns(self.editor_lines);
+                let columns = total.max(1);
                 let rows = (self.prepared_text.lines())
                     .flat_map(|line| {
                         let c = cells(line);
@@ -3485,12 +3500,12 @@ impl BodyView {
                     })
                     .take(beside)
                     .collect();
-                (self.editor_lines, rows)
+                (total, rows)
             }
             _ => return None,
         };
         let covered = ((overlay.width + style::SCROLLBAR_GUTTER) / basis.advance).ceil() as usize;
-        let free = basis.columns(lines).saturating_sub(covered);
+        let free = columns.saturating_sub(covered);
         widths
             .into_iter()
             .any(|w| w > free)

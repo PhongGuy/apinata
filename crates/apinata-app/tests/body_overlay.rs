@@ -222,3 +222,40 @@ fn unwrapped_text_keeps_the_overlay_floating(cx: &mut TestAppContext) {
     };
     assert!(!overlay_above(cx, win, id));
 }
+
+// With numbers off the kit still keeps a gap and its fold column, so the overlay's estimate of
+// how far wrapped editor rows reach must take exactly that much off the pane.
+#[gpui_kit::test]
+fn the_overlay_estimate_reserves_the_editors_bare_gutter(cx: &mut TestAppContext) {
+    use apinata_app::app::AppState;
+    use apinata_app::body_view::EDITOR_BARE_GUTTER;
+    let s = send_once(cx, json(), "");
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let _app = started(cx, &col);
+    let settings = cx.update(|cx| cx.global::<AppState>().settings.clone());
+    settings.update(cx, |p, cx| p.update(cx, |s| s.line_numbers = false));
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| BodyView::new(w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let r = s.result.clone();
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.show(Some(r), w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    frame(cx, win);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.shown()),
+        apinata_app::body_view::Shown::Editor
+    );
+    let editor = view.read_with(cx, |v, _| v.editor().clone());
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.line_number_width()),
+        EDITOR_BARE_GUTTER
+    );
+}
