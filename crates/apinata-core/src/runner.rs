@@ -2571,7 +2571,7 @@ async fn call_grpc(
                 return cancelled(result);
             }
         }
-        result.outcome = decide(code, &result.assertions, &record.tests);
+        result.outcome = decide(code != 0, &result.assertions, &record.tests);
     } else {
         let message =
             (session.last_error()).unwrap_or_else(|| "the call ended without a status".to_owned());

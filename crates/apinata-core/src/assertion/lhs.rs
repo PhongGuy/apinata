@@ -77,6 +77,12 @@ pub(crate) fn supported_shape(expression: &str) -> bool {
     parse_expression(expression).is_some_and(|segments| root(&segments).is_some())
 }
 
+/// Whether `expression` is a `res.body` chain or `res.responseTime`.
+pub(crate) fn reads_call_result(expression: &str) -> bool {
+    parse_expression(expression)
+        .is_some_and(|segments| matches!(root(&segments), Some(Root::Body(_) | Root::ResponseTime)))
+}
+
 /// The response property an expression starts from, with the accessors that follow it.
 enum Root<'a> {
     Status,
