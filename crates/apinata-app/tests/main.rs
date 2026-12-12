@@ -571,6 +571,7 @@ mod ring_gap;
 mod ring_room;
 mod row_move;
 mod row_move_edit;
+mod run_launch;
 mod runner_checkboxes;
 mod runner_data_preview;
 mod runner_export;
