@@ -2120,7 +2120,8 @@ async fn run_once(args: &RunArgs) -> u8 {
     };
     let save_failed = show.failure_flag();
     let jar_failed = std::sync::atomic::AtomicBool::new(false);
-    match run::run(args, show, &jar_failed).await {
+    let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    match run::run(args, show, &jar_failed, &interrupted).await {
         Ok(report) => {
             let json = report.to_json();
             match args.format {
@@ -2151,7 +2152,10 @@ async fn run_once(args: &RunArgs) -> u8 {
                     .to_string();
                 write_failed |= !write_report(path, &report.to_html(&generated));
             }
-            if write_failed {
+            // A stopped run's partial report is out; the stop decides the exit, not the rows.
+            if interrupted.load(std::sync::atomic::Ordering::SeqCst) {
+                EXIT_INTERRUPTED
+            } else if write_failed {
                 EXIT_USAGE
             } else {
                 report.exit_code()

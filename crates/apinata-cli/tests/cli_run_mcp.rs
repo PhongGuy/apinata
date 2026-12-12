@@ -185,3 +185,17 @@ fn only_the_cli_turns_its_flag_into_launch_consent() {
         .collect();
     assert!(callers.is_empty(), "{callers:?}");
 }
+
+#[test]
+fn a_parallel_run_of_only_mcp_items_has_nothing_to_run() {
+    let dir = collection(&item(&http_block("http://127.0.0.1:1/mcp"), &[SUM], ""));
+    apinata()
+        .arg("run")
+        .arg(dir.path())
+        .args(["--parallel", "4"])
+        .assert()
+        .code(3)
+        .stderr(contains(
+            "peer.yml (skipped: MCP requests run only in sequential runs)",
+        ));
+}

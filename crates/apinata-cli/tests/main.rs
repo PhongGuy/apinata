@@ -119,6 +119,7 @@ mod cli_reports;
 mod cli_run;
 mod cli_run_grpc;
 mod cli_run_mcp;
+mod cli_run_mcp_stops;
 mod cli_run_request;
 mod cli_run_retry;
 mod cli_run_timeout;

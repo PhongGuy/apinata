@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -380,6 +380,35 @@ pub fn resolve_global(
     Ok((profile, name.to_owned()))
 }
 
+/// Watches SIGINT and SIGTERM (Ctrl+C on Windows) for a run that may start local servers: the
+/// first marks the run interrupted and cancels it, so the walk kills the server's group and the
+/// partial report is still written; a second exits 130 at once.
+fn stop_on_signals(cancel: CancelHandle, interrupted: Arc<AtomicBool>) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        // Registered before the run starts, so an early signal is not lost.
+        let mut int = signal(SignalKind::interrupt())?;
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::spawn(async move {
+            tokio::select! { _ = int.recv() => {}, _ = term.recv() => {} }
+            interrupted.store(true, Ordering::SeqCst);
+            cancel.cancel();
+            tokio::select! { _ = int.recv() => {}, _ = term.recv() => {} }
+            std::process::exit(i32::from(crate::EXIT_INTERRUPTED));
+        });
+    }
+    #[cfg(not(unix))]
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        interrupted.store(true, Ordering::SeqCst);
+        cancel.cancel();
+        let _ = tokio::signal::ctrl_c().await;
+        std::process::exit(i32::from(crate::EXIT_INTERRUPTED));
+    });
+    Ok(())
+}
+
 /// The profile's global environments, opened only when `--global-env` names one.
 pub fn global_environments() -> anyhow::Result<GlobalEnvironments> {
     let dir = GlobalEnvironments::default_dir()
@@ -387,11 +416,13 @@ pub fn global_environments() -> anyhow::Result<GlobalEnvironments> {
     Ok(GlobalEnvironments::open(dir)?)
 }
 
-/// Run the planned requests in order on one executor through core's runner; the CLI never cancels.
+/// Run the planned requests in order on one executor through core's runner. A run with a local
+/// MCP server cancels on SIGINT or SIGTERM and sets `interrupted`; any other run never cancels.
 pub async fn run(
     args: &RunArgs,
     show: Show,
-    write_failed: &std::sync::atomic::AtomicBool,
+    write_failed: &AtomicBool,
+    interrupted: &Arc<AtomicBool>,
 ) -> anyhow::Result<ResultsReport> {
     // Only `run` sends gRPC and MCP requests; a load run and the other commands keep skipping them.
     let plan_options = PlanOptions::new()
@@ -408,6 +439,10 @@ pub async fn run(
     target.plan = target
         .plan
         .parallel(args.parallel as usize, &target.ctx, !args.no_scripts)?;
+    // A parallel run drops its MCP items, which can leave nothing to send.
+    if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
+        return Err(NothingToRun(message).into());
+    }
     note_untested(&target.plan);
     let data = data_file(args)?;
     let example = crate::example_cmd::plan(args, &target, data.as_ref())?;
@@ -525,12 +560,16 @@ pub async fn run(
     if let Some(n) = args.iterations {
         options = options.iteration_count(n as usize);
     }
+    let cancel = CancelHandle::new();
+    if target.plan.has_stdio_members() {
+        stop_on_signals(cancel.clone(), Arc::clone(interrupted))?;
+    }
     let mut report = apinata_core::run(
         target.plan,
         target.ctx,
         executor,
         options.bail(args.bail),
-        CancelHandle::new(),
+        cancel,
         on_event,
     )
     .await;

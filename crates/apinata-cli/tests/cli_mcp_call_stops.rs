@@ -12,7 +12,7 @@ use crate::common::apinata_std;
 use crate::common::mcp_peer::{MARKER, collection, gone, item, mcp_call, stdio_block};
 
 /// Owns the spawned command so a panicking test still kills and reaps it.
-struct Reaped(Child);
+pub(crate) struct Reaped(pub(crate) Child);
 
 impl Deref for Reaped {
     type Target = Child;
@@ -34,7 +34,7 @@ impl Drop for Reaped {
     }
 }
 
-fn pid_in(marker: &Path) -> u32 {
+pub(crate) fn pid_in(marker: &Path) -> u32 {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(text) = std::fs::read_to_string(marker)
@@ -47,7 +47,7 @@ fn pid_in(marker: &Path) -> u32 {
     }
 }
 
-fn wait_gone(pid: u32, within: Duration) {
+pub(crate) fn wait_gone(pid: u32, within: Duration) {
     let deadline = Instant::now() + within;
     while !gone(pid) {
         assert!(
