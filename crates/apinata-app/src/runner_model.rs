@@ -7,19 +7,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL,
+    CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL, McpPlan,
     PlanOptions, RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions,
     StatusRule, StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
 };
-use gpui_kit::{App, AsyncApp, Context, Entity, Task, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
+use crate::app::AppState;
 use crate::command::Planned;
 use crate::executor;
 use crate::last_response::{self, SendExtra};
+use crate::mcp_launch;
+use crate::mcp_launch_dialog::{Question, open_list};
+use crate::mcp_model::close_question;
 use crate::prompt_vars::prompt_answers;
+use crate::run_launch::{
+    RunLaunchAnswer, SKIP_NOTE, approved_for, declined_items, launch_groups, launch_notes,
+    pending_launches, run_answer_of, run_ask, run_consent,
+};
 use crate::run_prep::{self, PlanAnswer};
-use crate::script_gate::{Gated, Prepared, prepare};
+use crate::script_gate::{Gated, Prepared, dialog_window, prepare};
 use crate::send_model::{extend_unique, plan_message, secret_values};
 use crate::session::SavedRunnerOptions;
 use crate::settings;
@@ -53,6 +61,17 @@ pub struct RunRow {
     pub iteration: Option<usize>,
     /// Its result came from "Re-run failed", folded into the run in place of the earlier one.
     pub rerun: bool,
+    /// The saved call of an MCP item it runs; `None` for every other request.
+    pub call: Option<RunCall>,
+}
+
+/// One saved call of an MCP item, as a run row names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunCall {
+    /// The call's position in the item's saved calls.
+    pub index: usize,
+    /// The call's title, empty when it has none.
+    pub title: String,
 }
 
 /// One request an idle runner will send, as the plan lists it.
@@ -64,6 +83,15 @@ pub struct PlannedRow {
     pub name: String,
     /// The request's HTTP method.
     pub method: String,
+    /// The saved call of an MCP item it runs; `None` for every other request.
+    pub call: Option<RunCall>,
+}
+
+// The row's saved call: its index in the item and that call's title.
+fn run_call(request: &RequestFile, call: Option<usize>) -> Option<RunCall> {
+    let index = call?;
+    let title = (request.mcp_calls().get(index)).map_or_else(String::new, |c| c.title.clone());
+    Some(RunCall { index, title })
 }
 
 /// Where a run stands as a whole.
@@ -152,6 +180,8 @@ pub struct RunnerModel {
     cancel: Option<CancelHandle>,
     // A prompt-variable or trust dialog is open for this run.
     waiting: bool,
+    // The local-command question open for this run, withdrawn when the run is cancelled.
+    asking: Option<(AnyWindowHandle, Question)>,
     task: Option<Task<()>>,
     // The saved plan with each request's effective tags and whether it checks anything,
     // unfiltered, and that filtered by the current tags and tests-only choice; refiltered on
@@ -254,6 +284,7 @@ impl RunnerModel {
             unsaved: Vec::new(),
             cancel: None,
             waiting: false,
+            asking: None,
             task: None,
             planned: Vec::new(),
             preview: Vec::new(),
@@ -601,12 +632,14 @@ impl RunnerModel {
                         plan.clone().retain_tested().items().cloned().collect();
                     (plan.items())
                         .zip(plan.requests())
+                        .zip(plan.calls())
                         .zip(plan.tags())
-                        .map(|((path, request), tags)| {
+                        .map(|(((path, request), call), tags)| {
                             let row = PlannedRow {
                                 path: path.clone(),
                                 name: request.name().to_owned(),
                                 method: request.method().to_owned(),
+                                call: run_call(request, call),
                             };
                             (row, tags.to_vec(), tested.contains(path))
                         })
@@ -624,7 +657,9 @@ impl RunnerModel {
             &self.workspace,
             &self.root,
             &self.target,
-            PlanOptions::new().grpc(true),
+            PlanOptions::new()
+                .grpc(true)
+                .mcp(McpPlan::new().stdio(true)),
             cx,
         )
     }
@@ -700,9 +735,14 @@ impl RunnerModel {
     /// How many of the previewed requests are checked.
     pub fn checked_count(&self, cx: &App) -> usize {
         let unchecked = self.workspace.read(cx).run_unchecked(&self.root);
-        (self.preview.iter())
-            .filter(|row| !unchecked.contains(&row.path))
-            .count()
+        // An MCP item previews one row per call but is checked as one item.
+        let mut seen: Vec<&ItemPath> = Vec::new();
+        for row in &self.preview {
+            if !unchecked.contains(&row.path) && !seen.contains(&&row.path) {
+                seen.push(&row.path);
+            }
+        }
+        seen.len()
     }
 
     fn keep_plan(&mut self, planned: Vec<(PlannedRow, Vec<String>, bool)>, cx: &mut Context<Self>) {
@@ -980,7 +1020,7 @@ impl RunnerModel {
             }) {
                 planned.context = context;
             }
-            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
+            let Gated { scripts, admitted } = match prepare(root.clone(), &planned, cx) {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
@@ -996,19 +1036,102 @@ impl RunnerModel {
                 }
             };
             let planned = Planned { plan, context };
+            // Stdio lines are resolved per data row off the main thread, and every line not
+            // stored as Always is asked about once; nothing spawns before the answer.
+            let (trust, window) = cx.update(|cx| {
+                let trust = cx
+                    .try_global::<AppState>()
+                    .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf));
+                (trust, dialog_window(cx))
+            });
+            let (mut planned, launches) = cx
+                .background_executor()
+                .spawn({
+                    let (root, trust, data) = (root.clone(), trust.clone(), data.clone());
+                    async move {
+                        let launches = pending_launches(
+                            &planned.plan,
+                            &planned.context,
+                            data.as_ref(),
+                            count,
+                            &root,
+                            trust.as_deref(),
+                        );
+                        (planned, launches)
+                    }
+                })
+                .await;
+            let mut remember_note = None;
+            let approved = if launches.ask.is_empty() && launches.hidden.is_empty() {
+                approved_for(RunLaunchAnswer::ThisRun, &launches)
+            } else {
+                let fail = |this: &WeakEntity<Self>, cx: &mut AsyncApp| {
+                    let why = "Running local commands needs approval in a window";
+                    drop(this.update(cx, |m, cx| m.finish(RunState::Failed(why.into()), cx)));
+                };
+                let Some(window) = window else {
+                    return fail(&this, cx);
+                };
+                let names: Vec<(ItemPath, String)> = (planned.plan.items().cloned())
+                    .zip(planned.plan.requests().map(|r| r.name().to_owned()))
+                    .collect();
+                let name = |p: &ItemPath| {
+                    (names.iter().find(|(q, _)| q == p))
+                        .map_or_else(|| p.as_str().to_owned(), |(_, n)| n.clone())
+                };
+                let ask = run_ask(trust.is_some(), launches.more);
+                let (groups, notes) = (launch_groups(&launches, name), launch_notes(&launches));
+                let question = ask.clone();
+                let Ok((answer, asked)) =
+                    window.update(cx, |_, w, cx| open_list(question, groups, notes, w, cx))
+                else {
+                    return fail(&this, cx);
+                };
+                let _ = this.update(cx, |m, cx| {
+                    m.asking = Some((window, asked));
+                    m.wait(true, cx);
+                });
+                // A withdrawn question drops its sender, so a closed channel is a Cancel.
+                let index = answer.recv().await.ok();
+                let _ = this.update(cx, |m, _| m.asking = None);
+                let picked = index.map_or(RunLaunchAnswer::Cancel, |i| run_answer_of(&ask, i));
+                if picked == RunLaunchAnswer::Cancel || cancel.is_cancelled() {
+                    return drop(this.update(cx, |m, cx| m.finish(RunState::Cancelled, cx)));
+                }
+                if picked == RunLaunchAnswer::Without {
+                    let Planned { plan, context } = planned;
+                    let plan = plan.skip_items(&declined_items(&launches), SKIP_NOTE);
+                    planned = Planned { plan, context };
+                }
+                // Always stores exactly the listed lines; a failed write still runs them once.
+                if let (RunLaunchAnswer::Always, Some(path)) = (picked, &trust) {
+                    for line in &launches.ask {
+                        if let Err(e) = mcp_launch::remember(path, &root, &line.target) {
+                            remember_note = Some(format!(
+                                "The approval could not be remembered: {e}. It covers this run only."
+                            ));
+                            break;
+                        }
+                    }
+                }
+                approved_for(picked, &launches)
+            };
+            let consent = run_consent(approved, root.clone(), trust);
             let _ = this.update(cx, |m, cx| {
                 m.waiting = false;
                 m.template = planned
                     .plan
                     .items()
                     .zip(planned.plan.requests())
-                    .map(|(path, request)| RunRow {
+                    .zip(planned.plan.calls())
+                    .map(|((path, request), call)| RunRow {
                         path: path.clone(),
                         name: request.name().to_owned(),
                         method: request.method().to_owned(),
                         state: RowState::Queued,
                         iteration: (data.is_some() || count.is_some()).then_some(0),
                         rerun: false,
+                        call: run_call(request, call),
                     })
                     .collect();
                 m.place(m.template.clone());
@@ -1028,32 +1151,33 @@ impl RunnerModel {
                 }
                 let snapshot = m.workspace.read(cx).snapshot(&m.root, cx);
                 let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
-                // A row the app cannot send names its kind; WebSocket, MCP and Socket.IO requests
-                // open but never run, while a loaded gRPC request is a run member.
-                let skip_note = |r: &crate::snapshot::Row| match r.unsupported {
-                    Some(kind) => Some(kind.skip_note(&r.name)),
-                    None => {
-                        let view = snapshot.as_ref()?.content.requests.get(&r.path)?;
-                        match view.kind {
-                            apinata_core::RequestKind::Websocket => Some(format!(
-                                "{} (WebSocket) was skipped: WebSocket requests are not run",
-                                r.name
-                            )),
-                            apinata_core::RequestKind::Mcp => {
-                                Some(crate::snapshot::Unsupported::Mcp.skip_note(&r.name))
+                // A row the app cannot send names its kind; WebSocket and Socket.IO requests open but never
+                // run, and MCP requests run only sequentially (parallel runs skip them with core's reason).
+                let skip_note =
+                    |r: &crate::snapshot::Row, e: &apinata_core::FileError| match r.unsupported {
+                        Some(kind) => Some(kind.skip_note(&r.name)),
+                        None => {
+                            let view = snapshot.as_ref()?.content.requests.get(&r.path)?;
+                            match view.kind {
+                                apinata_core::RequestKind::Websocket => Some(format!(
+                                    "{} (WebSocket) was skipped: WebSocket requests are not run",
+                                    r.name
+                                )),
+                                apinata_core::RequestKind::Mcp => {
+                                    Some(format!("{} (MCP) was skipped: {}", r.name, e.message()))
+                                }
+                                apinata_core::RequestKind::SocketIo => Some(format!(
+                                    "{} (Socket.IO) was skipped: Socket.IO requests are not run",
+                                    r.name
+                                )),
+                                _ => None,
                             }
-                            apinata_core::RequestKind::SocketIo => Some(format!(
-                                "{} (Socket.IO) was skipped: Socket.IO requests are not run",
-                                r.name
-                            )),
-                            _ => None,
                         }
-                    }
-                };
+                    };
                 let (mut errors, mut skipped) = (Vec::new(), Vec::new());
                 for e in planned.plan.load_errors() {
                     let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
-                    match row.and_then(skip_note) {
+                    match row.and_then(|r| skip_note(r, e)) {
                         Some(note) => skipped.push(note),
                         None => {
                             let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
@@ -1064,7 +1188,7 @@ impl RunnerModel {
                 // A file the runner skips is a note, named as the sidebar names it when it can be.
                 for e in planned.plan.skipped_files() {
                     let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
-                    match row.and_then(skip_note) {
+                    match row.and_then(|r| skip_note(r, e)) {
                         Some(note) => skipped.push(note),
                         None => {
                             let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
@@ -1087,7 +1211,14 @@ impl RunnerModel {
                 m.state = RunState::Running;
                 cx.notify();
             });
+            if let Some(note) = remember_note {
+                let _ = this.update(cx, |m, cx| {
+                    m.skipped.push(note);
+                    cx.notify();
+                });
+            }
             let mut opts = RunOptions::new()
+                .mcp_consent(consent)
                 .bail(bail)
                 .scripts(scripts)
                 .delay(Duration::from_millis(delay))
@@ -1126,6 +1257,9 @@ impl RunnerModel {
         match self.state {
             RunState::Planning => {
                 self.task = None;
+                if let Some((window, question)) = self.asking.take() {
+                    close_question(window, question, cx);
+                }
                 self.finish(RunState::Cancelled, cx);
             }
             RunState::Running => {
@@ -1186,8 +1320,14 @@ impl RunnerModel {
     // appended; a re-run takes over the earlier row with the same request and data row.
     fn place(&mut self, fresh: Vec<RunRow>) {
         let rerun = self.rerun_of.is_some();
-        let earlier: Vec<_> = self.rows.iter().map(|r| (&r.path, r.iteration)).collect();
-        let again: Vec<_> = fresh.iter().map(|r| (&r.path, r.iteration)).collect();
+        let earlier: Vec<_> = self
+            .rows
+            .iter()
+            .map(|r| (&r.path, r.iteration, r.call.as_ref().map(|c| c.index)))
+            .collect();
+        let again: Vec<_> = (fresh.iter())
+            .map(|r| (&r.path, r.iteration, r.call.as_ref().map(|c| c.index)))
+            .collect();
         let found = rerun_slots(&earlier, &again);
         for (row, slot) in fresh.into_iter().zip(found) {
             let row = RunRow { rerun, ..row };
@@ -1260,10 +1400,13 @@ impl RunnerModel {
     // clones share the token cache, so a lookup after the send also sees a token the run
     // fetched or refreshed.
     fn record(&self, result: Arc<RequestResult>, cx: &App) {
-        // History keeps HTTP sends only. The kind check also catches a gRPC call that
-        // never started, which carries no gRPC outcome but would be filed as a failure.
+        // History keeps HTTP sends only. The kind check also catches a gRPC or MCP call that
+        // never started, which carries no outcome but would be filed as a failure.
         let file = self.run_files.get(&result.path);
-        if result.grpc.is_some() || file.is_some_and(|f| f.kind() == RequestKind::Grpc) {
+        if result.grpc.is_some()
+            || result.mcp.is_some()
+            || file.is_some_and(|f| matches!(f.kind(), RequestKind::Grpc | RequestKind::Mcp))
+        {
             return;
         }
         let mut secrets = self.run_secrets.clone();
@@ -1338,6 +1481,10 @@ impl RunnerModel {
                 }
             }
             RunEvent::Finished { summary } => return self.finish(RunState::Finished(summary), cx),
+            // A run's stdio session joins the app's live set, so quitting mid-run kills its child.
+            RunEvent::McpStarted { session, .. } => {
+                crate::mcp_launches::track_weak(session, &self.root, cx);
+            }
             _ => {}
         }
         cx.notify();

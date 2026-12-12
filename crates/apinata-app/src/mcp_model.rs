@@ -1034,7 +1034,7 @@ async fn consent_for(
 
 /// Withdraws `question` in `window` on the next effect cycle, so a click handler that holds
 /// the window is not re-entered; any other dialog stacked with it stays open.
-fn close_question(window: AnyWindowHandle, question: Question, cx: &mut App) {
+pub(crate) fn close_question(window: AnyWindowHandle, question: Question, cx: &mut App) {
     cx.defer(move |cx| {
         let _ = window.update(cx, |_, w, cx| question.withdraw(w, cx));
     });

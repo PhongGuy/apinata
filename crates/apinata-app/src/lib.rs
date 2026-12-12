@@ -169,6 +169,7 @@ pub mod request_chrome;
 pub mod request_editor;
 pub mod response_pane;
 pub mod row_move;
+pub mod run_launch;
 pub(crate) mod run_prep;
 pub mod runner_export;
 pub mod runner_model;

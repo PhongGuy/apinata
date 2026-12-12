@@ -27,9 +27,11 @@ impl ServerHandler for Fixture {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let empty = Arc::new(serde_json::Map::new());
-        Ok(ListToolsResult::with_all_items(vec![Tool::new(
-            "pid", "pid", empty,
-        )]))
+        Ok(ListToolsResult::with_all_items(
+            ["pid", "add", "fail"]
+                .map(|name| Tool::new(name, name, Arc::clone(&empty)))
+                .to_vec(),
+        ))
     }
 
     async fn call_tool(
@@ -40,6 +42,17 @@ impl ServerHandler for Fixture {
         match request.name.as_ref() {
             "pid" => Ok(CallToolResponse::Complete(CallToolResult::success(vec![
                 ContentBlock::text(std::process::id().to_string()),
+            ]))),
+            "add" => {
+                let args = request.arguments.clone().unwrap_or_default();
+                let n = |k: &str| args.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
+                let sum = (n("a") + n("b")).to_string();
+                Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+                    ContentBlock::text(sum),
+                ])))
+            }
+            "fail" => Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                ContentBlock::text("it broke"),
             ]))),
             other => Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
         }

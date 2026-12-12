@@ -35,7 +35,7 @@ use crate::response_pane::{
 };
 use crate::runner_export::{ReportFormat, export_results};
 use crate::runner_model::{
-    PlannedRow, RowState, RunCookies, RunRow, RunState, RunTarget, RunnerModel,
+    PlannedRow, RowState, RunCall, RunCookies, RunRow, RunState, RunTarget, RunnerModel,
 };
 use crate::style;
 use crate::ui;
@@ -502,7 +502,7 @@ pub fn result_label(r: &RequestResult) -> String {
 }
 
 // `retrying` is the model's (attempt, of) for this row while it waits out a retry pause.
-fn row_label(state: &RowState, retrying: Option<(u32, u32)>) -> String {
+fn state_label(state: &RowState, retrying: Option<(u32, u32)>) -> String {
     match (state, retrying) {
         (RowState::Queued, _) => "Queued".to_owned(),
         (RowState::Running, Some((attempt, of))) => retrying_label(attempt, of),
@@ -531,24 +531,60 @@ fn passed_grpc_status(r: &RequestResult) -> Option<&'static str> {
     (r.outcome == Outcome::Passed).then(|| grpc_status_name(code))
 }
 
-/// The Status cell: the reply's code, or a gRPC call's status name (`no status` without one).
+/// A row's name as the table and accessible names read it: `METHOD name`, or `MCP name › title`
+/// for an MCP call, whose blank title reads as `#<index>`.
+pub fn row_label(method: &str, name: &str, call: Option<&RunCall>) -> String {
+    format!("{} {}", method.to_ascii_uppercase(), row_name(name, call))
+}
+
+/// The Name cell: the item's name, followed by `› title` (or `› #<index>` for a blank title)
+/// on an MCP call's row.
+pub fn row_name(name: &str, call: Option<&RunCall>) -> String {
+    match call {
+        None => name.to_owned(),
+        Some(c) => match c.title.trim() {
+            "" => format!("{name} › #{}", c.index),
+            title => format!("{name} › {title}"),
+        },
+    }
+}
+
+/// The Status cell: the reply's code, a gRPC call's status name (`no status` without one), or
+/// an MCP call's `ok` / `isError` (empty when no result arrived).
 pub fn row_status(r: &RequestResult) -> Option<String> {
+    if let Some(m) = &r.mcp {
+        return m
+            .is_error
+            .map(|e| if e { "isError" } else { "ok" }.to_owned());
+    }
     if let Some(g) = &r.grpc {
         return Some(g.status.map_or("no status", grpc_status_name).to_owned());
     }
     r.response.as_ref().map(|resp| resp.status().to_string())
 }
 
-/// The Time cell: the reply's time, or a gRPC call's duration, as `format_time` writes them.
+/// The Time cell: the reply's time, or a gRPC or MCP call's duration, as `format_time` writes them.
 pub fn row_time(r: &RequestResult) -> Option<String> {
+    if let Some(m) = &r.mcp {
+        return m.duration.map(body_text::format_time);
+    }
     if let Some(g) = &r.grpc {
         return Some(body_text::format_time(g.duration));
     }
     (r.response.as_ref()).map(|resp| body_text::format_time(resp.response_time()))
 }
 
-// The Status cell's colour: a gRPC call is OK or not, a reply is coloured by its code class.
+// The Status cell's colour: a gRPC call is OK or not, an MCP call is ok or isError, and a
+// reply is coloured by its code class.
 fn status_colour(r: &RequestResult, cx: &App) -> Option<Hsla> {
+    if let Some(m) = &r.mcp {
+        let tone = match m.is_error {
+            Some(false) => ui::Tone::Success,
+            Some(true) => ui::Tone::Danger,
+            None => return None,
+        };
+        return Some(tone.colour(cx));
+    }
     if let Some(g) = &r.grpc {
         let tone = if g.status == Some(0) {
             ui::Tone::Success
@@ -756,7 +792,8 @@ fn error_line(e: &RunError, r: &RequestResult, env: Option<&str>) -> String {
 
 /// Why a finished row did not pass: the run error as the response pane names it, else a gRPC
 /// call's `NAME: message`, else the first failing assertion, else the first failing test, else
-/// the outcome word. Script-derived text is redacted as the session log redacts it.
+/// an MCP tool's isError, else the outcome word. Script-derived text is redacted as the
+/// session log redacts it.
 pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
     if !matches!(
         r.outcome,
@@ -780,6 +817,10 @@ pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
                 .map(|t| r.redact(&test_line(t).1))
         })
         .or_else(|| r.status_failure.map(|code| format!("Status {code}")))
+        .or_else(|| {
+            (r.mcp.as_ref().is_some_and(|m| m.is_error == Some(true)))
+                .then(|| "The tool returned isError".to_owned())
+        })
         .unwrap_or_else(|| outcome_word(r.outcome).to_owned());
     // A cancel in the pause before a retry hides the failure of the attempt before it.
     let earlier = (r.last_attempt_error.as_ref()).map(|e| error_line(e, r, env));
@@ -1625,7 +1666,7 @@ impl Render for RunnerView {
                 }
                 PlanEntry::Request { ix, depth } => {
                     let (ix, row) = (*ix, &preview[*ix]);
-                    let text = format!("{} {}", row.method.to_ascii_uppercase(), row.name);
+                    let text = row_label(&row.method, &row.name, row.call.as_ref());
                     let (m, item) = (self.model.clone(), [row.path.clone()]);
                     ListItem::new(("run-plan-item", ix))
                         .pl(rems(0.75 + PLAN_INDENT * *depth as f32))
@@ -1657,7 +1698,7 @@ impl Render for RunnerView {
                                         ))
                                         .test_support()
                                         .when(!checked[ix], |d| d.text_color(muted))
-                                        .child(row.name.clone()),
+                                        .child(row_name(&row.name, row.call.as_ref())),
                                 ),
                         )
                         .into_any_element()
@@ -1780,7 +1821,7 @@ impl Render for RunnerView {
                 );
             }
             let view = view.clone();
-            let name = format!("{} {}", row.method.to_ascii_uppercase(), row.name);
+            let name = row_label(&row.method, &row.name, row.call.as_ref());
             // The reason sits on its own line so a long one wraps instead of widening the row.
             let (reason, checks, counts, warning, status, time, colour) = match &row.state {
                 RowState::Done(r) => (
@@ -1815,7 +1856,7 @@ impl Render for RunnerView {
                     .text_color(muted)
                     .child(text)
             });
-            let result = row_label(&row.state, model.retrying(ix));
+            let result = state_label(&row.state, model.retrying(ix));
             let item = ListItem::new(("run-row", ix))
                 .selected(self.selected == Some(ix))
                 .on_click(move |_, window, cx| view.update(cx, |v, cx| v.select(ix, window, cx)))
@@ -1838,7 +1879,7 @@ impl Render for RunnerView {
                                         .flex_1()
                                         .min_w(style::RUN_NAME_MIN_WIDTH)
                                         .truncate()
-                                        .child(row.name.clone()),
+                                        .child(row_name(&row.name, row.call.as_ref())),
                                 )
                                 // A result folded in by "Re-run failed" says so beside its name.
                                 .when(row.rerun, |d| {
@@ -2170,6 +2211,7 @@ mod tests {
                 path: ItemPath::new(p).expect("a valid item path"),
                 name: (*p).to_owned(),
                 method: "get".to_owned(),
+                call: None,
             })
             .collect();
         let folder = |path: &str, depth| PlanEntry::Folder {
@@ -2213,6 +2255,7 @@ mod tests {
             state,
             iteration: None,
             rerun: false,
+            call: None,
         }
     }
 

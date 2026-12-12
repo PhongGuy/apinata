@@ -163,13 +163,35 @@ async fn retain_items_with_no_match_leaves_an_empty_plan() {
 #[test]
 fn rerun_slots_match_each_rerun_entry_by_path_and_data_row_in_order() {
     let (a, b, c, d) = (item("a.yml"), item("b.yml"), item("c.yml"), item("d.yml"));
-    let earlier = [(&a, None), (&b, None), (&b, None), (&c, None)];
-    let rerun = [(&b, None), (&b, None), (&d, None)];
+    let earlier = [
+        (&a, None, None),
+        (&b, None, None),
+        (&b, None, None),
+        (&c, None, None),
+    ];
+    let rerun = [(&b, None, None), (&b, None, None), (&d, None, None)];
     assert_eq!(rerun_slots(&earlier, &rerun), [Some(1), Some(2), None]);
 
-    let earlier = [(&a, Some(0)), (&b, Some(0)), (&a, Some(1)), (&b, Some(1))];
-    let rerun = [(&b, Some(1)), (&b, Some(0))];
+    let earlier = [
+        (&a, Some(0), None),
+        (&b, Some(0), None),
+        (&a, Some(1), None),
+        (&b, Some(1), None),
+    ];
+    let rerun = [(&b, Some(1), None), (&b, Some(0), None)];
     assert_eq!(rerun_slots(&earlier, &rerun), [Some(3), Some(1)]);
+}
+
+#[test]
+fn rerun_slots_match_mcp_rows_by_call_not_order() {
+    let m = item("m.yml");
+    let earlier = [(&m, None, Some(0)), (&m, None, Some(1))];
+    let rerun = [
+        (&m, None, Some(1)),
+        (&m, None, Some(0)),
+        (&m, None, Some(2)),
+    ];
+    assert_eq!(rerun_slots(&earlier, &rerun), [Some(1), Some(0), None]);
 }
 
 #[test]

@@ -16,9 +16,14 @@ impl Global for LiveLaunches {}
 /// Records a stdio session started for the collection at `root`, pruning entries whose
 /// session is gone.
 pub fn track(session: &Arc<McpSession>, root: &Path, cx: &mut App) {
+    track_weak(Arc::downgrade(session), root, cx);
+}
+
+/// As `track`, holding only `session`'s weak handle, so the run's drop still kills the child.
+pub fn track_weak(session: Weak<McpSession>, root: &Path, cx: &mut App) {
     let live = cx.default_global::<LiveLaunches>();
     live.0.retain(|(_, s)| s.strong_count() > 0);
-    live.0.push((root.to_path_buf(), Arc::downgrade(session)));
+    live.0.push((root.to_path_buf(), session));
 }
 
 /// How many tracked sessions of the collection at `root` are still open.

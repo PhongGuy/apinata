@@ -753,8 +753,5 @@ fn an_mcp_request_is_named_as_skipped(cx: &mut TestAppContext) {
     let (errors, skipped) =
         m.read_with(cx, |m, _| (m.load_errors().to_vec(), m.skipped().to_vec()));
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(
-        skipped,
-        ["Tools (MCP) was skipped: MCP requests are not run"]
-    );
+    assert_eq!(skipped, ["Tools (MCP) was skipped: it has no saved calls"]);
 }
