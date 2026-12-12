@@ -154,9 +154,9 @@ fn not_a_path(name: &str, given: Option<&Value>) -> String {
 }
 
 /// Answers one `fs` call: `op` names it and `args` is its JSON argument array. The answer is
-/// `{"v": value}`, `{"b": base64}` for file bytes, or `{"e": message, "code": code}`; a
-/// refused call is recorded on `state` before it answers. Written bytes arrive as base64, and
-/// `promise` names the caller's member as `fs.promises` does in a parallel or load run refusal.
+/// `{"v": value}`, `{"b": base64}` for file bytes, `{"u": message}` on a gRPC send, or
+/// `{"e": message, "code": code}`; a refused call is recorded on `state` before it answers.
+/// Written bytes arrive as base64, and `promise` names the caller's member as `fs.promises` does in a parallel or load run refusal.
 pub(crate) fn dispatch(
     state: &HostState,
     grant: &Grant,
@@ -172,6 +172,10 @@ pub(crate) fn dispatch(
             reason,
         ))
     };
+    // A gRPC send has no HTTP request whose secrets a write would be checked against.
+    if state.http().is_none() {
+        return json!({ "u": "fs is not supported in gRPC scripts" }).to_string();
+    }
     let args: Vec<Value> = serde_json::from_str(args).unwrap_or_default();
     let bad_arg = |name: &str, given: Option<&Value>| {
         json!({ "e": not_a_path(name, given), "code": "ERR_INVALID_ARG_TYPE" }).to_string()
@@ -324,7 +328,8 @@ fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsErro
 /// cached OAuth 2.0 token fields. Built per call, since scripts change the context.
 fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
     let mut secrets = known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?;
-    let prepared = (state.prepared.lock())
+    let http = state.http().ok_or("fs is not supported in gRPC scripts")?;
+    let prepared = (http.prepared.lock())
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let sent = resolve_prepared(prepared, &state.ctx).map_err(|e| e.to_string())?;
@@ -334,7 +339,7 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
     values.extend_from_slice(sent.sensitive_values());
     values.extend_from_slice(sent.auth_secrets());
     values.extend_from_slice(sent.derived());
-    if let Some(response) = state.response.get() {
+    if let Some(response) = http.response.get() {
         values.extend_from_slice(response.derived_credentials());
     }
     values.extend(state.ctx.secret_values());

@@ -23,7 +23,7 @@ use crate::resolve::{ResolvedRequest, Warning, prepare, resolve_prepared};
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
-use crate::script::host::HostState;
+use crate::script::host::{Exchange, HostState};
 use crate::script::segments::segments;
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
@@ -2527,7 +2527,7 @@ async fn exchange(
         Arc::new(HostState::new(
             ctx,
             request,
-            prepared.clone(),
+            Exchange::http(prepared.clone()),
             opts.mode,
             Arc::clone(exec),
             opts.guard.clone(),
@@ -2551,11 +2551,12 @@ async fn exchange(
                 }
                 PhaseEnd::Cancelled => return cancelled(result),
             }
-            let edited = state
-                .prepared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            edited.clone()
+            match state.http() {
+                Some(http) => (http.prepared.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                None => prepared,
+            }
         }
     };
     // A pre-request skip ends the request before the token fetch and drops any jump it set.
@@ -2606,11 +2607,11 @@ async fn exchange(
     // Later phases read a GraphQL object body as it was sent.
     if let Some(state) = &state {
         resolved.add_sensitive_values(&lock_sensitive(state), &written_host);
-        state
-            .prepared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settle_graphql_body(resolved.body());
+        if let Some(http) = state.http() {
+            (http.prepared.lock())
+                .unwrap_or_else(PoisonError::into_inner)
+                .settle_graphql_body(resolved.body());
+        }
     }
     // What was substituted, OS environment values included, hides in the result as in the entry.
     record.substituted = resolved.sensitive_values().to_vec();
@@ -2688,7 +2689,9 @@ async fn exchange(
     // Capture before asserting so assertions see the new values through the context. With
     // scripts on, expressions read `res`, so the response is set first.
     let scripted = state.as_ref().map(|state| {
-        let _ = state.response.set(response.clone());
+        if let Some(http) = state.http() {
+            let _ = http.response.set(response.clone());
+        }
         Expressions::new(state, &opts.scripts)
     });
     result.post_response_vars =

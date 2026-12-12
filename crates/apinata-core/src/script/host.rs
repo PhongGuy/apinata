@@ -23,12 +23,8 @@ const DEFERRED: &str = include_str!("deferred.js");
 pub(crate) struct HostState {
     pub(crate) ctx: VarContext,
     pub(crate) request: RequestFile,
-    pub(crate) prepared: Arc<Mutex<PreparedRequest>>,
-    /// The response, set once it arrives, for the post-response and tests phases.
-    pub(crate) response: OnceLock<Response>,
-    /// The body a script set with `res.setBody`, which later phases and the assertions read
-    /// in place of the response's own.
-    pub(crate) response_body: Mutex<Option<serde_json::Value>>,
+    /// What the send exchanges with its server, which the request and response objects read.
+    pub(crate) exchange: Exchange,
     pub(crate) mode: ExecutionMode,
     /// Sensitive values a script read, so callers can redact what it logged.
     pub(crate) sensitive: Arc<Mutex<Vec<String>>>,
@@ -55,12 +51,38 @@ pub(crate) struct HostState {
     pub(crate) visualization: Mutex<Option<String>>,
 }
 
+/// The kind of send a script runs around, with the state its request and response objects use.
+pub(crate) enum Exchange {
+    Http(HttpExchange),
+}
+
+/// An HTTP send's script state: the request scripts edit, then the response they read.
+pub(crate) struct HttpExchange {
+    pub(crate) prepared: Arc<Mutex<PreparedRequest>>,
+    /// The response, set once it arrives, for the post-response and tests phases.
+    pub(crate) response: OnceLock<Response>,
+    /// The body a script set with `res.setBody`, which later phases and the assertions read
+    /// in place of the response's own.
+    pub(crate) response_body: Mutex<Option<serde_json::Value>>,
+}
+
+impl Exchange {
+    /// An HTTP send of `prepared`, before its response arrives.
+    pub(crate) fn http(prepared: PreparedRequest) -> Exchange {
+        Exchange::Http(HttpExchange {
+            prepared: Arc::new(Mutex::new(prepared)),
+            response: OnceLock::new(),
+            response_body: Mutex::new(None),
+        })
+    }
+}
+
 impl HostState {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         ctx: &VarContext,
         request: &RequestFile,
-        prepared: PreparedRequest,
+        exchange: Exchange,
         mode: ExecutionMode,
         exec: Arc<Executor>,
         guard: Option<Guard>,
@@ -70,9 +92,7 @@ impl HostState {
         HostState {
             ctx: ctx.clone(),
             request: request.clone(),
-            prepared: Arc::new(Mutex::new(prepared)),
-            response: OnceLock::new(),
-            response_body: Mutex::new(None),
+            exchange,
             mode,
             sensitive: Arc::new(Mutex::new(Vec::new())),
             refused: Mutex::new(Vec::new()),
@@ -86,6 +106,13 @@ impl HostState {
             parallel_refused: Mutex::new(None),
             capability_refused: Mutex::new(Vec::new()),
             visualization: Mutex::new(None),
+        }
+    }
+
+    /// The HTTP side of the send; `None` on a gRPC call.
+    pub(crate) fn http(&self) -> Option<&HttpExchange> {
+        match &self.exchange {
+            Exchange::Http(http) => Some(http),
         }
     }
 
@@ -139,12 +166,13 @@ impl HostState {
 
     /// The response with the body a script set through `res.setBody`; `None` when none did.
     pub(crate) fn edited_response(&self) -> Option<Response> {
-        let body = self
+        let http = self.http()?;
+        let body = http
             .response_body
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let text = super::req_res::body_text(body.as_ref()?);
-        Some(self.response.get()?.clone().with_text_body(text))
+        Some(http.response.get()?.clone().with_text_body(text))
     }
 }
 

@@ -54,8 +54,12 @@ enum Op {
 }
 
 /// Runs one operation against this executor's jar, the only jar a script can reach. Answers
-/// `{"v": result}`, `{"e": message}` for a bad URL, and adds `"w"` when a cookie was refused.
+/// `{"v": result}`, `{"e": message}` for a bad URL, `{"u": message}` on a gRPC send, and adds
+/// `"w"` when a cookie was refused.
 fn cookie_op(state: &HostState, phase: ScriptPhase, request: &str) -> String {
+    if state.http().is_none() {
+        return grpc_refusal();
+    }
     let op: Op = match serde_json::from_str(request) {
         Ok(op) => op,
         Err(e) => return json!({ "e": e.to_string() }).to_string(),
@@ -133,21 +137,30 @@ fn cookie_json(c: &CookieInfo) -> Value {
     })
 }
 
-/// The JSON array of cookie objects for the request URL.
+/// `{"v": array}` of cookie objects for the request URL.
 fn cookies(state: &HostState) -> String {
+    if state.http().is_none() {
+        return grpc_refusal();
+    }
     let list = request_url(state)
         .map(|url| state.exec.cookies().matching(&url))
         .unwrap_or_default();
-    Value::Array(list.iter().map(cookie_json).collect()).to_string()
+    json!({ "v": Value::Array(list.iter().map(cookie_json).collect()) }).to_string()
+}
+
+/// The answer to any jar call on a gRPC send, which has no HTTP request for the jar to follow.
+fn grpc_refusal() -> String {
+    json!({ "u": "bru.cookies is not supported in gRPC scripts" }).to_string()
 }
 
 /// The request URL: the response's URL once there is a response, else the prepared URL with its
-/// placeholders expanded. An unparsable URL is `None`.
+/// placeholders expanded. An unparsable URL, or a send with no HTTP side, is `None`.
 fn request_url(state: &HostState) -> Option<Url> {
-    let raw = match state.response.get() {
+    let http = state.http()?;
+    let raw = match http.response.get() {
         Some(response) => response.url().to_owned(),
         None => {
-            let url = state
+            let url = http
                 .prepared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

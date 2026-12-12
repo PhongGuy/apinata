@@ -16,9 +16,10 @@
     JSON.stringify(args.map((a) => (a === undefined ? { $undefined: true } : a)));
 
   // File bytes arrive as base64 and become a Buffer, a failure becomes an Error carrying
-  // Node's code.
+  // Node's code, and a send `fs` cannot serve throws as unsupported.
   const settle = (text) => {
     const answer = JSON.parse(text);
+    if ("u" in answer) __apinata.unsupportedBecause(answer.u);
     if ("e" in answer) {
       const e = new Error(answer.e);
       if (answer.code !== undefined) e.code = answer.code;

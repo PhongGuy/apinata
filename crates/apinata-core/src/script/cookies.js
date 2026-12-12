@@ -6,16 +6,17 @@
   const host = globalThis.__cookieOp;
   delete globalThis.__cookies;
   delete globalThis.__cookieOp;
-  const list = () => JSON.parse(read());
-  const last = (name) => list().filter((c) => c.key === name).pop();
-
-  // One host call. A refused cookie still succeeds, with one warning that never holds its value.
-  const op = (request) => {
-    const answer = JSON.parse(host(JSON.stringify(request)));
+  // One host answer. A refused cookie still succeeds, with one warning that never holds its
+  // value; a send the jar cannot follow throws as unsupported.
+  const settle = (answer) => {
+    if ("u" in answer) __apinata.unsupportedBecause(answer.u);
     if (answer.w) console.warn(answer.w);
     if ("e" in answer) throw new Error(answer.e);
     return answer.v;
   };
+  const list = () => settle(JSON.parse(read()));
+  const last = (name) => list().filter((c) => c.key === name).pop();
+  const op = (request) => settle(JSON.parse(host(JSON.stringify(request))));
 
   // Wraps a synchronous body as an async method; with a callback, an error goes to the
   // callback and the Promise still resolves.
