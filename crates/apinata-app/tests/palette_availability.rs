@@ -25,7 +25,12 @@ fn listed(a: Availability, id: &str) -> bool {
 
 // One row per flag: how to clear it in an Availability, and the commands it governs.
 type Clear = fn(&mut Availability);
-const FLAGS: [(&str, Clear, &[&str]); 36] = [
+const FLAGS: [(&str, Clear, &[&str]); 37] = [
+    (
+        "recents",
+        |a| a.recents = false,
+        &["collection.clear_recent"],
+    ),
     (
         "selection_codec",
         |a| a.selection_codec = false,

@@ -219,6 +219,9 @@ pub const POPOVER_RADIUS: Pixels = px(6.);
 pub const TEXT_UI: Rems = rems(1.);
 /// Width of the recent collections list in the no-collection state.
 pub const RECENT_LIST_WIDTH: Rems = ui(360.);
+/// Room a recent collection row keeps on each side for its compact remove button, so the
+/// row's text stays centred and clear of it.
+pub const RECENT_REMOVE_ROOM: Rems = ui(28.);
 /// Secondary text size for hints, badges and status text.
 pub const TEXT_SMALL: Rems = rems(12. / 13.);
 /// Text beside a default-size kit button; matches the kit's `text_sm` button label.

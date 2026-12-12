@@ -1,13 +1,19 @@
 //! Opening a recent collection: by the tab keys on the empty screen, from the palette's
-//! picker, and from the app menu's submenu.
+//! picker, and from the app menu's submenu; removing one, clearing all, and marking a gone folder.
 
 use crate::support;
 
 use std::path::{Path, PathBuf};
 
-use apinata_app::app_menu::{NO_RECENTS, RECENT_MENU, app_menu_disabled_reasons, app_menu_index};
-use apinata_app::palette::{OpenRecent, OpenRecentCollection};
-use apinata_app::persist::{Paths, save_json};
+use apinata_app::app_menu::{
+    MORE_RECENTS as MORE, NO_RECENTS, RECENT_MENU, app_menu_disabled_reasons, app_menu_index,
+};
+use apinata_app::commands;
+use apinata_app::palette::{
+    ClearRecentCollections, OpenRecent, OpenRecentCollection, RemoveRecent,
+};
+use apinata_app::persist::{Paths, load_json, save_json};
+use apinata_app::persisted::SAVE_DELAY;
 use apinata_app::session::Session;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -251,27 +257,39 @@ fn open_app_menu(cx: &mut TestAppContext, s: &Started) {
     frame(cx, s.win);
 }
 
+// Opens the app menu's Open recent submenu and reads its rows' labels in order.
+fn submenu_labels(cx: &mut TestAppContext, s: &Started) -> Vec<String> {
+    open_app_menu(cx, s);
+    let ix = app_menu_index(&OpenRecent).expect("in the app menu");
+    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
+        .unwrap();
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let sub = w.within("submenu");
+        (0..12usize)
+            .filter_map(|ix| sub.try_find(ix).and_then(|e| e.label().map(str::to_owned)))
+            .collect()
+    })
+    .unwrap()
+}
+
 #[gpui_kit::test]
 fn the_open_recent_submenu_lists_closed_recents_and_opens_one(cx: &mut TestAppContext) {
     let (a, b) = (named("alpha"), named("beta"));
     let s = blank_with_recents(cx, &[a.path(), b.path()]);
     open_recent(cx, &s, a.path());
-    open_app_menu(cx, &s);
-    let ix = app_menu_index(&OpenRecent).expect("in the app menu");
-    assert_eq!(ix, 1, "right after Open collection");
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
-    frame(cx, s.win);
-    let shown: Vec<String> = cx
-        .update_window(s.win, |_, w, cx| {
-            w.render_frame(cx);
-            let sub = w.within("submenu");
-            (0..8usize)
-                .filter_map(|ix| sub.try_find(ix).and_then(|e| e.label().map(str::to_owned)))
-                .collect()
-        })
-        .unwrap();
-    assert_eq!(shown, ["beta"]);
+    assert_eq!(
+        app_menu_index(&OpenRecent),
+        Some(1),
+        "right after Open collection"
+    );
+    let shown = submenu_labels(cx, &s);
+    assert_eq!(shown[0], "beta");
+    assert_eq!(
+        shown[1..],
+        [MORE, commands::label("collection.clear_recent")]
+    );
     cx.update_window(s.win, |_, w, cx| w.within("submenu").click(0usize, cx))
         .unwrap();
     cx.run_until_parked();
@@ -332,4 +350,392 @@ fn a_missing_recent_shows_the_alert_and_stays_listed(cx: &mut TestAppContext) {
     let recent =
         s.ws.read_with(cx, |w, cx| w.session().read(cx).get().recent.clone());
     assert_eq!(recent, [gone]);
+}
+
+fn recents(cx: &mut TestAppContext, s: &Started) -> Vec<PathBuf> {
+    s.ws.read_with(cx, |w, cx| w.session().read(cx).get().recent.clone())
+}
+
+// The recents as session.json holds them once the delayed save has run.
+fn saved_recents(cx: &mut TestAppContext, s: &Started) -> Vec<PathBuf> {
+    cx.executor().advance_clock(SAVE_DELAY * 4);
+    cx.run_until_parked();
+    load_json::<Session>(&Paths::in_dir(s.files.path()).session)
+        .value
+        .recent
+}
+
+fn dialog_open(cx: &mut TestAppContext, s: &Started) -> bool {
+    cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+        .unwrap()
+}
+
+// The welcome list's names, in order.
+fn welcome_names(cx: &mut TestAppContext, s: &Started) -> Vec<String> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        if w.try_find("no-collection").is_none() {
+            return Vec::new();
+        }
+        let welcome = w.within("no-collection");
+        (0..12usize)
+            .filter_map(|i| welcome.try_find(("recent", i)))
+            .filter_map(|e| e.label().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
+// Shift+Delete from the picker's query input, which the kit binds to Delete, removes the
+// highlighted row while the typed filter stays.
+#[gpui_kit::test]
+fn shift_delete_in_the_picker_query_removes_the_highlighted_row(cx: &mut TestAppContext) {
+    let (a, b, d) = (named("alpha"), named("beta"), named("delta"));
+    let s = blank_with_recents(cx, &[a.path(), b.path(), d.path()]);
+    dispatch(cx, &s, OpenRecent);
+    cx.update_window(s.win, |_, w, cx| w.input("e", cx))
+        .unwrap();
+    frame(cx, s.win);
+    assert_eq!(picker_rows(cx, &s), ["beta", "delta"]);
+    cx.simulate_keystrokes(s.win, "shift-delete");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(picker_rows(cx, &s), ["delta"], "the filter still applies");
+    assert_eq!(
+        recents(cx, &s),
+        [a.path().to_path_buf(), d.path().to_path_buf()]
+    );
+}
+
+// Removing moves the highlight to the next row, or the previous one after the last row, and
+// removing the only row left closes the picker.
+#[gpui_kit::test]
+fn shift_delete_moves_the_highlight_and_the_last_removal_closes_the_picker(
+    cx: &mut TestAppContext,
+) {
+    let (a, b, c) = (named("alpha"), named("beta"), named("gamma"));
+    let s = blank_with_recents(cx, &[a.path(), b.path(), c.path()]);
+    dispatch(cx, &s, OpenRecent);
+    let press = |cx: &mut TestAppContext, keys: &str| {
+        cx.simulate_keystrokes(s.win, keys);
+        cx.run_until_parked();
+        frame(cx, s.win);
+    };
+    press(cx, "shift-delete");
+    assert_eq!(picker_rows(cx, &s), ["beta", "gamma"]);
+    press(cx, "down");
+    press(cx, "shift-delete");
+    assert_eq!(picker_rows(cx, &s), ["beta"], "gamma was highlighted");
+    assert_eq!(recents(cx, &s), [b.path().to_path_buf()]);
+    press(cx, "shift-delete");
+    assert!(!dialog_open(cx, &s), "an empty picker closes");
+    assert!(recents(cx, &s).is_empty());
+}
+
+// A row's remove button takes it out of every list, and the change outlives a restart.
+#[gpui_kit::test]
+fn the_picker_remove_button_drops_the_recent_everywhere(cx: &mut TestAppContext) {
+    let (a, b) = (named("alpha"), named("beta"));
+    let s = blank_with_recents(cx, &[a.path(), b.path()]);
+    dispatch(cx, &s, OpenRecent);
+    let name = cx
+        .update_window(s.win, |_, w, _| {
+            (w.within("recent-picker")
+                .find(("recent-pick-remove", 0usize)))
+            .label()
+            .map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Remove alpha from recent"));
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("recent-picker")
+            .click(("recent-pick-remove", 0usize), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(
+        dialog_open(cx, &s),
+        "removing does not open or close anything"
+    );
+    assert_eq!(picker_rows(cx, &s), ["beta"]);
+    assert!(open_roots(cx, &s).is_empty());
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(welcome_names(cx, &s), ["beta"]);
+    assert_eq!(submenu_labels(cx, &s)[0], "beta");
+    assert_eq!(saved_recents(cx, &s), [b.path().to_path_buf()]);
+}
+
+#[gpui_kit::test]
+fn the_welcome_remove_button_takes_tab_after_its_row_and_enter(cx: &mut TestAppContext) {
+    let (a, b) = (named("alpha"), named("beta"));
+    let s = blank_with_recents(cx, &[a.path(), b.path()]);
+    tab_to(cx, s.win, ("recent", 0usize));
+    cx.update_window(s.win, |_, w, cx| w.focus_next(cx))
+        .unwrap();
+    cx.run_until_parked();
+    let (focused, name) = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let remove = w.within("no-collection").find(("recent-remove", 0usize));
+            (remove.focused(), remove.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(
+        focused,
+        Some(true),
+        "Tab goes from a row to its remove button"
+    );
+    assert_eq!(name.as_deref(), Some("Remove alpha from recent"));
+    cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(recents(cx, &s), [b.path().to_path_buf()]);
+    assert_eq!(welcome_names(cx, &s), ["beta"]);
+    assert!(open_roots(cx, &s).is_empty());
+}
+
+#[gpui_kit::test]
+fn remove_recent_keeps_an_open_collection_open(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let s = blank_with_recents(cx, &[a.path()]);
+    open_recent(cx, &s, a.path());
+    dispatch(
+        cx,
+        &s,
+        RemoveRecent {
+            root: a.path().to_path_buf(),
+        },
+    );
+    assert!(recents(cx, &s).is_empty());
+    assert_eq!(open_roots(cx, &s), [a.path().to_path_buf()]);
+}
+
+// The text of an element inside `scope`, if it is there.
+fn label_in(
+    cx: &mut TestAppContext,
+    s: &Started,
+    scope: &'static str,
+    id: (&'static str, usize),
+) -> Option<String> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find(scope)?;
+        (w.within(scope).try_find(id)).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+// A recent whose folder is gone says so in words in both lists, and its row stays.
+#[gpui_kit::test]
+fn a_recent_whose_folder_is_gone_is_marked_folder_not_found(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let gone = tempfile::tempdir().unwrap().path().join("gone");
+    let s = blank_with_recents(cx, &[a.path(), &gone]);
+    let tag = |cx: &mut TestAppContext, scope, id, ix| label_in(cx, &s, scope, (id, ix));
+    assert_eq!(tag(cx, "no-collection", "recent-missing", 0), None);
+    assert_eq!(
+        tag(cx, "no-collection", "recent-missing", 1).as_deref(),
+        Some("Folder not found")
+    );
+    dispatch(cx, &s, OpenRecent);
+    assert_eq!(tag(cx, "recent-picker", "recent-pick-missing", 0), None);
+    assert_eq!(
+        tag(cx, "recent-picker", "recent-pick-missing", 1).as_deref(),
+        Some("Folder not found")
+    );
+    let described = cx
+        .update_window(s.win, |_, w, _| {
+            (w.within("recent-picker").find(("recent-pick", 1usize)))
+                .description()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(described.as_deref(), Some("Folder not found"));
+}
+
+// The welcome row's button is what a screen reader lands on, so it carries the mark too.
+#[gpui_kit::test]
+fn a_gone_folder_is_announced_on_the_welcome_row_button(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let gone = tempfile::tempdir().unwrap().path().join("gone");
+    let s = blank_with_recents(cx, &[a.path(), &gone]);
+    let described = |cx: &mut TestAppContext, ix: usize| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            (w.within("no-collection").find(("recent", ix)))
+                .description()
+                .map(str::to_owned)
+        })
+        .unwrap()
+    };
+    assert_eq!(described(cx, 0), None);
+    assert_eq!(described(cx, 1).as_deref(), Some("Folder not found"));
+}
+
+// Render never checks the disk; a failed open re-checks the folder and marks the row.
+#[gpui_kit::test]
+fn a_failed_open_marks_a_recent_whose_folder_went_away(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let s = blank_with_recents(cx, &[a.path()]);
+    std::fs::remove_dir_all(a.path()).unwrap();
+    frame(cx, s.win);
+    assert_eq!(
+        label_in(cx, &s, "no-collection", ("recent-missing", 0)),
+        None
+    );
+    press_in_shell(cx, &s, &secondary("1"));
+    frame(cx, s.win);
+    assert!(dialog_open(cx, &s), "the open still runs and fails");
+    assert_eq!(
+        label_in(cx, &s, "no-collection", ("recent-missing", 0)).as_deref(),
+        Some("Folder not found")
+    );
+}
+
+// Clearing asks first with Cancel as the default, then empties the picker, the menu and the
+// welcome list.
+// Whether the welcome list's remove button `ix` holds focus.
+fn remove_focused(cx: &mut TestAppContext, s: &Started, ix: usize) -> bool {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        (w.within("no-collection").try_find(("recent-remove", ix))).and_then(|e| e.focused())
+    })
+    .unwrap()
+        == Some(true)
+}
+
+fn press_enter(cx: &mut TestAppContext, s: &Started) {
+    cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+// Removing from the welcome list keeps the keyboard in the list: focus goes to the next row's
+// remove button, the previous one after the last row, and the shell once the list is empty.
+#[gpui_kit::test]
+fn a_welcome_removal_moves_focus_to_a_neighbouring_remove_button(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (a, b, c) = (named("alpha"), named("beta"), named("gamma"));
+    let s = blank_with_recents(cx, &[a.path(), b.path(), c.path()]);
+    tab_to(cx, s.win, ("recent-remove", 0usize));
+    press_enter(cx, &s);
+    assert_eq!(welcome_names(cx, &s), ["beta", "gamma"]);
+    assert!(
+        remove_focused(cx, &s, 0),
+        "the next row's button, now first"
+    );
+    tab_to(cx, s.win, ("recent-remove", 1usize));
+    press_enter(cx, &s);
+    assert_eq!(welcome_names(cx, &s), ["beta"]);
+    assert!(
+        remove_focused(cx, &s, 0),
+        "the previous row's button after the last"
+    );
+    press_enter(cx, &s);
+    assert!(welcome_names(cx, &s).is_empty());
+    let shell = s.shell.clone();
+    let on_shell = cx
+        .update_window(s.win, |_, w, cx| {
+            shell.read(cx).focus_handle(cx).is_focused(w)
+        })
+        .unwrap();
+    assert!(on_shell, "an empty list leaves focus on the shell");
+}
+
+// Clear forgets only what the lists show; an open collection stays recent.
+#[gpui_kit::test]
+fn clear_keeps_an_open_collection_in_the_recents(cx: &mut TestAppContext) {
+    let (a, b) = (named("alpha"), named("beta"));
+    let s = blank_with_recents(cx, &[a.path(), b.path()]);
+    open_recent(cx, &s, a.path());
+    dispatch(cx, &s, ClearRecentCollections);
+    cx.update_window(s.win, |_, w, cx| w.click("confirm-clear", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(recents(cx, &s), [a.path().to_path_buf()]);
+    assert_eq!(open_roots(cx, &s), [a.path().to_path_buf()]);
+}
+
+#[gpui_kit::test]
+fn clear_recent_collections_asks_then_empties_every_list(cx: &mut TestAppContext) {
+    let (a, b) = (named("alpha"), named("beta"));
+    let s = blank_with_recents(cx, &[a.path(), b.path()]);
+    dispatch(cx, &s, ClearRecentCollections);
+    assert!(dialog_open(cx, &s), "clearing asks first");
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(recents(cx, &s).len(), 2, "Enter answers Cancel");
+    dispatch(cx, &s, ClearRecentCollections);
+    cx.update_window(s.win, |_, w, cx| w.click("confirm-clear", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(recents(cx, &s).is_empty());
+    assert!(welcome_names(cx, &s).is_empty());
+    assert!(!present(cx, s.win, "recent-heading"));
+    open_app_menu(cx, &s);
+    let ix = app_menu_index(&OpenRecent).expect("in the app menu");
+    let reason = cx
+        .update_window(s.win, |_, w, _| {
+            (w.within("popup-menu").within(ix).find(RECENT_MENU))
+                .description()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some(NO_RECENTS));
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    dispatch(cx, &s, OpenRecent);
+    assert!(picker_rows(cx, &s).is_empty());
+    assert!(saved_recents(cx, &s).is_empty());
+}
+
+// Clicks the open submenu's row labelled `label`.
+fn click_submenu_row(cx: &mut TestAppContext, s: &Started, label: &str) {
+    let ix = cx
+        .update_window(s.win, |_, w, _| {
+            let sub = w.within("submenu");
+            (0..12usize).find(|ix| {
+                (sub.try_find(*ix))
+                    .and_then(|e| e.label().map(str::to_owned))
+                    .as_deref()
+                    == Some(label)
+            })
+        })
+        .unwrap()
+        .unwrap_or_else(|| panic!("no {label} row"));
+    cx.update_window(s.win, |_, w, cx| w.within("submenu").click(ix, cx))
+        .unwrap();
+}
+
+// The submenu's last row clears too, behind the same question.
+#[gpui_kit::test]
+fn the_submenu_clear_row_asks_before_clearing(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let s = blank_with_recents(cx, &[a.path()]);
+    submenu_labels(cx, &s);
+    click_submenu_row(cx, &s, commands::label("collection.clear_recent"));
+    cx.run_until_parked();
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("confirm-clear", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(recents(cx, &s).is_empty());
+}
+
+#[gpui_kit::test]
+fn the_submenu_more_row_opens_the_picker(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let s = blank_with_recents(cx, &[a.path()]);
+    submenu_labels(cx, &s);
+    click_submenu_row(cx, &s, MORE);
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(picker_rows(cx, &s), ["alpha"]);
 }

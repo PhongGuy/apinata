@@ -362,6 +362,17 @@ pub fn stop_run_ask() -> Ask {
     }
 }
 
+/// Clearing the recent collections list: `[Cancel, Clear]`, Cancel the default, since the
+/// list cannot be brought back.
+pub fn clear_recents_ask() -> Ask {
+    careful_ask(
+        "Clear recent collections?".to_owned(),
+        "The collections stay on disk, and open ones stay open and recent.",
+        "confirm-clear",
+        "Clear",
+    )
+}
+
 /// Forgetting a collection's approved local commands: `[Cancel, Forget]`, Cancel the default,
 /// since a stray Enter must not close sessions or drop approvals.
 pub fn forget_launches_ask() -> Ask {

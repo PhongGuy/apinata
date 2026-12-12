@@ -84,6 +84,14 @@ impl Session {
         self.recent.truncate(RECENT_LIMIT);
         true
     }
+
+    /// Drops `root` from `recent`, keeping its per-collection state for a later reopen.
+    /// Returns whether it was listed.
+    pub fn forget(&mut self, root: &Path) -> bool {
+        let before = self.recent.len();
+        self.recent.retain(|p| p != root);
+        self.recent.len() != before
+    }
 }
 
 /// One collection's restorable state.

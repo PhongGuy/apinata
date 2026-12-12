@@ -14,6 +14,7 @@ use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, AsKeystroke as _, Entity, FocusHandle,
     Focusable as _, InteractiveElement, IntoElement as _, KeyBindingContextPredicate, KeyContext,
@@ -67,9 +68,19 @@ actions!(
         /// Opens the tab switcher: open tabs by visit, then recently closed ones.
         SwitchTab,
         /// Opens the picker of recent collections that are not open.
-        OpenRecent
+        OpenRecent,
+        /// Asks, then empties the recent collections list.
+        ClearRecentCollections,
+        /// Removes the recent picker's highlighted row from the recent collections.
+        RemoveSelectedRecent
     ]
 );
+
+/// The recent picker's key context, where Shift+Delete removes the highlighted row.
+pub const RECENT_PICKER_CONTEXT: &str = "RecentPicker";
+
+/// What a recent collection whose folder is gone says in its row.
+pub const FOLDER_NOT_FOUND: &str = "Folder not found";
 
 /// A request the palette offers.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +133,14 @@ pub struct OpenRecentCollection {
     pub root: PathBuf,
 }
 
+/// Drops `root` from the recent collections, leaving it open if it is; the Shell handles it.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = apinata, no_json)]
+pub struct RemoveRecent {
+    /// The collection's root folder.
+    pub root: PathBuf,
+}
+
 /// A row of the recent collection picker.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecentEntry {
@@ -132,6 +151,8 @@ pub struct RecentEntry {
     /// The part of the folder path that tells it apart from another open or recent collection
     /// with the same name; `None` when no other one has it.
     pub hint: Option<String>,
+    /// Whether the folder was gone when last checked.
+    pub missing: bool,
 }
 
 /// What a tab switcher row stands for.
@@ -421,6 +442,8 @@ pub struct Availability {
     pub last_export: bool,
     /// Percent-encode and Percent-decode: a field that allows them holds focus and a selection.
     pub selection_codec: bool,
+    /// "Clear recent collections": a recent collection that is not open is listed.
+    pub recents: bool,
 }
 
 impl Availability {
@@ -475,6 +498,7 @@ impl Availability {
             team_sync: true,
             last_export: true,
             selection_codec: true,
+            recents: true,
         }
     }
 }
@@ -594,6 +618,7 @@ pub fn palette_items_for(available: Availability) -> Vec<PaletteEntry> {
         (available.last_export, ShowLastExportReport.name()),
         (available.selection_codec, PercentEncode.name()),
         (available.selection_codec, PercentDecode.name()),
+        (available.recents, ClearRecentCollections.name()),
     ]
     .into_iter()
     .filter(|(on, _)| !on)
@@ -907,47 +932,74 @@ pub fn open_tab_switcher(
     state.read(cx).focus_handle(cx).focus(window, cx);
 }
 
+/// Called with a root the recent picker removed, to drop it from the session.
+pub type OnRemoveRecent = Rc<dyn Fn(&Path, &mut Window, &mut App)>;
+
 /// Opens the recent collection picker (`#recent-picker`) over `window`, one row per entry,
 /// each path shortened under `home`. Confirming a row dispatches [`OpenRecentCollection`] for
-/// it from the focus it opened over.
+/// it from the focus it opened over; a row's remove button or Shift+Delete on the highlighted
+/// row hands its root to `on_remove` and drops the row, closing the picker once none is left.
 pub fn open_recent_picker(
     fallback: FocusHandle,
     entries: Vec<RecentEntry>,
     home: Option<PathBuf>,
+    on_remove: OnRemoveRecent,
     window: &mut Window,
     cx: &mut App,
 ) {
     let home: Option<Rc<Path>> = home.map(Into::into);
     let target = window.focused(cx).unwrap_or(fallback);
-    let entries: Rc<[RecentEntry]> = entries.into();
     let state = cx.new(|cx| CommandState::new(window, cx));
-    let dialog_state = state.clone();
+    let picker = Rc::new(RecentPicker {
+        entries: RefCell::new(entries),
+        removals: Cell::new(0),
+        state: state.clone(),
+        target,
+        on_remove,
+    });
     let rows_key = Rc::new(RowsKey::new());
     crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
         let max_h = list_max_height(window);
-        let key = (dialog_state.read(cx).query(cx), max_h);
-        let command = rows_key.render(&dialog_state, key, || {
-            let rows = (entries.iter().enumerate()).map(|(r, e)| recent_row(r, e, home.clone()));
-            Command::new(&dialog_state)
+        let dialog_state = &picker.state;
+        let key = (
+            dialog_state.read(cx).query(cx),
+            max_h,
+            picker.removals.get(),
+        );
+        let command = rows_key.render(dialog_state, key, || {
+            let rows: Vec<CommandItem> = (picker.entries.borrow().iter().enumerate())
+                .map(|(r, e)| recent_row(r, e, home.clone(), &picker))
+                .collect();
+            Command::new(dialog_state)
                 .bordered(false)
                 .max_h(max_h)
                 .placeholder("Type a collection name")
                 .group(CommandGroup::new().label("Recent collections").items(rows))
                 .on_confirm({
-                    let (target, entries) = (target.clone(), Rc::clone(&entries));
+                    // The state keeps this handler, so it holds the picker weakly.
+                    let picker = Rc::downgrade(&picker);
                     move |path, window, cx| {
-                        let Some(entry) = entries.get(path.row) else {
+                        let Some(picker) = picker.upgrade() else {
                             return;
                         };
-                        let action = Box::new(OpenRecentCollection {
-                            root: entry.root.clone(),
-                        });
+                        let Some(root) = picker.root(path.row) else {
+                            return;
+                        };
+                        let action = Box::new(OpenRecentCollection { root });
                         window.close_dialog(cx);
-                        target.focus(window, cx);
+                        picker.target.focus(window, cx);
                         window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
                     }
                 })
         });
+        let remove_selected = {
+            let picker = Rc::clone(&picker);
+            move |_: &RemoveSelectedRecent, window: &mut Window, cx: &mut App| {
+                if let Some(path) = picker.state.read(cx).selected_index() {
+                    picker.remove(path.row, window, cx);
+                }
+            }
+        };
         crate::dialog_frame::place(dialog, window)
             .w(style::resolve(style::PALETTE_WIDTH, window))
             .close_button(false)
@@ -955,7 +1007,9 @@ pub fn open_recent_picker(
                 div()
                     .id("recent-picker")
                     .test_support()
-                    .capture_action(escape_closes(&dialog_state))
+                    .key_context(RECENT_PICKER_CONTEXT)
+                    .capture_action(escape_closes(dialog_state))
+                    .on_action(remove_selected)
                     .child(command),
             )
     });
@@ -963,11 +1017,62 @@ pub fn open_recent_picker(
     state.read(cx).focus_handle(cx).focus(window, cx);
 }
 
+// The open recent picker's rows and what removing one reaches.
+struct RecentPicker {
+    entries: RefCell<Vec<RecentEntry>>,
+    // Counts removals, so the rows are rebuilt after each one.
+    removals: Cell<usize>,
+    state: Entity<CommandState>,
+    target: FocusHandle,
+    on_remove: OnRemoveRecent,
+}
+
+impl RecentPicker {
+    fn root(&self, row: usize) -> Option<PathBuf> {
+        self.entries.borrow().get(row).map(|e| e.root.clone())
+    }
+
+    // Drops row `row` and hands its root on. The highlight moves to the row that takes its
+    // place, or to the previous one after the last; the kit keeps a highlight by its row index
+    // across the rebuild, so it is set on the old rows first.
+    fn remove(&self, row: usize, window: &mut Window, cx: &mut App) {
+        let (root, left) = {
+            let mut entries = self.entries.borrow_mut();
+            if row >= entries.len() {
+                return;
+            }
+            (entries.remove(row).root, entries.len())
+        };
+        (self.on_remove)(&root, window, cx);
+        if left == 0 {
+            window.close_dialog(cx);
+            self.target.focus(window, cx);
+            return;
+        }
+        let next = IndexPath::new(row.min(left - 1));
+        (self.state).update(cx, |s, cx| s.set_selected_index(Some(next), window, cx));
+        self.removals.set(self.removals.get() + 1);
+        window.refresh();
+    }
+}
+
 // A picker row shows the collection's name and any telling folder, with its path muted in the
-// room left beside them, elided in the middle so the folders that tell it apart stay.
-fn recent_row(r: usize, entry: &RecentEntry, home: Option<Rc<Path>>) -> CommandItem {
-    let RecentEntry { root, name, hint } = entry.clone();
+// room left beside them, elided in the middle so the folders that tell it apart stay, then a
+// button that removes it. A row whose folder is gone says so in words.
+fn recent_row(
+    r: usize,
+    entry: &RecentEntry,
+    home: Option<Rc<Path>>,
+    picker: &Rc<RecentPicker>,
+) -> CommandItem {
+    let RecentEntry {
+        root,
+        name,
+        hint,
+        missing,
+    } = entry.clone();
     let full = root.display().to_string();
+    let picker = Rc::downgrade(picker);
     CommandItem::new()
         .label(name.clone())
         .child(move |window, cx| {
@@ -980,8 +1085,34 @@ fn recent_row(r: usize, entry: &RecentEntry, home: Option<Rc<Path>>) -> CommandI
             let room = style::resolve(style::PALETTE_WIDTH, window)
                 - style::SCROLLBAR_GUTTER
                 - style::resolve(style::SPACE_2, window) * 6.
+                - style::resolve(style::RECENT_REMOVE_ROOM, window)
                 - Pixels::from(named);
+            let small = style::resolve(style::TEXT_SMALL, window);
+            let tag = if missing {
+                Pixels::from(path_display::measurer(window, small)(FOLDER_NOT_FOUND))
+                    + style::resolve(style::SPACE_1, window)
+            } else {
+                px(0.)
+            };
+            let room = room - tag;
             let path = path_display::fitted(&root, home.as_deref(), room.max(px(0.)), window);
+            let remove_label = format!("Remove {name} from recent");
+            let picker = std::rc::Weak::clone(&picker);
+            let remove = crate::ui::icon_button(
+                ("recent-pick-remove", r),
+                gpui_kit::assets::IconName::Close,
+                &remove_label,
+                None,
+                cx,
+            )
+            .tab_stop(false)
+            .on_click(move |_, window, cx| {
+                // The row under the button would otherwise take the click as a confirm.
+                cx.stop_propagation();
+                if let Some(picker) = picker.upgrade() {
+                    picker.remove(r, window, cx);
+                }
+            });
             h_flex()
                 .flex_1()
                 .min_w_0()
@@ -997,6 +1128,7 @@ fn recent_row(r: usize, entry: &RecentEntry, home: Option<Rc<Path>>) -> CommandI
                                 .id(("recent-pick", r))
                                 .test_support()
                                 .aria_label(name.clone())
+                                .when(missing, |d| d.aria_description(FOLDER_NOT_FOUND))
                                 .child(name.clone()),
                         )
                         .children(hint.clone().map(|hint| {
@@ -1009,16 +1141,34 @@ fn recent_row(r: usize, entry: &RecentEntry, home: Option<Rc<Path>>) -> CommandI
                         })),
                 )
                 .child(
-                    div()
-                        .id(("recent-pick-path", r))
-                        .test_support()
-                        .aria_label(full.clone())
-                        .aria_value(path.clone())
+                    h_flex()
                         .min_w_0()
-                        .truncate()
-                        .text_size(style::TEXT_SMALL)
-                        .text_color(muted)
-                        .child(path),
+                        .gap(style::SPACE_1)
+                        .when(missing, |row| {
+                            row.child(
+                                div()
+                                    .id(("recent-pick-missing", r))
+                                    .test_support()
+                                    .aria_label(FOLDER_NOT_FOUND)
+                                    .flex_none()
+                                    .text_size(style::TEXT_SMALL)
+                                    .text_color(muted)
+                                    .child(FOLDER_NOT_FOUND),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(("recent-pick-path", r))
+                                .test_support()
+                                .aria_label(full.clone())
+                                .aria_value(path.clone())
+                                .min_w_0()
+                                .truncate()
+                                .text_size(style::TEXT_SMALL)
+                                .text_color(muted)
+                                .child(path),
+                        )
+                        .child(remove),
                 )
         })
 }
@@ -1152,6 +1302,7 @@ fn availability_now(
         }),
         last_export: crate::export::has_last_report(cx),
         selection_codec,
+        recents: workspace.is_none_or(|w| w.read(cx).has_closed_recents(cx)),
     }
 }
 

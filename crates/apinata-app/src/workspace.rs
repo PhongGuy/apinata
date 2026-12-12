@@ -1333,6 +1333,13 @@ impl Workspace {
             .collect()
     }
 
+    /// Whether the session lists a recent collection that is not open now.
+    pub fn has_closed_recents(&self, cx: &App) -> bool {
+        let open = self.user_collections();
+        (self.session.read(cx).get().recent.iter())
+            .any(|r| !open.iter().any(|c| c.root.as_path() == r.as_path()))
+    }
+
     /// Creates or repairs the scratch collection and opens it; `None`, with a notice when the
     /// directory could not be made, if no scratch directory is set.
     pub fn open_scratch(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
