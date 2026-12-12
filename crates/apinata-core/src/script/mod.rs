@@ -56,7 +56,8 @@ pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
 };
 
-/// When a script runs: before the send, after the response, or as tests.
+/// When a script runs: before the send, after the response, or as tests; a gRPC item runs its
+/// before-call-start and after-call-end hooks in place of the first two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScriptPhase {
@@ -66,25 +67,34 @@ pub enum ScriptPhase {
     PostResponse,
     /// After assertions.
     Tests,
+    /// Before a gRPC call is resolved and started.
+    BeforeCallStart,
+    /// After a gRPC call ends, before assertions.
+    AfterCallEnd,
 }
 
 impl ScriptPhase {
-    /// The phase's name: `pre-request`, `post-response` or `tests`.
+    /// The phase's name: `pre-request`, `post-response`, `tests`, `before-call-start` or
+    /// `after-call-end`.
     pub fn as_str(self) -> &'static str {
         match self {
             ScriptPhase::PreRequest => "pre-request",
             ScriptPhase::PostResponse => "post-response",
             ScriptPhase::Tests => "tests",
+            ScriptPhase::BeforeCallStart => "before-call-start",
+            ScriptPhase::AfterCallEnd => "after-call-end",
         }
     }
 
-    /// How errors name this phase's script: `Pre-request script`, `Post-response script` or
-    /// `Test script`.
+    /// How errors name this phase's script: `Pre-request script`, `Post-response script`,
+    /// `Test script`, `Before-call-start hook` or `After-call-end hook`.
     pub(crate) fn script_label(self) -> &'static str {
         match self {
             ScriptPhase::PreRequest => "Pre-request script",
             ScriptPhase::PostResponse => "Post-response script",
             ScriptPhase::Tests => "Test script",
+            ScriptPhase::BeforeCallStart => "Before-call-start hook",
+            ScriptPhase::AfterCallEnd => "After-call-end hook",
         }
     }
 
@@ -94,6 +104,8 @@ impl ScriptPhase {
             ScriptPhase::PreRequest => "before-request",
             ScriptPhase::PostResponse => "after-response",
             ScriptPhase::Tests => "tests",
+            ScriptPhase::BeforeCallStart => "grpc:before-call-start",
+            ScriptPhase::AfterCallEnd => "grpc:after-call-end",
         }
     }
 }

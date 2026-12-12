@@ -3,15 +3,40 @@
 use super::ScriptPhase;
 use super::engine::Segment;
 use crate::context::VarContext;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
+
+/// The three phases `req`'s kind runs, in run order: a gRPC item's two call hooks and its
+/// tests, or every other kind's pre-request, post-response and tests.
+pub(crate) fn phases(req: &RequestFile) -> [ScriptPhase; 3] {
+    match req.kind() {
+        RequestKind::Grpc => [
+            ScriptPhase::BeforeCallStart,
+            ScriptPhase::AfterCallEnd,
+            ScriptPhase::Tests,
+        ],
+        _ => [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+        ],
+    }
+}
 
 /// The non-empty scripts of `phase` above and in `req`, in the order the phase runs them.
 ///
 /// The pre-request phase always runs outermost first; the later two run innermost first unless
-/// the collection's flow is `sequential`. Unknown script types and blank code are ignored.
+/// the collection's flow is `sequential`. A gRPC item reads only its own entries. A phase
+/// outside [`phases`] of `req`, unknown script types and blank code are ignored.
 pub(crate) fn segments(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) -> Vec<Segment> {
+    if !phases(req).contains(&phase) {
+        return Vec::new();
+    }
     let kind = phase.script_type();
     let mut blocks = ctx.script_blocks(req);
+    // A gRPC item inherits no scripts: keep only the request's own block, which comes last.
+    if req.kind() == RequestKind::Grpc {
+        blocks = blocks.split_off(blocks.len().saturating_sub(1));
+    }
     // Reverse whole levels, so two scripts of one level keep their written order.
     if phase != ScriptPhase::PreRequest && !ctx.sequential_flow() {
         blocks.reverse();
@@ -34,4 +59,101 @@ pub(crate) fn segments(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collection, ContextOptions};
+
+    const ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\nrequest:\n  scripts:\n    - type: tests\n      code: \"test('c', () => {})\"\n    - type: grpc:after-call-end\n      code: \"console.log('c')\"\n";
+    const FOLDER: &str = "info:\n  name: f\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: \"console.log('f')\"\n";
+    const GRPC: &str = "info:\n  name: g\n  type: grpc\n  seq: 1\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /echo.Echo/Unary\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: \"console.log('start')\"\n    - type: grpc:after-call-end\n      code: \"console.log('end')\"\n    - type: tests\n      code: \"test('g', () => {})\"\n    - type: before-request\n      code: \"console.log('pre')\"\n    - type: grpc:before-message-send\n      code: \"console.log('msg')\"\n";
+    const HTTP: &str = "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:1/\"\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: \"console.log('h')\"\n";
+
+    fn open() -> (tempfile::TempDir, VarContext, RequestFile, RequestFile) {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let files = [
+            ("opencollection.yml", ROOT),
+            ("f/folder.yml", FOLDER),
+            ("f/g.yml", GRPC),
+            ("f/h.yml", HTTP),
+        ];
+        for (rel, text) in files {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        }
+        let c = Collection::open(dir.path()).expect("opens");
+        let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+        let g = RequestFile::load(dir.path().join("f/g.yml")).expect("g");
+        let h = RequestFile::load(dir.path().join("f/h.yml")).expect("h");
+        (dir, ctx, g, h)
+    }
+
+    fn found(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) -> Vec<(String, String)> {
+        segments(req, ctx, phase)
+            .into_iter()
+            .map(|s| (s.level, s.code))
+            .collect()
+    }
+
+    fn codes(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) -> Vec<String> {
+        found(req, ctx, phase)
+            .into_iter()
+            .map(|(_, code)| code)
+            .collect()
+    }
+
+    fn own(code: &str) -> Vec<(String, String)> {
+        vec![("request".to_owned(), code.to_owned())]
+    }
+
+    #[test]
+    fn a_grpc_item_runs_only_its_own_hook_and_tests_entries() {
+        let (_dir, ctx, g, _) = open();
+        assert_eq!(
+            found(&g, &ctx, ScriptPhase::BeforeCallStart),
+            own("console.log('start')")
+        );
+        assert_eq!(
+            found(&g, &ctx, ScriptPhase::AfterCallEnd),
+            own("console.log('end')")
+        );
+        assert_eq!(
+            found(&g, &ctx, ScriptPhase::Tests),
+            own("test('g', () => {})")
+        );
+        assert!(found(&g, &ctx, ScriptPhase::PreRequest).is_empty());
+        assert!(found(&g, &ctx, ScriptPhase::PostResponse).is_empty());
+    }
+
+    #[test]
+    fn an_http_item_keeps_its_inherited_scripts_and_never_runs_a_hook() {
+        let (_dir, ctx, _, h) = open();
+        assert!(found(&h, &ctx, ScriptPhase::BeforeCallStart).is_empty());
+        assert!(found(&h, &ctx, ScriptPhase::AfterCallEnd).is_empty());
+        assert_eq!(
+            codes(&h, &ctx, ScriptPhase::PreRequest),
+            ["console.log('f')"]
+        );
+        assert_eq!(codes(&h, &ctx, ScriptPhase::Tests), ["test('c', () => {})"]);
+    }
+
+    #[test]
+    fn each_kind_lists_its_own_phases_in_run_order() {
+        let (_dir, _ctx, g, h) = open();
+        let grpc = [
+            ScriptPhase::BeforeCallStart,
+            ScriptPhase::AfterCallEnd,
+            ScriptPhase::Tests,
+        ];
+        let http = [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+        ];
+        assert_eq!(phases(&g), grpc);
+        assert_eq!(phases(&h), http);
+    }
 }
