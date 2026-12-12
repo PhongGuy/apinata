@@ -19,9 +19,10 @@ use crate::grpc::target::{
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
+use crate::mcp::launch::LaunchConsent;
 use crate::mcp::outgoing::mcp_call;
 use crate::mcp::session::McpSession;
-use crate::mcp::target::prepare_mcp;
+use crate::mcp::target::{McpTarget, prepare_mcp};
 use crate::mcp::types::{McpError, McpOptions};
 use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
@@ -688,6 +689,7 @@ pub struct RunOptions {
     load: bool,
     /// The log hold a parallel run opened for one send, published when its result is released.
     hold: Option<SendHold>,
+    mcp_consent: Option<McpConsent>,
 }
 
 /// Which reply statuses fail a request that otherwise passed.
@@ -749,6 +751,9 @@ type BodyFiles = Arc<dyn Fn(usize, &ItemPath) -> Option<PathBuf> + Send + Sync>;
 /// Called when the final hop's body read has finished.
 type Ended = Arc<dyn Fn() + Send + Sync>;
 
+/// Asked for the consent to spawn a stdio MCP target's command line.
+type McpConsent = Arc<dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync>;
+
 impl fmt::Debug for RunOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunOptions")
@@ -775,6 +780,7 @@ impl fmt::Debug for RunOptions {
             .field("parallel", &self.parallel)
             .field("load", &self.load)
             .field("hold", &self.hold.is_some())
+            .field("mcp_consent", &self.mcp_consent.is_some())
             .finish()
     }
 }
@@ -783,6 +789,13 @@ impl RunOptions {
     /// The defaults: every request runs whatever the earlier ones did.
     pub fn new() -> RunOptions {
         RunOptions::default()
+    }
+
+    /// Asked once per stdio connect for the consent to spawn its command line; the default
+    /// refuses every stdio target.
+    pub fn mcp_consent(mut self, consent: McpConsent) -> RunOptions {
+        self.mcp_consent = Some(consent);
+        self
     }
 
     /// Reads each response as a stream under `limits` and reports it as [`RunEvent`]s.
@@ -1759,6 +1772,13 @@ impl Walk {
                 }
                 result
             };
+            // A stop ends the session now, so a cancelled run's server dies before the report.
+            if self.stop.is_some()
+                && let Some(open) = slot.take()
+            {
+                open.close(result.outcome == Outcome::Cancelled || self.halted(cancel))
+                    .await;
+            }
             result.iteration = iteration;
             if let Some(sink) = &mut self.sink {
                 sink(index, &result);
@@ -2269,7 +2289,8 @@ fn mcp_error(e: &McpError) -> RunError {
 
 /// Runs one saved call of an MCP item as a row. The item's first call in the pass sets up the
 /// session in `slot`, and every later call reuses it or reports its setup error. A call that
-/// returned passes; a tool the server did not list fails the row without a call.
+/// returned passes; a tool the server did not list fails the row without a call; a call that
+/// finds the session dead makes its error the slot's setup error, so nothing reconnects.
 async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResult {
     let McpSend {
         path,
@@ -2287,7 +2308,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
     'row: {
         if slot.is_none() {
             // Boxed, as the call below is, so the session futures never sit on the walk stack.
-            let setup = Box::pin(setup_mcp(request, ctx, exec, cancel, root));
+            let setup = Box::pin(setup_mcp(request, ctx, exec, opts, cancel, root));
             let Some((hidden, setup)) = setup.await else {
                 cancelled(&mut result);
                 break 'row;
@@ -2331,6 +2352,13 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         let started = Instant::now();
         match cancel.run(Box::pin(live.session.call(&outgoing))).await {
             None => cancelled(&mut result),
+            // A dead session hands its error to the item's later calls, which then never
+            // reach it; dropping the live session reaps a stdio child.
+            Some(Err(e @ (McpError::Closed | McpError::NoAnswer))) => {
+                let error = mcp_error(&e);
+                result.error = Some(error.clone());
+                open.setup = Err(error);
+            }
             Some(Err(e)) => result.error = Some(mcp_error(&e)),
             Some(Ok(answer)) => {
                 summary.duration = Some(started.elapsed());
@@ -2354,13 +2382,15 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
 }
 
 /// Sets up an MCP item's session for a run: resolves its target with the call timeout capped
-/// by the run's, connects, and lists the tools when the server offers them. Returns the
+/// by the run's, asks `opts` for a stdio target's consent, connects, and lists the tools when
+/// the server offers them. Returns the
 /// values the target hides and the live session or the error every call of the item reports;
 /// `None` when the run was cancelled, leaving nothing open.
 async fn setup_mcp(
     request: &RequestFile,
     ctx: &VarContext,
     exec: &Executor,
+    opts: &RunOptions,
     cancel: &CancelHandle,
     root: &Path,
 ) -> Option<(Vec<String>, Result<McpLive, RunError>)> {
@@ -2369,8 +2399,15 @@ async fn setup_mcp(
         Err(e) => return Some((Vec::new(), Err(RunError::Resolve(e)))),
     };
     let hidden = target.hidden_values();
+    // Without a consent the connect refuses a stdio target before anything spawns.
+    let mut options = McpOptions::new();
+    if target.launch().is_some()
+        && let Some(consent) = opts.mcp_consent.as_ref().and_then(|ask| ask(&target))
+    {
+        options = options.consent(consent);
+    }
     let session = match cancel
-        .run(Box::pin(exec.connect_mcp(&target, McpOptions::new())))
+        .run(Box::pin(exec.connect_mcp(&target, options)))
         .await?
     {
         Ok(session) => session,
@@ -2839,6 +2876,7 @@ impl Nesting {
             parallel: opts.parallel,
             load: opts.load,
             hold: None,
+            mcp_consent: None,
         };
         Nesting {
             depth: 0,
