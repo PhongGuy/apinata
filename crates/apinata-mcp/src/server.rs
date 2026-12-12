@@ -2512,8 +2512,8 @@ impl ApinataServer {
                        URL and params disagree; the URL's query is sent. TLS verification \
                        cannot be turned off here: the host policy decides trust, so there is no \
                        `insecure` option. gRPC items are called with their saved messages and \
-                       pass on status OK, or by their tests and assertions when they have \
-                       any; their result carries `grpc` (method, status, status_name, \
+                       pass on status OK, or by their tests and assertions when any gave \
+                       a pass or fail; their result carries `grpc` (method, status, status_name, \
                        message, sent, received, duration_ms). Their grpc:before-call-start and \
                        grpc:after-call-end hooks and tests run, gated like any script.",
         annotations(
@@ -3401,8 +3401,6 @@ fn announces_list_change(name: &str, read_only: bool) -> bool {
 fn scripted_or_asserted(file: &RequestFile) -> bool {
     let phases = [
         ScriptPhase::PreRequest,
-        ScriptPhase::BeforeCallStart,
-        ScriptPhase::AfterCallEnd,
         ScriptPhase::PostResponse,
         ScriptPhase::Tests,
     ];
