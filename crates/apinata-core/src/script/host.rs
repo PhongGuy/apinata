@@ -230,8 +230,8 @@ pub(crate) fn installers(
     grants: &PhaseGrants,
     live: &PhaseLive,
 ) -> Vec<Installer> {
-    // A gRPC call gets `bru.grpc` in place of `req`, `res` and `bru.runRequest`; the rest stay
-    // so cookies and `fs` refuse with their own gRPC message.
+    // A gRPC call gets `bru.grpc` in place of `req`, `res` and `bru.runRequest`; cookies
+    // refuse only the calls that need the request URL.
     let grpc = state.grpc().is_some();
     let mut list: Vec<Installer> = vec![
         Box::new(|ctx| ctx.eval::<(), _>(DEFERRED)),

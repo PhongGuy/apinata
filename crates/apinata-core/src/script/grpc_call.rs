@@ -11,6 +11,7 @@ use super::ScriptPhase;
 use super::engine::Installer;
 use super::host::HostState;
 use crate::GrpcMethodType;
+use crate::KeyValue;
 use crate::context::VarContext;
 use crate::request::RequestFile;
 
@@ -131,9 +132,51 @@ pub(crate) fn installer(state: Arc<HostState>, phase: ScriptPhase) -> Installer 
     })
 }
 
+/// The error a metadata write named `method` throws once the call has been sent.
+fn late_write(method: &str) -> String {
+    format!(
+        "metadata.{method}() is not available once the call has been sent; change metadata in the before-call-start hook"
+    )
+}
+
+/// Applies one metadata write to the call's templates: `upsert` and `remove` take a key and
+/// match enabled entries case-insensitively, `clear` drops every enabled entry. An empty key
+/// changes nothing, and disabled entries are kept as written.
+fn write_metadata(call: &GrpcCall, op: &str, key: Option<&str>, value: &str) -> Result<(), String> {
+    let mut req = lock(&call.request);
+    let mut rows = req.headers();
+    let key = key.filter(|k| !k.is_empty());
+    let lowered = key.map(str::to_lowercase);
+    let same = |kv: &KeyValue| kv.enabled && Some(kv.name.to_lowercase()) == lowered;
+    match (op, key) {
+        // The first match takes the new name and value in place; later matches go.
+        ("upsert", Some(key)) => match rows.iter().position(same) {
+            Some(first) => {
+                rows = (rows.into_iter().enumerate())
+                    .filter(|(i, kv)| *i == first || !same(kv))
+                    .map(|(_, kv)| kv)
+                    .collect();
+                rows[first].name = key.to_owned();
+                rows[first].value = value.to_owned();
+            }
+            None => rows.push(KeyValue::new(key, value)),
+        },
+        ("remove", Some(_)) => rows.retain(|kv| !same(kv)),
+        ("clear", _) => rows.retain(|kv| !kv.enabled),
+        _ => return Ok(()),
+    }
+    req.set_headers(rows).map_err(|e| e.to_string())
+}
+
 /// Answers `{"v": value}`, `{}` for undefined, `{"e": message}` to throw, `{"u": member}`
-/// for unsupported, as `req_res.rs` does.
-fn dispatch(state: &HostState, phase: ScriptPhase, op: &str, _args: &str) -> String {
+/// for unsupported, as `req_res.rs` does. A write's first argument names the method the
+/// script called, for the error it throws outside before-call-start.
+fn dispatch(state: &HostState, phase: ScriptPhase, op: &str, args: &str) -> String {
+    let args: Vec<Value> = match serde_json::from_str(args) {
+        Ok(args) => args,
+        Err(e) => return json!({ "e": format!("invalid arguments for {op}: {e}") }).to_string(),
+    };
+    let text = |i: usize| args.get(i).and_then(Value::as_str);
     let Some(call) = state.grpc() else {
         return json!({ "u": "bru.grpc" }).to_string();
     };
@@ -141,6 +184,15 @@ fn dispatch(state: &HostState, phase: ScriptPhase, op: &str, _args: &str) -> Str
         "request" => json!({ "v": request_view(call) }),
         "response" if phase == ScriptPhase::BeforeCallStart => json!({}),
         "response" => response_view(call).map_or_else(|| json!({}), |v| json!({ "v": v })),
+        "upsert" | "remove" | "clear" if phase != ScriptPhase::BeforeCallStart => {
+            json!({ "e": late_write(text(0).unwrap_or(op)) })
+        }
+        "upsert" | "remove" | "clear" => {
+            match write_metadata(call, op, text(1), text(2).unwrap_or_default()) {
+                Ok(()) => json!({}),
+                Err(e) => json!({ "e": e }),
+            }
+        }
         _ => json!({ "u": format!("bru.grpc.{op}") }),
     };
     answer.to_string()
@@ -151,7 +203,7 @@ mod tests {
     use super::*;
     use crate::runner::Nesting;
     use crate::script::host::{Exchange, HostState};
-    use crate::script::{ExecutionMode, PhaseEnd, Record, ScriptOptions};
+    use crate::script::{ExecutionMode, PhaseEnd, Record, ScriptFs, ScriptOptions};
     use crate::{
         CancelHandle, Collection, ContextOptions, ExecOptions, Executor, RunOptions, Verdict,
     };
@@ -174,16 +226,21 @@ mod tests {
     }
 
     pub(super) struct Fx {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         pub(super) state: Arc<HostState>,
     }
 
     pub(super) fn fx(scripts: &[(&str, &str)]) -> Fx {
+        fx_with(scripts, ContextOptions::new())
+    }
+
+    /// As [`fx`], with the context built from `options`.
+    pub(super) fn fx_with(scripts: &[(&str, &str)], options: ContextOptions) -> Fx {
         let dir = tempfile::TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
         std::fs::write(dir.path().join("g.yml"), item(scripts)).expect("write");
         let c = Collection::open(dir.path()).expect("opens");
-        let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+        let ctx = VarContext::new(&c, options).expect("context");
         let req = RequestFile::load(dir.path().join("g.yml")).expect("loads");
         let exec = Arc::new(Executor::new(ExecOptions::new()).expect("client"));
         let nesting = Nesting::top(&RunOptions::new());
@@ -199,17 +256,25 @@ mod tests {
             nesting,
         );
         Fx {
-            _dir: dir,
+            dir,
             state: Arc::new(state),
         }
     }
 
     /// Runs `phase` and returns whether it ran to the end, and each entry as `name verdict`.
     pub(super) async fn run(fx: &Fx, phase: ScriptPhase) -> (bool, Vec<String>) {
+        run_with(fx, phase, &ScriptOptions::new().enabled(true)).await
+    }
+
+    /// As [`run`], under `opts`.
+    pub(super) async fn run_with(
+        fx: &Fx,
+        phase: ScriptPhase,
+        opts: &ScriptOptions,
+    ) -> (bool, Vec<String>) {
         let mut record = Record::default();
-        let opts = ScriptOptions::new().enabled(true);
         let end = record
-            .run(&fx.state, phase, &opts, &CancelHandle::new())
+            .run(&fx.state, phase, opts, &CancelHandle::new())
             .await;
         let verdicts = (record.tests.iter())
             .map(|t| match &t.verdict {
@@ -349,5 +414,134 @@ test('copies', () => expect(r.messages.get(0).data.text).to.equal('hi'));";
         let fx = fx(&[("grpc:after-call-end", code)]);
         finish(&fx);
         assert_eq!(run(&fx, ScriptPhase::AfterCallEnd).await.1, passes(&["rr"]));
+    }
+
+    const JAR: &str = "const jar = bru.cookies.jar();
+await jar.setCookie('http://example.com/', 'a', '1');
+const got = await jar.getCookie('http://example.com/', 'a');
+test('jar', () => expect(got.value).to.equal('1'));
+await jar.clear();
+const left = await jar.getCookies('http://example.com/');
+test('cleared', () => expect(left).to.deep.equal([]));";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_explicit_url_jar_works_on_a_grpc_send() {
+        let fx = fx(&[("grpc:before-call-start", JAR)]);
+        let (ran, verdicts) = run(&fx, ScriptPhase::BeforeCallStart).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["jar", "cleared"]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_url_cookie_write_is_unsupported_on_a_grpc_send() {
+        let code = "await bru.cookies.add({ key: 'a', value: '1' });";
+        let fx = fx(&[("grpc:after-call-end", code)]);
+        finish(&fx);
+        let (ran, verdicts) = run(&fx, ScriptPhase::AfterCallEnd).await;
+        assert!(ran);
+        assert_eq!(
+            verdicts,
+            ["After-call-end hook skipped bru.cookies is not supported in gRPC scripts"]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fs_reads_and_writes_in_the_collection_on_a_grpc_send() {
+        let code = "const fs = require('fs');
+const text = fs.readFileSync('data.txt', 'utf8');
+test('read', () => expect(text).to.equal('d'));
+fs.writeFileSync('out/w.txt', 'ok');
+let said = '';
+try { fs.writeFileSync('out/s.txt', 'x s3cr3t-value'); } catch (e) { said = e.message; }
+test('secret', () => expect(said).to.contain('refused'));";
+        let options = ContextOptions::new().sensitive_env_var("pw", "s3cr3t-value");
+        let fx = fx_with(&[("grpc:before-call-start", code)], options);
+        std::fs::write(fx.dir.path().join("data.txt"), "d").expect("write");
+        std::fs::create_dir(fx.dir.path().join("out")).expect("mkdir");
+        let opts = (ScriptOptions::new().enabled(true)).files(ScriptFs::ReadWrite("out".into()));
+        let (ran, verdicts) = run_with(&fx, ScriptPhase::BeforeCallStart, &opts).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["read", "secret"]));
+        let written = std::fs::read_to_string(fx.dir.path().join("out/w.txt")).expect("read");
+        assert_eq!(written, "ok");
+        assert!(!fx.dir.path().join("out/s.txt").exists());
+    }
+
+    fn metadata(fx: &Fx) -> Vec<(String, String, bool)> {
+        let edited = fx.state.grpc().expect("grpc").edited();
+        (edited.headers().into_iter())
+            .map(|kv| (kv.name, kv.value, kv.enabled))
+            .collect()
+    }
+
+    fn rows(want: &[(&str, &str, bool)]) -> Vec<(String, String, bool)> {
+        (want.iter())
+            .map(|(n, v, e)| ((*n).to_owned(), (*v).to_owned(), *e))
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn before_call_start_edits_metadata_in_place() {
+        let code = "const m = bru.grpc.request.metadata;
+m.upsert('x-new', 'n1');
+m.upsert('X-A', 'a2');
+m.add({ key: 'x-b', value: 'b1' });
+m.remove('x-b');
+m.upsert('', 'ignored');
+m.upsert('x-num', 7);
+test('live', () => expect(m.get('x-a')).to.equal('a2'));";
+        let fx = fx(&[("grpc:before-call-start", code)]);
+        let (ran, verdicts) = run(&fx, ScriptPhase::BeforeCallStart).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["live"]));
+        let want = [
+            ("X-A", "a2", true),
+            ("x-off", "off", false),
+            ("x-new", "n1", true),
+            ("x-num", "7", true),
+        ];
+        assert_eq!(metadata(&fx), rows(&want));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clear_removes_every_enabled_entry() {
+        let fx = fx(&[(
+            "grpc:before-call-start",
+            "bru.grpc.request.metadata.clear();",
+        )]);
+        let (ran, _) = run(&fx, ScriptPhase::BeforeCallStart).await;
+        assert!(ran);
+        assert_eq!(metadata(&fx), rows(&[("x-off", "off", false)]));
+    }
+
+    const LATE: &str = "const late = (write) => { try { write(); return ''; } catch (e) { return e.message; } };
+const said = (method) => `metadata.${method}() is not available once the call has been sent; change metadata in the before-call-start hook`;
+test('upsert', () => expect(late(() => bru.grpc.request.metadata.upsert('x-late', '1'))).to.equal(said('upsert')));
+test('remove', () => expect(late(() => bru.grpc.request.metadata.remove('x-a'))).to.equal(said('remove')));
+test('clear', () => expect(late(() => bru.grpc.response.metadata.clear())).to.equal(said('clear')));
+test('add', () => expect(late(() => bru.grpc.response.trailers.add({ key: 'k', value: 'v' }))).to.equal(said('add')));";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_write_after_the_call_throws_and_changes_nothing() {
+        let fx = fx(&[("grpc:after-call-end", LATE)]);
+        finish(&fx);
+        let before = metadata(&fx);
+        let (ran, verdicts) = run(&fx, ScriptPhase::AfterCallEnd).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["upsert", "remove", "clear", "add"]));
+        assert_eq!(metadata(&fx), before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_break_in_a_name_throws() {
+        let code = "let said = '';
+try { bru.grpc.request.metadata.upsert('a\\nb', 'v'); } catch (e) { said = e.message; }
+test('threw', () => expect(said).to.not.equal(''));";
+        let fx = fx(&[("grpc:before-call-start", code)]);
+        assert_eq!(
+            run(&fx, ScriptPhase::BeforeCallStart).await.1,
+            passes(&["threw"])
+        );
+        assert_eq!(metadata(&fx).len(), 2);
     }
 }

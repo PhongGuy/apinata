@@ -22,12 +22,20 @@
     reduce: (fn, ...init) => (init.length ? read().reduce(fn, init[0]) : read().reduce(fn)),
   });
 
-  // Keys match case-insensitively, as a server reads metadata names.
-  const metadataList = (read) => {
+  // Keys match case-insensitively, as a server reads metadata names. `write(method, op, ...args)`
+  // makes one edit, `method` naming what the script called for the error a late write throws.
+  const metadataList = (read, write) => {
     const entry = (key) =>
       typeof key === "string" ? read().find((e) => e.key.toLowerCase() === key.toLowerCase()) : undefined;
+    const upsert = (method, key, value) => write(method, "upsert", key, String(value));
     return {
       ...iterate(read),
+      upsert: (key, value) => { upsert("upsert", key, value); },
+      add: (item) => {
+        if (item && typeof item === "object") upsert("add", item.key, item.value);
+      },
+      remove: (key) => { write("remove", "remove", key); },
+      clear: () => { write("clear", "clear"); },
       get: (key) => entry(key)?.value,
       one: (key) => entry(key),
       has: (key, value) => {
@@ -49,6 +57,13 @@
     };
   };
 
+  // The response's lists are what the server sent, so every write throws without the host.
+  const late = (method) => {
+    throw new Error(
+      `metadata.${method}() is not available once the call has been sent; change metadata in the before-call-start hook`,
+    );
+  };
+
   const snap = ask("request");
   const response = ask("response");
   bru.grpc = {
@@ -59,7 +74,10 @@
       name: snap.name,
       protoPath: snap.protoPath,
       authMode: snap.authMode,
-      metadata: metadataList(() => ask("request").metadata),
+      metadata: metadataList(
+        () => ask("request").metadata,
+        (method, op, ...args) => ask(op, method, ...args),
+      ),
       messages: messageList(snap.messages),
     },
     response: response === undefined ? undefined : {
@@ -67,8 +85,8 @@
       statusText: response.statusText,
       duration: response.duration,
       messages: messageList(response.messages),
-      metadata: metadataList(() => copy(response.metadata)),
-      trailers: metadataList(() => copy(response.trailers)),
+      metadata: metadataList(() => copy(response.metadata), late),
+      trailers: metadataList(() => copy(response.trailers), late),
     },
   };
   bru.runRequest = () => Promise.reject(new Error("bru.runRequest is not supported in gRPC scripts"));
