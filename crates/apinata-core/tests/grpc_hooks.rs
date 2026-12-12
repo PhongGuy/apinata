@@ -3,16 +3,19 @@
 
 use crate::common::grpc_server::{GrpcServer, grpc_server};
 use crate::grpc_run::{item, run_grpc, tree};
-use crate::script_support::{limited, on, script};
+use crate::oauth2_support::{TOKEN, client_credentials, on_grant, settings, token_response};
+use crate::script_support::{folder, limited, on, script, tests};
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GrpcTarget, Outcome,
     PlanOptions, RequestResult, RunError, RunOptions, RunReport, ScriptOptions, ScriptPhase,
-    VarContext, run,
+    TokenCache, VarContext, run,
 };
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use wiremock::MockServer;
 
 const UNARY: &str = "/echo.Echo/Unary";
 const HI: &str = "{\"text\":\"hi\"}";
@@ -290,4 +293,214 @@ async fn a_secret_the_start_hook_reads_is_hidden_at_both_checks() {
         "{hidden:?}"
     );
     assert!(r.hidden_values().iter().any(|v| v == SECRET));
+}
+
+const END_OK: &str = "const r = bru.grpc.response;
+test('status', () => expect(r.statusCode).to.equal(0));
+test('got', () => expect(r.messages.get(0).data.text).to.equal('hi'));
+test('head', () => expect(r.metadata.get('x-head')).to.equal('h'));
+test('sent', () => expect(bru.grpc.request.messages.count()).to.equal(1));
+test('type', () => expect(bru.grpc.request.methodType).to.equal('unary'));
+console.log('ended');";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_call_end_and_tests_see_the_call() {
+    let s = grpc_server().await;
+    let scripts = [
+        ("grpc:after-call-end", END_OK),
+        (
+            "tests",
+            "test('t', () => expect(bru.grpc.response.statusText).to.equal(''));",
+        ),
+    ];
+    let r = one(&s, HI, &scripts, on()).await;
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    let want: Vec<String> = ["status", "got", "head", "sent", "type"]
+        .iter()
+        .map(|n| format!("after-call-end {n}: pass"))
+        .chain(["tests t: pass".to_owned()])
+        .collect();
+    assert_eq!(tests(&r), want);
+    assert_eq!(r.console.len(), 1);
+    assert_eq!(r.console[0].phase, ScriptPhase::AfterCallEnd);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_call_end_and_tests_see_a_not_found_reply() {
+    let s = grpc_server().await;
+    let code = "const r = bru.grpc.response;
+test('status', () => expect(r.statusCode).to.equal(5));
+test('text', () => expect(r.statusText).to.equal('no such thing'));
+test('trailer', () => expect(r.trailers.get('x-why')).to.equal('gone'));
+test('none', () => expect(r.messages.count()).to.equal(0));";
+    let r = one(
+        &s,
+        "{\"text\":\"fail\"}",
+        &[("grpc:after-call-end", code)],
+        on(),
+    )
+    .await;
+    let want: Vec<String> = ["status", "text", "trailer", "none"]
+        .iter()
+        .map(|n| format!("after-call-end {n}: pass"))
+        .collect();
+    assert_eq!(tests(&r), want);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_variable_after_call_end_sets_reaches_the_next_item() {
+    let s = grpc_server().await;
+    let set = "bru.setVar('got', bru.grpc.response.messages.get(0).data.text);";
+    let check =
+        "test('read', () => expect(bru.grpc.response.messages.get(0).data.text).to.equal('hi'));";
+    let dir = tree(&[
+        (
+            "a.yml",
+            item(
+                "a",
+                1,
+                &s.url(false),
+                UNARY,
+                &[HI],
+                &hooked(&[("grpc:after-call-end", set)]),
+            ),
+        ),
+        (
+            "b.yml",
+            item(
+                "b",
+                2,
+                &s.url(false),
+                UNARY,
+                &["{\"text\":\"{{got}}\"}"],
+                &hooked(&[("grpc:after-call-end", check)]),
+            ),
+        ),
+    ]);
+    let report = run_grpc(dir.path(), on(), ExecOptions::new(), CancelHandle::new()).await;
+    assert_eq!(tests(&report.results[1]), ["after-call-end read: pass"]);
+}
+
+// The folder holds every kind a gRPC item runs, so only exclusion keeps them all from running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn folder_scripts_never_run_on_a_grpc_item() {
+    let s = grpc_server().await;
+    let scripts = [
+        script("grpc:before-call-start", "throw new Error('folder start');"),
+        script("grpc:after-call-end", "test('folder end', () => {});"),
+        script(
+            "tests",
+            "test('folder', () => expect(res.status).to.equal(200));",
+        ),
+    ]
+    .concat();
+    let dir = tree(&[
+        ("f/folder.yml", folder(&scripts)),
+        ("f/g.yml", item("g", 1, &s.url(false), UNARY, &[HI], "")),
+    ]);
+    let report = run_grpc(dir.path(), on(), ExecOptions::new(), CancelHandle::new()).await;
+    let r = &report.results[0];
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    assert!(r.tests.is_empty(), "{:?}", tests(r));
+    assert!(!s.seen.all().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_scripts_off_no_hook_runs_and_no_entry_is_recorded() {
+    let s = grpc_server().await;
+    let scripts = [
+        ("grpc:before-call-start", "throw new Error('no');"),
+        ("tests", "test('t', () => {});"),
+    ];
+    let r = one(&s, HI, &scripts, RunOptions::new()).await;
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    assert!(r.tests.is_empty() && r.console.is_empty());
+    assert!(!s.seen.all().is_empty());
+}
+
+// As on HTTP, a throw after the send becomes a script-error entry and the later phase still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_throw_after_the_call_is_recorded_and_tests_still_run() {
+    let s = grpc_server().await;
+    let scripts = [
+        ("grpc:after-call-end", "throw new Error('end broke');"),
+        (
+            "tests",
+            "test('t', () => {});\nthrow new Error('tests broke');",
+        ),
+    ];
+    let r = one(&s, HI, &scripts, on()).await;
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let got = tests(&r);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(
+        got[0].starts_with("after-call-end After-call-end hook error: fail")
+            && got[0].contains("end broke"),
+        "{got:?}"
+    );
+    assert_eq!(got[1], "tests t: pass");
+    assert!(
+        got[2].starts_with("tests Test script error: fail") && got[2].contains("tests broke"),
+        "{got:?}"
+    );
+    assert_eq!(r.tests.iter().filter(|t| t.script_error).count(), 2);
+    let phases: Vec<ScriptPhase> = r.console.iter().map(|c| c.phase).collect();
+    assert_eq!(phases, [ScriptPhase::AfterCallEnd, ScriptPhase::Tests]);
+}
+
+// A fresh token re-resolves the target, which must keep the metadata the hook wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fetched_token_and_hook_metadata_both_reach_the_server() {
+    let provider = MockServer::start().await;
+    on_grant(
+        &provider,
+        "client_credentials",
+        token_response(json!({})),
+        1,
+    )
+    .await;
+    let s = grpc_server().await;
+    let auth = client_credentials(&provider.uri(), &settings(true, true));
+    let code = "bru.grpc.request.metadata.upsert('x-added', 'v1');";
+    let dir = tree(&[(
+        "g.yml",
+        item(
+            "g",
+            1,
+            &s.url(false),
+            UNARY,
+            &[HI],
+            &format!(
+                "  auth:\n{auth}{}",
+                hooked(&[("grpc:before-call-start", code)])
+            ),
+        ),
+    )]);
+    let ctx = ContextOptions::new().oauth2_tokens(TokenCache::in_memory());
+    let report = run_with(dir.path(), on(), ctx, CancelHandle::new()).await;
+    let r = &report.results[0];
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    let seen = s.seen.all();
+    assert!(!seen.is_empty());
+    for h in &seen {
+        assert_eq!(h["authorization"], format!("Bearer {TOKEN}").as_str());
+        assert_eq!(h["x-added"], "v1");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_metadata_value_with_a_line_break_is_refused_at_send() {
+    for value in ["a\\nb", "a\\rb"] {
+        let s = grpc_server().await;
+        let code = format!("bru.grpc.request.metadata.upsert('x-bad', '{value}');");
+        let r = one(&s, HI, &[("grpc:before-call-start", code.as_str())], on()).await;
+        assert_eq!(r.outcome, Outcome::Errored, "{value}");
+        // The hook itself accepts the value; the send is what refuses it.
+        assert!(
+            !matches!(r.error, Some(RunError::Script { .. }) | None),
+            "{:?}",
+            r.error
+        );
+        assert!(s.seen.all().is_empty(), "{value}");
+    }
 }
