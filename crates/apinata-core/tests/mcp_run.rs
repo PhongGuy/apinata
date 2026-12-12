@@ -411,3 +411,43 @@ async fn a_bail_closes_the_items_session_before_the_next_row() {
     assert_eq!(rows(&report), ["s#0:Failed", "s#1:Skipped"]);
     assert_eq!(*seen.lock().expect("lock"), Some(false));
 }
+
+#[tokio::test]
+async fn a_stdio_connect_reports_a_weak_session_before_its_first_row_ends() {
+    use std::sync::{Mutex, Weak};
+
+    use apinata_core::{Collection, Executor, McpSession, RunEvent, VarContext, run};
+
+    use crate::common::{ROOT, bounded, write_tree};
+
+    let (_spot, log, opts) = consenting();
+    let block = stdio_block("serve", &[(STARTS, &log.to_string_lossy())]);
+    let s = mcp_yaml("s", 1, &block, &[SUM, SUM], "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("s.yml", &s)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let plan = PlanOptions::new().mcp(McpPlan::new().stdio(true));
+    let plan = c.plan_with(dir.path(), &plan).expect("plans");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let exec = Arc::new(Executor::new(ExecOptions::new()).expect("executor"));
+    let order: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept: Arc<Mutex<Vec<Weak<McpSession>>>> = Arc::default();
+    let (o, k) = (Arc::clone(&order), Arc::clone(&kept));
+    let on_event = Box::new(move |event: RunEvent| match event {
+        RunEvent::McpStarted { index, session, .. } => {
+            o.lock()
+                .unwrap()
+                .push(format!("mcp{index}:{}", session.upgrade().is_some()));
+            k.lock().unwrap().push(session);
+        }
+        RunEvent::RequestFinished { index, .. } => o.lock().unwrap().push(format!("done{index}")),
+        _ => {}
+    });
+    let report = bounded(run(plan, ctx, exec, opts, CancelHandle::new(), on_event)).await;
+    assert_eq!(rows(&report), ["s#0:Passed", "s#1:Passed"]);
+    assert_eq!(*order.lock().unwrap(), ["mcp0:true", "done0", "done1"]);
+    let kept = kept.lock().unwrap();
+    assert!(
+        kept[0].upgrade().is_none(),
+        "the walk held the only strong reference"
+    );
+}

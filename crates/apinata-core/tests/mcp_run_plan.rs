@@ -1,7 +1,7 @@
 //! Planning MCP items: one member per saved call, and why the others are skipped.
 
 use apinata_core::{
-    Collection, ContextOptions, McpPlan, PlanOptions, RunPlan, TagFilter, VarContext,
+    Collection, ContextOptions, ItemPath, McpPlan, PlanOptions, RunPlan, TagFilter, VarContext,
 };
 use tempfile::TempDir;
 
@@ -158,4 +158,21 @@ fn a_parallel_plan_of_only_mcp_items_has_nothing_to_run() {
         message.contains("a.yml (skipped: MCP requests run only in sequential runs)"),
         "{message}"
     );
+}
+
+#[test]
+fn calls_pair_each_member_with_its_saved_call() {
+    let a = http("a", 1, TWO, "");
+    let (_d, plan, _) = planned(&[("a.yml", &a), ("h.yml", &get("h", 2))], &kept());
+    assert_eq!(plan.calls().collect::<Vec<_>>(), [Some(0), Some(1), None]);
+}
+
+#[test]
+fn skip_items_drops_every_member_and_notes_the_item_once() {
+    let a = http("a", 1, TWO, "");
+    let (_d, plan, _) = planned(&[("a.yml", &a), ("h.yml", &get("h", 2))], &kept());
+    let a_path = ItemPath::new("a.yml").expect("path");
+    let plan = plan.skip_items(&[a_path], "it runs a local command you did not allow");
+    assert_eq!(items(&plan), ["h.yml"]);
+    assert_eq!(skips(&plan), ["it runs a local command you did not allow"]);
 }

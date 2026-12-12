@@ -1186,8 +1186,12 @@ impl RunnerModel {
     // appended; a re-run takes over the earlier row with the same request and data row.
     fn place(&mut self, fresh: Vec<RunRow>) {
         let rerun = self.rerun_of.is_some();
-        let earlier: Vec<_> = self.rows.iter().map(|r| (&r.path, r.iteration)).collect();
-        let again: Vec<_> = fresh.iter().map(|r| (&r.path, r.iteration)).collect();
+        let earlier: Vec<_> = self
+            .rows
+            .iter()
+            .map(|r| (&r.path, r.iteration, None))
+            .collect();
+        let again: Vec<_> = fresh.iter().map(|r| (&r.path, r.iteration, None)).collect();
         let found = rerun_slots(&earlier, &again);
         for (row, slot) in fresh.into_iter().zip(found) {
             let row = RunRow { rerun, ..row };

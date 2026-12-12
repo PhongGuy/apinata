@@ -51,7 +51,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// An owned snapshot of what a run sends: the selected requests in run order, the load errors
@@ -271,6 +271,29 @@ impl RunPlan {
     /// The selected requests in run order.
     pub fn requests(&self) -> impl Iterator<Item = &RequestFile> {
         self.requests.iter().map(|(_, request, _, _)| request)
+    }
+
+    /// Each member's saved-call index, paired one to one with `items()`; `None` for non-MCP.
+    pub fn calls(&self) -> impl Iterator<Item = Option<usize>> + '_ {
+        self.requests.iter().map(|(_, _, _, call)| *call)
+    }
+
+    /// Without every member of `items`, each item added once to `skipped_files` with `note`.
+    pub fn skip_items(mut self, items: &[ItemPath], note: &str) -> RunPlan {
+        let (gone, kept) = std::mem::take(&mut self.requests)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(path, ..)| items.contains(path));
+        self.requests = kept;
+        // One note per item, on its first member, so several saved calls do not repeat it.
+        let mut noted: Vec<&ItemPath> = Vec::new();
+        for (path, request, ..) in &gone {
+            if !noted.contains(&path) {
+                noted.push(path);
+                self.skipped_files
+                    .push(FileError::new(request.path(), note));
+            }
+        }
+        self
     }
 
     /// The selected requests' item paths in run order, paired one to one with `requests`.
@@ -1355,12 +1378,12 @@ impl RunReport {
         let earlier: Vec<_> = self
             .results
             .iter()
-            .map(|r| (&r.path, r.iteration))
+            .map(|r| (&r.path, r.iteration, r.mcp.as_ref().map(|m| m.index)))
             .collect();
         let again: Vec<_> = rerun
             .results
             .iter()
-            .map(|r| (&r.path, r.iteration))
+            .map(|r| (&r.path, r.iteration, r.mcp.as_ref().map(|m| m.index)))
             .collect();
         let slots = rerun_slots(&earlier, &again);
         let mut merged = Vec::new();
@@ -1391,8 +1414,8 @@ impl RunReport {
 /// place of: the next unclaimed earlier entry with the same path and data row, so a request run
 /// several times is matched in order. `None` when no earlier entry is left to match.
 pub fn rerun_slots(
-    earlier: &[(&ItemPath, Option<usize>)],
-    rerun: &[(&ItemPath, Option<usize>)],
+    earlier: &[(&ItemPath, Option<usize>, Option<usize>)],
+    rerun: &[(&ItemPath, Option<usize>, Option<usize>)],
 ) -> Vec<Option<usize>> {
     let mut claimed = vec![false; earlier.len()];
     rerun
@@ -1409,6 +1432,13 @@ pub fn rerun_slots(
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum RunEvent {
+    /// A stdio MCP item's session connected, before its first call's row ends.
+    McpStarted {
+        /// The position of the row that opened the session, in run order within the iteration.
+        index: usize,
+        /// The session; the run owns it, so it dies when the item's calls end.
+        session: Weak<McpSession>,
+    },
     /// The run began with `total` requests.
     Started {
         /// The number of planned requests.
@@ -1715,6 +1745,7 @@ impl Walk {
                 self.sent_any = true;
                 let mut result = if let Some(call) = *call {
                     let send = McpSend {
+                        index,
                         path,
                         request,
                         call,
@@ -1723,6 +1754,7 @@ impl Walk {
                         opts,
                         cancel,
                         root: &plan.root,
+                        on_event: &mut *on_event,
                     };
                     Box::pin(send_mcp(send, &mut slot)).await
                 } else if request.kind() == RequestKind::Grpc {
@@ -2234,7 +2266,7 @@ struct McpSlot {
 
 /// A connected session and the names of the tools it listed.
 struct McpLive {
-    session: McpSession,
+    session: Arc<McpSession>,
     tools: Vec<String>,
 }
 
@@ -2258,6 +2290,7 @@ impl McpSlot {
 
 /// What one MCP call of a run works from.
 struct McpSend<'a> {
+    index: usize,
     path: &'a ItemPath,
     request: &'a RequestFile,
     call: usize,
@@ -2266,6 +2299,7 @@ struct McpSend<'a> {
     opts: &'a RunOptions,
     cancel: &'a CancelHandle,
     root: &'a Path,
+    on_event: &'a mut (dyn FnMut(RunEvent) + Send),
 }
 
 /// The summary a row of saved call `call` starts from: its title and tool, nothing run yet.
@@ -2295,6 +2329,7 @@ fn mcp_error(e: &McpError) -> RunError {
 /// finds the session dead makes its error the slot's setup error, so nothing reconnects.
 async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResult {
     let McpSend {
+        index,
         path,
         request,
         call,
@@ -2303,6 +2338,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         opts,
         cancel,
         root,
+        on_event,
     } = send;
     let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
     // The item's own before-request script has no request to run before, so say so on each row.
@@ -2336,7 +2372,16 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
     'row: {
         if slot.is_none() {
             // Boxed, as the call below is, so the session futures never sit on the walk stack.
-            let setup = Box::pin(setup_mcp(request, ctx, exec, opts, cancel, root));
+            let mut started = |session| on_event(RunEvent::McpStarted { index, session });
+            let setup = Box::pin(setup_mcp(
+                request,
+                ctx,
+                exec,
+                opts,
+                cancel,
+                root,
+                &mut started,
+            ));
             let Some((hidden, setup)) = setup.await else {
                 cancelled(&mut result);
                 break 'row;
@@ -2479,6 +2524,7 @@ async fn setup_mcp(
     opts: &RunOptions,
     cancel: &CancelHandle,
     root: &Path,
+    started: &mut (dyn FnMut(Weak<McpSession>) + Send),
 ) -> Option<(Vec<String>, Result<McpLive, RunError>)> {
     let target = match prepare_mcp(request, ctx, root) {
         Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
@@ -2496,9 +2542,13 @@ async fn setup_mcp(
         .run(Box::pin(exec.connect_mcp(&target, options)))
         .await?
     {
-        Ok(session) => session,
+        Ok(session) => Arc::new(session),
         Err(e) => return Some((hidden, Err(mcp_error(&e)))),
     };
+    // A launched child can outlive the run, so the app gets a handle that cannot keep it alive.
+    if target.launch().is_some() {
+        started(Arc::downgrade(&session));
+    }
     if !session.server_info().offers.tools {
         let live = McpLive {
             session,
