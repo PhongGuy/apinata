@@ -334,9 +334,10 @@ async fn a_secret_argument_the_tool_echoes_is_masked_in_the_json_row_and_console
             "console.log(bru.mcp.response.result.content[0].text)"
         )])
     );
-    let calls = [("echo", "add", r#"{"a": {{n}}, "b": 0}"#)];
+    let calls = [("echo", "add", r#"{"a": {{process.env.N}}, "b": 0}"#)];
     let m = mcp_yaml("m", 1, &http_block(&server.url), &calls, &top);
-    let ctx = ContextOptions::new().sensitive_env_var("n", "918273645");
+    // The process environment, not a sensitive env var, so only the call's own hidden values mask it.
+    let ctx = ContextOptions::new().process_env([("N", "918273645")]);
     let plan = PlanOptions::new().mcp(McpPlan::new());
     let report = run_items(
         &[("m.yml", m)],

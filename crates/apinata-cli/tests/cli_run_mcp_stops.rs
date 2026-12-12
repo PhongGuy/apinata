@@ -58,7 +58,11 @@ fn stop_mid_call(signal: &str) {
     );
     let server = pid_in(&marker);
     // The hanging call has reached the server once it writes its pid; `pid_in` waits at most 20 s.
-    assert_eq!(pid_in(&hanging), server);
+    assert_eq!(
+        pid_in(&hanging),
+        server,
+        "the hanging call never reached the server"
+    );
     send(&child, signal);
     let status = exited(&mut child);
     let mut out = String::new();
