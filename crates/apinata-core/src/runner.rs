@@ -2443,8 +2443,8 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
     result
 }
 
-/// Runs a returned call's after-response and tests phases around its assertions and decides
-/// the row by them and `is_error`; a cancel during a phase cancels the row instead.
+/// Runs a returned call's after-response and tests phases, both able to read its assertions,
+/// and decides the row by them and `is_error`; a cancel during a phase cancels the row instead.
 async fn mcp_phases(
     result: &mut RequestResult,
     record: &mut Record,
@@ -2454,11 +2454,13 @@ async fn mcp_phases(
     cancel: &CancelHandle,
 ) {
     if let Some(state) = state {
+        // A call's assertions read its answer, not anything a script sets, so they are settled
+        // before the after-response script runs.
+        let _ = state.assertions.set(result.assertions.clone());
         let phase = ScriptPhase::PostResponse;
         if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
             return cancelled(result);
         }
-        let _ = state.assertions.set(result.assertions.clone());
         let phase = ScriptPhase::Tests;
         if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
             return cancelled(result);

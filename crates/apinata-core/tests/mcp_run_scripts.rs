@@ -178,6 +178,27 @@ test('asserted', () => expect(a.results.length).to.equal(1));";
 }
 
 #[tokio::test]
+async fn the_after_response_script_reads_the_calls_assertion_results() {
+    let server = mcp_server(McpScript::default()).await;
+    let top = format!(
+        "{}  assertions:\n    - expression: res.body.isError\n      operator: eq\n      value: \"false\"\n",
+        scripts(&[
+            (
+                "after-response",
+                "const a = await bru.getAssertionResults(); bru.setVar('seen', a.results.length)",
+            ),
+            (
+                "tests",
+                "test('seen', () => expect(bru.getVar('seen')).to.equal(1))",
+            ),
+        ])
+    );
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM], &top);
+    let report = go(&[("m.yml", m)], on()).await;
+    assert_eq!(tests(&report.results[0]), ["tests seen: pass"]);
+}
+
+#[tokio::test]
 async fn a_variable_set_after_one_call_reaches_the_next_calls_arguments() {
     let server = mcp_server(McpScript::default()).await;
     let top = scripts(&[
