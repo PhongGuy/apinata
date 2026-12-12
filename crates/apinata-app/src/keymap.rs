@@ -19,6 +19,7 @@ use crate::changes_dialog::{CommitChanges, MESSAGE_CONTEXT};
 use crate::commands::registry;
 use crate::graphql_section::GRAPHQL_QUERY_CONTEXT;
 use crate::list_keys::{KEY_CONTEXT as KEY_LIST, ListBack, ListDown, ListOpen, ListUp};
+use crate::palette::{RECENT_PICKER_CONTEXT, RemoveSelectedRecent};
 use crate::preferences::{
     ClearPreferencesSearch, FocusPreferencesSearch, KEY_CONTEXT as PREFERENCES,
 };
@@ -211,6 +212,13 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
             secondary!("enter"),
             CommitChanges,
             Some(format!("{MESSAGE_CONTEXT} > Input").as_str()),
+        ),
+        // Shift+Delete in the recent picker's query removes the highlighted row; bound on the
+        // input itself, since the kit input binds the chord to Delete and a deeper match wins.
+        KeyBinding::new(
+            "shift-delete",
+            RemoveSelectedRecent,
+            Some(format!("{RECENT_PICKER_CONTEXT} > Input").as_str()),
         ),
         // A focused footer button or checkbox takes Enter natively, outranking the dialog's
         // `enter -> Confirm`, which would otherwise answer the default instead.

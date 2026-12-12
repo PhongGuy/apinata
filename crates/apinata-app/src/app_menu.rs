@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::commands::registry;
-use crate::palette::OpenRecentCollection;
+use crate::palette::{ClearRecentCollections, OpenRecent, OpenRecentCollection};
 use crate::stand_in::StandIn;
 
 const MENU_GROUPS: [&[&str]; 5] = [
@@ -243,11 +243,23 @@ pub fn app_menu(
                         }
                         (Row::Recent(_), None) => {
                             let recent = recent.clone();
+                            // The recents come first; the full picker, where rows can be
+                            // removed, and clearing follow a separator.
                             menu.submenu(label, window, cx, move |sub, _, _| {
-                                recent.iter().fold(sub, |sub, (label, root)| {
-                                    let root = root.clone();
-                                    sub.menu(label.clone(), Box::new(OpenRecentCollection { root }))
-                                })
+                                (recent.iter())
+                                    .fold(sub, |sub, (label, root)| {
+                                        let root = root.clone();
+                                        sub.menu(
+                                            label.clone(),
+                                            Box::new(OpenRecentCollection { root }),
+                                        )
+                                    })
+                                    .separator()
+                                    .menu(MORE_RECENTS, Box::new(OpenRecent))
+                                    .menu(
+                                        crate::commands::label("collection.clear_recent"),
+                                        Box::new(ClearRecentCollections),
+                                    )
                             })
                         }
                     };
@@ -265,6 +277,9 @@ pub fn app_menu(
 
 /// The label of the submenu that lists the recent collections not open.
 pub const RECENT_MENU: &str = "Open recent";
+
+/// The Open recent submenu's row that opens the full recent picker.
+pub const MORE_RECENTS: &str = "More…";
 
 /// Why the Open recent row is greyed out.
 pub const NO_RECENTS: &str = "No recent collections";

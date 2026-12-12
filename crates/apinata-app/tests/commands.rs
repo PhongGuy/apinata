@@ -21,6 +21,7 @@ const CHORD: &str = if cfg!(target_os = "macos") {
 const IDS: &[&str] = &[
     "collection.open",
     "collection.open_recent",
+    "collection.clear_recent",
     "collection.close",
     "collection.collapse_all",
     "collection.expand_all",
@@ -439,6 +440,11 @@ fn today() -> Vec<Triple> {
         ("shift-up".into(), "sidebar::ExtendUp", "Sidebar > Tree"),
         ("shift-down".into(), "sidebar::ExtendDown", "Sidebar > Tree"),
         ("delete".into(), "sidebar::DeleteSelected", "Sidebar > Tree"),
+        (
+            "shift-delete".into(),
+            "apinata::RemoveSelectedRecent",
+            "RecentPicker > Input",
+        ),
         (
             "backspace".into(),
             "sidebar::DeleteSelected",

@@ -65,8 +65,8 @@ use crate::keymap::{
 };
 use crate::mock_server::{MOCK_TIP, MockState};
 use crate::palette::{
-    GoToRequest, OpenCommandPalette, OpenRecent, OpenRecentCollection, OpenRequest, RecentEntry,
-    SwitchTab,
+    ClearRecentCollections, FOLDER_NOT_FOUND, GoToRequest, OpenCommandPalette, OpenRecent,
+    OpenRecentCollection, OpenRequest, RecentEntry, RemoveRecent, SwitchTab,
 };
 use crate::path_display;
 use crate::persisted::{Persisted, SaveFailed};
@@ -250,6 +250,8 @@ pub struct Shell {
     pub(crate) legacy_offers: crate::legacy_convert::Offers,
     // Resolved recent-collection labels; render never reads opencollection.yml itself.
     recent_names: std::collections::HashMap<PathBuf, SharedString>,
+    // Recents whose folder was gone when last checked; render never checks the disk itself.
+    recent_missing: std::collections::HashSet<PathBuf>,
     title: Slot<Shell, TitleInputs>,
     status: Slot<Shell, StatusInputs>,
     _subscriptions: Vec<Subscription>,
@@ -621,6 +623,7 @@ impl Shell {
             scroll_pending: Rc::default(),
             legacy_offers: Default::default(),
             recent_names: Default::default(),
+            recent_missing: Default::default(),
             title: Slot::new(cx.weak_entity(), ShellPart::Title, false, cx),
             status: Slot::new(cx.weak_entity(), ShellPart::Status, false, cx),
             _subscriptions: subscriptions,
@@ -1603,10 +1606,50 @@ impl Shell {
     /// looks names up, so this is the one place they come off the disk.
     pub fn refresh_recent_names(&mut self, cx: &mut Context<Self>) {
         let recent = self.session(cx).read(cx).get().recent.clone();
-        self.recent_names = (recent.into_iter())
-            .map(|root| (root.clone(), collection_label(&root)))
+        self.recent_names = (recent.iter())
+            .map(|root| (root.clone(), collection_label(root)))
             .collect();
+        self.recent_missing = recent.into_iter().filter(|r| !r.is_dir()).collect();
         cx.notify();
+    }
+
+    // Re-checks which recent folders are gone, at most the list's ten, for the views that
+    // mark them.
+    fn check_recent_folders(&mut self, cx: &App) {
+        let recent = self.session(cx).read(cx).get().recent.clone();
+        self.recent_missing = recent.into_iter().filter(|r| !r.is_dir()).collect();
+    }
+
+    /// Drops `root` from the recent collections; an open collection stays open.
+    pub fn remove_recent(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let session = self.session(cx);
+        session.update(cx, |p, cx| {
+            p.update(cx, |s| {
+                s.forget(root);
+            })
+        });
+        // A later reopen lists it afresh, so its name and folder are read again then.
+        self.recent_missing.remove(root);
+        self.recent_names.remove(root);
+        cx.notify();
+    }
+
+    // Clearing cannot be undone, so it asks first with Cancel as the default.
+    fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = crate::confirm::clear_recents_ask();
+        let answer = crate::confirm::ask(ask, window, cx);
+        cx.spawn(async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                let _ = this.update(cx, |sh, cx| {
+                    let session = sh.session(cx);
+                    session.update(cx, |p, cx| p.update(cx, |s| s.recent.clear()));
+                    sh.recent_missing.clear();
+                    sh.recent_names.clear();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     // Reads the names of recents not cached yet, so a collection that just entered the list
@@ -1614,8 +1657,14 @@ impl Shell {
     fn cache_missing_recent_names(&mut self, cx: &Context<Self>) {
         let recent = self.session(cx).read(cx).get().recent.clone();
         for root in recent {
-            let label = || collection_label(&root);
-            self.recent_names.entry(root.clone()).or_insert_with(label);
+            if self.recent_names.contains_key(&root) {
+                continue;
+            }
+            if !root.is_dir() {
+                self.recent_missing.insert(root.clone());
+            }
+            let label = collection_label(&root);
+            self.recent_names.insert(root, label);
         }
     }
 
@@ -1659,6 +1708,8 @@ impl Shell {
                         .title("Could not open collection")
                         .description(text.clone())
                 });
+                // A recent that failed to open may have lost its folder since the last check.
+                self.check_recent_folders(cx);
                 cx.notify();
             }
             WorkspaceEvent::LegacyFormat { root } => {
@@ -1819,6 +1870,7 @@ impl Shell {
     fn recent_picker_entries(&self, cx: &App) -> Vec<RecentEntry> {
         (self.hinted_recents(cx).into_iter())
             .map(|(root, name, hint)| RecentEntry {
+                missing: self.recent_missing.contains(&root),
                 root,
                 name: name.to_string(),
                 hint,
@@ -1857,6 +1909,7 @@ impl Shell {
         // Each row is a ghost button two lines tall, so Tab reaches it and Enter opens it.
         let rows = recents.into_iter().enumerate().map(|(ix, root)| {
             let name = self.recent_name(&root);
+            let missing = self.recent_missing.contains(&root);
             let full = root.display().to_string();
             let path = path_display::fitted(&root, self.home.as_deref(), room, window);
             let cut = path_display::is_shortened(&root, self.home.as_deref(), &path);
@@ -1868,6 +1921,7 @@ impl Shell {
                     div()
                         .id(("recent-name", ix))
                         .test_support()
+                        .when(missing, |d| d.aria_description(FOLDER_NOT_FOUND))
                         .max_w_full()
                         .truncate()
                         .child(name.clone()),
@@ -1886,19 +1940,41 @@ impl Shell {
                             d.tooltip(ui::text_tooltip("recent-path-tooltip", full))
                         })
                         .child(path),
-                );
+                )
+                .when(missing, |lines| {
+                    lines.child(
+                        div()
+                            .id(("recent-missing", ix))
+                            .test_support()
+                            .aria_label(FOLDER_NOT_FOUND)
+                            .text_size(style::TEXT_SMALL)
+                            .text_color(muted)
+                            .child(FOLDER_NOT_FOUND),
+                    )
+                });
+            let remove_label = format!("Remove {name} from recent");
+            // Symmetric room for the remove button keeps the text centred and clear of it.
             let button = Button::new(("recent", ix))
                 .solid_ring(cx)
                 .ghost()
                 .w_full()
                 .h_auto()
-                .px(style::SPACE_2)
+                .px(style::RECENT_REMOVE_ROOM)
                 .py(style::SPACE_1)
                 .accessibility_label(name)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.open(root.clone(), window, cx)),
-                )
+                .on_click({
+                    let root = root.clone();
+                    cx.listener(move |this, _, window, cx| this.open(root.clone(), window, cx))
+                })
                 .child(lines);
+            // After its row in the Tab order, laid over the row's right edge.
+            let remove_id = ("recent-remove", ix);
+            let remove = ui::icon_button(remove_id, IconName::Close, &remove_label, None, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // The row's open button lies under this one and must not take the click.
+                    cx.stop_propagation();
+                    this.remove_recent(&root, cx);
+                }));
             // The tab key that opens the row hangs off its right edge, as the actions' keys do,
             // so rows with and without one stay the same width.
             let hint = (ix < RECENT_KEYS)
@@ -1908,6 +1984,16 @@ impl Shell {
                 .relative()
                 .w_full()
                 .child(button)
+                .child(
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h_full()
+                        .w(style::RECENT_REMOVE_ROOM)
+                        .justify_center()
+                        .child(remove),
+                )
                 .children(hint.map(|kbd| {
                     h_flex()
                         .id(("recent-kbd", ix))
@@ -1943,8 +2029,9 @@ impl Shell {
     // What the tab-area pane shows while no collection is open: the icon, the open and import
     // actions and the recent collections.
     fn no_collection(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The demo is offered until a recent collection still exists on disk.
-        let offer_demo = !self.closed_recents(cx).iter().any(|p| p.is_dir());
+        // The demo is offered until a recent collection exists on disk, as last checked.
+        let recents = self.closed_recents(cx);
+        let offer_demo = recents.iter().all(|p| self.recent_missing.contains(p));
         let mut actions: Vec<(&str, &dyn Action)> = vec![
             (commands::label("collection.new_request"), &NewRequest),
             (commands::label("collection.open"), &OpenCollection),
@@ -3568,9 +3655,19 @@ impl Render for Shell {
                 crate::palette::open_tab_switcher(focus, open, closed, ws, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRecent, window, cx| {
+                this.check_recent_folders(cx);
                 let entries = this.recent_picker_entries(cx);
                 let (focus, home) = (this.focus.clone(), this.home.clone());
-                crate::palette::open_recent_picker(focus, entries, home, window, cx)
+                let shell = cx.weak_entity();
+                let on_remove: crate::palette::OnRemoveRecent =
+                    Rc::new(move |root: &Path, _: &mut Window, cx: &mut App| {
+                        let _ = shell.update(cx, |sh, cx| sh.remove_recent(root, cx));
+                    });
+                crate::palette::open_recent_picker(focus, entries, home, on_remove, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &RemoveRecent, _, cx| this.remove_recent(&a.root, cx)))
+            .on_action(cx.listener(|this, _: &ClearRecentCollections, window, cx| {
+                this.clear_recents(window, cx)
             }))
             .on_action(cx.listener(|this, a: &OpenRecentCollection, window, cx| {
                 this.open(a.root.clone(), window, cx)

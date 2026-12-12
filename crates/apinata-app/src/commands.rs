@@ -26,7 +26,9 @@ use crate::keymap::{
     RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleOrientation,
     ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
-use crate::palette::{GoToRequest, OpenCommandPalette, OpenRecent, PaletteGroup, SwitchTab};
+use crate::palette::{
+    ClearRecentCollections, GoToRequest, OpenCommandPalette, OpenRecent, PaletteGroup, SwitchTab,
+};
 use crate::percent_codec::{PercentDecode, PercentEncode};
 use crate::preferences::{KEY_CONTEXT as PREFERENCES, OpenPreferences};
 use crate::renames_dialog::CheckSecretRenames;
@@ -283,6 +285,13 @@ pub fn registry() -> Vec<Command> {
             shell(OpenRecent),
             &["secondary-alt-o"],
         )),
+        command(
+            "collection.clear_recent",
+            "Clear recent collections",
+            Collection,
+            shell(ClearRecentCollections),
+            &[],
+        ),
         command(
             "collection.close",
             "Close collection",

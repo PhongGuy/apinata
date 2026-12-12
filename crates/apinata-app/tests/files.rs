@@ -124,6 +124,29 @@ fn remember_moves_a_root_to_the_front_and_caps_the_list() {
     );
 }
 
+// Forgetting drops a root from the recent list only; its tabs and environment stay for a reopen.
+#[test]
+fn forget_drops_a_recent_root_and_keeps_its_collection_state() {
+    let mut s = Session::default();
+    s.remember(&PathBuf::from("/c/a"));
+    s.remember(&PathBuf::from("/c/b"));
+    s.collections.insert(
+        "/c/a".into(),
+        CollectionSession {
+            environment: Some("dev".into()),
+            ..CollectionSession::default()
+        },
+    );
+    assert!(s.forget(std::path::Path::new("/c/a")));
+    assert_eq!(s.recent, [PathBuf::from("/c/b")]);
+    assert_eq!(
+        s.collections[&PathBuf::from("/c/a")].environment.as_deref(),
+        Some("dev")
+    );
+    assert!(!s.forget(std::path::Path::new("/c/missing")));
+    assert_eq!(s.recent, [PathBuf::from("/c/b")]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_non_utf8_root_is_not_remembered() {

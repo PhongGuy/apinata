@@ -720,7 +720,7 @@ fn the_collection_menu_says_what_each_postman_export_does_with_scripts(cx: &mut 
 
 #[gpui_kit::test]
 fn the_palette_says_what_each_postman_export_does_with_scripts(cx: &mut TestAppContext) {
-    use apinata_app::palette::{index_path, palette_items};
+    use apinata_app::palette::{Availability, index_path, palette_items_for};
     use apinata_app::shell::{ExportCollection, ExportCollectionPostmanKeepScripts};
     use gpui_kit::Action;
     use gpui_kit::test::TestWindowExt as _;
@@ -732,7 +732,12 @@ fn the_palette_says_what_each_postman_export_does_with_scripts(cx: &mut TestAppC
     cx.update_window(s.win, |_, w, cx| w.input("postman", cx))
         .unwrap();
     frame(cx, s.win);
-    let items = palette_items();
+    // The rows as this window lists them: its only recent collection is open, so Clear recent
+    // collections, which sits before the exports, is hidden.
+    let items = palette_items_for(Availability {
+        recents: false,
+        ..Availability::all()
+    });
     let labels = cx
         .update_window(s.win, |_, w, _| {
             [
