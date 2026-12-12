@@ -203,14 +203,10 @@ impl WrapBasis {
         if self.numbered {
             return self.columns(lines);
         }
-        let gutter = self.pad + EDITOR_BARE_GUTTER;
+        let gutter = self.pad + style::EDITOR_BARE_GUTTER;
         wrap_columns((self.room - gutter).max(Pixels::ZERO), self.advance)
     }
 }
-
-/// What the kit's code editor reserves left of the text with line numbers off: its 6 px gap
-/// and 18 px fold column.
-pub const EDITOR_BARE_GUTTER: Pixels = px(24.);
 
 /// Rows holding no more text than this are re-cut on the main thread; a few hundred kilobytes
 /// take well under a frame.

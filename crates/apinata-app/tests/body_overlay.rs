@@ -228,7 +228,7 @@ fn unwrapped_text_keeps_the_overlay_floating(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_overlay_estimate_reserves_the_editors_bare_gutter(cx: &mut TestAppContext) {
     use apinata_app::app::AppState;
-    use apinata_app::body_view::EDITOR_BARE_GUTTER;
+    use apinata_app::style::EDITOR_BARE_GUTTER;
     let s = send_once(cx, json(), "");
     let col = write_tree(&[("opencollection.yml", ROOT)]);
     let _app = started(cx, &col);
