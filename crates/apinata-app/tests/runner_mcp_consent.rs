@@ -196,7 +196,7 @@ fn a_line_changed_after_the_answer_errors_and_spawns_nothing(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn kill_all_ends_a_run_child_mid_run(cx: &mut TestAppContext) {
     let r = setup(cx, &[PID, PID], &[(STDIO_HOLD, "1")]);
-    let m = start(cx, &r, 5000);
+    let m = start(cx, &r, 20_000);
     wait_real(cx, |cx| asked(cx, &r));
     answer(cx, &r, RUN_ONCE);
     wait_real(cx, |_| pid(&r).is_some());
