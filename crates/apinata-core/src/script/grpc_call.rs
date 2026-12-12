@@ -12,6 +12,8 @@ use super::engine::Installer;
 use super::host::HostState;
 use crate::GrpcMethodType;
 use crate::context::VarContext;
+use crate::error::ResolveError;
+use crate::grpc::target::is_reserved;
 use crate::request::RequestFile;
 use crate::resolve::{PreparedRequest, prepare_unchecked};
 
@@ -161,6 +163,13 @@ fn write_metadata(call: &GrpcCall, op: &str, key: Option<&str>, value: &str) -> 
     if key.is_some_and(|k| k.contains(['\r', '\n'])) {
         return Err("a metadata name cannot hold a line break".to_owned());
     }
+    // A name the transport owns would be dropped or refused at the send, so the hook hears now.
+    if let ("upsert", Some(key)) = (op, key) {
+        let name = key.to_ascii_lowercase();
+        if is_reserved(&name) {
+            return Err(ResolveError::GrpcReservedMetadata { name }.to_string());
+        }
+    }
     match (op, key) {
         ("upsert", Some(key)) => prepared.upsert_header(key, value),
         ("remove", Some(key)) => prepared.remove_header(key),
@@ -308,6 +317,11 @@ mod tests {
             })
             .collect();
         (matches!(end, PhaseEnd::Ran), verdicts)
+    }
+
+    /// A context in which the fixture's call target resolves.
+    fn resolvable() -> ContextOptions {
+        (ContextOptions::new().env_var("va", "a")).env_var("host", "127.0.0.1")
     }
 
     pub(super) fn finish(fx: &Fx) {
@@ -481,7 +495,8 @@ fs.writeFileSync('out/w.txt', 'ok');
 let said = '';
 try { fs.writeFileSync('out/s.txt', 'x s3cr3t-value'); } catch (e) { said = e.message; }
 test('secret', () => expect(said).to.contain('refused'));";
-        let options = ContextOptions::new().sensitive_env_var("pw", "s3cr3t-value");
+        // The call target must resolve, since its hidden values join the secret set.
+        let options = resolvable().sensitive_env_var("pw", "s3cr3t-value");
         let fx = fx_with(&[("grpc:before-call-start", code)], options);
         std::fs::write(fx.dir.path().join("data.txt"), "d").expect("write");
         std::fs::create_dir(fx.dir.path().join("out")).expect("mkdir");
@@ -492,6 +507,29 @@ test('secret', () => expect(said).to.contain('refused'));";
         let written = std::fs::read_to_string(fx.dir.path().join("out/w.txt")).expect("read");
         assert_eq!(written, "ok");
         assert!(!fx.dir.path().join("out/s.txt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fs_refuses_a_literal_auth_value_the_hook_read() {
+        let code = "const token = bru.grpc.request.metadata.get('authorization');
+let said = '';
+try { require('fs').writeFileSync('out/t.txt', token); } catch (e) { said = e.message; }
+test('refused', () => expect(said).to.contain('holds a secret value'));";
+        let under = format!("{META}  auth:\n    type: bearer\n    token: Lit3ral-grpc-token-77\n");
+        let files = [
+            ("opencollection.yml", ROOT.to_owned()),
+            (
+                "g.yml",
+                item_with(&under, &[("grpc:before-call-start", code)]),
+            ),
+        ];
+        let fx = fx_tree(&files, "g.yml", resolvable());
+        std::fs::create_dir(fx.dir.path().join("out")).expect("mkdir");
+        let opts = (ScriptOptions::new().enabled(true)).files(ScriptFs::ReadWrite("out".into()));
+        let (ran, verdicts) = run_with(&fx, ScriptPhase::BeforeCallStart, &opts).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["refused"]));
+        assert!(!fx.dir.path().join("out/t.txt").exists());
     }
 
     /// The merged metadata templates the call will send, as the hooks left them.
@@ -563,6 +601,22 @@ test('threw', () => expect(said).to.not.equal(''));";
             run(&fx, ScriptPhase::BeforeCallStart).await.1,
             passes(&["threw"])
         );
+        assert_eq!(metadata(&fx), rows(&[("x-a", "{{va}}")]));
+    }
+
+    const RESERVED: &str = "const said = (key) => { try { bru.grpc.request.metadata.upsert(key, '1'); return ''; } catch (e) { return e.message; } };
+test('timeout', () => expect(said('Grpc-Timeout')).to.equal('`grpc-timeout` is reserved and cannot be set as gRPC metadata'));
+test('te', () => expect(said('te')).to.contain('reserved'));
+test('type', () => expect(said('content-type')).to.contain('reserved'));
+test('pseudo', () => expect(said(':path')).to.contain('reserved'));
+bru.grpc.request.metadata.remove('grpc-timeout');";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reserved_name_write_throws_in_the_hook() {
+        let fx = fx(&[("grpc:before-call-start", RESERVED)]);
+        let (ran, verdicts) = run(&fx, ScriptPhase::BeforeCallStart).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["timeout", "te", "type", "pseudo"]));
         assert_eq!(metadata(&fx), rows(&[("x-a", "{{va}}")]));
     }
 

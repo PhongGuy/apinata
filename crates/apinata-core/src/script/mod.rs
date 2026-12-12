@@ -99,6 +99,11 @@ impl ScriptPhase {
         }
     }
 
+    /// Whether the phase runs before anything is sent, so a failure there stops the send.
+    pub(crate) fn runs_before_send(self) -> bool {
+        matches!(self, ScriptPhase::PreRequest | ScriptPhase::BeforeCallStart)
+    }
+
     /// The `type` of this phase's entries in a file's `scripts` list.
     pub(crate) fn script_type(self) -> &'static str {
         match self {
@@ -454,7 +459,7 @@ pub(crate) struct Record {
 
 impl Record {
     /// Runs `phase`'s scripts for the send `state` describes and records what they produced.
-    /// A failure in a later phase becomes an entry; one in the pre-request phase is returned.
+    /// A failure in a later phase becomes an entry; one in a phase before the send is returned.
     pub(crate) async fn run(
         &mut self,
         state: &Arc<HostState>,
@@ -471,7 +476,7 @@ impl Record {
         // Fail closed: one unapproved segment keeps the whole phase from running, since later
         // segments may depend on what it would have set.
         if let Some(denied) = segments.iter().find(|s| !opts.allows(&s.code)) {
-            if phase == ScriptPhase::PreRequest {
+            if phase.runs_before_send() {
                 return PhaseEnd::Failed(format!(
                     "{} is not approved; approve it in the Apinata app",
                     denied.name()
@@ -521,7 +526,7 @@ impl Record {
         // A refused shared-state call fails the send whether or not the script caught it: the
         // pre-request phase stops it unsent, a later phase errors it at the end.
         if let Some(message) = state.take_parallel_refusal() {
-            if phase == ScriptPhase::PreRequest {
+            if phase.runs_before_send() {
                 return PhaseEnd::Failed(message);
             }
             self.parallel_refused.get_or_insert((phase, message));
@@ -541,7 +546,7 @@ impl Record {
                 Failure::Thrown { message }
                 | Failure::Unsupported { message }
                 | Failure::Limit { message },
-            ) if phase == ScriptPhase::PreRequest => PhaseEnd::Failed(message),
+            ) if phase.runs_before_send() => PhaseEnd::Failed(message),
             Some(Failure::Unsupported { message }) => {
                 let entry = TestOutcome::skipped(phase, label.to_owned(), &message);
                 self.tests.push(entry);

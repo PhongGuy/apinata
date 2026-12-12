@@ -14,6 +14,7 @@ use super::fs_rules::{check_write_folder, relative_path};
 use super::fs_scope::{Access, FsError, FsScope, MAX_FS_BYTES, Refused};
 use super::host::{HostState, PhaseLive};
 use super::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs, ScriptPhase};
+use crate::grpc::target::{prepare_grpc_connection, prepare_grpc_connection_edited};
 use crate::resolve::resolve_prepared;
 use crate::secret_names::{
     NamedSecret, bytes_hold_secret, context_secrets, derived_secrets, known_secrets,
@@ -325,7 +326,7 @@ fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsErro
 /// cached OAuth 2.0 token fields. Built per call, since scripts change the context.
 fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
     // A gRPC send is never prepared as HTTP, so its set is the context's secrets, the values
-    // scripts read and the context's secret values.
+    // scripts read, the call target's hidden values and the context's secret values.
     let mut secrets = match state.http() {
         Some(_) => known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?,
         None => context_secrets(&state.request, &state.ctx),
@@ -344,6 +345,15 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
         if let Some(response) = http.response.get() {
             values.extend_from_slice(response.derived_credentials());
         }
+    }
+    // A gRPC call also hides what its target carries as the hook left it, literal auth included.
+    if let Some(call) = state.grpc() {
+        let (file, ctx) = (&state.request, &state.ctx);
+        let target = match call.edited() {
+            Some(prepared) => prepare_grpc_connection_edited(file, ctx, prepared),
+            None => prepare_grpc_connection(file, ctx),
+        };
+        values.extend(target.map_err(|e| e.to_string())?.hidden_values());
     }
     values.extend(state.ctx.secret_values());
     values.retain(|v| !secrets.iter().any(|s| s.value() == v));

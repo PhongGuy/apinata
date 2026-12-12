@@ -11,7 +11,10 @@ use crate::execute::{ExecError, Executor, SendTag};
 use crate::grpc::event::grpc_status_name;
 use crate::grpc::session::{GrpcError, GrpcOptions, GrpcSession};
 use crate::grpc::source::{ProtobufConfig, SchemaSource};
-use crate::grpc::target::{GrpcTarget, prepare_grpc, prepare_grpc_connection};
+use crate::grpc::target::{
+    GrpcTarget, prepare_grpc, prepare_grpc_connection, prepare_grpc_connection_edited,
+    prepare_grpc_edited,
+};
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
@@ -1969,7 +1972,8 @@ async fn send_streaming_one(
 
 /// Calls a gRPC plan member with its saved messages, half-closes, and judges it by the status
 /// it ends with: OK passes, any other fails; a call that cannot start or ends without a status
-/// errors. A run cancel cancels the call.
+/// errors. A run cancel cancels the call. With scripts on, the before-call-start hook runs
+/// first; the call sends the metadata it left and hides the values it read.
 async fn send_grpc(
     path: ItemPath,
     request: &RequestFile,
@@ -1993,8 +1997,69 @@ async fn send_grpc(
     if grpc_checks_set(request) {
         result.warnings.push(Warning::GrpcChecksNotRun);
     }
+    // A top-level send opens the hold its script log items stage in, as `send_at` does.
+    let mut nesting = Nesting::top(opts);
+    let mut _hold_guard = None;
+    if nesting.hold.is_none()
+        && let Some(log) = exec.session_log()
+    {
+        let (hold, guard) = SendHold::open(log.clone());
+        nesting.hold = Some(hold);
+        _hold_guard = Some(guard);
+    }
+    // With scripts on, before-call-start runs before the token fetch and may edit the
+    // metadata, stop the row unsent or skip it.
+    let state = opts.scripts.is_enabled().then(|| {
+        Arc::new(HostState::new(
+            ctx,
+            request,
+            Exchange::grpc(request, ctx),
+            opts.mode,
+            Arc::clone(exec),
+            opts.guard.clone(),
+            cancel.clone(),
+            nesting,
+        ))
+    });
+    let mut record = Record::default();
+    record.state.clone_from(&state);
+    if let Some(state) = &state {
+        let phase = ScriptPhase::BeforeCallStart;
+        match record.run(state, phase, &opts.scripts, cancel).await {
+            PhaseEnd::Ran => {}
+            PhaseEnd::Failed(message) => {
+                result.error = Some(RunError::Script { phase, message });
+                return result;
+            }
+            PhaseEnd::Cancelled => {
+                cancelled(&mut result);
+                return result;
+            }
+        }
+        // A skip ends the row unsent and drops any jump it set.
+        if opts.mode != ExecutionMode::Standalone {
+            let mut control = state.control.lock().unwrap_or_else(PoisonError::into_inner);
+            if control.skip {
+                control.next = None;
+                result.outcome = Outcome::Skipped;
+                return result;
+            }
+        }
+    }
     let (call_cancel, _call_guard) = cancel.child_until_dropped();
-    let started = match start_grpc(request, ctx, exec, opts, cancel, protobuf, call_cancel).await {
+    let hook = state.as_deref();
+    let started = match start_grpc(
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        protobuf,
+        call_cancel,
+        hook,
+    )
+    .await
+    {
         Ok(started) => started,
         Err(Some(e)) => {
             result.error = Some(e);
@@ -2078,7 +2143,10 @@ fn check_grpc_target(opts: &RunOptions, target: &GrpcTarget) -> Result<(), Optio
 }
 
 /// Makes the token ready, loads the schema, chooses the saved messages and starts the call, so
-/// a choice that fails sends nothing. `Err(None)` means the run was cancelled first.
+/// a choice that fails sends nothing. `hook` is the script state before-call-start left, whose
+/// edited metadata is sent and whose read values are hidden. `Err(None)` means the run was
+/// cancelled first.
+#[allow(clippy::too_many_arguments)]
 async fn start_grpc(
     request: &RequestFile,
     ctx: &VarContext,
@@ -2087,10 +2155,25 @@ async fn start_grpc(
     cancel: &CancelHandle,
     protobuf: &ProtobufConfig,
     call_cancel: CancelHandle,
+    hook: Option<&HostState>,
 ) -> Result<GrpcStarted, Option<RunError>> {
     let hinted =
         |e: ResolveError| RunError::Resolve(e.with_hint(|n| ctx.undefined_hint(request, n)));
     let resolve = |e: ResolveError| Some(hinted(e));
+    // Both targets come from the hook's edits; an item it could not prepare is prepared again
+    // from the file, so that error surfaces.
+    let edited = hook
+        .and_then(HostState::grpc)
+        .and_then(|call| call.edited());
+    let read = hook.map(lock_sensitive).unwrap_or_default();
+    let connection_target = || match &edited {
+        Some(prepared) => prepare_grpc_connection_edited(request, ctx, prepared.clone()),
+        None => prepare_grpc_connection(request, ctx),
+    };
+    let call_target = || match &edited {
+        Some(prepared) => prepare_grpc_edited(request, ctx, prepared.clone()),
+        None => prepare_grpc(request, ctx),
+    };
     // The token is fetched first, so reflection carries it; the connection side names the
     // values to hide even before a token exists.
     if let Err(e) = (exec.prepare_auth(request, ctx, opts.authorize_options(), cancel)).await {
@@ -2102,7 +2185,8 @@ async fn start_grpc(
             e => RunError::OAuth2(e),
         }));
     }
-    let connection = prepare_grpc_connection(request, ctx).map_err(resolve)?;
+    let mut connection = connection_target().map_err(resolve)?;
+    connection.add_hidden(&read);
     // Judge the connection before any proto loads or reflection reaches the server.
     check_grpc_target(opts, &connection)?;
     let mask = Redactor::new(&connection.hidden_values());
@@ -2120,7 +2204,8 @@ async fn start_grpc(
         Some(schema) => schema.map_err(|e| Some(schema_failed(e)))?,
     };
     // The method's shape comes from the schema, which the server honours.
-    let target = prepare_grpc(request, ctx).map_err(resolve)?;
+    let mut target = call_target().map_err(resolve)?;
+    target.add_hidden(&read);
     let method = request.grpc_method();
     let Some(kind) = schema.method_type(&method) else {
         let message = GrpcError::UnknownMethod { method }.to_string();
@@ -2129,6 +2214,9 @@ async fn start_grpc(
             reach: None,
         }));
     };
+    if let Some(call) = hook.and_then(HostState::grpc) {
+        call.set_method_type(kind);
+    }
     let chosen = default_grpc_messages(request, kind);
     if chosen.is_empty() {
         return Err(Some(RunError::Grpc {

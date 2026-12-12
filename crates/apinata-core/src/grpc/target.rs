@@ -63,6 +63,10 @@ pub struct GrpcTarget {
     metadata: Vec<GrpcMetadata>,
     left_out: Vec<String>,
     needs_token: bool,
+    /// The templates the target was resolved from, so a token refresh keeps a hook's edits.
+    prepared: PreparedRequest,
+    /// The values [`GrpcTarget::add_hidden`] joined, kept for a re-resolved target.
+    added: Vec<String>,
 }
 
 impl GrpcTarget {
@@ -112,6 +116,28 @@ impl GrpcTarget {
             .collect();
         hidden.extend(unpadded);
         hidden
+    }
+
+    /// Joins `values` (what scripts read) to the values the call hides, and shows the URL
+    /// again with them masked.
+    pub(crate) fn add_hidden(&mut self, values: &[String]) {
+        let written_host = self.prepared.written_host();
+        self.request.add_sensitive_values(values, &written_host);
+        self.url = shown_url(&self.request);
+        for value in values {
+            if !self.added.contains(value) {
+                self.added.push(value.clone());
+            }
+        }
+    }
+
+    /// The target resolved again from its templates, as a fresh token needs, keeping the
+    /// values joined by [`GrpcTarget::add_hidden`].
+    pub(crate) fn re_resolved(&self) -> Result<GrpcTarget, ResolveError> {
+        let (file, vars, prepared) = (&self.file, &self.vars, self.prepared.clone());
+        let mut fresh = resolve_from(file, vars, prepared, Some(self.rpc.clone()))?;
+        fresh.add_hidden(&self.added);
+        Ok(fresh)
     }
 
     /// The resolved request the call's hops are sent from.
@@ -345,6 +371,26 @@ pub fn prepare_grpc_connection(
     resolve_target(file, vars, None)
 }
 
+/// [`prepare_grpc`] from `prepared`, the item's templates as a before-call-start hook left
+/// them, in place of the file's own.
+pub(crate) fn prepare_grpc_edited(
+    file: &RequestFile,
+    vars: &VarContext,
+    prepared: PreparedRequest,
+) -> Result<GrpcTarget, ResolveError> {
+    let method = rpc_path(&file.grpc_method())?;
+    resolve_from(file, vars, prepared, Some(method))
+}
+
+/// [`prepare_grpc_connection`] from `prepared`, as [`prepare_grpc_edited`] reads it.
+pub(crate) fn prepare_grpc_connection_edited(
+    file: &RequestFile,
+    vars: &VarContext,
+    prepared: PreparedRequest,
+) -> Result<GrpcTarget, ResolveError> {
+    resolve_from(file, vars, prepared, None)
+}
+
 /// The shared body of both prepares; without a method the RPC is empty and the path is the
 /// URL's prefix alone.
 fn resolve_target(
@@ -352,14 +398,25 @@ fn resolve_target(
     vars: &VarContext,
     method: Option<String>,
 ) -> Result<GrpcTarget, ResolveError> {
-    let method = method.unwrap_or_default();
     let hint = |e: ResolveError| e.with_hint(|name| vars.undefined_hint(file, name));
     let prepared = prepare_unchecked(file, vars).map_err(hint)?;
+    resolve_from(file, vars, prepared, method)
+}
+
+/// Resolves the call target from the item's prepared templates.
+fn resolve_from(
+    file: &RequestFile,
+    vars: &VarContext,
+    prepared: PreparedRequest,
+    method: Option<String>,
+) -> Result<GrpcTarget, ResolveError> {
+    let method = method.unwrap_or_default();
+    let hint = |e: ResolveError| e.with_hint(|name| vars.undefined_hint(file, name));
     let auth_header = admit_auth(&prepared)?;
     // A missing OAuth 2 token is fetched by the call, so the target is resolved without auth.
     let (request, needs_token) = match resolve_prepared(prepared.clone(), vars) {
         Err(ResolveError::OAuth2NoToken { .. }) => (
-            resolve_prepared(prepared.without_auth(), vars).map_err(hint)?,
+            resolve_prepared(prepared.clone().without_auth(), vars).map_err(hint)?,
             true,
         ),
         other => (other.map_err(hint)?, false),
@@ -386,6 +443,8 @@ fn resolve_target(
         needs_token,
         url,
         request,
+        prepared,
+        added: Vec::new(),
     })
 }
 
@@ -457,7 +516,7 @@ pub(crate) fn binary_value(name: &str, value: &str) -> Result<Vec<u8>, ResolveEr
 
 /// Whether the transport owns `name` (lowercased): the content type, `te`, every `grpc-`
 /// name, the HTTP/2 pseudo-headers and the connection headers HTTP/2 forbids.
-fn is_reserved(name: &str) -> bool {
+pub(crate) fn is_reserved(name: &str) -> bool {
     matches!(
         name,
         "content-type"
