@@ -19,6 +19,7 @@ use crate::grpc::target::{
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
+use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
@@ -51,7 +52,8 @@ use std::time::{Duration, Instant, SystemTime};
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct RunPlan {
-    requests: Vec<(ItemPath, RequestFile, Vec<String>)>,
+    /// Each member with its tags and, for an MCP item, the index of its saved call.
+    requests: Vec<(ItemPath, RequestFile, Vec<String>, Option<usize>)>,
     load_errors: Vec<FileError>,
     /// Selected files the runner does not send, each with a note saying why; never an error.
     skipped_files: Vec<FileError>,
@@ -71,6 +73,26 @@ pub struct RunPlan {
 pub struct PlanOptions {
     grpc: bool,
     load_test: bool,
+    mcp: Option<McpPlan>,
+}
+
+/// Which MCP items a run plan keeps: HTTP ones, and stdio ones only when allowed.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct McpPlan {
+    stdio: bool,
+}
+
+impl McpPlan {
+    /// A plan that keeps HTTP MCP items and skips stdio ones.
+    pub fn new() -> McpPlan {
+        McpPlan::default()
+    }
+
+    /// Whether stdio MCP items, which run a local command, are kept too.
+    pub fn stdio(self, on: bool) -> McpPlan {
+        McpPlan { stdio: on }
+    }
 }
 
 impl PlanOptions {
@@ -84,6 +106,14 @@ impl PlanOptions {
         PlanOptions { grpc: on, ..self }
     }
 
+    /// Keep MCP items under `plan`; without it they stay skipped.
+    pub fn mcp(self, plan: McpPlan) -> PlanOptions {
+        PlanOptions {
+            mcp: Some(plan),
+            ..self
+        }
+    }
+
     /// Plan for a load test, so a skipped gRPC item says load tests do not run it.
     pub fn load_test(self, on: bool) -> PlanOptions {
         PlanOptions {
@@ -92,12 +122,36 @@ impl PlanOptions {
         }
     }
 
-    /// Why a skipped request of `kind` is not run: the runner sends gRPC, so only the caller
-    /// that left it out can say why.
+    /// The members `request` becomes, each with its saved call's index (`None` for every kind
+    /// but MCP), or why the runner skips it. A kept MCP item yields one member per saved call.
+    fn members(&self, request: &RequestFile) -> Result<Vec<Option<usize>>, String> {
+        match request.kind() {
+            RequestKind::Mcp => {
+                let Some(mcp) = self.mcp.filter(|_| !self.load_test) else {
+                    return Err(self.skip_reason(RequestKind::Mcp));
+                };
+                let calls = request.mcp_calls().len();
+                if calls == 0 {
+                    return Err("it has no saved calls".to_owned());
+                }
+                if request.mcp_transport() == Some(McpTransport::Stdio) && !mcp.stdio {
+                    return Err(STDIO_SKIP.to_owned());
+                }
+                Ok((0..calls).map(Some).collect())
+            }
+            RequestKind::Grpc if self.grpc => Ok(vec![None]),
+            kind if kind.is_session() => Err(self.skip_reason(kind)),
+            _ => Ok(vec![None]),
+        }
+    }
+
+    /// Why a skipped request of `kind` is not run: the runner sends gRPC and MCP, so only the
+    /// caller that left it out can say why.
     fn skip_reason(&self, kind: RequestKind) -> String {
         match kind {
             RequestKind::Grpc if self.load_test => "load tests do not run gRPC requests".to_owned(),
             RequestKind::Grpc => "gRPC requests are not run here".to_owned(),
+            RequestKind::Mcp if self.load_test => "load tests do not run MCP requests".to_owned(),
             kind => format!(
                 "{} requests are not run; the runner skips them",
                 kind.label()
@@ -105,6 +159,12 @@ impl PlanOptions {
         }
     }
 }
+
+/// The skip note of a stdio MCP item in a run that does not allow local commands.
+const STDIO_SKIP: &str = "it runs a local command, which this run does not allow";
+
+/// The skip note of an MCP item in a parallel run, whose concurrent sends cannot share a session.
+const PARALLEL_MCP_SKIP: &str = "MCP requests run only in sequential runs";
 
 /// The most requests a parallel run keeps in flight at once.
 pub const MAX_PARALLEL: usize = 64;
@@ -203,12 +263,12 @@ fn has_tests(request: &RequestFile) -> bool {
 impl RunPlan {
     /// The selected requests in run order.
     pub fn requests(&self) -> impl Iterator<Item = &RequestFile> {
-        self.requests.iter().map(|(_, request, _)| request)
+        self.requests.iter().map(|(_, request, _, _)| request)
     }
 
     /// The selected requests' item paths in run order, paired one to one with `requests`.
     pub fn items(&self) -> impl Iterator<Item = &ItemPath> {
-        self.requests.iter().map(|(path, _, _)| path)
+        self.requests.iter().map(|(path, _, _, _)| path)
     }
 
     /// The load errors that bear on the selection, in the collection's order.
@@ -262,12 +322,12 @@ impl RunPlan {
 
     /// Each selected request's effective tags, paired one to one with `items()`.
     pub fn tags(&self) -> impl Iterator<Item = &[String]> {
-        self.requests.iter().map(|(_, _, tags)| tags.as_slice())
+        self.requests.iter().map(|(_, _, tags, _)| tags.as_slice())
     }
 
     /// The plan without the requests `filter` rejects; load errors are kept.
     pub fn filter_tags(mut self, filter: &TagFilter) -> RunPlan {
-        self.requests.retain(|(_, _, tags)| filter.matches(tags));
+        self.requests.retain(|(_, _, tags, _)| filter.matches(tags));
         self
     }
 
@@ -276,8 +336,8 @@ impl RunPlan {
     /// does, and skipped files are dropped, since only requests are chosen. Under a data file
     /// the kept requests still run once per row: this selects items, not iterations.
     pub fn retain_items(mut self, items: &[ItemPath]) -> RunPlan {
-        self.requests.retain(|(path, _, _)| items.contains(path));
-        let kept: Vec<&Path> = self.requests.iter().map(|(_, r, _)| r.path()).collect();
+        self.requests.retain(|(path, _, _, _)| items.contains(path));
+        let kept: Vec<&Path> = self.requests.iter().map(|(_, r, _, _)| r.path()).collect();
         self.load_errors
             .retain(|e| kept.iter().any(|k| affects(e.path(), k)));
         self.skipped_files.clear();
@@ -288,9 +348,16 @@ impl RunPlan {
     /// something when it has an enabled assertion of its own, or one of its own scripts calls
     /// `test(...)`. Folder and collection checks do not count.
     pub fn retain_tested(mut self) -> RunPlan {
-        let before = self.requests.len();
-        self.requests.retain(|(_, request, _)| has_tests(request));
-        self.untested_dropped += before - self.requests.len();
+        // An MCP item's members are kept or dropped together, so it counts once, on its first call.
+        let mut dropped = 0;
+        self.requests.retain(|(_, request, _, call)| {
+            let keep = has_tests(request);
+            if !keep && matches!(call, None | Some(0)) {
+                dropped += 1;
+            }
+            keep
+        });
+        self.untested_dropped += dropped;
         self
     }
 
@@ -311,7 +378,18 @@ impl RunPlan {
             return Err(ParallelError::OutOfRange { n });
         }
         if n > 1 {
-            for (path, request, _) in &self.requests {
+            // A parallel send cannot share an MCP session, so each MCP item leaves the run with
+            // one skip line before its scripts are judged.
+            let (mcp, rest) = std::mem::take(&mut self.requests)
+                .into_iter()
+                .partition::<Vec<_>, _>(|(_, _, _, call)| call.is_some());
+            self.requests = rest;
+            self.skipped_files.extend(
+                (mcp.iter())
+                    .filter(|(_, _, _, call)| *call == Some(0))
+                    .map(|(_, r, _, _)| FileError::new(r.path(), PARALLEL_MCP_SKIP)),
+            );
+            for (path, request, _, _) in &self.requests {
                 if let Some(reason) = parallel_blocker(request, ctx, scripts) {
                     return Err(ParallelError::Blocked {
                         request: path.clone(),
@@ -322,6 +400,17 @@ impl RunPlan {
         }
         self.parallel = n;
         Ok(self)
+    }
+
+    /// Whether a member is a stdio MCP item, read unresolved.
+    pub fn has_stdio_members(&self) -> bool {
+        (self.requests.iter())
+            .any(|(_, r, _, call)| call.is_some() && r.mcp_transport() == Some(McpTransport::Stdio))
+    }
+
+    /// Whether a skip line says a local command was not allowed.
+    pub fn skipped_stdio(&self) -> bool {
+        self.skipped_files.iter().any(|e| e.message() == STDIO_SKIP)
     }
 
     /// How many requests of one iteration may be in flight at once.
@@ -341,11 +430,12 @@ impl RunPlan {
     pub fn choose(mut self, requests: &[ItemPath]) -> Result<RunPlan, SelectError> {
         if let Some(item) = requests
             .iter()
-            .find(|i| !self.requests.iter().any(|(p, _, _)| p == *i))
+            .find(|i| !self.requests.iter().any(|(p, _, _, _)| p == *i))
         {
             return Err(SelectError::NotPlanned { item: item.clone() });
         }
-        self.requests.retain(|(path, _, _)| requests.contains(path));
+        self.requests
+            .retain(|(path, _, _, _)| requests.contains(path));
         Ok(self)
     }
 }
@@ -353,7 +443,11 @@ impl RunPlan {
 /// Shows item paths and an error count only, since request files hold header values and bodies.
 impl std::fmt::Debug for RunPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let paths: Vec<&str> = self.requests.iter().map(|(p, _, _)| p.as_str()).collect();
+        let paths: Vec<&str> = self
+            .requests
+            .iter()
+            .map(|(p, _, _, _)| p.as_str())
+            .collect();
         f.debug_struct("RunPlan")
             .field("requests", &paths)
             .field("load_errors", &self.load_errors.len())
@@ -403,23 +497,27 @@ impl Collection {
             .filter(|e| affects(e.path(), target))
             .cloned()
             .collect();
-        // A session request (WebSocket, Socket.IO, MCP, and gRPC unless the options keep it) is
-        // not run and is listed as skipped, never as a load error. A loaded file whose name cannot be an item path
-        // (non-UTF-8, or holding `:` or `\`) is not run either, and is reported after the
-        // collection's own load errors.
-        let (sessions, selected): (Vec<_>, Vec<_>) = (selected.into_iter()).partition(|r| {
-            r.kind().is_session() && !(options.grpc && r.kind() == RequestKind::Grpc)
-        });
-        let skipped_files = sessions
-            .into_iter()
-            .map(|r| FileError::new(r.path(), options.skip_reason(r.kind())))
-            .collect();
+        // A session request the options do not keep (WebSocket, Socket.IO, and gRPC or MCP
+        // unless kept) is not run and is listed as skipped, never as a load error. A loaded file
+        // whose name cannot be an item path (non-UTF-8, or holding `:` or `\`) is not run
+        // either, and is reported after the collection's own load errors.
+        let mut skipped_files = Vec::new();
         let mut requests = Vec::with_capacity(selected.len());
         for request in selected {
+            let calls = match options.members(request) {
+                Ok(calls) => calls,
+                Err(reason) => {
+                    skipped_files.push(FileError::new(request.path(), reason));
+                    continue;
+                }
+            };
             match self.item_path(request.path()) {
                 Some(item) => {
                     let tags = self.effective_tags(request);
-                    requests.push((item, request.clone(), tags));
+                    requests.extend(
+                        (calls.into_iter())
+                            .map(|c| (item.clone(), request.clone(), tags.clone(), c)),
+                    );
                 }
                 None => load_errors.push(FileError::new(
                     request.path(),
@@ -473,7 +571,7 @@ impl Collection {
             };
         };
         plan.requests
-            .retain(|(_, r, _)| chosen.iter().any(|c| r.path().starts_with(c)));
+            .retain(|(_, r, _, _)| chosen.iter().any(|c| r.path().starts_with(c)));
         plan.load_errors
             .retain(|e| chosen.iter().any(|c| affects(e.path(), c)));
         plan.skipped_files
@@ -1392,7 +1490,7 @@ pub async fn run(
     let names: Vec<String> = plan
         .requests
         .iter()
-        .map(|(_, r, _)| r.name().to_owned())
+        .map(|(_, r, _, _)| r.name().to_owned())
         .collect();
     let rows = iteration_total(opts.iterations.as_ref(), opts.iteration_count);
     let mut walk = Walk {
@@ -1532,7 +1630,7 @@ impl Walk {
                 .await;
         }
         let mut index = 0;
-        while let Some((path, request, _)) = plan.requests.get(index) {
+        while let Some((path, request, _, _)) = plan.requests.get(index) {
             let mut next = index + 1;
             // The pause watches the handle, so a cancel during it ends the run at once.
             if self.stop.is_none() && !self.halted(cancel) && self.sent_any && !opts.delay.is_zero()
@@ -1656,7 +1754,7 @@ impl Walk {
                 self.stop = Some(RunStop::Cancelled);
             }
             while self.stop.is_none() && launched < total && flying.len() < plan.parallel {
-                let (path, request, _) = &plan.requests[launched];
+                let (path, request, _, _) = &plan.requests[launched];
                 on_event(RunEvent::RequestStarted {
                     index: launched,
                     path: path.clone(),
@@ -1713,7 +1811,7 @@ impl Walk {
                 }
             }
         }
-        for (index, (path, request, _)) in plan.requests.iter().enumerate().skip(released) {
+        for (index, (path, request, _, _)) in plan.requests.iter().enumerate().skip(released) {
             let finished = Finished {
                 result: RequestResult::new(path.clone(), request, Outcome::Skipped),
                 journal: JarJournal::default(),

@@ -352,7 +352,7 @@ pub use resolve::{
 pub use response::{CookieOrigin, HOP_BODY_LIMIT, Hop, Response, SentRequest};
 pub use results_report::{ResponseDetail, ResultsReport};
 pub use runner::{
-    GrpcCallSummary, MAX_PARALLEL, Outcome, ParallelBlocker, ParallelError, PlanOptions,
+    GrpcCallSummary, MAX_PARALLEL, McpPlan, Outcome, ParallelBlocker, ParallelError, PlanOptions,
     RecheckRefused, RequestResult, RunError, RunEvent, RunOptions, RunPlan, RunReport, RunStop,
     SelectError, StatusRule, Summary, recheck_assertions, rerun_slots, run, send_one,
 };
