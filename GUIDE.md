@@ -638,7 +638,9 @@ The call's deadline is the lower of `--timeout` and `--stream-max-time`, and it 
 neither sets a limit. `--tests-only` keeps it only when it has an assertion or a test, and
 `--http-version` does not apply, since gRPC always uses HTTP/2. In the JSON report its row
 carries a `grpc` object with `method`, `status`, `statusName`, `message` (left out when empty),
-`sent` and `received`; WebSocket, Socket.IO and MCP requests are still skipped with a note.
+`sent` and `received`; WebSocket and Socket.IO requests are still skipped with a note.
+
+Each saved call of an MCP request runs as its own row, in file order, on one session per request. Checks decide the row, and with none a tool error fails it. A request with no saved calls is skipped with a note. MCP requests run only in sequential runs, so `--parallel` above 1 skips them. A stdio request runs only with `--allow-stdio`, which prints each distinct command line before it starts.
 
 Every `run` flag, by what it changes. `apinata run --help` lists the same flags with their
 defaults. `-q` (`--quiet`) works on every command and hides notices that are not errors, such
@@ -752,6 +754,7 @@ Output (see [Reports](#reports) and [Reading responses](#reading-responses)):
 | `--save-example <NAME>` | Save the response of the one request run as a saved example in its file. |
 | `--keep-secrets` | With `--save-example`, keep the response exactly as received. |
 | `--watch` | Rerun whenever a collection file changes, until Ctrl+C. |
+| `--allow-stdio` | Let stdio MCP requests start the local commands their files name; each distinct command line prints before it runs. The files choose what runs, so never pass this on untrusted changes such as a fork's pull request. Cannot be combined with `--watch`. |
 
 ```sh
 apinata run ./my-api --env staging --tags smoke --exclude-tags slow --retries 2 --retry-delay 500

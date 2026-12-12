@@ -2,18 +2,18 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use apinata_core::{
     AuthorizeOptions, CancelHandle, Collection, ContextOptions, CookieJar, Environment,
     EnvironmentChoice, EnvironmentFile, ExecOptions, ExecutionMode, Executor, FileAccess,
-    GlobalEnvironments, HttpVersion, ItemPath, IterationData, NetworkEntry, PlanOptions,
-    RequestResult, RunEvent, RunOptions, RunPlan, ScriptFs, ScriptOptions, SecretStore,
-    SelectError, SessionLog, StreamBound, StreamEnd, StreamLimits, TagFilter, TokenCache,
-    VarContext, check_write_folder,
+    GlobalEnvironments, HttpVersion, ItemPath, IterationData, LaunchConsent, McpPlan, McpTarget,
+    NetworkEntry, PlanOptions, RequestResult, RunEvent, RunOptions, RunPlan, ScriptFs,
+    ScriptOptions, SecretStore, SelectError, SessionLog, StreamBound, StreamEnd, StreamLimits,
+    TagFilter, TokenCache, VarContext, check_write_folder,
 };
 
 use crate::import::{default_keychain, platform_store, secret_store};
@@ -190,6 +190,25 @@ pub(crate) fn note_untested(plan: &RunPlan) {
         let noun = if dropped == 1 { "request" } else { "requests" };
         eprintln!("Skipped {dropped} {noun} without tests");
     }
+}
+
+type ConsentFn = dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync;
+
+/// The consent `--allow-stdio` gives: any stdio target may start, and each distinct command
+/// line prints to stderr the first time it is seen.
+fn stdio_consent() -> Arc<ConsentFn> {
+    let shown = Mutex::new(Vec::<LaunchConsent>::new());
+    Arc::new(move |target| {
+        let consent = LaunchConsent::from_cli_flag(target)?;
+        let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+        if !shown.contains(&consent) {
+            for line in crate::mcp_call_cmd::launch_lines(target.launch()?) {
+                eprintln!("{line}");
+            }
+            shown.push(consent.clone());
+        }
+        Some(consent)
+    })
 }
 
 /// A run whose plan selects no request; the caller still owes a JSON reader an empty report.
@@ -374,8 +393,14 @@ pub async fn run(
     show: Show,
     write_failed: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<ResultsReport> {
-    // Only `run` sends gRPC requests; a load run and the other commands keep skipping them.
-    let mut target = open_for(args, default_keychain(), &PlanOptions::new().grpc(true))?;
+    // Only `run` sends gRPC and MCP requests; a load run and the other commands keep skipping them.
+    let plan_options = PlanOptions::new()
+        .grpc(true)
+        .mcp(McpPlan::new().stdio(args.allow_stdio));
+    let mut target = open_for(args, default_keychain(), &plan_options)?;
+    if target.plan.skipped_stdio() {
+        eprintln!("pass --allow-stdio to run local MCP servers");
+    }
     // A run that would send nothing is a usage error, so a typo in a tag cannot pass CI.
     if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
         return Err(NothingToRun(message).into());
@@ -493,6 +518,9 @@ pub async fn run(
         .retry_unsafe(args.retry_unsafe);
     if let Some(resolver) = body_files {
         options = options.body_files(resolver);
+    }
+    if args.allow_stdio {
+        options = options.mcp_consent(stdio_consent());
     }
     if let Some(n) = args.iterations {
         options = options.iteration_count(n as usize);

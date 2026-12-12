@@ -1761,6 +1761,11 @@ pub struct RunArgs {
     /// (--reporter-*, -o) are overwritten on every run. Cannot be combined with --format json.
     #[arg(long)]
     pub watch: bool,
+    /// Let stdio MCP requests start the local commands their files name; each distinct command
+    /// line prints before it runs. The files choose what runs, so never pass this on untrusted
+    /// changes such as a fork's pull request. Cannot be combined with --watch.
+    #[arg(long, conflicts_with = "watch")]
+    pub allow_stdio: bool,
     /// Save the response as an example named NAME in the request file, after the send. PATH
     /// must select exactly one request; with iterations, the last one's response is saved.
     /// Secret values the request knows become placeholders, cookies and credential headers are

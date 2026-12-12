@@ -219,16 +219,26 @@ fn stopped(printer: &Printer) -> u8 {
 /// The resolved command line on stderr: program and arguments shell-quoted, then the working
 /// directory and one row per env var, with secret rows shown as `****`.
 fn print_launch(printer: &Printer, launch: &McpLaunch) {
+    for line in launch_lines(launch) {
+        printer.note(&line);
+    }
+}
+
+/// The lines `print_launch` prints, one per entry.
+pub(crate) fn launch_lines(launch: &McpLaunch) -> Vec<String> {
     let words: Vec<String> = std::iter::once(launch.program())
         .chain(launch.args().iter().map(String::as_str))
         .map(shell_word)
         .collect();
-    printer.note(&format!("command: {}", words.join(" ")));
-    printer.note(&format!("  in {}", launch.cwd().display()));
+    let mut lines = vec![
+        format!("command: {}", words.join(" ")),
+        format!("  in {}", launch.cwd().display()),
+    ];
     for row in launch.env() {
         let value = if row.secret { "****" } else { &row.value };
-        printer.note(&format!("  env {}={value}", row.name));
+        lines.push(format!("  env {}={value}", row.name));
     }
+    lines
 }
 
 /// The saved calls in `--call` order, each resolved, then `--tool` with its `--args`.

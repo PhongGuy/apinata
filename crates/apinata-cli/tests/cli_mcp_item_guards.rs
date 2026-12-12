@@ -1,5 +1,6 @@
-//! The CLI never sends or spawns an MCP item outside `mcp-call`: `send`, `ws`, `run` and `gen` refuse or skip it,
-//! its HTTP-only fields cannot be edited, nothing reaches its host and its command never runs.
+//! The CLI never sends or spawns an MCP item outside `mcp-call` and `run`: `send`, `ws` and `gen` refuse it,
+//! `run` skips one with no calls, and a stdio one without `--allow-stdio`; its HTTP-only fields cannot be
+//! edited, nothing reaches its host and its command never runs.
 
 use crate::cli_item::Copy;
 use crate::common::{ROOT, apinata, apinata_std, check, get, run_json, write_tree};
@@ -11,6 +12,8 @@ use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SKIP: &str = "MCP requests are not run; the runner skips them";
+const NO_CALLS: &str = "it has no saved calls";
+const LOCAL: &str = "it runs a local command, which this run does not allow";
 
 /// An http MCP item named Tools whose URL is `port` on this machine.
 fn http_item(port: u16) -> String {
@@ -22,7 +25,7 @@ fn http_item(port: u16) -> String {
 /// A stdio MCP item named Local whose command would create `marker` if it ever ran.
 fn stdio_item(marker: &Path) -> String {
     format!(
-        "info:\n  name: Local\n  type: mcp\n  seq: 3\n\nmcp:\n  transport: stdio\n  command: touch\n  args:\n    - '{}'\n",
+        "info:\n  name: Local\n  type: mcp\n  seq: 3\n\nmcp:\n  transport: stdio\n  command: touch\n  args:\n    - '{}'\n  calls:\n    - title: t\n      selected: false\n      tool: x\n      arguments: \"{{}}\"\n",
         marker.display()
     )
 }
@@ -122,8 +125,8 @@ async fn run_skips_mcp_items_beside_an_http_one() {
     assert_eq!(
         skipped,
         [
-            ("local.yml".to_owned(), SKIP.to_owned()),
-            ("tools.yml".to_owned(), SKIP.to_owned())
+            ("local.yml".to_owned(), LOCAL.to_owned()),
+            ("tools.yml".to_owned(), NO_CALLS.to_owned())
         ]
     );
     assert!(untouched(&l));
@@ -145,7 +148,7 @@ fn running_an_mcp_item_alone_is_a_usage_error_naming_the_skip() {
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(&format!("local.yml (skipped: {SKIP})")),
+        stderr.contains(&format!("local.yml (skipped: {LOCAL})")),
         "{stderr}"
     );
     assert!(!spawned.exists(), "the command ran");
