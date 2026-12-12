@@ -192,6 +192,9 @@ pub const FOLD_ICON: Pixels = px(14.);
 /// Right padding that keeps scrolled rows clear of the kit's vertical scrollbar, which is
 /// 16 px wide at any zoom.
 pub const SCROLLBAR_GUTTER: Pixels = px(16.);
+/// What the kit's code editor reserves left of the text with line numbers off: its 6 px gap
+/// and 18 px fold column, fixed at any zoom.
+pub const EDITOR_BARE_GUTTER: Pixels = px(24.);
 /// Height of the fade over a scroll area's bottom edge while more rows are below.
 pub const SCROLL_FADE_HEIGHT: Rems = ui(32.);
 /// Width of the fade over a sideways strip's edge while items lie beyond it.

@@ -61,7 +61,8 @@ use crate::history_palette::{OpenHistory, OpenHistoryEntry, OpenHistoryFailure};
 use crate::keymap::{
     NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
     OpenScriptSettings, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
-    ToggleConsole, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
+    ToggleConsole, ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive,
+    ZoomIn, ZoomOut,
 };
 use crate::mock_server::{MOCK_TIP, MockState};
 use crate::palette::{
@@ -990,6 +991,21 @@ impl Shell {
                     Orientation::Horizontal => Orientation::Vertical,
                 }
             })
+        });
+    }
+
+    // Every editor follows the preference, so flipping it reaches them all.
+    fn toggle_line_numbers(
+        &mut self,
+        _: &ToggleLineNumbers,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
+            return;
+        };
+        settings.update(cx, |p, cx| {
+            p.update(cx, |s| s.line_numbers = !s.line_numbers)
         });
     }
 
@@ -3537,6 +3553,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_console))
             .on_action(cx.listener(Self::toggle_orientation))
             .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(Self::toggle_line_numbers))
             .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.zoom(ZoomStep::In, w, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.zoom(ZoomStep::Out, w, cx)))
             .on_action(cx.listener(|this, _: &ResetZoom, w, cx| this.zoom(ZoomStep::Reset, w, cx)))

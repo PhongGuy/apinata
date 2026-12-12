@@ -64,6 +64,8 @@ actions!(
         ToggleConsole,
         /// Switches between the light and dark theme.
         ToggleTheme,
+        /// Shows or hides line numbers in the code editors and the response body.
+        ToggleLineNumbers,
         /// Opens the environments tab of the current collection.
         OpenEnvironments,
         /// Opens the settings tab of the current collection.

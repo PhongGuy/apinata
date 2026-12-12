@@ -39,6 +39,7 @@ struct Card {
     // The body's key map, so Vim and Emacs keys reach every card as they do other editors.
     keys: Entity<EditorKeys>,
     _subs: [Subscription; 3],
+    _line_numbers: Option<Subscription>,
 }
 
 // The column of the body cell in an edit's typing key, so a run of keystrokes in one card's
@@ -151,6 +152,7 @@ impl GrpcMessagesSection {
                 .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&body, cx));
+        let line_numbers = ui::follow_line_numbers(&body, window, cx);
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus, never per keystroke.
         let subs = [
@@ -182,6 +184,7 @@ impl GrpcMessagesSection {
             body,
             keys,
             _subs: subs,
+            _line_numbers: line_numbers,
         }
     }
 

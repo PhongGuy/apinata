@@ -1,16 +1,18 @@
-//! The editors' word wrap: a Preferences default, a per-editor toggle, a live default change.
+//! The editors' word wrap: a Preferences default, a per-editor toggle, a live default change;
+//! and the line numbers every code editor shows or hides with Preferences.
 
 use crate::support;
 
 use apinata_app::app::AppState;
 use apinata_app::body_section::{BodyMode, BodySection};
+use apinata_app::request_editor::Section;
 use apinata_app::script_section::ScriptSection;
 use apinata_app::settings::Settings;
 use apinata_core::BodySpec;
 use apinata_core::ScriptPhase::{PostResponse, PreRequest, Tests};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, TestAppContext};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use support::*;
 
 #[test]
@@ -89,4 +91,93 @@ fn changing_the_default_reaches_open_editors(cx: &mut TestAppContext) {
     frame(cx, win);
     assert!(!body.read_with(cx, |b, _| b.wrap()));
     assert!(!script.read_with(cx, |s, _| s.wrap(PreRequest)));
+}
+
+const JSON_BODY: &str = "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: POST\n  url: http://x/0\n  body:\n    type: json\n    data: '{\"a\": 1}'\n";
+
+#[test]
+fn line_numbers_default_on_and_an_old_settings_file_shows_them() {
+    assert!(Settings::default().line_numbers);
+    let old: Settings = serde_json::from_str(r#"{"autosave":true}"#).unwrap();
+    assert!(old.line_numbers);
+}
+
+#[gpui_kit::test]
+fn the_line_number_preference_reaches_an_open_body_editor(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", JSON_BODY)]);
+    let st = started(cx, &col);
+    let settings = cx.update(|cx| cx.global::<AppState>().settings.clone());
+    settings.update(cx, |p, cx| p.update(cx, |s| s.line_numbers = false));
+    let (win, ed) = editor_for(cx, &st.ws, &st.root, "a.yml", false);
+    cx.update_window(win, |_, w, cx| {
+        w.click(("section", Section::Body as usize), cx)
+    })
+    .unwrap();
+    frame(cx, win);
+    // The kit keeps the fold column and a gap when the numbers are off, so the gutter shrinks
+    // to that rather than to zero.
+    let code = ed.read_with(cx, |e, cx| e.body().read(cx).code().clone());
+    let width = |cx: &mut TestAppContext| code.read_with(cx, |c, _| c.line_number_width());
+    let hidden = width(cx);
+    settings.update(cx, |p, cx| p.update(cx, |s| s.line_numbers = true));
+    frame(cx, win);
+    let shown = width(cx);
+    assert!(shown > hidden, "{shown:?} shown, {hidden:?} hidden");
+    settings.update(cx, |p, cx| p.update(cx, |s| s.line_numbers = false));
+    frame(cx, win);
+    assert_eq!(width(cx), hidden);
+}
+
+// A code editor built without following the preference would keep its numbers whatever the
+// user chose, so every construction site must call the follower close by.
+#[test]
+fn every_code_editor_follows_the_line_number_preference() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("src is readable") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut sites = 0;
+    let mut missing = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).expect("source is utf-8");
+        for (at, _) in text.match_indices("EditorState::new(") {
+            sites += 1;
+            let near: String = text[at..].lines().take(25).collect();
+            if !near.contains("follow_line_numbers(") {
+                let line = text[..at].lines().count();
+                missing.push(format!("{}:{line}", path.display()));
+            }
+        }
+    }
+    assert!(sites > 0, "the scan found no editors");
+    assert!(
+        missing.is_empty(),
+        "editors ignoring line numbers: {missing:#?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_toggle_command_flips_the_preference(cx: &mut TestAppContext) {
+    use apinata_app::keymap::ToggleLineNumbers;
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    let s = started(cx, &col);
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.global::<AppState>().settings.read(cx).get().line_numbers)
+    };
+    assert!(shown(cx));
+    gpui_kit::VisualTestContext::from_window(s.win, cx).dispatch_action(ToggleLineNumbers);
+    assert!(!shown(cx));
+    gpui_kit::VisualTestContext::from_window(s.win, cx).dispatch_action(ToggleLineNumbers);
+    assert!(shown(cx));
 }

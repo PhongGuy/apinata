@@ -359,6 +359,7 @@ struct Bulk {
     editor: Entity<EditorState>,
     keys: Entity<EditorKeys>,
     _subs: [Subscription; 2],
+    _line_numbers: Option<Subscription>,
 }
 
 /// An editable table of name and value rows, always ending with an empty row that turns
@@ -834,12 +835,14 @@ impl KvTable {
             },
         );
         let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
+        let line_numbers = ui::follow_line_numbers(&editor, window, cx);
         let redraw = cx.observe(&keys, |_, _, cx| cx.notify());
         editor.read(cx).focus_handle(cx).focus(window, cx);
         self.bulk = Some(Bulk {
             editor,
             keys,
             _subs: [sub, redraw],
+            _line_numbers: line_numbers,
         });
         cx.notify();
     }

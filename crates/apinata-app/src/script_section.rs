@@ -322,6 +322,7 @@ impl ScriptSection {
             code.update(cx, |s, _| {
                 s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions))
             });
+            subs.extend(ui::follow_line_numbers(&code, window, cx));
             subs.push(
                 cx.subscribe(&code, move |this, state, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {

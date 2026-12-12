@@ -182,12 +182,28 @@ struct WrapBasis {
     room: Pixels,
     advance: Pixels,
     pad: Pixels,
+    numbered: bool,
 }
 
 impl WrapBasis {
-    // The columns left beside a gutter wide enough for `lines` line numbers, plus its inset.
+    // The columns left beside the inset and, when numbered, a gutter wide enough for `lines`
+    // line numbers.
     fn columns(&self, lines: usize) -> usize {
-        let gutter = self.pad + digit_gutter(self.advance, gutter_digits(lines), self.pad);
+        let gutter = if self.numbered {
+            self.pad + digit_gutter(self.advance, gutter_digits(lines), self.pad)
+        } else {
+            self.pad
+        };
+        wrap_columns((self.room - gutter).max(Pixels::ZERO), self.advance)
+    }
+
+    // The columns beside the editor's gutter; without numbers the kit still keeps a gap and
+    // the fold column, which the rows list does not have.
+    fn editor_columns(&self, lines: usize) -> usize {
+        if self.numbered {
+            return self.columns(lines);
+        }
+        let gutter = self.pad + style::EDITOR_BARE_GUTTER;
         wrap_columns((self.room - gutter).max(Pixels::ZERO), self.advance)
     }
 }
@@ -329,6 +345,9 @@ pub struct BodyView {
     // Whether long lines wrap, and the Preferences default last applied.
     wrap: bool,
     default_wrap: bool,
+    // Whether the rows list draws its line-number gutter, from Preferences.
+    show_numbers: bool,
+    _line_numbers: Option<Subscription>,
     // A re-chunk in flight, with the width it cuts at.
     rechunk: Option<(usize, Task<()>)>,
     rechunk_generation: u64,
@@ -545,6 +564,7 @@ impl BodyView {
                 .searchable(false)
                 .soft_wrap(default_wrap)
         });
+        let follow_numbers = ui::follow_line_numbers(&editor, window, cx);
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("$..id"));
         let filter_changes =
@@ -582,6 +602,8 @@ impl BodyView {
                         this.default_wrap = want;
                         this.set_wrap(want, window, cx);
                     }
+                    // The rows are re-cut at the next frame for the gutter's new width.
+                    this.show_numbers = crate::settings::line_numbers(cx);
                     cx.notify();
                 })
             });
@@ -618,6 +640,8 @@ impl BodyView {
             widest: 0,
             wrap: default_wrap,
             default_wrap,
+            show_numbers: crate::settings::line_numbers(cx),
+            _line_numbers: follow_numbers,
             rechunk: None,
             rechunk_generation: 0,
             lines_scroll: UniformListScrollHandle::new(),
@@ -3453,16 +3477,17 @@ impl BodyView {
         let bottom = inset + overlay.height;
         // A row is never shorter than the font, so this over-counts the rows beside it.
         let beside = (bottom / Self::font_size(cx)).ceil() as usize;
-        let (lines, widths): (usize, Vec<usize>) = match self.shown {
+        let (columns, widths): (usize, Vec<usize>) = match self.shown {
             // The rows are already cut at the wrap width.
             Shown::Lines(_) => (
-                self.line_count,
+                basis.columns(self.line_count),
                 (self.chunked.rows.iter().take(beside))
                     .map(|row| cells(row))
                     .collect(),
             ),
             Shown::Editor => {
-                let columns = basis.columns(self.editor_lines).max(1);
+                let total = basis.editor_columns(self.editor_lines);
+                let columns = total.max(1);
                 let rows = (self.prepared_text.lines())
                     .flat_map(|line| {
                         let c = cells(line);
@@ -3471,12 +3496,12 @@ impl BodyView {
                     })
                     .take(beside)
                     .collect();
-                (self.editor_lines, rows)
+                (total, rows)
             }
             _ => return None,
         };
         let covered = ((overlay.width + style::SCROLLBAR_GUTTER) / basis.advance).ceil() as usize;
-        let free = basis.columns(lines).saturating_sub(covered);
+        let free = columns.saturating_sub(covered);
         widths
             .into_iter()
             .any(|w| w > free)
@@ -3497,6 +3522,7 @@ impl BodyView {
             room: (bounds.size.width - margin).max(Pixels::ZERO),
             advance: mono_advance(size, window, cx),
             pad: style::resolve(style::SPACE_2, window),
+            numbered: self.show_numbers,
         })
     }
 
@@ -3569,6 +3595,9 @@ impl BodyView {
         let (current_bg, other_bg) = match_colours(cx);
         let marker = theme.list_active;
         let lines = if numbered { self.line_count } else { count };
+        // Text rows keep the inset the hidden gutter would have started with.
+        let gutter_shown = numbered && self.show_numbers;
+        let bare_text = numbered && !self.show_numbers;
         let gutter = mono_gutter(gutter_digits(lines), mono_size, window, cx);
         // The numbers keep the same gap from the frame's left border as from the text.
         let inset = style::resolve(style::SPACE_2, window);
@@ -3648,7 +3677,8 @@ impl BodyView {
                             .font_family(mono.clone())
                             .font_features(features.clone())
                             .text_size(mono_size)
-                            .children(numbered.then(|| {
+                            .when(bare_text, |row| row.pl(inset))
+                            .children(gutter_shown.then(|| {
                                 // A continuation row has no number. Wrapped, it reads as one
                                 // flowing line; unwrapped, the cut is forced, so a mark says so.
                                 let number = this.chunked.line_nos.get(ix).copied().unwrap_or(0);
@@ -3681,7 +3711,8 @@ impl BodyView {
         )
         .track_scroll(&self.lines_scroll);
         if sideways {
-            self.reveal_match_sideways(inset + gutter, mono_advance(mono_size, window, cx));
+            let lead = if gutter_shown { inset + gutter } else { inset };
+            self.reveal_match_sideways(lead, mono_advance(mono_size, window, cx));
         }
         let list = if sideways {
             list.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
