@@ -19,6 +19,10 @@ use crate::grpc::target::{
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
+use crate::mcp::outgoing::mcp_call;
+use crate::mcp::session::McpSession;
+use crate::mcp::target::prepare_mcp;
+use crate::mcp::types::{McpError, McpOptions};
 use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
@@ -1017,6 +1021,14 @@ pub enum RunError {
         /// The short line when the server could not be reached, masked as `message` is.
         reach: Option<ReachFailure>,
     },
+    /// An MCP session could not be set up, a call failed, or the server lacks the tool.
+    #[error("{message}")]
+    Mcp {
+        /// Why, with the session's sensitive values masked.
+        message: String,
+        /// The short line when the server could not be reached, masked as `message` is.
+        reach: Option<ReachFailure>,
+    },
 }
 
 impl RunError {
@@ -1046,7 +1058,7 @@ impl RunError {
     pub fn reach_failure(&self) -> Option<ReachFailure> {
         match self {
             RunError::Exec(e) => e.reach_failure(),
-            RunError::Grpc { reach, .. } => reach.clone(),
+            RunError::Grpc { reach, .. } | RunError::Mcp { reach, .. } => reach.clone(),
             _ => None,
         }
     }
@@ -1081,6 +1093,11 @@ impl fmt::Debug for RunError {
                 .finish(),
             RunError::Grpc { message, reach } => f
                 .debug_struct("Grpc")
+                .field("message_len", &message.len())
+                .field("reach", reach)
+                .finish(),
+            RunError::Mcp { message, reach } => f
+                .debug_struct("Mcp")
                 .field("message_len", &message.len())
                 .field("reach", reach)
                 .finish(),
@@ -1162,6 +1179,8 @@ pub struct RequestResult {
     visualization: Option<String>,
     /// How a gRPC call went, once it started; `None` for every other kind.
     pub grpc: Option<GrpcCallSummary>,
+    /// Which saved call of an MCP item this row ran and how it went; `None` for other kinds.
+    pub mcp: Option<McpCallSummary>,
 }
 
 /// How a run's gRPC call went; `RequestResult::grpc` holds it once the call started.
@@ -1182,6 +1201,22 @@ pub struct GrpcCallSummary {
     pub received: u64,
     /// From the call's start to its end.
     pub duration: Duration,
+}
+
+/// How one saved call of a run's MCP item went; set on every MCP row, skipped rows included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpCallSummary {
+    /// The call's index into the item's saved calls.
+    pub index: usize,
+    /// The saved title, redacted once the row settles.
+    pub title: String,
+    /// The tool the call names.
+    pub tool: String,
+    /// Whether the tool reported a failure; `None` when no result arrived.
+    pub is_error: Option<bool>,
+    /// The `tools/call` round trip only; `None` when no call was made.
+    pub duration: Option<Duration>,
 }
 
 // The sensitive values a script read are secrets, so Debug shows their count only.
@@ -1214,6 +1249,7 @@ impl fmt::Debug for RequestResult {
             .field("body_dropped", &self.body_dropped)
             .field("saved_unmarked", &self.saved_unmarked)
             .field("grpc", &self.grpc)
+            .field("mcp", &self.mcp)
             .finish()
     }
 }
@@ -1630,8 +1666,14 @@ impl Walk {
                 .await;
         }
         let mut index = 0;
-        while let Some((path, request, _, _)) = plan.requests.get(index) {
+        let mut slot: Option<McpSlot> = None;
+        while let Some((path, request, _, call)) = plan.requests.get(index) {
             let mut next = index + 1;
+            // A member that does not continue the open item closes its session before anything
+            // else.
+            if let Some(open) = slot.take_if(|s| !call.is_some_and(|c| s.continues(path, c))) {
+                open.close(self.halted(cancel)).await;
+            }
             // The pause watches the handle, so a cancel during it ends the run at once.
             if self.stop.is_none() && !self.halted(cancel) && self.sent_any && !opts.delay.is_zero()
             {
@@ -1647,14 +1689,28 @@ impl Walk {
             // A bail, a cancel or a script that ended the run turns every later request into a
             // skipped result that is never resolved, sent or announced as started.
             let mut result = if self.stop.is_some() {
-                RequestResult::new(path.clone(), request, Outcome::Skipped)
+                let mut skipped = RequestResult::new(path.clone(), request, Outcome::Skipped);
+                skipped.mcp = call.map(|c| mcp_summary(request, c));
+                skipped
             } else {
                 on_event(RunEvent::RequestStarted {
                     index,
                     path: path.clone(),
                 });
                 self.sent_any = true;
-                let mut result = if request.kind() == RequestKind::Grpc {
+                let mut result = if let Some(call) = *call {
+                    let send = McpSend {
+                        path,
+                        request,
+                        call,
+                        ctx,
+                        exec,
+                        opts,
+                        cancel,
+                        root: &plan.root,
+                    };
+                    Box::pin(send_mcp(send, &mut slot)).await
+                } else if request.kind() == RequestKind::Grpc {
                     // Boxed so the call's state never grows the walk's future on the stack.
                     Box::pin(send_grpc(
                         path.clone(),
@@ -1716,6 +1772,9 @@ impl Walk {
             });
             self.results.push(result);
             index = next;
+        }
+        if let Some(open) = slot.take() {
+            open.close(self.halted(cancel)).await;
         }
     }
 }
@@ -2140,6 +2199,206 @@ fn unstarted_hidden(
             .map(|prepared| prepared.literal_auth_values())
             .unwrap_or_default(),
     }
+}
+
+/// The session one MCP item's calls share within a pass: the item, the last call run on it,
+/// the values its target hides, and the live session or the setup error its later calls report.
+struct McpSlot {
+    path: ItemPath,
+    last: usize,
+    hidden: Vec<String>,
+    setup: Result<McpLive, RunError>,
+}
+
+/// A connected session and the names of the tools it listed.
+struct McpLive {
+    session: McpSession,
+    tools: Vec<String>,
+}
+
+impl McpSlot {
+    /// Whether call `call` of the item at `path` may reuse this session.
+    fn continues(&self, path: &ItemPath, call: usize) -> bool {
+        self.path == *path && call > self.last
+    }
+
+    /// Ends the session: a group kill at once when the run was cancelled, else a bounded close.
+    async fn close(self, cancelled: bool) {
+        if let Ok(live) = self.setup {
+            if cancelled {
+                live.session.kill();
+            } else {
+                Box::pin(live.session.close()).await;
+            }
+        }
+    }
+}
+
+/// What one MCP call of a run works from.
+struct McpSend<'a> {
+    path: &'a ItemPath,
+    request: &'a RequestFile,
+    call: usize,
+    ctx: &'a VarContext,
+    exec: &'a Arc<Executor>,
+    opts: &'a RunOptions,
+    cancel: &'a CancelHandle,
+    root: &'a Path,
+}
+
+/// The summary a row of saved call `call` starts from: its title and tool, nothing run yet.
+fn mcp_summary(request: &RequestFile, call: usize) -> McpCallSummary {
+    let saved = request.mcp_calls().into_iter().nth(call);
+    let (title, tool) = saved.map(|c| (c.title, c.tool)).unwrap_or_default();
+    McpCallSummary {
+        index: call,
+        title,
+        tool,
+        is_error: None,
+        duration: None,
+    }
+}
+
+/// A session failure as a row error, keeping its already masked text and reach line.
+fn mcp_error(e: &McpError) -> RunError {
+    RunError::Mcp {
+        message: e.to_string(),
+        reach: e.reach_failure().cloned(),
+    }
+}
+
+/// Runs one saved call of an MCP item as a row. The item's first call in the pass sets up the
+/// session in `slot`, and every later call reuses it or reports its setup error. A call that
+/// returned passes; a tool the server did not list fails the row without a call.
+async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResult {
+    let McpSend {
+        path,
+        request,
+        call,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        root,
+    } = send;
+    let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
+    let mut summary = mcp_summary(request, call);
+    let mut extra = Vec::new();
+    'row: {
+        if slot.is_none() {
+            // Boxed, as the call below is, so the session futures never sit on the walk stack.
+            let setup = Box::pin(setup_mcp(request, ctx, exec, cancel, root));
+            let Some((hidden, setup)) = setup.await else {
+                cancelled(&mut result);
+                break 'row;
+            };
+            *slot = Some(McpSlot {
+                path: path.clone(),
+                last: call,
+                hidden,
+                setup,
+            });
+        }
+        let Some(open) = slot.as_mut() else {
+            break 'row;
+        };
+        open.last = call;
+        extra.extend_from_slice(&open.hidden);
+        let live = match &open.setup {
+            Ok(live) => live,
+            Err(e) => {
+                result.error = Some(e.clone());
+                break 'row;
+            }
+        };
+        let outgoing = match mcp_call(request, ctx, call) {
+            Ok(outgoing) => outgoing,
+            Err(e) => {
+                let e = e.with_hint(|name| ctx.undefined_hint(request, name));
+                result.error = Some(RunError::Resolve(e));
+                break 'row;
+            }
+        };
+        extra.extend_from_slice(outgoing.hidden());
+        if !live.tools.iter().any(|t| t == outgoing.tool()) {
+            result.outcome = Outcome::Failed;
+            result.error = Some(RunError::Mcp {
+                message: format!("the server offers no tool `{}`", outgoing.tool()),
+                reach: None,
+            });
+            break 'row;
+        }
+        let started = Instant::now();
+        match cancel.run(Box::pin(live.session.call(&outgoing))).await {
+            None => cancelled(&mut result),
+            Some(Err(e)) => result.error = Some(mcp_error(&e)),
+            Some(Ok(answer)) => {
+                summary.duration = Some(started.elapsed());
+                summary.is_error = Some(answer.is_error);
+                result.outcome = Outcome::Passed;
+            }
+        }
+    }
+    settle(
+        &mut result,
+        Record::default(),
+        request,
+        ctx,
+        opts,
+        None,
+        extra,
+    );
+    summary.title = result.redact(&summary.title);
+    result.mcp = Some(summary);
+    result
+}
+
+/// Sets up an MCP item's session for a run: resolves its target with the call timeout capped
+/// by the run's, connects, and lists the tools when the server offers them. Returns the
+/// values the target hides and the live session or the error every call of the item reports;
+/// `None` when the run was cancelled, leaving nothing open.
+async fn setup_mcp(
+    request: &RequestFile,
+    ctx: &VarContext,
+    exec: &Executor,
+    cancel: &CancelHandle,
+    root: &Path,
+) -> Option<(Vec<String>, Result<McpLive, RunError>)> {
+    let target = match prepare_mcp(request, ctx, root) {
+        Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
+        Err(e) => return Some((Vec::new(), Err(RunError::Resolve(e)))),
+    };
+    let hidden = target.hidden_values();
+    let session = match cancel
+        .run(Box::pin(exec.connect_mcp(&target, McpOptions::new())))
+        .await?
+    {
+        Ok(session) => session,
+        Err(e) => return Some((hidden, Err(mcp_error(&e)))),
+    };
+    if !session.server_info().offers.tools {
+        let live = McpLive {
+            session,
+            tools: Vec::new(),
+        };
+        return Some((hidden, Ok(live)));
+    }
+    let setup = match cancel.run(Box::pin(session.list_tools())).await {
+        None => {
+            session.kill();
+            return None;
+        }
+        Some(Ok(tools)) => Ok(McpLive {
+            session,
+            tools: tools.into_iter().map(|t| t.name).collect(),
+        }),
+        // A stdio child must not wait for the slot to drop before it is wound down.
+        Some(Err(e)) => {
+            Box::pin(session.close()).await;
+            Err(mcp_error(&e))
+        }
+    };
+    Some((hidden, setup))
 }
 
 /// What one gRPC send works from.
@@ -3319,6 +3578,7 @@ impl RequestResult {
             secrets_known: false,
             visualization: None,
             grpc: None,
+            mcp: None,
         }
     }
 
@@ -3381,6 +3641,7 @@ impl RequestResult {
             secrets_known: true,
             visualization: None,
             grpc: None,
+            mcp: None,
         }
     }
 
