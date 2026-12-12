@@ -1,6 +1,8 @@
 //! The scripts of an MCP item in a run: its own after-response and tests only, `bru.mcp`, the
 //! values scripts carry between calls, and jumps.
 
+use std::sync::atomic::Ordering;
+
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, McpPlan, Outcome, PlanOptions,
     RunOptions, RunPlan, RunReport, ScriptPhase, ScriptTextKind, VarContext, Warning,
@@ -267,4 +269,57 @@ async fn a_test_decides_over_is_error_and_a_missing_tool_runs_no_script() {
         "{:?}",
         tests(&report.results[2])
     );
+}
+
+#[tokio::test]
+async fn a_jump_from_a_call_back_into_its_own_item_opens_a_new_session() {
+    let server = mcp_server(McpScript::default()).await;
+    let again = "if (bru.mcp.request.index === 1 && !bru.getVar('again')) {
+  bru.setVar('again', '1');
+  bru.setNextRequest('m');
+}";
+    let m = mcp_yaml(
+        "m",
+        1,
+        &http_block(&server.url),
+        &[SUM, SUM],
+        &scripts(&[("tests", again)]),
+    );
+    let report = go(&[("m.yml", m)], on()).await;
+    assert_eq!(
+        rows(&report),
+        ["m#0:Passed", "m#1:Passed", "m#0:Passed", "m#1:Passed"]
+    );
+    assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_jump_from_another_mcp_item_lands_on_the_first_call() {
+    let server = mcp_server(McpScript::default()).await;
+    let block = http_block(&server.url);
+    let again = "if (!bru.getVar('again')) { bru.setVar('again', '1'); bru.setNextRequest('m'); }";
+    let report = go(
+        &[
+            ("m.yml", mcp_yaml("m", 1, &block, &[SUM, SUM], "")),
+            (
+                "n.yml",
+                mcp_yaml("n", 2, &block, &[SUM], &scripts(&[("tests", again)])),
+            ),
+        ],
+        on(),
+    )
+    .await;
+    assert_eq!(
+        rows(&report),
+        [
+            "m#0:Passed",
+            "m#1:Passed",
+            "n#0:Passed",
+            "m#0:Passed",
+            "m#1:Passed",
+            "n#0:Passed"
+        ]
+    );
+    // Every change of item closes the slot, so m, n, m and n each open a session.
+    assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 4);
 }
