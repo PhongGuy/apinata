@@ -19,6 +19,7 @@ use crate::grpc::target::{
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
+use crate::mcp::checks as mcp_checks;
 use crate::mcp::launch::LaunchConsent;
 use crate::mcp::outgoing::mcp_call;
 use crate::mcp::session::McpSession;
@@ -2303,6 +2304,16 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         root,
     } = send;
     let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
+    // The guard judges a resolved HTTP request, which an MCP call never has, so a guarded
+    // run refuses the row before anything connects or spawns.
+    if opts.guard.is_some() {
+        result.error = Some(RunError::Refused {
+            message: "MCP requests cannot be checked by this run's guard, so this one was not sent"
+                .to_owned(),
+        });
+        result.mcp = Some(mcp_summary(request, call));
+        return result;
+    }
     let mut summary = mcp_summary(request, call);
     let mut extra = Vec::new();
     'row: {
@@ -2361,9 +2372,12 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
             }
             Some(Err(e)) => result.error = Some(mcp_error(&e)),
             Some(Ok(answer)) => {
-                summary.duration = Some(started.elapsed());
+                let round_trip = started.elapsed();
+                summary.duration = Some(round_trip);
                 summary.is_error = Some(answer.is_error);
-                result.outcome = Outcome::Passed;
+                let view = mcp_checks::call_view(&answer, round_trip);
+                result.assertions = mcp_checks::evaluate_call(request, &view, ctx);
+                result.outcome = mcp_checks::decide(answer.is_error, &result.assertions, &[]);
             }
         }
     }

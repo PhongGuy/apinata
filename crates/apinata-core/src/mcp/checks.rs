@@ -12,7 +12,6 @@ use crate::mcp::types::McpCallResult;
 use crate::request::RequestFile;
 use crate::response::Response;
 
-#[cfg_attr(not(test), expect(unused_imports, reason = "the run row uses it next"))]
 pub(crate) use crate::grpc::checks::decide;
 
 /// `{"content": [...], "structuredContent"?: ..., "isError": bool}`, the blocks from `McpContent::json`.
@@ -32,7 +31,6 @@ pub(crate) fn result_json(result: &McpCallResult) -> Value {
 }
 
 /// The call as assertions read it: `result_json` as the body, the round trip as the response time.
-#[expect(dead_code, reason = "the run row calls it next")]
 pub(crate) fn call_view(result: &McpCallResult, round_trip: Duration) -> Response {
     Response::new(200)
         .with_text_body(result_json(result).to_string())
@@ -41,7 +39,6 @@ pub(crate) fn call_view(result: &McpCallResult, round_trip: Duration) -> Respons
 
 /// Every enabled assertion, in file order: a left side other than a `res.body` chain or
 /// `res.responseTime` is Skipped; JavaScript sides are Skipped by `evaluate_with`.
-#[expect(dead_code, reason = "the run row calls it next")]
 pub(crate) fn evaluate_call(
     req: &RequestFile,
     view: &Response,
