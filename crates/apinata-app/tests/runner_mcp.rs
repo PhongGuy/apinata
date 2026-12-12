@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use apinata_app::last_response::{ResponseStore, install};
 use apinata_app::runner_model::{RowState, RunCall, RunState, RunnerModel};
+use apinata_app::runner_view::{failure_reason, row_label, row_status, row_time};
 use apinata_core::{Outcome, RequestResult};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
@@ -234,4 +235,35 @@ fn rerun_failed_replaces_call_rows_by_call(cx: &mut TestAppContext) {
             .collect()
     });
     assert_eq!(rows, [(Some(0), true), (Some(1), true)]);
+}
+
+#[gpui_kit::test]
+fn mcp_rows_read_their_tool_outcome_time_and_label(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "tools.yml",
+            &with_calls(&mcp_item(&server.url), &[SUM, FAIL]),
+        ),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = cx.new(|_| RunnerModel::new(ws, root, ip("")));
+    assert!(m.update(cx, |m, cx| m.start(cx)));
+    let rows = finished_rows(cx, &m);
+    assert_eq!(row_status(&rows[0]).as_deref(), Some("ok"));
+    assert_eq!(row_status(&rows[1]).as_deref(), Some("isError"));
+    assert!(row_time(&rows[0]).is_some());
+    assert_eq!(
+        failure_reason(&rows[1], None).as_deref(),
+        Some("The tool returned isError")
+    );
+    let labels: Vec<String> = m.read_with(cx, |m, _| {
+        (m.rows().iter())
+            .map(|r| row_label(&r.method, &r.name, r.call.as_ref()))
+            .collect()
+    });
+    assert_eq!(labels, ["MCP Tools › sum", "MCP Tools › #1"]);
+    assert_eq!(row_label("get", "A", None), "GET A");
 }
