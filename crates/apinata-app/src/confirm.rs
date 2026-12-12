@@ -367,7 +367,7 @@ pub fn stop_run_ask() -> Ask {
 pub fn clear_recents_ask() -> Ask {
     careful_ask(
         "Clear recent collections?".to_owned(),
-        "The collections stay on disk and open ones stay open.",
+        "The collections stay on disk, and open ones stay open and recent.",
         "confirm-clear",
         "Clear",
     )

@@ -1814,9 +1814,9 @@ New collection, Import collection and Import environment. Open recent collection
 (Ctrl+Alt+O, or Cmd+Alt+O on macOS) and the app menu's Open recent submenu reopen
 a collection you used before. A recent entry's remove button, or Shift+Delete in
 the picker, takes it off the list, and Clear recent collections empties the list;
-the collections themselves stay on disk. An entry whose folder is gone shows
-"Folder not found". Secret values you
-enter are kept in the system keychain, never in the collection files. Check for
+the collections themselves stay on disk, and open ones stay recent. In the picker
+and the empty window's list, an entry whose folder is gone shows "Folder not
+found". Secret values you enter are kept in the system keychain, never in the collection files. Check for
 updates looks for a newer release.
 
 Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while

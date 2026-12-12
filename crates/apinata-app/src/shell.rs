@@ -252,6 +252,8 @@ pub struct Shell {
     recent_names: std::collections::HashMap<PathBuf, SharedString>,
     // Recents whose folder was gone when last checked; render never checks the disk itself.
     recent_missing: std::collections::HashSet<PathBuf>,
+    // One focus handle per welcome-list remove button, by row, so a removal can hand focus on.
+    recent_remove_focus: Vec<FocusHandle>,
     title: Slot<Shell, TitleInputs>,
     status: Slot<Shell, StatusInputs>,
     _subscriptions: Vec<Subscription>,
@@ -624,6 +626,9 @@ impl Shell {
             legacy_offers: Default::default(),
             recent_names: Default::default(),
             recent_missing: Default::default(),
+            recent_remove_focus: (0..crate::session::RECENT_LIMIT)
+                .map(|_| cx.focus_handle())
+                .collect(),
             title: Slot::new(cx.weak_entity(), ShellPart::Title, false, cx),
             status: Slot::new(cx.weak_entity(), ShellPart::Status, false, cx),
             _subscriptions: subscriptions,
@@ -1634,6 +1639,16 @@ impl Shell {
         cx.notify();
     }
 
+    // After welcome row `ix` is removed, focus goes to the remove button now in its place, the
+    // previous row's after the last, or the shell once the list is empty.
+    fn focus_after_welcome_removal(&self, ix: usize, window: &mut Window, cx: &mut App) {
+        let left = self.closed_recents(cx).len();
+        let next = (left > 0)
+            .then(|| self.recent_remove_focus.get(ix.min(left - 1)))
+            .flatten();
+        next.unwrap_or(&self.focus).focus(window, cx);
+    }
+
     // Clearing cannot be undone, so it asks first with Cancel as the default.
     fn clear_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = crate::confirm::clear_recents_ask();
@@ -1641,10 +1656,14 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if answer.recv().await == Ok(1) {
                 let _ = this.update(cx, |sh, cx| {
+                    // Only the closed recents the lists show go; an open one stays recent.
+                    let open = sh.open_roots(cx);
                     let session = sh.session(cx);
-                    session.update(cx, |p, cx| p.update(cx, |s| s.recent.clear()));
-                    sh.recent_missing.clear();
-                    sh.recent_names.clear();
+                    session.update(cx, |p, cx| {
+                        p.update(cx, |s| s.recent.retain(|r| open.contains(r)))
+                    });
+                    sh.recent_missing.retain(|r| open.contains(r));
+                    sh.recent_names.retain(|r, _| open.contains(r));
                     cx.notify();
                 });
             }
@@ -1962,6 +1981,9 @@ impl Shell {
                 .px(style::RECENT_REMOVE_ROOM)
                 .py(style::SPACE_1)
                 .accessibility_label(name)
+                // The button's tooltip is its accessible description, so a screen reader hears
+                // the mark on the control it lands on.
+                .when(missing, |b| b.tooltip(FOLDER_NOT_FOUND))
                 .on_click({
                     let root = root.clone();
                     cx.listener(move |this, _, window, cx| this.open(root.clone(), window, cx))
@@ -1970,10 +1992,12 @@ impl Shell {
             // After its row in the Tab order, laid over the row's right edge.
             let remove_id = ("recent-remove", ix);
             let remove = ui::icon_button(remove_id, IconName::Close, &remove_label, None, cx)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .when_some(self.recent_remove_focus.get(ix), |b, f| b.track_focus(f))
+                .on_click(cx.listener(move |this, _, window, cx| {
                     // The row's open button lies under this one and must not take the click.
                     cx.stop_propagation();
                     this.remove_recent(&root, cx);
+                    this.focus_after_welcome_removal(ix, window, cx);
                 }));
             // The tab key that opens the row hangs off its right edge, as the actions' keys do,
             // so rows with and without one stay the same width.

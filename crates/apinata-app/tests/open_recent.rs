@@ -557,6 +557,25 @@ fn a_recent_whose_folder_is_gone_is_marked_folder_not_found(cx: &mut TestAppCont
     assert_eq!(described.as_deref(), Some("Folder not found"));
 }
 
+// The welcome row's button is what a screen reader lands on, so it carries the mark too.
+#[gpui_kit::test]
+fn a_gone_folder_is_announced_on_the_welcome_row_button(cx: &mut TestAppContext) {
+    let a = named("alpha");
+    let gone = tempfile::tempdir().unwrap().path().join("gone");
+    let s = blank_with_recents(cx, &[a.path(), &gone]);
+    let described = |cx: &mut TestAppContext, ix: usize| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            (w.within("no-collection").find(("recent", ix)))
+                .description()
+                .map(str::to_owned)
+        })
+        .unwrap()
+    };
+    assert_eq!(described(cx, 0), None);
+    assert_eq!(described(cx, 1).as_deref(), Some("Folder not found"));
+}
+
 // Render never checks the disk; a failed open re-checks the folder and marks the row.
 #[gpui_kit::test]
 fn a_failed_open_marks_a_recent_whose_folder_went_away(cx: &mut TestAppContext) {
@@ -579,6 +598,69 @@ fn a_failed_open_marks_a_recent_whose_folder_went_away(cx: &mut TestAppContext) 
 
 // Clearing asks first with Cancel as the default, then empties the picker, the menu and the
 // welcome list.
+// Whether the welcome list's remove button `ix` holds focus.
+fn remove_focused(cx: &mut TestAppContext, s: &Started, ix: usize) -> bool {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        (w.within("no-collection").try_find(("recent-remove", ix))).and_then(|e| e.focused())
+    })
+    .unwrap()
+        == Some(true)
+}
+
+fn press_enter(cx: &mut TestAppContext, s: &Started) {
+    cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+// Removing from the welcome list keeps the keyboard in the list: focus goes to the next row's
+// remove button, the previous one after the last row, and the shell once the list is empty.
+#[gpui_kit::test]
+fn a_welcome_removal_moves_focus_to_a_neighbouring_remove_button(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (a, b, c) = (named("alpha"), named("beta"), named("gamma"));
+    let s = blank_with_recents(cx, &[a.path(), b.path(), c.path()]);
+    tab_to(cx, s.win, ("recent-remove", 0usize));
+    press_enter(cx, &s);
+    assert_eq!(welcome_names(cx, &s), ["beta", "gamma"]);
+    assert!(
+        remove_focused(cx, &s, 0),
+        "the next row's button, now first"
+    );
+    tab_to(cx, s.win, ("recent-remove", 1usize));
+    press_enter(cx, &s);
+    assert_eq!(welcome_names(cx, &s), ["beta"]);
+    assert!(
+        remove_focused(cx, &s, 0),
+        "the previous row's button after the last"
+    );
+    press_enter(cx, &s);
+    assert!(welcome_names(cx, &s).is_empty());
+    let shell = s.shell.clone();
+    let on_shell = cx
+        .update_window(s.win, |_, w, cx| {
+            shell.read(cx).focus_handle(cx).is_focused(w)
+        })
+        .unwrap();
+    assert!(on_shell, "an empty list leaves focus on the shell");
+}
+
+// Clear forgets only what the lists show; an open collection stays recent.
+#[gpui_kit::test]
+fn clear_keeps_an_open_collection_in_the_recents(cx: &mut TestAppContext) {
+    let (a, b) = (named("alpha"), named("beta"));
+    let s = blank_with_recents(cx, &[a.path(), b.path()]);
+    open_recent(cx, &s, a.path());
+    dispatch(cx, &s, ClearRecentCollections);
+    cx.update_window(s.win, |_, w, cx| w.click("confirm-clear", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(recents(cx, &s), [a.path().to_path_buf()]);
+    assert_eq!(open_roots(cx, &s), [a.path().to_path_buf()]);
+}
+
 #[gpui_kit::test]
 fn clear_recent_collections_asks_then_empties_every_list(cx: &mut TestAppContext) {
     let (a, b) = (named("alpha"), named("beta"));
