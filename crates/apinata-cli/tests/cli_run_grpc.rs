@@ -90,7 +90,7 @@ async fn stream_max_time_bounds_a_call_that_never_answers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn assertions_on_a_grpc_item_are_noted_as_not_run() {
     let s = grpc_server().await;
-    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
     let dir = tree(&[(
         "g.yml",
         item("g", 1, &s.url(false), "{\"text\":\"hi\"}", top),

@@ -936,7 +936,7 @@ fn a_grpc_row_shows_its_status_time_counts_and_warning(cx: &mut TestAppContext) 
     http_ready(cx);
     let g = grpc_echo(cx);
     let p = "protos/echo.proto";
-    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
     let item = format!(
         "{}{asserted}",
         echo_item(

@@ -8,6 +8,7 @@ use crate::context::VarContext;
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::error::{FileError, ResolveError, UndefinedHint};
 use crate::execute::{ExecError, Executor, SendTag};
+use crate::grpc::checks::{call_view, decide};
 use crate::grpc::event::{GrpcEventKind, grpc_status_name};
 use crate::grpc::session::{GrpcError, GrpcOptions, GrpcSession};
 use crate::grpc::source::{ProtobufConfig, SchemaSource};
@@ -1971,10 +1972,10 @@ async fn send_streaming_one(
     result
 }
 
-/// Calls a gRPC plan member with its saved messages, half-closes, and judges it by the status
-/// it ends with: OK passes, any other fails; a call that cannot start or ends without a status
-/// errors. A run cancel cancels the call. With scripts on, the before-call-start hook runs
-/// first, and after-call-end and tests run once the call ends with a status.
+/// Calls a gRPC plan member with its saved messages, half-closes, and judges it by its
+/// assertions and tests, or by its status when none gave a verdict; a call that cannot start
+/// or ends without a status errors. A run cancel cancels the call. With scripts on, the
+/// before-call-start hook runs first, and after-call-end and tests run once the call ends.
 async fn send_grpc(
     path: ItemPath,
     request: &RequestFile,
@@ -2148,22 +2149,28 @@ async fn call_grpc(
     } else if let Some(e) = session.exec_failure() {
         result.error = Some(RunError::Exec(e));
     } else if let Some((code, _)) = status {
-        result.outcome = if code == 0 {
-            Outcome::Passed
-        } else {
-            Outcome::Failed
-        };
-        // Only a call that ended with a status runs the later phases, which read how it ended.
+        // Only a call that ended with a status reaches the later phases and the assertions,
+        // which read how it ended; assertions run whether or not scripts are on.
+        let (end, cut) = call_end(&session, duration);
+        let view = call_view(&end, cut);
         if let Some(state) = &state {
             if let Some(call) = state.grpc() {
-                call.finish(call_end(&session, duration).0);
+                call.finish(end);
             }
-            for phase in [ScriptPhase::AfterCallEnd, ScriptPhase::Tests] {
-                if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
-                    return cancelled(result);
-                }
+            let phase = ScriptPhase::AfterCallEnd;
+            if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+                return cancelled(result);
             }
         }
+        result.assertions = evaluate(request, &view, ctx);
+        if let Some(state) = &state {
+            let _ = state.assertions.set(result.assertions.clone());
+            let phase = ScriptPhase::Tests;
+            if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+                return cancelled(result);
+            }
+        }
+        result.outcome = decide(code, &result.assertions, &record.tests);
     } else {
         let message =
             (session.last_error()).unwrap_or_else(|| "the call ended without a status".to_owned());

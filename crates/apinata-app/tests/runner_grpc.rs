@@ -12,7 +12,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use std::sync::Arc;
 
 const PROTO: &str = "protos/echo.proto";
-const ASSERTED: &str = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
+const ASSERTED: &str = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
 
 /// Runs the whole collection of `files` in a runner and returns each row's finished result.
 fn run_all(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Vec<Arc<RequestResult>> {

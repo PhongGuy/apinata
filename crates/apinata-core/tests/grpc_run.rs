@@ -410,33 +410,19 @@ async fn bail_stops_after_a_failed_grpc_item() {
 #[tokio::test]
 async fn assertions_or_scripts_on_the_item_add_the_not_run_warning() {
     let s = grpc_server().await;
-    let asserted = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
     let scripted =
         "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
-    let dir = tree(&[
-        (
-            "a.yml",
-            item(
-                "a",
-                1,
-                &s.url(false),
-                UNARY,
-                &["{\"text\":\"hi\"}"],
-                asserted,
-            ),
+    let dir = tree(&[(
+        "b.yml",
+        item(
+            "b",
+            2,
+            &s.url(false),
+            UNARY,
+            &["{\"text\":\"hi\"}"],
+            scripted,
         ),
-        (
-            "b.yml",
-            item(
-                "b",
-                2,
-                &s.url(false),
-                UNARY,
-                &["{\"text\":\"hi\"}"],
-                scripted,
-            ),
-        ),
-    ]);
+    )]);
     let report = run_grpc(
         dir.path(),
         RunOptions::new(),
