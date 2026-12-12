@@ -8,7 +8,7 @@ use crate::script_support::{folder, limited, on, script, tests};
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GrpcTarget, Outcome,
     PlanOptions, RequestResult, RunError, RunOptions, RunReport, ScriptOptions, ScriptPhase,
-    TokenCache, VarContext, run,
+    StreamLimits, TokenCache, VarContext, run,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -497,10 +497,76 @@ async fn a_hook_metadata_value_with_a_line_break_is_refused_at_send() {
         assert_eq!(r.outcome, Outcome::Errored, "{value}");
         // The hook itself accepts the value; the send is what refuses it.
         assert!(
-            !matches!(r.error, Some(RunError::Script { .. }) | None),
+            matches!(&r.error, Some(RunError::Grpc { message, .. })
+                if message == "`x-bad` is not valid gRPC metadata"),
             "{:?}",
             r.error
         );
         assert!(s.seen.all().is_empty(), "{value}");
     }
+}
+
+/// One item whose collection `.env` holds `SECRET`, which no hook reads as a variable.
+async fn with_dotenv(s: &GrpcServer, scripts: &[(&str, &str)]) -> RequestResult {
+    let dir = tree(&[
+        (".env", format!("GRPC_HOOK_TOK={SECRET}\n")),
+        (
+            "g.yml",
+            item("g", 1, &s.url(false), UNARY, &[HI], &hooked(scripts)),
+        ),
+    ]);
+    let report = run_grpc(dir.path(), on(), ExecOptions::new(), CancelHandle::new()).await;
+    (*report.results[0]).clone()
+}
+
+/// The row's first console line is the secret, masked, and the row hides the secret.
+fn assert_console_masked(r: &RequestResult) {
+    assert_eq!(r.console[0].text, format!("leak {SECRET}"));
+    assert_eq!(r.redacted_console()[0].text, "leak [redacted]");
+    assert!(
+        r.hidden_values().iter().any(|v| v == SECRET),
+        "{:?}",
+        r.error
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dotenv_value_a_throwing_start_hook_prints_is_masked() {
+    let s = grpc_server().await;
+    let code = format!("console.log('leak {SECRET}');\nthrow new Error('stop');");
+    let r = with_dotenv(&s, &[("grpc:before-call-start", code.as_str())]).await;
+    assert!(script_error(&r).contains("stop"));
+    assert_console_masked(&r);
+    assert!(s.seen.all().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dotenv_value_after_call_end_prints_is_masked() {
+    let s = grpc_server().await;
+    let code = format!("console.log('leak {SECRET}');");
+    let r = with_dotenv(&s, &[("grpc:after-call-end", code.as_str())]).await;
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    assert_eq!(r.console[0].phase, ScriptPhase::AfterCallEnd);
+    assert_console_masked(&r);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_call_end_runs_on_a_deadline_exceeded_end() {
+    let s = grpc_server().await;
+    let code = "test('code', () => expect(bru.grpc.response.statusCode).to.equal(4));";
+    let opts = on().stream(StreamLimits::new().max_duration(Some(Duration::from_millis(300))));
+    let r = tokio::time::timeout(
+        Duration::from_secs(10),
+        one(
+            &s,
+            "{\"text\":\"sleep\"}",
+            &[("grpc:after-call-end", code)],
+            opts,
+        ),
+    )
+    .await
+    .expect("the deadline ends the call");
+    let status = r.grpc.as_ref().and_then(|g| g.status_name.as_deref());
+    assert_eq!(status, Some("DEADLINE_EXCEEDED"), "{:?}", r.error);
+    assert_eq!(tests(&r), ["after-call-end code: pass"]);
 }

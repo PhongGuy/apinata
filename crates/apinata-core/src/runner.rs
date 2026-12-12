@@ -2020,9 +2020,18 @@ async fn send_grpc(
         protobuf,
     };
     call_grpc(&mut result, &mut record, send, nesting).await;
-    // The call's hidden values stand in for the request's secret candidates.
+    // The call's hidden values join the request's secret candidates; a row that stopped before
+    // the call started has none of its own, and still hides the candidates.
     let hidden = std::mem::take(&mut result.log_values);
-    settle(&mut result, record, ctx, opts, hold.as_ref(), hidden);
+    settle(
+        &mut result,
+        record,
+        request,
+        ctx,
+        opts,
+        hold.as_ref(),
+        hidden,
+    );
     result
 }
 
@@ -2607,24 +2616,26 @@ async fn send_at(
     settle(
         &mut result,
         record,
+        request,
         ctx,
         opts,
         hold.as_ref(),
-        log_values(request, ctx),
+        Vec::new(),
     );
     result
 }
 
 /// What every send does once its phases are over: a late parallel refusal errors it, and the
-/// scripts' entries, console lines, runner control and read values reach `result`. `hidden`
-/// starts the values the result hides; the console lines are staged on `hold`.
+/// scripts' entries, console lines, runner control and read values reach `result`. The result
+/// hides the request's secret candidates plus `extra`; the console lines are staged on `hold`.
 fn settle(
     result: &mut RequestResult,
     mut record: Record,
+    request: &RequestFile,
     ctx: &VarContext,
     opts: &RunOptions,
     hold: Option<&SendHold>,
-    hidden: Vec<String>,
+    extra: Vec<String>,
 ) {
     // A shared-state call a parallel run refused after the request was sent errors it now, so
     // a script that caught the refusal cannot pass it off; expressions are checked here too.
@@ -2670,8 +2681,9 @@ fn settle(
     result.tests = record.tests;
     result.script_sensitive = record.sensitive;
     // The result keeps what the session log hides, so a shell printing script text redacts
-    // it as the console dock does.
-    result.log_values = hidden;
+    // it as the console dock does. The candidates are read after the taint above.
+    result.log_values = log_values(request, ctx);
+    result.log_values.extend(extra);
     result.log_values.extend(record.substituted);
     let derived = result.derived_credentials().to_vec();
     result.log_values.extend(derived);

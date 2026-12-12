@@ -368,6 +368,30 @@ async fn the_redacted_console_and_text_hide_a_secret_the_raw_console_keeps() {
     assert!(!r.redact(&error).contains(SECRET));
 }
 
+// A secret the post-response script reads, the last phase before the send settles, is masked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_read_in_post_response_is_masked_in_its_console_line() {
+    let s = ok().await;
+    let code = "bru.setVar('copy', bru.getEnvVar('tok'))\nconsole.log('tok', bru.getVar('copy'))";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &scripted(
+                "R",
+                &format!("{}/r", s.uri()),
+                &script("after-response", code),
+                "",
+            ),
+        ),
+    ]);
+    let (r, ctx) = send_full(dir.path(), "r.yml", on(), secret_ctx(), ExecOptions::new()).await;
+    assert_eq!(r.console[0].text, format!("tok {SECRET}"));
+    assert_eq!(r.redacted_console()[0].text, "tok [redacted]");
+    assert!(ctx.runtime_vars().tainted().contains(&SECRET.to_owned()));
+    assert!(r.hidden_values().iter().any(|v| v == SECRET));
+}
+
 // A display that draws a secret differently still has it masked in the form it draws.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_is_masked_as_a_display_shows_it() {
