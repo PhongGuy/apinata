@@ -70,10 +70,7 @@ fn a_passing_grpc_row_reads_ok_with_its_counts_time_and_warning(cx: &mut TestApp
         "{:?}",
         row_time(r)
     );
-    assert_eq!(
-        row_warning(r).as_deref(),
-        Some("Scripts and assertions don't run on gRPC requests yet")
-    );
+    assert_eq!(row_warning(r), None);
     assert_eq!(failure_reason(r, None), None);
 }
 

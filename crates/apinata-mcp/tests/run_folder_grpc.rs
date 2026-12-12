@@ -200,10 +200,7 @@ async fn a_grpc_script_files_no_approval_and_the_item_runs() {
     let r = server.ok("run_folder", json!({"path": ""})).await;
     let g = &r["results"][0];
     assert_eq!(g["outcome"], "passed", "{r}");
-    assert_eq!(
-        g["warnings"],
-        json!(["scripts and assertions don't run on gRPC requests yet"])
-    );
+    assert!(g.get("warnings").is_none(), "{r}");
     assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
 }
 

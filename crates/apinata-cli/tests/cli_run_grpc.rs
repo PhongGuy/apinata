@@ -88,7 +88,7 @@ async fn stream_max_time_bounds_a_call_that_never_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn assertions_on_a_grpc_item_are_noted_as_not_run() {
+async fn an_asserted_grpc_item_runs_its_assertion_without_a_warning() {
     let s = grpc_server().await;
     let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
     let dir = tree(&[(
@@ -97,10 +97,8 @@ async fn assertions_on_a_grpc_item_are_noted_as_not_run() {
     )]);
     let (code, report) = json(dir.path().to_path_buf(), &[]).await;
     assert_eq!(code, 0, "{report}");
-    assert_eq!(
-        report["results"][0]["warnings"],
-        serde_json::json!(["scripts and assertions don't run on gRPC requests yet"])
-    );
+    assert_eq!(report["results"][0]["assertions"][0]["verdict"], "pass");
+    assert_eq!(report["results"][0]["warnings"], serde_json::json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -110,4 +108,30 @@ async fn an_unreachable_server_errors_with_exit_2() {
     let (code, report) = json(dir.path().to_path_buf(), &[]).await;
     assert_eq!(code, 2, "{report}");
     assert_eq!(column(&report, "outcome"), ["errored"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_reports_grpc_assertions_tests_and_console_in_json() {
+    let s = grpc_server().await;
+    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n  scripts:\n    - type: grpc:after-call-end\n      code: \"console.log('done'); test('hook', () => {})\"\n    - type: tests\n      code: \"test('bad', () => expect(1).to.equal(2))\"\n";
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &s.url(false), "{\"text\":\"hi\"}", top),
+    )]);
+    let (code, report) = json(dir.path().to_path_buf(), &[]).await;
+    assert_eq!(code, 1, "{report}");
+    let r = &report["results"][0];
+    assert_eq!(r["outcome"], "failed");
+    assert_eq!(r["assertions"][0]["verdict"], "pass");
+    assert_eq!(
+        r["tests"],
+        serde_json::json!([
+            {"phase": "after-call-end", "name": "hook", "status": "pass"},
+            {"phase": "tests", "name": "bad", "status": "fail", "message": "expected 1 to equal 2"}
+        ])
+    );
+    assert_eq!(
+        r["console"],
+        serde_json::json!([{"phase": "after-call-end", "level": "log", "text": "done"}])
+    );
 }

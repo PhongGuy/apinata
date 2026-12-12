@@ -1980,8 +1980,8 @@ async fn send_grpc(
         });
         return result;
     }
-    if grpc_checks_set(request) {
-        result.warnings.push(Warning::GrpcChecksNotRun);
+    if message_hooks_set(request) {
+        result.warnings.push(Warning::GrpcMessageHooksNotRun);
     }
     // A top-level send opens the hold its script log items stage in, as `send_at` does.
     let mut nesting = Nesting::top(opts);
@@ -2370,16 +2370,20 @@ async fn send_chosen(
     None
 }
 
-/// Whether the item has its own assertions or a non-blank script, none of which run on gRPC.
-fn grpc_checks_set(request: &RequestFile) -> bool {
-    !request.assertions().is_empty()
-        || [
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ]
-        .into_iter()
-        .any(|p| !request.script(p).trim().is_empty())
+/// Whether the item has its own non-blank per-message hook, which a run does not run.
+fn message_hooks_set(request: &RequestFile) -> bool {
+    let Some(yaml_serde::Value::Sequence(items)) = request.document().get(&["runtime", "scripts"])
+    else {
+        return false;
+    };
+    items.iter().any(|item| {
+        let kind = item.get("type").and_then(yaml_serde::Value::as_str);
+        let code = item.get("code").and_then(yaml_serde::Value::as_str);
+        matches!(
+            kind,
+            Some("grpc:before-message-send" | "grpc:after-message-receive")
+        ) && code.is_some_and(|c| !c.trim().is_empty())
+    })
 }
 
 /// A call or send failure as a run error; a resolve failure keeps its hint.

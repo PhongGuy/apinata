@@ -963,9 +963,6 @@ fn a_grpc_row_shows_its_status_time_counts_and_warning(cx: &mut TestAppContext) 
         label(cx, &s, ("run-counts", ix)).as_deref(),
         Some("1 sent, 1 received")
     );
-    assert_eq!(
-        label(cx, &s, ("run-warning", ix)).as_deref(),
-        Some("Scripts and assertions don't run on gRPC requests yet")
-    );
+    assert_eq!(label(cx, &s, ("run-warning", ix)), None);
     assert_eq!(label(cx, &s, ("run-outcome", ix)).as_deref(), Some("OK"));
 }

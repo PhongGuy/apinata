@@ -293,7 +293,7 @@ async fn start(
     };
     let chosen = to_send(file, &rpc, kind, named).map_err(usage)?;
     if !file.assertions().is_empty() || scripted(file) {
-        eprintln!("note: scripts and assertions don't run on gRPC requests yet");
+        eprintln!("note: scripts and assertions run in `apinata run`, not on a single gRPC call");
     }
     let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
     options = options.deadline(args.max_time.map(Duration::from_secs));
@@ -319,6 +319,8 @@ fn scripted(file: &RequestFile) -> bool {
         ScriptPhase::PreRequest,
         ScriptPhase::PostResponse,
         ScriptPhase::Tests,
+        ScriptPhase::BeforeCallStart,
+        ScriptPhase::AfterCallEnd,
     ];
     phases
         .into_iter()
