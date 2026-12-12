@@ -369,3 +369,45 @@ async fn a_server_that_dies_mid_item_errors_the_rest_of_it() {
     assert!(!error(&report.results[2]).is_empty());
     assert_eq!(starts(&log), 1);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_bail_closes_the_items_session_before_the_next_row() {
+    use std::sync::Mutex;
+
+    use apinata_core::{Collection, Executor, RunEvent, VarContext, run};
+
+    use crate::common::{ROOT, bounded, write_tree};
+    use crate::mcp_child::alive;
+
+    let (_spot, log, opts) = consenting();
+    let block = stdio_block("serve", &[(STARTS, &log.to_string_lossy())]);
+    let s = mcp_yaml("s", 1, &block, &[("x", "nope", "{}"), SUM], "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("s.yml", &s)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let plan = PlanOptions::new().mcp(McpPlan::new().stdio(true));
+    let plan = c.plan_with(dir.path(), &plan).expect("plans");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let exec = Arc::new(Executor::new(ExecOptions::new()).expect("executor"));
+    // Whether the server was still running when the failed first call was reported.
+    let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+    let at_report = Arc::clone(&seen);
+    let on_event = Box::new(move |event: RunEvent| {
+        if let RunEvent::RequestFinished { index: 0, .. } = event {
+            let text = std::fs::read_to_string(&log).expect("start log");
+            let pid: u32 = text.trim().parse().expect("one pid");
+            *at_report.lock().expect("lock") = Some(alive(pid));
+        }
+    });
+    let report = bounded(run(
+        plan,
+        ctx,
+        exec,
+        opts.bail(true),
+        CancelHandle::new(),
+        on_event,
+    ))
+    .await;
+    assert_eq!(rows(&report), ["s#0:Failed", "s#1:Skipped"]);
+    assert_eq!(*seen.lock().expect("lock"), Some(false));
+}

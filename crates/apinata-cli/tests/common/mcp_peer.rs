@@ -30,6 +30,8 @@ use crate::common::{ROOT, apinata_tokio, write_tree};
 pub const MODE: &str = "APINATA_TEST_MCP_PEER";
 /// An env row naming a file the child writes its process id to as soon as it starts.
 pub const MARKER: &str = "APINATA_TEST_MCP_MARKER";
+/// An env row naming a file the `hang` tool writes the child's process id to once it is called.
+pub const HANGING: &str = "APINATA_TEST_MCP_HANGING";
 const CHILD: &str = "common::mcp_peer::serve_mcp_peer";
 
 /// The arguments that run this test binary as the stdio peer.
@@ -218,6 +220,10 @@ impl ServerHandler for Peer {
             }
             "fail" => CallToolResult::error(vec![ContentBlock::text("it broke")]),
             "hang" => {
+                // A test that signals mid-call waits for this file, not for a fixed time.
+                if let Some(path) = std::env::var_os(HANGING) {
+                    std::fs::write(path, std::process::id().to_string()).expect("hanging");
+                }
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 CallToolResult::success(vec![ContentBlock::text("woke")])
             }

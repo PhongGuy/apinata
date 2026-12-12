@@ -11,7 +11,7 @@ use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::cli_mcp_call_stops::{Reaped, pid_in, wait_gone};
-use crate::common::mcp_peer::{MARKER, collection, item, stdio_block};
+use crate::common::mcp_peer::{HANGING, MARKER, collection, item, stdio_block};
 use crate::common::{ROOT, apinata_std, check, get, write_tree};
 
 fn send(child: &Reaped, signal: &str) {
@@ -36,7 +36,14 @@ fn exited(child: &mut Reaped) -> ExitStatus {
 fn stop_mid_call(signal: &str) {
     let marks = tempfile::tempdir().expect("tempdir");
     let marker = marks.path().join("pid");
-    let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
+    let hanging = marks.path().join("hanging");
+    let block = stdio_block(
+        "serve",
+        &[
+            (MARKER, &marker.to_string_lossy()),
+            (HANGING, &hanging.to_string_lossy()),
+        ],
+    );
     let calls = [("wait", "hang", ""), ("sum", "add", r#"{"a": 1, "b": 2}"#)];
     let dir = collection(&item(&block, &calls, ""));
     let mut child = Reaped(
@@ -50,8 +57,8 @@ fn stop_mid_call(signal: &str) {
             .expect("spawns"),
     );
     let server = pid_in(&marker);
-    // Long enough for the session to open and the hanging call to start.
-    std::thread::sleep(Duration::from_millis(500));
+    // The hanging call has reached the server once it writes its pid; `pid_in` waits at most 20 s.
+    assert_eq!(pid_in(&hanging), server);
     send(&child, signal);
     let status = exited(&mut child);
     let mut out = String::new();

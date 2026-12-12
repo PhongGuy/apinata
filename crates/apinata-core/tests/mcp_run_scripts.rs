@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, McpPlan, Outcome, PlanOptions,
-    RunOptions, RunPlan, RunReport, ScriptPhase, ScriptTextKind, VarContext, Warning,
-    plan_script_texts, script_texts,
+    RequestResult, ResultsReport, RunOptions, RunPlan, RunReport, ScriptPhase, ScriptTextKind,
+    VarContext, Warning, plan_script_texts, script_texts,
 };
 
 use crate::common::mcp::{http_block, mcp_yaml, run_items};
@@ -322,4 +322,36 @@ async fn a_jump_from_another_mcp_item_lands_on_the_first_call() {
     );
     // Every change of item closes the slot, so m, n, m and n each open a session.
     assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_secret_argument_the_tool_echoes_is_masked_in_the_json_row_and_console() {
+    let server = mcp_server(McpScript::default()).await;
+    let top = format!(
+        "{}  assertions:\n    - expression: res.body.content[0].text\n      operator: eq\n      value: \"0\"\n",
+        scripts(&[(
+            "tests",
+            "console.log(bru.mcp.response.result.content[0].text)"
+        )])
+    );
+    let calls = [("echo", "add", r#"{"a": {{n}}, "b": 0}"#)];
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &calls, &top);
+    let ctx = ContextOptions::new().sensitive_env_var("n", "918273645");
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let report = run_items(
+        &[("m.yml", m)],
+        &plan,
+        on(),
+        ctx,
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    let r = &report.results[0];
+    assert_eq!(r.outcome, Outcome::Failed, "{:?}", r.error);
+    assert_eq!(r.console.len(), 1);
+    let rows: Vec<&RequestResult> = report.results.iter().map(|r| r.as_ref()).collect();
+    let json = ResultsReport::new(Vec::new(), rows).to_json();
+    assert!(!json.contains("918273645"), "{json}");
+    assert!(json.contains("[redacted]"), "{json}");
 }
