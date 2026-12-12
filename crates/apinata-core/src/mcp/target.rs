@@ -88,6 +88,14 @@ impl McpTarget {
         self.call_timeout
     }
 
+    /// The target with its call timeout lowered to `cap` when that is shorter.
+    pub(crate) fn cap_call_timeout(mut self, cap: Option<Duration>) -> McpTarget {
+        if let Some(cap) = cap.filter(|cap| self.call_timeout > *cap) {
+            self.call_timeout = cap;
+        }
+        self
+    }
+
     /// Every value the session must never show: for HTTP the sensitive variables, auth secrets
     /// and the tokens derived from them; for stdio the env values that read a secret and
     /// each secret they read, bare.

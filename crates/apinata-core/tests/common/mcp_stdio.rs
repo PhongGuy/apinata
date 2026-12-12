@@ -2,8 +2,10 @@
 //! stdout, its behaviour chosen by env rows on the item, plus helpers to approve and open it.
 
 use std::io::Write as _;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use apinata_core::{
@@ -26,6 +28,8 @@ use crate::common::{ROOT, bounded};
 pub const MODE: &str = "APINATA_TEST_MCP_MODE";
 /// An env row naming a file the child writes its process id to as soon as it starts.
 pub const MARKER: &str = "APINATA_TEST_MCP_MARKER";
+/// An env row naming a file the child appends its process id to, one line per start.
+pub const STARTS: &str = "APINATA_TEST_MCP_STARTS";
 const CHILD: &str = "common::mcp_stdio::serve_mcp_over_stdio";
 
 fn quote(text: &str) -> String {
@@ -45,6 +49,11 @@ pub fn stdio_fixture_top(
     top: &str,
     options: ContextOptions,
 ) -> McpItem {
+    mcp_item(ROOT, "stdio", &launch_lines(mode, extra), top, options)
+}
+
+/// The command, args and env lines under `mcp:` that run this binary as the fixture in `mode`.
+pub fn launch_lines(mode: &str, extra: &[(&str, &str)]) -> String {
     let exe = std::env::current_exe().expect("exe");
     let args = [CHILD, "--exact", "--test-threads=1", "--quiet"]
         .map(quote)
@@ -60,7 +69,17 @@ pub fn stdio_fixture_top(
             quote(value)
         ));
     }
-    mcp_item(ROOT, "stdio", &under, top, options)
+    under
+}
+
+/// `"mcp:\n  transport: stdio\n"` followed by `launch_lines(mode, extra)`.
+pub fn stdio_block(mode: &str, extra: &[(&str, &str)]) -> String {
+    format!("mcp:\n  transport: stdio\n{}", launch_lines(mode, extra))
+}
+
+/// How many starts the log at `log` records; 0 when it does not exist.
+pub fn starts(log: &Path) -> usize {
+    std::fs::read_to_string(log).map_or(0, |text| text.lines().count())
 }
 
 /// A saved trust file in its own directory with `target`'s launch approved for `item`'s root,
@@ -105,11 +124,22 @@ fn write_stdout(bytes: &[u8]) {
 
 fn tools() -> Vec<Tool> {
     let empty = Arc::new(serde_json::Map::new());
-    ["env", "pids", "noise", "hang", "stderr_flood"]
-        .into_iter()
-        .map(|name| Tool::new(name, name, Arc::clone(&empty)))
-        .collect()
+    [
+        "env",
+        "pids",
+        "noise",
+        "hang",
+        "stderr_flood",
+        "add",
+        "fail",
+    ]
+    .into_iter()
+    .map(|name| Tool::new(name, name, Arc::clone(&empty)))
+    .collect()
 }
+
+/// Tool calls served so far, for the `die_second` mode.
+static CALLS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone)]
 struct StdioFixture;
@@ -172,6 +202,24 @@ impl ServerHandler for StdioFixture {
                 }
                 "ok".to_owned()
             }
+            "add" => {
+                let args = request.arguments.clone().unwrap_or_default();
+                let n = |k: &str| args.get(k).and_then(Value::as_i64).unwrap_or(0);
+                let sum = n("a") + n("b");
+                // A server that dies mid-session answers its second call with nothing.
+                if std::env::var(MODE).as_deref() == Ok("die_second")
+                    && CALLS.fetch_add(1, Ordering::SeqCst) == 1
+                {
+                    std::process::exit(0);
+                }
+                let mut result = CallToolResult::success(vec![ContentBlock::text(sum.to_string())]);
+                result.structured_content = Some(serde_json::json!({"sum": sum}));
+                return Ok(CallToolResponse::Complete(result));
+            }
+            "fail" => {
+                let result = CallToolResult::error(vec![ContentBlock::text("it broke")]);
+                return Ok(CallToolResponse::Complete(result));
+            }
             other => return Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
         };
         Ok(CallToolResponse::Complete(CallToolResult::success(vec![
@@ -189,6 +237,14 @@ fn serve_mcp_over_stdio() {
     };
     if let Some(marker) = std::env::var_os(MARKER) {
         std::fs::write(marker, std::process::id().to_string()).expect("marker");
+    }
+    if let Some(log) = std::env::var_os(STARTS) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .expect("start log");
+        writeln!(file, "{}", std::process::id()).expect("start log line");
     }
     match mode.as_str() {
         "sleep" => {

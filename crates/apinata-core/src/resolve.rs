@@ -184,6 +184,8 @@ pub enum Warning {
     SettingIgnored(&'static str),
     /// A gRPC request in a run has its own per-message hooks, which runs do not run.
     GrpcMessageHooksNotRun,
+    /// An MCP request in a run has its own before-request script, which runs do not run.
+    McpPreRequestNotRun,
 }
 
 impl fmt::Display for Warning {
@@ -228,6 +230,7 @@ impl fmt::Display for Warning {
             Warning::GrpcMessageHooksNotRun => {
                 "per-message gRPC hooks don't run in collection runs"
             }
+            Warning::McpPreRequestNotRun => "before-request scripts don't run on MCP calls",
             Warning::NtlmProxyUnauthorized => {
                 "NTLM through an HTTP proxy ended in 401: the credentials may be wrong, or the \
                  proxy may not keep one connection to the server for the handshake; use https \

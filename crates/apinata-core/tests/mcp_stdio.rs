@@ -151,7 +151,7 @@ async fn stdout_lines_that_are_not_mcp_messages_become_log_rows() {
             .await
             .expect("still open")
             .len(),
-        5
+        7
     );
     let rows: Vec<String> = session
         .events_since(0)

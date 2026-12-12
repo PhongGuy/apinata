@@ -24,7 +24,7 @@ pub enum McpTransport {
 }
 
 impl McpTransport {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             McpTransport::Stdio => "stdio",
             McpTransport::Http => "http",

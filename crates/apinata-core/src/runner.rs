@@ -19,6 +19,13 @@ use crate::grpc::target::{
 use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
+use crate::mcp::checks as mcp_checks;
+use crate::mcp::launch::LaunchConsent;
+use crate::mcp::outgoing::mcp_call;
+use crate::mcp::session::McpSession;
+use crate::mcp::target::{McpTarget, prepare_mcp};
+use crate::mcp::types::{McpError, McpOptions};
+use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
@@ -29,6 +36,7 @@ use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
 use crate::script::grpc_call::{GrpcCallEnd, GrpcMessageAt};
 use crate::script::host::{Exchange, HostState};
+use crate::script::mcp_call::McpCallView;
 use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
@@ -51,7 +59,8 @@ use std::time::{Duration, Instant, SystemTime};
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct RunPlan {
-    requests: Vec<(ItemPath, RequestFile, Vec<String>)>,
+    /// Each member with its tags and, for an MCP item, the index of its saved call.
+    requests: Vec<(ItemPath, RequestFile, Vec<String>, Option<usize>)>,
     load_errors: Vec<FileError>,
     /// Selected files the runner does not send, each with a note saying why; never an error.
     skipped_files: Vec<FileError>,
@@ -71,6 +80,26 @@ pub struct RunPlan {
 pub struct PlanOptions {
     grpc: bool,
     load_test: bool,
+    mcp: Option<McpPlan>,
+}
+
+/// Which MCP items a run plan keeps: HTTP ones, and stdio ones only when allowed.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct McpPlan {
+    stdio: bool,
+}
+
+impl McpPlan {
+    /// A plan that keeps HTTP MCP items and skips stdio ones.
+    pub fn new() -> McpPlan {
+        McpPlan::default()
+    }
+
+    /// Whether stdio MCP items, which run a local command, are kept too.
+    pub fn stdio(self, on: bool) -> McpPlan {
+        McpPlan { stdio: on }
+    }
 }
 
 impl PlanOptions {
@@ -84,6 +113,14 @@ impl PlanOptions {
         PlanOptions { grpc: on, ..self }
     }
 
+    /// Keep MCP items under `plan`; without it they stay skipped.
+    pub fn mcp(self, plan: McpPlan) -> PlanOptions {
+        PlanOptions {
+            mcp: Some(plan),
+            ..self
+        }
+    }
+
     /// Plan for a load test, so a skipped gRPC item says load tests do not run it.
     pub fn load_test(self, on: bool) -> PlanOptions {
         PlanOptions {
@@ -92,12 +129,36 @@ impl PlanOptions {
         }
     }
 
-    /// Why a skipped request of `kind` is not run: the runner sends gRPC, so only the caller
-    /// that left it out can say why.
+    /// The members `request` becomes, each with its saved call's index (`None` for every kind
+    /// but MCP), or why the runner skips it. A kept MCP item yields one member per saved call.
+    fn members(&self, request: &RequestFile) -> Result<Vec<Option<usize>>, String> {
+        match request.kind() {
+            RequestKind::Mcp => {
+                let Some(mcp) = self.mcp.filter(|_| !self.load_test) else {
+                    return Err(self.skip_reason(RequestKind::Mcp));
+                };
+                let calls = request.mcp_calls().len();
+                if calls == 0 {
+                    return Err("it has no saved calls".to_owned());
+                }
+                if request.mcp_transport() == Some(McpTransport::Stdio) && !mcp.stdio {
+                    return Err(STDIO_SKIP.to_owned());
+                }
+                Ok((0..calls).map(Some).collect())
+            }
+            RequestKind::Grpc if self.grpc => Ok(vec![None]),
+            kind if kind.is_session() => Err(self.skip_reason(kind)),
+            _ => Ok(vec![None]),
+        }
+    }
+
+    /// Why a skipped request of `kind` is not run: the runner sends gRPC and MCP, so only the
+    /// caller that left it out can say why.
     fn skip_reason(&self, kind: RequestKind) -> String {
         match kind {
             RequestKind::Grpc if self.load_test => "load tests do not run gRPC requests".to_owned(),
             RequestKind::Grpc => "gRPC requests are not run here".to_owned(),
+            RequestKind::Mcp if self.load_test => "load tests do not run MCP requests".to_owned(),
             kind => format!(
                 "{} requests are not run; the runner skips them",
                 kind.label()
@@ -105,6 +166,12 @@ impl PlanOptions {
         }
     }
 }
+
+/// The skip note of a stdio MCP item in a run that does not allow local commands.
+const STDIO_SKIP: &str = "it runs a local command, which this run does not allow";
+
+/// The skip note of an MCP item in a parallel run, whose concurrent sends cannot share a session.
+const PARALLEL_MCP_SKIP: &str = "MCP requests run only in sequential runs";
 
 /// The most requests a parallel run keeps in flight at once.
 pub const MAX_PARALLEL: usize = 64;
@@ -181,7 +248,7 @@ fn parallel_blocker(
     if !scripts {
         return None;
     }
-    phases(request).into_iter().find_map(|phase| {
+    phases(request).iter().copied().find_map(|phase| {
         segments(request, ctx, phase).iter().find_map(|segment| {
             crate::js_scan::first_name(&segment.code, SHARED_STATE_CALLS).map(|call| {
                 ParallelBlocker::ScriptCall {
@@ -196,19 +263,19 @@ fn parallel_blocker(
 /// Whether `request` checks something itself: an enabled assertion or a `test(...)` call.
 fn has_tests(request: &RequestFile) -> bool {
     request.assertions().iter().any(|a| a.enabled())
-        || (phases(request).into_iter())
+        || (phases(request).iter().copied())
             .any(|phase| crate::js_scan::calls_test(&request.script(phase)))
 }
 
 impl RunPlan {
     /// The selected requests in run order.
     pub fn requests(&self) -> impl Iterator<Item = &RequestFile> {
-        self.requests.iter().map(|(_, request, _)| request)
+        self.requests.iter().map(|(_, request, _, _)| request)
     }
 
     /// The selected requests' item paths in run order, paired one to one with `requests`.
     pub fn items(&self) -> impl Iterator<Item = &ItemPath> {
-        self.requests.iter().map(|(path, _, _)| path)
+        self.requests.iter().map(|(path, _, _, _)| path)
     }
 
     /// The load errors that bear on the selection, in the collection's order.
@@ -262,12 +329,12 @@ impl RunPlan {
 
     /// Each selected request's effective tags, paired one to one with `items()`.
     pub fn tags(&self) -> impl Iterator<Item = &[String]> {
-        self.requests.iter().map(|(_, _, tags)| tags.as_slice())
+        self.requests.iter().map(|(_, _, tags, _)| tags.as_slice())
     }
 
     /// The plan without the requests `filter` rejects; load errors are kept.
     pub fn filter_tags(mut self, filter: &TagFilter) -> RunPlan {
-        self.requests.retain(|(_, _, tags)| filter.matches(tags));
+        self.requests.retain(|(_, _, tags, _)| filter.matches(tags));
         self
     }
 
@@ -276,8 +343,8 @@ impl RunPlan {
     /// does, and skipped files are dropped, since only requests are chosen. Under a data file
     /// the kept requests still run once per row: this selects items, not iterations.
     pub fn retain_items(mut self, items: &[ItemPath]) -> RunPlan {
-        self.requests.retain(|(path, _, _)| items.contains(path));
-        let kept: Vec<&Path> = self.requests.iter().map(|(_, r, _)| r.path()).collect();
+        self.requests.retain(|(path, _, _, _)| items.contains(path));
+        let kept: Vec<&Path> = self.requests.iter().map(|(_, r, _, _)| r.path()).collect();
         self.load_errors
             .retain(|e| kept.iter().any(|k| affects(e.path(), k)));
         self.skipped_files.clear();
@@ -288,9 +355,16 @@ impl RunPlan {
     /// something when it has an enabled assertion of its own, or one of its own scripts calls
     /// `test(...)`. Folder and collection checks do not count.
     pub fn retain_tested(mut self) -> RunPlan {
-        let before = self.requests.len();
-        self.requests.retain(|(_, request, _)| has_tests(request));
-        self.untested_dropped += before - self.requests.len();
+        // An MCP item's members are kept or dropped together, so it counts once, on its first call.
+        let mut dropped = 0;
+        self.requests.retain(|(_, request, _, call)| {
+            let keep = has_tests(request);
+            if !keep && matches!(call, None | Some(0)) {
+                dropped += 1;
+            }
+            keep
+        });
+        self.untested_dropped += dropped;
         self
     }
 
@@ -311,7 +385,18 @@ impl RunPlan {
             return Err(ParallelError::OutOfRange { n });
         }
         if n > 1 {
-            for (path, request, _) in &self.requests {
+            // A parallel send cannot share an MCP session, so each MCP item leaves the run with
+            // one skip line before its scripts are judged.
+            let (mcp, rest) = std::mem::take(&mut self.requests)
+                .into_iter()
+                .partition::<Vec<_>, _>(|(_, _, _, call)| call.is_some());
+            self.requests = rest;
+            self.skipped_files.extend(
+                (mcp.iter())
+                    .filter(|(_, _, _, call)| *call == Some(0))
+                    .map(|(_, r, _, _)| FileError::new(r.path(), PARALLEL_MCP_SKIP)),
+            );
+            for (path, request, _, _) in &self.requests {
                 if let Some(reason) = parallel_blocker(request, ctx, scripts) {
                     return Err(ParallelError::Blocked {
                         request: path.clone(),
@@ -322,6 +407,17 @@ impl RunPlan {
         }
         self.parallel = n;
         Ok(self)
+    }
+
+    /// Whether a member is a stdio MCP item, read unresolved.
+    pub fn has_stdio_members(&self) -> bool {
+        (self.requests.iter())
+            .any(|(_, r, _, call)| call.is_some() && r.mcp_transport() == Some(McpTransport::Stdio))
+    }
+
+    /// Whether a skip line says a local command was not allowed.
+    pub fn skipped_stdio(&self) -> bool {
+        self.skipped_files.iter().any(|e| e.message() == STDIO_SKIP)
     }
 
     /// How many requests of one iteration may be in flight at once.
@@ -341,11 +437,12 @@ impl RunPlan {
     pub fn choose(mut self, requests: &[ItemPath]) -> Result<RunPlan, SelectError> {
         if let Some(item) = requests
             .iter()
-            .find(|i| !self.requests.iter().any(|(p, _, _)| p == *i))
+            .find(|i| !self.requests.iter().any(|(p, _, _, _)| p == *i))
         {
             return Err(SelectError::NotPlanned { item: item.clone() });
         }
-        self.requests.retain(|(path, _, _)| requests.contains(path));
+        self.requests
+            .retain(|(path, _, _, _)| requests.contains(path));
         Ok(self)
     }
 }
@@ -353,7 +450,11 @@ impl RunPlan {
 /// Shows item paths and an error count only, since request files hold header values and bodies.
 impl std::fmt::Debug for RunPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let paths: Vec<&str> = self.requests.iter().map(|(p, _, _)| p.as_str()).collect();
+        let paths: Vec<&str> = self
+            .requests
+            .iter()
+            .map(|(p, _, _, _)| p.as_str())
+            .collect();
         f.debug_struct("RunPlan")
             .field("requests", &paths)
             .field("load_errors", &self.load_errors.len())
@@ -403,23 +504,27 @@ impl Collection {
             .filter(|e| affects(e.path(), target))
             .cloned()
             .collect();
-        // A session request (WebSocket, Socket.IO, MCP, and gRPC unless the options keep it) is
-        // not run and is listed as skipped, never as a load error. A loaded file whose name cannot be an item path
-        // (non-UTF-8, or holding `:` or `\`) is not run either, and is reported after the
-        // collection's own load errors.
-        let (sessions, selected): (Vec<_>, Vec<_>) = (selected.into_iter()).partition(|r| {
-            r.kind().is_session() && !(options.grpc && r.kind() == RequestKind::Grpc)
-        });
-        let skipped_files = sessions
-            .into_iter()
-            .map(|r| FileError::new(r.path(), options.skip_reason(r.kind())))
-            .collect();
+        // A session request the options do not keep (WebSocket, Socket.IO, and gRPC or MCP
+        // unless kept) is not run and is listed as skipped, never as a load error. A loaded file
+        // whose name cannot be an item path (non-UTF-8, or holding `:` or `\`) is not run
+        // either, and is reported after the collection's own load errors.
+        let mut skipped_files = Vec::new();
         let mut requests = Vec::with_capacity(selected.len());
         for request in selected {
+            let calls = match options.members(request) {
+                Ok(calls) => calls,
+                Err(reason) => {
+                    skipped_files.push(FileError::new(request.path(), reason));
+                    continue;
+                }
+            };
             match self.item_path(request.path()) {
                 Some(item) => {
                     let tags = self.effective_tags(request);
-                    requests.push((item, request.clone(), tags));
+                    requests.extend(
+                        (calls.into_iter())
+                            .map(|c| (item.clone(), request.clone(), tags.clone(), c)),
+                    );
                 }
                 None => load_errors.push(FileError::new(
                     request.path(),
@@ -473,7 +578,7 @@ impl Collection {
             };
         };
         plan.requests
-            .retain(|(_, r, _)| chosen.iter().any(|c| r.path().starts_with(c)));
+            .retain(|(_, r, _, _)| chosen.iter().any(|c| r.path().starts_with(c)));
         plan.load_errors
             .retain(|e| chosen.iter().any(|c| affects(e.path(), c)));
         plan.skipped_files
@@ -586,6 +691,7 @@ pub struct RunOptions {
     load: bool,
     /// The log hold a parallel run opened for one send, published when its result is released.
     hold: Option<SendHold>,
+    mcp_consent: Option<McpConsent>,
 }
 
 /// Which reply statuses fail a request that otherwise passed.
@@ -647,6 +753,9 @@ type BodyFiles = Arc<dyn Fn(usize, &ItemPath) -> Option<PathBuf> + Send + Sync>;
 /// Called when the final hop's body read has finished.
 type Ended = Arc<dyn Fn() + Send + Sync>;
 
+/// Asked for the consent to spawn a stdio MCP target's command line.
+type McpConsent = Arc<dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync>;
+
 impl fmt::Debug for RunOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunOptions")
@@ -673,6 +782,7 @@ impl fmt::Debug for RunOptions {
             .field("parallel", &self.parallel)
             .field("load", &self.load)
             .field("hold", &self.hold.is_some())
+            .field("mcp_consent", &self.mcp_consent.is_some())
             .finish()
     }
 }
@@ -681,6 +791,13 @@ impl RunOptions {
     /// The defaults: every request runs whatever the earlier ones did.
     pub fn new() -> RunOptions {
         RunOptions::default()
+    }
+
+    /// Asked once per stdio connect for the consent to spawn its command line; the default
+    /// refuses every stdio target.
+    pub fn mcp_consent(mut self, consent: McpConsent) -> RunOptions {
+        self.mcp_consent = Some(consent);
+        self
     }
 
     /// Reads each response as a stream under `limits` and reports it as [`RunEvent`]s.
@@ -919,6 +1036,14 @@ pub enum RunError {
         /// The short line when the server could not be reached, masked as `message` is.
         reach: Option<ReachFailure>,
     },
+    /// An MCP session could not be set up, a call failed, or the server lacks the tool.
+    #[error("{message}")]
+    Mcp {
+        /// Why, with the session's sensitive values masked.
+        message: String,
+        /// The short line when the server could not be reached, masked as `message` is.
+        reach: Option<ReachFailure>,
+    },
 }
 
 impl RunError {
@@ -948,7 +1073,7 @@ impl RunError {
     pub fn reach_failure(&self) -> Option<ReachFailure> {
         match self {
             RunError::Exec(e) => e.reach_failure(),
-            RunError::Grpc { reach, .. } => reach.clone(),
+            RunError::Grpc { reach, .. } | RunError::Mcp { reach, .. } => reach.clone(),
             _ => None,
         }
     }
@@ -983,6 +1108,11 @@ impl fmt::Debug for RunError {
                 .finish(),
             RunError::Grpc { message, reach } => f
                 .debug_struct("Grpc")
+                .field("message_len", &message.len())
+                .field("reach", reach)
+                .finish(),
+            RunError::Mcp { message, reach } => f
+                .debug_struct("Mcp")
                 .field("message_len", &message.len())
                 .field("reach", reach)
                 .finish(),
@@ -1064,6 +1194,8 @@ pub struct RequestResult {
     visualization: Option<String>,
     /// How a gRPC call went, once it started; `None` for every other kind.
     pub grpc: Option<GrpcCallSummary>,
+    /// Which saved call of an MCP item this row ran and how it went; `None` for other kinds.
+    pub mcp: Option<McpCallSummary>,
 }
 
 /// How a run's gRPC call went; `RequestResult::grpc` holds it once the call started.
@@ -1084,6 +1216,22 @@ pub struct GrpcCallSummary {
     pub received: u64,
     /// From the call's start to its end.
     pub duration: Duration,
+}
+
+/// How one saved call of a run's MCP item went; set on every MCP row, skipped rows included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpCallSummary {
+    /// The call's index into the item's saved calls.
+    pub index: usize,
+    /// The saved title, redacted once the row settles.
+    pub title: String,
+    /// The tool the call names.
+    pub tool: String,
+    /// Whether the tool reported a failure; `None` when no result arrived.
+    pub is_error: Option<bool>,
+    /// The `tools/call` round trip only; `None` when no call was made.
+    pub duration: Option<Duration>,
 }
 
 // The sensitive values a script read are secrets, so Debug shows their count only.
@@ -1116,6 +1264,7 @@ impl fmt::Debug for RequestResult {
             .field("body_dropped", &self.body_dropped)
             .field("saved_unmarked", &self.saved_unmarked)
             .field("grpc", &self.grpc)
+            .field("mcp", &self.mcp)
             .finish()
     }
 }
@@ -1392,7 +1541,7 @@ pub async fn run(
     let names: Vec<String> = plan
         .requests
         .iter()
-        .map(|(_, r, _)| r.name().to_owned())
+        .map(|(_, r, _, _)| r.name().to_owned())
         .collect();
     let rows = iteration_total(opts.iterations.as_ref(), opts.iteration_count);
     let mut walk = Walk {
@@ -1532,8 +1681,14 @@ impl Walk {
                 .await;
         }
         let mut index = 0;
-        while let Some((path, request, _)) = plan.requests.get(index) {
+        let mut slot: Option<McpSlot> = None;
+        while let Some((path, request, _, call)) = plan.requests.get(index) {
             let mut next = index + 1;
+            // A member that does not continue the open item closes its session before anything
+            // else.
+            if let Some(open) = slot.take_if(|s| !call.is_some_and(|c| s.continues(path, c))) {
+                open.close(self.halted(cancel)).await;
+            }
             // The pause watches the handle, so a cancel during it ends the run at once.
             if self.stop.is_none() && !self.halted(cancel) && self.sent_any && !opts.delay.is_zero()
             {
@@ -1549,14 +1704,28 @@ impl Walk {
             // A bail, a cancel or a script that ended the run turns every later request into a
             // skipped result that is never resolved, sent or announced as started.
             let mut result = if self.stop.is_some() {
-                RequestResult::new(path.clone(), request, Outcome::Skipped)
+                let mut skipped = RequestResult::new(path.clone(), request, Outcome::Skipped);
+                skipped.mcp = call.map(|c| mcp_summary(request, c));
+                skipped
             } else {
                 on_event(RunEvent::RequestStarted {
                     index,
                     path: path.clone(),
                 });
                 self.sent_any = true;
-                let mut result = if request.kind() == RequestKind::Grpc {
+                let mut result = if let Some(call) = *call {
+                    let send = McpSend {
+                        path,
+                        request,
+                        call,
+                        ctx,
+                        exec,
+                        opts,
+                        cancel,
+                        root: &plan.root,
+                    };
+                    Box::pin(send_mcp(send, &mut slot)).await
+                } else if request.kind() == RequestKind::Grpc {
                     // Boxed so the call's state never grows the walk's future on the stack.
                     Box::pin(send_grpc(
                         path.clone(),
@@ -1605,6 +1774,13 @@ impl Walk {
                 }
                 result
             };
+            // A stop ends the session now, so a cancelled run's server dies before the report.
+            if self.stop.is_some()
+                && let Some(open) = slot.take()
+            {
+                open.close(result.outcome == Outcome::Cancelled || self.halted(cancel))
+                    .await;
+            }
             result.iteration = iteration;
             if let Some(sink) = &mut self.sink {
                 sink(index, &result);
@@ -1618,6 +1794,9 @@ impl Walk {
             });
             self.results.push(result);
             index = next;
+        }
+        if let Some(open) = slot.take() {
+            open.close(self.halted(cancel)).await;
         }
     }
 }
@@ -1656,7 +1835,7 @@ impl Walk {
                 self.stop = Some(RunStop::Cancelled);
             }
             while self.stop.is_none() && launched < total && flying.len() < plan.parallel {
-                let (path, request, _) = &plan.requests[launched];
+                let (path, request, _, _) = &plan.requests[launched];
                 on_event(RunEvent::RequestStarted {
                     index: launched,
                     path: path.clone(),
@@ -1713,7 +1892,7 @@ impl Walk {
                 }
             }
         }
-        for (index, (path, request, _)) in plan.requests.iter().enumerate().skip(released) {
+        for (index, (path, request, _, _)) in plan.requests.iter().enumerate().skip(released) {
             let finished = Finished {
                 result: RequestResult::new(path.clone(), request, Outcome::Skipped),
                 journal: JarJournal::default(),
@@ -2044,6 +2223,307 @@ fn unstarted_hidden(
     }
 }
 
+/// The session one MCP item's calls share within a pass: the item, the last call run on it,
+/// the values its target hides, and the live session or the setup error its later calls report.
+struct McpSlot {
+    path: ItemPath,
+    last: usize,
+    hidden: Vec<String>,
+    setup: Result<McpLive, RunError>,
+}
+
+/// A connected session and the names of the tools it listed.
+struct McpLive {
+    session: McpSession,
+    tools: Vec<String>,
+}
+
+impl McpSlot {
+    /// Whether call `call` of the item at `path` may reuse this session.
+    fn continues(&self, path: &ItemPath, call: usize) -> bool {
+        self.path == *path && call > self.last
+    }
+
+    /// Ends the session: a group kill at once when the run was cancelled, else a bounded close.
+    async fn close(self, cancelled: bool) {
+        if let Ok(live) = self.setup {
+            if cancelled {
+                live.session.kill();
+            } else {
+                Box::pin(live.session.close()).await;
+            }
+        }
+    }
+}
+
+/// What one MCP call of a run works from.
+struct McpSend<'a> {
+    path: &'a ItemPath,
+    request: &'a RequestFile,
+    call: usize,
+    ctx: &'a VarContext,
+    exec: &'a Arc<Executor>,
+    opts: &'a RunOptions,
+    cancel: &'a CancelHandle,
+    root: &'a Path,
+}
+
+/// The summary a row of saved call `call` starts from: its title and tool, nothing run yet.
+fn mcp_summary(request: &RequestFile, call: usize) -> McpCallSummary {
+    let saved = request.mcp_calls().into_iter().nth(call);
+    let (title, tool) = saved.map(|c| (c.title, c.tool)).unwrap_or_default();
+    McpCallSummary {
+        index: call,
+        title,
+        tool,
+        is_error: None,
+        duration: None,
+    }
+}
+
+/// A session failure as a row error, keeping its already masked text and reach line.
+fn mcp_error(e: &McpError) -> RunError {
+    RunError::Mcp {
+        message: e.to_string(),
+        reach: e.reach_failure().cloned(),
+    }
+}
+
+/// Runs one saved call of an MCP item as a row. The item's first call in the pass sets up the
+/// session in `slot`, and every later call reuses it or reports its setup error. A call that
+/// returned passes; a tool the server did not list fails the row without a call; a call that
+/// finds the session dead makes its error the slot's setup error, so nothing reconnects.
+async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResult {
+    let McpSend {
+        path,
+        request,
+        call,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        root,
+    } = send;
+    let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
+    // The item's own before-request script has no request to run before, so say so on each row.
+    if !request.script(ScriptPhase::PreRequest).trim().is_empty() {
+        result.warnings.push(Warning::McpPreRequestNotRun);
+    }
+    // The guard judges a resolved HTTP request, which an MCP call never has, so a guarded
+    // run refuses the row before anything connects or spawns.
+    if opts.guard.is_some() {
+        result.error = Some(RunError::Refused {
+            message: "MCP requests cannot be checked by this run's guard, so this one was not sent"
+                .to_owned(),
+        });
+        result.mcp = Some(mcp_summary(request, call));
+        return result;
+    }
+    let mut summary = mcp_summary(request, call);
+    let mut extra = Vec::new();
+    // A top-level send opens the hold its script log items stage in, as `send_grpc` does.
+    let mut nesting = Nesting::top(opts);
+    let mut _hold_guard = None;
+    if nesting.hold.is_none()
+        && let Some(log) = exec.session_log()
+    {
+        let (hold, guard) = SendHold::open(log.clone());
+        nesting.hold = Some(hold);
+        _hold_guard = Some(guard);
+    }
+    let hold = nesting.hold.clone();
+    let mut record = Record::default();
+    'row: {
+        if slot.is_none() {
+            // Boxed, as the call below is, so the session futures never sit on the walk stack.
+            let setup = Box::pin(setup_mcp(request, ctx, exec, opts, cancel, root));
+            let Some((hidden, setup)) = setup.await else {
+                cancelled(&mut result);
+                break 'row;
+            };
+            *slot = Some(McpSlot {
+                path: path.clone(),
+                last: call,
+                hidden,
+                setup,
+            });
+        }
+        let Some(open) = slot.as_mut() else {
+            break 'row;
+        };
+        open.last = call;
+        extra.extend_from_slice(&open.hidden);
+        let live = match &open.setup {
+            Ok(live) => live,
+            Err(e) => {
+                result.error = Some(e.clone());
+                break 'row;
+            }
+        };
+        let outgoing = match mcp_call(request, ctx, call) {
+            Ok(outgoing) => outgoing,
+            Err(e) => {
+                let e = e.with_hint(|name| ctx.undefined_hint(request, name));
+                result.error = Some(RunError::Resolve(e));
+                break 'row;
+            }
+        };
+        extra.extend_from_slice(outgoing.hidden());
+        if !live.tools.iter().any(|t| t == outgoing.tool()) {
+            result.outcome = Outcome::Failed;
+            result.error = Some(RunError::Mcp {
+                message: format!("the server offers no tool `{}`", outgoing.tool()),
+                reach: None,
+            });
+            break 'row;
+        }
+        let started = Instant::now();
+        match cancel.run(Box::pin(live.session.call(&outgoing))).await {
+            None => cancelled(&mut result),
+            // A dead session hands its error to the item's later calls, which then never
+            // reach it; dropping the live session reaps a stdio child.
+            Some(Err(e @ (McpError::Closed | McpError::NoAnswer))) => {
+                let error = mcp_error(&e);
+                result.error = Some(error.clone());
+                open.setup = Err(error);
+            }
+            Some(Err(e)) => result.error = Some(mcp_error(&e)),
+            Some(Ok(answer)) => {
+                let round_trip = started.elapsed();
+                summary.duration = Some(round_trip);
+                summary.is_error = Some(answer.is_error);
+                let view = mcp_checks::call_view(&answer, round_trip);
+                result.assertions = mcp_checks::evaluate_call(request, &view, ctx);
+                let state = opts.scripts.is_enabled().then(|| {
+                    let view = McpCallView::new(
+                        request,
+                        call,
+                        &outgoing,
+                        &answer,
+                        round_trip,
+                        extra.clone(),
+                    );
+                    let (mode, guard) = (opts.mode, opts.guard.clone());
+                    Arc::new(HostState::new(
+                        ctx,
+                        request,
+                        Exchange::mcp(view),
+                        mode,
+                        Arc::clone(exec),
+                        guard,
+                        cancel.clone(),
+                        nesting,
+                    ))
+                });
+                record.state.clone_from(&state);
+                let is_error = answer.is_error;
+                mcp_phases(
+                    &mut result,
+                    &mut record,
+                    state.as_ref(),
+                    is_error,
+                    opts,
+                    cancel,
+                )
+                .await;
+            }
+        }
+    }
+    settle(
+        &mut result,
+        record,
+        request,
+        ctx,
+        opts,
+        hold.as_ref(),
+        extra,
+    );
+    summary.title = result.redact(&summary.title);
+    result.mcp = Some(summary);
+    result
+}
+
+/// Runs a returned call's after-response and tests phases, both able to read its assertions,
+/// and decides the row by them and `is_error`; a cancel during a phase cancels the row instead.
+async fn mcp_phases(
+    result: &mut RequestResult,
+    record: &mut Record,
+    state: Option<&Arc<HostState>>,
+    is_error: bool,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+) {
+    if let Some(state) = state {
+        // A call's assertions read its answer, not anything a script sets, so they are settled
+        // before the after-response script runs.
+        let _ = state.assertions.set(result.assertions.clone());
+        let phase = ScriptPhase::PostResponse;
+        if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+            return cancelled(result);
+        }
+        let phase = ScriptPhase::Tests;
+        if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
+            return cancelled(result);
+        }
+    }
+    result.outcome = mcp_checks::decide(is_error, &result.assertions, &record.tests);
+}
+
+/// Resolves, consents to and connects an MCP item's session for a run, returning the values
+/// its target hides and the live session or the error each of its calls reports; `None` when
+/// the run was cancelled, leaving nothing open.
+async fn setup_mcp(
+    request: &RequestFile,
+    ctx: &VarContext,
+    exec: &Executor,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+    root: &Path,
+) -> Option<(Vec<String>, Result<McpLive, RunError>)> {
+    let target = match prepare_mcp(request, ctx, root) {
+        Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
+        Err(e) => return Some((Vec::new(), Err(RunError::Resolve(e)))),
+    };
+    let hidden = target.hidden_values();
+    // Without a consent the connect refuses a stdio target before anything spawns.
+    let mut options = McpOptions::new();
+    if target.launch().is_some()
+        && let Some(consent) = opts.mcp_consent.as_ref().and_then(|ask| ask(&target))
+    {
+        options = options.consent(consent);
+    }
+    let session = match cancel
+        .run(Box::pin(exec.connect_mcp(&target, options)))
+        .await?
+    {
+        Ok(session) => session,
+        Err(e) => return Some((hidden, Err(mcp_error(&e)))),
+    };
+    if !session.server_info().offers.tools {
+        let live = McpLive {
+            session,
+            tools: Vec::new(),
+        };
+        return Some((hidden, Ok(live)));
+    }
+    let setup = match cancel.run(Box::pin(session.list_tools())).await {
+        None => {
+            session.kill();
+            return None;
+        }
+        Some(Ok(tools)) => Ok(McpLive {
+            session,
+            tools: tools.into_iter().map(|t| t.name).collect(),
+        }),
+        // A stdio child must not wait for the slot to drop before it is wound down.
+        Some(Err(e)) => {
+            Box::pin(session.close()).await;
+            Err(mcp_error(&e))
+        }
+    };
+    Some((hidden, setup))
+}
+
 /// What one gRPC send works from.
 #[derive(Clone, Copy)]
 struct GrpcSend<'a> {
@@ -2177,7 +2657,7 @@ async fn call_grpc(
                 return cancelled(result);
             }
         }
-        result.outcome = decide(code, &result.assertions, &record.tests);
+        result.outcome = decide(code != 0, &result.assertions, &record.tests);
     } else {
         let message =
             (session.last_error()).unwrap_or_else(|| "the call ended without a status".to_owned());
@@ -2482,6 +2962,7 @@ impl Nesting {
             parallel: opts.parallel,
             load: opts.load,
             hold: None,
+            mcp_consent: None,
         };
         Nesting {
             depth: 0,
@@ -3221,6 +3702,7 @@ impl RequestResult {
             secrets_known: false,
             visualization: None,
             grpc: None,
+            mcp: None,
         }
     }
 
@@ -3283,6 +3765,7 @@ impl RequestResult {
             secrets_known: true,
             visualization: None,
             grpc: None,
+            mcp: None,
         }
     }
 

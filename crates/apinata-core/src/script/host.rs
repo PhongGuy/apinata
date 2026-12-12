@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use super::engine::Installer;
 use super::grpc_call::GrpcCall;
+use super::mcp_call::McpCallView;
 use super::{CapabilityRefusal, ExecutionMode, PhaseGrants, RunnerControl, ScriptPhase};
 use crate::CancelHandle;
 use crate::assertion::AssertionOutcome;
@@ -56,6 +57,7 @@ pub(crate) struct HostState {
 pub(crate) enum Exchange {
     Http(Box<HttpExchange>),
     GrpcCall(Box<GrpcCall>),
+    McpCall(Box<McpCallView>),
 }
 
 /// An HTTP send's script state: the request scripts edit, then the response they read.
@@ -81,6 +83,11 @@ impl Exchange {
     /// A gRPC call of `request`, before before-call-start runs.
     pub(crate) fn grpc(request: &RequestFile, ctx: &VarContext) -> Exchange {
         Exchange::GrpcCall(Box::new(GrpcCall::new(request, ctx)))
+    }
+
+    /// A returned MCP call, as its after-response and tests scripts see it.
+    pub(crate) fn mcp(view: McpCallView) -> Exchange {
+        Exchange::McpCall(Box::new(view))
     }
 }
 
@@ -116,19 +123,27 @@ impl HostState {
         }
     }
 
-    /// The HTTP side of the send; `None` on a gRPC call.
+    /// The HTTP side of the send; `None` on a gRPC or MCP call.
     pub(crate) fn http(&self) -> Option<&HttpExchange> {
         match &self.exchange {
             Exchange::Http(http) => Some(http),
-            Exchange::GrpcCall(_) => None,
+            _ => None,
         }
     }
 
-    /// The gRPC call; `None` on an HTTP send.
+    /// The gRPC call; `None` on any other send.
     pub(crate) fn grpc(&self) -> Option<&GrpcCall> {
         match &self.exchange {
             Exchange::GrpcCall(call) => Some(call),
-            Exchange::Http(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The returned MCP call; `None` on any other send.
+    pub(crate) fn mcp(&self) -> Option<&McpCallView> {
+        match &self.exchange {
+            Exchange::McpCall(call) => Some(call),
+            _ => None,
         }
     }
 
@@ -230,18 +245,19 @@ pub(crate) fn installers(
     grants: &PhaseGrants,
     live: &PhaseLive,
 ) -> Vec<Installer> {
-    // A gRPC call gets `bru.grpc` in place of `req`, `res` and `bru.runRequest`; cookies
-    // refuse only the calls that need the request URL.
-    let grpc = state.grpc().is_some();
+    // Each kind of send gets its own request view; only HTTP gets `req`, `res` and
+    // `bru.runRequest`. Cookies refuse only the calls that need the request URL.
     let mut list: Vec<Installer> = vec![
         Box::new(|ctx| ctx.eval::<(), _>(DEFERRED)),
         super::bru::installer(Arc::clone(state)),
     ];
-    if grpc {
-        list.push(super::grpc_call::installer(Arc::clone(state), phase));
-    } else {
-        let with_res = matches!(phase, ScriptPhase::PostResponse | ScriptPhase::Tests);
-        list.push(super::req_res::installer(Arc::clone(state), with_res));
+    match &state.exchange {
+        Exchange::Http(_) => {
+            let with_res = matches!(phase, ScriptPhase::PostResponse | ScriptPhase::Tests);
+            list.push(super::req_res::installer(Arc::clone(state), with_res));
+        }
+        Exchange::GrpcCall(_) => list.push(super::grpc_call::installer(Arc::clone(state), phase)),
+        Exchange::McpCall(_) => list.push(super::mcp_call::installer(Arc::clone(state))),
     }
     list.push(super::chai::installer());
     list.push(super::packages::installer(
@@ -252,7 +268,7 @@ pub(crate) fn installers(
         grants.guard.clone(),
     ));
     list.push(super::send::installer(Arc::clone(state)));
-    if !grpc {
+    if state.http().is_some() {
         list.push(super::run_request::installer(Arc::clone(state), deadline));
     }
     list.extend([

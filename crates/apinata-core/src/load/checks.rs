@@ -88,7 +88,7 @@ pub(crate) fn resolved_checks(
 fn reset_blocker(plan: &RunPlan, ctx: &VarContext) -> Result<(), LoadError> {
     const RESET: &[&str] = &["resetOauth2Credential"];
     for (path, request) in plan.items().zip(plan.requests()) {
-        let found = phases(request).into_iter().find_map(|phase| {
+        let found = phases(request).iter().copied().find_map(|phase| {
             segments(request, ctx, phase)
                 .iter()
                 .find_map(|segment| crate::js_scan::first_name(&segment.code, RESET))

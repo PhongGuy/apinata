@@ -5,16 +5,17 @@ use super::engine::Segment;
 use crate::context::VarContext;
 use crate::request::{RequestFile, RequestKind};
 
-/// The three phases `req`'s kind runs, in run order: a gRPC item's two call hooks and its
-/// tests, or every other kind's pre-request, post-response and tests.
-pub(crate) fn phases(req: &RequestFile) -> [ScriptPhase; 3] {
+/// The phases `req`'s kind runs, in run order: gRPC's two call hooks and tests, MCP's
+/// after-response and tests, or every other kind's pre-request, post-response and tests.
+pub(crate) fn phases(req: &RequestFile) -> &'static [ScriptPhase] {
     match req.kind() {
-        RequestKind::Grpc => [
+        RequestKind::Grpc => &[
             ScriptPhase::BeforeCallStart,
             ScriptPhase::AfterCallEnd,
             ScriptPhase::Tests,
         ],
-        _ => [
+        RequestKind::Mcp => &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+        _ => &[
             ScriptPhase::PreRequest,
             ScriptPhase::PostResponse,
             ScriptPhase::Tests,
@@ -25,7 +26,7 @@ pub(crate) fn phases(req: &RequestFile) -> [ScriptPhase; 3] {
 /// The non-empty scripts of `phase` above and in `req`, in the order the phase runs them.
 ///
 /// The pre-request phase always runs outermost first; the later two run innermost first unless
-/// the collection's flow is `sequential`. A gRPC item reads only its own entries. A phase
+/// the collection's flow is `sequential`. A gRPC or MCP item reads only its own entries. A phase
 /// outside [`phases`] of `req`, unknown script types and blank code are ignored.
 pub(crate) fn segments(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) -> Vec<Segment> {
     if !phases(req).contains(&phase) {
@@ -33,8 +34,9 @@ pub(crate) fn segments(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) 
     }
     let kind = phase.script_type();
     let mut blocks = ctx.script_blocks(req);
-    // A gRPC item inherits no scripts: keep only the request's own block, which comes last.
-    if req.kind() == RequestKind::Grpc {
+    // A gRPC or MCP item inherits no scripts: keep only the request's own block, which comes
+    // last.
+    if matches!(req.kind(), RequestKind::Grpc | RequestKind::Mcp) {
         blocks = blocks.split_off(blocks.len().saturating_sub(1));
     }
     // Reverse whole levels, so two scripts of one level keep their written order.
@@ -155,5 +157,23 @@ mod tests {
         ];
         assert_eq!(phases(&g), grpc);
         assert_eq!(phases(&h), http);
+    }
+
+    #[test]
+    fn an_mcp_item_runs_after_response_and_tests_and_reads_only_its_own() {
+        let (dir, ctx, _, _) = open();
+        let text = "info:\n  name: m\n  type: mcp\n  seq: 3\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:1/mcp\"\nruntime:\n  scripts:\n    - type: before-request\n      code: \"console.log('pre')\"\n    - type: after-response\n      code: \"console.log('post')\"\n    - type: tests\n      code: \"test('m', () => {})\"\n";
+        std::fs::write(dir.path().join("f/m.yml"), text).expect("write");
+        let m = RequestFile::load(dir.path().join("f/m.yml")).expect("m");
+        assert_eq!(phases(&m), [ScriptPhase::PostResponse, ScriptPhase::Tests]);
+        assert_eq!(
+            found(&m, &ctx, ScriptPhase::PostResponse),
+            own("console.log('post')")
+        );
+        assert_eq!(
+            found(&m, &ctx, ScriptPhase::Tests),
+            own("test('m', () => {})")
+        );
+        assert!(found(&m, &ctx, ScriptPhase::PreRequest).is_empty());
     }
 }

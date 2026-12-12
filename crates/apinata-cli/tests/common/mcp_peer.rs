@@ -30,6 +30,8 @@ use crate::common::{ROOT, apinata_tokio, write_tree};
 pub const MODE: &str = "APINATA_TEST_MCP_PEER";
 /// An env row naming a file the child writes its process id to as soon as it starts.
 pub const MARKER: &str = "APINATA_TEST_MCP_MARKER";
+/// An env row naming a file the `hang` tool writes the child's process id to once it is called.
+pub const HANGING: &str = "APINATA_TEST_MCP_HANGING";
 const CHILD: &str = "common::mcp_peer::serve_mcp_peer";
 
 /// The arguments that run this test binary as the stdio peer.
@@ -71,7 +73,18 @@ pub fn http_block(url: &str) -> String {
 /// An MCP item named `Peer` with `block`, saved `calls` rows (title, tool, arguments), then
 /// `top` lines at the top level.
 pub fn item(block: &str, calls: &[(&str, &str, &str)], top: &str) -> String {
-    let mut text = format!("info:\n  name: Peer\n  type: mcp\n  seq: 1\n{block}");
+    item_named("Peer", 1, block, calls, top)
+}
+
+/// `item` with its own name and seq.
+pub fn item_named(
+    name: &str,
+    seq: u32,
+    block: &str,
+    calls: &[(&str, &str, &str)],
+    top: &str,
+) -> String {
+    let mut text = format!("info:\n  name: {name}\n  type: mcp\n  seq: {seq}\n{block}");
     if !calls.is_empty() {
         text.push_str("  calls:\n");
         for (title, tool, arguments) in calls {
@@ -207,6 +220,10 @@ impl ServerHandler for Peer {
             }
             "fail" => CallToolResult::error(vec![ContentBlock::text("it broke")]),
             "hang" => {
+                // A test that signals mid-call waits for this file, not for a fixed time.
+                if let Some(path) = std::env::var_os(HANGING) {
+                    std::fs::write(path, std::process::id().to_string()).expect("hanging");
+                }
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 CallToolResult::success(vec![ContentBlock::text("woke")])
             }

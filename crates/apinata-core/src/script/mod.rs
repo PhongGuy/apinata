@@ -21,6 +21,7 @@ pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
 mod libs;
+pub(crate) mod mcp_call;
 mod module_changes;
 mod module_guard;
 mod modules;

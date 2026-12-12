@@ -99,6 +99,9 @@ pub(crate) struct ResultRow {
     /// How a gRPC call went; absent on every other kind of row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcRow>,
+    /// Which saved MCP call the row is and how it answered; absent on every other kind of row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpRow>,
     #[serde(skip)]
     pub unset_var_lines: Vec<String>,
     #[serde(skip)]
@@ -137,6 +140,29 @@ impl GrpcRow {
     /// Whether the call ended with status OK.
     pub(crate) fn ok(&self) -> bool {
         self.status == Some(0)
+    }
+}
+
+/// A run's MCP call: which saved call, its tool, and how it answered; absent on other rows.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpRow {
+    pub call: usize,
+    pub title: String,
+    pub tool: String,
+    /// `None` when no result arrived.
+    pub is_error: Option<bool>,
+    /// `None` when no result arrived.
+    pub duration_ms: Option<u64>,
+}
+
+impl McpRow {
+    /// The title, or `#<call>` when it is blank.
+    pub(crate) fn label(&self) -> String {
+        match self.title.trim() {
+            "" => format!("#{}", self.call),
+            _ => self.title.clone(),
+        }
     }
 }
 
@@ -450,6 +476,17 @@ impl From<&crate::RequestResult> for ResultRow {
             (result.grpc.as_ref()).map(|g| (g.duration.as_secs_f64() * 1000.0).round() as u64);
         let grpc_text =
             (grpc.as_ref()).map(|g| format!("gRPC {}; {} received", g.status_line(), g.received));
+        // An MCP row has no HTTP status; its time and status text come from the call's result.
+        let mcp = result.mcp.as_ref().map(|m| McpRow {
+            call: m.index,
+            title: result.redact(&m.title),
+            tool: m.tool.clone(),
+            is_error: m.is_error,
+            duration_ms: (m.duration).map(|d| (d.as_secs_f64() * 1000.0).round() as u64),
+        });
+        let mcp_text = mcp.as_ref().and_then(|m| {
+            (m.is_error).map(|e| format!("MCP {} {}", m.tool, if e { "isError" } else { "ok" }))
+        });
         ResultRow {
             iteration_index: result.iteration,
             path: result.path.as_str().to_owned(),
@@ -461,7 +498,8 @@ impl From<&crate::RequestResult> for ResultRow {
             // Rounds half up like bruno-cli's Math.round, since the time is never negative.
             duration_ms: response
                 .map(|r| (r.response_time().as_secs_f64() * 1000.0).round() as u64)
-                .or(grpc_duration),
+                .or(grpc_duration)
+                .or(mcp.as_ref().and_then(|m| m.duration_ms)),
             // Script-derived text is redacted as the session log redacts it.
             error: result.error.as_ref().map(|e| result.redact(&e.to_string())),
             // Worded as `error_text` words a failure: the hinted line for a connect failure.
@@ -517,8 +555,12 @@ impl From<&crate::RequestResult> for ResultRow {
                 })
                 .map(ToString::to_string)
                 .collect(),
-            status_text: response.map(|r| r.status_text().to_owned()).or(grpc_text),
+            status_text: response
+                .map(|r| r.status_text().to_owned())
+                .or(grpc_text)
+                .or(mcp_text),
             grpc,
+            mcp,
             unverified: result.is_unverified(),
             no_tests: result.has_no_checks(),
         }
@@ -719,7 +761,11 @@ impl ResultRow {
     }
 
     fn outcome_line(&self) -> String {
-        let name = self.path.strip_suffix(".yml").unwrap_or(&self.path);
+        let path = self.path.strip_suffix(".yml").unwrap_or(&self.path);
+        let name = match &self.mcp {
+            Some(m) => format!("{path} › {}", m.label()),
+            None => path.to_owned(),
+        };
         match (self.outcome, self.status, &self.error) {
             (Outcome::Skipped, ..) => format!("{name} (skipped by --bail)"),
             (_, _, Some(error)) => {
@@ -812,6 +858,7 @@ pub(crate) fn sample() -> Report {
             tls_unverified: false,
             response: None,
             grpc: None,
+            mcp: None,
             unset_var_lines: vec![],
             status_text: None,
             unverified: false,

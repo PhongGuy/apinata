@@ -33,13 +33,13 @@ pub(crate) fn call_view(end: &GrpcCallEnd, cut: bool) -> Response {
     }
 }
 
-/// The spec's "Pass and fail" rule 2 for a call that ended with `status`.
+/// Checks with a pass or fail decide; with none, `failed_alone` fails the row.
 pub(crate) fn decide(
-    status: i32,
+    failed_alone: bool,
     assertions: &[AssertionOutcome],
     tests: &[TestOutcome],
 ) -> Outcome {
-    // Skipped entries give no verdict; when nothing else did, the status decides alone.
+    // Skipped entries give no verdict; when nothing else did, the call's own failure decides.
     let verdicts = (assertions.iter().map(AssertionOutcome::verdict))
         .chain(tests.iter().map(|t| &t.verdict))
         .filter(|v| matches!(v, Verdict::Pass | Verdict::Fail { .. }));
@@ -50,7 +50,7 @@ pub(crate) fn decide(
         }
         judged = true;
     }
-    if judged || status == 0 {
+    if judged || !failed_alone {
         Outcome::Passed
     } else {
         Outcome::Failed
