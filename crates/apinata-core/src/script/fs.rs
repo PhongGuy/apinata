@@ -325,8 +325,8 @@ fn written(scope: &FsScope, path: &str, encoded: &str) -> Result<Vec<u8>, FsErro
 /// finally sent substituted and derived, the response's derived credentials, and the context's
 /// cached OAuth 2.0 token fields. Built per call, since scripts change the context.
 fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
-    // A gRPC send is never prepared as HTTP, so its set is the context's secrets, the values
-    // scripts read, the call target's hidden values and the context's secret values.
+    // A gRPC or MCP send is never prepared as HTTP, so its set is the context's secrets, the
+    // values scripts read, the call target's hidden values and the context's secret values.
     let mut secrets = match state.http() {
         Some(_) => known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?,
         None => context_secrets(&state.request, &state.ctx),
@@ -354,6 +354,10 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
             None => prepare_grpc_connection(file, ctx),
         };
         values.extend(target.map_err(|e| e.to_string())?.hidden_values());
+    }
+    // An MCP call hides its target's and its own hidden values, as its row's log does.
+    if let Some(call) = state.mcp() {
+        values.extend_from_slice(call.hidden());
     }
     values.extend(state.ctx.secret_values());
     values.retain(|v| !secrets.iter().any(|s| s.value() == v));

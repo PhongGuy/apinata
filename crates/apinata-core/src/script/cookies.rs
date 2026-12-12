@@ -68,15 +68,15 @@ impl Op {
 
 /// Runs one operation against this executor's jar, the only jar a script can reach. Answers
 /// `{"v": result}`, `{"e": message}` for a bad URL, `{"u": message}` for a request-URL call on
-/// a gRPC send, and adds `"w"` when a cookie was refused.
+/// a gRPC or MCP send, and adds `"w"` when a cookie was refused.
 fn cookie_op(state: &HostState, phase: ScriptPhase, request: &str) -> String {
     let op: Op = match serde_json::from_str(request) {
         Ok(op) => op,
         Err(e) => return json!({ "e": e.to_string() }).to_string(),
     };
-    // A gRPC send has no HTTP request URL, so only a call naming its own URL reaches the jar.
+    // A gRPC or MCP send has no HTTP request URL, so only a call naming its own URL reaches the jar.
     if op.on_request_url() && state.http().is_none() {
-        return grpc_refusal();
+        return kind_refusal(state);
     }
     // `None` names the request URL; one that does not parse makes every operation a no-op.
     let target = |url: Option<String>| -> Result<Option<Url>, String> {
@@ -154,7 +154,7 @@ fn cookie_json(c: &CookieInfo) -> Value {
 /// `{"v": array}` of cookie objects for the request URL.
 fn cookies(state: &HostState) -> String {
     if state.http().is_none() {
-        return grpc_refusal();
+        return kind_refusal(state);
     }
     let list = request_url(state)
         .map(|url| state.exec.cookies().matching(&url))
@@ -162,9 +162,11 @@ fn cookies(state: &HostState) -> String {
     json!({ "v": Value::Array(list.iter().map(cookie_json).collect()) }).to_string()
 }
 
-/// The answer to a request-URL call on a gRPC send, which has no HTTP request URL to follow.
-fn grpc_refusal() -> String {
-    json!({ "u": "bru.cookies is not supported in gRPC scripts" }).to_string()
+/// The answer to a request-URL call on a gRPC or MCP send, which has no HTTP request URL to
+/// follow, naming the kind of script that made it.
+fn kind_refusal(state: &HostState) -> String {
+    let kind = if state.mcp().is_some() { "MCP" } else { "gRPC" };
+    json!({ "u": format!("bru.cookies is not supported in {kind} scripts") }).to_string()
 }
 
 /// The request URL: the response's URL once there is a response, else the prepared URL with its
