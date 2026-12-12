@@ -50,7 +50,7 @@ pub struct ScriptText {
 }
 
 /// Every text a send of `req` with scripts on could evaluate and that needs approval:
-/// segments of its three phases in run order, then, for an HTTP request, post-response
+/// segments of its phases in run order, then, for an HTTP request, post-response
 /// variable expressions that are not `res` chains, then per enabled assertion with an
 /// expression its left side (not a `res` chain) and its raw right side when it would run
 /// JavaScript. A gRPC or MCP item lists only its segments. Deduplicated by hash, first kept.
@@ -71,8 +71,8 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
         }));
     }
     // A gRPC or MCP call captures no variables and judges its assertions without JavaScript.
-    let grpc = matches!(req.kind(), RequestKind::Grpc | RequestKind::Mcp);
-    let vars = if grpc {
+    let call = matches!(req.kind(), RequestKind::Grpc | RequestKind::Mcp);
+    let vars = if call {
         Vec::new()
     } else {
         ctx.post_response_vars_for(req)
@@ -86,7 +86,7 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
             found.push((kind, expression.to_owned()));
         }
     }
-    for assertion in req.assertions().iter().filter(|a| !grpc && a.enabled()) {
+    for assertion in req.assertions().iter().filter(|a| !call && a.enabled()) {
         let expression = js::js_trim(assertion.expression());
         // A check without an expression is skipped, so neither of its sides runs.
         if expression.is_empty() {

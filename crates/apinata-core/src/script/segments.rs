@@ -158,4 +158,22 @@ mod tests {
         assert_eq!(phases(&g), grpc);
         assert_eq!(phases(&h), http);
     }
+
+    #[test]
+    fn an_mcp_item_runs_after_response_and_tests_and_reads_only_its_own() {
+        let (dir, ctx, _, _) = open();
+        let text = "info:\n  name: m\n  type: mcp\n  seq: 3\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:1/mcp\"\nruntime:\n  scripts:\n    - type: before-request\n      code: \"console.log('pre')\"\n    - type: after-response\n      code: \"console.log('post')\"\n    - type: tests\n      code: \"test('m', () => {})\"\n";
+        std::fs::write(dir.path().join("f/m.yml"), text).expect("write");
+        let m = RequestFile::load(dir.path().join("f/m.yml")).expect("m");
+        assert_eq!(phases(&m), [ScriptPhase::PostResponse, ScriptPhase::Tests]);
+        assert_eq!(
+            found(&m, &ctx, ScriptPhase::PostResponse),
+            own("console.log('post')")
+        );
+        assert_eq!(
+            found(&m, &ctx, ScriptPhase::Tests),
+            own("test('m', () => {})")
+        );
+        assert!(found(&m, &ctx, ScriptPhase::PreRequest).is_empty());
+    }
 }
