@@ -313,11 +313,10 @@ fn write_failed(e: &std::io::Error) -> u8 {
     code
 }
 
-/// True when any script phase of the item has code in it.
+/// True when a phase a collection run executes on a gRPC item has code in it.
+/// HTTP-phase scripts are left out: no gRPC send runs them, so the note would be false.
 fn scripted(file: &RequestFile) -> bool {
     let phases = [
-        ScriptPhase::PreRequest,
-        ScriptPhase::PostResponse,
         ScriptPhase::Tests,
         ScriptPhase::BeforeCallStart,
         ScriptPhase::AfterCallEnd,
