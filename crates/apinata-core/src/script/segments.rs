@@ -5,16 +5,17 @@ use super::engine::Segment;
 use crate::context::VarContext;
 use crate::request::{RequestFile, RequestKind};
 
-/// The three phases `req`'s kind runs, in run order: a gRPC item's two call hooks and its
-/// tests, or every other kind's pre-request, post-response and tests.
-pub(crate) fn phases(req: &RequestFile) -> [ScriptPhase; 3] {
+/// The phases `req`'s kind runs, in run order: gRPC's two call hooks and tests, MCP's
+/// after-response and tests, or every other kind's pre-request, post-response and tests.
+pub(crate) fn phases(req: &RequestFile) -> &'static [ScriptPhase] {
     match req.kind() {
-        RequestKind::Grpc => [
+        RequestKind::Grpc => &[
             ScriptPhase::BeforeCallStart,
             ScriptPhase::AfterCallEnd,
             ScriptPhase::Tests,
         ],
-        _ => [
+        RequestKind::Mcp => &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+        _ => &[
             ScriptPhase::PreRequest,
             ScriptPhase::PostResponse,
             ScriptPhase::Tests,
@@ -25,7 +26,7 @@ pub(crate) fn phases(req: &RequestFile) -> [ScriptPhase; 3] {
 /// The non-empty scripts of `phase` above and in `req`, in the order the phase runs them.
 ///
 /// The pre-request phase always runs outermost first; the later two run innermost first unless
-/// the collection's flow is `sequential`. A gRPC item reads only its own entries. A phase
+/// the collection's flow is `sequential`. A gRPC or MCP item reads only its own entries. A phase
 /// outside [`phases`] of `req`, unknown script types and blank code are ignored.
 pub(crate) fn segments(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) -> Vec<Segment> {
     if !phases(req).contains(&phase) {
@@ -33,8 +34,9 @@ pub(crate) fn segments(req: &RequestFile, ctx: &VarContext, phase: ScriptPhase) 
     }
     let kind = phase.script_type();
     let mut blocks = ctx.script_blocks(req);
-    // A gRPC item inherits no scripts: keep only the request's own block, which comes last.
-    if req.kind() == RequestKind::Grpc {
+    // A gRPC or MCP item inherits no scripts: keep only the request's own block, which comes
+    // last.
+    if matches!(req.kind(), RequestKind::Grpc | RequestKind::Mcp) {
         blocks = blocks.split_off(blocks.len().saturating_sub(1));
     }
     // Reverse whole levels, so two scripts of one level keep their written order.

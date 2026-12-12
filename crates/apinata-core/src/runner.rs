@@ -247,7 +247,7 @@ fn parallel_blocker(
     if !scripts {
         return None;
     }
-    phases(request).into_iter().find_map(|phase| {
+    phases(request).iter().copied().find_map(|phase| {
         segments(request, ctx, phase).iter().find_map(|segment| {
             crate::js_scan::first_name(&segment.code, SHARED_STATE_CALLS).map(|call| {
                 ParallelBlocker::ScriptCall {
@@ -262,7 +262,7 @@ fn parallel_blocker(
 /// Whether `request` checks something itself: an enabled assertion or a `test(...)` call.
 fn has_tests(request: &RequestFile) -> bool {
     request.assertions().iter().any(|a| a.enabled())
-        || (phases(request).into_iter())
+        || (phases(request).iter().copied())
             .any(|phase| crate::js_scan::calls_test(&request.script(phase)))
 }
 
@@ -2304,6 +2304,10 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         root,
     } = send;
     let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
+    // The item's own before-request script has no request to run before, so say so on each row.
+    if !request.script(ScriptPhase::PreRequest).trim().is_empty() {
+        result.warnings.push(Warning::McpPreRequestNotRun);
+    }
     // The guard judges a resolved HTTP request, which an MCP call never has, so a guarded
     // run refuses the row before anything connects or spawns.
     if opts.guard.is_some() {

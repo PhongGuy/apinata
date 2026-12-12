@@ -416,6 +416,7 @@ mod mcp_read_get;
 mod mcp_run;
 mod mcp_run_checks;
 mod mcp_run_plan;
+mod mcp_run_scripts;
 mod mcp_session;
 mod mcp_snapshot;
 mod mcp_stdio;

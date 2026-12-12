@@ -53,7 +53,7 @@ pub struct ScriptText {
 /// segments of its three phases in run order, then, for an HTTP request, post-response
 /// variable expressions that are not `res` chains, then per enabled assertion with an
 /// expression its left side (not a `res` chain) and its raw right side when it would run
-/// JavaScript. A gRPC item lists only its segments. Deduplicated by hash, first kept.
+/// JavaScript. A gRPC or MCP item lists only its segments. Deduplicated by hash, first kept.
 pub fn script_texts(req: &RequestFile, ctx: &VarContext) -> Vec<ScriptText> {
     texts_masking(req, ctx, &sensitive_strings(req, ctx))
 }
@@ -61,7 +61,7 @@ pub fn script_texts(req: &RequestFile, ctx: &VarContext) -> Vec<ScriptText> {
 /// [`script_texts`] of `req` under `ctx`, each shown with `secrets` masked.
 fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec<ScriptText> {
     let mut found: Vec<(ScriptTextKind, String)> = Vec::new();
-    for phase in phases(req) {
+    for &phase in phases(req) {
         found.extend(segments(req, ctx, phase).into_iter().map(|s| {
             let kind = ScriptTextKind::Script {
                 phase,
@@ -70,8 +70,8 @@ fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec
             (kind, s.code)
         }));
     }
-    // A gRPC call captures no variables and judges its assertions without JavaScript.
-    let grpc = req.kind() == RequestKind::Grpc;
+    // A gRPC or MCP call captures no variables and judges its assertions without JavaScript.
+    let grpc = matches!(req.kind(), RequestKind::Grpc | RequestKind::Mcp);
     let vars = if grpc {
         Vec::new()
     } else {
