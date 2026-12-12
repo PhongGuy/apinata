@@ -11,15 +11,23 @@ use apinata_core::{
     PlanOptions, RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions,
     StatusRule, StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
 };
-use gpui_kit::{App, AsyncApp, Context, Entity, Task, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 
+use crate::app::AppState;
 use crate::command::Planned;
 use crate::executor;
 use crate::last_response::{self, SendExtra};
+use crate::mcp_launch;
+use crate::mcp_launch_dialog::{Question, open_list};
+use crate::mcp_model::close_question;
 use crate::prompt_vars::prompt_answers;
+use crate::run_launch::{
+    RunLaunchAnswer, SKIP_NOTE, approved_for, declined_items, launch_groups, launch_notes,
+    pending_launches, run_answer_of, run_ask, run_consent,
+};
 use crate::run_prep::{self, PlanAnswer};
-use crate::script_gate::{Gated, Prepared, prepare};
+use crate::script_gate::{Gated, Prepared, dialog_window, prepare};
 use crate::send_model::{extend_unique, plan_message, secret_values};
 use crate::session::SavedRunnerOptions;
 use crate::settings;
@@ -172,6 +180,8 @@ pub struct RunnerModel {
     cancel: Option<CancelHandle>,
     // A prompt-variable or trust dialog is open for this run.
     waiting: bool,
+    // The local-command question open for this run, withdrawn when the run is cancelled.
+    asking: Option<(AnyWindowHandle, Question)>,
     task: Option<Task<()>>,
     // The saved plan with each request's effective tags and whether it checks anything,
     // unfiltered, and that filtered by the current tags and tests-only choice; refiltered on
@@ -274,6 +284,7 @@ impl RunnerModel {
             unsaved: Vec::new(),
             cancel: None,
             waiting: false,
+            asking: None,
             task: None,
             planned: Vec::new(),
             preview: Vec::new(),
@@ -1009,7 +1020,7 @@ impl RunnerModel {
             }) {
                 planned.context = context;
             }
-            let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
+            let Gated { scripts, admitted } = match prepare(root.clone(), &planned, cx) {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
@@ -1025,6 +1036,87 @@ impl RunnerModel {
                 }
             };
             let planned = Planned { plan, context };
+            // Stdio lines are resolved per data row off the main thread, and every line not
+            // stored as Always is asked about once; nothing spawns before the answer.
+            let (trust, window) = cx.update(|cx| {
+                let trust = cx
+                    .try_global::<AppState>()
+                    .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf));
+                (trust, dialog_window(cx))
+            });
+            let (mut planned, launches) = cx
+                .background_executor()
+                .spawn({
+                    let (root, trust, data) = (root.clone(), trust.clone(), data.clone());
+                    async move {
+                        let launches = pending_launches(
+                            &planned.plan,
+                            &planned.context,
+                            data.as_ref(),
+                            count,
+                            &root,
+                            trust.as_deref(),
+                        );
+                        (planned, launches)
+                    }
+                })
+                .await;
+            let mut remember_note = None;
+            let approved = if launches.ask.is_empty() && launches.hidden.is_empty() {
+                approved_for(RunLaunchAnswer::ThisRun, &launches)
+            } else {
+                let fail = |this: &WeakEntity<Self>, cx: &mut AsyncApp| {
+                    let why = "Running local commands needs approval in a window";
+                    drop(this.update(cx, |m, cx| m.finish(RunState::Failed(why.into()), cx)));
+                };
+                let Some(window) = window else {
+                    return fail(&this, cx);
+                };
+                let names: Vec<(ItemPath, String)> = (planned.plan.items().cloned())
+                    .zip(planned.plan.requests().map(|r| r.name().to_owned()))
+                    .collect();
+                let name = |p: &ItemPath| {
+                    (names.iter().find(|(q, _)| q == p))
+                        .map_or_else(|| p.as_str().to_owned(), |(_, n)| n.clone())
+                };
+                let ask = run_ask(trust.is_some(), launches.more);
+                let (groups, notes) = (launch_groups(&launches, name), launch_notes(&launches));
+                let question = ask.clone();
+                let Ok((answer, asked)) =
+                    window.update(cx, |_, w, cx| open_list(question, groups, notes, w, cx))
+                else {
+                    return fail(&this, cx);
+                };
+                let _ = this.update(cx, |m, cx| {
+                    m.asking = Some((window, asked));
+                    m.wait(true, cx);
+                });
+                // A withdrawn question drops its sender, so a closed channel is a Cancel.
+                let index = answer.recv().await.ok();
+                let _ = this.update(cx, |m, _| m.asking = None);
+                let picked = index.map_or(RunLaunchAnswer::Cancel, |i| run_answer_of(&ask, i));
+                if picked == RunLaunchAnswer::Cancel || cancel.is_cancelled() {
+                    return drop(this.update(cx, |m, cx| m.finish(RunState::Cancelled, cx)));
+                }
+                if picked == RunLaunchAnswer::Without {
+                    let Planned { plan, context } = planned;
+                    let plan = plan.skip_items(&declined_items(&launches), SKIP_NOTE);
+                    planned = Planned { plan, context };
+                }
+                // Always stores exactly the listed lines; a failed write still runs them once.
+                if let (RunLaunchAnswer::Always, Some(path)) = (picked, &trust) {
+                    for line in &launches.ask {
+                        if let Err(e) = mcp_launch::remember(path, &root, &line.target) {
+                            remember_note = Some(format!(
+                                "The approval could not be remembered: {e}. It covers this run only."
+                            ));
+                            break;
+                        }
+                    }
+                }
+                approved_for(picked, &launches)
+            };
+            let consent = run_consent(approved, root.clone(), trust);
             let _ = this.update(cx, |m, cx| {
                 m.waiting = false;
                 m.template = planned
@@ -1119,7 +1211,14 @@ impl RunnerModel {
                 m.state = RunState::Running;
                 cx.notify();
             });
+            if let Some(note) = remember_note {
+                let _ = this.update(cx, |m, cx| {
+                    m.skipped.push(note);
+                    cx.notify();
+                });
+            }
             let mut opts = RunOptions::new()
+                .mcp_consent(consent)
                 .bail(bail)
                 .scripts(scripts)
                 .delay(Duration::from_millis(delay))
@@ -1158,6 +1257,9 @@ impl RunnerModel {
         match self.state {
             RunState::Planning => {
                 self.task = None;
+                if let Some((window, question)) = self.asking.take() {
+                    close_question(window, question, cx);
+                }
                 self.finish(RunState::Cancelled, cx);
             }
             RunState::Running => {
