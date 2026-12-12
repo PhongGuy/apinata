@@ -100,9 +100,17 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
 fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> {
     let seconds = r.duration_ms.unwrap_or(0) as f64 / 1000.0;
     // A data-file run names each suite after its one-based row so the rows stay apart.
-    let name = match r.iteration_index {
-        Some(i) => Cow::Owned(format!("{} (iteration {})", r.name, i + 1)),
+    // An MCP call names its suite after the saved call, before any iteration suffix.
+    let base = match &r.mcp {
+        Some(m) => match m.title.trim() {
+            "" => Cow::Owned(format!("{} [#{}]", r.name, m.call)),
+            title => Cow::Owned(format!("{} [#{} {title}]", r.name, m.call)),
+        },
         None => Cow::Borrowed(r.name.as_str()),
+    };
+    let name = match r.iteration_index {
+        Some(i) => Cow::Owned(format!("{base} (iteration {})", i + 1)),
+        None => base,
     };
     let mut suite = Suite {
         name,
@@ -171,6 +179,27 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
         suite
             .cases
             .push(verdict_case("[grpc status]".into(), status, &message));
+    }
+    // A tool that reported isError fails an unchecked row; a Failed row with no result at all
+    // (a tool the server lacks) shows its error as a case so JUnit still records the failure.
+    if let Some(m) = &r.mcp {
+        let decided = |v: &str| v == "pass" || v == "fail";
+        let checked = r.assertions.iter().any(|a| decided(a.verdict))
+            || r.tests.iter().any(|t| decided(t.status));
+        if m.is_error == Some(true) && !checked {
+            suite.cases.push(verdict_case(
+                "[mcp isError]".into(),
+                "fail",
+                "the tool reported isError: true",
+            ));
+        } else if m.is_error.is_none()
+            && r.outcome == Outcome::Failed
+            && let Some(error) = &r.error
+        {
+            suite
+                .cases
+                .push(verdict_case("[mcp call]".into(), "fail", error));
+        }
     }
     if r.outcome == Outcome::Skipped {
         suite.skip_message = Some(skip_message);

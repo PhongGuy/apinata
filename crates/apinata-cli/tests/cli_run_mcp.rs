@@ -1,4 +1,4 @@
-//! `apinata run` with MCP items: exit codes, launch lines, the stdio gate and the flag's limits.
+//! `apinata run` with MCP items: exit codes, launch lines, the stdio gate, the JUnit suite names and the flag's limits.
 
 use std::path::{Path, PathBuf};
 
@@ -198,4 +198,34 @@ fn a_parallel_run_of_only_mcp_items_has_nothing_to_run() {
         .stderr(contains(
             "peer.yml (skipped: MCP requests run only in sequential runs)",
         ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn junit_names_each_suite_after_its_call() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[SUM, ("oops", "fail", "")], ""));
+    let out = tempfile::tempdir().expect("tempdir");
+    let xml_path = out.path().join("junit.xml");
+    apinata()
+        .arg("run")
+        .arg(dir.path())
+        .arg("--reporter-junit")
+        .arg(&xml_path)
+        .assert()
+        .code(1);
+    let xml = std::fs::read_to_string(&xml_path).expect("junit");
+    assert!(
+        xml.contains(r#"<testsuite name="Peer [#0 sum]" file="peer.yml""#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<testsuite name="Peer [#1 oops]" file="peer.yml""#),
+        "{xml}"
+    );
+    assert_eq!(
+        xml.matches(r#"<testcase name="[mcp isError]" status="fail""#)
+            .count(),
+        1,
+        "{xml}"
+    );
 }

@@ -136,11 +136,15 @@ fn write_request(out: &mut String, r: &ResultRow) {
     } else {
         " open"
     };
+    let name = match &r.mcp {
+        Some(m) => format!("{} › {}", r.name, m.label()),
+        None => r.name.clone(),
+    };
     let _ = write!(
         out,
         "<details class=\"request {class}\"{open}>\n<summary><span class=\"badge\">{badge}</span> \
          <span class=\"name\">{}</span> <span class=\"muted\">{}</span>",
-        escape(&r.name),
+        escape(&name),
         escape(&r.path)
     );
     if let Some(code) = r.status {
