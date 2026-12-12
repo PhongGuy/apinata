@@ -44,7 +44,7 @@ fn target(env: &[(&str, &str)], options: ContextOptions) -> (TempDir, McpTarget)
 }
 
 #[test]
-fn rows_show_every_part_in_full_and_mark_secret_values() {
+fn rows_show_every_part_in_full_and_mask_secret_values() {
     let long = "x".repeat(5000);
     let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-launch-value");
     let (dir, t) = target(&[("API_TOKEN", "{{tok}}"), ("LONG", &long)], options);
@@ -56,11 +56,7 @@ fn rows_show_every_part_in_full_and_mark_secret_values() {
             LaunchRow::new("Argument 1", "server.js", None),
             LaunchRow::new("Argument 2", "--port 3000", None),
             LaunchRow::new("Working directory", &cwd.display().to_string(), None),
-            LaunchRow::new(
-                "Env API_TOKEN",
-                "s3cr3t-launch-value",
-                Some("secret, from {{tok}}")
-            ),
+            LaunchRow::new("Env API_TOKEN", "****", Some("secret, from {{tok}}")),
             LaunchRow::new("Env LONG", &long, None),
         ]
     );

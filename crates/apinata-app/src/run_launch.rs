@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apinata_core::{
-    ItemPath, IterationData, LaunchConsent, McpLaunch, McpTarget, McpTransport, RequestFile,
-    RunPlan, ScriptTrust, VarContext, iteration_total, prepare_mcp,
+    ItemPath, IterationData, LaunchConsent, McpTarget, McpTransport, RequestFile, RunPlan,
+    ScriptTrust, VarContext, iteration_total, prepare_mcp,
 };
 
 use crate::confirm::{Ask, Choice};
@@ -43,19 +43,6 @@ pub struct PendingLaunch {
     pub consent: LaunchConsent,
     /// Another line has the same masked rows, so the lines differ in a secret.
     pub secret_differs: bool,
-}
-
-/// `launch_rows`, with each secret env value shown as `****`.
-pub fn masked_launch_rows(launch: &McpLaunch) -> Vec<LaunchRow> {
-    let mut rows = launch_rows(launch);
-    // The env rows close the list, one per variable in order, so they line up from the end.
-    let first_env = rows.len() - launch.env().len();
-    for (row, var) in rows[first_env..].iter_mut().zip(launch.env()) {
-        if var.secret {
-            row.value = "****".to_owned();
-        }
-    }
-    rows
 }
 
 /// The stdio launches `plan` would start over its iterations, deduped, stored ones apart.
@@ -127,7 +114,7 @@ pub fn pending_launches(
             };
             out.ask.push(PendingLaunch {
                 items: vec![(*path).clone()],
-                rows: masked_launch_rows(launch),
+                rows: launch_rows(launch),
                 target,
                 consent,
                 secret_differs: false,
