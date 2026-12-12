@@ -4428,8 +4428,8 @@ fn tests_block(
 // The order scripts run in, so the Tests tab lists them that way.
 fn phase_rank(phase: ScriptPhase) -> u8 {
     match phase {
-        ScriptPhase::PreRequest => 0,
-        ScriptPhase::PostResponse => 1,
+        ScriptPhase::PreRequest | ScriptPhase::BeforeCallStart => 0,
+        ScriptPhase::PostResponse | ScriptPhase::AfterCallEnd => 1,
         _ => 2,
     }
 }
@@ -6470,6 +6470,8 @@ pub fn test_source(phase: ScriptPhase) -> &'static str {
     match phase {
         ScriptPhase::PreRequest => "Pre-request script",
         ScriptPhase::PostResponse => "Post-response script",
+        ScriptPhase::BeforeCallStart => "Before-call-start hook",
+        ScriptPhase::AfterCallEnd => "After-call-end hook",
         _ => "Test script",
     }
 }

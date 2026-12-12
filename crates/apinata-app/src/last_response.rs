@@ -340,6 +340,8 @@ enum PhaseTag {
     PreRequest,
     PostResponse,
     Tests,
+    BeforeCallStart,
+    AfterCallEnd,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1720,6 +1722,8 @@ impl KeptTest {
         let phase = match test.phase {
             ScriptPhase::PreRequest => PhaseTag::PreRequest,
             ScriptPhase::PostResponse => PhaseTag::PostResponse,
+            ScriptPhase::BeforeCallStart => PhaseTag::BeforeCallStart,
+            ScriptPhase::AfterCallEnd => PhaseTag::AfterCallEnd,
             _ => PhaseTag::Tests,
         };
         let (verdict, actual, detail, reason) = verdict_parts(&test.verdict);
@@ -1739,6 +1743,8 @@ impl KeptTest {
             PhaseTag::PreRequest => ScriptPhase::PreRequest,
             PhaseTag::PostResponse => ScriptPhase::PostResponse,
             PhaseTag::Tests => ScriptPhase::Tests,
+            PhaseTag::BeforeCallStart => ScriptPhase::BeforeCallStart,
+            PhaseTag::AfterCallEnd => ScriptPhase::AfterCallEnd,
         };
         let verdict = verdict_of(self.verdict, self.actual, self.detail, self.reason);
         let mut test = TestOutcome::new(phase, self.name, verdict);
@@ -2225,6 +2231,20 @@ fn head_of(response: &Response) -> Response {
 #[cfg(test)]
 mod sweep_tests {
     use super::*;
+
+    #[test]
+    fn a_grpc_hook_entry_keeps_its_phase() {
+        for phase in [ScriptPhase::BeforeCallStart, ScriptPhase::AfterCallEnd] {
+            let kept = KeptTest::of(&TestOutcome::new(phase, "hook", Verdict::Pass));
+            let json = serde_json::to_string(&kept).expect("json");
+            assert!(
+                json.contains(&format!("\"phase\":\"{}\"", phase.as_str())),
+                "{json}"
+            );
+            let back: KeptTest = serde_json::from_str(&json).expect("parse");
+            assert_eq!(back.rebuild().phase, phase);
+        }
+    }
 
     // A send renamed away (a version 1 migration) between the listing and the read.
     #[test]

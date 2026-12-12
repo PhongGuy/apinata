@@ -218,7 +218,7 @@ pub struct GrpcView {
     pub method_type: Option<GrpcMethodType>,
     pub proto_path: Option<String>,
     pub messages: Vec<GrpcMessage>,
-    /// Whether the item holds scripts or assertions, which a gRPC call does not run.
+    /// Whether the item holds call hooks, tests or assertions, which run only in a collection run.
     pub runs_nothing: bool,
 }
 
@@ -831,10 +831,15 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         method_type: r.grpc_method_type(),
         proto_path: r.grpc_proto_path(),
         messages: r.grpc_messages(),
+        // Only the phases a run executes on a gRPC item earn the note; HTTP-phase scripts never run.
         runs_nothing: !assertions.is_empty()
-            || [&scripts.pre_request, &scripts.post_response, &scripts.tests]
-                .iter()
-                .any(|code| !code.trim().is_empty()),
+            || [
+                r.script(ScriptPhase::BeforeCallStart),
+                r.script(ScriptPhase::AfterCallEnd),
+                scripts.tests.clone(),
+            ]
+            .iter()
+            .any(|code| !code.trim().is_empty()),
     });
     let sio = (r.kind() == RequestKind::SocketIo).then(|| SioView {
         namespace: r.sio_namespace(),

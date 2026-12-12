@@ -323,7 +323,7 @@ impl Render for GrpcMethodSection {
             .children(view.runs_nothing.then(|| {
                 note(
                     "grpc-runs-nothing",
-                    "Scripts and assertions don't run on gRPC requests yet.",
+                    "Scripts and assertions run in the collection runner, not on a single send.",
                     muted,
                     None,
                 )
