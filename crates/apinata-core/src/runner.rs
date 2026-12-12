@@ -2258,7 +2258,7 @@ pub(crate) struct Nesting {
 
 impl Nesting {
     /// The handle of a top-level send: depth 0, the send's options minus the run-only fields.
-    fn top(opts: &RunOptions) -> Nesting {
+    pub(crate) fn top(opts: &RunOptions) -> Nesting {
         let hold = opts.hold.clone();
         let opts = RunOptions {
             bail: false,

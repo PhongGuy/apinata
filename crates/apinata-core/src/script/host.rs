@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use super::engine::Installer;
+use super::grpc_call::GrpcCall;
 use super::{CapabilityRefusal, ExecutionMode, PhaseGrants, RunnerControl, ScriptPhase};
 use crate::CancelHandle;
 use crate::assertion::AssertionOutcome;
@@ -54,6 +55,7 @@ pub(crate) struct HostState {
 /// The kind of send a script runs around, with the state its request and response objects use.
 pub(crate) enum Exchange {
     Http(HttpExchange),
+    GrpcCall(GrpcCall),
 }
 
 /// An HTTP send's script state: the request scripts edit, then the response they read.
@@ -74,6 +76,11 @@ impl Exchange {
             response: OnceLock::new(),
             response_body: Mutex::new(None),
         })
+    }
+
+    /// A gRPC call of `request`, before before-call-start runs.
+    pub(crate) fn grpc(request: &RequestFile, ctx: &VarContext) -> Exchange {
+        Exchange::GrpcCall(GrpcCall::new(request, ctx))
     }
 }
 
@@ -113,6 +120,15 @@ impl HostState {
     pub(crate) fn http(&self) -> Option<&HttpExchange> {
         match &self.exchange {
             Exchange::Http(http) => Some(http),
+            Exchange::GrpcCall(_) => None,
+        }
+    }
+
+    /// The gRPC call; `None` on an HTTP send.
+    pub(crate) fn grpc(&self) -> Option<&GrpcCall> {
+        match &self.exchange {
+            Exchange::GrpcCall(call) => Some(call),
+            Exchange::Http(_) => None,
         }
     }
 
@@ -214,21 +230,32 @@ pub(crate) fn installers(
     grants: &PhaseGrants,
     live: &PhaseLive,
 ) -> Vec<Installer> {
-    let with_res = phase != ScriptPhase::PreRequest;
-    vec![
+    // A gRPC call gets `bru.grpc` in place of `req`, `res` and `bru.runRequest`; the rest stay
+    // so cookies and `fs` refuse with their own gRPC message.
+    let grpc = state.grpc().is_some();
+    let mut list: Vec<Installer> = vec![
         Box::new(|ctx| ctx.eval::<(), _>(DEFERRED)),
         super::bru::installer(Arc::clone(state)),
-        super::req_res::installer(Arc::clone(state), with_res),
-        super::chai::installer(),
-        super::packages::installer(
-            Arc::clone(state),
-            phase,
-            grants.packages,
-            grants.unreviewed_packages,
-            grants.guard.clone(),
-        ),
-        super::send::installer(Arc::clone(state)),
-        super::run_request::installer(Arc::clone(state), deadline),
+    ];
+    if grpc {
+        list.push(super::grpc_call::installer(Arc::clone(state), phase));
+    } else {
+        let with_res = matches!(phase, ScriptPhase::PostResponse | ScriptPhase::Tests);
+        list.push(super::req_res::installer(Arc::clone(state), with_res));
+    }
+    list.push(super::chai::installer());
+    list.push(super::packages::installer(
+        Arc::clone(state),
+        phase,
+        grants.packages,
+        grants.unreviewed_packages,
+        grants.guard.clone(),
+    ));
+    list.push(super::send::installer(Arc::clone(state)));
+    if !grpc {
+        list.push(super::run_request::installer(Arc::clone(state), deadline));
+    }
+    list.extend([
         super::oauth2::installer(Arc::clone(state)),
         super::timers::installer(),
         super::cookies::installer(Arc::clone(state), phase),
@@ -245,7 +272,8 @@ pub(crate) fn installers(
             live.clone(),
         ),
         super::modules::installer(Arc::clone(state), phase, grants.guard.clone()),
-    ]
+    ]);
+    list
 }
 
 /// The installers for one expression: `bru`, `req` and `res` over the deferred stubs, with no

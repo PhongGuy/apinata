@@ -16,6 +16,7 @@ mod fs;
 mod fs_rules;
 mod fs_scope;
 mod grant_review;
+pub(crate) mod grpc_call;
 pub(crate) mod host;
 mod host_libs;
 pub(crate) mod jwt;
