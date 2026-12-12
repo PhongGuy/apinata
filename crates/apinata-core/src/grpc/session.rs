@@ -381,6 +381,7 @@ impl Executor {
             return Err(GrpcError::Resolve(ResolveError::GrpcNoMethod));
         }
         let deadline = Deadline::after(options.deadline);
+        let original = target;
         let authorized = self.authorize_call(target, &options, deadline).await?;
         let target = authorized.as_ref().unwrap_or(target);
         let method =
@@ -410,6 +411,10 @@ impl Executor {
         }
 
         let shared = Shared::new(&options);
+        // The call's values join the pre-authorization target's, so the hidden set never shrinks.
+        if authorized.is_some() {
+            shared.learn(&original.hidden_values());
+        }
         shared.learn(&target.hidden_values());
         let shown = format!("{} {}", target.url(), target.rpc());
         shared.record(GrpcEventKind::Connecting, &shown, 0, false);
@@ -464,7 +469,9 @@ impl Executor {
             None => Deadline::after(Some(AUTH_CAP)),
         };
         let tag = SendTag::default();
-        let fetch = self.prepare_auth_as(file, vars, &options.authorize, &options.cancel, &tag);
+        // Boxed so the token fetch's state stays off the stack of the whole call path above it.
+        let fetch =
+            Box::pin(self.prepare_auth_as(file, vars, &options.authorize, &options.cancel, &tag));
         bound
             .run(fetch)
             .await
@@ -662,6 +669,14 @@ impl GrpcSession {
     /// The status and masked message the call ended with; `None` when no trailers arrived.
     pub(crate) fn final_status(&self) -> Option<(i32, String)> {
         (self.shared.status.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Every value the call hides: the authorized target's, so a token fetched or refreshed
+    /// for the call is among them, and those of each message sent so far.
+    pub(crate) fn hidden_values(&self) -> Vec<String> {
+        (self.shared.hidden.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }

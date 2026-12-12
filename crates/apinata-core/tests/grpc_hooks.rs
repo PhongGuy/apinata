@@ -15,7 +15,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use wiremock::MockServer;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const UNARY: &str = "/echo.Echo/Unary";
 const HI: &str = "{\"text\":\"hi\"}";
@@ -486,6 +487,59 @@ async fn a_fetched_token_and_hook_metadata_both_reach_the_server() {
         assert_eq!(h["authorization"], format!("Bearer {TOKEN}").as_str());
         assert_eq!(h["x-added"], "v1");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_fetched_when_the_call_is_authorized_is_hidden_in_the_row() {
+    const FRESH: &str = "tok-fresh-1441-SECRET";
+    // The first token lands inside the expiry margin, so authorizing the call fetches FRESH.
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(token_response(json!({"expires_in": 10})))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fresh = json!({"access_token": FRESH, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fresh))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let s = grpc_server().await;
+    let auth = client_credentials(&provider.uri(), &settings(true, true));
+    // The reset leaves no cached token for the row's own secret lookup; the printed line
+    // stands in for any text that carries the token the call sent.
+    let code = format!("bru.resetOauth2Credential('main');\nconsole.log('saw {FRESH}');");
+    let dir = tree(&[(
+        "g.yml",
+        item(
+            "g",
+            1,
+            &s.url(false),
+            UNARY,
+            &[HI],
+            &format!(
+                "  auth:\n{auth}{}",
+                hooked(&[("grpc:after-call-end", code.as_str())])
+            ),
+        ),
+    )]);
+    let ctx = ContextOptions::new().oauth2_tokens(TokenCache::in_memory());
+    let report = run_with(dir.path(), on(), ctx, CancelHandle::new()).await;
+    let r = &report.results[0];
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    let seen = s.seen.all();
+    assert!(!seen.is_empty());
+    for h in &seen {
+        assert_eq!(h["authorization"], format!("Bearer {FRESH}").as_str());
+    }
+    assert!(r.hidden_values().iter().any(|v| v == FRESH), "{r:?}");
+    assert_eq!(r.console[0].text, format!("saw {FRESH}"));
+    assert_eq!(r.redacted_console()[0].text, "saw [redacted]");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
