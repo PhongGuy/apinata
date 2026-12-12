@@ -541,7 +541,16 @@ impl PreparedRequest {
     /// Sets a header as axios does: the first name matching in any case keeps its spelling and
     /// position and takes the value, and later matches are dropped so they cannot override it.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        let name = name.into();
+        self.put_header(name.into(), value.into(), false);
+    }
+
+    /// As [`PreparedRequest::set_header`], except that the first match also takes `name`'s
+    /// spelling, as a gRPC hook's metadata `upsert` does.
+    pub(crate) fn upsert_header(&mut self, name: &str, value: &str) {
+        self.put_header(name.to_owned(), value.to_owned(), true);
+    }
+
+    fn put_header(&mut self, name: String, value: String, respell: bool) {
         let first = self
             .headers
             .iter()
@@ -549,12 +558,15 @@ impl PreparedRequest {
         self.pristine = None;
         match first {
             Some(first) => {
-                self.headers[first].1 = value.into();
                 self.retain_headers(|i, existing| {
                     i <= first || !existing.eq_ignore_ascii_case(&name)
                 });
+                self.headers[first].1 = value;
+                if respell {
+                    self.headers[first].0 = name;
+                }
             }
-            None => self.headers.push((name, value.into())),
+            None => self.headers.push((name, value)),
         }
     }
 

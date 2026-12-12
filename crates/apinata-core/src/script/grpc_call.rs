@@ -11,9 +11,9 @@ use super::ScriptPhase;
 use super::engine::Installer;
 use super::host::HostState;
 use crate::GrpcMethodType;
-use crate::KeyValue;
 use crate::context::VarContext;
 use crate::request::RequestFile;
+use crate::resolve::{PreparedRequest, prepare_unchecked};
 
 const GRPC_CALL_JS: &str = include_str!("grpc_call.js");
 
@@ -34,9 +34,13 @@ pub(crate) struct GrpcCallEnd {
     pub(crate) duration: Duration,
 }
 
-/// A gRPC call's script state: the templates before-call-start may edit, then how the call ended.
+/// A gRPC call's script state: the item, its merged metadata templates before-call-start may
+/// edit, then how the call ended.
 pub(crate) struct GrpcCall {
-    request: Mutex<RequestFile>,
+    request: RequestFile,
+    /// The item prepared as the call sends it: inherited metadata merged and header auth
+    /// placed, still templates. `None` when it cannot be prepared, so the send fails as before.
+    prepared: Mutex<Option<PreparedRequest>>,
     method_type: Mutex<Option<GrpcMethodType>>,
     auth_mode: String,
     end: OnceLock<GrpcCallEnd>,
@@ -44,20 +48,25 @@ pub(crate) struct GrpcCall {
 
 impl GrpcCall {
     pub(crate) fn new(request: &RequestFile, ctx: &VarContext) -> GrpcCall {
-        // The public `prepare` refuses session kinds, so the auth mode comes from the unchecked one.
-        let auth_mode = crate::resolve::prepare_unchecked(request, ctx)
-            .map_or_else(|_| "none".to_owned(), |p| p.auth_mode().to_owned());
+        // The public `prepare` refuses session kinds, so the call is prepared by the unchecked one.
+        let prepared = prepare_unchecked(request, ctx).ok();
+        let auth_mode = prepared
+            .as_ref()
+            .map_or("none", |p| p.auth_mode())
+            .to_owned();
         GrpcCall {
-            request: Mutex::new(request.clone()),
+            request: request.clone(),
+            prepared: Mutex::new(prepared),
             method_type: Mutex::new(request.grpc_method_type()),
             auth_mode,
             end: OnceLock::new(),
         }
     }
 
-    /// The templates as before-call-start left them.
-    pub(crate) fn edited(&self) -> RequestFile {
-        lock(&self.request).clone()
+    /// The prepared call as before-call-start left it, its metadata the merged templates to
+    /// send; `None` when the item could not be prepared.
+    pub(crate) fn edited(&self) -> Option<PreparedRequest> {
+        lock(&self.prepared).clone()
     }
 
     /// The method's shape once the schema is known.
@@ -77,10 +86,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The request as scripts see it, read afresh on every call so writes show at once.
 fn request_view(call: &GrpcCall) -> Value {
-    let req = lock(&call.request);
-    let metadata: Vec<Value> = (req.headers().into_iter())
-        .filter(|kv| kv.enabled)
-        .map(|kv| json!({ "key": kv.name, "value": kv.value }))
+    let req = &call.request;
+    let metadata: Vec<Value> = (lock(&call.prepared).iter())
+        .flat_map(|p| p.headers())
+        .map(|(key, value)| json!({ "key": key, "value": value }))
         .collect();
     let sent = call
         .end
@@ -139,33 +148,26 @@ fn late_write(method: &str) -> String {
     )
 }
 
-/// Applies one metadata write to the call's templates: `upsert` and `remove` take a key and
-/// match enabled entries case-insensitively, `clear` drops every enabled entry. An empty key
-/// changes nothing, and disabled entries are kept as written.
+/// Applies one metadata write to the call's merged templates: `upsert` and `remove` take a
+/// key matched case-insensitively, the first `upsert` match taking the new name and value in
+/// place; `clear` drops every entry. An empty key changes nothing.
 fn write_metadata(call: &GrpcCall, op: &str, key: Option<&str>, value: &str) -> Result<(), String> {
-    let mut req = lock(&call.request);
-    let mut rows = req.headers();
+    let mut prepared = lock(&call.prepared);
+    // An unprepared call fails before it is sent, so there is nothing to edit.
+    let Some(prepared) = prepared.as_mut() else {
+        return Ok(());
+    };
     let key = key.filter(|k| !k.is_empty());
-    let lowered = key.map(str::to_lowercase);
-    let same = |kv: &KeyValue| kv.enabled && Some(kv.name.to_lowercase()) == lowered;
-    match (op, key) {
-        // The first match takes the new name and value in place; later matches go.
-        ("upsert", Some(key)) => match rows.iter().position(same) {
-            Some(first) => {
-                rows = (rows.into_iter().enumerate())
-                    .filter(|(i, kv)| *i == first || !same(kv))
-                    .map(|(_, kv)| kv)
-                    .collect();
-                rows[first].name = key.to_owned();
-                rows[first].value = value.to_owned();
-            }
-            None => rows.push(KeyValue::new(key, value)),
-        },
-        ("remove", Some(_)) => rows.retain(|kv| !same(kv)),
-        ("clear", _) => rows.retain(|kv| !kv.enabled),
-        _ => return Ok(()),
+    if key.is_some_and(|k| k.contains(['\r', '\n'])) {
+        return Err("a metadata name cannot hold a line break".to_owned());
     }
-    req.set_headers(rows).map_err(|e| e.to_string())
+    match (op, key) {
+        ("upsert", Some(key)) => prepared.upsert_header(key, value),
+        ("remove", Some(key)) => prepared.remove_header(key),
+        ("clear", _) => prepared.set_headers(Vec::new()),
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Answers `{"v": value}`, `{}` for undefined, `{"e": message}` to throw, `{"u": member}`
@@ -212,9 +214,16 @@ mod tests {
 
     const ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
 
+    const META: &str = "  metadata:\n    - name: x-a\n      value: \"{{va}}\"\n    - name: x-off\n      value: \"off\"\n      disabled: true\n";
+
     fn item(scripts: &[(&str, &str)]) -> String {
-        let mut out = String::from(
-            "info:\n  name: g\n  type: grpc\n  seq: 1\ngrpc:\n  url: \"grpc://{{host}}:1\"\n  method: /echo.Echo/Unary\n  methodType: unary\n  protoFilePath: echo.proto\n  metadata:\n    - name: x-a\n      value: \"{{va}}\"\n    - name: x-off\n      value: \"off\"\n      disabled: true\nruntime:\n  scripts:\n",
+        item_with(META, scripts)
+    }
+
+    /// A gRPC item whose `grpc:` block ends with `under`, running `scripts`.
+    fn item_with(under: &str, scripts: &[(&str, &str)]) -> String {
+        let mut out = format!(
+            "info:\n  name: g\n  type: grpc\n  seq: 1\ngrpc:\n  url: \"grpc://{{{{host}}}}:1\"\n  method: /echo.Echo/Unary\n  methodType: unary\n  protoFilePath: echo.proto\n{under}runtime:\n  scripts:\n"
         );
         for (kind, code) in scripts {
             out.push_str(&format!("    - type: {kind}\n      code: |-\n"));
@@ -236,12 +245,25 @@ mod tests {
 
     /// As [`fx`], with the context built from `options`.
     pub(super) fn fx_with(scripts: &[(&str, &str)], options: ContextOptions) -> Fx {
+        let files = [
+            ("opencollection.yml", ROOT.to_owned()),
+            ("g.yml", item(scripts)),
+        ];
+        fx_tree(&files, "g.yml", options)
+    }
+
+    /// A collection of `files` whose item at `path` is the call.
+    fn fx_tree(files: &[(&str, String)], path: &str, options: ContextOptions) -> Fx {
         let dir = tempfile::TempDir::new().expect("tempdir");
-        std::fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
-        std::fs::write(dir.path().join("g.yml"), item(scripts)).expect("write");
+        for (name, text) in files {
+            let at = dir.path().join(name);
+            std::fs::create_dir_all(at.parent().expect("parent")).expect("mkdir");
+            std::fs::write(at, text).expect("write");
+        }
         let c = Collection::open(dir.path()).expect("opens");
+        assert!(c.load_errors().is_empty(), "{:?}", c.load_errors());
         let ctx = VarContext::new(&c, options).expect("context");
-        let req = RequestFile::load(dir.path().join("g.yml")).expect("loads");
+        let req = RequestFile::load(dir.path().join(path)).expect("loads");
         let exec = Arc::new(Executor::new(ExecOptions::new()).expect("client"));
         let nesting = Nesting::top(&RunOptions::new());
         let exchange = Exchange::grpc(&req, &ctx);
@@ -289,8 +311,13 @@ mod tests {
     }
 
     pub(super) fn finish(fx: &Fx) {
+        fx.state.grpc().expect("grpc").finish(end(5));
+    }
+
+    /// A call that sent and got one `hi` and ended with `status`.
+    fn end(status: i32) -> GrpcCallEnd {
         let at = |ms: u64| UNIX_EPOCH + Duration::from_millis(ms);
-        fx.state.grpc().expect("grpc").finish(GrpcCallEnd {
+        GrpcCallEnd {
             sent: vec![GrpcMessageAt {
                 data: json!({"text": "hi"}),
                 at: at(1_000),
@@ -299,12 +326,12 @@ mod tests {
                 data: json!({"text": "hi"}),
                 at: at(1_005),
             }],
-            status: 5,
+            status,
             message: "no such thing".to_owned(),
             metadata: vec![("x-head".to_owned(), "h".to_owned())],
             trailers: vec![("x-why".to_owned(), "gone".to_owned())],
             duration: Duration::from_millis(7),
-        });
+        }
     }
 
     pub(super) fn passes(names: &[&str]) -> Vec<String> {
@@ -467,16 +494,15 @@ test('secret', () => expect(said).to.contain('refused'));";
         assert!(!fx.dir.path().join("out/s.txt").exists());
     }
 
-    fn metadata(fx: &Fx) -> Vec<(String, String, bool)> {
+    /// The merged metadata templates the call will send, as the hooks left them.
+    fn metadata(fx: &Fx) -> Vec<(String, String)> {
         let edited = fx.state.grpc().expect("grpc").edited();
-        (edited.headers().into_iter())
-            .map(|kv| (kv.name, kv.value, kv.enabled))
-            .collect()
+        edited.expect("prepared").headers().to_vec()
     }
 
-    fn rows(want: &[(&str, &str, bool)]) -> Vec<(String, String, bool)> {
+    fn rows(want: &[(&str, &str)]) -> Vec<(String, String)> {
         (want.iter())
-            .map(|(n, v, e)| ((*n).to_owned(), (*v).to_owned(), *e))
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
             .collect()
     }
 
@@ -494,24 +520,19 @@ test('live', () => expect(m.get('x-a')).to.equal('a2'));";
         let (ran, verdicts) = run(&fx, ScriptPhase::BeforeCallStart).await;
         assert!(ran, "{verdicts:?}");
         assert_eq!(verdicts, passes(&["live"]));
-        let want = [
-            ("X-A", "a2", true),
-            ("x-off", "off", false),
-            ("x-new", "n1", true),
-            ("x-num", "7", true),
-        ];
+        let want = [("X-A", "a2"), ("x-new", "n1"), ("x-num", "7")];
         assert_eq!(metadata(&fx), rows(&want));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn clear_removes_every_enabled_entry() {
+    async fn clear_removes_every_entry() {
         let fx = fx(&[(
             "grpc:before-call-start",
             "bru.grpc.request.metadata.clear();",
         )]);
         let (ran, _) = run(&fx, ScriptPhase::BeforeCallStart).await;
         assert!(ran);
-        assert_eq!(metadata(&fx), rows(&[("x-off", "off", false)]));
+        assert_eq!(metadata(&fx), rows(&[]));
     }
 
     const LATE: &str = "const late = (write) => { try { write(); return ''; } catch (e) { return e.message; } };
@@ -542,6 +563,133 @@ test('threw', () => expect(said).to.not.equal(''));";
             run(&fx, ScriptPhase::BeforeCallStart).await.1,
             passes(&["threw"])
         );
-        assert_eq!(metadata(&fx).len(), 2);
+        assert_eq!(metadata(&fx), rows(&[("x-a", "{{va}}")]));
+    }
+
+    const LIST_MORE: &str = "const m = bru.grpc.request.metadata;
+test('all', () => expect(m.all()).to.deep.equal([{ key: 'x-a', value: '{{va}}' }]));
+test('count', () => expect(m.count()).to.equal(1));
+test('index', () => expect([m.indexOf('X-A'), m.indexOf({ key: 'X-A', value: '{{va}}' }), m.indexOf({ key: 'x-a', value: 'no' }), m.indexOf('nope')]).to.deep.equal([0, 0, -1, -1]));
+test('object', () => expect(m.toObject()).to.deep.equal({ 'x-a': '{{va}}' }));
+test('json', () => expect(JSON.stringify(m)).to.equal('[{\"key\":\"x-a\",\"value\":\"{{va}}\"}]'));
+test('no idx', () => expect(m.idx).to.equal(undefined));
+test('reduce this', () => expect(m.reduce(function (n) { return n + this.k; }, 0, { k: 2 })).to.equal(2));
+test('no response', () => expect('response' in bru.grpc).to.equal(false));";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn metadata_lists_have_the_read_only_list_methods() {
+        let fx = fx(&[("grpc:before-call-start", LIST_MORE)]);
+        let names = [
+            "all",
+            "count",
+            "index",
+            "object",
+            "json",
+            "no idx",
+            "reduce this",
+            "no response",
+        ];
+        assert_eq!(
+            run(&fx, ScriptPhase::BeforeCallStart).await.1,
+            passes(&names)
+        );
+    }
+
+    const RESPONSE_LISTS: &str = "const r = bru.grpc.response;
+test('json', () => expect(JSON.stringify(r.trailers)).to.equal('[{\"key\":\"x-why\",\"value\":\"gone\"}]'));
+test('object', () => expect(r.metadata.toObject()).to.deep.equal({ 'x-head': 'h' }));
+test('count', () => expect(r.metadata.count()).to.equal(1));
+test('present', () => expect('response' in bru.grpc).to.equal(true));";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn response_lists_have_the_read_only_list_methods() {
+        let fx = fx(&[("grpc:after-call-end", RESPONSE_LISTS)]);
+        finish(&fx);
+        let names = ["json", "object", "count", "present"];
+        assert_eq!(run(&fx, ScriptPhase::AfterCallEnd).await.1, passes(&names));
+    }
+
+    const MERGED: &str = "const m = bru.grpc.request.metadata;
+test('merged', () => expect(m.all()).to.deep.equal([
+  { key: 'x-col', value: 'c' },
+  { key: 'x-both', value: 'f' },
+  { key: 'x-fold', value: 'f' },
+  { key: 'x-a', value: '{{va}}' },
+  { key: 'Authorization', value: 'Bearer {{tok}}' },
+]));
+test('mode', () => expect(bru.grpc.request.authMode).to.equal('bearer'));
+m.remove('x-col');
+m.upsert('authorization', 'Bearer {{other}}');";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hook_sees_and_edits_the_merged_metadata() {
+        let root = format!(
+            "{ROOT}request:\n  headers:\n    - name: x-col\n      value: c\n    - name: x-both\n      value: c\n"
+        );
+        let folder = "info:\n  name: f\n  type: folder\n  seq: 1\nrequest:\n  headers:\n    - name: x-fold\n      value: f\n    - name: x-both\n      value: f\n";
+        let under = format!("{META}  auth:\n    type: bearer\n    token: \"{{{{tok}}}}\"\n");
+        let files = [
+            ("opencollection.yml", root),
+            ("f/folder.yml", folder.to_owned()),
+            (
+                "f/g.yml",
+                item_with(&under, &[("grpc:before-call-start", MERGED)]),
+            ),
+        ];
+        let fx = fx_tree(&files, "f/g.yml", ContextOptions::new());
+        let (ran, verdicts) = run(&fx, ScriptPhase::BeforeCallStart).await;
+        assert!(ran, "{verdicts:?}");
+        assert_eq!(verdicts, passes(&["merged", "mode"]));
+        let want = [
+            ("x-both", "f"),
+            ("x-fold", "f"),
+            ("x-a", "{{va}}"),
+            ("authorization", "Bearer {{other}}"),
+        ];
+        assert_eq!(metadata(&fx), rows(&want));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_repeated_name_reads_as_its_last_value() {
+        let under = "  metadata:\n    - name: x-dup\n      value: \"1\"\n    - name: x-dup\n      value: \"2\"\n";
+        let code = "const m = bru.grpc.request.metadata;
+test('one', () => expect([m.count(), m.get('x-dup')]).to.deep.equal([1, '2']));";
+        let files = [
+            ("opencollection.yml", ROOT.to_owned()),
+            (
+                "g.yml",
+                item_with(under, &[("grpc:before-call-start", code)]),
+            ),
+        ];
+        let fx = fx_tree(&files, "g.yml", ContextOptions::new());
+        assert_eq!(
+            run(&fx, ScriptPhase::BeforeCallStart).await.1,
+            passes(&["one"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_known_method_type_shows_in_the_view() {
+        let code =
+            "test('type', () => expect(bru.grpc.request.methodType).to.equal('server-streaming'));";
+        let fx = fx(&[("grpc:before-call-start", code)]);
+        let call = fx.state.grpc().expect("grpc");
+        call.set_method_type(GrpcMethodType::ServerStreaming);
+        assert_eq!(
+            run(&fx, ScriptPhase::BeforeCallStart).await.1,
+            passes(&["type"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_finish_is_ignored() {
+        let code = "test('first', () => expect(bru.grpc.response.statusCode).to.equal(5));";
+        let fx = fx(&[("grpc:after-call-end", code)]);
+        finish(&fx);
+        fx.state.grpc().expect("grpc").finish(end(9));
+        assert_eq!(
+            run(&fx, ScriptPhase::AfterCallEnd).await.1,
+            passes(&["first"])
+        );
     }
 }

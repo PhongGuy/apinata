@@ -54,8 +54,8 @@ pub(crate) struct HostState {
 
 /// The kind of send a script runs around, with the state its request and response objects use.
 pub(crate) enum Exchange {
-    Http(HttpExchange),
-    GrpcCall(GrpcCall),
+    Http(Box<HttpExchange>),
+    GrpcCall(Box<GrpcCall>),
 }
 
 /// An HTTP send's script state: the request scripts edit, then the response they read.
@@ -71,16 +71,16 @@ pub(crate) struct HttpExchange {
 impl Exchange {
     /// An HTTP send of `prepared`, before its response arrives.
     pub(crate) fn http(prepared: PreparedRequest) -> Exchange {
-        Exchange::Http(HttpExchange {
+        Exchange::Http(Box::new(HttpExchange {
             prepared: Arc::new(Mutex::new(prepared)),
             response: OnceLock::new(),
             response_body: Mutex::new(None),
-        })
+        }))
     }
 
     /// A gRPC call of `request`, before before-call-start runs.
     pub(crate) fn grpc(request: &RequestFile, ctx: &VarContext) -> Exchange {
-        Exchange::GrpcCall(GrpcCall::new(request, ctx))
+        Exchange::GrpcCall(Box::new(GrpcCall::new(request, ctx)))
     }
 }
 

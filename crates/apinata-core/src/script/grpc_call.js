@@ -13,13 +13,17 @@
   const copy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
   const bound = (fn, self) => (self === undefined ? fn : fn.bind(self));
 
-  // The iteration methods both list kinds share, over a fresh array per call.
+  // The iteration methods both list kinds share, over a fresh array per call; an extra
+  // argument after the accumulator is `reduce`'s `this`.
   const iterate = (read) => ({
     each: (fn, self) => { read().forEach(bound(fn, self)); },
     find: (fn, self) => read().find(bound(fn, self)),
     filter: (fn, self) => read().filter(bound(fn, self)),
     map: (fn, self) => read().map(bound(fn, self)),
-    reduce: (fn, ...init) => (init.length ? read().reduce(fn, init[0]) : read().reduce(fn)),
+    reduce: (fn, ...args) => {
+      const f = args.length > 1 ? fn.bind(args[1]) : fn;
+      return args.length ? read().reduce(f, args[0]) : read().reduce(f);
+    },
   });
 
   // Keys match case-insensitively, as a server reads metadata names. `write(method, op, ...args)`
@@ -28,8 +32,25 @@
     const entry = (key) =>
       typeof key === "string" ? read().find((e) => e.key.toLowerCase() === key.toLowerCase()) : undefined;
     const upsert = (method, key, value) => write(method, "upsert", key, String(value));
+    // A string finds its key; an object must match its value too.
+    const indexOf = (item) => {
+      const found = entry(typeof item === "string" ? item : item?.key);
+      if (found === undefined) return -1;
+      const same = (e) => e.key === found.key && (typeof item === "string" || e.value === item.value);
+      return read().findIndex(same);
+    };
+    // Defined rather than assigned, so a `__proto__` key stays an ordinary entry.
+    const toObject = () =>
+      read().reduce((out, e) => Object.defineProperty(out, e.key, {
+        value: e.value, writable: true, enumerable: true, configurable: true,
+      }), {});
     return {
       ...iterate(read),
+      all: read,
+      count: () => read().length,
+      indexOf,
+      toObject,
+      toJSON: read,
       upsert: (key, value) => { upsert("upsert", key, value); },
       add: (item) => {
         if (item && typeof item === "object") upsert("add", item.key, item.value);
@@ -80,14 +101,17 @@
       ),
       messages: messageList(snap.messages),
     },
-    response: response === undefined ? undefined : {
+  };
+  // Before the call there is no `response` key at all, as in Bruno's before-call-start.
+  if (response !== undefined) {
+    bru.grpc.response = {
       statusCode: response.statusCode,
       statusText: response.statusText,
       duration: response.duration,
       messages: messageList(response.messages),
       metadata: metadataList(() => copy(response.metadata), late),
       trailers: metadataList(() => copy(response.trailers), late),
-    },
-  };
+    };
+  }
   bru.runRequest = () => Promise.reject(new Error("bru.runRequest is not supported in gRPC scripts"));
 })();
