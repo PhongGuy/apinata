@@ -1151,8 +1151,8 @@ impl RunnerModel {
                 }
                 let snapshot = m.workspace.read(cx).snapshot(&m.root, cx);
                 let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
-                // A row the app cannot send names its kind; WebSocket, MCP and Socket.IO requests
-                // open but never run, while a loaded gRPC request is a run member.
+                // A row the app cannot send names its kind; WebSocket and Socket.IO requests open but never
+                // run, and MCP requests run only sequentially (parallel runs skip them with core's reason).
                 let skip_note =
                     |r: &crate::snapshot::Row, e: &apinata_core::FileError| match r.unsupported {
                         Some(kind) => Some(kind.skip_note(&r.name)),

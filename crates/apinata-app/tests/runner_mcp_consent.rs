@@ -104,6 +104,7 @@ fn cancelling_the_runner_while_asking_withdraws_the_question(cx: &mut TestAppCon
     wait_real(cx, |cx| {
         !asked(cx, &r) && m.read_with(cx, |m, _| !m.is_running())
     });
+    assert!(m.read_with(cx, |m, _| matches!(m.state(), RunState::Cancelled)));
     settle_real(cx);
     assert_eq!(pid(&r), None);
 }

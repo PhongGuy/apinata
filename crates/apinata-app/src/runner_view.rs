@@ -574,7 +574,8 @@ pub fn row_time(r: &RequestResult) -> Option<String> {
     (r.response.as_ref()).map(|resp| body_text::format_time(resp.response_time()))
 }
 
-// The Status cell's colour: a gRPC call is OK or not, an MCP call is ok or isError, a reply is coloured by its code class.
+// The Status cell's colour: a gRPC call is OK or not, an MCP call is ok or isError, and a
+// reply is coloured by its code class.
 fn status_colour(r: &RequestResult, cx: &App) -> Option<Hsla> {
     if let Some(m) = &r.mcp {
         let tone = match m.is_error {

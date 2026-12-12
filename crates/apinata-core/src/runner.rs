@@ -1410,9 +1410,9 @@ impl RunReport {
     }
 }
 
-/// For each re-run entry, as (item path, data row), the index of the earlier entry it takes the
-/// place of: the next unclaimed earlier entry with the same path and data row, so a request run
-/// several times is matched in order. `None` when no earlier entry is left to match.
+/// For each re-run entry, as (item path, data row, saved call index), the index of the earlier
+/// entry it takes the place of: the next unclaimed earlier entry with the same path, data row and
+/// call, so a request run several times is matched in order and an MCP row matches by its call. `None` when no earlier entry is left to match.
 pub fn rerun_slots(
     earlier: &[(&ItemPath, Option<usize>, Option<usize>)],
     rerun: &[(&ItemPath, Option<usize>, Option<usize>)],

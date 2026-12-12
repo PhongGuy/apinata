@@ -192,7 +192,11 @@ fn mcp_rows_are_not_kept_in_history(cx: &mut TestAppContext) {
             "tools.yml",
             &with_calls(&mcp_item(&server.url), &[SUM, FAIL]),
         ),
-        ("a.yml", &request("a", &http.uri())),
+        // Numbered after the MCP item, so the HTTP entry showing up proves its rows were processed.
+        (
+            "a.yml",
+            &request("a", &http.uri()).replace("seq: 1", "seq: 2"),
+        ),
     ]);
     let (state, ws, root) = open_dir(cx, &col);
     let store = ResponseStore::new(state.path().join("responses"));
