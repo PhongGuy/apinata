@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL,
+    CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL, McpPlan,
     PlanOptions, RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions,
     StatusRule, StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
 };
@@ -53,6 +53,17 @@ pub struct RunRow {
     pub iteration: Option<usize>,
     /// Its result came from "Re-run failed", folded into the run in place of the earlier one.
     pub rerun: bool,
+    /// The saved call of an MCP item it runs; `None` for every other request.
+    pub call: Option<RunCall>,
+}
+
+/// One saved call of an MCP item, as a run row names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunCall {
+    /// The call's position in the item's saved calls.
+    pub index: usize,
+    /// The call's title, empty when it has none.
+    pub title: String,
 }
 
 /// One request an idle runner will send, as the plan lists it.
@@ -64,6 +75,15 @@ pub struct PlannedRow {
     pub name: String,
     /// The request's HTTP method.
     pub method: String,
+    /// The saved call of an MCP item it runs; `None` for every other request.
+    pub call: Option<RunCall>,
+}
+
+// The row's saved call: its index in the item and that call's title.
+fn run_call(request: &RequestFile, call: Option<usize>) -> Option<RunCall> {
+    let index = call?;
+    let title = (request.mcp_calls().get(index)).map_or_else(String::new, |c| c.title.clone());
+    Some(RunCall { index, title })
 }
 
 /// Where a run stands as a whole.
@@ -601,12 +621,14 @@ impl RunnerModel {
                         plan.clone().retain_tested().items().cloned().collect();
                     (plan.items())
                         .zip(plan.requests())
+                        .zip(plan.calls())
                         .zip(plan.tags())
-                        .map(|((path, request), tags)| {
+                        .map(|(((path, request), call), tags)| {
                             let row = PlannedRow {
                                 path: path.clone(),
                                 name: request.name().to_owned(),
                                 method: request.method().to_owned(),
+                                call: run_call(request, call),
                             };
                             (row, tags.to_vec(), tested.contains(path))
                         })
@@ -624,7 +646,9 @@ impl RunnerModel {
             &self.workspace,
             &self.root,
             &self.target,
-            PlanOptions::new().grpc(true),
+            PlanOptions::new()
+                .grpc(true)
+                .mcp(McpPlan::new().stdio(true)),
             cx,
         )
     }
@@ -700,9 +724,14 @@ impl RunnerModel {
     /// How many of the previewed requests are checked.
     pub fn checked_count(&self, cx: &App) -> usize {
         let unchecked = self.workspace.read(cx).run_unchecked(&self.root);
-        (self.preview.iter())
-            .filter(|row| !unchecked.contains(&row.path))
-            .count()
+        // An MCP item previews one row per call but is checked as one item.
+        let mut seen: Vec<&ItemPath> = Vec::new();
+        for row in &self.preview {
+            if !unchecked.contains(&row.path) && !seen.contains(&&row.path) {
+                seen.push(&row.path);
+            }
+        }
+        seen.len()
     }
 
     fn keep_plan(&mut self, planned: Vec<(PlannedRow, Vec<String>, bool)>, cx: &mut Context<Self>) {
@@ -1002,13 +1031,15 @@ impl RunnerModel {
                     .plan
                     .items()
                     .zip(planned.plan.requests())
-                    .map(|(path, request)| RunRow {
+                    .zip(planned.plan.calls())
+                    .map(|((path, request), call)| RunRow {
                         path: path.clone(),
                         name: request.name().to_owned(),
                         method: request.method().to_owned(),
                         state: RowState::Queued,
                         iteration: (data.is_some() || count.is_some()).then_some(0),
                         rerun: false,
+                        call: run_call(request, call),
                     })
                     .collect();
                 m.place(m.template.clone());
@@ -1189,9 +1220,11 @@ impl RunnerModel {
         let earlier: Vec<_> = self
             .rows
             .iter()
-            .map(|r| (&r.path, r.iteration, None))
+            .map(|r| (&r.path, r.iteration, r.call.as_ref().map(|c| c.index)))
             .collect();
-        let again: Vec<_> = fresh.iter().map(|r| (&r.path, r.iteration, None)).collect();
+        let again: Vec<_> = (fresh.iter())
+            .map(|r| (&r.path, r.iteration, r.call.as_ref().map(|c| c.index)))
+            .collect();
         let found = rerun_slots(&earlier, &again);
         for (row, slot) in fresh.into_iter().zip(found) {
             let row = RunRow { rerun, ..row };

@@ -579,6 +579,7 @@ mod runner_fail_on_status;
 mod runner_grpc;
 mod runner_isolation;
 mod runner_layout;
+mod runner_mcp;
 mod runner_model;
 mod runner_parallel;
 mod runner_rerun_failed;

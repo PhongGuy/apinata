@@ -2170,6 +2170,7 @@ mod tests {
                 path: ItemPath::new(p).expect("a valid item path"),
                 name: (*p).to_owned(),
                 method: "get".to_owned(),
+                call: None,
             })
             .collect();
         let folder = |path: &str, depth| PlanEntry::Folder {
@@ -2213,6 +2214,7 @@ mod tests {
             state,
             iteration: None,
             rerun: false,
+            call: None,
         }
     }
 
