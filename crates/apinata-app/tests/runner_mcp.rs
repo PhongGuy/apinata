@@ -4,6 +4,7 @@ use crate::support::*;
 
 use std::sync::Arc;
 
+use apinata_app::last_response::{ResponseStore, install};
 use apinata_app::runner_model::{RowState, RunCall, RunState, RunnerModel};
 use apinata_core::{Outcome, RequestResult};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -156,4 +157,81 @@ fn the_export_json_keeps_each_rows_mcp_call(cx: &mut TestAppContext) {
         ),
         (Some(1), Some(true))
     );
+}
+
+#[gpui_kit::test]
+fn parallel_runs_skip_mcp_items_with_the_core_reason(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("tools.yml", &with_calls(&mcp_item(&server.url), &[SUM])),
+        ("a.yml", &request("a", "http://127.0.0.1:1/")),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = cx.new(|_| RunnerModel::new(ws, root, ip("")));
+    m.update(cx, |m, cx| m.set_parallel(2, cx));
+    assert!(m.update(cx, |m, cx| m.start(cx)));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
+    let skipped = m.read_with(cx, |m, _| m.skipped().to_vec());
+    assert_eq!(
+        skipped,
+        ["Tools (MCP) was skipped: MCP requests run only in sequential runs"]
+    );
+}
+
+#[gpui_kit::test]
+fn mcp_rows_are_not_kept_in_history(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let http = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "tools.yml",
+            &with_calls(&mcp_item(&server.url), &[SUM, FAIL]),
+        ),
+        ("a.yml", &request("a", &http.uri())),
+    ]);
+    let (state, ws, root) = open_dir(cx, &col);
+    let store = ResponseStore::new(state.path().join("responses"));
+    cx.update(|cx| install(store.clone(), cx));
+    let m = cx.new(|_| RunnerModel::new(ws, root.clone(), ip("")));
+    assert!(m.update(cx, |m, cx| m.start(cx)));
+    finished_rows(cx, &m);
+    wait_real(cx, |_| {
+        !store.recent(std::slice::from_ref(&root), 10).is_empty()
+    });
+    let items: Vec<String> = store
+        .recent(std::slice::from_ref(&root), 10)
+        .into_iter()
+        .map(|r| r.item.as_str().to_owned())
+        .collect();
+    assert_eq!(items, ["a.yml"]);
+}
+
+#[gpui_kit::test]
+fn rerun_failed_replaces_call_rows_by_call(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "tools.yml",
+            &with_calls(&mcp_item(&server.url), &[FAIL, SUM]),
+        ),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let m = cx.new(|_| RunnerModel::new(ws, root, ip("")));
+    assert!(m.update(cx, |m, cx| m.start(cx)));
+    finished_rows(cx, &m);
+    assert!(m.update(cx, |m, cx| m.rerun_failed(cx)));
+    finished_rows(cx, &m);
+    let rows: Vec<(Option<usize>, bool)> = m.read_with(cx, |m, _| {
+        m.rows()
+            .iter()
+            .map(|r| (r.call.as_ref().map(|c| c.index), r.rerun))
+            .collect()
+    });
+    assert_eq!(rows, [(Some(0), true), (Some(1), true)]);
 }

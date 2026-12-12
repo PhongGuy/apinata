@@ -1061,30 +1061,31 @@ impl RunnerModel {
                 let rows = snapshot.as_ref().map_or(&[][..], |s| &s.content.rows[..]);
                 // A row the app cannot send names its kind; WebSocket, MCP and Socket.IO requests
                 // open but never run, while a loaded gRPC request is a run member.
-                let skip_note = |r: &crate::snapshot::Row| match r.unsupported {
-                    Some(kind) => Some(kind.skip_note(&r.name)),
-                    None => {
-                        let view = snapshot.as_ref()?.content.requests.get(&r.path)?;
-                        match view.kind {
-                            apinata_core::RequestKind::Websocket => Some(format!(
-                                "{} (WebSocket) was skipped: WebSocket requests are not run",
-                                r.name
-                            )),
-                            apinata_core::RequestKind::Mcp => {
-                                Some(crate::snapshot::Unsupported::Mcp.skip_note(&r.name))
+                let skip_note =
+                    |r: &crate::snapshot::Row, e: &apinata_core::FileError| match r.unsupported {
+                        Some(kind) => Some(kind.skip_note(&r.name)),
+                        None => {
+                            let view = snapshot.as_ref()?.content.requests.get(&r.path)?;
+                            match view.kind {
+                                apinata_core::RequestKind::Websocket => Some(format!(
+                                    "{} (WebSocket) was skipped: WebSocket requests are not run",
+                                    r.name
+                                )),
+                                apinata_core::RequestKind::Mcp => {
+                                    Some(format!("{} (MCP) was skipped: {}", r.name, e.message()))
+                                }
+                                apinata_core::RequestKind::SocketIo => Some(format!(
+                                    "{} (Socket.IO) was skipped: Socket.IO requests are not run",
+                                    r.name
+                                )),
+                                _ => None,
                             }
-                            apinata_core::RequestKind::SocketIo => Some(format!(
-                                "{} (Socket.IO) was skipped: Socket.IO requests are not run",
-                                r.name
-                            )),
-                            _ => None,
                         }
-                    }
-                };
+                    };
                 let (mut errors, mut skipped) = (Vec::new(), Vec::new());
                 for e in planned.plan.load_errors() {
                     let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
-                    match row.and_then(skip_note) {
+                    match row.and_then(|r| skip_note(r, e)) {
                         Some(note) => skipped.push(note),
                         None => {
                             let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
@@ -1095,7 +1096,7 @@ impl RunnerModel {
                 // A file the runner skips is a note, named as the sidebar names it when it can be.
                 for e in planned.plan.skipped_files() {
                     let row = rows.iter().find(|r| r.path.to_path(&m.root) == e.path());
-                    match row.and_then(skip_note) {
+                    match row.and_then(|r| skip_note(r, e)) {
                         Some(note) => skipped.push(note),
                         None => {
                             let path = e.path().strip_prefix(&m.root).unwrap_or(e.path());
@@ -1297,10 +1298,13 @@ impl RunnerModel {
     // clones share the token cache, so a lookup after the send also sees a token the run
     // fetched or refreshed.
     fn record(&self, result: Arc<RequestResult>, cx: &App) {
-        // History keeps HTTP sends only. The kind check also catches a gRPC call that
-        // never started, which carries no gRPC outcome but would be filed as a failure.
+        // History keeps HTTP sends only. The kind check also catches a gRPC or MCP call that
+        // never started, which carries no outcome but would be filed as a failure.
         let file = self.run_files.get(&result.path);
-        if result.grpc.is_some() || file.is_some_and(|f| f.kind() == RequestKind::Grpc) {
+        if result.grpc.is_some()
+            || result.mcp.is_some()
+            || file.is_some_and(|f| matches!(f.kind(), RequestKind::Grpc | RequestKind::Mcp))
+        {
             return;
         }
         let mut secrets = self.run_secrets.clone();
