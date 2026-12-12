@@ -1386,7 +1386,7 @@ pub fn started_on(
     prepare: impl FnOnce(&apinata_app::persist::Paths),
     store: std::sync::Arc<dyn apinata_core::SecretStore>,
 ) -> Started {
-    start_session(cx, &[col.path()], prepare, store)
+    start_session(cx, &[col.path()], prepare, |_| {}, store)
 }
 
 /// `started`, with the saved session holding every one of `roots` open, in order.
@@ -1395,13 +1395,24 @@ pub fn started_with_session(
     roots: &[&std::path::Path],
 ) -> Started {
     let store = std::sync::Arc::new(apinata_core::MemoryStore::new());
-    start_session(cx, roots, |_| {}, store)
+    start_session(cx, roots, |_| {}, |_| {}, store)
+}
+
+/// `started`, with `edit` run on the saved session before `app::start` reads it.
+pub fn started_with_saved_session(
+    cx: &mut gpui_kit::TestAppContext,
+    col: &TempDir,
+    edit: impl FnOnce(&mut apinata_app::session::Session),
+) -> Started {
+    let store = std::sync::Arc::new(apinata_core::MemoryStore::new());
+    start_session(cx, &[col.path()], |_| {}, edit, store)
 }
 
 fn start_session(
     cx: &mut gpui_kit::TestAppContext,
     roots: &[&std::path::Path],
     prepare: impl FnOnce(&apinata_app::persist::Paths),
+    edit: impl FnOnce(&mut apinata_app::session::Session),
     store: std::sync::Arc<dyn apinata_core::SecretStore>,
 ) -> Started {
     use gpui_kit::AppContext;
@@ -1411,10 +1422,11 @@ fn start_session(
     let paths = apinata_app::persist::Paths::in_dir(files.path());
     apinata_app::persist::save_json(&paths.settings, &test_settings()).unwrap();
     prepare(&paths);
-    let session = apinata_app::session::Session {
+    let mut session = apinata_app::session::Session {
         open: roots.iter().map(|r| r.to_path_buf()).collect(),
         ..Default::default()
     };
+    edit(&mut session);
     apinata_app::persist::save_json(&paths.session, &session).unwrap();
     let (win, shell) = cx
         .update(|cx| apinata_app::app::start(&paths, store, Vec::new(), cx))

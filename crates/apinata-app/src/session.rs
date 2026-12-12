@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// The most recently opened collections kept.
 pub const RECENT_LIMIT: usize = 10;
+/// The most recently used palette commands kept.
+pub const RECENT_COMMANDS_LIMIT: usize = 5;
 /// The narrowest saved window that is restored.
 pub const MIN_WIDTH: f32 = 320.0;
 /// The shortest saved window that is restored.
@@ -52,9 +54,24 @@ pub struct Session {
         deserialize_with = "lenient::option"
     )]
     pub dock: Option<DockTab>,
+    /// Registry ids of the commands last confirmed in the palette, newest first.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient::or_default"
+    )]
+    pub recent_commands: Vec<String>,
 }
 
 impl Session {
+    /// Moves the command `id` to the front of `recent_commands`, dropping a duplicate and the
+    /// oldest entry past [`RECENT_COMMANDS_LIMIT`].
+    pub fn remember_command(&mut self, id: &str) {
+        self.recent_commands.retain(|c| c != id);
+        self.recent_commands.insert(0, id.to_owned());
+        self.recent_commands.truncate(RECENT_COMMANDS_LIMIT);
+    }
+
     /// Moves `root` to the front of `recent`, dropping a duplicate and the oldest entry
     /// past [`RECENT_LIMIT`]. Returns `false` and changes nothing for a root that is not
     /// UTF-8, since the file stores paths as strings.
