@@ -2467,11 +2467,9 @@ async fn mcp_phases(
     result.outcome = mcp_checks::decide(is_error, &result.assertions, &record.tests);
 }
 
-/// Sets up an MCP item's session for a run: resolves its target with the call timeout capped
-/// by the run's, asks `opts` for a stdio target's consent, connects, and lists the tools when
-/// the server offers them. Returns the
-/// values the target hides and the live session or the error every call of the item reports;
-/// `None` when the run was cancelled, leaving nothing open.
+/// Resolves, consents to and connects an MCP item's session for a run, returning the values
+/// its target hides and the live session or the error each of its calls reports; `None` when
+/// the run was cancelled, leaving nothing open.
 async fn setup_mcp(
     request: &RequestFile,
     ctx: &VarContext,
