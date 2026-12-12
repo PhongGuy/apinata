@@ -2120,7 +2120,6 @@ async fn call_grpc(
         session,
         chosen,
         method,
-        hidden,
         began,
     } = started;
     let error = send_chosen(&session, &chosen, ctx).await;
@@ -2148,7 +2147,8 @@ async fn call_grpc(
         received: session.received_count(),
         duration,
     });
-    result.log_values = hidden;
+    // The session holds what the authorized call sent, so a token fetched for it is hidden too.
+    result.log_values = session.hidden_values();
     if interrupted {
         cancelled(result);
     } else if let Some(e) = error {
@@ -2239,7 +2239,6 @@ struct GrpcStarted {
     session: GrpcSession,
     chosen: Vec<usize>,
     method: String,
-    hidden: Vec<String>,
     began: Instant,
 }
 
@@ -2287,7 +2286,9 @@ async fn start_grpc(
     };
     // The token is fetched first, so reflection carries it; the connection side names the
     // values to hide even before a token exists.
-    if let Err(e) = (exec.prepare_auth(request, ctx, opts.authorize_options(), cancel)).await {
+    // Boxed so the token fetch's state stays off the stack of the call path above it.
+    let fetch = Box::pin(exec.prepare_auth(request, ctx, opts.authorize_options(), cancel));
+    if let Err(e) = fetch.await {
         if cancel.is_cancelled() {
             return Err(None);
         }
@@ -2359,7 +2360,6 @@ async fn start_grpc(
         session,
         chosen,
         method,
-        hidden,
         began,
     })
 }
