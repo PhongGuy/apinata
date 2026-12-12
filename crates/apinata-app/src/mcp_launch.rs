@@ -68,8 +68,8 @@ pub fn launch_text(text: &str) -> String {
 }
 
 /// Program, "Argument {n}" per arg, "Working directory", then "Env {NAME}" per env row in
-/// `launch.env()` order; labels and values pass `launch_text`; a secret row notes
-/// "secret, from {{a}}, {{b}}", a plain row with variables "from {{a}}", others none.
+/// `launch.env()` order; labels and values pass `launch_text`; a secret row shows `****`
+/// and notes "secret, from {{a}}, {{b}}", a plain row with variables "from {{a}}", others none.
 pub fn launch_rows(launch: &McpLaunch) -> Vec<LaunchRow> {
     let row = |label: &str, value: &str, note: Option<String>| LaunchRow {
         label: launch_text(label),
@@ -97,7 +97,9 @@ pub fn launch_rows(launch: &McpLaunch) -> Vec<LaunchRow> {
             (false, false) => Some(format!("from {from}")),
             (false, true) => None,
         };
-        rows.push(row(&format!("Env {}", var.name), &var.value, note));
+        // The question can be on a shared screen, so a secret never shows, as in the CLI.
+        let value = if var.secret { "****" } else { &var.value };
+        rows.push(row(&format!("Env {}", var.name), value, note));
     }
     rows
 }
