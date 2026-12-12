@@ -2004,9 +2004,12 @@ async fn send_grpc(
         protobuf,
     };
     call_grpc(&mut result, &mut record, send, nesting).await;
-    // The call's hidden values join the request's secret candidates; a row that stopped before
-    // the call started has none of its own, and still hides the candidates.
-    let hidden = std::mem::take(&mut result.log_values);
+    // The call's hidden values join the request's secret candidates. A row that stopped before
+    // the call started hides what its target carries, since the start hook saw that metadata.
+    let mut hidden = std::mem::take(&mut result.log_values);
+    if result.grpc.is_none() {
+        hidden.extend(unstarted_hidden(request, ctx, record.state.as_deref()));
+    }
     settle(
         &mut result,
         record,
@@ -2017,6 +2020,28 @@ async fn send_grpc(
         hidden,
     );
     result
+}
+
+/// The values a gRPC target as before-call-start left it hides, literal auth included; when
+/// that target cannot be resolved, the literal bearer or apikey value the hook could read.
+fn unstarted_hidden(
+    request: &RequestFile,
+    ctx: &VarContext,
+    hook: Option<&HostState>,
+) -> Vec<String> {
+    let edited = hook
+        .and_then(HostState::grpc)
+        .and_then(|call| call.edited());
+    let target = match &edited {
+        Some(prepared) => prepare_grpc_connection_edited(request, ctx, prepared.clone()),
+        None => prepare_grpc_connection(request, ctx),
+    };
+    match target {
+        Ok(target) => target.hidden_values(),
+        Err(_) => edited
+            .map(|prepared| prepared.literal_auth_values())
+            .unwrap_or_default(),
+    }
 }
 
 /// What one gRPC send works from.
@@ -2044,7 +2069,7 @@ async fn call_grpc(
         exec,
         opts,
         cancel,
-        protobuf,
+        protobuf: _,
     } = send;
     // With scripts on, before-call-start runs before the token fetch and may edit the
     // metadata, stop the row unsent or skip it.
@@ -2083,18 +2108,7 @@ async fn call_grpc(
     }
     let (call_cancel, _call_guard) = cancel.child_until_dropped();
     let hook = state.as_deref();
-    let started = match start_grpc(
-        request,
-        ctx,
-        exec,
-        opts,
-        cancel,
-        protobuf,
-        call_cancel,
-        hook,
-    )
-    .await
-    {
+    let started = match start_grpc(send, call_cancel, hook).await {
         Ok(started) => started,
         Err(Some(e)) => {
             result.error = Some(e);
@@ -2241,17 +2255,19 @@ fn check_grpc_target(opts: &RunOptions, target: &GrpcTarget) -> Result<(), Optio
 /// a choice that fails sends nothing. `hook` is the script state before-call-start left, whose
 /// edited metadata is sent and whose read values are hidden. `Err(None)` means the run was
 /// cancelled first.
-#[allow(clippy::too_many_arguments)]
 async fn start_grpc(
-    request: &RequestFile,
-    ctx: &VarContext,
-    exec: &Arc<Executor>,
-    opts: &RunOptions,
-    cancel: &CancelHandle,
-    protobuf: &ProtobufConfig,
+    send: GrpcSend<'_>,
     call_cancel: CancelHandle,
     hook: Option<&HostState>,
 ) -> Result<GrpcStarted, Option<RunError>> {
+    let GrpcSend {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        protobuf,
+    } = send;
     let hinted =
         |e: ResolveError| RunError::Resolve(e.with_hint(|n| ctx.undefined_hint(request, n)));
     let resolve = |e: ResolveError| Some(hinted(e));

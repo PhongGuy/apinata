@@ -3396,8 +3396,8 @@ fn announces_list_change(name: &str, read_only: bool) -> bool {
     !read_only && !NO_FILE_WRITES.contains(&name)
 }
 
-/// Whether the item carries a script in any phase, gRPC hooks included, or an assertion, none of
-/// which a single send runs.
+/// Whether the item carries a pre-request, post-response or tests script, or an assertion, none
+/// of which a single WebSocket send runs.
 fn scripted_or_asserted(file: &RequestFile) -> bool {
     let phases = [
         ScriptPhase::PreRequest,

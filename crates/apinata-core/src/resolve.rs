@@ -697,6 +697,21 @@ impl PreparedRequest {
         }
     }
 
+    /// The bearer token or apikey value as written, when it holds no variable: what a script
+    /// reading the merged headers sees in the clear, even when the request cannot resolve.
+    pub(crate) fn literal_auth_values(&self) -> Vec<String> {
+        let field = match self.auth_mode() {
+            "bearer" => "token",
+            "apikey" => "value",
+            _ => return Vec::new(),
+        };
+        let value = text(self.auth.as_ref().and_then(|auth| auth.get(field)));
+        if value.is_empty() || value.contains("{{") {
+            return Vec::new();
+        }
+        vec![value]
+    }
+
     /// Where the effective apikey or oauth2 auth puts its credential, or `None` for any other
     /// mode; an apikey's header name is its key as written, before interpolation.
     pub(crate) fn auth_placement(&self) -> Option<AuthPlacement> {

@@ -570,3 +570,85 @@ async fn after_call_end_runs_on_a_deadline_exceeded_end() {
     assert_eq!(status, Some("DEADLINE_EXCEEDED"), "{:?}", r.error);
     assert_eq!(tests(&r), ["after-call-end code: pass"]);
 }
+
+const LITERAL: &str = "Lit3ral-grpc-bearer-77";
+
+/// One item with a literal (non-variable) bearer token, run with `scripts`.
+async fn with_literal_bearer(s: &GrpcServer, scripts: &[(&str, &str)]) -> RequestResult {
+    let auth = format!("  auth:\n    type: bearer\n    token: {LITERAL}\n");
+    let top = format!("{auth}{}", hooked(scripts));
+    let dir = tree(&[("g.yml", item("g", 1, &s.url(false), UNARY, &[HI], &top))]);
+    let report = run_grpc(dir.path(), on(), ExecOptions::new(), CancelHandle::new()).await;
+    (*report.results[0]).clone()
+}
+
+/// The hook printed the literal token from the metadata, and the row masks it.
+fn assert_literal_masked(r: &RequestResult) {
+    assert!(r.console[0].text.contains(LITERAL), "{:?}", r.console);
+    let shown = &r.redacted_console()[0].text;
+    assert!(
+        !shown.contains(LITERAL) && shown.contains("[redacted]"),
+        "{shown}"
+    );
+    assert!(
+        r.hidden_values().iter().any(|v| v == LITERAL),
+        "{:?}",
+        r.error
+    );
+}
+
+const PRINT_METADATA: &str = "console.log('leak ' + JSON.stringify(bru.grpc.request.metadata));";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_literal_bearer_a_throwing_start_hook_prints_is_masked() {
+    let s = grpc_server().await;
+    let code = format!("{PRINT_METADATA}\nthrow new Error('stop');");
+    let r = with_literal_bearer(&s, &[("grpc:before-call-start", code.as_str())]).await;
+    assert!(script_error(&r).contains("stop"));
+    assert_literal_masked(&r);
+    assert!(s.seen.all().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_literal_bearer_a_skipping_start_hook_prints_is_masked() {
+    let s = grpc_server().await;
+    let code = format!("{PRINT_METADATA}\nbru.runner.skipRequest();");
+    let r = with_literal_bearer(&s, &[("grpc:before-call-start", code.as_str())]).await;
+    assert_eq!(r.outcome, Outcome::Skipped);
+    assert_literal_masked(&r);
+    assert!(s.seen.all().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn variables_a_start_hook_set_before_throwing_are_kept() {
+    let s = grpc_server().await;
+    let throw = "bru.setVar('got', 'kept');\nthrow new Error('stop');";
+    let check = "test('kept', () => expect(bru.getVar('got')).to.equal('kept'));";
+    let dir = tree(&[
+        (
+            "a.yml",
+            item(
+                "a",
+                1,
+                &s.url(false),
+                UNARY,
+                &[HI],
+                &hooked(&[("grpc:before-call-start", throw)]),
+            ),
+        ),
+        (
+            "b.yml",
+            item(
+                "b",
+                2,
+                &s.url(false),
+                UNARY,
+                &[HI],
+                &hooked(&[("grpc:after-call-end", check)]),
+            ),
+        ),
+    ]);
+    let report = run_grpc(dir.path(), on(), ExecOptions::new(), CancelHandle::new()).await;
+    assert_eq!(report.results[0].outcome, Outcome::Errored);
+    assert_eq!(tests(&report.results[1]), ["after-call-end kept: pass"]);
+}
