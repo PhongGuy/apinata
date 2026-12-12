@@ -191,3 +191,24 @@ fn a_line_changed_after_the_answer_errors_and_spawns_nothing(cx: &mut TestAppCon
     assert!(text.contains("has not been approved to run"), "{text}");
     assert_eq!(marker_pid(&r.spot.path().join("pid2")), None);
 }
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn kill_all_ends_a_run_child_mid_run(cx: &mut TestAppContext) {
+    let r = setup(cx, &[PID, PID], &[(STDIO_HOLD, "1")]);
+    let m = start(cx, &r, 5000);
+    wait_real(cx, |cx| asked(cx, &r));
+    answer(cx, &r, RUN_ONCE);
+    wait_real(cx, |_| pid(&r).is_some());
+    let child = pid(&r).unwrap();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| {
+            m.rows()
+                .first()
+                .is_some_and(|x| matches!(x.state, apinata_app::runner_model::RowState::Done(_)))
+        })
+    });
+    assert_eq!(cx.update(apinata_app::mcp_launches::kill_all), 1);
+    assert!(pid_gone(child), "{child} outlived kill_all");
+    m.update(cx, |m, cx| m.cancel(cx));
+}

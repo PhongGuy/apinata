@@ -1481,6 +1481,10 @@ impl RunnerModel {
                 }
             }
             RunEvent::Finished { summary } => return self.finish(RunState::Finished(summary), cx),
+            // A run's stdio session joins the app's live set, so quitting mid-run kills its child.
+            RunEvent::McpStarted { session, .. } => {
+                crate::mcp_launches::track_weak(session, &self.root, cx);
+            }
             _ => {}
         }
         cx.notify();
