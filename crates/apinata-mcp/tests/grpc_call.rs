@@ -154,8 +154,19 @@ async fn a_script_on_the_item_is_named_in_warnings_and_the_call_still_runs() {
     assert_eq!(r["end"], "status");
     assert_eq!(
         r["warnings"],
-        json!(["scripts and assertions don't run on gRPC requests yet"])
+        json!(["scripts and assertions run in run_folder, not on a single gRPC call"])
     );
+}
+
+#[tokio::test]
+async fn an_http_phase_script_on_a_grpc_item_earns_no_warning() {
+    // No gRPC send runs a before-request script, so saying it runs in run_folder would be false.
+    let s = grpc_server().await;
+    let top = "runtime:\n  scripts:\n    - type: before-request\n      code: \"console.log(1)\"\n";
+    let server = start(&s.url(false), "/echo.Echo/Unary", MESSAGES, top).await;
+    let r = server.ok("grpc_call", json!({"path": "g.yml"})).await;
+    assert_eq!(r["end"], "status");
+    assert!(r.get("warnings").is_none(), "{r}");
 }
 
 #[tokio::test]
@@ -166,6 +177,6 @@ async fn assertions_alone_on_the_item_are_named_in_warnings() {
     let r = server.ok("grpc_call", json!({"path": "g.yml"})).await;
     assert_eq!(
         r["warnings"],
-        json!(["scripts and assertions don't run on gRPC requests yet"])
+        json!(["scripts and assertions run in run_folder, not on a single gRPC call"])
     );
 }

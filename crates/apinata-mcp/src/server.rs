@@ -1645,9 +1645,9 @@ impl ApinataServer {
             "status"
         };
         let (url, method) = (seen.scrub(call_target.url()), seen.scrub(&rpc));
-        // As on a WebSocket item, saved scripts and assertions are kept but not run.
-        let warnings = if scripted_or_asserted(&file) {
-            vec!["scripts and assertions don't run on gRPC requests yet".to_owned()]
+        // A single call runs no hooks, tests or assertions; run_folder does.
+        let warnings = if grpc_checked(&file) {
+            vec!["scripts and assertions run in run_folder, not on a single gRPC call".to_owned()]
         } else {
             Vec::new()
         };
@@ -2512,9 +2512,10 @@ impl ApinataServer {
                        URL and params disagree; the URL's query is sent. TLS verification \
                        cannot be turned off here: the host policy decides trust, so there is no \
                        `insecure` option. gRPC items are called with their saved messages and \
-                       pass on status OK; their result carries `grpc` (method, status, \
-                       status_name, message, sent, received, duration_ms), and their scripts \
-                       and assertions do not run.",
+                       pass on status OK, or by their tests and assertions when they have \
+                       any; their result carries `grpc` (method, status, status_name, \
+                       message, sent, received, duration_ms). Their grpc:before-call-start and \
+                       grpc:after-call-end hooks and tests run, gated like any script.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2580,11 +2581,10 @@ impl ApinataServer {
         self.remember(&early);
         // One gate for the whole run, decided before any token is fetched or byte sent. Each
         // request's texts are filtered before they are pooled, so a real script is never hidden
-        // behind the same text in another request's assertion. gRPC items never run scripts,
-        // so theirs are left out rather than asking the user to trust dead code.
+        // behind the same text in another request's assertion. A gRPC item's texts are only
+        // the hooks and tests it runs, so its inherited HTTP scripts are never filed.
         let mut hashes: Vec<String> = requests
             .iter()
-            .filter(|(_, file)| file.kind() != RequestKind::Grpc)
             .flat_map(|(_, file)| script_texts(file, &ctx))
             .filter(|t| scripts::asks_approval(&t.kind))
             .map(|t| t.hash)
@@ -3396,11 +3396,25 @@ fn announces_list_change(name: &str, read_only: bool) -> bool {
     !read_only && !NO_FILE_WRITES.contains(&name)
 }
 
-/// Whether the item carries a script in any phase or an assertion, which only the HTTP flow runs.
+/// Whether the item carries a script in any phase, gRPC hooks included, or an assertion, none of
+/// which a single send runs.
 fn scripted_or_asserted(file: &RequestFile) -> bool {
     let phases = [
         ScriptPhase::PreRequest,
+        ScriptPhase::BeforeCallStart,
+        ScriptPhase::AfterCallEnd,
         ScriptPhase::PostResponse,
+        ScriptPhase::Tests,
+    ];
+    phases.iter().any(|p| !file.script(*p).trim().is_empty()) || !file.assertions().is_empty()
+}
+
+/// True when the gRPC item has assertions or code in a phase a collection run executes on it.
+/// HTTP-phase scripts are left out: no gRPC send runs them.
+fn grpc_checked(file: &RequestFile) -> bool {
+    let phases = [
+        ScriptPhase::BeforeCallStart,
+        ScriptPhase::AfterCallEnd,
         ScriptPhase::Tests,
     ];
     phases.iter().any(|p| !file.script(*p).trim().is_empty()) || !file.assertions().is_empty()

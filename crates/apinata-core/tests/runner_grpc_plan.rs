@@ -155,12 +155,19 @@ fn a_collection_level_grpc_block_is_not_listed_and_does_not_block_a_parallel_run
     let dir = write_tree(&[
         ("opencollection.yml", &root),
         ("g.yml", &grpc("g", 1, "", "")),
+        ("h.yml", HTTP),
     ]);
     let c = Collection::open(dir.path()).expect("opens");
     let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    // The HTTP item under the same root sees the root's tests block, so the root was read.
+    let http: Vec<String> = (script_texts(request(&c, "h.yml"), &ctx).into_iter())
+        .map(|t| t.text)
+        .collect();
+    assert!(http.iter().any(|t| t.contains("test('c'")), "{http:?}");
     let plan = c
-        .plan_with(dir.path(), &PlanOptions::new().grpc(true))
+        .plan_with(&dir.path().join("g.yml"), &PlanOptions::new().grpc(true))
         .expect("plans");
+    assert_eq!(names(&plan), ["g"]);
     assert!(plan_script_texts(&plan, &ctx).is_empty());
     assert!(script_texts(request(&c, "g.yml"), &ctx).is_empty());
     let plan = plan.parallel(4, &ctx, true).expect("no blocker");
