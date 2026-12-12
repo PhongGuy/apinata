@@ -200,7 +200,23 @@ pub fn request_entries(ws: &Workspace, cx: &App) -> Vec<RequestEntry> {
 // keeps its meaning when the order flips; the unused one is empty and hidden.
 const LEADING_REQUESTS: usize = 0;
 fn requests_section() -> usize {
-    PaletteGroup::ALL.len() + 1
+    PaletteGroup::ALL.len() + 2
+}
+
+/// The kit section of the "Recently used" group, between the leading Requests slot and the
+/// registry's groups.
+pub const RECENT_SECTION: usize = 1;
+
+/// Splits `items` into the entries `recent` names, in its order, and the rest. An id with no
+/// entry in `items`, unknown or hidden now, is skipped.
+pub fn split_recent(
+    items: Vec<PaletteEntry>,
+    recent: &[String],
+) -> (Vec<PaletteEntry>, Vec<PaletteEntry>) {
+    let (mut first, rest): (Vec<_>, Vec<_>) =
+        (items.into_iter()).partition(|e| recent.iter().any(|id| id == e.id));
+    first.sort_by_key(|e| recent.iter().position(|id| id == e.id));
+    (first, rest)
 }
 
 // How well `query` (lowercase) matches `label`: 0 when the label starts with it, 1 when a later
@@ -282,6 +298,8 @@ impl PaletteGroup {
 
 /// One palette row: the action it runs and where its key binding lives.
 pub struct PaletteEntry {
+    /// The registry command's id.
+    pub id: &'static str,
     /// The section the row appears in.
     pub group: PaletteGroup,
     /// The row's text, also what the filter matches.
@@ -598,6 +616,7 @@ pub fn palette_items_for(available: Availability) -> Vec<PaletteEntry> {
                 .next()
                 .expect("a command has a target");
             PaletteEntry {
+                id: c.id,
                 group: c.group,
                 label: c.label,
                 keywords: c.keywords,
@@ -617,9 +636,10 @@ pub fn palette_items_for(available: Availability) -> Vec<PaletteEntry> {
         .collect()
 }
 
-/// The kit index path of entry `ix`. The section is the group's place in `PaletteGroup::ALL`
-/// after the leading Requests slot, since the kit numbers a group with every command hidden
-/// too. Panics when `ix` is out of range.
+/// The kit index path of entry `ix` in its home group, `items` holding no recent entry. The
+/// section is the group's place in `PaletteGroup::ALL` after the leading Requests slot and the
+/// Recently used group, since the kit numbers a group with every command hidden too. Panics
+/// when `ix` is out of range.
 pub fn index_path(items: &[PaletteEntry], ix: usize) -> IndexPath {
     let group = items[ix].group;
     // `PaletteGroup::ALL` lists every group.
@@ -633,7 +653,7 @@ pub fn index_path(items: &[PaletteEntry], ix: usize) -> IndexPath {
         .rev()
         .take_while(|e| e.group == group)
         .count();
-    IndexPath::new(row).section(section + 1)
+    IndexPath::new(row).section(section + RECENT_SECTION + 1)
 }
 
 /// The entry at a kit index path, or `None` when the path names no entry.
@@ -735,6 +755,11 @@ fn show(
         .map(|s| row_targets(s.read(cx), opening, window, cx))
         .unwrap_or_default()
         .into();
+    // Confirming closes the palette, so the recent list read now holds for its whole life.
+    let recent: Rc<[String]> = (workspace.as_ref())
+        .map(|w| w.read(cx).session().read(cx).get().recent_commands.clone())
+        .unwrap_or_default()
+        .into();
     // The dialog builder runs every frame, so the requests are shared, not rebuilt.
     let requests: Rc<[RequestEntry]> = requests.into();
     // The state outlives the dialog's per-render rebuild, so the query and highlight persist.
@@ -772,9 +797,11 @@ fn show(
                 commands,
                 available,
                 row_targets: Rc::clone(&row_targets),
+                recent: Rc::clone(&recent),
             };
             palette(&dialog_state, &requests, &listing, rem, cap, cx).on_confirm({
                 let (target, requests) = (target.clone(), Rc::clone(&requests));
+                let recent = Rc::clone(&recent);
                 let (sidebar, workspace) = (sidebar.clone(), workspace.clone());
                 let tab_area = tab_area.clone();
                 move |path, window, cx| {
@@ -786,8 +813,12 @@ fn show(
                         window,
                         cx,
                     );
-                    let items = listed(commands, available);
-                    confirm(path, &requests, &items, &target, window, cx)
+                    let listing = Listed {
+                        items: listed(commands, available),
+                        recent: &recent,
+                        workspace: workspace.as_ref(),
+                    };
+                    confirm(path, &requests, listing, &target, window, cx)
                 }
             })
         });
@@ -1139,7 +1170,7 @@ pub(crate) fn escape_closes(
 fn confirm(
     path: IndexPath,
     requests: &[RequestEntry],
-    items: &[PaletteEntry],
+    listed: Listed,
     target: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
@@ -1161,14 +1192,43 @@ fn confirm(
             path: r.path.clone(),
         })
     } else {
-        let Some(ix) = entry_index(items, path) else {
+        let (first, rest) = split_recent(listed.items, listed.recent);
+        let entry = if path.section == RECENT_SECTION {
+            first.get(path.row)
+        } else {
+            entry_index(&rest, path).map(|ix| &rest[ix])
+        };
+        let Some(entry) = entry else {
             return;
         };
-        items[ix].action.boxed_clone()
+        if let Some(workspace) = listed.workspace {
+            remember_command(workspace, entry.id, cx);
+        }
+        entry.action.boxed_clone()
     };
     window.close_dialog(cx);
     target.focus(window, cx);
     window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+}
+
+// The commands a confirm chooses among, and where it records the one chosen.
+struct Listed<'a> {
+    items: Vec<PaletteEntry>,
+    recent: &'a [String],
+    workspace: Option<&'a Entity<Workspace>>,
+}
+
+// Records `id` as the newest used command in the session, dropping ids the registry no longer
+// knows so a renamed command does not hold a slot forever.
+fn remember_command(workspace: &Entity<Workspace>, id: &str, cx: &mut App) {
+    let known: Vec<&str> = registry().iter().map(|c| c.id).collect();
+    let session = workspace.read(cx).session().clone();
+    session.update(cx, |p, cx| {
+        p.update(cx, |s| {
+            s.remember_command(id);
+            s.recent_commands.retain(|c| known.contains(&c.as_str()));
+        });
+    });
 }
 
 // The registry entries a palette lists: those `available` allows, or none for requests alone.
@@ -1180,9 +1240,10 @@ fn listed(commands: bool, available: Availability) -> Vec<PaletteEntry> {
     }
 }
 
-// One kit group per palette group between the two Requests slots, the requests in the first
-// when they lead for the query and else the last; items carry no kit action, so confirming
-// runs nothing of the kit's own. Empty groups keep every section index.
+// The Recently used group, then one kit group per palette group, between the two Requests
+// slots, the requests in the first when they lead for the query and else the last; items carry
+// no kit action, so confirming runs nothing of the kit's own. Empty groups keep every section
+// index.
 fn palette(
     state: &gpui_kit::Entity<CommandState>,
     requests: &[RequestEntry],
@@ -1197,9 +1258,12 @@ fn palette(
     let all = palette_items();
     let query = state.read(cx).query(cx);
     let lead = requests_lead(&items, requests, &query);
+    let (recent, items) = split_recent(items, &listing.recent);
     let mut command = Command::new(state)
         .bordered(false)
-        .max_h(list_height(&items, requests, &query, lead, rem, cap))
+        .max_h(list_height(
+            &recent, &items, requests, &query, lead, rem, cap,
+        ))
         .placeholder(if commands {
             "Type a command"
         } else {
@@ -1211,16 +1275,23 @@ fn palette(
             .map(|(r, e)| request_row(r, e));
         CommandGroup::new().label("Requests").items(rows)
     };
+    let row = |e: &PaletteEntry| {
+        let id = all
+            .iter()
+            .position(|a| a.action.partial_eq(e.action.as_ref()));
+        let name = e.action.name();
+        let target = (listing.row_targets.iter()).find(|t| t.action == name);
+        palette_row(id.unwrap_or_default(), e, target.map(|t| t.name.clone()))
+    };
     command = command.group(request_rows(lead));
+    let recent_rows = recent.iter().map(row);
+    command = command.group(
+        CommandGroup::new()
+            .label("Recently used")
+            .items(recent_rows),
+    );
     for group in PaletteGroup::ALL {
-        let rows = items.iter().filter(|e| e.group == group).map(|e| {
-            let id = all
-                .iter()
-                .position(|a| a.action.partial_eq(e.action.as_ref()));
-            let name = e.action.name();
-            let target = (listing.row_targets.iter()).find(|t| t.action == name);
-            palette_row(id.unwrap_or_default(), e, target.map(|t| t.name.clone()))
-        });
+        let rows = items.iter().filter(|e| e.group == group).map(row);
         command = command.group(CommandGroup::new().label(group.label()).items(rows));
     }
     command.group(request_rows(!lead))
@@ -1294,6 +1365,7 @@ fn list_cap(window: &Window) -> f32 {
 // empty state.
 // The fit is zoom-invariant, so it runs at the base size and only the result is scaled.
 fn list_height(
+    recent: &[PaletteEntry],
     items: &[PaletteEntry],
     requests: &[RequestEntry],
     query: &str,
@@ -1311,6 +1383,7 @@ fn list_height(
         (0, request_count)
     };
     let counts = std::iter::once(first)
+        .chain([recent.iter().filter(|e| entry_hits(e)).count()])
         .chain(PaletteGroup::ALL.into_iter().map(|group| {
             (items.iter())
                 .filter(|e| e.group == group && entry_hits(e))
@@ -1415,11 +1488,12 @@ pub fn hint_context(predicate: &str) -> Option<KeyContext> {
 }
 
 // What the palette's command rows are built from: whether it lists commands at all, which
-// of them apply, and the tree rows the row commands act on.
+// of them apply, the tree rows the row commands act on and the recently used command ids.
 struct Listing {
     commands: bool,
     available: Availability,
     row_targets: Rc<[RowTarget]>,
+    recent: Rc<[String]>,
 }
 
 // A row shows its label and the key bound in the entry's own context, so a key that only
