@@ -534,12 +534,17 @@ fn passed_grpc_status(r: &RequestResult) -> Option<&'static str> {
 /// A row's name as the table and accessible names read it: `METHOD name`, or `MCP name › title`
 /// for an MCP call, whose blank title reads as `#<index>`.
 pub fn row_label(method: &str, name: &str, call: Option<&RunCall>) -> String {
-    let base = format!("{} {}", method.to_ascii_uppercase(), name);
+    format!("{} {}", method.to_ascii_uppercase(), row_name(name, call))
+}
+
+/// The Name cell: the item's name, followed by `› title` (or `› #<index>` for a blank title)
+/// on an MCP call's row.
+pub fn row_name(name: &str, call: Option<&RunCall>) -> String {
     match call {
-        None => base,
+        None => name.to_owned(),
         Some(c) => match c.title.trim() {
-            "" => format!("{base} › #{}", c.index),
-            title => format!("{base} › {title}"),
+            "" => format!("{name} › #{}", c.index),
+            title => format!("{name} › {title}"),
         },
     }
 }
@@ -558,7 +563,7 @@ pub fn row_status(r: &RequestResult) -> Option<String> {
     r.response.as_ref().map(|resp| resp.status().to_string())
 }
 
-/// The Time cell: the reply's time, or a gRPC call's duration, as `format_time` writes them.
+/// The Time cell: the reply's time, or a gRPC or MCP call's duration, as `format_time` writes them.
 pub fn row_time(r: &RequestResult) -> Option<String> {
     if let Some(m) = &r.mcp {
         return m.duration.map(body_text::format_time);
@@ -569,7 +574,7 @@ pub fn row_time(r: &RequestResult) -> Option<String> {
     (r.response.as_ref()).map(|resp| body_text::format_time(resp.response_time()))
 }
 
-// The Status cell's colour: a gRPC call is OK or not, a reply is coloured by its code class.
+// The Status cell's colour: a gRPC call is OK or not, an MCP call is ok or isError, a reply is coloured by its code class.
 fn status_colour(r: &RequestResult, cx: &App) -> Option<Hsla> {
     if let Some(m) = &r.mcp {
         let tone = match m.is_error {
@@ -786,7 +791,8 @@ fn error_line(e: &RunError, r: &RequestResult, env: Option<&str>) -> String {
 
 /// Why a finished row did not pass: the run error as the response pane names it, else a gRPC
 /// call's `NAME: message`, else the first failing assertion, else the first failing test, else
-/// an MCP tool's isError, else the outcome word. Script-derived text is redacted as the session log redacts it.
+/// an MCP tool's isError, else the outcome word. Script-derived text is redacted as the
+/// session log redacts it.
 pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
     if !matches!(
         r.outcome,
@@ -1691,7 +1697,7 @@ impl Render for RunnerView {
                                         ))
                                         .test_support()
                                         .when(!checked[ix], |d| d.text_color(muted))
-                                        .child(row.name.clone()),
+                                        .child(row_name(&row.name, row.call.as_ref())),
                                 ),
                         )
                         .into_any_element()
@@ -1872,7 +1878,7 @@ impl Render for RunnerView {
                                         .flex_1()
                                         .min_w(style::RUN_NAME_MIN_WIDTH)
                                         .truncate()
-                                        .child(row.name.clone()),
+                                        .child(row_name(&row.name, row.call.as_ref())),
                                 )
                                 // A result folded in by "Re-run failed" says so beside its name.
                                 .when(row.rerun, |d| {

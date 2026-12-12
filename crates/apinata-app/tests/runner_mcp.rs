@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use apinata_app::last_response::{ResponseStore, install};
 use apinata_app::runner_model::{RowState, RunCall, RunState, RunnerModel};
-use apinata_app::runner_view::{failure_reason, row_label, row_status, row_time};
+use apinata_app::runner_view::{failure_reason, row_label, row_name, row_status, row_time};
 use apinata_core::{Outcome, RequestResult};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
@@ -266,4 +266,11 @@ fn mcp_rows_read_their_tool_outcome_time_and_label(cx: &mut TestAppContext) {
     });
     assert_eq!(labels, ["MCP Tools › sum", "MCP Tools › #1"]);
     assert_eq!(row_label("get", "A", None), "GET A");
+    let names: Vec<String> = m.read_with(cx, |m, _| {
+        (m.rows().iter())
+            .map(|r| row_name(&r.name, r.call.as_ref()))
+            .collect()
+    });
+    assert_eq!(names, ["Tools › sum", "Tools › #1"]);
+    assert_eq!(row_name("A", None), "A");
 }
