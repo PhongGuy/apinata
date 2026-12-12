@@ -127,8 +127,9 @@ fn a_grpc_hook_writing_shared_state_blocks_a_parallel_run() {
     );
 }
 
+// gRPC never runs an HTTP-phase script, so its shared-state write cannot race.
 #[test]
-fn a_grpc_item_with_a_shared_state_script_does_not_block_a_parallel_run() {
+fn a_grpc_item_with_an_http_phase_script_does_not_block_a_parallel_run() {
     let script =
         "runtime:\n  scripts:\n    - type: before-request\n      code: \"bru.setVar('x', 1)\"\n";
     let dir = write_tree(&[
@@ -140,6 +141,28 @@ fn a_grpc_item_with_a_shared_state_script_does_not_block_a_parallel_run() {
     let plan = c
         .plan_with(dir.path(), &PlanOptions::new().grpc(true))
         .expect("plans");
+    let plan = plan.parallel(4, &ctx, true).expect("no blocker");
+    assert_eq!(plan.parallelism(), 4);
+}
+
+// Only the item's own hooks and tests run on a gRPC call, so a collection-level block neither
+// shows up among its scripts nor blocks a parallel run.
+#[test]
+fn a_collection_level_grpc_block_is_not_listed_and_does_not_block_a_parallel_run() {
+    let root = format!(
+        "{ROOT}request:\n  scripts:\n    - type: grpc:before-call-start\n      code: \"bru.setVar('x', 1)\"\n    - type: tests\n      code: \"test('c', () => bru.setVar('y', 2))\"\n"
+    );
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("g.yml", &grpc("g", 1, "", "")),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let plan = c
+        .plan_with(dir.path(), &PlanOptions::new().grpc(true))
+        .expect("plans");
+    assert!(plan_script_texts(&plan, &ctx).is_empty());
+    assert!(script_texts(request(&c, "g.yml"), &ctx).is_empty());
     let plan = plan.parallel(4, &ctx, true).expect("no blocker");
     assert_eq!(plan.parallelism(), 4);
 }

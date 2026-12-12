@@ -2,6 +2,7 @@
 
 use crate::common::grpc_server::grpc_server;
 use crate::grpc_run::{item, run_grpc, tree};
+use crate::script_support::on;
 use apinata_core::{CancelHandle, ExecOptions, RequestResult, ResultsReport, RunOptions};
 use serde_json::Value;
 
@@ -90,4 +91,69 @@ async fn junit_has_a_grpc_status_case_that_fails_on_a_bad_status() {
         "{xml}"
     );
     assert_eq!(xml.matches("[grpc status]").count(), 2, "{xml}");
+}
+
+#[tokio::test]
+async fn junit_passes_the_status_case_when_an_assertion_expected_the_status() {
+    let s = grpc_server().await;
+    let top = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"5\"\n";
+    let dir = tree(&[(
+        "nf.yml",
+        item(
+            "nf",
+            1,
+            &s.url(false),
+            "/echo.Echo/Unary",
+            &["{\"text\":\"fail\"}"],
+            top,
+        ),
+    )]);
+    let run = run_grpc(
+        dir.path(),
+        RunOptions::new(),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    let results: Vec<RequestResult> = run.results.iter().map(|r| (**r).clone()).collect();
+    let xml =
+        ResultsReport::new(Vec::new(), &results).to_junit("2026-12-12T10:00:00.000", "host", false);
+    assert!(
+        xml.contains(r#"<testcase name="[grpc status]" status="pass""#),
+        "{xml}"
+    );
+    assert!(!xml.contains("<failure"), "{xml}");
+    assert!(
+        xml.contains("<system-out>gRPC status NOT_FOUND: no such thing</system-out>"),
+        "{xml}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn junit_lists_hook_entries_in_run_order() {
+    let s = grpc_server().await;
+    let top = "runtime:\n  scripts:\n    - type: tests\n      code: \"test('c', () => {})\"\n    - type: grpc:after-call-end\n      code: \"test('b', () => {})\"\n    - type: grpc:before-call-start\n      code: \"test('a', () => {})\"\n";
+    let dir = tree(&[(
+        "o.yml",
+        item(
+            "o",
+            1,
+            &s.url(false),
+            "/echo.Echo/Unary",
+            &["{\"text\":\"hi\"}"],
+            top,
+        ),
+    )]);
+    let run = run_grpc(dir.path(), on(), ExecOptions::new(), CancelHandle::new()).await;
+    let results: Vec<RequestResult> = run.results.iter().map(|r| (**r).clone()).collect();
+    let xml =
+        ResultsReport::new(Vec::new(), &results).to_junit("2026-12-12T10:00:00.000", "host", false);
+    let at = |name: &str| {
+        xml.find(&format!(r#"<testcase name="{name}""#))
+            .unwrap_or_else(|| panic!("{name}: {xml}"))
+    };
+    assert!(
+        at("a") < at("b") && at("b") < at("c") && at("c") < at("[grpc status]"),
+        "{xml}"
+    );
 }
