@@ -2366,7 +2366,8 @@ fn mcp_error(e: &McpError) -> RunError {
 }
 
 /// A connect failure as a row error. A consent refusal of a scripted line names the
-/// before-connect script when the line it approved for did not resolve or differs.
+/// before-connect script when the line resolved before the script did not resolve or
+/// differs from the line it connects with.
 fn consent_refusal(
     e: &McpError,
     scripted: bool,
