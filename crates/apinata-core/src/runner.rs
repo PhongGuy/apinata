@@ -2624,6 +2624,110 @@ async fn judge_call(judge: McpJudge<'_>, result: &mut RequestResult, record: &mu
     .await;
 }
 
+/// An MCP tool call a shell made on its own session and got an answer to, ready for
+/// `check_mcp_call` to judge.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct McpAnswered {
+    outgoing: McpOutgoing,
+    answer: McpCallResult,
+    round_trip: Duration,
+    saved_call: Option<usize>,
+    hidden: Vec<String>,
+}
+
+impl McpAnswered {
+    /// The call as sent, the server's answer and how long it took; not a saved call, nothing hidden.
+    pub fn new(outgoing: McpOutgoing, answer: McpCallResult, round_trip: Duration) -> McpAnswered {
+        McpAnswered {
+            outgoing,
+            answer,
+            round_trip,
+            saved_call: None,
+            hidden: Vec::new(),
+        }
+    }
+
+    /// The saved call this was, by index; `None` (the default) for a call not in the file.
+    pub fn saved_call(mut self, index: Option<usize>) -> McpAnswered {
+        self.saved_call = index;
+        self
+    }
+
+    /// The session target's hidden values; the call's own are added inside.
+    pub fn hidden(mut self, values: Vec<String>) -> McpAnswered {
+        self.hidden = values;
+        self
+    }
+}
+
+/// Judges an MCP call a shell made itself, as a run judges a saved call's row: assertions,
+/// then with scripts on the after-response and tests scripts, then the outcome. The result
+/// hides the target's and the call's hidden values, and carries an MCP summary only for a
+/// saved call. The run's guards are not consulted, since the call has already been made.
+pub async fn check_mcp_call(
+    path: ItemPath,
+    request: &RequestFile,
+    answered: McpAnswered,
+    ctx: &VarContext,
+    exec: &Arc<Executor>,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+) -> RequestResult {
+    let McpAnswered {
+        outgoing,
+        answer,
+        round_trip,
+        saved_call,
+        mut hidden,
+    } = answered;
+    let mut result = RequestResult::new(path, request, Outcome::Errored);
+    // The script log items stage in their own hold, as a run's call does in `send_mcp`.
+    let mut nesting = Nesting::top(opts);
+    let mut _hold_guard = None;
+    if nesting.hold.is_none()
+        && let Some(log) = exec.session_log()
+    {
+        let (hold, guard) = SendHold::open(log.clone());
+        nesting.hold = Some(hold);
+        _hold_guard = Some(guard);
+    }
+    let hold = nesting.hold.clone();
+    hidden.extend_from_slice(outgoing.hidden());
+    let mut record = Record::default();
+    let judge = McpJudge {
+        request,
+        call: saved_call,
+        outgoing: &outgoing,
+        answer: &answer,
+        round_trip,
+        hidden: hidden.clone(),
+        ctx,
+        exec,
+        opts,
+        cancel,
+        nesting,
+    };
+    judge_call(judge, &mut result, &mut record).await;
+    settle(
+        &mut result,
+        record,
+        request,
+        ctx,
+        opts,
+        hold.as_ref(),
+        hidden,
+    );
+    result.mcp = saved_call.map(|index| {
+        let mut summary = mcp_summary(request, index);
+        summary.title = result.redact(&summary.title);
+        summary.is_error = Some(answer.is_error);
+        summary.duration = Some(round_trip);
+        summary
+    });
+    result
+}
+
 /// What an MCP item's after-close script works from.
 struct McpClose<'a> {
     request: &'a RequestFile,
