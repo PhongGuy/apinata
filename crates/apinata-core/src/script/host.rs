@@ -189,6 +189,33 @@ impl HostState {
         }
     }
 
+    /// Adds the refusals this state kept to `scripts` and `capability`, each once.
+    pub(crate) fn report_refusals(
+        &self,
+        scripts: &mut Vec<ExecError>,
+        capability: &mut Vec<CapabilityRefusal>,
+    ) {
+        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        for error in refused.iter() {
+            super::send::remember_refusal(scripts, error);
+        }
+        let kept = (self.capability_refused.lock()).unwrap_or_else(PoisonError::into_inner);
+        for refusal in kept.iter() {
+            if !capability.contains(refusal) {
+                capability.push(*refusal);
+            }
+        }
+    }
+
+    /// Takes on the refusals `earlier` kept, so a send whose phases ran on two hosts still
+    /// reports what the first one refused.
+    pub(crate) fn adopt_refusals(&self, earlier: &HostState) {
+        let mut scripts = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut capability =
+            (self.capability_refused.lock()).unwrap_or_else(PoisonError::into_inner);
+        earlier.report_refusals(&mut scripts, &mut capability);
+    }
+
     /// Records a cookie row a script of `phase` made.
     pub(crate) fn record_cookie(&self, phase: ScriptPhase, row: SetCookie) {
         let mut cookies = self.cookies.lock().unwrap_or_else(PoisonError::into_inner);

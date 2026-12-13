@@ -2519,6 +2519,10 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                         nesting,
                     ))
                 });
+                // The call's phases run on a fresh host, which keeps what before-connect refused.
+                if let (Some(earlier), Some(state)) = (&record.state, &state) {
+                    state.adopt_refusals(earlier);
+                }
                 record.state.clone_from(&state);
                 let is_error = answer.is_error;
                 mcp_phases(
@@ -2583,7 +2587,7 @@ async fn finish_mcp(
     } = with;
     let facts = open.facts.take();
     let calls = std::mem::take(&mut open.calls);
-    let hidden = open.hidden.clone();
+    let hidden = std::mem::take(&mut open.hidden);
     open.close(killed).await;
     let Some((info, tools)) = facts.filter(|_| !killed && opts.scripts.is_enabled()) else {
         return false;
@@ -2616,6 +2620,7 @@ async fn finish_mcp(
         return true;
     }
     let before = row.console.len();
+    state.report_refusals(&mut row.script_refusals, &mut row.capability_refusals);
     merge_after_close(row, record);
     if let Some(hold) = &hold {
         stage_console(hold, row, &row.console[before..]);

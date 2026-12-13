@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, ContextOptions, ExecOptions, LaunchConsent, McpPlan, McpTarget, PlanOptions,
-    RunError, RunOptions, RunReport, RunStop, ScriptPhase,
+    CancelHandle, ContextOptions, ExecError, ExecOptions, LaunchConsent, McpPlan, McpTarget,
+    PlanOptions, RunError, RunOptions, RunReport, RunStop, ScriptPhase,
 };
 use tempfile::TempDir;
 use wiremock::matchers::method;
@@ -321,5 +321,31 @@ test('calls', () => expect(s.calls.map(c => [c.index, c.isError, c.error === nul
     assert_eq!(
         closing(&report, 2),
         ["after-close info: pass", "after-close calls: pass"]
+    );
+}
+
+/// A script send after-close refused is reported on the item's last row.
+#[tokio::test]
+async fn a_send_after_close_refused_is_reported_on_the_last_row() {
+    let server = mcp_server(McpScript::default()).await;
+    let code = "try { await bru.sendRequest({url: 'http://api.example.com/x'}); } catch (e) {}";
+    let m = mcp_yaml(
+        "m",
+        1,
+        &http_block(&server.url),
+        &[SUM, SUM],
+        &closing_with(code),
+    );
+    let exec = ExecOptions::new().host_policy(Arc::new(|host: &str| host == "127.0.0.1"));
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let ctx = ContextOptions::new();
+    let report = run_items(&[("m.yml", m)], &plan, on(), ctx, exec, CancelHandle::new()).await;
+    assert_eq!(rows(&report), ["m#0:Passed", "m#1:Passed"]);
+    assert!(report.results[0].script_refusals().is_empty());
+    let refusals = report.results[1].script_refusals();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        matches!(&refusals[0], ExecError::HostNotAllowed { host, .. } if host == "api.example.com"),
+        "{refusals:?}"
     );
 }

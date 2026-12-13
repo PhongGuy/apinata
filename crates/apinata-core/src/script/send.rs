@@ -199,7 +199,7 @@ pub(super) fn record_refusal(state: &HostState, error: &ExecError) {
 }
 
 /// Adds `error` to `refused` when it is a refusal whose host and proxy are not there yet.
-fn remember_refusal(refused: &mut Vec<ExecError>, error: &ExecError) {
+pub(super) fn remember_refusal(refused: &mut Vec<ExecError>, error: &ExecError) {
     let key = |e: &ExecError| match e {
         ExecError::HostNotAllowed { host, .. } | ExecError::PacNotAllowed { host, .. } => {
             Some((host.clone(), None))

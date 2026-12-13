@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Collection, ContextOptions, ExecOptions, LaunchConsent, McpPlan, McpTarget,
-    PlanOptions, RequestResult, ResultsReport, RunError, RunOptions, RunReport, RuntimeVars,
-    ScriptPhase, VarContext, prepare_mcp, run,
+    CancelHandle, Collection, ContextOptions, ExecError, ExecOptions, LaunchConsent, McpPlan,
+    McpTarget, PlanOptions, RequestResult, ResultsReport, RunError, RunOptions, RunReport,
+    RuntimeVars, ScriptPhase, VarContext, prepare_mcp, run,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -365,4 +365,33 @@ async fn a_failed_token_fetch_errors_the_row_as_an_oauth2_error() {
             r.error
         );
     }
+}
+
+/// A script send before-connect refused is reported on the session's first row only, even
+/// though later phases run on a fresh script host.
+#[tokio::test]
+async fn a_send_before_connect_refused_is_reported_on_the_first_row() {
+    let server = mcp_server(McpScript::default()).await;
+    let code = "try { await bru.sendRequest({url: 'http://api.example.com/x'}); } catch (e) {}";
+    let top = scripts(&[("mcp:before-connect", code)]);
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM, SUM], &top);
+    let exec = ExecOptions::new().host_policy(Arc::new(|host: &str| host == "127.0.0.1"));
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let report = run_items(
+        &[("m.yml", m)],
+        &plan,
+        on(),
+        ContextOptions::new(),
+        exec,
+        CancelHandle::new(),
+    )
+    .await;
+    assert_eq!(rows(&report), ["m#0:Passed", "m#1:Passed"]);
+    let refusals = report.results[0].script_refusals();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        matches!(&refusals[0], ExecError::HostNotAllowed { host, .. } if host == "api.example.com"),
+        "{refusals:?}"
+    );
+    assert!(report.results[1].script_refusals().is_empty());
 }
