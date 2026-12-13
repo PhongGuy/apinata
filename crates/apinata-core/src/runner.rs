@@ -22,10 +22,10 @@ use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
 use crate::mcp::checks as mcp_checks;
 use crate::mcp::launch::{LaunchConsent, McpLaunch, same_line};
-use crate::mcp::outgoing::mcp_call;
+use crate::mcp::outgoing::{McpOutgoing, mcp_call};
 use crate::mcp::session::McpSession;
 use crate::mcp::target::{McpTarget, prepare_mcp_seeded};
-use crate::mcp::types::{McpError, McpOptions, McpServerInfo};
+use crate::mcp::types::{McpCallResult, McpError, McpOptions, McpServerInfo};
 use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
@@ -2519,44 +2519,20 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                 let round_trip = started.elapsed();
                 summary.duration = Some(round_trip);
                 summary.is_error = Some(answer.is_error);
-                let view = mcp_checks::call_view(&answer, round_trip);
-                result.assertions = mcp_checks::evaluate_call(request, &view, ctx);
-                let state = opts.scripts.is_enabled().then(|| {
-                    let view = McpCallView::new(
-                        request,
-                        call,
-                        &outgoing,
-                        &answer,
-                        round_trip,
-                        extra.clone(),
-                    );
-                    let (mode, guard) = (opts.mode, opts.guard.clone());
-                    Arc::new(HostState::new(
-                        ctx,
-                        request,
-                        Exchange::mcp(view),
-                        mode,
-                        Arc::clone(exec),
-                        guard,
-                        cancel.clone(),
-                        nesting,
-                    ))
-                });
-                // The call's phases run on a fresh host, which keeps what before-connect refused.
-                if let (Some(earlier), Some(state)) = (&record.state, &state) {
-                    state.adopt_refusals(earlier);
-                }
-                record.state.clone_from(&state);
-                let is_error = answer.is_error;
-                mcp_phases(
-                    &mut result,
-                    &mut record,
-                    state.as_ref(),
-                    is_error,
+                let judge = McpJudge {
+                    request,
+                    call: Some(call),
+                    outgoing: &outgoing,
+                    answer: &answer,
+                    round_trip,
+                    hidden: extra.clone(),
+                    ctx,
+                    exec,
                     opts,
                     cancel,
-                )
-                .await;
+                    nesting,
+                };
+                judge_call(judge, &mut result, &mut record).await;
             }
         }
     }
@@ -2582,6 +2558,70 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
     }
     result.mcp = Some(summary);
     result
+}
+
+/// What judging one answered MCP call works from.
+struct McpJudge<'a> {
+    request: &'a RequestFile,
+    call: Option<usize>,
+    outgoing: &'a McpOutgoing,
+    answer: &'a McpCallResult,
+    round_trip: Duration,
+    /// The target's and the call's hidden values (`send_mcp`'s `extra`).
+    hidden: Vec<String>,
+    ctx: &'a VarContext,
+    exec: &'a Arc<Executor>,
+    opts: &'a RunOptions,
+    cancel: &'a CancelHandle,
+    nesting: Nesting,
+}
+
+/// Assertions, then with scripts on a fresh host (adopting refusals from `record.state`)
+/// running after-response and tests, then the outcome by `mcp_checks::decide`.
+async fn judge_call(judge: McpJudge<'_>, result: &mut RequestResult, record: &mut Record) {
+    let McpJudge {
+        request,
+        call,
+        outgoing,
+        answer,
+        round_trip,
+        hidden,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        nesting,
+    } = judge;
+    let view = mcp_checks::call_view(answer, round_trip);
+    result.assertions = mcp_checks::evaluate_call(request, &view, ctx);
+    let state = opts.scripts.is_enabled().then(|| {
+        let view = McpCallView::new(request, call, outgoing, answer, round_trip, hidden);
+        let (mode, guard) = (opts.mode, opts.guard.clone());
+        Arc::new(HostState::new(
+            ctx,
+            request,
+            Exchange::mcp(view),
+            mode,
+            Arc::clone(exec),
+            guard,
+            cancel.clone(),
+            nesting,
+        ))
+    });
+    // The call's phases run on a fresh host, which keeps what before-connect refused.
+    if let (Some(earlier), Some(state)) = (&record.state, &state) {
+        state.adopt_refusals(earlier);
+    }
+    record.state.clone_from(&state);
+    mcp_phases(
+        result,
+        record,
+        state.as_ref(),
+        answer.is_error,
+        opts,
+        cancel,
+    )
+    .await;
 }
 
 /// What an MCP item's after-close script works from.
