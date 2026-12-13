@@ -387,7 +387,7 @@ impl ScriptSection {
                     .soft_wrap(default_wrap)
             });
             code.update(cx, |s, _| {
-                s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions(flavor)))
+                s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions { flavor, phase }))
             });
             subs.extend(ui::follow_line_numbers(&code, window, cx));
             subs.push(

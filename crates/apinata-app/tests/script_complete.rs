@@ -4,7 +4,7 @@ use crate::support;
 
 use apinata_app::script_complete::{BRU, REQ, RES, ScriptFlavor, items, items_for};
 use apinata_app::script_section::ScriptSection;
-use apinata_core::ScriptPhase::{PostResponse, PreRequest, Tests};
+use apinata_core::ScriptPhase::{AfterClose, BeforeConnect, PostResponse, PreRequest, Tests};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::Rope;
 use lsp_types::{CompletionTextEdit, Position, Range, TextEdit};
@@ -171,10 +171,15 @@ fn enter_after_other_text_breaks_the_line(cx: &mut gpui_kit::TestAppContext) {
 }
 
 fn mcp_labels(text: &str) -> Vec<String> {
-    let mut l: Vec<_> = items_for(&Rope::from(text), text.len(), ScriptFlavor::Mcp)
-        .into_iter()
-        .map(|i| i.label)
-        .collect();
+    let mut l: Vec<_> = items_for(
+        &Rope::from(text),
+        text.len(),
+        ScriptFlavor::Mcp,
+        PostResponse,
+    )
+    .into_iter()
+    .map(|i| i.label)
+    .collect();
     l.sort();
     l
 }
@@ -220,7 +225,12 @@ fn request_editors_never_offer_mcp_paths() {
 #[test]
 fn an_mcp_edit_replaces_only_the_typed_prefix() {
     let text = "x = bru.mcp.requ";
-    let all = items_for(&Rope::from(text), text.len(), ScriptFlavor::Mcp);
+    let all = items_for(
+        &Rope::from(text),
+        text.len(),
+        ScriptFlavor::Mcp,
+        PostResponse,
+    );
     assert_eq!(all.len(), 1);
     assert_eq!(
         all[0].text_edit,
@@ -229,4 +239,71 @@ fn an_mcp_edit_replaces_only_the_typed_prefix() {
             new_text: "request".into(),
         }))
     );
+}
+
+fn phase_labels(text: &str, phase: apinata_core::ScriptPhase) -> Vec<String> {
+    let mut l: Vec<_> = items_for(&Rope::from(text), text.len(), ScriptFlavor::Mcp, phase)
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    l.sort();
+    l
+}
+
+#[test]
+fn before_connect_offers_bru_without_mcp_or_jumps() {
+    let all = phase_labels("bru.", BeforeConnect);
+    for gone in ["mcp", "runRequest", "setNextRequest"] {
+        assert!(!all.contains(&gone.to_owned()), "{gone}");
+    }
+    assert!(all.contains(&"runner".to_owned()));
+    assert_eq!(all.len(), BRU.len() - 2);
+    assert!(phase_labels("bru.mcp.", BeforeConnect).is_empty());
+    assert!(phase_labels("req.", BeforeConnect).is_empty());
+    assert!(phase_labels("res.", BeforeConnect).is_empty());
+}
+
+#[test]
+fn after_close_walks_the_session_table() {
+    let all = phase_labels("bru.", AfterClose);
+    assert!(all.contains(&"mcp".to_owned()));
+    for gone in ["runRequest", "setNextRequest", "runner"] {
+        assert!(!all.contains(&gone.to_owned()), "{gone}");
+    }
+    assert_eq!(all.len(), BRU.len() - 3 + 1);
+    assert_eq!(phase_labels("bru.mcp.", AfterClose), ["session"]);
+    assert_eq!(
+        phase_labels("bru.mcp.session.", AfterClose),
+        ["calls", "serverInfo", "tools"]
+    );
+    assert_eq!(
+        phase_labels("x = bru.mcp.session.serverInfo.", AfterClose),
+        ["name", "protocolVersion", "title", "version"]
+    );
+    assert!(phase_labels("bru.mcp.request.", AfterClose).is_empty());
+    assert!(phase_labels("res.", AfterClose).is_empty());
+}
+
+#[test]
+fn call_scripts_keep_the_call_table() {
+    for phase in [PostResponse, Tests] {
+        assert_eq!(phase_labels("bru.", phase).len(), BRU.len());
+        assert_eq!(phase_labels("bru.mcp.", phase), ["request", "response"]);
+        assert!(phase_labels("bru.mcp.session.", phase).is_empty());
+    }
+}
+
+#[test]
+fn the_request_flavor_ignores_the_phase() {
+    let text = "bru.";
+    let request = |phase| {
+        let mut l: Vec<_> = items_for(&Rope::from(text), text.len(), ScriptFlavor::Request, phase)
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        l.sort();
+        l
+    };
+    assert_eq!(request(BeforeConnect), labels(text));
+    assert_eq!(request(PreRequest), labels(text));
 }
