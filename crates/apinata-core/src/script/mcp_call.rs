@@ -73,13 +73,6 @@ pub(crate) enum McpStage {
 }
 
 /// One call row run on a session, as after-close reads it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the runner serves these stages from the next tasks"
-    )
-)]
 pub(crate) struct McpCallRecord {
     pub(crate) index: usize,
     pub(crate) title: String,
@@ -150,13 +143,6 @@ impl McpCallView {
 
     /// The after-close view of a session that greeted with `info`, listed `tools` and ran
     /// `calls`; every string shown has the `hidden` values masked.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the runner serves these stages from the next tasks"
-        )
-    )]
     pub(crate) fn session(
         info: &McpServerInfo,
         tools: &[String],
