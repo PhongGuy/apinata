@@ -17,6 +17,20 @@ use crate::request::RequestFile;
 
 const MCP_CALL_JS: &str = include_str!("mcp_call.js");
 
+/// The members `bru.mcp` shows in MCP scripts, keyed by dotted path, in view order.
+pub const MCP_SCRIPT_MEMBERS: &[(&str, &[&str])] = &[
+    ("bru.mcp", &["request", "response"]),
+    (
+        "bru.mcp.request",
+        &["transport", "title", "tool", "arguments", "index"],
+    ),
+    ("bru.mcp.response", &["result", "responseTime"]),
+    (
+        "bru.mcp.response.result",
+        &["content", "structuredContent", "isError"],
+    ),
+];
+
 /// What `bru.mcp` shows of one returned call, and the values the call hides.
 pub(crate) struct McpCallView {
     request: Value,
@@ -202,6 +216,56 @@ bru.cookies.get('a');";
                 "rr pass",
                 "Test script skipped bru.cookies is not supported in MCP scripts"
             ]
+        );
+    }
+
+    // The completion table is what a script can read: every key of a built view, no more.
+    #[test]
+    fn the_member_table_matches_the_view() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("root");
+        std::fs::write(dir.path().join("m.yml"), item("test('t', () => {})")).expect("item");
+        let c = Collection::open(dir.path()).expect("opens");
+        let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+        let req = RequestFile::load(dir.path().join("m.yml")).expect("loads");
+        let outgoing = mcp_call(&req, &ctx, 0).expect("resolves");
+        let result = McpCallResult {
+            is_error: false,
+            content: vec![McpContent::Text {
+                text: "3".to_owned(),
+            }],
+            structured_json: Some(r#"{"sum":3}"#.to_owned()),
+        };
+        let view = McpCallView::new(
+            &req,
+            0,
+            &outgoing,
+            &result,
+            Duration::from_millis(7),
+            Vec::new(),
+        );
+        let keys = |v: &Value| {
+            let mut k: Vec<String> = v.as_object().expect("an object").keys().cloned().collect();
+            k.sort();
+            k
+        };
+        let table = |path: &str| {
+            let (_, members) = MCP_SCRIPT_MEMBERS
+                .iter()
+                .find(|(p, _)| *p == path)
+                .expect(path);
+            let mut m: Vec<String> = members.iter().map(|s| (*s).to_owned()).collect();
+            m.sort();
+            m
+        };
+        assert_eq!(MCP_SCRIPT_MEMBERS.len(), 4);
+        assert_eq!(table("bru.mcp"), ["request", "response"]);
+        assert_eq!(keys(&view.request), table("bru.mcp.request"));
+        assert_eq!(keys(&view.response), table("bru.mcp.response"));
+        assert_eq!(
+            keys(&view.response["result"]),
+            table("bru.mcp.response.result")
         );
     }
 }
