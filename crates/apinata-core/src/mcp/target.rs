@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::launch::{LaunchKey, McpEnvVar, McpLaunch, digest};
 use crate::context::VarContext;
+use crate::dynamic::Generator;
 use crate::error::ResolveError;
 use crate::interpolate::{interpolate_tracked, placeholders};
 use crate::mcp_edit::McpTransport;
@@ -161,6 +162,17 @@ pub fn prepare_mcp(
     vars: &VarContext,
     root: &Path,
 ) -> Result<McpTarget, ResolveError> {
+    prepare_mcp_seeded(file, vars, root, None)
+}
+
+/// [`prepare_mcp`], with a stdio command line drawing its dynamic values from `seed` when
+/// given, so two resolves of one line agree. HTTP targets ignore the seed.
+pub(crate) fn prepare_mcp_seeded(
+    file: &RequestFile,
+    vars: &VarContext,
+    root: &Path,
+    seed: Option<(u64, SystemTime)>,
+) -> Result<McpTarget, ResolveError> {
     if file.kind() != RequestKind::Mcp {
         return Err(ResolveError::NotMcp { kind: file.kind() });
     }
@@ -175,7 +187,7 @@ pub fn prepare_mcp(
     let connect_timeout = or_default(settings.timeout, DEFAULT_CONNECT);
     let call_timeout = or_default(settings.call_timeout, DEFAULT_CALL);
     if transport == McpTransport::Stdio {
-        let launch = resolve_launch(file, vars, root).map_err(hint)?;
+        let launch = resolve_launch(file, vars, root, seed).map_err(hint)?;
         return Ok(McpTarget::stdio(launch, connect_timeout, call_timeout));
     }
     let mut prepared = prepare_unchecked(file, vars).map_err(hint)?;
@@ -213,9 +225,11 @@ fn resolve_launch(
     file: &RequestFile,
     vars: &VarContext,
     root: &Path,
+    seed: Option<(u64, SystemTime)>,
 ) -> Result<McpLaunch, ResolveError> {
     let (lookup, names) = vars.lookup_for(file);
-    let generator = RefCell::new(vars.generator());
+    let generator =
+        RefCell::new(seed.map_or_else(|| vars.generator(), |(s, now)| Generator::seeded(s, now)));
     let expand = |text: &str| {
         let tracker = vars.tracker(names.clone());
         let value = interpolate_tracked(text, &lookup, Some(&tracker), &generator)?;
