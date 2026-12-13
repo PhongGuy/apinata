@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::engine::Installer;
 use super::host::HostState;
+use super::mcp_call::{McpCallView, McpStage};
 use crate::assertion::Verdict;
 use crate::context::{VarContext, json_strings};
 use crate::env_overlay::{OverlayEntry, OverlayLayer};
@@ -69,6 +70,10 @@ fn dispatch(state: &HostState, op: &str, args: &str) -> String {
         Err(e) => return json!({ "e": format!("invalid arguments for {op}: {e}") }).to_string(),
     };
     let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
+    // A stage refusal is decided before any runner op writes `control`.
+    if let Some(refusal) = refused_in_stage(state, op) {
+        return json!({ "e": refusal }).to_string();
+    }
     let ctx = &state.ctx;
     let answer = match op {
         "cwd" => some(ctx.root().to_string_lossy().into_owned().into()),
@@ -113,6 +118,23 @@ fn dispatch(state: &HostState, op: &str, args: &str) -> String {
         },
     };
     answer.to_string()
+}
+
+/// Why runner op `op` cannot run in this MCP stage: before the session connects only a skip
+/// can be honoured, and after it closes the walk has already moved on.
+fn refused_in_stage(state: &HostState, op: &str) -> Option<String> {
+    if !matches!(op, "skipRequest" | "stopExecution" | "setNextRequest") {
+        return None;
+    }
+    match state.mcp().map(McpCallView::stage) {
+        Some(McpStage::Connect) if op != "skipRequest" => Some(format!(
+            "bru.runner.{op} is not available before the session connects"
+        )),
+        Some(McpStage::Session) => Some(format!(
+            "bru.runner.{op} is not available after the session closes"
+        )),
+        _ => None,
+    }
 }
 
 /// Replaces the send's visualization with `html`, or clears it for `None`; the last call wins.

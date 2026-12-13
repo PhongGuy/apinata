@@ -24,7 +24,7 @@ use crate::mcp::launch::LaunchConsent;
 use crate::mcp::outgoing::mcp_call;
 use crate::mcp::session::McpSession;
 use crate::mcp::target::{McpTarget, prepare_mcp};
-use crate::mcp::types::{McpError, McpOptions};
+use crate::mcp::types::{McpError, McpOptions, McpServerInfo};
 use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
@@ -36,7 +36,7 @@ use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
 use crate::script::grpc_call::{GrpcCallEnd, GrpcMessageAt};
 use crate::script::host::{Exchange, HostState};
-use crate::script::mcp_call::McpCallView;
+use crate::script::mcp_call::{McpCallRecord, McpCallView};
 use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
@@ -1824,12 +1824,26 @@ impl Walk {
                 }
                 result
             };
-            // A stop ends the session now, so a cancelled run's server dies before the report.
-            if self.stop.is_some()
-                && let Some(open) = slot.take()
-            {
-                open.close(result.outcome == Outcome::Cancelled || self.halted(cancel))
-                    .await;
+            // The item's session ends once the next member does not continue it or the run
+            // stops; a session that connected then runs after-close into this, its last row.
+            let ends = self.stop.is_some()
+                || !plan.requests.get(next).is_some_and(|(p, _, _, c)| {
+                    (slot.as_ref()).is_some_and(|s| c.is_some_and(|c| s.continues(p, c)))
+                });
+            if ends && let Some(open) = slot.take() {
+                let killed = result.outcome == Outcome::Cancelled || self.halted(cancel);
+                let with = McpClose {
+                    request,
+                    ctx,
+                    exec,
+                    opts,
+                    cancel,
+                };
+                if Box::pin(finish_mcp(open, killed, &mut result, with)).await {
+                    self.stop = Some(RunStop::Cancelled);
+                } else if self.stop.is_none() {
+                    self.stop = stop_after(&result, opts);
+                }
             }
             result.iteration = iteration;
             if let Some(sink) = &mut self.sink {
@@ -2275,11 +2289,16 @@ fn unstarted_hidden(
 
 /// The session one MCP item's calls share within a pass: the item, the last call run on it,
 /// the values its target hides, and the live session or the setup error its later calls report.
+/// A session that connected keeps what it greeted with and every call run on it, for after-close.
+/// A slot its before-connect script skipped is `skipped`, and its `setup` is never read.
 struct McpSlot {
     path: ItemPath,
     last: usize,
+    skipped: bool,
     hidden: Vec<String>,
     setup: Result<McpLive, RunError>,
+    facts: Option<(McpServerInfo, Vec<String>)>,
+    calls: Vec<McpCallRecord>,
 }
 
 /// A connected session and the names of the tools it listed.
@@ -2402,17 +2421,31 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                 opts,
                 cancel,
                 root,
+                &mut record,
+                nesting.clone(),
                 &mut started,
             ));
-            let Some((hidden, setup)) = setup.await else {
-                cancelled(&mut result);
-                break 'row;
+            let (skipped, hidden, setup) = match setup.await {
+                McpSetup::Cancelled => {
+                    cancelled(&mut result);
+                    break 'row;
+                }
+                McpSetup::Skipped(hidden) => {
+                    let message = "skipped before connect".to_owned();
+                    (true, hidden, Err(RunError::Refused { message }))
+                }
+                McpSetup::Ready(hidden, setup) => (false, hidden, setup),
             };
+            let facts = (setup.as_ref().ok())
+                .map(|live| (live.session.server_info().clone(), live.tools.clone()));
             *slot = Some(McpSlot {
                 path: path.clone(),
                 last: call,
+                skipped,
                 hidden,
                 setup,
+                facts,
+                calls: Vec::new(),
             });
         }
         let Some(open) = slot.as_mut() else {
@@ -2420,6 +2453,10 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         };
         open.last = call;
         extra.extend_from_slice(&open.hidden);
+        if open.skipped {
+            result.outcome = Outcome::Skipped;
+            break 'row;
+        }
         let live = match &open.setup {
             Ok(live) => live,
             Err(e) => {
@@ -2482,6 +2519,10 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                         nesting,
                     ))
                 });
+                // The call's phases run on a fresh host, which keeps what before-connect refused.
+                if let (Some(earlier), Some(state)) = (&record.state, &state) {
+                    state.adopt_refusals(earlier);
+                }
                 record.state.clone_from(&state);
                 let is_error = answer.is_error;
                 mcp_phases(
@@ -2506,8 +2547,112 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         extra,
     );
     summary.title = result.redact(&summary.title);
+    if let Some(open) = slot.as_mut().filter(|s| s.facts.is_some()) {
+        open.calls.push(McpCallRecord {
+            index: call,
+            title: summary.title.clone(),
+            tool: summary.tool.clone(),
+            is_error: summary.is_error,
+            response_time: summary.duration,
+            error: (result.error.as_ref()).map(|e| result.redact(&e.to_string())),
+        });
+    }
     result.mcp = Some(summary);
     result
+}
+
+/// What an MCP item's after-close script works from.
+struct McpClose<'a> {
+    request: &'a RequestFile,
+    ctx: &'a VarContext,
+    exec: &'a Arc<Executor>,
+    opts: &'a RunOptions,
+    cancel: &'a CancelHandle,
+}
+
+/// Closes `open`; when it connected, the run was not cancelled and scripts are on, runs
+/// after-close and merges it into `row`. True when a cancel stopped the script (row untouched).
+async fn finish_mcp(
+    mut open: McpSlot,
+    killed: bool,
+    row: &mut RequestResult,
+    with: McpClose<'_>,
+) -> bool {
+    let McpClose {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+    } = with;
+    let facts = open.facts.take();
+    let calls = std::mem::take(&mut open.calls);
+    let hidden = std::mem::take(&mut open.hidden);
+    open.close(killed).await;
+    let Some((info, tools)) = facts.filter(|_| !killed && opts.scripts.is_enabled()) else {
+        return false;
+    };
+    // The script's log items stage in their own hold, as a call's do in `send_mcp`.
+    let mut nesting = Nesting::top(opts);
+    let mut _hold_guard = None;
+    if nesting.hold.is_none()
+        && let Some(log) = exec.session_log()
+    {
+        let (hold, guard) = SendHold::open(log.clone());
+        nesting.hold = Some(hold);
+        _hold_guard = Some(guard);
+    }
+    let hold = nesting.hold.clone();
+    let view = McpCallView::session(&info, &tools, &calls, hidden);
+    let state = Arc::new(HostState::new(
+        ctx,
+        request,
+        Exchange::mcp(view),
+        opts.mode,
+        Arc::clone(exec),
+        opts.guard.clone(),
+        cancel.clone(),
+        nesting,
+    ));
+    let mut record = Record::default();
+    let phase = ScriptPhase::AfterClose;
+    if let PhaseEnd::Cancelled = record.run(&state, phase, &opts.scripts, cancel).await {
+        return true;
+    }
+    let before = row.console.len();
+    state.report_refusals(&mut row.script_refusals, &mut row.capability_refusals);
+    merge_after_close(row, record);
+    if let Some(hold) = &hold {
+        stage_console(hold, row, &row.console[before..]);
+    }
+    false
+}
+
+/// Joins after-close's output to the item's last row. Session tests only make a row worse: a
+/// failed test fails a passed row, and a throw errors a row that had no error.
+fn merge_after_close(row: &mut RequestResult, mut record: Record) {
+    let thrown = (record.tests.iter().find(|t| t.script_error)).and_then(|t| match &t.verdict {
+        Verdict::Fail { detail, .. } => detail.clone(),
+        _ => None,
+    });
+    let failed = (record.tests.iter()).any(|t| matches!(t.verdict, Verdict::Fail { .. }));
+    match thrown {
+        Some(message)
+            if row.error.is_none() && matches!(row.outcome, Outcome::Passed | Outcome::Failed) =>
+        {
+            row.outcome = Outcome::Errored;
+            row.error = Some(RunError::Script {
+                phase: ScriptPhase::AfterClose,
+                message,
+            });
+        }
+        _ if failed && row.outcome == Outcome::Passed => row.outcome = Outcome::Failed,
+        _ => {}
+    }
+    row.console.extend(record.console());
+    row.tests.append(&mut record.tests);
+    row.log_values.extend_from_slice(&record.sensitive);
+    row.script_sensitive.append(&mut record.sensitive);
 }
 
 /// Runs a returned call's after-response and tests phases, both able to read its assertions,
@@ -2536,25 +2681,88 @@ async fn mcp_phases(
     result.outcome = mcp_checks::decide(is_error, &result.assertions, &record.tests);
 }
 
-/// Resolves, consents to and connects an MCP item's session for a run, returning the values
-/// its target hides and the live session or the error each of its calls reports; `None` when
-/// the run was cancelled, leaving nothing open.
+/// How setting up an MCP item's session for a run ended.
+enum McpSetup {
+    /// The run was cancelled; nothing is open and the row is cancelled.
+    Cancelled,
+    /// Before-connect skipped the item, hiding these values; every row is skipped.
+    Skipped(Vec<String>),
+    /// The values the target hides, and the live session or the error each call reports.
+    Ready(Vec<String>, Result<McpLive, RunError>),
+}
+
+/// Runs an MCP item's before-connect script into `record`, then resolves, consents to and
+/// connects its session for a run. What the script read is hidden by the target from then on.
+#[allow(clippy::too_many_arguments)]
 async fn setup_mcp(
     request: &RequestFile,
     ctx: &VarContext,
-    exec: &Executor,
+    exec: &Arc<Executor>,
     opts: &RunOptions,
     cancel: &CancelHandle,
     root: &Path,
+    record: &mut Record,
+    nesting: Nesting,
     started: &mut (dyn FnMut(Weak<McpSession>) + Send),
-) -> Option<(Vec<String>, Result<McpLive, RunError>)> {
-    let target = match prepare_mcp(request, ctx, root) {
+) -> McpSetup {
+    // The script runs before anything resolves, so a variable it sets shapes the target.
+    let mut read = Vec::new();
+    if opts.scripts.is_enabled() {
+        let state = Arc::new(HostState::new(
+            ctx,
+            request,
+            Exchange::mcp(McpCallView::connect()),
+            opts.mode,
+            Arc::clone(exec),
+            opts.guard.clone(),
+            cancel.clone(),
+            nesting,
+        ));
+        record.state = Some(Arc::clone(&state));
+        let phase = ScriptPhase::BeforeConnect;
+        let end = record.run(&state, phase, &opts.scripts, cancel).await;
+        read = lock_sensitive(&state);
+        match end {
+            PhaseEnd::Ran => {}
+            PhaseEnd::Failed(message) => {
+                return McpSetup::Ready(read, Err(RunError::Script { phase, message }));
+            }
+            PhaseEnd::Cancelled => return McpSetup::Cancelled,
+        }
+        // A skip ends the item unconnected and drops any jump it set.
+        if opts.mode != ExecutionMode::Standalone {
+            let mut control = state.control.lock().unwrap_or_else(PoisonError::into_inner);
+            if control.skip {
+                control.next = None;
+                return McpSetup::Skipped(read);
+            }
+        }
+    }
+    // The token is fetched after the script, so credentials it set are used, and before the
+    // target resolves, so the target carries and hides it. Boxed as in `start_grpc`.
+    if request.mcp_transport() == Some(McpTransport::Http) {
+        let fetch = Box::pin(exec.prepare_auth(request, ctx, opts.authorize_options(), cancel));
+        if let Err(e) = fetch.await {
+            if cancel.is_cancelled() {
+                return McpSetup::Cancelled;
+            }
+            let error = match e {
+                OAuth2Error::Resolve(e) => {
+                    RunError::Resolve(e.with_hint(|n| ctx.undefined_hint(request, n)))
+                }
+                e => RunError::OAuth2(e),
+            };
+            return McpSetup::Ready(read, Err(error));
+        }
+    }
+    let mut target = match prepare_mcp(request, ctx, root) {
         Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
-        Err(e) => return Some((Vec::new(), Err(RunError::Resolve(e)))),
+        Err(e) => return McpSetup::Ready(read, Err(RunError::Resolve(e))),
     };
+    target.add_hidden(&read);
     let hidden = target.hidden_values();
     if let Some(message) = opts.mcp_guard.as_ref().and_then(|guard| guard(&target)) {
-        return Some((hidden, Err(RunError::Refused { message })));
+        return McpSetup::Ready(hidden, Err(RunError::Refused { message }));
     }
     // Without a consent the connect refuses a stdio target before anything spawns.
     let mut options = McpOptions::new();
@@ -2563,12 +2771,11 @@ async fn setup_mcp(
     {
         options = options.consent(consent);
     }
-    let session = match cancel
-        .run(Box::pin(exec.connect_mcp(&target, options)))
-        .await?
-    {
-        Ok(session) => Arc::new(session),
-        Err(e) => return Some((hidden, Err(mcp_error(&e)))),
+    let connect = cancel.run(Box::pin(exec.connect_mcp(&target, options)));
+    let session = match connect.await {
+        None => return McpSetup::Cancelled,
+        Some(Ok(session)) => Arc::new(session),
+        Some(Err(e)) => return McpSetup::Ready(hidden, Err(mcp_error(&e))),
     };
     // A launched child can outlive the run, so the app gets a handle that cannot keep it alive.
     if target.launch().is_some() {
@@ -2579,12 +2786,12 @@ async fn setup_mcp(
             session,
             tools: Vec::new(),
         };
-        return Some((hidden, Ok(live)));
+        return McpSetup::Ready(hidden, Ok(live));
     }
     let setup = match cancel.run(Box::pin(session.list_tools())).await {
         None => {
             session.kill();
-            return None;
+            return McpSetup::Cancelled;
         }
         Some(Ok(tools)) => Ok(McpLive {
             session,
@@ -2596,7 +2803,7 @@ async fn setup_mcp(
             Err(mcp_error(&e))
         }
     };
-    Some((hidden, setup))
+    McpSetup::Ready(hidden, setup)
 }
 
 /// What one gRPC send works from.
@@ -3254,21 +3461,27 @@ fn settle(
     // Console lines are collected at the send's end, so they all carry one time. The values
     // scripts read join the hold before its guard drops, so every staged item loses them too.
     if let Some(hold) = hold {
-        let at = SystemTime::now();
-        let r = Redactor::new(&result.log_values);
-        for line in &result.console {
-            let line = ConsoleLine::capture(
-                at,
-                &result.name,
-                Some(line.phase),
-                line.level,
-                &line.text,
-                &r,
-            );
-            hold.stage(Logged::Console(Arc::new(line)));
-        }
-        hold.learn(result.script_sensitive_values());
+        stage_console(hold, result, &result.console);
     }
+}
+
+/// Stages `lines` of `result` on `hold`, all at one time and masked by what `result` hides,
+/// and teaches the hold the values its scripts read.
+fn stage_console(hold: &SendHold, result: &RequestResult, lines: &[ConsoleEntry]) {
+    let at = SystemTime::now();
+    let r = Redactor::new(&result.log_values);
+    for line in lines {
+        let line = ConsoleLine::capture(
+            at,
+            &result.name,
+            Some(line.phase),
+            line.level,
+            &line.text,
+            &r,
+        );
+        hold.stage(Logged::Console(Arc::new(line)));
+    }
+    hold.learn(result.script_sensitive_values());
 }
 
 /// The steps of [`send_one`], leaving the outcome, error, response and assertions in `result`.

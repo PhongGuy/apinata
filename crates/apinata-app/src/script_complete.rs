@@ -1,7 +1,7 @@
 //! Member completion for the script editors: after `bru.`, `req.` or `res.` the menu offers
 //! what the script runtime implements, one level deep; MCP scripts also walk `bru.mcp`.
 
-use apinata_core::MCP_SCRIPT_MEMBERS;
+use apinata_core::{ScriptPhase, mcp_script_members};
 use gpui_kit::component::input::CompletionProvider;
 use gpui_kit::component::{Rope, RopeExt as _};
 use gpui_kit::{App, Result, Task, Window};
@@ -59,7 +59,8 @@ pub fn items(text: &Rope, offset: usize) -> Vec<CompletionItem> {
 
 /// `items` for `flavor`: Request is `items` unchanged. Mcp offers after `bru.` every `BRU`
 /// member but `runRequest`, plus `mcp`; after a dotted path that is a key of
-/// `MCP_SCRIPT_MEMBERS` (starting at an identifier boundary), that key's members; nothing else.
+/// the after-response member table (starting at an identifier boundary), that key's members;
+/// nothing else.
 pub fn items_for(text: &Rope, offset: usize, flavor: ScriptFlavor) -> Vec<CompletionItem> {
     // Only the cursor's line matters, so copy just that line up to the cursor.
     let point = text.offset_to_point(offset.min(text.len()));
@@ -110,7 +111,7 @@ fn mcp_members(path: &str) -> Vec<&'static str> {
         members.push("mcp");
         return members;
     }
-    MCP_SCRIPT_MEMBERS
+    mcp_script_members(ScriptPhase::PostResponse)
         .iter()
         .find(|(key, _)| *key == path)
         .map_or_else(Vec::new, |(_, members)| members.to_vec())

@@ -358,7 +358,8 @@ pub(crate) fn plan(
 /// whole run before anything is sent. A request that fails to resolve is left for the run to
 /// report, unless it has a `Host` header. A capture can still change a header mid-run, so each
 /// request is checked again as it is sent (see [`host_guard`]); `scripted` requests, whose
-/// pre-request script may set headers, are left to that check alone. The plan runs `degree` at a
+/// pre-request script (or, for an MCP item, before-connect script) may set headers, are left
+/// to that check alone. The plan runs `degree` at a
 /// time, as [`parallel`] shapes it with `scripts`. The redactor comes back on success and failure
 /// alike.
 #[allow(clippy::too_many_arguments)] // one selection, its run shape and the pre-run state
@@ -402,14 +403,18 @@ pub(crate) fn prepare(
         } else if file.kind() == RequestKind::Mcp {
             // An MCP item is judged by its connect target, as `mcp_guard` judges it again at
             // connect; one that fails to resolve is left for the run unless it has a Host header.
+            // A before-connect script may change the target, so a scripted item is left to connect.
             match prepare_mcp(file, &ctx, c.root()) {
                 Ok(target) => {
                     redactor.merge(&mcp_values(&target));
+                    let checked = !scripted.contains(item);
                     target
                         .request()
                         .and_then(send::fronted)
+                        .filter(|_| checked)
                         .map(|host| format!("the Host header `{host}` differs from the URL's host"))
                 }
+                Err(_) if scripted.contains(item) => None,
                 Err(_) if has_host_header(c, item, file) => {
                     Some("the Host header could not be checked before the run".to_owned())
                 }

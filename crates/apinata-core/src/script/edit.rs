@@ -4,10 +4,12 @@ use super::ScriptPhase;
 use crate::js::script_code;
 use yaml_serde::{Mapping, Value};
 
-const PHASES: [ScriptPhase; 3] = [
+const PHASES: [ScriptPhase; 5] = [
+    ScriptPhase::BeforeConnect,
     ScriptPhase::PreRequest,
     ScriptPhase::PostResponse,
     ScriptPhase::Tests,
+    ScriptPhase::AfterClose,
 ];
 
 fn entry_type(item: &Value) -> Option<&str> {

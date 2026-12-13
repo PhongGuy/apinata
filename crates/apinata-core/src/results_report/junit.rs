@@ -141,13 +141,15 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
         };
         suite.cases.push(verdict_case(name, a.verdict, &message));
     }
-    // Script tests follow run order: the before hook, the after-call hook, tests, then
-    // post-response; a stable sort keeps file order within each phase.
+    // Script tests follow run order: the before hooks, the after-call hook, tests,
+    // post-response, then an MCP session's after-close; a stable sort keeps file order
+    // within each phase.
     let mut tests: Vec<_> = r.tests.iter().collect();
     tests.sort_by_key(|t| match t.phase {
-        "pre-request" | "before-call-start" => 0,
+        "pre-request" | "before-call-start" | "before-connect" => 0,
         "after-call-end" => 1,
         "tests" => 2,
+        "after-close" => 4,
         _ => 3,
     });
     for t in tests {

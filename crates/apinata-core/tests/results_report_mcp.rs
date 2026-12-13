@@ -2,7 +2,7 @@
 
 use apinata_core::{
     CancelHandle, ContextOptions, ExecOptions, ItemPath, McpPlan, Outcome, PlanOptions,
-    RequestResult, ResultsReport, RunOptions,
+    RequestResult, ResultsReport, RunOptions, ScriptOptions,
 };
 use serde_json::{Value, json};
 
@@ -148,4 +148,20 @@ async fn an_is_error_a_check_decided_adds_no_case() {
     let xml = report.to_junit(TS, "h", false);
     assert!(!xml.contains("[mcp isError]"), "{xml}");
     assert_eq!(report.exit_code(), 0);
+}
+
+#[tokio::test]
+async fn junit_lists_session_tests_first_and_last() {
+    let top = "runtime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"test('a', () => {})\"\n    - type: after-response\n      code: \"test('d', () => {})\"\n    - type: tests\n      code: \"test('c', () => {})\"\n    - type: mcp:after-close\n      code: \"test('e', () => {})\"\n";
+    let on = RunOptions::new().scripts(ScriptOptions::new().enabled(true));
+    let report = report_of(&[("sum", "add", r#"{"a": 1, "b": 2}"#)], top, on).await;
+    let xml = report.to_junit(TS, "host", false);
+    let at = |name: &str| {
+        xml.find(&format!(r#"<testcase name="{name}""#))
+            .unwrap_or_else(|| panic!("{name}: {xml}"))
+    };
+    assert!(
+        at("a") < at("c") && at("c") < at("d") && at("d") < at("e"),
+        "{xml}"
+    );
 }
