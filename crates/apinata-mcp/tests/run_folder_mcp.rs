@@ -423,3 +423,61 @@ async fn a_parallel_run_fetches_no_token_for_a_skipped_mcp_item() {
     let fetched = provider.received_requests().await.expect("recorded");
     assert!(fetched.is_empty(), "a token was fetched: {fetched:?}");
 }
+
+const CONNECT: &str = "bru.setVar('picked', 1)";
+
+/// `runtime.scripts` with one before-connect entry holding `code`, double-quoted.
+fn before_connect(code: &str) -> String {
+    format!("runtime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"{code}\"\n")
+}
+
+#[tokio::test]
+async fn a_scripted_items_host_header_is_judged_at_connect_not_before_the_run() {
+    let s = mcp_server(McpScript::default()).await;
+    let under = "  headers:\n    - name: Host\n      value: other.test\n";
+    let m = mcp_item("m", 1, &s.url, under, &[SUM], &before_connect(CONNECT));
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    server.approve_scripts(&[CONNECT]);
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    assert_eq!(rows(&r)[0]["outcome"], "errored", "{r}");
+    assert_eq!(
+        rows(&r)[0]["error"],
+        "the Host header differs from the URL's host; nothing was sent"
+    );
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}
+
+#[tokio::test]
+async fn a_scripted_items_token_is_fetched_at_setup_with_what_the_script_set() {
+    let s = mcp_server(McpScript::default()).await;
+    let provider = MockServer::start().await;
+    let body = json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&provider)
+        .await;
+    let root = format!(
+        "{ROOT}request:\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{{{{tokenUrl}}}}\"\n    credentials:\n      clientId: app\n      clientSecret: cs-1\n    scope: read\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
+    );
+    let code = format!("bru.setVar('tokenUrl', '{}/token')", provider.uri());
+    let top = format!(
+        "{}  assertions:\n    - expression: res.body.content[0].text\n      operator: eq\n      value: \"Bearer {TOKEN}\"\n",
+        before_connect(&code)
+    );
+    let m = mcp_item(
+        "m",
+        1,
+        &s.url,
+        "  auth: inherit\n",
+        &[("who", "whoami", "")],
+        &top,
+    );
+    let server = TestServer::start(&[("opencollection.yml", &root), ("m.yml", &m)]).await;
+    server.approve_scripts(&[&code]);
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    assert_eq!(rows(&r)[0]["outcome"], "passed", "{r}");
+    assert!(!r.to_string().contains(TOKEN), "{r}");
+    let fetched = provider.received_requests().await.expect("recorded");
+    assert_eq!(fetched.len(), 1);
+}

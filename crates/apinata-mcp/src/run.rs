@@ -402,14 +402,18 @@ pub(crate) fn prepare(
         } else if file.kind() == RequestKind::Mcp {
             // An MCP item is judged by its connect target, as `mcp_guard` judges it again at
             // connect; one that fails to resolve is left for the run unless it has a Host header.
+            // A before-connect script may change the target, so a scripted item is left to connect.
             match prepare_mcp(file, &ctx, c.root()) {
                 Ok(target) => {
                     redactor.merge(&mcp_values(&target));
+                    let checked = !scripted.contains(item);
                     target
                         .request()
                         .and_then(send::fronted)
+                        .filter(|_| checked)
                         .map(|host| format!("the Host header `{host}` differs from the URL's host"))
                 }
+                Err(_) if scripted.contains(item) => None,
                 Err(_) if has_host_header(c, item, file) => {
                     Some("the Host header could not be checked before the run".to_owned())
                 }
