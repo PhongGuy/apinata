@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use apinata_core::{
     ItemPath, LaunchConsent, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions,
     McpPrompt, McpResource, McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret,
-    derived_secrets, replace_secrets,
+    RequestResult, derived_secrets, replace_secrets,
 };
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 
@@ -140,6 +140,17 @@ struct Connected {
     hidden: Vec<String>,
 }
 
+/// A tool call's after-call script, tests and assertions, judged once the call answered.
+#[derive(Clone)]
+pub struct McpChecks {
+    /// The judged run row: script output, tests and assertions.
+    pub result: Arc<RequestResult>,
+    /// Whether the gate turned scripts on for this call.
+    pub scripts_ran: bool,
+    /// Whether the call had an after-call or tests text for the gate.
+    pub had_scripts: bool,
+}
+
 /// One tab's session and its log. Dropping the model drops its session.
 pub struct McpModel {
     workspace: Entity<Workspace>,
@@ -168,6 +179,8 @@ pub struct McpModel {
     /// The request in flight and what it is about, so only its own button reads as busy.
     calling: Option<(McpSubject, Task<()>)>,
     last_call: Option<McpCallOutcome>,
+    /// The last call's checks, replaced and cleared together with `last_call`.
+    last_checks: Option<McpChecks>,
     /// The window holding the open consent question, closed when the attempt is dropped.
     asking: Option<(AnyWindowHandle, Question)>,
     notice: Option<String>,
@@ -203,6 +216,7 @@ impl McpModel {
             prompt_drafts: HashMap::new(),
             calling: None,
             last_call: None,
+            last_checks: None,
             asking: None,
             notice: None,
             released: None,
@@ -356,6 +370,11 @@ impl McpModel {
         self.last_call.as_ref()
     }
 
+    /// The checks the last call ran, when it was a tool call that reached them.
+    pub fn last_checks(&self) -> Option<&McpChecks> {
+        self.last_checks.as_ref()
+    }
+
     /// Calls the selected tool with its draft; false, doing nothing, unless Open with a
     /// listed tool selected and no call in flight.
     pub fn call(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) -> bool {
@@ -420,10 +439,10 @@ impl McpModel {
                 text,
                 hidden,
             };
-            let Some(outcome) = run_call(&this, call, cx).await else {
+            let Some((outcome, checks)) = run_call(&this, call, cx).await else {
                 return;
             };
-            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, checks, cx));
         });
         self.calling = Some((subject, task));
         cx.notify();
@@ -462,7 +481,7 @@ impl McpModel {
                 Ok(Err(e)) => failed_outcome(subject, &e.to_string(), &secrets),
                 Err(e) => failed_outcome(subject, &e.to_string(), &secrets),
             };
-            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, None, cx));
         });
         self.calling = Some((busy, task));
         cx.notify();
@@ -498,7 +517,12 @@ impl McpModel {
         let attempt = self.attempt;
         if let Some(message) = missing {
             let subject = McpSubject::Prompt(name);
-            self.finish_call(attempt, McpCallOutcome::Failed { subject, message }, cx);
+            self.finish_call(
+                attempt,
+                McpCallOutcome::Failed { subject, message },
+                None,
+                cx,
+            );
             return true;
         }
         let busy = McpSubject::Prompt(name.clone());
@@ -514,15 +538,21 @@ impl McpModel {
             let Some(outcome) = run_prompt(&this, job, cx).await else {
                 return;
             };
-            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, cx));
+            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, None, cx));
         });
         self.calling = Some((busy, task));
         cx.notify();
         true
     }
 
-    /// Records a call's outcome unless the attempt it ran on has since been replaced.
-    fn finish_call(&mut self, attempt: u64, outcome: McpCallOutcome, cx: &mut Context<Self>) {
+    /// Records a call's outcome and checks unless the attempt it ran on has since been replaced.
+    fn finish_call(
+        &mut self,
+        attempt: u64,
+        outcome: McpCallOutcome,
+        checks: Option<McpChecks>,
+        cx: &mut Context<Self>,
+    ) {
         if attempt != self.attempt {
             return;
         }
@@ -531,6 +561,9 @@ impl McpModel {
             task.detach();
         }
         self.last_call = Some(outcome);
+        self.last_checks = checks;
+        // An after-call script may have changed cookies through `bru.sendRequest`.
+        executor::jar_changed(cx);
         cx.notify();
     }
 
@@ -553,6 +586,7 @@ impl McpModel {
         self.hidden.clear();
         self.notice = None;
         self.last_call = None;
+        self.last_checks = None;
         self.log.restart();
         self.phase = McpPhase::Connecting;
         self.root = Some(root.to_path_buf());
@@ -1058,7 +1092,7 @@ async fn run_call(
     this: &WeakEntity<McpModel>,
     job: CallJob,
     cx: &mut AsyncApp,
-) -> Option<McpCallOutcome> {
+) -> Option<(McpCallOutcome, Option<McpChecks>)> {
     let CallJob {
         root,
         item,
@@ -1069,7 +1103,7 @@ async fn run_call(
     } = job;
     let subject = McpSubject::Tool(tool.clone());
     let failed = |message: String, secrets: &[NamedSecret]| {
-        failed_outcome(subject.clone(), &message, secrets)
+        (failed_outcome(subject.clone(), &message, secrets), None)
     };
     let (file, context) = match resolve(this, &root, item, cx).await? {
         Ok(resolved) => resolved,
@@ -1084,11 +1118,14 @@ async fn run_call(
     let work =
         cx.update(|cx| tokio_bridge::spawn(cx, async move { session.call(&outgoing).await }));
     Some(match work.await {
-        Ok(Ok(result)) => McpCallOutcome::Done {
-            subject: subject.clone(),
-            is_error: result.is_error,
-            blocks: result_blocks(&result, &secrets),
-        },
+        Ok(Ok(result)) => {
+            let outcome = McpCallOutcome::Done {
+                subject: subject.clone(),
+                is_error: result.is_error,
+                blocks: result_blocks(&result, &secrets),
+            };
+            (outcome, None)
+        }
         Ok(Err(e)) => failed(e.to_string(), &secrets),
         Err(e) => failed(e.to_string(), &secrets),
     })

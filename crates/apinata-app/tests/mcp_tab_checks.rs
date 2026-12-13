@@ -1,16 +1,21 @@
 //! An MCP tab's tool call runs its after-call script, tests and assertions behind the gate.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::mcp_connect::{connect as connect_http, live, wait_open as wait_http};
+use crate::mcp_launch_connect::{Local, open_always};
 use crate::support::*;
 
+use apinata_app::mcp_model::{McpCallOutcome, McpChecks, McpListing, McpModel, McpSubject};
+use apinata_app::mcp_result::ResultBlock;
 use apinata_app::script_gate::{Prepared, call_texts, prepare_texts};
 use apinata_core::{
-    ContextOptions, ItemPath, RequestFile, ScriptPhase, ScriptText, ScriptTextKind, VarContext,
+    ContextOptions, ItemPath, McpEventKind, RequestFile, ScriptPhase, ScriptText, ScriptTextKind,
+    VarContext,
 };
-use gpui_kit::TestAppContext;
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
 /// A top-level `runtime.scripts` block holding each (type, code).
 pub(crate) fn scripts(items: &[(&str, &str)]) -> String {
@@ -91,4 +96,107 @@ fn an_undecided_collection_asks_only_when_the_call_has_a_text(cx: &mut TestAppCo
     assert_eq!(gated(cx, s.root.clone(), after), None);
     let none = offered(&scripts(&[("mcp:before-connect", "console.log('b')")]));
     assert_eq!(gated(cx, s.root.clone(), none), Some(true));
+}
+
+/// The checks kept once the call in flight ends.
+pub(crate) fn judged(cx: &mut TestAppContext, model: &Entity<McpModel>) -> Option<McpChecks> {
+    wait_real(cx, |cx| {
+        model.read_with(cx, |m, _| m.last_call().is_some() && !m.is_calling())
+    });
+    model.read_with(cx, |m, _| m.last_checks().cloned())
+}
+
+pub(crate) const ADD: &str = r#"{"a": 2, "b": 3}"#;
+
+/// The stdio fixture item with a saved call "Sum" adding 2 and 3, then `top`.
+pub(crate) fn checked_item(marker: &Path, top: &str) -> String {
+    let args = serde_json::to_string(ADD).unwrap();
+    let calls = format!(
+        "  calls:\n    - title: Sum\n      selected: false\n      tool: add\n      arguments: {args}\n"
+    );
+    let item = stdio_item(marker, &[]).replacen("\nsettings:", &format!("{calls}\nsettings:"), 1);
+    format!("{item}{top}")
+}
+
+fn local_with(cx: &mut TestAppContext, top: &str, allowed: bool) -> Local {
+    http_ready(cx);
+    let spot = tempfile::tempdir().unwrap();
+    let item = checked_item(&spot.path().join("pid"), top);
+    let col = write_tree(&[("opencollection.yml", ROOT), ("local.yml", &item)]);
+    let root = col.path().to_path_buf();
+    let s = started_with(cx, &col, |p| {
+        if allowed {
+            allow_scripts(p, &root);
+        }
+    });
+    let ws = s.ws.clone();
+    let model = cx.new(|_| McpModel::new(ws));
+    let l = Local {
+        spot,
+        _col: col,
+        s,
+        model,
+    };
+    open_always(cx, &l);
+    l
+}
+
+fn tool_calls(cx: &mut TestAppContext, model: &Entity<McpModel>) -> usize {
+    let call = McpEventKind::Sent {
+        method: Some("tools/call".into()),
+    };
+    model.read_with(cx, |m, _| {
+        m.log().events().filter(|e| e.kind == call).count()
+    })
+}
+
+#[gpui_kit::test]
+fn a_read_keeps_no_checks_and_a_connect_starts_with_none(cx: &mut TestAppContext) {
+    let l = live(cx);
+    connect_http(cx, &l);
+    assert!(
+        l.model.read_with(cx, |m, _| m.last_checks().is_none()),
+        "a connect starts clean"
+    );
+    wait_http(cx, &l);
+    wait_real(cx, |cx| {
+        l.model
+            .read_with(cx, |m, _| matches!(m.resources(), McpListing::Listed(_)))
+    });
+    l.model
+        .update(cx, |m, cx| m.select_resource("file:///readme.md", cx));
+    assert!(l.model.update(cx, |m, cx| m.read_resource(cx)));
+    assert!(judged(cx, &l.model).is_none(), "a read keeps no checks");
+    let subject = l.model.read_with(cx, |m, _| match m.last_call() {
+        Some(McpCallOutcome::Done { subject, .. }) => Some(subject.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        subject,
+        Some(McpSubject::Resource("file:///readme.md".into()))
+    );
+}
+
+#[gpui_kit::test]
+fn a_stdio_tool_call_still_answers(cx: &mut TestAppContext) {
+    let l = local_with(cx, "", true);
+    let root = l.s.root.clone();
+    assert!(l.model.update(cx, |m, cx| {
+        m.select_tool("add", cx);
+        m.set_args("add", ADD.to_owned(), cx);
+        m.call(&root, ip("local.yml"), cx)
+    }));
+    judged(cx, &l.model);
+    let blocks = l.model.read_with(cx, |m, _| match m.last_call() {
+        Some(McpCallOutcome::Done { blocks, .. }) => blocks.clone(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        blocks,
+        [ResultBlock {
+            label: "Text".into(),
+            body: "5".into()
+        }]
+    );
+    assert_eq!(tool_calls(cx, &l.model), 1);
 }
