@@ -24,7 +24,8 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::script_approve::SavedScript;
-use crate::script_complete::{ScriptCompletions, ScriptFlavor};
+use crate::script_complete::ScriptCompletions;
+pub use crate::script_complete::ScriptFlavor;
 use crate::section::SectionEdit;
 use crate::snapshot::ScriptCode;
 use crate::style::{self, SPACE_1, SPACE_2, SPACE_3};
@@ -50,6 +51,7 @@ struct PhaseEditor {
 /// Edits the scripts of some phases; each change goes out as [`Edit::Script`] for its phase.
 pub struct ScriptSection {
     id: &'static str,
+    flavor: ScriptFlavor,
     editors: Vec<PhaseEditor>,
     // The index of the editor last chosen, whose side is on show, and whether a load or `show`
     // has set it, after which a load keeps it.
@@ -81,16 +83,21 @@ pub fn snippet_tooltip(snippet: &Snippet) -> String {
     snippet.code.to_string()
 }
 
-/// The snippets offered in `phase`, in table order.
-fn snippets_for(phase: ScriptPhase) -> impl Iterator<Item = &'static Snippet> {
+/// The snippets offered in `phase`, in table order; an MCP section offers none, since every
+/// snippet reads an HTTP response.
+fn snippets_for(
+    phase: ScriptPhase,
+    flavor: ScriptFlavor,
+) -> impl Iterator<Item = &'static Snippet> {
     let slot = match phase {
         ScriptPhase::PreRequest => SnippetPhase::PreRequest,
         ScriptPhase::PostResponse => SnippetPhase::PostResponse,
         _ => SnippetPhase::Tests,
     };
+    let offered = flavor == ScriptFlavor::Request;
     script_snippets()
         .iter()
-        .filter(move |s| s.phases.contains(&slot))
+        .filter(move |s| offered && s.phases.contains(&slot))
 }
 
 /// The one button every snippet row builds, styled as the app's other secondary buttons; a
@@ -273,8 +280,9 @@ fn error_banner(note: &ScriptErrorNote, this: Entity<ScriptSection>, cx: &App) -
         })
 }
 
-fn label(phase: ScriptPhase) -> &'static str {
+fn label(phase: ScriptPhase, flavor: ScriptFlavor) -> &'static str {
     match phase {
+        ScriptPhase::PostResponse if flavor == ScriptFlavor::Mcp => "After call",
         ScriptPhase::PreRequest => "Pre-request",
         ScriptPhase::PostResponse => "Post-response",
         _ => "Tests",
@@ -282,10 +290,14 @@ fn label(phase: ScriptPhase) -> &'static str {
 }
 
 // The muted hint an empty editor shows: when its script runs.
-fn hint(phase: ScriptPhase) -> &'static str {
-    match phase {
-        ScriptPhase::PreRequest => "Runs before the request is sent.",
-        ScriptPhase::PostResponse => "Runs after the response arrives.",
+fn hint(phase: ScriptPhase, flavor: ScriptFlavor) -> &'static str {
+    match (phase, flavor) {
+        (ScriptPhase::PostResponse, ScriptFlavor::Mcp) => {
+            "Runs after each saved call in a collection run."
+        }
+        (ScriptPhase::Tests, ScriptFlavor::Mcp) => "Add tests to check each saved call.",
+        (ScriptPhase::PreRequest, _) => "Runs before the request is sent.",
+        (ScriptPhase::PostResponse, _) => "Runs after the response arrives.",
         _ => "Add tests to check the response.",
     }
 }
@@ -297,6 +309,17 @@ impl ScriptSection {
     /// [Tests] alone, else `script-section`; each editor sits in `script-<phase>` with id
     /// `script-<phase>-code`, as in `script-tests-code`.
     pub fn new(phases: &[ScriptPhase], window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_flavor(phases, ScriptFlavor::Request, window, cx)
+    }
+
+    /// [`ScriptSection::new`] for `flavor`: an MCP section heads the post-response editor
+    /// "After call", hints at the collection run, offers no snippets and completes `bru.mcp`.
+    pub fn with_flavor(
+        phases: &[ScriptPhase],
+        flavor: ScriptFlavor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut editors = Vec::new();
         let mut subs = Vec::new();
         let default_wrap = crate::settings::wrap_editors(cx);
@@ -316,12 +339,11 @@ impl ScriptSection {
             let code = cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language("javascript")
-                    .placeholder(hint(phase))
+                    .placeholder(hint(phase, flavor))
                     .soft_wrap(default_wrap)
             });
             code.update(cx, |s, _| {
-                s.lsp_mut().completion_provider =
-                    Some(Rc::new(ScriptCompletions(ScriptFlavor::Request)))
+                s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions(flavor)))
             });
             subs.extend(ui::follow_line_numbers(&code, window, cx));
             subs.push(
@@ -359,6 +381,7 @@ impl ScriptSection {
         };
         ScriptSection {
             id,
+            flavor,
             editors,
             shown: 0,
             picked: false,
@@ -546,6 +569,16 @@ impl ScriptSection {
         }
     }
 
+    /// Which kind of item this section edits scripts for.
+    pub fn flavor(&self) -> ScriptFlavor {
+        self.flavor
+    }
+
+    /// The heading a stacked `phase` editor shows.
+    pub fn label(&self, phase: ScriptPhase) -> &'static str {
+        label(phase, self.flavor)
+    }
+
     /// The side on show under the switch; `None` for a section on one side, which has no switch.
     pub fn shown(&self) -> Option<ScriptPhase> {
         (self.sides().len() > 1).then(|| self.shown_side())
@@ -679,7 +712,12 @@ impl ScriptSection {
                     .line_height(relative(style::TAB_LINE_HEIGHT))
                     .gap(SPACE_1)
                     .items_center()
-                    .child(div().id(("script-tab", ix)).test_support().child(label(on)))
+                    .child(
+                        div()
+                            .id(("script-tab", ix))
+                            .test_support()
+                            .child(label(on, self.flavor)),
+                    )
                     .when(has_script, |d| {
                         d.child(ui::content_dot(("script-dot", ix), "Has a script").test_support())
                     }),
@@ -732,7 +770,7 @@ impl Render for ScriptSection {
                             div()
                                 .text_size(style::TEXT_SMALL)
                                 .text_color(cx.theme().muted_foreground)
-                                .child(label(e.phase)),
+                                .child(self.label(e.phase)),
                         )
                     })
                     // Like Body's mode row: the snippet buttons, then Wrap at the row's end.
@@ -751,7 +789,7 @@ impl Render for ScriptSection {
                                     .flex_wrap()
                                     .gap(SPACE_1)
                                     .children(
-                                        snippets_for(e.phase)
+                                        snippets_for(e.phase, self.flavor)
                                             .map(|s| snippet_button(s, e.phase, this.clone(), cx)),
                                     ),
                             )
