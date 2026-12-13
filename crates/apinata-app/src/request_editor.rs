@@ -697,7 +697,12 @@ impl RequestEditor {
         });
         let mcp_script = cx.new(|cx| {
             ScriptSection::with_flavor(
-                &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+                &[
+                    ScriptPhase::BeforeConnect,
+                    ScriptPhase::PostResponse,
+                    ScriptPhase::Tests,
+                    ScriptPhase::AfterClose,
+                ],
                 ScriptFlavor::Mcp,
                 window,
                 cx,

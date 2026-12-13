@@ -4,6 +4,7 @@ use crate::support::*;
 
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_core::{ScriptPhase, ScriptTrust, script_hash};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use tempfile::TempDir;
 
@@ -183,4 +184,95 @@ fn the_view_carries_both_session_scripts(cx: &mut TestAppContext) {
     assert_eq!(view.scripts.before_connect, "connect()");
     assert_eq!(view.scripts.after_close, "close()");
     assert_eq!(view.scripts.post_response, "");
+}
+
+#[gpui_kit::test]
+fn each_session_script_types_saves_undoes_and_reloads(cx: &mut TestAppContext) {
+    init(cx);
+    let col = write_tree(&[("opencollection.yml", ROOT), ("m.yml", &mcp_with(""))]);
+    let wd = watched(cx, &col);
+    let (win, e) = editor_for(cx, &wd.ws, &wd.root, "m.yml", false);
+    e.update(cx, |e, cx| e.show(Section::Script, cx));
+    frame(cx, win);
+    let file = col.path().join("m.yml");
+    let read = || std::fs::read_to_string(&file).unwrap_or_default();
+    let keys = |cx: &mut TestAppContext, text: &str| {
+        for ch in text.chars() {
+            cx.simulate_keystrokes(win, &ch.to_string());
+            cx.run_until_parked();
+        }
+    };
+    let cases = [
+        (
+            0usize,
+            ScriptPhase::BeforeConnect,
+            "script-before-connect-code",
+            "type: mcp:before-connect",
+        ),
+        (
+            2,
+            ScriptPhase::AfterClose,
+            "script-after-close-code",
+            "type: mcp:after-close",
+        ),
+    ];
+    for (tab, phase, id, entry) in cases {
+        cx.update_window(win, |_, w, cx| w.click(("script-tab", tab), cx))
+            .unwrap();
+        frame(cx, win);
+        cx.update_window(win, |_, w, cx| {
+            w.click_at(id, code_at(), cx);
+            w.press("end", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        keys(cx, "a1");
+        assert_eq!(
+            view_of(cx, &wd.ws, &wd.root, "m.yml").scripts.get(phase),
+            "a1"
+        );
+        cx.update_window(win, |_, w, cx| e.update(cx, |e, cx| e.save(w, cx)))
+            .unwrap();
+        wait_real(cx, |_| read().contains(entry));
+        // A save ends the typing run, so one undo takes back only what came after it.
+        keys(cx, "b");
+        cx.simulate_keystrokes(win, &secondary("z"));
+        cx.run_until_parked();
+        let view = view_of(cx, &wd.ws, &wd.root, "m.yml");
+        assert_eq!(view.scripts.get(phase), "a1");
+        assert_eq!(view.scripts.post_response, "");
+    }
+    let saved = read();
+    let (first, last) = (
+        saved.find("mcp:before-connect"),
+        saved.find("mcp:after-close"),
+    );
+    assert!(first.is_some() && first < last, "{saved}");
+    // A write behind the app's back reloads both editors.
+    settle(cx);
+    let before = view_of(cx, &wd.ws, &wd.root, "m.yml").reloaded;
+    std::fs::write(&file, mcp_with(SESSION_SCRIPTS)).unwrap();
+    wait_for(cx, "the reload", |cx| {
+        view_of(cx, &wd.ws, &wd.root, "m.yml").reloaded != before
+    });
+    frame(cx, win);
+    let mcp = cx.read(|app| e.read(app).mcp_script().clone());
+    let text = |cx: &mut TestAppContext, phase| {
+        let code = mcp.read_with(cx, |m, _| m.code(phase).cloned()).unwrap();
+        code.read_with(cx, |c, _| c.value().to_string())
+    };
+    assert_eq!(text(cx, ScriptPhase::BeforeConnect), "connect()");
+    assert_eq!(text(cx, ScriptPhase::AfterClose), "close()");
+}
+
+#[gpui_kit::test]
+fn an_item_with_only_an_after_close_script_opens_on_that_tab(cx: &mut TestAppContext) {
+    let only = "\nruntime:\n  scripts:\n    - type: mcp:after-close\n      code: close()\n";
+    let (_col, s, e) = open_mcp(cx, &mcp_with(only));
+    let mcp = cx.read(|app| e.read(app).mcp_script().clone());
+    assert_eq!(
+        mcp.read_with(cx, |m, _| m.shown()),
+        Some(ScriptPhase::AfterClose)
+    );
+    assert!(shown(cx, s.win, "script-after-close-code"));
 }
