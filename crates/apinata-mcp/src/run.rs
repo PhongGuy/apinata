@@ -247,6 +247,9 @@ pub(crate) struct RunItem {
     /// How a gRPC item's call went; absent for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcRunDoc>,
+    /// Which saved call an MCP row ran and how it answered; absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpRunDoc>,
 }
 
 /// How a gRPC item's call went; absent for every other kind and for a call that never started.
@@ -268,6 +271,21 @@ pub(crate) struct GrpcRunDoc {
     pub duration_ms: u64,
 }
 
+/// Which saved call an MCP row ran and how it answered; absent for every other kind.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct McpRunDoc {
+    /// The call's index into the item's saved calls, from 0.
+    pub call: usize,
+    /// The saved title, with secret values masked; may be empty.
+    pub title: String,
+    /// The tool the call names.
+    pub tool: String,
+    /// Whether the tool reported a failure; absent when no result arrived.
+    pub is_error: Option<bool>,
+    /// Milliseconds of the `tools/call` round trip; absent when no call was made.
+    pub duration_ms: Option<u64>,
+}
+
 /// What `run_folder` returns; no bodies.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RunResult {
@@ -278,8 +296,8 @@ pub(crate) struct RunResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<Vec<IterationDoc>>,
     pub load_errors: Vec<String>,
-    /// Selected files the runner skipped, such as WebSocket requests, each with why; absent
-    /// when none. A skip is a note, not an error.
+    /// Selected files the runner skipped, such as WebSocket requests or MCP items that run a
+    /// local command, each with why; absent when none. A skip is a note, not an error.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_files: Vec<String>,
     /// How many requests `tests_only` left out because they check nothing; absent when none.
@@ -557,6 +575,15 @@ pub(crate) fn item(
             sent: g.sent,
             received: g.received,
             duration_ms: u64::try_from(g.duration.as_millis()).unwrap_or(u64::MAX),
+        }),
+        mcp: result.mcp.as_ref().map(|m| McpRunDoc {
+            call: m.index,
+            title: m.title.clone(),
+            tool: m.tool.clone(),
+            is_error: m.is_error,
+            duration_ms: m
+                .duration
+                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
         }),
     }
 }

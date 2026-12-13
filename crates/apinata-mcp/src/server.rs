@@ -2516,7 +2516,13 @@ impl ApinataServer {
                        pass on status OK, or by their tests and assertions when any gave \
                        a pass or fail; their result carries `grpc` (method, status, status_name, \
                        message, sent, received, duration_ms). Their grpc:before-call-start and \
-                       grpc:after-call-end hooks and tests run, gated like any script.",
+                       grpc:after-call-end hooks and tests run, gated like any script. \
+                       MCP items over HTTP run each saved call as its own result, in order over \
+                       one session; a call passes unless the tool reports isError, or by its \
+                       assertions when any gave a pass or fail, and its result carries `mcp` \
+                       (call, title, tool, is_error, duration_ms). Their before-request scripts \
+                       do not run. MCP items that run a local command are skipped and never \
+                       started.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

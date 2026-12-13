@@ -3,11 +3,13 @@
 //! the run.
 
 use crate::common::mcp_server::{McpScript, mcp_server};
-use crate::common::{ROOT, TestServer};
+use crate::common::{ROOT, TestServer, request};
 
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
 
@@ -121,4 +123,75 @@ async fn an_untrusted_host_is_filed_once_and_every_row_says_so() {
         (pending[0].host.as_str(), pending[0].request.as_str()),
         ("api.example.com", "m.yml")
     );
+}
+
+#[tokio::test]
+async fn each_mcp_row_reports_its_call_and_other_rows_do_not() {
+    let s = mcp_server(McpScript::default()).await;
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&api)
+        .await;
+    let a = request("a", 1, "GET", &format!("{}/a", api.uri()));
+    let m = mcp_item("m", 2, &s.url, "", &[SUM, SUM, ("oops", "fail", "")], "");
+    let server =
+        TestServer::start(&[("opencollection.yml", ROOT), ("a.yml", &a), ("m.yml", &m)]).await;
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    assert_eq!(rows(&r).len(), 4, "{r}");
+    assert!(rows(&r)[0].get("mcp").is_none(), "{r}");
+    let calls: Vec<(Value, Value, Value, Value)> = rows(&r)[1..]
+        .iter()
+        .map(|row| {
+            let d = &row["mcp"];
+            (
+                d["call"].clone(),
+                d["title"].clone(),
+                d["tool"].clone(),
+                d["is_error"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (json!(0), json!("sum"), json!("add"), json!(false)),
+            (json!(1), json!("sum"), json!("add"), json!(false)),
+            (json!(2), json!("oops"), json!("fail"), json!(true)),
+        ],
+        "{r}"
+    );
+    for row in &rows(&r)[1..] {
+        assert!(row["mcp"]["duration_ms"].is_u64(), "{row}");
+    }
+}
+
+#[tokio::test]
+async fn a_row_with_no_answer_reports_its_call_without_a_result() {
+    let m = mcp_item("m", 1, "http://api.example.com:9/mcp", "", &[SUM], "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    assert_eq!(
+        rows(&r)[0]["mcp"],
+        json!({"call": 0, "title": "sum", "tool": "add", "is_error": null, "duration_ms": null}),
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn the_tool_description_tells_an_agent_about_mcp_items() {
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let tools = server.tools().await;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "run_folder")
+        .expect("run_folder");
+    let text = tool.description.as_deref().expect("a description");
+    for words in [
+        "MCP items over HTTP",
+        "`mcp` (call, title, tool, is_error, duration_ms)",
+        "never started",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
 }
