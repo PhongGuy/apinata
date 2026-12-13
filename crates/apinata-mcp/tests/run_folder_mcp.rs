@@ -481,3 +481,22 @@ async fn a_scripted_items_token_is_fetched_at_setup_with_what_the_script_set() {
     let fetched = provider.received_requests().await.expect("recorded");
     assert_eq!(fetched.len(), 1);
 }
+
+/// Only before-connect makes an MCP item scripted: an after-close script runs after the
+/// session, so the item's Host header is still checked up front.
+#[tokio::test]
+async fn an_item_with_only_an_after_close_script_is_host_checked_before_the_run() {
+    let s = mcp_server(McpScript::default()).await;
+    let under = "  headers:\n    - name: Host\n      value: other.test\n";
+    let top =
+        format!("runtime:\n  scripts:\n    - type: mcp:after-close\n      code: \"{CONNECT}\"\n");
+    let m = mcp_item("m", 1, &s.url, under, &[SUM], &top);
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    server.approve_scripts(&[CONNECT]);
+    let e = server.err("run_folder", json!({"path": ""})).await;
+    assert_eq!(
+        e,
+        "`m.yml`: the Host header `other.test` differs from the URL's host; nothing was sent"
+    );
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}

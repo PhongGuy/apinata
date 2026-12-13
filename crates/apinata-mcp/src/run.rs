@@ -358,7 +358,8 @@ pub(crate) fn plan(
 /// whole run before anything is sent. A request that fails to resolve is left for the run to
 /// report, unless it has a `Host` header. A capture can still change a header mid-run, so each
 /// request is checked again as it is sent (see [`host_guard`]); `scripted` requests, whose
-/// pre-request script may set headers, are left to that check alone. The plan runs `degree` at a
+/// pre-request script (or, for an MCP item, before-connect script) may set headers, are left
+/// to that check alone. The plan runs `degree` at a
 /// time, as [`parallel`] shapes it with `scripts`. The redactor comes back on success and failure
 /// alike.
 #[allow(clippy::too_many_arguments)] // one selection, its run shape and the pre-run state
