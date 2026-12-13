@@ -54,7 +54,8 @@ impl RequestKind {
         }
     }
 
-    /// The phases an item of this kind runs, in run order.
+    /// The script phases an item of this kind keeps, in run order. Socket items
+    /// keep the HTTP phases but run none of them.
     pub fn script_phases(self) -> &'static [ScriptPhase] {
         match self {
             RequestKind::Grpc => &[
