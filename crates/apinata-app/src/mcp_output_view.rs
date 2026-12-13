@@ -1,5 +1,5 @@
 //! The output pane of an MCP tab: the session badge, the last call's result as labelled
-//! read-only blocks, and the session log as rows.
+//! read-only blocks, the last tool call's checks, and the session log as rows.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,16 +21,39 @@ use gpui_kit::{
 
 use crate::log_feed::omitted_label;
 use crate::mcp_log::{mcp_expanded, mcp_row};
-use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, badge};
+use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, McpSubject, badge};
+use crate::response_pane::TestFilter;
 use crate::style::{self, SPACE_1, SPACE_2};
+use crate::tests_view::{tests_badge_text, tests_tone, tests_view};
 use crate::ui;
 use crate::ui::SolidRing as _;
+use crate::ui::Tone;
 use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header};
 
-/// An MCP tab's output pane over its [`McpModel`], with a Result tab and a Log tab.
+/// The tabs of an MCP tab's output pane, in strip order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpOutputTab {
+    /// The last call's result blocks.
+    Result,
+    /// The last tool call's after-call script, tests and assertions.
+    Tests,
+    /// The session log.
+    Log,
+}
+
+// What the Tests tab says when the last call leaves nothing to check.
+const TESTS_NO_CALL: &str = "Call a tool to run its tests.";
+const TESTS_NOT_A_TOOL: &str = "Tests run on tool calls only.";
+const TESTS_NO_ANSWER: &str = "No tests ran: the call did not return.";
+const TESTS_SCRIPTS_OFF: &str =
+    "Scripts did not run, so the after-call script and tests were not checked.";
+
+/// An MCP tab's output pane over its [`McpModel`], with Result, Tests and Log tabs.
 pub struct McpOutputView {
     model: Entity<McpModel>,
-    log: bool,
+    tab: McpOutputTab,
+    /// The Tests tab's verdict filter, kept across calls.
+    tests_filter: Option<TestFilter>,
     /// One read-only editor per block of the shown outcome, with the block's label.
     blocks: Vec<(String, Entity<EditorState>)>,
     /// Re-renders on each block editor's layout, since a block's height follows its rows.
@@ -67,7 +90,8 @@ impl McpOutputView {
         }
         let mut view = McpOutputView {
             model,
-            log: false,
+            tab: McpOutputTab::Result,
+            tests_filter: None,
             blocks: Vec::new(),
             block_subs: Vec::new(),
             shown_call: None,
@@ -96,19 +120,43 @@ impl McpOutputView {
 
     /// Whether the Log tab is showing.
     pub fn showing_log(&self) -> bool {
-        self.log
+        self.tab == McpOutputTab::Log
+    }
+
+    /// The showing tab.
+    pub fn tab(&self) -> McpOutputTab {
+        self.tab
+    }
+
+    /// Whether the Tests tab is showing.
+    pub fn showing_tests(&self) -> bool {
+        self.tab == McpOutputTab::Tests
+    }
+
+    /// Shows the Tests tab.
+    pub fn show_tests(&mut self, cx: &mut Context<Self>) {
+        self.set_tab(McpOutputTab::Tests, cx);
     }
 
     /// Shows the Log tab when `log`, else the Result tab.
     pub fn show_log(&mut self, log: bool, cx: &mut Context<Self>) {
-        if self.log != log {
-            self.log = log;
+        let tab = if log {
+            McpOutputTab::Log
+        } else {
+            McpOutputTab::Result
+        };
+        self.set_tab(tab, cx);
+    }
+
+    fn set_tab(&mut self, tab: McpOutputTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
             cx.notify();
         }
     }
 
-    // A call that just finished brings its result forward, a connect that just failed brings
-    // the log forward, and the blocks are rebuilt only when the outcome changes. A call only
+    // A call that just finished brings its result forward from the log, leaving Result or
+    // Tests where they are; a connect that just failed brings the log forward, and the blocks are rebuilt only when the outcome changes. A call only
     // finishes while Open, so one dropped by a disconnect leaves the pane where it was.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
@@ -117,11 +165,13 @@ impl McpOutputView {
         let changed = m.last_call() != self.shown_call.as_ref();
         let finished = m.last_call().is_some() && (changed || *m.phase() == McpPhase::Open);
         if self.was_calling && !calling && finished {
-            self.log = false;
+            if self.tab == McpOutputTab::Log {
+                self.tab = McpOutputTab::Result;
+            }
             self.scroll.set_offset(Point::default());
         }
         if failed && !self.was_failed {
-            self.log = true;
+            self.tab = McpOutputTab::Log;
         }
         (self.was_calling, self.was_failed) = (calling, failed);
         // Result bodies are uncapped, so the outcome is cloned only when it is new.
@@ -394,6 +444,91 @@ impl McpOutputView {
             .into_any_element()
     }
 
+    // The last tool call's checks in HTTP's Tests view, or the one line saying why there are
+    // none. The scripts-off line sits above the assertions, which ran either way.
+    fn tests_pane(&self, cx: &Context<Self>) -> AnyElement {
+        let m = self.model.read(cx);
+        let muted = cx.theme().muted_foreground;
+        let note = |text: &'static str| {
+            div()
+                .id("mcp-tests-note")
+                .test_support()
+                .pb(SPACE_2)
+                .text_color(muted)
+                .aria_label(text)
+                .child(text)
+        };
+        let checks = match m.last_call() {
+            None => None,
+            Some(McpCallOutcome::Done { subject, .. } | McpCallOutcome::Failed { subject, .. })
+                if !matches!(subject, McpSubject::Tool(_)) =>
+            {
+                return div().p_2().child(note(TESTS_NOT_A_TOOL)).into_any_element();
+            }
+            Some(McpCallOutcome::Failed { .. }) => {
+                return div().p_2().child(note(TESTS_NO_ANSWER)).into_any_element();
+            }
+            Some(McpCallOutcome::Done { .. }) => m.last_checks(),
+        };
+        // A tool call whose check never came back ran no tests either.
+        let Some(checks) = checks else {
+            let text = if m.last_call().is_none() {
+                TESTS_NO_CALL
+            } else {
+                TESTS_NO_ANSWER
+            };
+            return div().p_2().child(note(text)).into_any_element();
+        };
+        let this = cx.entity().downgrade();
+        let body = tests_view(
+            &checks.result,
+            self.tests_filter,
+            move |filter, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    v.tests_filter = filter;
+                    cx.notify();
+                });
+            },
+            None,
+            false,
+            cx,
+        );
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .p_2()
+            .when(!checks.scripts_ran && checks.had_scripts, |v| {
+                v.child(note(TESTS_SCRIPTS_OFF))
+            })
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .into_any_element()
+    }
+
+    // The Tests label's badge over the last tool call's checks, as HTTP's Tests badge reads;
+    // none before a tool call answers or when it ran no check.
+    fn tests_badge(&self, cx: &App) -> Option<AnyElement> {
+        let result = &self.model.read(cx).last_checks()?.result;
+        let count = result.assertions.len() + result.tests.len();
+        let words = tests_badge_text(result);
+        let badge = match (tests_tone(result), &words) {
+            (Tone::Danger, Some(text)) => Some(ui::danger_text_badge(text.clone())),
+            (Tone::Danger, None) => ui::danger_count_badge(count),
+            (Tone::Success, _) => ui::success_count_badge(count),
+            (Tone::Warning, Some(text)) => Some(ui::warning_text_badge(text.clone())),
+            (Tone::Warning, None) => ui::warning_count_badge(count),
+            (Tone::Muted, _) => ui::count_badge(count),
+        }?;
+        let label = words.unwrap_or_else(|| count.to_string());
+        Some(
+            div()
+                .id("mcp-tests-count")
+                .test_support()
+                .aria_label(label)
+                .child(badge)
+                .into_any_element(),
+        )
+    }
+
     fn log_pane(&self, cx: &Context<Self>) -> AnyElement {
         let m = self.model.read(cx);
         let dropped = usize::try_from(m.log().dropped()).unwrap_or(usize::MAX);
@@ -465,16 +600,17 @@ impl Render for McpOutputView {
                 .child(text.to_owned())
         });
         let this = cx.entity();
-        let tab = |id: &'static str, text: &'static str| {
+        let tab = |id: &'static str, text: &'static str, badge: Option<AnyElement>| {
             Tab::new().child(
-                div()
-                    .id(id)
-                    .test_support()
+                h_flex()
+                    .gap(SPACE_1)
+                    .items_center()
                     .line_height(relative(style::TAB_LINE_HEIGHT))
-                    .aria_label(text)
-                    .child(text),
+                    .child(div().id(id).test_support().aria_label(text).child(text))
+                    .children(badge),
             )
         };
+        let tests_badge = self.tests_badge(cx);
         let header = h_flex()
             .w_full()
             .gap_2()
@@ -483,11 +619,17 @@ impl Render for McpOutputView {
             .child(
                 div().flex_1().min_w_0().child(
                     ui::tab_strip("mcp-output-tabs", cx)
-                        .selected_index(usize::from(self.log))
-                        .child(tab("mcp-tab-result", "Result"))
-                        .child(tab("mcp-tab-log", "Log"))
+                        .selected_index(self.tab as usize)
+                        .child(tab("mcp-tab-result", "Result", None))
+                        .child(tab("mcp-tab-tests", "Tests", tests_badge))
+                        .child(tab("mcp-tab-log", "Log", None))
                         .on_click(move |ix, _, cx| {
-                            this.update(cx, |v, cx| v.show_log(*ix == 1, cx));
+                            let tab = match ix {
+                                1 => McpOutputTab::Tests,
+                                2 => McpOutputTab::Log,
+                                _ => McpOutputTab::Result,
+                            };
+                            this.update(cx, |v, cx| v.set_tab(tab, cx));
                         }),
                 ),
             )
@@ -504,10 +646,10 @@ impl Render for McpOutputView {
                     })
                     .child(phase),
             );
-        let body = if self.log {
-            self.log_pane(cx)
-        } else {
-            self.result(window, cx)
+        let body = match self.tab {
+            McpOutputTab::Result => self.result(window, cx),
+            McpOutputTab::Tests => self.tests_pane(cx),
+            McpOutputTab::Log => self.log_pane(cx),
         };
         v_flex()
             .id("mcp-output")

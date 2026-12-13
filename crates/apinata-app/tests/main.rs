@@ -466,6 +466,7 @@ mod mcp_stdio_fixture;
 mod mcp_stdio_tab;
 mod mcp_tab;
 mod mcp_tab_checks;
+mod mcp_tests_tab;
 mod mcp_tools_section;
 mod mcp_transport;
 mod menu_focus;
