@@ -2668,6 +2668,7 @@ impl ApinataServer {
                     &filter,
                     tests_only,
                     &prepare_options,
+                    (degree, !skip),
                     ctx,
                     &scripted,
                 ))
@@ -2676,10 +2677,7 @@ impl ApinataServer {
             .inspect_err(|_| watcher.abort())?;
         // Registered before the outcome is looked at, so a refusal quoting a secret is scrubbed.
         self.remember(&redactor);
-        let mut prepared = prepared.inspect_err(|_| watcher.abort())?;
-        // Planned afresh above, so the degree is checked again on the plan that runs.
-        let checked = run::parallel(prepared.plan, degree, &prepared.ctx, !skip);
-        prepared.plan = checked.inspect_err(|_| watcher.abort())?;
+        let prepared = prepared.inspect_err(|_| watcher.abort())?;
 
         // The runner reports from a synchronous callback; a channel carries each finished
         // request to this task, which sends it on as a progress notification.
