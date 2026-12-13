@@ -90,7 +90,8 @@ use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
     GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, GrpcTarget, KEYCHAIN_TIMEOUT,
-    LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, TimeoutStore, prepare_grpc, repo_lock,
+    LazyKeychain, LoadError, McpPlan, McpTarget, REPO_LOCK_WAIT, RequestFile, TimeoutStore,
+    prepare_grpc, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -2553,7 +2554,7 @@ impl ApinataServer {
         let limits = send::stream_limits(args.stream_max_seconds, args.stream_max_events);
         let plan_filter = filter.clone();
         // Both plans below take the same options, so the run executes exactly what was gated.
-        let plan_options = PlanOptions::new().grpc(true);
+        let plan_options = PlanOptions::new().grpc(true).mcp(McpPlan::new());
         let prepare_options = plan_options.clone();
         let (ctx, plan) = self
             .with_collection(move |c| {
@@ -2708,6 +2709,10 @@ impl ApinataServer {
                 .grpc_guard({
                     let seen = Arc::clone(&self.seen);
                     Arc::new(move |t: &GrpcTarget| run::grpc_guard(t, &seen))
+                })
+                .mcp_guard({
+                    let seen = Arc::clone(&self.seen);
+                    Arc::new(move |t: &McpTarget| run::mcp_guard(t, &seen))
                 }),
             cancel,
             on_event,

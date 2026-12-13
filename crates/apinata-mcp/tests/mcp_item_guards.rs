@@ -1,6 +1,6 @@
 //! The MCP server never sends or spawns an MCP item: send_request, ws_exchange, generate_code
-//! and graphql_schema refuse it, run_folder skips it, and read_request shows it without
-//! HTTP-only sections.
+//! and graphql_schema refuse it, run_folder skips one without saved calls, and read_request
+//! shows it without HTTP-only sections.
 
 use crate::common;
 
@@ -108,7 +108,7 @@ async fn generate_code_and_graphql_schema_refuse_an_mcp_item() {
 }
 
 #[tokio::test]
-async fn run_folder_skips_mcp_items_and_runs_the_rest() {
+async fn run_folder_skips_mcp_items_without_calls_and_runs_the_rest() {
     let mock = mock().await;
     let (server, _d, marker) = start(&mock).await;
     let result = server.ok("run_folder", json!({"path": ""})).await;
@@ -124,7 +124,7 @@ async fn run_folder_skips_mcp_items_and_runs_the_rest() {
         assert!(
             skipped
                 .iter()
-                .any(|s| s.contains(item) && s.contains("MCP requests are not run")),
+                .any(|s| s.contains(item) && s.contains("it has no saved calls")),
             "{item}: {skipped:?}"
         );
     }

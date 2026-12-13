@@ -702,6 +702,9 @@ pub mod grpc_server;
 #[path = "../../../apinata-core/tests/common/reflection_server.rs"]
 pub mod reflection_server;
 
+#[path = "../../../apinata-core/tests/common/mcp_server.rs"]
+pub mod mcp_server;
+
 /// Drops a path's permissions for one test and puts the original mode back on drop, so a
 /// failing assertion never leaves a temp dir the cleanup cannot remove. Bind it with
 /// `let _g =` after the `TempDir` so it drops first.

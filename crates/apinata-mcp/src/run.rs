@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use apinata_core::{
-    Collection, GrpcTarget, ItemPath, IterationData, MAX_PARALLEL, OAuth2Error, Outcome,
+    Collection, GrpcTarget, ItemPath, IterationData, MAX_PARALLEL, McpTarget, OAuth2Error, Outcome,
     ParallelBlocker, ParallelError, PlanOptions, RequestFile, RequestKind, RequestResult,
     ResolvedRequest, RunError, RunPlan, Summary, TagFilter, VarContext, assertion_sensitive_values,
     prepare_grpc_connection, resolve,
@@ -447,6 +447,29 @@ pub(crate) fn grpc_guard(target: &GrpcTarget, seen: &Mutex<Redactor>) -> Option<
     })
 }
 
+/// The connect-time check of each MCP item: its target's hidden values, sensitive values and
+/// basic-auth values join `seen` first; then a stdio target, or a Host header naming another
+/// host than the URL's, refuses it. The refusal texts are fixed and never quote a value.
+pub(crate) fn mcp_guard(target: &McpTarget, seen: &Mutex<Redactor>) -> Option<String> {
+    let mut found = Redactor::default();
+    found.add_values(target.hidden_values());
+    if let Some(req) = target.request() {
+        found.add_values(req.sensitive_values());
+        found.add_basic_auth(req.headers());
+        found.add_basic_auth(&send::url_basic_auth(req.url()));
+    }
+    seen.lock().unwrap_or_else(|e| e.into_inner()).merge(&found);
+    if target.launch().is_some() {
+        return Some(
+            "MCP requests that run a local command are not run here; nothing was started".into(),
+        );
+    }
+    target
+        .request()
+        .and_then(send::fronted)
+        .map(|_| "the Host header differs from the URL's host; nothing was sent".to_owned())
+}
+
 /// The run's summary in the tool's shape.
 pub(crate) fn summary(s: &Summary) -> RunSummary {
     RunSummary {
@@ -571,7 +594,7 @@ mod tests {
     use super::*;
     use apinata_core::{
         CancelHandle, ContextOptions, ExecOptions, Executor, RunEvent, RunOptions, prepare_grpc,
-        run,
+        prepare_mcp, run,
     };
     use std::sync::Arc;
 
@@ -735,5 +758,25 @@ mod tests {
         assert_eq!((off.requests().count(), off.skipped_files().len()), (0, 1));
         let on = plan(&c, "", &filter, false, &PlanOptions::new().grpc(true)).expect("plans");
         assert_eq!((on.requests().count(), on.skipped_files().len()), (1, 0));
+    }
+
+    #[test]
+    fn the_mcp_guard_refuses_a_stdio_target() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: m\n  type: mcp\n  seq: 1\nmcp:\n  transport: stdio\n  command: touch\n  args:\n    - marker\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("root");
+        std::fs::write(dir.path().join("m.yml"), item).expect("item");
+        let c = Collection::open(dir.path()).expect("opens");
+        let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+        let file = c
+            .request(&ItemPath::new("m.yml").expect("item"))
+            .expect("m.yml");
+        let target = prepare_mcp(file, &ctx, c.root()).expect("resolves");
+        let seen = Mutex::new(Redactor::default());
+        assert_eq!(
+            mcp_guard(&target, &seen).as_deref(),
+            Some("MCP requests that run a local command are not run here; nothing was started")
+        );
     }
 }
