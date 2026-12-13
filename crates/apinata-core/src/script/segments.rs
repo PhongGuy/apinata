@@ -5,22 +5,9 @@ use super::engine::Segment;
 use crate::context::VarContext;
 use crate::request::{RequestFile, RequestKind};
 
-/// The phases `req`'s kind runs, in run order: gRPC's two call hooks and tests, MCP's
-/// after-response and tests, or every other kind's pre-request, post-response and tests.
+/// The phases `req`'s kind runs, in run order.
 pub(crate) fn phases(req: &RequestFile) -> &'static [ScriptPhase] {
-    match req.kind() {
-        RequestKind::Grpc => &[
-            ScriptPhase::BeforeCallStart,
-            ScriptPhase::AfterCallEnd,
-            ScriptPhase::Tests,
-        ],
-        RequestKind::Mcp => &[ScriptPhase::PostResponse, ScriptPhase::Tests],
-        _ => &[
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-        ],
-    }
+    req.kind().script_phases()
 }
 
 /// The non-empty scripts of `phase` above and in `req`, in the order the phase runs them.
