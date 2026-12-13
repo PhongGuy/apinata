@@ -90,7 +90,8 @@ use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
     GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, GrpcTarget, KEYCHAIN_TIMEOUT,
-    LazyKeychain, LoadError, REPO_LOCK_WAIT, RequestFile, TimeoutStore, prepare_grpc, repo_lock,
+    LazyKeychain, LoadError, McpPlan, McpTarget, REPO_LOCK_WAIT, RequestFile, TimeoutStore,
+    prepare_grpc, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -2515,7 +2516,13 @@ impl ApinataServer {
                        pass on status OK, or by their tests and assertions when any gave \
                        a pass or fail; their result carries `grpc` (method, status, status_name, \
                        message, sent, received, duration_ms). Their grpc:before-call-start and \
-                       grpc:after-call-end hooks and tests run, gated like any script.",
+                       grpc:after-call-end hooks and tests run, gated like any script. \
+                       MCP items over HTTP run each saved call as its own result, in order over \
+                       one session; a call passes unless the tool reports isError, or by its \
+                       assertions when any gave a pass or fail, and its result carries `mcp` \
+                       (call, title, tool, is_error, duration_ms). Their before-request scripts \
+                       do not run. MCP items that run a local command are skipped and never \
+                       started.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2553,7 +2560,7 @@ impl ApinataServer {
         let limits = send::stream_limits(args.stream_max_seconds, args.stream_max_events);
         let plan_filter = filter.clone();
         // Both plans below take the same options, so the run executes exactly what was gated.
-        let plan_options = PlanOptions::new().grpc(true);
+        let plan_options = PlanOptions::new().grpc(true).mcp(McpPlan::new());
         let prepare_options = plan_options.clone();
         let (ctx, plan) = self
             .with_collection(move |c| {
@@ -2600,12 +2607,13 @@ impl ApinataServer {
             &path,
         )?;
         // A pre-request script may set auth or headers, so its request is judged at send time.
+        // gRPC and MCP calls run no pre-request script, so they are checked before the run.
         let scripted: HashSet<ItemPath> = if skip {
             HashSet::new()
         } else {
             requests
                 .iter()
-                .filter(|(_, file)| file.kind() != RequestKind::Grpc)
+                .filter(|(_, file)| !matches!(file.kind(), RequestKind::Grpc | RequestKind::Mcp))
                 .filter(|(_, file)| {
                     script_texts(file, &ctx).iter().any(|t| {
                         matches!(
@@ -2708,6 +2716,10 @@ impl ApinataServer {
                 .grpc_guard({
                     let seen = Arc::clone(&self.seen);
                     Arc::new(move |t: &GrpcTarget| run::grpc_guard(t, &seen))
+                })
+                .mcp_guard({
+                    let seen = Arc::clone(&self.seen);
+                    Arc::new(move |t: &McpTarget| run::mcp_guard(t, &seen))
                 }),
             cancel,
             on_event,

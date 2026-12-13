@@ -6,10 +6,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use apinata_core::{
-    Collection, GrpcTarget, ItemPath, IterationData, MAX_PARALLEL, OAuth2Error, Outcome,
+    Collection, GrpcTarget, ItemPath, IterationData, MAX_PARALLEL, McpTarget, OAuth2Error, Outcome,
     ParallelBlocker, ParallelError, PlanOptions, RequestFile, RequestKind, RequestResult,
     ResolvedRequest, RunError, RunPlan, Summary, TagFilter, VarContext, assertion_sensitive_values,
-    prepare_grpc_connection, resolve,
+    prepare_grpc_connection, prepare_mcp, resolve,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -247,6 +247,9 @@ pub(crate) struct RunItem {
     /// How a gRPC item's call went; absent for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcRunDoc>,
+    /// Which saved call an MCP row ran and how it answered; absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpRunDoc>,
 }
 
 /// How a gRPC item's call went; absent for every other kind and for a call that never started.
@@ -268,6 +271,21 @@ pub(crate) struct GrpcRunDoc {
     pub duration_ms: u64,
 }
 
+/// Which saved call an MCP row ran and how it answered; absent for every other kind.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct McpRunDoc {
+    /// The call's index into the item's saved calls, from 0.
+    pub call: usize,
+    /// The saved title, with secret values masked; may be empty.
+    pub title: String,
+    /// The tool the call names.
+    pub tool: String,
+    /// Whether the tool reported a failure; absent when no result arrived.
+    pub is_error: Option<bool>,
+    /// Milliseconds of the `tools/call` round trip; absent when no call was made.
+    pub duration_ms: Option<u64>,
+}
+
 /// What `run_folder` returns; no bodies.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RunResult {
@@ -278,8 +296,8 @@ pub(crate) struct RunResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<Vec<IterationDoc>>,
     pub load_errors: Vec<String>,
-    /// Selected files the runner skipped, such as WebSocket requests, each with why; absent
-    /// when none. A skip is a note, not an error.
+    /// Selected files the runner skipped, such as WebSocket requests or MCP items that run a
+    /// local command, each with why; absent when none. A skip is a note, not an error.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_files: Vec<String>,
     /// How many requests `tests_only` left out because they check nothing; absent when none.
@@ -373,6 +391,22 @@ pub(crate) fn prepare(
                 crate::grpc::fronted_metadata(&target)
                     .map(|value| format!("the Host metadata `{value}` differs from the URL's host"))
             })
+        } else if file.kind() == RequestKind::Mcp {
+            // An MCP item is judged by its connect target, as `mcp_guard` judges it again at
+            // connect; one that fails to resolve is left for the run unless it has a Host header.
+            match prepare_mcp(file, &ctx, c.root()) {
+                Ok(target) => {
+                    redactor.merge(&mcp_values(&target));
+                    target
+                        .request()
+                        .and_then(send::fronted)
+                        .map(|host| format!("the Host header `{host}` differs from the URL's host"))
+                }
+                Err(_) if has_host_header(c, item, file) => {
+                    Some("the Host header could not be checked before the run".to_owned())
+                }
+                Err(_) => None,
+            }
         } else {
             match resolve(file, &ctx) {
                 Ok(resolved) => {
@@ -445,6 +479,36 @@ pub(crate) fn grpc_guard(target: &GrpcTarget, seen: &Mutex<Redactor>) -> Option<
     crate::grpc::fronted_metadata(target).map(|value| {
         format!("the Host metadata `{value}` differs from the URL's host; nothing was sent")
     })
+}
+
+/// The connect-time check of each MCP item: its target's hidden values, sensitive values and
+/// basic-auth values join `seen` first; then a stdio target, or a Host header naming another
+/// host than the URL's, refuses it. The refusal texts are fixed and never quote a value.
+pub(crate) fn mcp_guard(target: &McpTarget, seen: &Mutex<Redactor>) -> Option<String> {
+    let found = mcp_values(target);
+    seen.lock().unwrap_or_else(|e| e.into_inner()).merge(&found);
+    if target.launch().is_some() {
+        return Some(
+            "MCP requests that run a local command are not run here; nothing was started".into(),
+        );
+    }
+    target
+        .request()
+        .and_then(send::fronted)
+        .map(|_| "the Host header differs from the URL's host; nothing was sent".to_owned())
+}
+
+/// The values an MCP target must never show: its hidden values and, over HTTP, its request's
+/// sensitive and basic-auth values.
+fn mcp_values(target: &McpTarget) -> Redactor {
+    let mut found = Redactor::default();
+    found.add_values(target.hidden_values());
+    if let Some(req) = target.request() {
+        found.add_values(req.sensitive_values());
+        found.add_basic_auth(req.headers());
+        found.add_basic_auth(&send::url_basic_auth(req.url()));
+    }
+    found
 }
 
 /// The run's summary in the tool's shape.
@@ -535,6 +599,15 @@ pub(crate) fn item(
             received: g.received,
             duration_ms: u64::try_from(g.duration.as_millis()).unwrap_or(u64::MAX),
         }),
+        mcp: result.mcp.as_ref().map(|m| McpRunDoc {
+            call: m.index,
+            title: m.title.clone(),
+            tool: m.tool.clone(),
+            is_error: m.is_error,
+            duration_ms: m
+                .duration
+                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        }),
     }
 }
 
@@ -571,7 +644,7 @@ mod tests {
     use super::*;
     use apinata_core::{
         CancelHandle, ContextOptions, ExecOptions, Executor, RunEvent, RunOptions, prepare_grpc,
-        run,
+        prepare_mcp, run,
     };
     use std::sync::Arc;
 
@@ -735,5 +808,25 @@ mod tests {
         assert_eq!((off.requests().count(), off.skipped_files().len()), (0, 1));
         let on = plan(&c, "", &filter, false, &PlanOptions::new().grpc(true)).expect("plans");
         assert_eq!((on.requests().count(), on.skipped_files().len()), (1, 0));
+    }
+
+    #[test]
+    fn the_mcp_guard_refuses_a_stdio_target() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        let item = "info:\n  name: m\n  type: mcp\n  seq: 1\nmcp:\n  transport: stdio\n  command: touch\n  args:\n    - marker\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("root");
+        std::fs::write(dir.path().join("m.yml"), item).expect("item");
+        let c = Collection::open(dir.path()).expect("opens");
+        let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+        let file = c
+            .request(&ItemPath::new("m.yml").expect("item"))
+            .expect("m.yml");
+        let target = prepare_mcp(file, &ctx, c.root()).expect("resolves");
+        let seen = Mutex::new(Redactor::default());
+        assert_eq!(
+            mcp_guard(&target, &seen).as_deref(),
+            Some("MCP requests that run a local command are not run here; nothing was started")
+        );
     }
 }

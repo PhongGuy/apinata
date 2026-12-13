@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use apinata_core::{
-    CancelHandle, ContextOptions, ExecOptions, LaunchConsent, McpPlan, McpTarget, Outcome,
-    PlanOptions, RequestResult, ResolvedRequest, ResultsReport, RunError, RunOptions, RunReport,
-    Verdict,
+    CancelHandle, ContextOptions, ExecError, ExecOptions, LaunchConsent, McpPlan, McpTarget,
+    Outcome, PlanOptions, RequestResult, ResolvedRequest, ResultsReport, RunError, RunOptions,
+    RunReport, Verdict,
 };
 use tempfile::TempDir;
 
@@ -162,4 +162,96 @@ async fn a_guarded_run_refuses_mcp_rows_unsent() {
         report.results[0].error
     );
     assert_eq!(starts(&log), 0);
+}
+
+#[tokio::test]
+async fn a_guarded_run_with_an_mcp_guard_calls_the_tool() {
+    let server = mcp_server(McpScript::default()).await;
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM, SUM], "");
+    let judged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let urls = Arc::clone(&judged);
+    let opts = RunOptions::new()
+        .guard(Arc::new(|_: &ResolvedRequest| -> Option<String> { None }))
+        .mcp_guard(Arc::new(move |t: &McpTarget| -> Option<String> {
+            let url = t.url().unwrap_or_default().to_owned();
+            urls.lock().expect("lock").push(url);
+            None
+        }));
+    let report = go(&[("m.yml", m)], opts, ContextOptions::new()).await;
+    let outcomes: Vec<Outcome> = report.results.iter().map(|r| r.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [Outcome::Passed, Outcome::Passed],
+        "{:?}",
+        report.results[0].error
+    );
+    // One session per item and pass, so its target is judged once.
+    assert_eq!(
+        *judged.lock().expect("lock"),
+        std::slice::from_ref(&server.url)
+    );
+}
+
+#[tokio::test]
+async fn an_mcp_guard_refusal_errors_every_row_and_connects_nothing() {
+    let server = mcp_server(McpScript::default()).await;
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM, SUM], "");
+    let opts = RunOptions::new()
+        .guard(Arc::new(|_: &ResolvedRequest| -> Option<String> { None }))
+        .mcp_guard(Arc::new(|_: &McpTarget| Some("not this one".to_owned())));
+    let report = go(&[("m.yml", m)], opts, ContextOptions::new()).await;
+    assert_eq!(report.results.len(), 2);
+    for r in &report.results {
+        assert_eq!(r.outcome, Outcome::Errored);
+        assert!(
+            matches!(&r.error, Some(RunError::Refused { message }) if message == "not this one"),
+            "{:?}",
+            r.error
+        );
+    }
+    assert!(
+        server
+            .seen
+            .client_capabilities
+            .lock()
+            .expect("lock")
+            .is_none(),
+        "the session was opened"
+    );
+}
+
+#[tokio::test]
+async fn a_host_the_policy_refuses_is_an_exec_error_on_every_row() {
+    let m = mcp_yaml(
+        "m",
+        1,
+        &http_block("http://api.example.com:9/mcp"),
+        &[SUM, SUM],
+        "",
+    );
+    let exec = ExecOptions::new().host_policy(Arc::new(|_: &str| false));
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let report = run_items(
+        &[("m.yml", m)],
+        &plan,
+        RunOptions::new(),
+        ContextOptions::new(),
+        exec,
+        CancelHandle::new(),
+    )
+    .await;
+    assert_eq!(report.results.len(), 2);
+    for r in &report.results {
+        assert_eq!(r.outcome, Outcome::Errored);
+        assert!(
+            matches!(&r.error, Some(RunError::Exec(ExecError::HostNotAllowed { hop: 0, host, .. }))
+                if host == "api.example.com"),
+            "{:?}",
+            r.error
+        );
+        assert_eq!(
+            r.error.as_ref().map(ToString::to_string).as_deref(),
+            Some("host `api.example.com` is not allowed (hop 0)")
+        );
+    }
 }

@@ -689,6 +689,9 @@ pub(crate) type Guard = Arc<dyn Fn(&ResolvedRequest) -> Option<String> + Send + 
 /// A check on each gRPC target before it is reached; `Some` refuses the item with that message.
 pub(crate) type GrpcGuard = Arc<dyn Fn(&GrpcTarget) -> Option<String> + Send + Sync>;
 
+/// A check on each MCP item's resolved target before it connects; `Some` refuses the item.
+pub(crate) type McpGuard = Arc<dyn Fn(&McpTarget) -> Option<String> + Send + Sync>;
+
 /// How a run behaves.
 #[derive(Clone, Default)]
 #[non_exhaustive]
@@ -696,6 +699,7 @@ pub struct RunOptions {
     bail: bool,
     guard: Option<Guard>,
     grpc_guard: Option<GrpcGuard>,
+    mcp_guard: Option<McpGuard>,
     scripts: ScriptOptions,
     mode: ExecutionMode,
     authorize: AuthorizeOptions,
@@ -785,6 +789,7 @@ impl fmt::Debug for RunOptions {
             .field("bail", &self.bail)
             .field("guard", &self.guard.is_some())
             .field("grpc_guard", &self.grpc_guard.is_some())
+            .field("mcp_guard", &self.mcp_guard.is_some())
             .field("scripts", &self.scripts)
             .field("mode", &self.mode)
             .field("authorize", &self.authorize)
@@ -923,6 +928,19 @@ impl RunOptions {
         guard: Arc<dyn Fn(&GrpcTarget) -> Option<String> + Send + Sync>,
     ) -> RunOptions {
         self.grpc_guard = Some(guard);
+        self
+    }
+
+    /// Check each MCP item's resolved target before its session connects or its command starts.
+    /// Returning a message refuses it: every call row of the item errors with
+    /// [`RunError::Refused`] and nothing connects. A run with a `guard` and no `mcp_guard`
+    /// refuses every MCP item.
+    #[allow(clippy::type_complexity)]
+    pub fn mcp_guard(
+        mut self,
+        guard: Arc<dyn Fn(&McpTarget) -> Option<String> + Send + Sync>,
+    ) -> RunOptions {
+        self.mcp_guard = Some(guard);
         self
     }
 
@@ -2315,11 +2333,15 @@ fn mcp_summary(request: &RequestFile, call: usize) -> McpCallSummary {
     }
 }
 
-/// A session failure as a row error, keeping its already masked text and reach line.
+/// A session failure as a row error, keeping its already masked text and reach line. An
+/// executor refusal (a host the policy refuses) keeps its own kind, so shells treat it as a send.
 fn mcp_error(e: &McpError) -> RunError {
-    RunError::Mcp {
-        message: e.to_string(),
-        reach: e.reach_failure().cloned(),
+    match e {
+        McpError::Exec(e) => RunError::Exec(e.clone()),
+        e => RunError::Mcp {
+            message: e.to_string(),
+            reach: e.reach_failure().cloned(),
+        },
     }
 }
 
@@ -2346,8 +2368,8 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         result.warnings.push(Warning::McpPreRequestNotRun);
     }
     // The guard judges a resolved HTTP request, which an MCP call never has, so a guarded
-    // run refuses the row before anything connects or spawns.
-    if opts.guard.is_some() {
+    // run without an MCP guard refuses the row before anything connects or spawns.
+    if opts.guard.is_some() && opts.mcp_guard.is_none() {
         result.error = Some(RunError::Refused {
             message: "MCP requests cannot be checked by this run's guard, so this one was not sent"
                 .to_owned(),
@@ -2531,6 +2553,9 @@ async fn setup_mcp(
         Err(e) => return Some((Vec::new(), Err(RunError::Resolve(e)))),
     };
     let hidden = target.hidden_values();
+    if let Some(message) = opts.mcp_guard.as_ref().and_then(|guard| guard(&target)) {
+        return Some((hidden, Err(RunError::Refused { message })));
+    }
     // Without a consent the connect refuses a stdio target before anything spawns.
     let mut options = McpOptions::new();
     if target.launch().is_some()
@@ -2997,6 +3022,7 @@ impl Nesting {
             bail: false,
             guard: opts.guard.clone(),
             grpc_guard: None,
+            mcp_guard: None,
             scripts: opts.scripts.clone(),
             mode: opts.mode,
             authorize: opts.authorize.clone(),
