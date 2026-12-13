@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use apinata_core::{
-    GrantReview, ModuleGuard, ModuleRecord, ScriptDecision, ScriptFs, ScriptOptions, ScriptText,
-    ScriptTextKind, ScriptTrust, accepted_record, grant_review, is_hidden_char,
-    is_variation_selector, plan_script_texts,
+    GrantReview, ItemPath, ModuleGuard, ModuleRecord, RequestFile, ScriptDecision, ScriptFs,
+    ScriptOptions, ScriptPhase, ScriptText, ScriptTextKind, ScriptTrust, VarContext,
+    accepted_record, grant_review, is_hidden_char, is_variation_selector, plan_script_texts,
+    script_texts_for,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
@@ -488,6 +489,27 @@ enum Answer {
 /// Decides the script options for `planned` without asking. Without `AppState`, a script
 /// trust path or a window to ask in, scripts stay off.
 pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared {
+    prepare_texts(root, plan_script_texts(&planned.plan, &planned.context), cx)
+}
+
+/// The after-call and tests texts of one MCP tab call, each keyed by `item`.
+pub fn call_texts(
+    item: &ItemPath,
+    file: &RequestFile,
+    ctx: &VarContext,
+) -> Vec<(ItemPath, ScriptText)> {
+    script_texts_for(file, ctx, &[ScriptPhase::PostResponse, ScriptPhase::Tests])
+        .into_iter()
+        .map(|text| (item.clone(), text))
+        .collect()
+}
+
+/// [`prepare`] over an explicit list of the texts that would run.
+pub fn prepare_texts(
+    root: PathBuf,
+    texts: Vec<(ItemPath, ScriptText)>,
+    cx: &mut AsyncApp,
+) -> Prepared {
     let Some((setting, secs, path, window, scratch)) = cx.update(|cx| {
         let state = cx.try_global::<AppState>()?;
         let settings = state.settings.read(cx).get();
@@ -516,7 +538,6 @@ pub fn prepare(root: PathBuf, planned: &Planned, cx: &mut AsyncApp) -> Prepared 
         .files(ScriptFs::Off)
         .enabled(false);
     let decision = store.as_ref().and_then(|s| s.decision(&root));
-    let texts = plan_script_texts(&planned.plan, &planned.context);
     let hashes: Vec<String> = texts.iter().map(|(_, t)| t.hash.clone()).collect();
     let step = gate(setting, decision, !texts.is_empty());
     let has_grant = on.allows_packages() || !matches!(on.script_fs(), ScriptFs::Off);
