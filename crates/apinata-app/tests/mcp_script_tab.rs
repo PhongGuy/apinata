@@ -276,3 +276,17 @@ fn an_item_with_only_an_after_close_script_opens_on_that_tab(cx: &mut TestAppCon
     );
     assert!(shown(cx, s.win, "script-after-close-code"));
 }
+
+#[gpui_kit::test]
+fn an_after_close_script_alone_marks_the_scripts_tab(cx: &mut TestAppContext) {
+    let only = "\nruntime:\n  scripts:\n    - type: mcp:after-close\n      code: close()\n";
+    let (_col, _s, e) = open_mcp(cx, &mcp_with(only));
+    assert!(cx.read(|app| e.read(app).section_marked(Section::Script, app)));
+}
+
+#[gpui_kit::test]
+fn a_before_connect_script_alone_marks_the_scripts_tab(cx: &mut TestAppContext) {
+    let only = "\nruntime:\n  scripts:\n    - type: mcp:before-connect\n      code: connect()\n";
+    let (_col, _s, e) = open_mcp(cx, &mcp_with(only));
+    assert!(cx.read(|app| e.read(app).section_marked(Section::Script, app)));
+}
