@@ -334,3 +334,92 @@ async fn an_inherited_oauth2_token_is_fetched_before_the_run_and_sent() {
     let fetched = provider.received_requests().await.expect("recorded");
     assert_eq!(fetched.len(), 1);
 }
+
+/// An echo server for the HTTP item beside the MCP item in a parallel run.
+async fn http_ok() -> MockServer {
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&api)
+        .await;
+    api
+}
+
+/// The one skip note of a parallel run, which must name `m.yml` and the sequential-only rule.
+fn assert_mcp_skipped_in_parallel(r: &Value) {
+    let skipped = r["skipped_files"].as_array().expect("skipped_files");
+    assert_eq!(skipped.len(), 1, "{r}");
+    let note = skipped[0].as_str().expect("a skip note");
+    assert!(note.contains("m.yml"), "{note}");
+    assert!(
+        note.contains("MCP requests run only in sequential runs"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn a_parallel_run_skips_a_fronted_mcp_item_without_refusing_the_run() {
+    let s = mcp_server(McpScript::default()).await;
+    let api = http_ok().await;
+    let under = "  headers:\n    - name: Host\n      value: other.test\n";
+    let m = mcp_item("m", 2, &s.url, under, &[SUM], "");
+    let get = request("get", 1, "GET", &format!("{}/ok", api.uri()));
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("get.yml", &get),
+        ("m.yml", &m),
+    ])
+    .await;
+    let r = server
+        .ok("run_folder", json!({"path": "", "parallel": 2}))
+        .await;
+    assert_eq!(rows(&r).len(), 1, "{r}");
+    assert_eq!(rows(&r)[0]["path"], "get.yml", "{r}");
+    assert_eq!(rows(&r)[0]["outcome"], "passed", "{r}");
+    assert_mcp_skipped_in_parallel(&r);
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}
+
+#[tokio::test]
+async fn a_parallel_run_fetches_no_token_for_a_skipped_mcp_item() {
+    let s = mcp_server(McpScript::default()).await;
+    let api = http_ok().await;
+    let provider = MockServer::start().await;
+    let body = json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&provider)
+        .await;
+    let root = format!(
+        "{ROOT}request:\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs-1\n    scope: read\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        provider.uri()
+    );
+    let m = mcp_item(
+        "m",
+        2,
+        &s.url,
+        "  auth: inherit\n",
+        &[("who", "whoami", "")],
+        "",
+    );
+    // The HTTP item opts out of the collection's OAuth 2.0, so only the MCP item could ask.
+    let get = format!(
+        "{}  auth: none\n",
+        request("get", 1, "GET", &format!("{}/ok", api.uri()))
+    );
+    let server = TestServer::start(&[
+        ("opencollection.yml", &root),
+        ("get.yml", &get),
+        ("m.yml", &m),
+    ])
+    .await;
+    let r = server
+        .ok("run_folder", json!({"path": "", "parallel": 2}))
+        .await;
+    assert_eq!(rows(&r).len(), 1, "{r}");
+    assert_eq!(rows(&r)[0]["outcome"], "passed", "{r}");
+    assert_mcp_skipped_in_parallel(&r);
+    let fetched = provider.received_requests().await.expect("recorded");
+    assert!(fetched.is_empty(), "a token was fetched: {fetched:?}");
+}

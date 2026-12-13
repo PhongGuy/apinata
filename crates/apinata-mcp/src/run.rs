@@ -358,14 +358,17 @@ pub(crate) fn plan(
 /// whole run before anything is sent. A request that fails to resolve is left for the run to
 /// report, unless it has a `Host` header. A capture can still change a header mid-run, so each
 /// request is checked again as it is sent (see [`host_guard`]); `scripted` requests, whose
-/// pre-request script may set headers, are left to that check alone. The redactor comes back on
-/// success and failure alike.
+/// pre-request script may set headers, are left to that check alone. The plan runs `degree` at a
+/// time, as [`parallel`] shapes it with `scripts`. The redactor comes back on success and failure
+/// alike.
+#[allow(clippy::too_many_arguments)] // one selection, its run shape and the pre-run state
 pub(crate) fn prepare(
     c: &Collection,
     path: &str,
     filter: &TagFilter,
     tests_only: bool,
     options: &PlanOptions,
+    (degree, scripts): (usize, bool),
     ctx: VarContext,
     scripted: &HashSet<ItemPath>,
 ) -> (Redactor, Result<PreparedRun, String>) {
@@ -378,6 +381,11 @@ pub(crate) fn prepare(
     if let Some(message) = plan.empty_message(filter) {
         return (redactor, Err(message));
     }
+    // Shaped before any check, so members a parallel run skips are never judged.
+    let plan = match parallel(plan, degree, &ctx, scripts) {
+        Ok(plan) => plan,
+        Err(e) => return (redactor, Err(e)),
+    };
     // Every request's sensitive values join the set before any refusal is decided.
     let mut fronting = None;
     let mut files = HashMap::new();
@@ -788,6 +796,7 @@ mod tests {
             &TagFilter::default(),
             false,
             &PlanOptions::new().grpc(true),
+            (1, true),
             ctx,
             &HashSet::new(),
         );
