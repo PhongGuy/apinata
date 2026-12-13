@@ -24,10 +24,9 @@ use crate::mcp_log::{mcp_expanded, mcp_row};
 use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, McpSubject, badge};
 use crate::response_pane::TestFilter;
 use crate::style::{self, SPACE_1, SPACE_2};
-use crate::tests_view::{tests_badge_text, tests_tone, tests_view};
+use crate::tests_view::{tests_badge, tests_badge_text, tests_tone, tests_view};
 use crate::ui;
 use crate::ui::SolidRing as _;
-use crate::ui::Tone;
 use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header};
 
 /// The tabs of an MCP tab's output pane, in strip order.
@@ -45,6 +44,7 @@ pub enum McpOutputTab {
 const TESTS_NO_CALL: &str = "Call a tool to run its tests.";
 const TESTS_NOT_A_TOOL: &str = "Tests run on tool calls only.";
 const TESTS_NO_ANSWER: &str = "No tests ran: the call did not return.";
+const TESTS_NO_CHECK: &str = "No tests ran: the check did not finish.";
 const TESTS_SCRIPTS_OFF: &str =
     "Scripts did not run, so the after-call script and tests were not checked.";
 
@@ -123,19 +123,9 @@ impl McpOutputView {
         self.tab == McpOutputTab::Log
     }
 
-    /// The showing tab.
-    pub fn tab(&self) -> McpOutputTab {
-        self.tab
-    }
-
     /// Whether the Tests tab is showing.
     pub fn showing_tests(&self) -> bool {
         self.tab == McpOutputTab::Tests
-    }
-
-    /// Shows the Tests tab.
-    pub fn show_tests(&mut self, cx: &mut Context<Self>) {
-        self.set_tab(McpOutputTab::Tests, cx);
     }
 
     /// Shows the Log tab when `log`, else the Result tab.
@@ -156,8 +146,9 @@ impl McpOutputView {
     }
 
     // A call that just finished brings its result forward from the log, leaving Result or
-    // Tests where they are; a connect that just failed brings the log forward, and the blocks are rebuilt only when the outcome changes. A call only
-    // finishes while Open, so one dropped by a disconnect leaves the pane where it was.
+    // Tests where they are; a connect that just failed brings the log forward, and the blocks
+    // are rebuilt only when the outcome changes. A call only finishes while Open, so one
+    // dropped by a disconnect leaves the pane where it was.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let calling = m.is_calling();
@@ -470,12 +461,12 @@ impl McpOutputView {
             }
             Some(McpCallOutcome::Done { .. }) => m.last_checks(),
         };
-        // A tool call whose check never came back ran no tests either.
+        // A tool call whose check never came back (a panicked check) ran no tests either.
         let Some(checks) = checks else {
             let text = if m.last_call().is_none() {
                 TESTS_NO_CALL
             } else {
-                TESTS_NO_ANSWER
+                TESTS_NO_CHECK
             };
             return div().p_2().child(note(text)).into_any_element();
         };
@@ -510,14 +501,7 @@ impl McpOutputView {
         let result = &self.model.read(cx).last_checks()?.result;
         let count = result.assertions.len() + result.tests.len();
         let words = tests_badge_text(result);
-        let badge = match (tests_tone(result), &words) {
-            (Tone::Danger, Some(text)) => Some(ui::danger_text_badge(text.clone())),
-            (Tone::Danger, None) => ui::danger_count_badge(count),
-            (Tone::Success, _) => ui::success_count_badge(count),
-            (Tone::Warning, Some(text)) => Some(ui::warning_text_badge(text.clone())),
-            (Tone::Warning, None) => ui::warning_count_badge(count),
-            (Tone::Muted, _) => ui::count_badge(count),
-        }?;
+        let badge = tests_badge(tests_tone(result), words.as_deref(), count)?;
         let label = words.unwrap_or_else(|| count.to_string());
         Some(
             div()

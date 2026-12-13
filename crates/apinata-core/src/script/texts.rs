@@ -58,8 +58,8 @@ pub fn script_texts(req: &RequestFile, ctx: &VarContext) -> Vec<ScriptText> {
     script_texts_for(req, ctx, phases(req))
 }
 
-/// [`script_texts`] keeping only the script segments of `phases`, in run order whatever the
-/// order of `phases`. Variable and assertion texts belong to no phase, so they always stay.
+/// [`script_texts`] keeping only the script segments of `wanted`, in run order whatever the
+/// order of `wanted`. Variable and assertion texts belong to no phase, so they always stay.
 /// Deduplication runs after the filter, so a text another phase also holds is still offered.
 pub fn script_texts_for(
     req: &RequestFile,

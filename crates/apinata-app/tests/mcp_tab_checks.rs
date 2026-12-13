@@ -19,7 +19,7 @@ use apinata_core::{
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
 /// A top-level `runtime.scripts` block holding each (type, code).
-pub(crate) fn scripts(items: &[(&str, &str)]) -> String {
+fn scripts(items: &[(&str, &str)]) -> String {
     let mut text = String::from("\nruntime:\n  scripts:\n");
     for (kind, code) in items {
         let code = serde_json::to_string(code).unwrap();

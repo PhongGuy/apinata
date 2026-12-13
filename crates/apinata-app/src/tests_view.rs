@@ -57,6 +57,19 @@ pub fn tests_badge_text(result: &RequestResult) -> Option<String> {
     })
 }
 
+/// The count badge for `tone`: the words when the tone has them, else the plain `count`.
+/// `None` when the count is zero and the tone has no words.
+pub fn tests_badge(tone: Tone, words: Option<&str>, count: usize) -> Option<AnyElement> {
+    match (tone, words) {
+        (Tone::Danger, Some(text)) => Some(ui::danger_text_badge(text.to_string())),
+        (Tone::Danger, None) => ui::danger_count_badge(count),
+        (Tone::Success, _) => ui::success_count_badge(count),
+        (Tone::Warning, Some(text)) => Some(ui::warning_text_badge(text.to_string())),
+        (Tone::Warning, None) => ui::warning_count_badge(count),
+        (Tone::Muted, _) => ui::count_badge(count),
+    }
+}
+
 /// `result`'s Tests body: "No tests" or the filter bar, the totals, then the assertions and
 /// the script tests `filter` keeps. Picking a filter calls `on_filter`; `recheck` sits beside
 /// the filter, and `from_send` notes that the script tests are the send's.

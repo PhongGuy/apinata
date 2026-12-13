@@ -2003,16 +2003,9 @@ impl ResponsePane {
         let tabs = shown.iter().map(|&t| {
             let ix = t as usize;
             let words = self.badge_text(t, cx);
-            let badge =
-                self.tab_count(t, cx)
-                    .and_then(|n| match (self.count_tone(t, cx), &words) {
-                        (Tone::Danger, Some(text)) => Some(ui::danger_text_badge(text.clone())),
-                        (Tone::Danger, None) => ui::danger_count_badge(n),
-                        (Tone::Success, _) => ui::success_count_badge(n),
-                        (Tone::Warning, Some(text)) => Some(ui::warning_text_badge(text.clone())),
-                        (Tone::Warning, None) => ui::warning_count_badge(n),
-                        (Tone::Muted, _) => ui::count_badge(n),
-                    });
+            let badge = self.tab_count(t, cx).and_then(|n| {
+                crate::tests_view::tests_badge(self.count_tone(t, cx), words.as_deref(), n)
+            });
             let count = badge.map(|b| {
                 div()
                     .id(("response-count", ix))

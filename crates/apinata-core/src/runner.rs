@@ -2664,7 +2664,8 @@ impl McpAnswered {
 /// Judges an MCP call a shell made itself, as a run judges a saved call's row: assertions,
 /// then with scripts on the after-response and tests scripts, then the outcome. The result
 /// hides the target's and the call's hidden values, and carries an MCP summary only for a
-/// saved call. The run's guards are not consulted, since the call has already been made.
+/// saved call. The call itself is not guarded, since it was already made; a script's own sends
+/// still go through `opts.guard`.
 pub async fn check_mcp_call(
     path: ItemPath,
     request: &RequestFile,

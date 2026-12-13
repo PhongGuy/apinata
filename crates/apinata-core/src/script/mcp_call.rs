@@ -87,7 +87,8 @@ pub(crate) struct McpCallView {
 
 impl McpCallView {
     /// Call `index` of `request`, sent as `outgoing`, that returned `result` after `round_trip`;
-    /// `hidden` is the target's and the call's hidden values.
+    /// `hidden` is the target's and the call's hidden values. A `None` index is for a call in no
+    /// file: the title is empty and the index null.
     pub(crate) fn new(
         request: &RequestFile,
         index: Option<usize>,
