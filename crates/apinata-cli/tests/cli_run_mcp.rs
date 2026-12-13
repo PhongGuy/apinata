@@ -272,3 +272,20 @@ fn an_undefined_variable_in_the_target_hints_where_it_is_defined() {
         "{report}"
     );
 }
+
+#[test]
+fn allow_stdio_prints_the_command_line_the_before_connect_script_left() {
+    let block = stdio_block("serve", &[("EXTRA", "{{extra}}")]);
+    let top = "runtime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"bru.setVar('extra', 'after')\"\n";
+    let dir = collection(&item(&block, &[SUM], top));
+    let out = apinata()
+        .arg("run")
+        .arg(dir.path())
+        .arg("--allow-stdio")
+        .output()
+        .expect("runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr.matches("  env EXTRA=after").count(), 1, "{stderr}");
+    assert!(!stderr.contains("{{extra}}"), "{stderr}");
+}
