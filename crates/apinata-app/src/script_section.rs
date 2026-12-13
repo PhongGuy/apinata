@@ -24,7 +24,7 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::script_approve::SavedScript;
-use crate::script_complete::ScriptCompletions;
+use crate::script_complete::{ScriptCompletions, ScriptFlavor};
 use crate::section::SectionEdit;
 use crate::snapshot::ScriptCode;
 use crate::style::{self, SPACE_1, SPACE_2, SPACE_3};
@@ -320,7 +320,8 @@ impl ScriptSection {
                     .soft_wrap(default_wrap)
             });
             code.update(cx, |s, _| {
-                s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions))
+                s.lsp_mut().completion_provider =
+                    Some(Rc::new(ScriptCompletions(ScriptFlavor::Request)))
             });
             subs.extend(ui::follow_line_numbers(&code, window, cx));
             subs.push(

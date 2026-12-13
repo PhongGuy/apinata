@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use apinata_app::script_complete::{BRU, REQ, RES, items};
+use apinata_app::script_complete::{BRU, REQ, RES, ScriptFlavor, items, items_for};
 use apinata_app::script_section::ScriptSection;
 use apinata_core::ScriptPhase::{PostResponse, PreRequest, Tests};
 use gpui_kit::AppContext as _;
@@ -168,4 +168,65 @@ fn enter_after_a_full_member_breaks_the_line(cx: &mut gpui_kit::TestAppContext) 
 #[gpui_kit::test]
 fn enter_after_other_text_breaks_the_line(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(type_then_enter(cx, "a.b"), "a.b\n");
+}
+
+fn mcp_labels(text: &str) -> Vec<String> {
+    let mut l: Vec<_> = items_for(&Rope::from(text), text.len(), ScriptFlavor::Mcp)
+        .into_iter()
+        .map(|i| i.label)
+        .collect();
+    l.sort();
+    l
+}
+
+#[test]
+fn mcp_paths_walk_the_member_table() {
+    assert_eq!(mcp_labels("x = bru.mcp.re"), ["request", "response"]);
+    assert_eq!(
+        mcp_labels("bru.mcp.response.result."),
+        ["content", "isError", "structuredContent"]
+    );
+    assert_eq!(
+        mcp_labels("bru.mcp.request."),
+        ["arguments", "index", "title", "tool", "transport"]
+    );
+    assert_eq!(mcp_labels("bru.mcp.response."), ["responseTime", "result"]);
+    assert!(mcp_labels("bru.mcp.response.result.isError").is_empty());
+}
+
+#[test]
+fn mcp_bru_offers_mcp_and_never_run_request() {
+    let all = mcp_labels("bru.");
+    assert!(all.contains(&"mcp".to_owned()));
+    assert!(!all.contains(&"runRequest".to_owned()));
+    assert_eq!(all.len(), BRU.len());
+    assert_eq!(mcp_labels("bru.m"), ["mcp"]);
+}
+
+#[test]
+fn mcp_objects_other_than_bru_get_nothing() {
+    assert!(mcp_labels("res.").is_empty());
+    assert!(mcp_labels("req.").is_empty());
+    assert!(mcp_labels("mybru.mcp.").is_empty());
+    assert!(mcp_labels("bru.mcp.nope.").is_empty());
+}
+
+#[test]
+fn request_editors_never_offer_mcp_paths() {
+    assert!(labels("bru.mcp.").is_empty());
+    assert!(!labels("bru.").contains(&"mcp".to_owned()));
+}
+
+#[test]
+fn an_mcp_edit_replaces_only_the_typed_prefix() {
+    let text = "x = bru.mcp.requ";
+    let all = items_for(&Rope::from(text), text.len(), ScriptFlavor::Mcp);
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        all[0].text_edit,
+        Some(CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(Position::new(0, 12), Position::new(0, 16)),
+            new_text: "request".into(),
+        }))
+    );
 }

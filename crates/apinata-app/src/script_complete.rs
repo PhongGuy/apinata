@@ -1,6 +1,7 @@
 //! Member completion for the script editors: after `bru.`, `req.` or `res.` the menu offers
-//! what the script runtime implements, one level deep.
+//! what the script runtime implements, one level deep; MCP scripts also walk `bru.mcp`.
 
+use apinata_core::MCP_SCRIPT_MEMBERS;
 use gpui_kit::component::input::CompletionProvider;
 use gpui_kit::component::{Rope, RopeExt as _};
 use gpui_kit::{App, Result, Task, Window};
@@ -41,9 +42,25 @@ pub const RES: &[&str] = &[
     "setBody",
 ];
 
+/// Which runtime a script editor writes for: a request's, or an MCP call's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptFlavor {
+    /// A script for any kind but MCP.
+    Request,
+    /// An MCP tool call's script, with `bru.mcp` and no `runRequest`.
+    Mcp,
+}
+
 /// Items at `offset` (bytes) when the text before it is `bru.`, `req.` or `res.` (not part of a
 /// longer identifier) plus an identifier prefix; each item's `text_edit` covers that prefix.
 pub fn items(text: &Rope, offset: usize) -> Vec<CompletionItem> {
+    items_for(text, offset, ScriptFlavor::Request)
+}
+
+/// `items` for `flavor`: Request is `items` unchanged. Mcp offers after `bru.` every `BRU`
+/// member but `runRequest`, plus `mcp`; after a dotted path that is a key of
+/// `MCP_SCRIPT_MEMBERS` (starting at an identifier boundary), that key's members; nothing else.
+pub fn items_for(text: &Rope, offset: usize, flavor: ScriptFlavor) -> Vec<CompletionItem> {
     // Only the cursor's line matters, so copy just that line up to the cursor.
     let point = text.offset_to_point(offset.min(text.len()));
     let line_start = text.line_start_offset(point.row);
@@ -53,12 +70,16 @@ pub fn items(text: &Rope, offset: usize) -> Vec<CompletionItem> {
     let Some(before) = line[..line.len() - prefix.len()].strip_suffix('.') else {
         return Vec::new();
     };
-    // The whole identifier before the dot must be the object, so `mybru.` offers nothing.
-    let members = match trailing_name(before) {
-        "bru" => BRU,
-        "req" => REQ,
-        "res" => RES,
-        _ => return Vec::new(),
+    // The whole identifier (or dotted path) before the dot must be the object, so `mybru.`
+    // offers nothing.
+    let members: Vec<&str> = match flavor {
+        ScriptFlavor::Request => match trailing_name(before) {
+            "bru" => BRU.to_vec(),
+            "req" => REQ.to_vec(),
+            "res" => RES.to_vec(),
+            _ => return Vec::new(),
+        },
+        ScriptFlavor::Mcp => mcp_members(trailing_path(before)),
     };
     // A member typed in full opens no menu, so Enter after it still breaks the line.
     if members.contains(&prefix) {
@@ -82,6 +103,28 @@ pub fn items(text: &Rope, offset: usize) -> Vec<CompletionItem> {
         .collect()
 }
 
+// An MCP call script has no other request to run, and `bru.mcp` walks the core's member table.
+fn mcp_members(path: &str) -> Vec<&'static str> {
+    if path == "bru" {
+        let mut members: Vec<_> = BRU.iter().copied().filter(|&m| m != "runRequest").collect();
+        members.push("mcp");
+        return members;
+    }
+    MCP_SCRIPT_MEMBERS
+        .iter()
+        .find(|(key, _)| *key == path)
+        .map_or_else(Vec::new, |(_, members)| members.to_vec())
+}
+
+// The run of identifier characters and dots that ends `text`, so `(bru.mcp` gives `bru.mcp`.
+fn trailing_path(text: &str) -> &str {
+    let start = text
+        .bytes()
+        .rposition(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.'))
+        .map_or(0, |i| i + 1);
+    &text[start..]
+}
+
 // The run of JavaScript identifier characters that ends `text`.
 fn trailing_name(text: &str) -> &str {
     let start = text
@@ -91,8 +134,8 @@ fn trailing_name(text: &str) -> &str {
     &text[start..]
 }
 
-/// The script editors' provider; triggers on `.` and identifier characters.
-pub struct ScriptCompletions;
+/// The script editors' provider for one flavor; triggers on `.` and identifier characters.
+pub struct ScriptCompletions(pub ScriptFlavor);
 
 impl CompletionProvider for ScriptCompletions {
     fn completions(
@@ -103,7 +146,9 @@ impl CompletionProvider for ScriptCompletions {
         _: &mut Window,
         _: &mut App,
     ) -> Task<Result<CompletionResponse>> {
-        Task::ready(Ok(CompletionResponse::Array(items(text, offset))))
+        Task::ready(Ok(CompletionResponse::Array(items_for(
+            text, offset, self.0,
+        ))))
     }
 
     fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
