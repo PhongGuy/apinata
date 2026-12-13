@@ -1,8 +1,12 @@
 //! Script and assertion edits on MCP items, and which saved scripts a kind never runs.
 
+use crate::common;
 use crate::websocket_corpus::staged;
 
-use apinata_core::{Assertion, RequestFile, RequestKind, SaveError, ScriptPhase};
+use apinata_core::{
+    Assertion, Collection, ReplaceScope, RequestFile, RequestKind, SaveError, ScriptPhase,
+    SearchOptions, mcp_script_members,
+};
 use std::fs;
 
 const STDIO: &str =
@@ -37,7 +41,10 @@ fn each_kind_names_the_phases_it_runs() {
     ] {
         assert_eq!(kind.script_phases(), http, "{kind:?}");
     }
-    assert_eq!(RequestKind::Mcp.script_phases(), [PostResponse, Tests]);
+    assert_eq!(
+        RequestKind::Mcp.script_phases(),
+        [BeforeConnect, PostResponse, Tests, AfterClose]
+    );
     assert_eq!(
         RequestKind::Grpc.script_phases(),
         [BeforeCallStart, AfterCallEnd, Tests]
@@ -149,4 +156,120 @@ fn grpc_assertions_are_still_refused() {
         "{e:?}"
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), GRPC, "nothing written");
+}
+
+#[test]
+fn the_session_phases_name_themselves() {
+    use ScriptPhase::*;
+    assert_eq!(
+        [BeforeConnect.as_str(), AfterClose.as_str()],
+        ["before-connect", "after-close"]
+    );
+}
+
+#[test]
+fn session_scripts_save_first_and_last_and_read_back() {
+    let text = with_scripts(STDIO, &[("after-response", "a()"), ("tests", "t()")]);
+    let (_d, path) = staged(&text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    r.set_script(ScriptPhase::AfterClose, "close()");
+    r.set_script(ScriptPhase::BeforeConnect, "open()");
+    r.save().expect("saves");
+    let saved = fs::read_to_string(&path).expect("reads");
+    let at = |t: &str| saved.find(t).unwrap_or_else(|| panic!("{t}: {saved}"));
+    assert!(
+        at("mcp:before-connect") < at("type: after-response"),
+        "{saved}"
+    );
+    assert!(at("type: tests") < at("mcp:after-close"), "{saved}");
+    let again = RequestFile::load(&path).expect("reloads");
+    assert_eq!(again.script(ScriptPhase::BeforeConnect), "open()");
+    assert_eq!(again.script(ScriptPhase::AfterClose), "close()");
+    assert!(
+        again.unrun_scripts().is_empty(),
+        "{:?}",
+        again.unrun_scripts()
+    );
+}
+
+#[test]
+fn session_scripts_on_other_kinds_are_unrun() {
+    let entries = [("mcp:after-close", "y()"), ("mcp:before-connect", "x()")];
+    for base in [HTTP, GRPC] {
+        let (_d, r) = loaded(&with_scripts(base, &entries));
+        assert_eq!(
+            r.unrun_scripts(),
+            [ScriptPhase::BeforeConnect, ScriptPhase::AfterClose],
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn the_mcp_member_table_follows_the_phase() {
+    let keys = |p: ScriptPhase| -> Vec<&'static str> {
+        mcp_script_members(p).iter().map(|(k, _)| *k).collect()
+    };
+    assert_eq!(
+        keys(ScriptPhase::PostResponse),
+        [
+            "bru.mcp",
+            "bru.mcp.request",
+            "bru.mcp.response",
+            "bru.mcp.response.result"
+        ]
+    );
+    assert_eq!(
+        mcp_script_members(ScriptPhase::Tests),
+        mcp_script_members(ScriptPhase::PostResponse)
+    );
+    assert!(mcp_script_members(ScriptPhase::BeforeConnect).is_empty());
+    assert!(mcp_script_members(ScriptPhase::PreRequest).is_empty());
+    let session: [(&str, &[&str]); 3] = [
+        ("bru.mcp", &["session"]),
+        ("bru.mcp.session", &["serverInfo", "tools", "calls"]),
+        (
+            "bru.mcp.session.serverInfo",
+            &["name", "version", "title", "protocolVersion"],
+        ),
+    ];
+    assert_eq!(mcp_script_members(ScriptPhase::AfterClose), session);
+}
+
+#[test]
+fn search_and_replace_reach_session_scripts() {
+    let text = with_scripts(
+        STDIO,
+        &[
+            ("mcp:before-connect", "needle(1)"),
+            ("mcp:after-close", "needle(2)"),
+        ],
+    );
+    let dir = common::write_tree(&[("opencollection.yml", common::ROOT), ("m.yml", &text)]);
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let keys: Vec<Option<String>> = c
+        .search("needle")
+        .hits
+        .iter()
+        .map(|h| h.key.clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            Some("before-connect".to_owned()),
+            Some("after-close".to_owned())
+        ]
+    );
+    let report = c
+        .replace(
+            "needle",
+            "pin",
+            &SearchOptions::default(),
+            ReplaceScope::all(),
+        )
+        .expect("replaces");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let r = RequestFile::load(dir.path().join("m.yml")).expect("loads");
+    assert_eq!(r.script(ScriptPhase::BeforeConnect), "pin(1)");
+    assert_eq!(r.script(ScriptPhase::AfterClose), "pin(2)");
 }

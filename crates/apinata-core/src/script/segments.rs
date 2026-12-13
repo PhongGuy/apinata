@@ -152,7 +152,15 @@ mod tests {
         let text = "info:\n  name: m\n  type: mcp\n  seq: 3\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:1/mcp\"\nruntime:\n  scripts:\n    - type: before-request\n      code: \"console.log('pre')\"\n    - type: after-response\n      code: \"console.log('post')\"\n    - type: tests\n      code: \"test('m', () => {})\"\n";
         std::fs::write(dir.path().join("f/m.yml"), text).expect("write");
         let m = RequestFile::load(dir.path().join("f/m.yml")).expect("m");
-        assert_eq!(phases(&m), [ScriptPhase::PostResponse, ScriptPhase::Tests]);
+        assert_eq!(
+            phases(&m),
+            [
+                ScriptPhase::BeforeConnect,
+                ScriptPhase::PostResponse,
+                ScriptPhase::Tests,
+                ScriptPhase::AfterClose
+            ]
+        );
         assert_eq!(
             found(&m, &ctx, ScriptPhase::PostResponse),
             own("console.log('post')")

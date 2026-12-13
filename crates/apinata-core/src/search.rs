@@ -377,9 +377,11 @@ impl Sink {
         }
         ok = ok && self.body(who, &r.body());
         for phase in [
+            ScriptPhase::BeforeConnect,
             ScriptPhase::PreRequest,
             ScriptPhase::PostResponse,
             ScriptPhase::Tests,
+            ScriptPhase::AfterClose,
         ] {
             ok = ok && self.offer(who, Script, Some(phase.as_str()), &r.script(phase));
         }

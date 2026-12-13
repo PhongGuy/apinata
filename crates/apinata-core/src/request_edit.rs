@@ -135,15 +135,18 @@ impl RequestFile {
     }
 
     /// The phases with a non-blank own `runtime.scripts` entry that this kind never runs, in
-    /// the order PreRequest, PostResponse, Tests, BeforeCallStart, AfterCallEnd.
+    /// the order BeforeConnect, PreRequest, PostResponse, Tests, BeforeCallStart, AfterCallEnd,
+    /// AfterClose.
     pub fn unrun_scripts(&self) -> Vec<ScriptPhase> {
         let runs = self.kind().script_phases();
         [
+            ScriptPhase::BeforeConnect,
             ScriptPhase::PreRequest,
             ScriptPhase::PostResponse,
             ScriptPhase::Tests,
             ScriptPhase::BeforeCallStart,
             ScriptPhase::AfterCallEnd,
+            ScriptPhase::AfterClose,
         ]
         .into_iter()
         .filter(|p| !runs.contains(p) && !self.script(*p).trim().is_empty())

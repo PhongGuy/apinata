@@ -7,6 +7,7 @@ use std::time::Duration;
 use rquickjs::Function;
 use serde_json::{Value, json};
 
+use super::ScriptPhase;
 use super::engine::Installer;
 use super::host::HostState;
 use crate::mcp::checks::result_json;
@@ -17,8 +18,8 @@ use crate::request::RequestFile;
 
 const MCP_CALL_JS: &str = include_str!("mcp_call.js");
 
-/// The members `bru.mcp` shows in MCP scripts, keyed by dotted path, in view order.
-pub const MCP_SCRIPT_MEMBERS: &[(&str, &[&str])] = &[
+/// The members `bru.mcp` shows to a call's after-response and tests scripts, by dotted path.
+const CALL_MEMBERS: &[(&str, &[&str])] = &[
     ("bru.mcp", &["request", "response"]),
     (
         "bru.mcp.request",
@@ -30,6 +31,28 @@ pub const MCP_SCRIPT_MEMBERS: &[(&str, &[&str])] = &[
         &["content", "structuredContent", "isError"],
     ),
 ];
+
+/// The members `bru.mcp` shows to an after-close script, by dotted path.
+const SESSION_MEMBERS: &[(&str, &[&str])] = &[
+    ("bru.mcp", &["session"]),
+    ("bru.mcp.session", &["serverInfo", "tools", "calls"]),
+    (
+        "bru.mcp.session.serverInfo",
+        &["name", "version", "title", "protocolVersion"],
+    ),
+];
+
+/// The members `bru.mcp` shows in an MCP script of `phase`, keyed by dotted path, in view
+/// order; empty for a phase that sees no `bru.mcp`.
+pub fn mcp_script_members(
+    phase: ScriptPhase,
+) -> &'static [(&'static str, &'static [&'static str])] {
+    match phase {
+        ScriptPhase::PostResponse | ScriptPhase::Tests => CALL_MEMBERS,
+        ScriptPhase::AfterClose => SESSION_MEMBERS,
+        _ => &[],
+    }
+}
 
 /// What `bru.mcp` shows of one returned call, and the values the call hides.
 pub(crate) struct McpCallView {
@@ -251,7 +274,7 @@ bru.cookies.get('a');";
             k
         };
         let table = |path: &str| {
-            let (_, members) = MCP_SCRIPT_MEMBERS
+            let (_, members) = mcp_script_members(ScriptPhase::PostResponse)
                 .iter()
                 .find(|(p, _)| *p == path)
                 .expect(path);
@@ -259,7 +282,7 @@ bru.cookies.get('a');";
             m.sort();
             m
         };
-        assert_eq!(MCP_SCRIPT_MEMBERS.len(), 4);
+        assert_eq!(mcp_script_members(ScriptPhase::PostResponse).len(), 4);
         assert_eq!(table("bru.mcp"), ["request", "response"]);
         assert_eq!(keys(&view.request), table("bru.mcp.request"));
         assert_eq!(keys(&view.response), table("bru.mcp.response"));

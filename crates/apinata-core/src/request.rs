@@ -63,7 +63,12 @@ impl RequestKind {
                 ScriptPhase::AfterCallEnd,
                 ScriptPhase::Tests,
             ],
-            RequestKind::Mcp => &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+            RequestKind::Mcp => &[
+                ScriptPhase::BeforeConnect,
+                ScriptPhase::PostResponse,
+                ScriptPhase::Tests,
+                ScriptPhase::AfterClose,
+            ],
             _ => &[
                 ScriptPhase::PreRequest,
                 ScriptPhase::PostResponse,

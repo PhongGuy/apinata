@@ -9,10 +9,12 @@ use crate::script::ScriptPhase;
 use crate::search::{Matcher, SearchError, SearchField, SearchHit, SearchOptions};
 use std::collections::HashMap;
 
-const PHASES: [ScriptPhase; 3] = [
+const PHASES: [ScriptPhase; 5] = [
+    ScriptPhase::BeforeConnect,
     ScriptPhase::PreRequest,
     ScriptPhase::PostResponse,
     ScriptPhase::Tests,
+    ScriptPhase::AfterClose,
 ];
 
 /// How much a replace touches.
