@@ -89,6 +89,7 @@ fn section(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ScriptSection>) 
         pre_request: "let a = 1;\nlet b = 2;\nthrow new Error('stop');".into(),
         post_response: String::new(),
         tests: String::new(),
+        ..Default::default()
     };
     cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
         .unwrap();

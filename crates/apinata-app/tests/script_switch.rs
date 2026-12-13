@@ -24,6 +24,7 @@ fn loaded(
         pre_request: pre.into(),
         post_response: post.into(),
         tests: String::new(),
+        ..Default::default()
     };
     cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
         .unwrap();

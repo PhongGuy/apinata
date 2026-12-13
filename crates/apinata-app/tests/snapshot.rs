@@ -1,8 +1,10 @@
 use crate::support;
 
 use apinata_app::command::{Edit, Field, Target};
+use apinata_app::snapshot::ScriptCode;
 use apinata_app::snapshot::{RowKind, SnapshotCache};
 use apinata_core::Collection;
+use apinata_core::ScriptPhase;
 use std::sync::Arc;
 use support::{ROOT, folder, ip, request, write_tree};
 
@@ -124,4 +126,33 @@ fn url_and_params_are_one_field() {
     assert_eq!(Edit::Params(Vec::new()).field(), Field::UrlParams);
     assert_eq!(Edit::Method("POST".into()).field(), Field::Method);
     assert_eq!(Edit::Docs(String::new()).field(), Field::Docs);
+}
+
+#[test]
+fn script_code_reads_each_phase_its_own_code() {
+    let code = ScriptCode {
+        pre_request: "pre".into(),
+        post_response: "post".into(),
+        tests: "tests".into(),
+        before_connect: "connect".into(),
+        after_close: "close".into(),
+    };
+    assert_eq!(code.get(ScriptPhase::PreRequest), "pre");
+    assert_eq!(code.get(ScriptPhase::PostResponse), "post");
+    assert_eq!(code.get(ScriptPhase::Tests), "tests");
+    assert_eq!(code.get(ScriptPhase::BeforeConnect), "connect");
+    assert_eq!(code.get(ScriptPhase::AfterClose), "close");
+    assert_eq!(code.get(ScriptPhase::BeforeCallStart), "");
+}
+
+#[test]
+fn each_mcp_session_script_edits_its_own_field() {
+    let field = |phase| Edit::Script(phase, String::new()).field();
+    assert_eq!(
+        field(ScriptPhase::BeforeConnect),
+        Field::ScriptBeforeConnect
+    );
+    assert_eq!(field(ScriptPhase::AfterClose), Field::ScriptAfterClose);
+    assert_eq!(field(ScriptPhase::PostResponse), Field::ScriptPostResponse);
+    assert_eq!(field(ScriptPhase::Tests), Field::ScriptTests);
 }

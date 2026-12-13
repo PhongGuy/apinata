@@ -3063,13 +3063,19 @@ impl RequestEditor {
             (self.mcp_calls).update(cx, |s, cx| s.load(&m.calls, window, cx));
         }
         // The two scripts load together, so an edit in flight in either holds both back; the
-        // tests load on their own.
+        // tests and each MCP session script load on their own.
         let mut phases = Vec::new();
         if !self.busy(Field::ScriptPreRequest, cx) && !self.busy(Field::ScriptPostResponse, cx) {
             phases.extend([ScriptPhase::PreRequest, ScriptPhase::PostResponse]);
         }
         if !self.busy(Field::ScriptTests, cx) {
             phases.push(ScriptPhase::Tests);
+        }
+        if !self.busy(Field::ScriptBeforeConnect, cx) {
+            phases.push(ScriptPhase::BeforeConnect);
+        }
+        if !self.busy(Field::ScriptAfterClose, cx) {
+            phases.push(ScriptPhase::AfterClose);
         }
         let script = self.script_view(cx).clone();
         script.update(cx, |s, cx| {
@@ -3092,7 +3098,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 29] = [
+const LOADED_ALONE: [Field; 31] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -3106,6 +3112,8 @@ const LOADED_ALONE: [Field; 29] = [
     Field::Tags,
     Field::Docs,
     Field::ScriptTests,
+    Field::ScriptBeforeConnect,
+    Field::ScriptAfterClose,
     Field::WsMessages,
     Field::WsSettings,
     Field::McpCommand,

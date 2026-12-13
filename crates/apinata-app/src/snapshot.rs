@@ -242,6 +242,8 @@ pub struct ScriptCode {
     pub pre_request: String,
     pub post_response: String,
     pub tests: String,
+    pub before_connect: String,
+    pub after_close: String,
 }
 
 impl ScriptCode {
@@ -251,15 +253,20 @@ impl ScriptCode {
             pre_request: script(ScriptPhase::PreRequest),
             post_response: script(ScriptPhase::PostResponse),
             tests: script(ScriptPhase::Tests),
+            before_connect: script(ScriptPhase::BeforeConnect),
+            after_close: script(ScriptPhase::AfterClose),
         }
     }
 
-    /// The code of `phase`; a phase this view does not know reads as the tests script.
+    /// The code of `phase`; a phase this view does not hold reads as empty.
     pub fn get(&self, phase: ScriptPhase) -> &str {
         match phase {
             ScriptPhase::PreRequest => &self.pre_request,
             ScriptPhase::PostResponse => &self.post_response,
-            _ => &self.tests,
+            ScriptPhase::Tests => &self.tests,
+            ScriptPhase::BeforeConnect => &self.before_connect,
+            ScriptPhase::AfterClose => &self.after_close,
+            _ => "",
         }
     }
 }

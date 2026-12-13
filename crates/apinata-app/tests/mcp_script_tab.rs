@@ -173,3 +173,14 @@ fn an_assertion_added_on_an_mcp_tab_saves(cx: &mut TestAppContext) {
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(saved.contains("isFalse"), "{saved}");
 }
+
+pub const SESSION_SCRIPTS: &str = "\nruntime:\n  scripts:\n    - type: mcp:before-connect\n      code: connect()\n    - type: mcp:after-close\n      code: close()\n";
+
+#[gpui_kit::test]
+fn the_view_carries_both_session_scripts(cx: &mut TestAppContext) {
+    let (_col, s, _e) = open_mcp(cx, &mcp_with(SESSION_SCRIPTS));
+    let view = view_of(cx, &s.ws, &s.root, "m.yml");
+    assert_eq!(view.scripts.before_connect, "connect()");
+    assert_eq!(view.scripts.after_close, "close()");
+    assert_eq!(view.scripts.post_response, "");
+}
