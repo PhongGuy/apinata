@@ -111,7 +111,8 @@ impl RequestFile {
 
     /// Replace `runtime.assertions`; none removes the key, and an emptied `runtime` with it.
     pub fn set_assertions(&mut self, assertions: Vec<Assertion>) {
-        if self.refuse_ws("assertions") {
+        // MCP items run assertions against each call's result; other session kinds still refuse.
+        if self.kind() != RequestKind::Mcp && self.refuse_ws("assertions") {
             return;
         }
         let items = assertions.iter().map(Assertion::to_yaml).collect();
@@ -131,6 +132,22 @@ impl RequestFile {
     /// The code of the first `runtime.scripts` entry of `phase`'s type; empty when none.
     pub fn script(&self, phase: ScriptPhase) -> String {
         script_in(self.document().get(&["runtime", "scripts"]), phase)
+    }
+
+    /// The phases with a non-blank own `runtime.scripts` entry that this kind never runs, in
+    /// the order PreRequest, PostResponse, Tests, BeforeCallStart, AfterCallEnd.
+    pub fn unrun_scripts(&self) -> Vec<ScriptPhase> {
+        let runs = self.kind().script_phases();
+        [
+            ScriptPhase::PreRequest,
+            ScriptPhase::PostResponse,
+            ScriptPhase::Tests,
+            ScriptPhase::BeforeCallStart,
+            ScriptPhase::AfterCallEnd,
+        ]
+        .into_iter()
+        .filter(|p| !runs.contains(p) && !self.script(*p).trim().is_empty())
+        .collect()
     }
 
     /// Set that entry's code to [`crate::script_code`] of `code`; blank removes the entry, no

@@ -102,6 +102,8 @@ fn both_sections_sit_after_tools_and_ask_to_connect(cx: &mut TestAppContext) {
             Section::Headers,
             Section::Auth,
             Section::Vars,
+            Section::Script,
+            Section::Assertions,
             Section::Docs
         ]
     );

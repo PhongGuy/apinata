@@ -458,6 +458,8 @@ mod mcp_pane;
 mod mcp_prefs;
 mod mcp_prompt_args;
 mod mcp_reconnect;
+mod mcp_script_section;
+mod mcp_script_tab;
 mod mcp_secret_args;
 mod mcp_stdio_child;
 mod mcp_stdio_fixture;

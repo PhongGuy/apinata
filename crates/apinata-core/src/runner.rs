@@ -2364,7 +2364,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
     } = send;
     let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
     // The item's own before-request script has no request to run before, so say so on each row.
-    if !request.script(ScriptPhase::PreRequest).trim().is_empty() {
+    if request.unrun_scripts().contains(&ScriptPhase::PreRequest) {
         result.warnings.push(Warning::McpPreRequestNotRun);
     }
     // The guard judges a resolved HTTP request, which an MCP call never has, so a guarded

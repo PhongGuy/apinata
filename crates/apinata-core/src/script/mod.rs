@@ -52,6 +52,7 @@ use engine::{Failure, RawVerdict};
 pub use fs_rules::{WriteFolderError, check_write_folder};
 pub use grant_review::{GrantReview, grant_review};
 use host::HostState;
+pub use mcp_call::MCP_SCRIPT_MEMBERS;
 pub use module_changes::{ModuleChange, ModuleChangeKind, accepted_record, module_changes};
 pub use module_guard::ModuleGuard;
 pub use texts::{

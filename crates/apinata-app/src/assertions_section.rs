@@ -348,6 +348,9 @@ impl Row {
     }
 }
 
+/// The expression placeholder on an HTTP request's assertions.
+pub const EXPRESSION_HINT: &str = "Expression, e.g. res.status";
+
 /// Edits a request's assertions, one row per entry, each with an operator picker, always
 /// ending with an empty row that turns into a real one when typed in.
 pub struct AssertionsSection {
@@ -366,6 +369,8 @@ pub struct AssertionsSection {
     /// The control that held focus when the pending control focus was left; the pending
     /// focus is the user's only while it still does.
     pending_origin: Option<FocusHandle>,
+    /// The expression placeholder each row is made with.
+    hint: &'static str,
 }
 
 impl EventEmitter<SectionEdit> for AssertionsSection {}
@@ -375,14 +380,33 @@ impl AssertionsSection {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         AssertionsSection {
             rows: Vec::new(),
-            blank: Self::new_row(&fresh(), window, cx),
+            blank: Self::new_row(&fresh(), EXPRESSION_HINT, window, cx),
             base: Vec::new(),
             follow: FocusFollow::default(),
             typed: None,
             drop: None,
             control_focus: Cell::new(None),
             pending_origin: None,
+            hint: EXPRESSION_HINT,
         }
+    }
+
+    /// The expression placeholder of every row and of the empty row, and of rows made later.
+    pub fn set_expression_hint(
+        &mut self,
+        hint: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hint == hint {
+            return;
+        }
+        self.hint = hint;
+        for row in self.rows.iter().chain([&self.blank]) {
+            row.expression
+                .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        }
+        cx.notify();
     }
 
     /// The cell the latest emitted edit was typed in, or `None` when another kind of edit
@@ -431,7 +455,7 @@ impl AssertionsSection {
         self.rows.truncate(rows.len());
         for (ix, row) in rows.into_iter().enumerate() {
             if ix == self.rows.len() {
-                let new = Self::new_row(&row, window, cx);
+                let new = Self::new_row(&row, self.hint, window, cx);
                 self.rows.push(new);
                 continue;
             }
@@ -545,7 +569,7 @@ impl AssertionsSection {
         let ix = match self.rows(cx).iter().position(same) {
             Some(ix) => ix,
             None => {
-                self.rows.push(Self::new_row(&row, window, cx));
+                self.rows.push(Self::new_row(&row, self.hint, window, cx));
                 self.typed = None;
                 self.changed(cx);
                 self.rows.len() - 1
@@ -565,15 +589,20 @@ impl AssertionsSection {
 
     // Each handler finds its row by entity rather than by index, which a delete could stale.
     // Input from the empty row first makes it a real row, keeping its entities and focus.
-    fn new_row(row: &AssertionRow, window: &mut Window, cx: &mut Context<Self>) -> Row {
-        let mut input = |text: &str, hint: &'static str, cx: &mut Context<Self>| {
+    fn new_row(
+        row: &AssertionRow,
+        hint: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Row {
+        let mut input = |text: &str, placeholder: &'static str, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(hint)
+                    .placeholder(placeholder)
                     .default_value(text.to_owned())
             })
         };
-        let expression = input(&row.expression, "Expression, e.g. res.status", cx);
+        let expression = input(&row.expression, hint, cx);
         let value = input(&row.value, "Value", cx);
         let operator = cx.new(|cx| {
             SelectState::new(OperatorList::new(Vec::new()), None, window, cx).searchable(true)
@@ -649,7 +678,7 @@ impl AssertionsSection {
 
     /// Make the empty row the last real row and start a fresh empty one below it.
     fn materialise(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fresh = Self::new_row(&fresh(), window, cx);
+        let fresh = Self::new_row(&fresh(), self.hint, window, cx);
         let row = std::mem::replace(&mut self.blank, fresh);
         self.rows.push(row);
     }

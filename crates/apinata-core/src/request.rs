@@ -6,6 +6,7 @@ use crate::error::{FileError, SaveError};
 use crate::js;
 use crate::order;
 use crate::post_response::{PostResponseVar, post_response_vars_in};
+use crate::script::ScriptPhase;
 use std::path::Path;
 use yaml_serde::Value;
 
@@ -50,6 +51,24 @@ impl RequestKind {
             | RequestKind::Mcp
             | RequestKind::Grpc => true,
             RequestKind::Http | RequestKind::Graphql => false,
+        }
+    }
+
+    /// The script phases an item of this kind keeps, in run order. Socket items
+    /// keep the HTTP phases but run none of them.
+    pub fn script_phases(self) -> &'static [ScriptPhase] {
+        match self {
+            RequestKind::Grpc => &[
+                ScriptPhase::BeforeCallStart,
+                ScriptPhase::AfterCallEnd,
+                ScriptPhase::Tests,
+            ],
+            RequestKind::Mcp => &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+            _ => &[
+                ScriptPhase::PreRequest,
+                ScriptPhase::PostResponse,
+                ScriptPhase::Tests,
+            ],
         }
     }
 

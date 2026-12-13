@@ -20,19 +20,15 @@ fn an_http_mcp_item_opens_in_a_tab_without_http_parts(cx: &mut TestAppContext) {
     assert!(!shown(cx, s.win, "send-button"));
     assert!(!shown(cx, s.win, "generate-code-button"));
     let sections = Section::for_kind(RequestKind::Mcp);
-    for absent in [
-        Section::Params,
-        Section::Body,
-        Section::Script,
-        Section::Assertions,
-        Section::Settings,
-    ] {
+    for absent in [Section::Params, Section::Body, Section::Settings] {
         assert!(!sections.contains(&absent), "{absent:?}");
     }
     for present in [
         Section::Headers,
         Section::Auth,
         Section::Vars,
+        Section::Script,
+        Section::Assertions,
         Section::Docs,
     ] {
         assert!(sections.contains(&present), "{present:?}");
