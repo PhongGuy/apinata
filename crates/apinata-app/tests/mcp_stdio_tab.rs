@@ -52,6 +52,8 @@ fn a_stdio_tab_shows_tools_process_vars_and_docs_and_its_command(cx: &mut TestAp
             Section::Calls,
             Section::Process,
             Section::Vars,
+            Section::Script,
+            Section::Assertions,
             Section::Docs
         ]
     );
@@ -85,6 +87,8 @@ fn an_http_mcp_tab_keeps_its_sections(cx: &mut TestAppContext) {
             Section::Headers,
             Section::Auth,
             Section::Vars,
+            Section::Script,
+            Section::Assertions,
             Section::Docs
         ]
     );

@@ -74,7 +74,9 @@ use crate::mcp_tools_section::{McpToolsEvent, McpToolsSection};
 use crate::paste_notes;
 use crate::request_chrome::{Chrome, ChromePart};
 use crate::response_pane::{HistoryTarget, ResponsePane, response_strip};
-use crate::script_section::{ScriptSection, SideChosen, SnippetChosen, script_error_notes};
+use crate::script_section::{
+    ScriptFlavor, ScriptSection, SideChosen, SnippetChosen, script_error_notes,
+};
 use crate::scroll_follow::FocusFollow;
 use crate::section::SectionEdit;
 use crate::send_model::{Restored, SendModel, SendState};
@@ -196,8 +198,8 @@ const SIO_SECTIONS: [Section; 6] = [
 ];
 
 // The sections an MCP request shows: what the server offers first, then what its HTTP
-// connection carries.
-const MCP_SECTIONS: [Section; 8] = [
+// connection carries, then what checks its saved calls.
+const MCP_SECTIONS: [Section; 10] = [
     Section::Tools,
     Section::Resources,
     Section::Prompts,
@@ -205,17 +207,22 @@ const MCP_SECTIONS: [Section; 8] = [
     Section::Headers,
     Section::Auth,
     Section::Vars,
+    Section::Script,
+    Section::Assertions,
     Section::Docs,
 ];
 
-// The sections a stdio MCP request shows: what the server offers, then the process it starts.
-const MCP_STDIO_SECTIONS: [Section; 7] = [
+// The sections a stdio MCP request shows: what the server offers, then the process it starts,
+// then what checks its saved calls.
+const MCP_STDIO_SECTIONS: [Section; 9] = [
     Section::Tools,
     Section::Resources,
     Section::Prompts,
     Section::Calls,
     Section::Process,
     Section::Vars,
+    Section::Script,
+    Section::Assertions,
     Section::Docs,
 ];
 
@@ -383,6 +390,8 @@ pub struct RequestEditor {
     sio_namespace: Entity<InputState>,
     docs: Entity<DocsSection>,
     script: Entity<ScriptSection>,
+    // An MCP tab's after-call script and tests; only the section for the tab's kind is drawn.
+    mcp_script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
     // A WebSocket tab's session and its log pane; dropping the editor closes the session.
     ws_model: Entity<WsModel>,
@@ -682,6 +691,14 @@ impl RequestEditor {
                     ScriptPhase::PostResponse,
                     ScriptPhase::Tests,
                 ],
+                window,
+                cx,
+            )
+        });
+        let mcp_script = cx.new(|cx| {
+            ScriptSection::with_flavor(
+                &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+                ScriptFlavor::Mcp,
                 window,
                 cx,
             )
@@ -1035,6 +1052,9 @@ impl RequestEditor {
             cx.subscribe_in(&script, window, move |this, _, e, _, cx| {
                 on_edit(this, e, false, cx)
             }),
+            cx.subscribe_in(&mcp_script, window, move |this, _, e, _, cx| {
+                on_edit(this, e, false, cx)
+            }),
             cx.subscribe_in(&script, window, |this, _, e: &SnippetChosen, window, cx| {
                 this.insert_snippet(e.0, e.1, window, cx);
             }),
@@ -1086,6 +1106,7 @@ impl RequestEditor {
             sio_namespace,
             docs,
             script,
+            mcp_script,
             send_model,
             ws_model,
             mcp_model,
@@ -1236,7 +1257,8 @@ impl RequestEditor {
         }
         self.marked = shown.as_ref().map_or_else(Weak::new, Arc::downgrade);
         let notes = shown.as_deref().map(script_error_notes).unwrap_or_default();
-        self.script.update(cx, |s, cx| s.set_errors(&notes, cx));
+        let view = self.script_view(cx).clone();
+        view.update(cx, |s, cx| s.set_errors(&notes, cx));
     }
 
     /// The model sending this tab's request.
@@ -1872,6 +1894,20 @@ impl RequestEditor {
         &self.script
     }
 
+    /// The MCP script section: an MCP tab's after-call script and tests.
+    pub fn mcp_script(&self) -> &Entity<ScriptSection> {
+        &self.mcp_script
+    }
+
+    // The script section this tab draws and loads: the MCP one on an MCP tab.
+    fn script_view(&self, cx: &App) -> &Entity<ScriptSection> {
+        if self.kind(cx) == RequestKind::Mcp {
+            &self.mcp_script
+        } else {
+            &self.script
+        }
+    }
+
     /// Inserts `snippet` at the caret of the `phase` script editor, one undo step like the
     /// Schema test. Shows that editor; false when it is missing or locked,
     /// or on a WebSocket request, which runs no scripts.
@@ -2108,7 +2144,8 @@ impl RequestEditor {
         }
         // Scripts are only history steps when appended, so a redone one is the user's own text.
         if let (false, Edit::Script(phase, text)) = (undo, &edit) {
-            self.script.update(cx, |s, _| s.expect_redo(*phase, text));
+            let view = self.script_view(cx).clone();
+            view.update(cx, |s, _| s.expect_redo(*phase, text));
         }
         let section = table_section(field);
         if let Some(table) = section.and_then(|s| self.table(s).cloned()) {
@@ -2357,7 +2394,7 @@ impl RequestEditor {
     /// The script and test texts the user typed here, never text loaded from the file:
     /// what a save of this editor vouches for.
     pub fn typed_scripts(&self, cx: &App) -> Vec<crate::script_approve::SavedScript> {
-        self.script.read(cx).typed_texts(cx)
+        self.script_view(cx).read(cx).typed_texts(cx)
     }
 
     /// Whether an OAuth secret is typed here but not yet sent.
@@ -2802,7 +2839,8 @@ impl RequestEditor {
         ui::end_input_run(&self.url, window, cx);
         ui::end_input_run(&self.sio_namespace, window, cx);
         self.auth.update(cx, |a, cx| a.end_typing(window, cx));
-        self.script.update(cx, |s, cx| s.end_typing(window, cx));
+        let script = self.script_view(cx).clone();
+        script.update(cx, |s, cx| s.end_typing(window, cx));
         self.settings.update(cx, |s, cx| s.end_typing(window, cx));
         (self.ws_settings).update(cx, |s, cx| s.end_typing(window, cx));
         (self.sio_settings).update(cx, |s, cx| s.end_typing(window, cx));
@@ -3012,7 +3050,8 @@ impl RequestEditor {
         if !self.busy(Field::ScriptTests, cx) {
             phases.push(ScriptPhase::Tests);
         }
-        self.script.update(cx, |s, cx| {
+        let script = self.script_view(cx).clone();
+        script.update(cx, |s, cx| {
             s.load_phases(&view.scripts, &phases, window, cx)
         });
     }
@@ -5092,7 +5131,7 @@ impl RequestEditor {
         }
         // Leaving the script sections ends the follow, so coming back never jumps the body.
         let view = match self.section {
-            Section::Script => &self.script,
+            Section::Script => self.script_view(cx).clone(),
             _ => {
                 self.snippet_follow = 0;
                 return;
@@ -5227,7 +5266,7 @@ impl RequestEditor {
             }
             Section::Auth => ("auth", self.auth.clone().into()),
             Section::Vars => ("vars", self.vars.clone().into()),
-            Section::Script => ("script", self.script.clone().into()),
+            Section::Script => ("script", self.script_view(cx).clone().into()),
             Section::Assertions => ("assertions", self.assertions.clone().into()),
             Section::Docs => ("docs", self.docs.clone().into()),
             Section::Settings if self.kind(cx) == RequestKind::Websocket => {
