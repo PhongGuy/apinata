@@ -342,6 +342,8 @@ enum PhaseTag {
     Tests,
     BeforeCallStart,
     AfterCallEnd,
+    BeforeConnect,
+    AfterClose,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1724,6 +1726,8 @@ impl KeptTest {
             ScriptPhase::PostResponse => PhaseTag::PostResponse,
             ScriptPhase::BeforeCallStart => PhaseTag::BeforeCallStart,
             ScriptPhase::AfterCallEnd => PhaseTag::AfterCallEnd,
+            ScriptPhase::BeforeConnect => PhaseTag::BeforeConnect,
+            ScriptPhase::AfterClose => PhaseTag::AfterClose,
             _ => PhaseTag::Tests,
         };
         let (verdict, actual, detail, reason) = verdict_parts(&test.verdict);
@@ -1745,6 +1749,8 @@ impl KeptTest {
             PhaseTag::Tests => ScriptPhase::Tests,
             PhaseTag::BeforeCallStart => ScriptPhase::BeforeCallStart,
             PhaseTag::AfterCallEnd => ScriptPhase::AfterCallEnd,
+            PhaseTag::BeforeConnect => ScriptPhase::BeforeConnect,
+            PhaseTag::AfterClose => ScriptPhase::AfterClose,
         };
         let verdict = verdict_of(self.verdict, self.actual, self.detail, self.reason);
         let mut test = TestOutcome::new(phase, self.name, verdict);

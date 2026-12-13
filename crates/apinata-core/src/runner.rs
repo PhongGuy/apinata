@@ -6,6 +6,7 @@ use crate::collection::{Collection, Folder};
 use crate::connect_hint::ReachFailure;
 use crate::context::VarContext;
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
+use crate::dynamic::draw_seed;
 use crate::error::{FileError, ResolveError, UndefinedHint};
 use crate::execute::{ExecError, Executor, SendTag};
 use crate::grpc::checks::{call_view, decide};
@@ -20,10 +21,10 @@ use crate::grpc_edit::default_grpc_messages;
 use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
 use crate::mcp::checks as mcp_checks;
-use crate::mcp::launch::LaunchConsent;
+use crate::mcp::launch::{LaunchConsent, McpLaunch, same_line};
 use crate::mcp::outgoing::mcp_call;
 use crate::mcp::session::McpSession;
-use crate::mcp::target::{McpTarget, prepare_mcp};
+use crate::mcp::target::{McpTarget, prepare_mcp_seeded};
 use crate::mcp::types::{McpError, McpOptions, McpServerInfo};
 use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
@@ -2364,6 +2365,28 @@ fn mcp_error(e: &McpError) -> RunError {
     }
 }
 
+/// A connect failure as a row error. A consent refusal of a scripted line names the
+/// before-connect script when the line resolved before the script did not resolve or
+/// differs from the line it connects with.
+fn consent_refusal(
+    e: &McpError,
+    scripted: bool,
+    before: Option<&McpLaunch>,
+    target: &McpTarget,
+) -> RunError {
+    let changed = match (before, target.launch()) {
+        (Some(before), Some(after)) => !same_line(before, after),
+        _ => true,
+    };
+    if scripted && changed && matches!(e, McpError::ConsentRequired { .. }) {
+        return RunError::Mcp {
+            message: format!("{e}: its before-connect script changed the command line"),
+            reach: None,
+        };
+    }
+    mcp_error(e)
+}
+
 /// Runs one saved call of an MCP item as a row. The item's first call in the pass sets up the
 /// session in `slot`, and every later call reuses it or reports its setup error. A call that
 /// returned passes; a tool the server did not list fails the row without a call; a call that
@@ -2705,6 +2728,15 @@ async fn setup_mcp(
     nesting: Nesting,
     started: &mut (dyn FnMut(Weak<McpSession>) + Send),
 ) -> McpSetup {
+    // A scripted stdio line is resolved once before its script too, sharing the real resolve's
+    // dynamic values, so a refusal can say whether the script changed the line.
+    let scripted = opts.scripts.is_enabled()
+        && request.mcp_transport() == Some(McpTransport::Stdio)
+        && !request.script(ScriptPhase::BeforeConnect).trim().is_empty();
+    let seed = scripted.then(|| ctx.dynamic_seed().unwrap_or_else(draw_seed));
+    let before = seed
+        .and_then(|s| prepare_mcp_seeded(request, ctx, root, Some(s)).ok())
+        .and_then(|t| t.launch().cloned());
     // The script runs before anything resolves, so a variable it sets shapes the target.
     let mut read = Vec::new();
     if opts.scripts.is_enabled() {
@@ -2755,7 +2787,7 @@ async fn setup_mcp(
             return McpSetup::Ready(read, Err(error));
         }
     }
-    let mut target = match prepare_mcp(request, ctx, root) {
+    let mut target = match prepare_mcp_seeded(request, ctx, root, seed) {
         Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
         Err(e) => return McpSetup::Ready(read, Err(RunError::Resolve(e))),
     };
@@ -2775,7 +2807,10 @@ async fn setup_mcp(
     let session = match connect.await {
         None => return McpSetup::Cancelled,
         Some(Ok(session)) => Arc::new(session),
-        Some(Err(e)) => return McpSetup::Ready(hidden, Err(mcp_error(&e))),
+        Some(Err(e)) => {
+            let error = consent_refusal(&e, seed.is_some(), before.as_ref(), &target);
+            return McpSetup::Ready(hidden, Err(error));
+        }
     };
     // A launched child can outlive the run, so the app gets a handle that cannot keep it alive.
     if target.launch().is_some() {

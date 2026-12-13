@@ -320,6 +320,8 @@ fn error_banner(note: &ScriptErrorNote, this: Entity<ScriptSection>, cx: &App) -
 fn label(phase: ScriptPhase, flavor: ScriptFlavor) -> &'static str {
     match phase {
         ScriptPhase::PostResponse if flavor == ScriptFlavor::Mcp => "After call",
+        ScriptPhase::BeforeConnect => "Before connect",
+        ScriptPhase::AfterClose => "After close",
         ScriptPhase::PreRequest => "Pre-request",
         ScriptPhase::PostResponse => "Post-response",
         _ => "Tests",
@@ -333,6 +335,10 @@ fn hint(phase: ScriptPhase, flavor: ScriptFlavor) -> &'static str {
             "Runs after each saved call in a collection run."
         }
         (ScriptPhase::Tests, ScriptFlavor::Mcp) => "Add tests to check each saved call.",
+        (ScriptPhase::BeforeConnect, _) => {
+            "Runs once before the session connects in a collection run."
+        }
+        (ScriptPhase::AfterClose, _) => "Runs once after the session closes in a collection run.",
         (ScriptPhase::PreRequest, _) => "Runs before the request is sent.",
         (ScriptPhase::PostResponse, _) => "Runs after the response arrives.",
         _ => "Add tests to check the response.",
@@ -351,6 +357,7 @@ impl ScriptSection {
 
     /// [`ScriptSection::new`] for `flavor`: an MCP section heads the post-response editor
     /// "After call", hints at the collection run, offers no snippets and completes `bru.mcp`.
+    /// Before-connect and after-close phases each get their own side, in the order given.
     pub fn with_flavor(
         phases: &[ScriptPhase],
         flavor: ScriptFlavor,
@@ -380,7 +387,7 @@ impl ScriptSection {
                     .soft_wrap(default_wrap)
             });
             code.update(cx, |s, _| {
-                s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions(flavor)))
+                s.lsp_mut().completion_provider = Some(Rc::new(ScriptCompletions { flavor, phase }))
             });
             subs.extend(ui::follow_line_numbers(&code, window, cx));
             subs.push(
@@ -488,7 +495,7 @@ impl ScriptSection {
     /// Shows `code` without emitting an edit; an editor whose `script_code` already equals
     /// the snapshot's `script_code` is left alone, so typed edge whitespace survives the echo.
     /// A replaced text is no longer counted as typed. The first load shows [`default_side`]
-    /// unless `show` already chose a phase.
+    /// (an MCP section: its first side with a script) unless `show` already chose a phase.
     pub fn load(&mut self, code: &ScriptCode, window: &mut Window, cx: &mut Context<Self>) {
         let all: Vec<ScriptPhase> = self.editors.iter().map(|e| e.phase).collect();
         self.load_phases(code, &all, window, cx);
@@ -505,12 +512,24 @@ impl ScriptSection {
     ) {
         if !self.picked {
             self.picked = true;
-            // The tests count toward the post-response side they show on.
-            let later: String = (self.editors.iter())
-                .filter(|e| side(e.phase) == ScriptPhase::PostResponse)
-                .map(|e| code.get(e.phase))
-                .collect();
-            self.shown = self.side_index(default_side(&code.pre_request, &later));
+            let want = match self.flavor {
+                ScriptFlavor::Request => {
+                    // The tests count toward the post-response side they show on.
+                    let later: String = (self.editors.iter())
+                        .filter(|e| side(e.phase) == ScriptPhase::PostResponse)
+                        .map(|e| code.get(e.phase))
+                        .collect();
+                    default_side(&code.pre_request, &later)
+                }
+                // An MCP item opens on its first side holding a script, After call when none does.
+                ScriptFlavor::Mcp => (self.sides().into_iter())
+                    .find(|&s| {
+                        (self.editors.iter())
+                            .any(|e| side(e.phase) == s && !code.get(e.phase).trim().is_empty())
+                    })
+                    .unwrap_or(ScriptPhase::PostResponse),
+            };
+            self.shown = self.side_index(want);
         }
         for e in self
             .editors

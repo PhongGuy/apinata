@@ -62,6 +62,11 @@ pub fn dynamic_variables() -> &'static [&'static str] {
     &NAMES
 }
 
+/// A fresh seed and clock reading, so two resolves can share one stream of dynamic values.
+pub(crate) fn draw_seed() -> (u64, SystemTime) {
+    (StdRng::from_os_rng().next_u64(), SystemTime::now())
+}
+
 /// Produces dynamic values from one random stream and one clock reading, so a seeded
 /// generator repeats exactly.
 pub(crate) struct Generator {

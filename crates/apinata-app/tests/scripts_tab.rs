@@ -33,6 +33,7 @@ fn code(pre: &str, post: &str, tests: &str) -> ScriptCode {
         pre_request: pre.into(),
         post_response: post.into(),
         tests: tests.into(),
+        ..Default::default()
     }
 }
 

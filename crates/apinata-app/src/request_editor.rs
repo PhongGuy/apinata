@@ -697,7 +697,12 @@ impl RequestEditor {
         });
         let mcp_script = cx.new(|cx| {
             ScriptSection::with_flavor(
-                &[ScriptPhase::PostResponse, ScriptPhase::Tests],
+                &[
+                    ScriptPhase::BeforeConnect,
+                    ScriptPhase::PostResponse,
+                    ScriptPhase::Tests,
+                    ScriptPhase::AfterClose,
+                ],
                 ScriptFlavor::Mcp,
                 window,
                 cx,
@@ -2336,7 +2341,7 @@ impl RequestEditor {
     }
 
     /// What a marked section's dot says when hovered: Body with a body, Auth with a mode of
-    /// its own other than No Auth, Scripts with a pre-request, post-response or tests script,
+    /// its own other than No Auth, Scripts with any script (MCP before-connect and after-close included),
     /// Docs with docs, Settings with a setting off its default or a tag;
     /// `None` when unmarked. Inherited and default values never mark a section.
     pub fn section_mark(&self, section: Section, cx: &App) -> Option<SharedString> {
@@ -2356,7 +2361,15 @@ impl RequestEditor {
             }
             Section::Script => {
                 let s = &view.scripts;
-                !s.pre_request.is_empty() || !s.post_response.is_empty() || !s.tests.is_empty()
+                [
+                    &s.pre_request,
+                    &s.post_response,
+                    &s.tests,
+                    &s.before_connect,
+                    &s.after_close,
+                ]
+                .iter()
+                .any(|code| !code.is_empty())
             }
             Section::Docs => !view.docs.trim().is_empty(),
             Section::Settings => custom_settings(&view.settings) || !view.tags.is_empty(),
@@ -3063,13 +3076,19 @@ impl RequestEditor {
             (self.mcp_calls).update(cx, |s, cx| s.load(&m.calls, window, cx));
         }
         // The two scripts load together, so an edit in flight in either holds both back; the
-        // tests load on their own.
+        // tests and each MCP session script load on their own.
         let mut phases = Vec::new();
         if !self.busy(Field::ScriptPreRequest, cx) && !self.busy(Field::ScriptPostResponse, cx) {
             phases.extend([ScriptPhase::PreRequest, ScriptPhase::PostResponse]);
         }
         if !self.busy(Field::ScriptTests, cx) {
             phases.push(ScriptPhase::Tests);
+        }
+        if !self.busy(Field::ScriptBeforeConnect, cx) {
+            phases.push(ScriptPhase::BeforeConnect);
+        }
+        if !self.busy(Field::ScriptAfterClose, cx) {
+            phases.push(ScriptPhase::AfterClose);
         }
         let script = self.script_view(cx).clone();
         script.update(cx, |s, cx| {
@@ -3092,7 +3111,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 29] = [
+const LOADED_ALONE: [Field; 31] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -3106,6 +3125,8 @@ const LOADED_ALONE: [Field; 29] = [
     Field::Tags,
     Field::Docs,
     Field::ScriptTests,
+    Field::ScriptBeforeConnect,
+    Field::ScriptAfterClose,
     Field::WsMessages,
     Field::WsSettings,
     Field::McpCommand,

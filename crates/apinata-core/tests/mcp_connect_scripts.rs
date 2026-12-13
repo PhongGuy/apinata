@@ -158,16 +158,20 @@ async fn a_variable_set_before_connect_picks_the_url_and_its_output_lands_on_the
     assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 1);
 }
 
-/// Runs `s.yml`, a stdio item whose env row `EXTRA` reads `{{extra}}`, with `code` as its
-/// before-connect script, `extra` set to `before`, and consent only for the command line as
-/// it resolves before the script runs. Returns the report and how often the server started.
-async fn run_with_pre_script_consent(code: &str) -> (RunReport, usize) {
+const CHANGED: &str = ": its before-connect script changed the command line";
+const DYNAMIC: [(&str, &str); 2] = [("ID", "{{$randomUUID}}"), ("TS", "{{$timestamp}}")];
+
+/// Runs `s.yml`, a stdio item whose env rows are `EXTRA={{extra}}` then `env`, with `code` as
+/// its before-connect script and `extra` set to `before`. With `grant` the run consents only to
+/// the command line as it resolves before the script runs; without, to nothing. Returns the
+/// report and how often the server started.
+async fn run_scripted_stdio(code: &str, env: &[(&str, &str)], grant: bool) -> (RunReport, usize) {
     let spot = TempDir::new().expect("tempdir");
     let log = spot.path().join("starts");
-    let block = stdio_block(
-        "serve",
-        &[(STARTS, &log.to_string_lossy()), ("EXTRA", "{{extra}}")],
-    );
+    let log_text = log.to_string_lossy().into_owned();
+    let mut rows = vec![(STARTS, log_text.as_str()), ("EXTRA", "{{extra}}")];
+    rows.extend_from_slice(env);
+    let block = stdio_block("serve", &rows);
     let top = scripts(&[("mcp:before-connect", code)]);
     let s = mcp_yaml("s", 1, &block, &[SUM], &top);
     let dir = write_tree(&[("opencollection.yml", ROOT), ("s.yml", &s)]);
@@ -175,24 +179,65 @@ async fn run_with_pre_script_consent(code: &str) -> (RunReport, usize) {
     let vars = RuntimeVars::new();
     vars.set_text("extra", "before");
     let ctx = VarContext::new(&c, ContextOptions::new().runtime_vars(vars)).expect("context");
-    let pre = prepare_mcp(request(&c, "s.yml"), &ctx, dir.path()).expect("resolves");
-    let consent = LaunchConsent::for_collection(dir.path(), &pre).expect("consent");
-    let opts = on().mcp_consent(Arc::new(move |_: &McpTarget| Some(consent.clone())));
+    let opts = if grant {
+        let pre = prepare_mcp(request(&c, "s.yml"), &ctx, dir.path()).expect("resolves");
+        let consent = LaunchConsent::for_collection(dir.path(), &pre).expect("consent");
+        on().mcp_consent(Arc::new(move |_: &McpTarget| Some(consent.clone())))
+    } else {
+        on()
+    };
     let report = run_dir(dir.path(), opts, ctx, &c).await;
     (report, starts(&log))
 }
 
+fn first_error(report: &RunReport) -> String {
+    (report.results[0].error.as_ref())
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
 #[tokio::test]
 async fn a_command_line_the_script_changed_misses_the_consent_and_never_starts() {
-    let (kept, started) = run_with_pre_script_consent("bru.setVar('extra', 'before')").await;
+    let (kept, started) = run_scripted_stdio("bru.setVar('extra', 'before')", &[], true).await;
     assert_eq!(rows(&kept), ["s#0:Passed"], "{:?}", kept.results[0].error);
     assert_eq!(started, 1);
-    let (changed, started) = run_with_pre_script_consent("bru.setVar('extra', 'after')").await;
+    let (changed, started) = run_scripted_stdio("bru.setVar('extra', 'after')", &[], true).await;
     assert_eq!(rows(&changed), ["s#0:Errored"]);
-    let text = (changed.results[0].error.as_ref())
-        .map(ToString::to_string)
-        .unwrap_or_default();
+    let text = first_error(&changed);
     assert!(text.contains("has not been approved to run"), "{text}");
+    assert!(text.ends_with(CHANGED), "{text}");
+    assert_eq!(started, 0);
+}
+
+#[tokio::test]
+async fn an_unapproved_line_the_script_left_alone_keeps_the_plain_refusal() {
+    let (report, started) = run_scripted_stdio("bru.setVar('extra', 'before')", &[], false).await;
+    assert_eq!(rows(&report), ["s#0:Errored"]);
+    let text = first_error(&report);
+    assert!(text.ends_with("has not been approved to run"), "{text}");
+    assert_eq!(started, 0);
+}
+
+#[tokio::test]
+async fn dynamic_values_in_the_line_never_blame_a_script_that_changed_nothing() {
+    let (report, _) = run_scripted_stdio("bru.setVar('extra', 'before')", &DYNAMIC, false).await;
+    let text = first_error(&report);
+    assert!(text.ends_with("has not been approved to run"), "{text}");
+}
+
+#[tokio::test]
+async fn a_changed_line_with_dynamic_values_still_blames_the_script() {
+    let (report, _) = run_scripted_stdio("bru.setVar('extra', 'after')", &DYNAMIC, false).await;
+    let text = first_error(&report);
+    assert!(text.ends_with(CHANGED), "{text}");
+}
+
+#[tokio::test]
+async fn a_line_that_resolves_only_after_the_script_blames_the_script() {
+    let env = [("LATE", "{{late}}")];
+    let (report, started) = run_scripted_stdio("bru.setVar('late', 'x')", &env, false).await;
+    let text = first_error(&report);
+    assert!(text.ends_with(CHANGED), "{text}");
     assert_eq!(started, 0);
 }
 

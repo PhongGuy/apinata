@@ -37,6 +37,7 @@ fn loading_emits_no_edit(cx: &mut TestAppContext) {
         pre_request: "a()".into(),
         post_response: "b()".into(),
         tests: "c()".into(),
+        ..Default::default()
     };
     cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
         .unwrap();

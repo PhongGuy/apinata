@@ -54,14 +54,19 @@ pub enum ScriptFlavor {
 /// Items at `offset` (bytes) when the text before it is `bru.`, `req.` or `res.` (not part of a
 /// longer identifier) plus an identifier prefix; each item's `text_edit` covers that prefix.
 pub fn items(text: &Rope, offset: usize) -> Vec<CompletionItem> {
-    items_for(text, offset, ScriptFlavor::Request)
+    items_for(text, offset, ScriptFlavor::Request, ScriptPhase::PreRequest)
 }
 
-/// `items` for `flavor`: Request is `items` unchanged. Mcp offers after `bru.` every `BRU`
-/// member but `runRequest`, plus `mcp`; after a dotted path that is a key of
-/// the after-response member table (starting at an identifier boundary), that key's members;
-/// nothing else.
-pub fn items_for(text: &Rope, offset: usize, flavor: ScriptFlavor) -> Vec<CompletionItem> {
+/// `items` for a `flavor` editor of `phase`: Request is `items` unchanged, whatever the phase.
+/// Mcp offers after `bru.` the `BRU` members that `phase` runs with (see `mcp_members`); after
+/// a dotted path that is a key of `phase`'s `bru.mcp` member table (starting at an identifier
+/// boundary), that key's members; nothing else.
+pub fn items_for(
+    text: &Rope,
+    offset: usize,
+    flavor: ScriptFlavor,
+    phase: ScriptPhase,
+) -> Vec<CompletionItem> {
     // Only the cursor's line matters, so copy just that line up to the cursor.
     let point = text.offset_to_point(offset.min(text.len()));
     let line_start = text.line_start_offset(point.row);
@@ -80,7 +85,7 @@ pub fn items_for(text: &Rope, offset: usize, flavor: ScriptFlavor) -> Vec<Comple
             "res" => RES.to_vec(),
             _ => return Vec::new(),
         },
-        ScriptFlavor::Mcp => mcp_members(trailing_path(before)),
+        ScriptFlavor::Mcp => mcp_members(trailing_path(before), phase),
     };
     // A member typed in full opens no menu, so Enter after it still breaks the line.
     if members.contains(&prefix) {
@@ -104,14 +109,31 @@ pub fn items_for(text: &Rope, offset: usize, flavor: ScriptFlavor) -> Vec<Comple
         .collect()
 }
 
-// An MCP call script has no other request to run, and `bru.mcp` walks the core's member table.
-fn mcp_members(path: &str) -> Vec<&'static str> {
+// No MCP script has another request to run. Before connect and after close sit outside the
+// call order, so neither may jump; nothing follows after close, and before connect has no
+// `bru.mcp`. Every other phase is an after-call script, and `bru.mcp` walks the core's table.
+fn mcp_members(path: &str, phase: ScriptPhase) -> Vec<&'static str> {
+    let phase = match phase {
+        ScriptPhase::BeforeConnect | ScriptPhase::AfterClose => phase,
+        _ => ScriptPhase::PostResponse,
+    };
     if path == "bru" {
-        let mut members: Vec<_> = BRU.iter().copied().filter(|&m| m != "runRequest").collect();
-        members.push("mcp");
+        let dropped: &[&str] = match phase {
+            ScriptPhase::BeforeConnect => &["runRequest", "setNextRequest"],
+            ScriptPhase::AfterClose => &["runRequest", "setNextRequest", "runner"],
+            _ => &["runRequest"],
+        };
+        let mut members: Vec<_> = BRU
+            .iter()
+            .copied()
+            .filter(|m| !dropped.contains(m))
+            .collect();
+        if phase != ScriptPhase::BeforeConnect {
+            members.push("mcp");
+        }
         return members;
     }
-    mcp_script_members(ScriptPhase::PostResponse)
+    mcp_script_members(phase)
         .iter()
         .find(|(key, _)| *key == path)
         .map_or_else(Vec::new, |(_, members)| members.to_vec())
@@ -135,8 +157,14 @@ fn trailing_name(text: &str) -> &str {
     &text[start..]
 }
 
-/// The script editors' provider for one flavor; triggers on `.` and identifier characters.
-pub struct ScriptCompletions(pub ScriptFlavor);
+/// The script editors' provider for one flavor and phase; triggers on `.` and identifier
+/// characters.
+pub struct ScriptCompletions {
+    /// The runtime the editor writes for.
+    pub flavor: ScriptFlavor,
+    /// The phase the editor's script runs in.
+    pub phase: ScriptPhase,
+}
 
 impl CompletionProvider for ScriptCompletions {
     fn completions(
@@ -148,7 +176,10 @@ impl CompletionProvider for ScriptCompletions {
         _: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         Task::ready(Ok(CompletionResponse::Array(items_for(
-            text, offset, self.0,
+            text,
+            offset,
+            self.flavor,
+            self.phase,
         ))))
     }
 

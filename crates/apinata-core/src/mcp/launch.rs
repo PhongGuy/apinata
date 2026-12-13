@@ -138,6 +138,11 @@ impl fmt::Debug for LaunchKey {
     }
 }
 
+/// Whether two launches are the same command line as far as a consent is concerned.
+pub(crate) fn same_line(a: &McpLaunch, b: &McpLaunch) -> bool {
+    preimage(a) == preimage(b)
+}
+
 /// The launch as bytes: every field length-prefixed and every list counted (u32 big-endian),
 /// with env pairs sorted by name, so no two different launches share an encoding.
 pub(crate) fn preimage(launch: &McpLaunch) -> Vec<u8> {
@@ -341,6 +346,31 @@ mod tests {
             PathBuf::from(cwd),
             env.iter().map(|(n, v)| McpEnvVar::new(n, v)).collect(),
         )
+    }
+
+    #[test]
+    fn same_line_compares_what_the_consent_covers() {
+        let a = launch("node", &["x.js"], "/w", &[("A", "1"), ("B", "2")]);
+        assert!(same_line(
+            &a,
+            &launch("node", &["x.js"], "/w", &[("B", "2"), ("A", "1")])
+        ));
+        assert!(!same_line(
+            &a,
+            &launch("node", &["y.js"], "/w", &[("A", "1"), ("B", "2")])
+        ));
+        assert!(!same_line(
+            &a,
+            &launch("node", &["x.js"], "/w", &[("A", "1"), ("B", "3")])
+        ));
+        assert!(!same_line(
+            &a,
+            &launch("node", &["x.js"], "/v", &[("A", "1"), ("B", "2")])
+        ));
+        assert!(!same_line(
+            &a,
+            &launch("npx", &["x.js"], "/w", &[("A", "1"), ("B", "2")])
+        ));
     }
 
     fn key(byte: u8) -> LaunchKey {
