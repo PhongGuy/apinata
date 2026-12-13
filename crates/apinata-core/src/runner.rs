@@ -2733,6 +2733,23 @@ async fn setup_mcp(
             }
         }
     }
+    // The token is fetched after the script, so credentials it set are used, and before the
+    // target resolves, so the target carries and hides it. Boxed as in `start_grpc`.
+    if request.mcp_transport() == Some(McpTransport::Http) {
+        let fetch = Box::pin(exec.prepare_auth(request, ctx, opts.authorize_options(), cancel));
+        if let Err(e) = fetch.await {
+            if cancel.is_cancelled() {
+                return McpSetup::Cancelled;
+            }
+            let error = match e {
+                OAuth2Error::Resolve(e) => {
+                    RunError::Resolve(e.with_hint(|n| ctx.undefined_hint(request, n)))
+                }
+                e => RunError::OAuth2(e),
+            };
+            return McpSetup::Ready(read, Err(error));
+        }
+    }
     let mut target = match prepare_mcp(request, ctx, root) {
         Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
         Err(e) => return McpSetup::Ready(read, Err(RunError::Resolve(e))),

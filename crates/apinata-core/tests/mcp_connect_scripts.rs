@@ -11,8 +11,9 @@ use apinata_core::{
     PlanOptions, RequestResult, ResultsReport, RunError, RunOptions, RunReport, RuntimeVars,
     ScriptPhase, VarContext, prepare_mcp, run,
 };
+use serde_json::json;
 use tempfile::TempDir;
-use wiremock::matchers::method;
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::common::mcp::{http_block, mcp_exec, mcp_yaml, run_items};
@@ -299,4 +300,69 @@ async fn a_value_before_connect_reads_is_hidden_from_the_guard_and_the_report() 
     let all: Vec<&RequestResult> = report.results.iter().map(|r| r.as_ref()).collect();
     let json = ResultsReport::new(Vec::new(), all).to_json();
     assert!(!json.contains("918273645"), "{json}");
+}
+
+const TOKEN: &str = "tok-mcp-setup-42";
+
+/// A collection root whose requests use client-credentials OAuth 2.0 against `token_url`.
+fn oauth_root(token_url: &str) -> String {
+    format!(
+        "{ROOT}request:\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{token_url}\"\n    credentials:\n      clientId: app\n      clientSecret: cs-1\n    scope: read\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
+    )
+}
+
+/// Runs a two-call `whoami` item inheriting `root`'s auth, asserting it saw `Bearer TOKEN`.
+async fn run_whoami(root: &str) -> RunReport {
+    let server = mcp_server(McpScript::default()).await;
+    let top = format!(
+        "runtime:\n  assertions:\n    - expression: res.body.content[0].text\n      operator: eq\n      value: \"Bearer {TOKEN}\"\n"
+    );
+    let block = format!("{}  auth: inherit\n", http_block(&server.url));
+    let who = ("who", "whoami", "");
+    let m = mcp_yaml("m", 1, &block, &[who, who], &top);
+    let dir = write_tree(&[("opencollection.yml", root), ("m.yml", &m)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    run_dir(dir.path(), RunOptions::new(), ctx, &c).await
+}
+
+#[tokio::test]
+async fn setup_fetches_the_token_an_empty_cache_lacks_and_sends_it() {
+    let provider = MockServer::start().await;
+    let body = json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&provider)
+        .await;
+    let report = run_whoami(&oauth_root(&format!("{}/token", provider.uri()))).await;
+    assert_eq!(
+        rows(&report),
+        ["m#0:Passed", "m#1:Passed"],
+        "{:?}",
+        report.results[0].error
+    );
+    assert_eq!(
+        provider.received_requests().await.expect("recorded").len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_failed_token_fetch_errors_the_row_as_an_oauth2_error() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&provider)
+        .await;
+    let report = run_whoami(&oauth_root(&format!("{}/token", provider.uri()))).await;
+    assert_eq!(rows(&report), ["m#0:Errored", "m#1:Errored"]);
+    for r in &report.results {
+        assert!(
+            matches!(r.error, Some(RunError::OAuth2(_))),
+            "{:?}",
+            r.error
+        );
+    }
 }
