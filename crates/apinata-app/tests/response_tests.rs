@@ -731,3 +731,40 @@ fn the_filter_follows_re_checked_verdicts(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[test]
+fn mcp_session_entries_name_their_script() {
+    assert_eq!(
+        test_source(ScriptPhase::BeforeConnect),
+        "Before-connect script"
+    );
+    assert_eq!(test_source(ScriptPhase::AfterClose), "After-close script");
+}
+
+#[gpui_kit::test]
+fn session_scripts_head_the_first_and_last_groups(cx: &mut TestAppContext) {
+    let tests = vec![
+        TestOutcome::new(ScriptPhase::AfterClose, "closed", Verdict::Pass),
+        TestOutcome::new(ScriptPhase::Tests, "call", Verdict::Pass),
+        TestOutcome::new(ScriptPhase::BeforeConnect, "connected", Verdict::Pass),
+    ];
+    let (_s, win, _view) = shown(cx, tests, "");
+    let headings: Vec<_> = (0..3usize)
+        .map(|ix| {
+            cx.update_window(win, |_, w, cx| {
+                w.render_frame(cx);
+                w.try_find(("test-script", ix))
+                    .and_then(|e| e.label().map(str::to_owned))
+            })
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            Some("Before-connect script".to_owned()),
+            Some("Test script".to_owned()),
+            Some("After-close script".to_owned())
+        ]
+    );
+}

@@ -1214,3 +1214,23 @@ fn a_page_that_shows_no_secret_keeps_its_preview() {
         assert!(stored.preview_clean, "{page}");
     }
 }
+
+#[test]
+fn mcp_session_tests_load_back_under_their_own_phase() {
+    use apinata_core::{ScriptPhase, TestOutcome};
+    let data = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(data.path().join("responses"));
+    let root = Path::new("/c");
+    let mut saved = result("a.yml", json_response());
+    saved.tests = vec![
+        TestOutcome::new(ScriptPhase::BeforeConnect, "connected", Verdict::Pass),
+        TestOutcome::new(ScriptPhase::AfterClose, "closed", Verdict::Pass),
+    ];
+    store.save(root, &ip("a.yml"), &saved, at(7)).unwrap();
+    let got = store.load(root, &ip("a.yml")).expect("kept");
+    let phases: Vec<ScriptPhase> = got.result.tests.iter().map(|t| t.phase).collect();
+    assert_eq!(
+        phases,
+        [ScriptPhase::BeforeConnect, ScriptPhase::AfterClose]
+    );
+}
