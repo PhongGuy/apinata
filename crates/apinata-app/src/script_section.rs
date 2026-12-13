@@ -61,6 +61,8 @@ pub struct ScriptSection {
     default_wrap: bool,
     // The last result's script errors for this section's phases, one per phase at most.
     errors: Vec<ScriptErrorNote>,
+    // Whether the item keeps a before-request script that an MCP call never runs.
+    unrun_pre_request: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -245,6 +247,41 @@ fn clear_underline(code: &Entity<EditorState>, cx: &mut App) {
     });
 }
 
+// The note on an MCP item that still keeps a before-request script, which its calls never run;
+// Remove clears that script through the normal edit path, so undo brings it back.
+fn unrun_notice(this: Entity<ScriptSection>, cx: &App) -> impl IntoElement + use<> {
+    const TEXT: &str = "This file also has a before-request script, which doesn't run on MCP calls";
+    h_flex()
+        .id("script-unrun-notice")
+        .test_support()
+        .aria_label(TEXT)
+        .w_full()
+        .gap(SPACE_2)
+        .items_center()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(style::TEXT_SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(TEXT),
+        )
+        .child(
+            Button::new("script-unrun-remove")
+                .solid_ring(cx)
+                .small()
+                .label("Remove")
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |_, cx| {
+                        cx.emit(SectionEdit::new(Edit::Script(
+                            ScriptPhase::PreRequest,
+                            String::new(),
+                        )))
+                    })
+                }),
+        )
+}
+
 // The banner over the editor of a phase whose script failed: the message, cut to one line with
 // the whole text on hover, and Go to line when the failing line is in this script.
 fn error_banner(note: &ScriptErrorNote, this: Entity<ScriptSection>, cx: &App) -> impl IntoElement {
@@ -387,7 +424,16 @@ impl ScriptSection {
             picked: false,
             default_wrap,
             errors: Vec::new(),
+            unrun_pre_request: false,
             _subs: subs,
+        }
+    }
+
+    /// Whether the MCP notice about an unrun before-request script shows; ignored on Request.
+    pub fn set_unrun_pre_request(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.unrun_pre_request != on {
+            self.unrun_pre_request = on;
+            cx.notify();
         }
     }
 
@@ -743,6 +789,8 @@ impl ScriptSection {
 impl Render for ScriptSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
+        let unrun = (self.flavor == ScriptFlavor::Mcp && self.unrun_pre_request)
+            .then(|| unrun_notice(this.clone(), cx));
         let switch = (self.sides().len() > 1).then(|| self.switch(cx));
         // Only the shown side's editors render; every editor entity is kept, so each keeps its
         // text, caret and history. Stacked editors are each headed by their phase.
@@ -758,6 +806,7 @@ impl Render for ScriptSection {
             .flex_1()
             .gap(SPACE_3)
             .children(switch)
+            .children(unrun)
             // The shown editors share the room the controls leave.
             .children(shown.into_iter().map(|e| {
                 v_flex()

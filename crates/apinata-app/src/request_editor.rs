@@ -1052,9 +1052,18 @@ impl RequestEditor {
             cx.subscribe_in(&script, window, move |this, _, e, _, cx| {
                 on_edit(this, e, false, cx)
             }),
-            cx.subscribe_in(&mcp_script, window, move |this, _, e, _, cx| {
-                on_edit(this, e, false, cx)
-            }),
+            cx.subscribe_in(
+                &mcp_script,
+                window,
+                move |this, _, e: &SectionEdit, _, cx| {
+                    // This section has no before-request editor, so such an edit is the unrun
+                    // notice's Remove; marked as a script step, undo brings the script back.
+                    if let Edit::Script(ScriptPhase::PreRequest, text) = &e.edit {
+                        this.script_step = Some(text.clone());
+                    }
+                    on_edit(this, e, false, cx)
+                },
+            ),
             cx.subscribe_in(&script, window, |this, _, e: &SnippetChosen, window, cx| {
                 this.insert_snippet(e.0, e.1, window, cx);
             }),
@@ -2979,6 +2988,18 @@ impl RequestEditor {
             self.auth.update(cx, |s, cx| s.set_inherited(inherited, cx));
             load_auth(&self.auth, &view.auth, window, cx);
         }
+        // An MCP item asserts on the call result, so its rows hint at that rather than a status.
+        let mcp = view.kind == RequestKind::Mcp;
+        let hint = if mcp {
+            "Expression, e.g. res.body.isError"
+        } else {
+            crate::assertions_section::EXPRESSION_HINT
+        };
+        self.assertions
+            .update(cx, |s, cx| s.set_expression_hint(hint, window, cx));
+        let unrun = view.unrun_scripts.contains(&ScriptPhase::PreRequest);
+        self.mcp_script
+            .update(cx, |s, cx| s.set_unrun_pre_request(mcp && unrun, cx));
         if !self.busy(Field::Assertions, cx) {
             self.assertions
                 .update(cx, |s, cx| s.load(&view.assertions, window, cx));

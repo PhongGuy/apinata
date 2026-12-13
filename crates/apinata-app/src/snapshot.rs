@@ -165,6 +165,8 @@ pub struct RequestView {
     pub omitted_headers: Vec<String>,
     pub docs: String,
     pub scripts: ScriptCode,
+    /// The phases with a saved script this kind never runs, from `RequestFile::unrun_scripts`.
+    pub unrun_scripts: Vec<ScriptPhase>,
     pub tags: Vec<String>,
     pub seq: Option<u64>,
     pub dirty: bool,
@@ -868,6 +870,7 @@ fn request_view(path: &ItemPath, r: &RequestFile, collection: &Collection) -> Re
         omitted_headers: r.omitted_headers(),
         docs: r.docs(),
         scripts,
+        unrun_scripts: r.unrun_scripts(),
         tags: r.tags(),
         seq: r.seq(),
         dirty: r.is_dirty(),

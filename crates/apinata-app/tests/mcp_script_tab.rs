@@ -86,3 +86,90 @@ fn a_test_typed_on_an_mcp_tab_saves_and_is_approved(cx: &mut TestAppContext) {
         .unwrap_or(false);
     assert!(approved, "a script typed on an MCP tab is approved on save");
 }
+
+#[gpui_kit::test]
+fn remove_drops_only_the_before_request_script_and_undoes(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (col, s, e) = open_mcp(cx, &mcp_with(SCRIPTS));
+    assert!(present(cx, s.win, "script-unrun-notice"));
+    cx.update_window(s.win, |_, w, cx| w.click("script-unrun-remove", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let view = view_of(cx, &s.ws, &s.root, "m.yml");
+    assert_eq!(view.scripts.pre_request, "");
+    assert_eq!(view.scripts.post_response, "bru.setVar(\"n\", 1);");
+    assert!(!present(cx, s.win, "script-unrun-notice"));
+    cx.update_window(s.win, |_, w, cx| e.update(cx, |e, cx| e.undo_edit(w, cx)))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        view_of(cx, &s.ws, &s.root, "m.yml").scripts.pre_request,
+        "console.log(\"pre\");"
+    );
+    assert!(present(cx, s.win, "script-unrun-notice"));
+    cx.update_window(s.win, |_, w, cx| w.click("script-unrun-remove", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(s.win, |_, w, cx| e.update(cx, |e, cx| e.save(w, cx)))
+        .unwrap();
+    let file = col.path().join("m.yml");
+    wait_real(cx, |_| {
+        !std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .contains("before-request")
+    });
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("type: after-response"), "{saved}");
+}
+
+#[gpui_kit::test]
+fn no_notice_without_a_before_request_script(cx: &mut TestAppContext) {
+    let (_col, s, _e) = open_mcp(cx, &mcp_with(""));
+    assert!(!present(cx, s.win, "script-unrun-notice"));
+}
+
+#[gpui_kit::test]
+fn a_request_section_never_shows_the_notice(cx: &mut TestAppContext) {
+    let (win, host) = host_section(cx, |w, cx| {
+        apinata_app::script_section::ScriptSection::new(&[ScriptPhase::PreRequest], w, cx)
+    });
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    s.update(cx, |s, cx| s.set_unrun_pre_request(true, cx));
+    assert!(!present(cx, win, "script-unrun-notice"));
+}
+
+#[gpui_kit::test]
+fn an_mcp_assertion_row_hints_at_the_call_result(cx: &mut TestAppContext) {
+    let (_col, _s, e) = open_mcp(cx, &mcp_with(""));
+    let a = cx.read(|app| e.read(app).assertions().clone());
+    let input = a
+        .read_with(cx, |a, _| a.expression_input(0).cloned())
+        .unwrap();
+    let hint = input.read_with(cx, |i, _| i.presentation().placeholder().to_string());
+    assert_eq!(hint, "Expression, e.g. res.body.isError");
+}
+
+#[gpui_kit::test]
+fn an_assertion_added_on_an_mcp_tab_saves(cx: &mut TestAppContext) {
+    let (col, s, e) = open_mcp(cx, &mcp_with(""));
+    e.update(cx, |e, cx| e.show(Section::Assertions, cx));
+    frame(cx, s.win);
+    let added = apinata_core::Assertion::new("res.body.isError", "isFalse", None);
+    cx.update_window(s.win, |_, w, cx| {
+        let section = e.read(cx).assertions().clone();
+        section.update(cx, |a, cx| a.add_assertion(&added, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(view_of(cx, &s.ws, &s.root, "m.yml").assertions.len(), 1);
+    cx.update_window(s.win, |_, w, cx| e.update(cx, |e, cx| e.save(w, cx)))
+        .unwrap();
+    let file = col.path().join("m.yml");
+    wait_real(cx, |_| {
+        std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .contains("res.body.isError")
+    });
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("isFalse"), "{saved}");
+}
