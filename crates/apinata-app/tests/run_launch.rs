@@ -60,6 +60,14 @@ impl Setup {
         VarContext::new(&self.c, self.options.clone()).expect("ctx")
     }
     fn launches(&self, data: Option<&IterationData>, count: Option<usize>) -> Launches {
+        self.launches_with(data, count, true)
+    }
+    fn launches_with(
+        &self,
+        data: Option<&IterationData>,
+        count: Option<usize>,
+        scripts: bool,
+    ) -> Launches {
         let plan = PlanOptions::new().mcp(McpPlan::new().stdio(true));
         let plan = self.c.plan_with(self.dir.path(), &plan).expect("plan");
         pending_launches(
@@ -69,6 +77,7 @@ impl Setup {
             count,
             self.dir.path(),
             Some(&self.trust()),
+            scripts,
         )
     }
     /// Stores the line `name.yml` resolves to under iteration `i` of `total` as Always.
@@ -404,4 +413,87 @@ fn the_callback_answers_approved_then_stored_lines_and_fails_closed_otherwise() 
     assert!(ask(&changed).is_none(), "a line nobody approved is refused");
     remember(&trust, col.path(), &changed).expect("stored");
     assert!(ask(&changed).is_some(), "a line stored as Always runs");
+}
+
+/// `item` with `code` as its before-connect script.
+fn scripted_item(name: &str, seq: u32, arg: &str, env: &[(&str, &str)], code: &str) -> String {
+    let q = serde_json::to_string(code).unwrap();
+    format!(
+        "{}runtime:\n  scripts:\n    - type: mcp:before-connect\n      code: {q}\n",
+        item(name, seq, arg, env)
+    )
+}
+
+const SCRIPTED: &str = "a before-connect script runs first and may change this line";
+
+#[test]
+fn only_a_line_with_a_before_connect_script_is_scripted_and_only_with_scripts_on() {
+    let s = setup(
+        &[
+            (
+                "a.yml",
+                scripted_item("a", 1, "x.js", &[], "bru.setVar('v', 1)"),
+            ),
+            ("b.yml", item("b", 2, "y.js", &[])),
+        ],
+        ContextOptions::new(),
+    );
+    let on: Vec<bool> = s
+        .launches(None, None)
+        .ask
+        .iter()
+        .map(|l| l.scripted)
+        .collect();
+    assert_eq!(on, [true, false]);
+    let off = s.launches_with(None, None, false);
+    assert!(off.ask.iter().all(|l| !l.scripted));
+}
+
+#[test]
+fn a_shared_line_is_scripted_when_any_of_its_items_is() {
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "x.js", &[])),
+            (
+                "b.yml",
+                scripted_item("b", 2, "x.js", &[], "bru.setVar('v', 1)"),
+            ),
+        ],
+        ContextOptions::new(),
+    );
+    let l = s.launches(None, None);
+    assert_eq!(l.ask.len(), 1);
+    assert!(l.ask[0].scripted);
+}
+
+#[test]
+fn each_group_notes_a_secret_difference_and_a_scripted_line() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "one");
+    let code = "bru.setVar('v', 1)";
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "x.js", &[("T", "{{tok}}")])),
+            (
+                "b.yml",
+                scripted_item("b", 2, "x.js", &[("T", "{{tok}}2")], code),
+            ),
+            ("c.yml", scripted_item("c", 3, "z.js", &[], code)),
+            ("d.yml", item("d", 4, "w.js", &[])),
+        ],
+        options,
+    );
+    let l = s.launches(None, None);
+    let notes: Vec<Option<String>> = launch_groups(&l, |p| p.as_str().to_owned())
+        .into_iter()
+        .map(|g| g.note)
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            Some("differs in a secret value".to_owned()),
+            Some(format!("differs in a secret value, {SCRIPTED}")),
+            Some(SCRIPTED.to_owned()),
+            None,
+        ]
+    );
 }

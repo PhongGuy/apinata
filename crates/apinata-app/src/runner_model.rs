@@ -1044,6 +1044,7 @@ impl RunnerModel {
                     .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf));
                 (trust, dialog_window(cx))
             });
+            let scripts_on = scripts.is_enabled();
             let (mut planned, launches) = cx
                 .background_executor()
                 .spawn({
@@ -1056,6 +1057,7 @@ impl RunnerModel {
                             count,
                             &root,
                             trust.as_deref(),
+                            scripts_on,
                         );
                         (planned, launches)
                     }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use apinata_core::{
     ItemPath, IterationData, LaunchConsent, McpTarget, McpTransport, RequestFile, RunPlan,
-    ScriptTrust, VarContext, iteration_total, prepare_mcp,
+    ScriptPhase, ScriptTrust, VarContext, iteration_total, prepare_mcp,
 };
 
 use crate::confirm::{Ask, Choice};
@@ -43,6 +43,8 @@ pub struct PendingLaunch {
     pub consent: LaunchConsent,
     /// Another line has the same masked rows, so the lines differ in a secret.
     pub secret_differs: bool,
+    /// An item on the line runs a before-connect script first, which may change the line.
+    pub scripted: bool,
 }
 
 /// The stdio launches `plan` would start over its iterations, deduped, stored ones apart.
@@ -53,6 +55,7 @@ pub fn pending_launches(
     count: Option<usize>,
     root: &Path,
     trust: Option<&Path>,
+    scripts_enabled: bool,
 ) -> Launches {
     let total = iteration_total(data, count);
     // The trust file is read once; unreadable means nothing counts as stored.
@@ -70,6 +73,8 @@ pub fn pending_launches(
     let mut out = Launches::default();
     'items: for (at, (path, request)) in items.iter().enumerate() {
         let mut item_unresolved = false;
+        let scripted =
+            scripts_enabled && !request.script(ScriptPhase::BeforeConnect).trim().is_empty();
         for index in 0..total {
             let iteration = ctx.for_iteration(data, index, total);
             let resolved = prepare_mcp(request, &iteration, root)
@@ -97,6 +102,7 @@ pub fn pending_launches(
                 if !line.items.contains(path) {
                     line.items.push((*path).clone());
                 }
+                line.scripted |= scripted;
                 continue;
             }
             if out.ask.len() == MAX_LISTED {
@@ -118,6 +124,7 @@ pub fn pending_launches(
                 target,
                 consent,
                 secret_differs: false,
+                scripted,
             });
         }
         if item_unresolved {
@@ -230,9 +237,15 @@ pub fn launch_groups(launches: &Launches, name: impl Fn(&ItemPath) -> String) ->
     (launches.ask.iter())
         .map(|line| LaunchGroup {
             heading: line.items.iter().map(&name).collect::<Vec<_>>().join(", "),
-            note: line
-                .secret_differs
-                .then(|| "differs in a secret value".to_owned()),
+            note: {
+                let parts = [
+                    line.secret_differs.then_some("differs in a secret value"),
+                    (line.scripted)
+                        .then_some("a before-connect script runs first and may change this line"),
+                ];
+                let parts: Vec<&str> = parts.into_iter().flatten().collect();
+                (!parts.is_empty()).then(|| parts.join(", "))
+            },
             rows: line.rows.clone(),
         })
         .collect()
