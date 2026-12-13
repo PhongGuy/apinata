@@ -8,7 +8,7 @@ use crate::common::{ROOT, TestServer, request};
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
-use wiremock::matchers::method;
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
@@ -194,4 +194,143 @@ async fn the_tool_description_tells_an_agent_about_mcp_items() {
     ] {
         assert!(text.contains(words), "{words}: {text}");
     }
+}
+
+/// A runtime capture of `name` from `expression` after the response.
+fn action(name: &str, expression: &str) -> String {
+    format!(
+        "    - type: set-variable\n      phase: after-response\n      selector:\n        expression: {expression}\n        method: jsonq\n      variable:\n        name: {name}\n        scope: runtime\n"
+    )
+}
+
+#[tokio::test]
+async fn a_host_header_naming_another_host_refuses_the_run_before_anything_connects() {
+    let s = mcp_server(McpScript::default()).await;
+    let under = "  headers:\n    - name: Host\n      value: other.test\n";
+    let m = mcp_item("m", 1, &s.url, under, &[SUM], "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    let e = server.err("run_folder", json!({"path": ""})).await;
+    assert_eq!(
+        e,
+        "`m.yml`: the Host header `other.test` differs from the URL's host; nothing was sent"
+    );
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}
+
+#[tokio::test]
+async fn a_secret_in_a_fronted_host_header_is_masked_in_the_refusal() {
+    const SECRET: &str = "Front-Secret-77";
+    let s = mcp_server(McpScript::default()).await;
+    let under = "  headers:\n    - name: Host\n      value: \"{{front}}\"\n";
+    let m = mcp_item("m", 1, &s.url, under, &[SUM], "");
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("m.yml", &m),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: front\n    secret: true\n",
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "front", SECRET);
+    let e = server
+        .err("run_folder", json!({"path": "", "environment": "dev"}))
+        .await;
+    assert!(e.contains("differs from the URL's host"), "{e}");
+    assert!(!e.contains(SECRET), "{e}");
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}
+
+#[tokio::test]
+async fn a_host_header_a_capture_changes_is_refused_at_connect() {
+    let s = mcp_server(McpScript::default()).await;
+    let api = MockServer::start().await;
+    Mock::given(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("{\"token\":\"abc\"}", "application/json"),
+        )
+        .mount(&api)
+        .await;
+    // `h` starts as the server's own authority, so the pre-run check passes; login then
+    // captures `abc` into it.
+    let host = s
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches("/mcp")
+        .to_owned();
+    let login = format!(
+        "info:\n  name: login\n  type: http\n  seq: 1\nhttp:\n  method: POST\n  url: \"{}/login\"\nruntime:\n  actions:\n{}",
+        api.uri(),
+        action("h", "res.body.token")
+    );
+    let under = "  headers:\n    - name: Host\n      value: \"{{h}}\"\n";
+    let m = mcp_item("m", 2, &s.url, under, &[SUM], "");
+    let env = format!("name: dev\nvariables:\n  - name: h\n    value: \"{host}\"\n");
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("login.yml", &login),
+        ("m.yml", &m),
+        ("environments/dev.yml", &env),
+    ])
+    .await;
+    let r = server
+        .ok("run_folder", json!({"path": "", "environment": "dev"}))
+        .await;
+    assert_eq!(rows(&r)[0]["outcome"], "passed", "{r}");
+    assert_eq!(rows(&r)[1]["outcome"], "errored", "{r}");
+    assert_eq!(
+        rows(&r)[1]["error"],
+        "the Host header differs from the URL's host; nothing was sent"
+    );
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}
+
+const TOKEN: &str = "tok-mcp-91";
+const CODE: &str = "bru.setVar('x', 1)";
+
+#[tokio::test]
+async fn an_inherited_oauth2_token_is_fetched_before_the_run_and_sent() {
+    let s = mcp_server(McpScript::default()).await;
+    let provider = MockServer::start().await;
+    let body = json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&provider)
+        .await;
+    let root = format!(
+        "{ROOT}request:\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs-1\n    scope: read\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        provider.uri()
+    );
+    // A before-request script must not stop the token being fetched before the run.
+    let top = format!(
+        "runtime:\n  scripts:\n    - type: before-request\n      code: \"{CODE}\"\n  assertions:\n    - expression: res.body.content[0].text\n      operator: eq\n      value: \"Bearer {TOKEN}\"\n"
+    );
+    let m = mcp_item(
+        "m",
+        1,
+        &s.url,
+        "  auth: inherit\n",
+        &[("who", "whoami", "")],
+        &top,
+    );
+    let server = TestServer::start(&[("opencollection.yml", &root), ("m.yml", &m)]).await;
+    server.approve_scripts(&[CODE]);
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    let row = &rows(&r)[0];
+    assert_eq!(row["outcome"], "passed", "{r}");
+    assert_eq!(
+        r["summary"]["unverified"], 0,
+        "the assertion was skipped: {r}"
+    );
+    let warnings = row["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w == "before-request scripts don't run on MCP calls"),
+        "{row}"
+    );
+    assert!(!r.to_string().contains(TOKEN), "{r}");
+    let fetched = provider.received_requests().await.expect("recorded");
+    assert_eq!(fetched.len(), 1);
 }

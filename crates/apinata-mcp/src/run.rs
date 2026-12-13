@@ -9,7 +9,7 @@ use apinata_core::{
     Collection, GrpcTarget, ItemPath, IterationData, MAX_PARALLEL, McpTarget, OAuth2Error, Outcome,
     ParallelBlocker, ParallelError, PlanOptions, RequestFile, RequestKind, RequestResult,
     ResolvedRequest, RunError, RunPlan, Summary, TagFilter, VarContext, assertion_sensitive_values,
-    prepare_grpc_connection, resolve,
+    prepare_grpc_connection, prepare_mcp, resolve,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -391,6 +391,22 @@ pub(crate) fn prepare(
                 crate::grpc::fronted_metadata(&target)
                     .map(|value| format!("the Host metadata `{value}` differs from the URL's host"))
             })
+        } else if file.kind() == RequestKind::Mcp {
+            // An MCP item is judged by its connect target, as `mcp_guard` judges it again at
+            // connect; one that fails to resolve is left for the run unless it has a Host header.
+            match prepare_mcp(file, &ctx, c.root()) {
+                Ok(target) => {
+                    redactor.merge(&mcp_values(&target));
+                    target
+                        .request()
+                        .and_then(send::fronted)
+                        .map(|host| format!("the Host header `{host}` differs from the URL's host"))
+                }
+                Err(_) if has_host_header(c, item, file) => {
+                    Some("the Host header could not be checked before the run".to_owned())
+                }
+                Err(_) => None,
+            }
         } else {
             match resolve(file, &ctx) {
                 Ok(resolved) => {
@@ -469,13 +485,7 @@ pub(crate) fn grpc_guard(target: &GrpcTarget, seen: &Mutex<Redactor>) -> Option<
 /// basic-auth values join `seen` first; then a stdio target, or a Host header naming another
 /// host than the URL's, refuses it. The refusal texts are fixed and never quote a value.
 pub(crate) fn mcp_guard(target: &McpTarget, seen: &Mutex<Redactor>) -> Option<String> {
-    let mut found = Redactor::default();
-    found.add_values(target.hidden_values());
-    if let Some(req) = target.request() {
-        found.add_values(req.sensitive_values());
-        found.add_basic_auth(req.headers());
-        found.add_basic_auth(&send::url_basic_auth(req.url()));
-    }
+    let found = mcp_values(target);
     seen.lock().unwrap_or_else(|e| e.into_inner()).merge(&found);
     if target.launch().is_some() {
         return Some(
@@ -486,6 +496,19 @@ pub(crate) fn mcp_guard(target: &McpTarget, seen: &Mutex<Redactor>) -> Option<St
         .request()
         .and_then(send::fronted)
         .map(|_| "the Host header differs from the URL's host; nothing was sent".to_owned())
+}
+
+/// The values an MCP target must never show: its hidden values and, over HTTP, its request's
+/// sensitive and basic-auth values.
+fn mcp_values(target: &McpTarget) -> Redactor {
+    let mut found = Redactor::default();
+    found.add_values(target.hidden_values());
+    if let Some(req) = target.request() {
+        found.add_values(req.sensitive_values());
+        found.add_basic_auth(req.headers());
+        found.add_basic_auth(&send::url_basic_auth(req.url()));
+    }
+    found
 }
 
 /// The run's summary in the tool's shape.

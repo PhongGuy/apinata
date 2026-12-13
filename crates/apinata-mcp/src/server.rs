@@ -2607,12 +2607,13 @@ impl ApinataServer {
             &path,
         )?;
         // A pre-request script may set auth or headers, so its request is judged at send time.
+        // gRPC and MCP calls run no pre-request script, so they are checked before the run.
         let scripted: HashSet<ItemPath> = if skip {
             HashSet::new()
         } else {
             requests
                 .iter()
-                .filter(|(_, file)| file.kind() != RequestKind::Grpc)
+                .filter(|(_, file)| !matches!(file.kind(), RequestKind::Grpc | RequestKind::Mcp))
                 .filter(|(_, file)| {
                     script_texts(file, &ctx).iter().any(|t| {
                         matches!(
