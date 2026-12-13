@@ -58,13 +58,6 @@ pub fn mcp_script_members(
 
 /// Which part of an MCP item's life a script runs in: before the session connects, after one
 /// call returns, or after the session closes.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the runner serves these stages from the next tasks"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpStage {
     Connect,
@@ -124,13 +117,6 @@ impl McpCallView {
     }
 
     /// The before-connect view: no `bru.mcp`, and nothing to hide yet.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the runner serves these stages from the next tasks"
-        )
-    )]
     pub(crate) fn connect() -> McpCallView {
         McpCallView {
             stage: McpStage::Connect,

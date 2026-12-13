@@ -2290,9 +2290,11 @@ fn unstarted_hidden(
 /// The session one MCP item's calls share within a pass: the item, the last call run on it,
 /// the values its target hides, and the live session or the setup error its later calls report.
 /// A session that connected keeps what it greeted with and every call run on it, for after-close.
+/// A slot its before-connect script skipped is `skipped`, and its `setup` is never read.
 struct McpSlot {
     path: ItemPath,
     last: usize,
+    skipped: bool,
     hidden: Vec<String>,
     setup: Result<McpLive, RunError>,
     facts: Option<(McpServerInfo, Vec<String>)>,
@@ -2419,17 +2421,27 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                 opts,
                 cancel,
                 root,
+                &mut record,
+                nesting.clone(),
                 &mut started,
             ));
-            let Some((hidden, setup)) = setup.await else {
-                cancelled(&mut result);
-                break 'row;
+            let (skipped, hidden, setup) = match setup.await {
+                McpSetup::Cancelled => {
+                    cancelled(&mut result);
+                    break 'row;
+                }
+                McpSetup::Skipped(hidden) => {
+                    let message = "skipped before connect".to_owned();
+                    (true, hidden, Err(RunError::Refused { message }))
+                }
+                McpSetup::Ready(hidden, setup) => (false, hidden, setup),
             };
             let facts = (setup.as_ref().ok())
                 .map(|live| (live.session.server_info().clone(), live.tools.clone()));
             *slot = Some(McpSlot {
                 path: path.clone(),
                 last: call,
+                skipped,
                 hidden,
                 setup,
                 facts,
@@ -2441,6 +2453,10 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         };
         open.last = call;
         extra.extend_from_slice(&open.hidden);
+        if open.skipped {
+            result.outcome = Outcome::Skipped;
+            break 'row;
+        }
         let live = match &open.setup {
             Ok(live) => live,
             Err(e) => {
@@ -2660,25 +2676,71 @@ async fn mcp_phases(
     result.outcome = mcp_checks::decide(is_error, &result.assertions, &record.tests);
 }
 
-/// Resolves, consents to and connects an MCP item's session for a run, returning the values
-/// its target hides and the live session or the error each of its calls reports; `None` when
-/// the run was cancelled, leaving nothing open.
+/// How setting up an MCP item's session for a run ended.
+enum McpSetup {
+    /// The run was cancelled; nothing is open and the row is cancelled.
+    Cancelled,
+    /// Before-connect skipped the item, hiding these values; every row is skipped.
+    Skipped(Vec<String>),
+    /// The values the target hides, and the live session or the error each call reports.
+    Ready(Vec<String>, Result<McpLive, RunError>),
+}
+
+/// Runs an MCP item's before-connect script into `record`, then resolves, consents to and
+/// connects its session for a run. What the script read is hidden by the target from then on.
+#[allow(clippy::too_many_arguments)]
 async fn setup_mcp(
     request: &RequestFile,
     ctx: &VarContext,
-    exec: &Executor,
+    exec: &Arc<Executor>,
     opts: &RunOptions,
     cancel: &CancelHandle,
     root: &Path,
+    record: &mut Record,
+    nesting: Nesting,
     started: &mut (dyn FnMut(Weak<McpSession>) + Send),
-) -> Option<(Vec<String>, Result<McpLive, RunError>)> {
-    let target = match prepare_mcp(request, ctx, root) {
+) -> McpSetup {
+    // The script runs before anything resolves, so a variable it sets shapes the target.
+    let mut read = Vec::new();
+    if opts.scripts.is_enabled() {
+        let state = Arc::new(HostState::new(
+            ctx,
+            request,
+            Exchange::mcp(McpCallView::connect()),
+            opts.mode,
+            Arc::clone(exec),
+            opts.guard.clone(),
+            cancel.clone(),
+            nesting,
+        ));
+        record.state = Some(Arc::clone(&state));
+        let phase = ScriptPhase::BeforeConnect;
+        let end = record.run(&state, phase, &opts.scripts, cancel).await;
+        read = lock_sensitive(&state);
+        match end {
+            PhaseEnd::Ran => {}
+            PhaseEnd::Failed(message) => {
+                return McpSetup::Ready(read, Err(RunError::Script { phase, message }));
+            }
+            PhaseEnd::Cancelled => return McpSetup::Cancelled,
+        }
+        // A skip ends the item unconnected and drops any jump it set.
+        if opts.mode != ExecutionMode::Standalone {
+            let mut control = state.control.lock().unwrap_or_else(PoisonError::into_inner);
+            if control.skip {
+                control.next = None;
+                return McpSetup::Skipped(read);
+            }
+        }
+    }
+    let mut target = match prepare_mcp(request, ctx, root) {
         Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
-        Err(e) => return Some((Vec::new(), Err(RunError::Resolve(e)))),
+        Err(e) => return McpSetup::Ready(read, Err(RunError::Resolve(e))),
     };
+    target.add_hidden(&read);
     let hidden = target.hidden_values();
     if let Some(message) = opts.mcp_guard.as_ref().and_then(|guard| guard(&target)) {
-        return Some((hidden, Err(RunError::Refused { message })));
+        return McpSetup::Ready(hidden, Err(RunError::Refused { message }));
     }
     // Without a consent the connect refuses a stdio target before anything spawns.
     let mut options = McpOptions::new();
@@ -2687,12 +2749,11 @@ async fn setup_mcp(
     {
         options = options.consent(consent);
     }
-    let session = match cancel
-        .run(Box::pin(exec.connect_mcp(&target, options)))
-        .await?
-    {
-        Ok(session) => Arc::new(session),
-        Err(e) => return Some((hidden, Err(mcp_error(&e)))),
+    let connect = cancel.run(Box::pin(exec.connect_mcp(&target, options)));
+    let session = match connect.await {
+        None => return McpSetup::Cancelled,
+        Some(Ok(session)) => Arc::new(session),
+        Some(Err(e)) => return McpSetup::Ready(hidden, Err(mcp_error(&e))),
     };
     // A launched child can outlive the run, so the app gets a handle that cannot keep it alive.
     if target.launch().is_some() {
@@ -2703,12 +2764,12 @@ async fn setup_mcp(
             session,
             tools: Vec::new(),
         };
-        return Some((hidden, Ok(live)));
+        return McpSetup::Ready(hidden, Ok(live));
     }
     let setup = match cancel.run(Box::pin(session.list_tools())).await {
         None => {
             session.kill();
-            return None;
+            return McpSetup::Cancelled;
         }
         Some(Ok(tools)) => Ok(McpLive {
             session,
@@ -2720,7 +2781,7 @@ async fn setup_mcp(
             Err(mcp_error(&e))
         }
     };
-    Some((hidden, setup))
+    McpSetup::Ready(hidden, setup)
 }
 
 /// What one gRPC send works from.

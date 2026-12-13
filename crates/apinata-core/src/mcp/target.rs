@@ -28,6 +28,8 @@ pub struct McpTarget {
     endpoint: Endpoint,
     connect_timeout: Duration,
     call_timeout: Duration,
+    /// The values [`McpTarget::add_hidden`] joined.
+    added: Vec<String>,
 }
 
 /// Where the session talks to its server. The launch's own `Debug` hides env values.
@@ -50,6 +52,7 @@ impl McpTarget {
             endpoint: Endpoint::Stdio(launch),
             connect_timeout,
             call_timeout,
+            added: Vec::new(),
         }
     }
 
@@ -100,7 +103,7 @@ impl McpTarget {
     /// and the tokens derived from them; for stdio the env values that read a secret and
     /// each secret they read, bare.
     pub fn hidden_values(&self) -> Vec<String> {
-        match &self.endpoint {
+        let mut hidden = match &self.endpoint {
             Endpoint::Http { request, .. } => hidden_values(request),
             Endpoint::Stdio(launch) => {
                 let mut hidden: Vec<String> = Vec::new();
@@ -114,6 +117,26 @@ impl McpTarget {
                 }
                 hidden
             }
+        };
+        for value in &self.added {
+            if !hidden.contains(value) {
+                hidden.push(value.clone());
+            }
+        }
+        hidden
+    }
+
+    /// Joins `values` (what scripts read) to the target's hidden values; over HTTP the shown
+    /// URL is masked with them too.
+    pub(crate) fn add_hidden(&mut self, values: &[String]) {
+        for value in values.iter().filter(|v| !v.is_empty()) {
+            if !self.added.contains(value) {
+                self.added.push(value.clone());
+            }
+        }
+        let mask = Redactor::new(&self.hidden_values());
+        if let Endpoint::Http { request, url } = &mut self.endpoint {
+            *url = mask.redact_url(request.url());
         }
     }
 
@@ -179,6 +202,7 @@ pub fn prepare_mcp(
         },
         connect_timeout,
         call_timeout,
+        added: Vec::new(),
     })
 }
 

@@ -1,0 +1,302 @@
+//! An MCP item's before-connect script in a run: it shapes the target through variables,
+//! stops setup when it throws, skips or is cancelled, and what it reads stays hidden.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use apinata_core::{
+    CancelHandle, Collection, ContextOptions, ExecOptions, LaunchConsent, McpPlan, McpTarget,
+    PlanOptions, RequestResult, ResultsReport, RunError, RunOptions, RunReport, RuntimeVars,
+    ScriptPhase, VarContext, prepare_mcp, run,
+};
+use tempfile::TempDir;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::common::mcp::{http_block, mcp_exec, mcp_yaml, run_items};
+use crate::common::mcp_server::{McpScript, mcp_server};
+use crate::common::mcp_stdio::{MARKER, STARTS, starts, stdio_block};
+use crate::common::{ROOT, bounded, request, write_tree};
+use crate::script_support::{console, on, script, tests};
+
+const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
+
+fn scripts(items: &[(&str, &str)]) -> String {
+    let body: String = items
+        .iter()
+        .map(|(kind, code)| script(kind, code))
+        .collect();
+    format!("runtime:\n  scripts:\n{body}")
+}
+
+fn rows(report: &RunReport) -> Vec<String> {
+    (report.results.iter())
+        .map(|r| {
+            let call = (r.mcp.as_ref()).map_or_else(|| "-".to_owned(), |m| m.index.to_string());
+            format!("{}#{call}:{:?}", r.name, r.outcome)
+        })
+        .collect()
+}
+
+async fn go(files: &[(&str, String)], opts: RunOptions, cancel: CancelHandle) -> RunReport {
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    run_items(
+        files,
+        &plan,
+        opts,
+        ContextOptions::new(),
+        ExecOptions::new(),
+        cancel,
+    )
+    .await
+}
+
+/// Plans and runs the collection at `dir` with stdio items allowed, on the proxy-free executor.
+async fn run_dir(dir: &Path, opts: RunOptions, ctx: VarContext, c: &Collection) -> RunReport {
+    let plan = PlanOptions::new().mcp(McpPlan::new().stdio(true));
+    let plan = c.plan_with(dir, &plan).expect("plans");
+    let exec = Arc::new(mcp_exec());
+    bounded(run(
+        plan,
+        ctx,
+        exec,
+        opts,
+        CancelHandle::new(),
+        Box::new(|_| {}),
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_throwing_before_connect_errors_every_row_and_reaches_no_server() {
+    let server = mcp_server(McpScript::default()).await;
+    let top = scripts(&[
+        (
+            "mcp:before-connect",
+            "console.log('before');\nthrow new Error('no session today')",
+        ),
+        ("mcp:after-close", "test('closed', () => {})"),
+    ]);
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM, SUM], &top);
+    let report = go(&[("m.yml", m)], on(), CancelHandle::new()).await;
+    assert_eq!(rows(&report), ["m#0:Errored", "m#1:Errored"]);
+    for r in &report.results {
+        match &r.error {
+            Some(RunError::Script { phase, message, .. }) => {
+                assert_eq!(*phase, ScriptPhase::BeforeConnect);
+                assert!(message.contains("no session today"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let text = r
+            .error
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(text.starts_with("Before-connect script error, "), "{text}");
+        assert!(tests(r).is_empty(), "{:?}", tests(r));
+    }
+    assert_eq!(console(&report.results[0])[0], "log:before");
+    assert!(console(&report.results[1]).is_empty());
+    assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 0);
+    assert!(
+        server
+            .seen
+            .client_capabilities
+            .lock()
+            .expect("lock")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_throwing_before_connect_starts_no_stdio_server() {
+    let spot = TempDir::new().expect("tempdir");
+    let marker = spot.path().join("pid");
+    let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
+    let top = scripts(&[("mcp:before-connect", "throw new Error('stop')")]);
+    let s = mcp_yaml("s", 1, &block, &[SUM], &top);
+    let root = spot.path().to_path_buf();
+    let consent = Arc::new(move |t: &McpTarget| LaunchConsent::for_collection(&root, t));
+    let plan = PlanOptions::new().mcp(McpPlan::new().stdio(true));
+    let report = run_items(
+        &[("s.yml", s)],
+        &plan,
+        on().mcp_consent(consent),
+        ContextOptions::new(),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    assert_eq!(rows(&report), ["s#0:Errored"]);
+    assert!(!marker.exists(), "the server started");
+}
+
+#[tokio::test]
+async fn a_variable_set_before_connect_picks_the_url_and_its_output_lands_on_the_first_row() {
+    let server = mcp_server(McpScript::default()).await;
+    let code = format!(
+        "bru.setVar('mcpUrl', '{}');\nconsole.log('picked');\ntest('picked', () => {{}})",
+        server.url
+    );
+    let top = scripts(&[("mcp:before-connect", &code)]);
+    let m = mcp_yaml("m", 1, &http_block("{{mcpUrl}}"), &[SUM, SUM], &top);
+    let report = go(&[("m.yml", m)], on(), CancelHandle::new()).await;
+    assert_eq!(
+        rows(&report),
+        ["m#0:Passed", "m#1:Passed"],
+        "{:?}",
+        report.results[0].error
+    );
+    assert_eq!(tests(&report.results[0]), ["before-connect picked: pass"]);
+    assert_eq!(console(&report.results[0]), ["log:picked"]);
+    assert!(tests(&report.results[1]).is_empty());
+    assert!(console(&report.results[1]).is_empty());
+    assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 1);
+}
+
+/// Runs `s.yml`, a stdio item whose env row `EXTRA` reads `{{extra}}`, with `code` as its
+/// before-connect script, `extra` set to `before`, and consent only for the command line as
+/// it resolves before the script runs. Returns the report and how often the server started.
+async fn run_with_pre_script_consent(code: &str) -> (RunReport, usize) {
+    let spot = TempDir::new().expect("tempdir");
+    let log = spot.path().join("starts");
+    let block = stdio_block(
+        "serve",
+        &[(STARTS, &log.to_string_lossy()), ("EXTRA", "{{extra}}")],
+    );
+    let top = scripts(&[("mcp:before-connect", code)]);
+    let s = mcp_yaml("s", 1, &block, &[SUM], &top);
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("s.yml", &s)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let vars = RuntimeVars::new();
+    vars.set_text("extra", "before");
+    let ctx = VarContext::new(&c, ContextOptions::new().runtime_vars(vars)).expect("context");
+    let pre = prepare_mcp(request(&c, "s.yml"), &ctx, dir.path()).expect("resolves");
+    let consent = LaunchConsent::for_collection(dir.path(), &pre).expect("consent");
+    let opts = on().mcp_consent(Arc::new(move |_: &McpTarget| Some(consent.clone())));
+    let report = run_dir(dir.path(), opts, ctx, &c).await;
+    (report, starts(&log))
+}
+
+#[tokio::test]
+async fn a_command_line_the_script_changed_misses_the_consent_and_never_starts() {
+    let (kept, started) = run_with_pre_script_consent("bru.setVar('extra', 'before')").await;
+    assert_eq!(rows(&kept), ["s#0:Passed"], "{:?}", kept.results[0].error);
+    assert_eq!(started, 1);
+    let (changed, started) = run_with_pre_script_consent("bru.setVar('extra', 'after')").await;
+    assert_eq!(rows(&changed), ["s#0:Errored"]);
+    let text = (changed.results[0].error.as_ref())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert!(text.contains("has not been approved to run"), "{text}");
+    assert_eq!(started, 0);
+}
+
+#[tokio::test]
+async fn skip_request_before_connect_skips_every_row_and_runs_no_after_close() {
+    let server = mcp_server(McpScript::default()).await;
+    let block = http_block(&server.url);
+    let top = scripts(&[
+        ("mcp:before-connect", "bru.runner.skipRequest()"),
+        ("mcp:after-close", "test('closed', () => {})"),
+    ]);
+    let report = go(
+        &[
+            ("m.yml", mcp_yaml("m", 1, &block, &[SUM, SUM], &top)),
+            ("n.yml", mcp_yaml("n", 2, &block, &[SUM], "")),
+        ],
+        on(),
+        CancelHandle::new(),
+    )
+    .await;
+    assert_eq!(rows(&report), ["m#0:Skipped", "m#1:Skipped", "n#0:Passed"]);
+    assert!(tests(&report.results[0]).is_empty() && tests(&report.results[1]).is_empty());
+    assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 1);
+}
+
+/// The before-connect script announces itself with a request to a local mock, then sleeps far
+/// past any test bound; the cancel waits for that request, so it always lands mid-script.
+#[tokio::test]
+async fn a_cancel_during_before_connect_cancels_the_first_row_and_opens_nothing() {
+    let server = mcp_server(McpScript::default()).await;
+    let marker = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&marker)
+        .await;
+    let code = format!(
+        "await bru.sendRequest({{ url: '{}/connecting', method: 'GET' }});\nawait bru.sleep(20000)",
+        marker.uri()
+    );
+    let top = scripts(&[("mcp:before-connect", &code)]);
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM, SUM], &top);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    let watcher = tokio::spawn(async move {
+        let started = async {
+            while (marker.received_requests().await)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let seen = tokio::time::timeout(Duration::from_secs(60), started).await;
+        later.cancel();
+        seen.is_ok()
+    });
+    let report = go(&[("m.yml", m)], on(), cancel).await;
+    assert!(
+        watcher.await.expect("watcher"),
+        "before-connect never announced itself"
+    );
+    assert_eq!(rows(&report), ["m#0:Cancelled", "m#1:Skipped"]);
+    assert!(
+        server
+            .seen
+            .client_capabilities
+            .lock()
+            .expect("lock")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_value_before_connect_reads_is_hidden_from_the_guard_and_the_report() {
+    let server = mcp_server(McpScript::default()).await;
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = Arc::clone(&seen);
+    let guard = Arc::new(move |t: &McpTarget| {
+        into.lock().expect("lock").extend(t.hidden_values());
+        None
+    });
+    let top = scripts(&[
+        ("mcp:before-connect", "console.log(bru.getProcessEnv('N'))"),
+        ("after-response", "console.log('call')"),
+    ]);
+    let m = mcp_yaml("m", 1, &http_block(&server.url), &[SUM], &top);
+    let ctx = ContextOptions::new().process_env([("N", "918273645")]);
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let report = run_items(
+        &[("m.yml", m)],
+        &plan,
+        on().mcp_guard(guard),
+        ctx,
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    assert_eq!(
+        rows(&report),
+        ["m#0:Passed"],
+        "{:?}",
+        report.results[0].error
+    );
+    assert!(seen.lock().expect("lock").iter().any(|v| v == "918273645"));
+    let all: Vec<&RequestResult> = report.results.iter().map(|r| r.as_ref()).collect();
+    let json = ResultsReport::new(Vec::new(), all).to_json();
+    assert!(!json.contains("918273645"), "{json}");
+}
