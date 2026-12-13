@@ -2333,11 +2333,15 @@ fn mcp_summary(request: &RequestFile, call: usize) -> McpCallSummary {
     }
 }
 
-/// A session failure as a row error, keeping its already masked text and reach line.
+/// A session failure as a row error, keeping its already masked text and reach line. An
+/// executor refusal (a host the policy refuses) keeps its own kind, so shells treat it as a send.
 fn mcp_error(e: &McpError) -> RunError {
-    RunError::Mcp {
-        message: e.to_string(),
-        reach: e.reach_failure().cloned(),
+    match e {
+        McpError::Exec(e) => RunError::Exec(e.clone()),
+        e => RunError::Mcp {
+            message: e.to_string(),
+            reach: e.reach_failure().cloned(),
+        },
     }
 }
 
