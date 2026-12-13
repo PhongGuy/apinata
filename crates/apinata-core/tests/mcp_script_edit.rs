@@ -2,7 +2,8 @@
 
 use crate::websocket_corpus::staged;
 
-use apinata_core::{RequestFile, RequestKind, ScriptPhase};
+use apinata_core::{Assertion, RequestFile, RequestKind, SaveError, ScriptPhase};
+use std::fs;
 
 const STDIO: &str =
     "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: stdio\n  command: node\n";
@@ -80,4 +81,72 @@ fn a_grpc_before_request_script_is_unrun_but_its_hooks_are_not() {
     );
     let (_d, r) = loaded(&text);
     assert_eq!(r.unrun_scripts(), [ScriptPhase::PreRequest]);
+}
+
+/// The bytes saved after `edit` on a copy of `text`.
+fn edited(text: &str, edit: impl FnOnce(&mut RequestFile)) -> String {
+    let (_dir, path) = staged(text);
+    let mut r = RequestFile::load(&path).expect("loads");
+    edit(&mut r);
+    r.save().expect("saves");
+    fs::read_to_string(&path).expect("read back")
+}
+
+const SAVED: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: stdio\n  command: node\n\nruntime:\n  scripts:\n    - type: after-response\n      code: bru.setVar(\"n\", 1);\n    - type: tests\n      code: |-\n        test(\"ok\", function() {\n          expect(bru.mcp.response.result.isError).to.equal(false);\n        });\n  assertions:\n    - expression: res.body.isError\n      operator: isFalsy\n";
+
+#[test]
+fn scripts_and_assertions_on_an_mcp_item_write_the_reference_bytes() {
+    let out = edited(STDIO, |r| {
+        r.set_script(ScriptPhase::PostResponse, "bru.setVar(\"n\", 1);");
+        r.set_script(
+            ScriptPhase::Tests,
+            "test(\"ok\", function() {\n  expect(bru.mcp.response.result.isError).to.equal(false);\n});",
+        );
+        r.set_assertions(vec![Assertion::new("res.body.isError", "isFalsy", None)]);
+    });
+    assert_eq!(out, SAVED);
+}
+
+#[test]
+fn an_mcp_item_round_trips_byte_for_byte() {
+    let out = edited(SAVED, |r| {
+        let assertions = r.assertions();
+        r.set_assertions(assertions);
+        let tests = r.script(ScriptPhase::Tests);
+        r.set_script(ScriptPhase::Tests, tests);
+    });
+    assert_eq!(out, SAVED);
+}
+
+#[test]
+fn editing_tests_keeps_a_hand_written_before_request() {
+    let text = with_scripts(STDIO, &[("before-request", "console.log('pre')")]);
+    let out = edited(&text, |r| {
+        r.set_script(ScriptPhase::Tests, "test('t', () => 1);")
+    });
+    let pre = out
+        .find("type: before-request")
+        .expect("before-request kept");
+    let tests = out.find("type: tests").expect("tests added");
+    assert!(pre < tests, "{out}");
+    assert!(out.contains("console.log('pre')"), "{out}");
+}
+
+#[test]
+fn grpc_assertions_are_still_refused() {
+    let (_d, path) = staged(GRPC);
+    let mut r = RequestFile::load(&path).expect("loads");
+    r.set_assertions(vec![Assertion::new("res.body.id", "isDefined", None)]);
+    let e = r.save().expect_err("refused");
+    assert!(
+        matches!(
+            e,
+            SaveError::Refused {
+                kind: RequestKind::Grpc,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), GRPC, "nothing written");
 }

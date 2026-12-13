@@ -111,7 +111,8 @@ impl RequestFile {
 
     /// Replace `runtime.assertions`; none removes the key, and an emptied `runtime` with it.
     pub fn set_assertions(&mut self, assertions: Vec<Assertion>) {
-        if self.refuse_ws("assertions") {
+        // MCP items run assertions against each call's result; other session kinds still refuse.
+        if self.kind() != RequestKind::Mcp && self.refuse_ws("assertions") {
             return;
         }
         let items = assertions.iter().map(Assertion::to_yaml).collect();
