@@ -1,6 +1,6 @@
-//! The MCP server never sends or spawns an MCP item: send_request, ws_exchange, generate_code
-//! and graphql_schema refuse it, run_folder skips one without saved calls, and read_request
-//! shows it without HTTP-only sections.
+//! The MCP server never spawns an MCP item and sends HTTP ones only from run_folder:
+//! send_request, ws_exchange, generate_code and graphql_schema refuse it, run_folder skips
+//! one without saved calls, and read_request shows it without HTTP-only sections.
 
 use crate::common;
 
