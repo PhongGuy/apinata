@@ -423,6 +423,7 @@ mod mcp_session;
 mod mcp_session_scripts;
 mod mcp_snapshot;
 mod mcp_stdio;
+mod mcp_tab_checks;
 mod mcp_target;
 mod mcp_walkers;
 mod mcp_wire;

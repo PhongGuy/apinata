@@ -57,6 +57,7 @@ pub use module_changes::{ModuleChange, ModuleChangeKind, accepted_record, module
 pub use module_guard::ModuleGuard;
 pub use texts::{
     ScriptText, ScriptTextKind, plan_script_texts, plan_script_texts_across, script_texts,
+    script_texts_for,
 };
 
 /// When a script runs: before the send, after the response, or as tests; a gRPC item runs its
