@@ -1447,7 +1447,7 @@ impl RequestEditor {
             return false;
         };
         let ran = self.mcp_model.update(cx, |m, cx| {
-            m.run_saved(&root, item, &call.tool, &call.arguments, cx)
+            m.run_saved(&root, item, &call.tool, &call.arguments, Some(index), cx)
         });
         if ran {
             self.keep_tab(cx);

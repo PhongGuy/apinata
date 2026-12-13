@@ -221,6 +221,7 @@ pub mod team_sync_dialog;
 pub mod team_text;
 pub mod team_workspaces;
 pub mod terminal;
+pub mod tests_view;
 pub mod text_edit;
 pub mod theme;
 pub mod timing_bar;

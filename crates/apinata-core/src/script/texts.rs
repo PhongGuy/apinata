@@ -55,13 +55,29 @@ pub struct ScriptText {
 /// expression its left side (not a `res` chain) and its raw right side when it would run
 /// JavaScript. A gRPC or MCP item lists only its segments. Deduplicated by hash, first kept.
 pub fn script_texts(req: &RequestFile, ctx: &VarContext) -> Vec<ScriptText> {
-    texts_masking(req, ctx, &sensitive_strings(req, ctx))
+    script_texts_for(req, ctx, phases(req))
 }
 
-/// [`script_texts`] of `req` under `ctx`, each shown with `secrets` masked.
-fn texts_masking(req: &RequestFile, ctx: &VarContext, secrets: &[String]) -> Vec<ScriptText> {
+/// [`script_texts`] keeping only the script segments of `wanted`, in run order whatever the
+/// order of `wanted`. Variable and assertion texts belong to no phase, so they always stay.
+/// Deduplication runs after the filter, so a text another phase also holds is still offered.
+pub fn script_texts_for(
+    req: &RequestFile,
+    ctx: &VarContext,
+    wanted: &[ScriptPhase],
+) -> Vec<ScriptText> {
+    texts_masking(req, ctx, &sensitive_strings(req, ctx), wanted)
+}
+
+/// [`script_texts_for`] of `req` under `ctx`, each shown with `secrets` masked.
+fn texts_masking(
+    req: &RequestFile,
+    ctx: &VarContext,
+    secrets: &[String],
+    wanted: &[ScriptPhase],
+) -> Vec<ScriptText> {
     let mut found: Vec<(ScriptTextKind, String)> = Vec::new();
-    for &phase in phases(req) {
+    for &phase in phases(req).iter().filter(|p| wanted.contains(p)) {
         found.extend(segments(req, ctx, phase).into_iter().map(|s| {
             let kind = ScriptTextKind::Script {
                 phase,
@@ -145,7 +161,7 @@ pub fn plan_script_texts_across(
             .into_iter()
             .collect();
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        for text in texts_masking(req, first, &secrets) {
+        for text in texts_masking(req, first, &secrets, phases(req)) {
             if seen.insert(text.hash.clone()) {
                 out.push((item.clone(), text));
             }

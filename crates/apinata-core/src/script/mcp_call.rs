@@ -87,17 +87,19 @@ pub(crate) struct McpCallView {
 
 impl McpCallView {
     /// Call `index` of `request`, sent as `outgoing`, that returned `result` after `round_trip`;
-    /// `hidden` is the target's and the call's hidden values.
+    /// `hidden` is the target's and the call's hidden values. A `None` index is for a call in no
+    /// file: the title is empty and the index null.
     pub(crate) fn new(
         request: &RequestFile,
-        index: usize,
+        index: Option<usize>,
         outgoing: &McpOutgoing,
         result: &McpCallResult,
         round_trip: Duration,
         hidden: Vec<String>,
     ) -> McpCallView {
-        let title =
-            (request.mcp_calls().into_iter().nth(index)).map_or_else(String::new, |c| c.title);
+        let title = index
+            .and_then(|i| request.mcp_calls().into_iter().nth(i))
+            .map_or_else(String::new, |c| c.title);
         // `mcp_call` already checked the arguments to be a JSON object.
         let arguments: Value =
             serde_json::from_str(outgoing.args_json()).unwrap_or_else(|_| json!({}));
@@ -258,7 +260,7 @@ mod tests {
         let hidden = vec!["kept".to_owned()];
         let view = McpCallView::new(
             &req,
-            0,
+            Some(0),
             &outgoing,
             &result,
             Duration::from_millis(7),
@@ -358,7 +360,7 @@ bru.cookies.get('a');";
         };
         let view = McpCallView::new(
             &req,
-            0,
+            Some(0),
             &outgoing,
             &result,
             Duration::from_millis(7),
@@ -563,5 +565,38 @@ for (const name of ['skipRequest', 'stopExecution', 'setNextRequest']) {
             keys(&view.session["serverInfo"]),
             table("bru.mcp.session.serverInfo")
         );
+    }
+
+    #[test]
+    fn a_call_not_in_the_file_has_no_title_and_a_null_index() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("root");
+        std::fs::write(dir.path().join("m.yml"), item("test('t', () => {})")).expect("item");
+        let c = Collection::open(dir.path()).expect("opens");
+        let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+        let req = RequestFile::load(dir.path().join("m.yml")).expect("loads");
+        let outgoing = mcp_call(&req, &ctx, 0).expect("resolves");
+        let result = McpCallResult {
+            is_error: false,
+            content: Vec::new(),
+            structured_json: None,
+        };
+        let view = |index| {
+            McpCallView::new(
+                &req,
+                index,
+                &outgoing,
+                &result,
+                Duration::from_millis(1),
+                Vec::new(),
+            )
+        };
+        let typed = view(None);
+        assert_eq!(typed.request["title"], json!(""));
+        assert_eq!(typed.request["index"], Value::Null);
+        let saved = view(Some(0));
+        assert_eq!(saved.request["title"], json!("sum"));
+        assert_eq!(saved.request["index"], json!(0));
     }
 }

@@ -352,10 +352,10 @@ pub use resolve::{
 pub use response::{CookieOrigin, HOP_BODY_LIMIT, Hop, Response, SentRequest};
 pub use results_report::{ResponseDetail, ResultsReport};
 pub use runner::{
-    GrpcCallSummary, MAX_PARALLEL, McpCallSummary, McpPlan, Outcome, ParallelBlocker,
+    GrpcCallSummary, MAX_PARALLEL, McpAnswered, McpCallSummary, McpPlan, Outcome, ParallelBlocker,
     ParallelError, PlanOptions, RecheckRefused, RequestResult, RunError, RunEvent, RunOptions,
-    RunPlan, RunReport, RunStop, SelectError, StatusRule, Summary, recheck_assertions, rerun_slots,
-    run, send_one,
+    RunPlan, RunReport, RunStop, SelectError, StatusRule, Summary, check_mcp_call,
+    recheck_assertions, rerun_slots, run, send_one,
 };
 pub use runtime_vars::{RuntimeVar, RuntimeVars};
 pub use schema_test::schema_test_script;
@@ -364,7 +364,7 @@ pub use script::{
     ModuleChangeKind, ModuleGuard, RefusalReason, ScriptCapability, ScriptFs, ScriptOptions,
     ScriptPhase, ScriptText, ScriptTextKind, TestOutcome, WriteFolderError, accepted_record,
     check_write_folder, grant_review, mcp_script_members, module_changes, own_script_line,
-    plan_script_texts, plan_script_texts_across, script_texts,
+    plan_script_texts, plan_script_texts_across, script_texts, script_texts_for,
 };
 pub use script_snippets::{Snippet, SnippetPhase, script_snippets};
 pub use script_trust::{ModuleRecord, ScriptDecision, ScriptTrust, script_hash};
