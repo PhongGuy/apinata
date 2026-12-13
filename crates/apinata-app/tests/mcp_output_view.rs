@@ -191,6 +191,7 @@ fn a_new_result_starts_at_the_top(cx: &mut TestAppContext) {
             ip("tools.yml"),
             "echo",
             &args,
+            None,
             cx
         )));
         wait_real(cx, |cx| {
@@ -232,6 +233,7 @@ fn echo(cx: &mut TestAppContext, texts: &[&str]) -> Echoed {
         ip("tools.yml"),
         "echo",
         &args,
+        None,
         cx
     )));
     wait_real(cx, |cx| {

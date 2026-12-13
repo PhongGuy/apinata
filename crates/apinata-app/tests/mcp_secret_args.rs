@@ -101,7 +101,7 @@ fn a_tool_result_masks_a_secret_argument_it_echoes(cx: &mut TestAppContext) {
     // The echo tool is unlisted, so it runs as a saved call would.
     let args = "{\"texts\": [\"tool got {{token}}\"]}";
     assert!(t.model.update(cx, |m, cx| {
-        m.run_saved(&root, ip("tools.yml"), "echo", args, cx)
+        m.run_saved(&root, ip("tools.yml"), "echo", args, None, cx)
     }));
     let blocks = finished(cx, &t);
     // The drawn Result is checked first, so a lost mask fails on what the person sees.

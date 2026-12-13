@@ -258,7 +258,7 @@ fn a_tool_call_leaves_read_and_get_labelled_idle(cx: &mut TestAppContext) {
     });
     let root = s.root.clone();
     let started = m.update(cx, |m, cx| {
-        m.run_saved(&root, ip("tools.yml"), "slow", "{}", cx)
+        m.run_saved(&root, ip("tools.yml"), "slow", "{}", None, cx)
     });
     assert!(started, "the slow call starts");
     show(cx, &s, tab, Section::Resources);

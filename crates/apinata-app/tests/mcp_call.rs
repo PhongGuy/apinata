@@ -187,6 +187,7 @@ fn a_call_outcome_masks_a_target_secret_the_tool_echoes(cx: &mut TestAppContext)
         ip("tools.yml"),
         "echo",
         &args,
+        None,
         cx
     )));
     wait_real(cx, |cx| l.model.read_with(cx, |m, _| !m.is_calling()));

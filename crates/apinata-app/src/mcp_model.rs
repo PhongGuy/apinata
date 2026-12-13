@@ -5,12 +5,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use apinata_core::{
-    ItemPath, LaunchConsent, McpBatch, McpDirection, McpError, McpEvent, McpEventKind, McpOptions,
-    McpPrompt, McpResource, McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret,
-    RequestResult, derived_secrets, replace_secrets,
+    CancelHandle, ExecutionMode, Executor, ItemPath, LaunchConsent, McpAnswered, McpBatch,
+    McpDirection, McpError, McpEvent, McpEventKind, McpOptions, McpPrompt, McpResource,
+    McpServerInfo, McpSession, McpTarget, McpTool, NamedSecret, RequestResult, RunOptions,
+    check_mcp_call, derived_secrets, replace_secrets,
 };
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
 
@@ -24,6 +25,7 @@ use crate::mcp_launches;
 use crate::mcp_log::McpTabLog;
 use crate::mcp_result::{ResultBlock, content_blocks, prompt_blocks, result_blocks};
 use crate::response_pane::sentence_case;
+use crate::script_gate::{self, Gated, Prepared};
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
@@ -385,7 +387,7 @@ impl McpModel {
             return false;
         }
         let text = self.args_for(&tool);
-        self.start_call(root, item, tool, text, cx)
+        self.start_call(root, item, tool, text, None, cx)
     }
 
     /// Puts `arguments` in `tool`'s draft, and selects `tool` when the session listed it.
@@ -395,20 +397,22 @@ impl McpModel {
     }
 
     /// `load_call`, then calls `tool` with that draft even when unlisted; false, doing
-    /// nothing, unless Open with the request slot free.
+    /// nothing, unless Open with the request slot free. `index` is the saved call's place in
+    /// the item's call list, which its scripts see when it still names `tool`.
     pub fn run_saved(
         &mut self,
         root: &Path,
         item: ItemPath,
         tool: &str,
         arguments: &str,
+        index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.phase != McpPhase::Open || self.calling.is_some() {
             return false;
         }
         self.load_call(tool, arguments, cx);
-        self.start_call(root, item, tool.to_owned(), arguments.to_owned(), cx)
+        self.start_call(root, item, tool.to_owned(), arguments.to_owned(), index, cx)
     }
 
     // Calls `tool` with `text` over the open session, unless another request holds the slot.
@@ -418,6 +422,7 @@ impl McpModel {
         item: ItemPath,
         tool: String,
         text: String,
+        index: Option<usize>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(session) = self.session.clone() else {
@@ -426,17 +431,29 @@ impl McpModel {
         if self.phase != McpPhase::Open || self.calling.is_some() {
             return false;
         }
-        let hidden = self.hidden.clone();
         let attempt = self.attempt;
-        let root = root.to_path_buf();
         let subject = McpSubject::Tool(tool.clone());
+        let Some(exec) = executor::shared(cx) else {
+            let message = "the HTTP client is not ready".into();
+            self.finish_call(
+                attempt,
+                McpCallOutcome::Failed { subject, message },
+                None,
+                cx,
+            );
+            return true;
+        };
+        let hidden = self.hidden.clone();
+        let root = root.to_path_buf();
         let task = cx.spawn(async move |this, cx| {
             let call = CallJob {
                 root,
                 item,
                 session,
+                exec,
                 tool,
                 text,
+                index,
                 hidden,
             };
             let Some((outcome, checks)) = run_call(&this, call, cx).await else {
@@ -1079,15 +1096,17 @@ struct CallJob {
     root: std::path::PathBuf,
     item: ItemPath,
     session: Arc<McpSession>,
+    exec: Arc<Executor>,
     tool: String,
     text: String,
+    index: Option<usize>,
     hidden: Vec<String>,
 }
 
-/// Resolves the draft against the item's current variables, then sends it on the tokio
-/// runtime. A draft that fails to resolve never reaches the session. Every block and message
-/// is masked with the connect target's and the arguments' hidden values. `None` when the model
-/// went away meanwhile.
+/// Resolves the draft against the item's current variables, gates its after-call and tests
+/// texts, sends it on the tokio runtime, then judges the answer there. A draft that fails to
+/// resolve never reaches the session. Every block and message is masked with the connect
+/// target's and the arguments' hidden values. `None` when the model went away meanwhile.
 async fn run_call(
     this: &WeakEntity<McpModel>,
     job: CallJob,
@@ -1097,38 +1116,82 @@ async fn run_call(
         root,
         item,
         session,
+        exec,
         tool,
         text,
-        mut hidden,
+        index,
+        hidden,
     } = job;
     let subject = McpSubject::Tool(tool.clone());
     let failed = |message: String, secrets: &[NamedSecret]| {
         (failed_outcome(subject.clone(), &message, secrets), None)
     };
-    let (file, context) = match resolve(this, &root, item, cx).await? {
+    let (file, context) = match resolve(this, &root, item.clone(), cx).await? {
         Ok(resolved) => resolved,
         Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
     };
+    // A call list edited in flight may have put another call at this index.
+    let index = index.filter(|&i| file.mcp_calls().get(i).is_some_and(|c| c.tool == tool));
     let outgoing = match apinata_core::mcp_call_text(&file, &context, &tool, &text) {
         Ok(outgoing) => outgoing,
         Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
     };
-    hidden.extend(outgoing.hidden().iter().cloned());
-    let secrets = derived_secrets(&hidden);
-    let work =
-        cx.update(|cx| tokio_bridge::spawn(cx, async move { session.call(&outgoing).await }));
-    Some(match work.await {
-        Ok(Ok(result)) => {
-            let outcome = McpCallOutcome::Done {
-                subject: subject.clone(),
-                is_error: result.is_error,
-                blocks: result_blocks(&result, &secrets),
-            };
-            (outcome, None)
-        }
-        Ok(Err(e)) => failed(e.to_string(), &secrets),
-        Err(e) => failed(e.to_string(), &secrets),
-    })
+    let mut masked = hidden.clone();
+    masked.extend(outgoing.hidden().iter().cloned());
+    let secrets = derived_secrets(&masked);
+    // Every text the check may run is offered to the gate, and an Ask is answered before sending.
+    let texts = script_gate::call_texts(&item, &file, &context);
+    let had_scripts = !texts.is_empty();
+    let Gated { scripts, admitted } = match script_gate::prepare_texts(root, texts, cx) {
+        Prepared::Ready(gated) => gated,
+        Prepared::Ask(question) => question.ask(cx).await,
+    };
+    let scripts_ran = scripts.is_enabled();
+    let work = cx.update(|cx| {
+        tokio_bridge::spawn(cx, async move {
+            let started = Instant::now();
+            let answer = session.call(&outgoing).await;
+            (answer, started.elapsed(), outgoing)
+        })
+    });
+    let (answer, round_trip, outgoing) = match work.await {
+        Ok((Ok(answer), round_trip, outgoing)) => (answer, round_trip, outgoing),
+        Ok((Err(e), _, _)) => return Some(failed(e.to_string(), &secrets)),
+        Err(e) => return Some(failed(e.to_string(), &secrets)),
+    };
+    let outcome = McpCallOutcome::Done {
+        subject: subject.clone(),
+        is_error: answer.is_error,
+        blocks: result_blocks(&answer, &secrets),
+    };
+    // The target's values go in as `hidden`; check_mcp_call adds the call's own.
+    let answered = McpAnswered::new(outgoing, answer, round_trip)
+        .saved_call(index)
+        .hidden(hidden);
+    let opts = RunOptions::new()
+        .execution_mode(ExecutionMode::Standalone)
+        .scripts(scripts);
+    let check = cx.update(|cx| {
+        tokio_bridge::spawn(cx, async move {
+            check_mcp_call(
+                item,
+                &file,
+                answered,
+                &context,
+                &exec,
+                &opts,
+                &CancelHandle::new(),
+            )
+            .await
+        })
+    });
+    let checks = (check.await.ok()).map(|result| McpChecks {
+        result: Arc::new(result),
+        scripts_ran,
+        had_scripts,
+    });
+    admitted.save(cx).await;
+    Some((outcome, checks))
 }
 
 /// One prompt get's inputs, taken from the model when the get starts.

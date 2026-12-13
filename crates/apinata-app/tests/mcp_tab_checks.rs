@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::mcp_connect::{connect as connect_http, live, wait_open as wait_http};
-use crate::mcp_launch_connect::{Local, open_always};
+use crate::mcp_launch_connect::{Local, answer, open_always};
 use crate::support::*;
 
 use apinata_app::mcp_model::{McpCallOutcome, McpChecks, McpListing, McpModel, McpSubject};
 use apinata_app::mcp_result::ResultBlock;
+use apinata_app::request_editor::Section;
 use apinata_app::script_gate::{Prepared, call_texts, prepare_texts};
 use apinata_core::{
-    ContextOptions, ItemPath, McpEventKind, RequestFile, ScriptPhase, ScriptText, ScriptTextKind,
-    VarContext,
+    ContextOptions, ItemPath, McpEventKind, Outcome, RequestFile, ScriptPhase, ScriptText,
+    ScriptTextKind, VarContext, Verdict,
 };
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
@@ -199,4 +200,163 @@ fn a_stdio_tool_call_still_answers(cx: &mut TestAppContext) {
         }]
     );
     assert_eq!(tool_calls(cx, &l.model), 1);
+}
+
+/// A passing assertion on the sum, then a passing and a failing test.
+pub(crate) fn checks() -> String {
+    let tests = "test('passes', () => {});\ntest('fails', () => expect(1).to.equal(2));";
+    format!(
+        "{}  assertions:\n    - expression: res.body.content[0].text\n      operator: eq\n      value: \"'5'\"\n",
+        scripts(&[("tests", tests)])
+    )
+}
+
+fn run_saved(cx: &mut TestAppContext, l: &Local, tool: &str, index: Option<usize>) {
+    let root = l.s.root.clone();
+    assert!(l.model.update(cx, |m, cx| m.run_saved(
+        &root,
+        ip("local.yml"),
+        tool,
+        ADD,
+        index,
+        cx
+    )));
+}
+
+/// Whether the collection's runtime variables hold `name`.
+fn has_var(cx: &mut TestAppContext, l: &Local, name: &str) -> bool {
+    let vars =
+        l.s.ws
+            .read_with(cx, |w, cx| w.runtime_vars(&l.s.root, cx))
+            .expect("open");
+    vars.entries().iter().any(|v| v.name() == name)
+}
+
+fn asking(cx: &mut TestAppContext, l: &Local) {
+    wait_real(cx, |cx| {
+        frame(cx, l.s.win);
+        present(cx, l.s.win, "script-trust-skip")
+    });
+    assert_eq!(tool_calls(cx, &l.model), 0, "sent while asking");
+}
+
+#[gpui_kit::test]
+fn an_allowed_saved_call_runs_its_assertion_and_tests(cx: &mut TestAppContext) {
+    let l = local_with(cx, &checks(), true);
+    run_saved(cx, &l, "add", Some(0));
+    let c = judged(cx, &l.model).expect("an answered call has checks");
+    assert!(c.scripts_ran && c.had_scripts);
+    assert_eq!(c.result.outcome, Outcome::Failed);
+    assert!(matches!(c.result.assertions[..], [ref a] if matches!(a.verdict(), Verdict::Pass)));
+    let names: Vec<&str> = c.result.tests.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["passes", "fails"]);
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    wait_real(cx, |cx| !l.model.read_with(cx, |m, _| m.is_live()));
+    assert!(
+        l.model.read_with(cx, |m, _| m.last_checks().is_some()),
+        "a disconnect keeps them"
+    );
+}
+
+#[gpui_kit::test]
+fn the_saved_index_reaches_scripts_only_for_its_own_tool(cx: &mut TestAppContext) {
+    let code = "test('at ' + bru.mcp.request.title + '#' + bru.mcp.request.index, () => {});";
+    let l = local_with(cx, &scripts(&[("tests", code)]), true);
+    let name = |c: &McpChecks| c.result.tests.first().map(|t| t.name.clone());
+    run_saved(cx, &l, "add", Some(0));
+    let saved = judged(cx, &l.model).expect("checks");
+    assert_eq!(name(&saved).as_deref(), Some("at Sum#0"));
+    assert!(saved.result.mcp.is_some());
+    // The Call button's typed call is in no file.
+    let root = l.s.root.clone();
+    assert!(l.model.update(cx, |m, cx| {
+        m.select_tool("add", cx);
+        m.set_args("add", ADD.to_owned(), cx);
+        m.call(&root, ip("local.yml"), cx)
+    }));
+    let typed = judged(cx, &l.model).expect("checks");
+    assert_eq!(name(&typed).as_deref(), Some("at #null"));
+    assert!(typed.result.mcp.is_none());
+    // Call 0 is add, so a pid call at index 0 is not call 0.
+    run_saved(cx, &l, "pid", Some(0));
+    assert_eq!(
+        name(&judged(cx, &l.model).expect("checks")).as_deref(),
+        Some("at #null")
+    );
+}
+
+#[gpui_kit::test]
+fn an_unsaved_typed_script_is_asked_about_before_the_call(cx: &mut TestAppContext) {
+    let l = local_with(cx, "", false);
+    let tab =
+        l.s.ws
+            .update(cx, |w, cx| {
+                w.open_item(&l.s.root, ip("local.yml"), true, cx)
+            })
+            .expect("opens");
+    frame(cx, l.s.win);
+    let e = cx.read(|app| {
+        l.s.shell
+            .read(app)
+            .tab_area()
+            .read(app)
+            .editor(tab)
+            .expect("editor")
+            .clone()
+    });
+    e.update(cx, |e, cx| e.show(Section::Script, cx));
+    frame(cx, l.s.win);
+    replace_code(
+        cx,
+        l.s.win,
+        Some("script-section"),
+        "script-tests-code",
+        "test('typed', () => {});",
+    );
+    cx.run_until_parked();
+    run_saved(cx, &l, "add", Some(0));
+    asking(cx, &l);
+    answer(cx, &l, "script-trust-skip");
+    let c = judged(cx, &l.model).expect("an answered call has checks");
+    assert!(!c.scripts_ran && c.had_scripts && c.result.tests.is_empty());
+    assert_eq!(tool_calls(cx, &l.model), 1);
+}
+
+#[gpui_kit::test]
+fn a_file_script_equal_to_before_connect_is_still_asked_about(cx: &mut TestAppContext) {
+    let same = "console.log('same')";
+    let l = local_with(
+        cx,
+        &scripts(&[("mcp:before-connect", same), ("after-response", same)]),
+        false,
+    );
+    run_saved(cx, &l, "add", Some(0));
+    asking(cx, &l);
+    answer(cx, &l, "script-trust-skip");
+    assert!(!judged(cx, &l.model).expect("checks").scripts_ran);
+}
+
+#[gpui_kit::test]
+fn a_disconnect_mid_check_keeps_nothing(cx: &mut TestAppContext) {
+    let code = "bru.setVar('started', '1');\nawait bru.sleep(4000);\nbru.setVar('late', '1');";
+    let l = local_with(cx, &scripts(&[("after-response", code)]), true);
+    run_saved(cx, &l, "add", Some(0));
+    // The script's first line proves the check, not the call, is what the disconnect drops.
+    wait_real(cx, |cx| has_var(cx, &l, "started"));
+    assert!(
+        l.model.read_with(cx, |m, _| m.is_calling()),
+        "the check finished too early"
+    );
+    l.model.update(cx, |m, cx| m.disconnect(cx));
+    // The test dispatcher drops the cancelled call task, and so aborts its tokio work, only when run.
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(5000));
+    cx.run_until_parked();
+    assert!(
+        !has_var(cx, &l, "late"),
+        "the check ran on after the disconnect"
+    );
+    l.model.read_with(cx, |m, _| {
+        assert!(m.last_call().is_none() && m.last_checks().is_none())
+    });
 }
