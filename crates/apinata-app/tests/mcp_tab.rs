@@ -246,3 +246,29 @@ fn the_disconnect_tooltip_names_escape(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(keys.as_deref(), Some("escape"));
 }
+
+#[gpui_kit::test]
+fn escape_on_the_disconnect_button_disconnects(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    click(cx, s.win, "mcp-connect");
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Open);
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("url", cx))
+        .unwrap();
+    tab_to(cx, s.win, "mcp-disconnect");
+    cx.update_window(s.win, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}
+
+// The keymap gates only the key: the action itself still ends the session from an editor.
+#[gpui_kit::test]
+fn cancel_from_the_after_call_editor_still_disconnects(cx: &mut TestAppContext) {
+    let (_server, _col, s, m) = open_in_after_call(cx);
+    cx.update_window(s.win, |_, w, cx| {
+        w.dispatch_action(Box::new(CancelRequest), cx)
+    })
+    .unwrap();
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}

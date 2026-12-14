@@ -6,9 +6,11 @@ use crate::support::*;
 
 use apinata_app::commands::{Scope, registry};
 use apinata_app::palette::{Availability, palette_items_for};
-use apinata_app::request_editor::{CancelRequest, RUNNING_KEY_CONTEXT, RequestEditor, SendRequest};
+use apinata_app::request_editor::{
+    CancelRequest, RUNNING_KEY_CONTEXT, RequestEditor, Section, SendRequest,
+};
 use apinata_app::shortcuts::HOST_OS;
-use apinata_core::{Outcome, StreamEnd};
+use apinata_core::{Outcome, ScriptPhase, StreamEnd};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     Action as _, AnyWindowHandle, AppContext as _, AsKeystroke as _, Entity, Focusable as _,
@@ -227,4 +229,22 @@ fn the_palette_cancels_the_active_request(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(s.win, "enter");
     let model = ed.read_with(cx, |e, _| e.send_model().clone());
     assert_eq!(finished(cx, &model).outcome, Outcome::Cancelled);
+}
+
+// An HTTP send is not a session: Escape in a code editor still cancels it.
+#[gpui_kit::test]
+fn escape_in_a_script_editor_cancels_a_running_request(cx: &mut TestAppContext) {
+    let r = running(cx);
+    r.ed.update(cx, |e, cx| {
+        e.show(Section::Script, cx);
+        e.script()
+            .update(cx, |s, cx| s.show(ScriptPhase::PreRequest, cx));
+    });
+    frame(cx, r.win);
+    cx.update_window(r.win, |_, w, cx| {
+        w.click_at("script-pre-request-code", code_at(), cx)
+    })
+    .unwrap();
+    press(cx, r.win, "escape");
+    assert_cancelled(cx, &r);
 }

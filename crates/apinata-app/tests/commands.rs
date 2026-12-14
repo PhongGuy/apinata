@@ -808,3 +808,30 @@ fn a_shell_target_is_the_shell_or_a_narrowed_shell() {
     assert!(!binds_in_shell("RunningRequest"));
     assert!(!binds_in_shell("ShellLike"));
 }
+
+// Cancel's Escape predicates are literals; each name in them must be a context the editor sets,
+// so renaming a context constant fails here rather than silently unbinding Escape.
+#[test]
+fn cancel_predicates_name_the_editor_contexts() {
+    use apinata_app::request_editor::{LIVE_CONTEXT, RUNNING_CONTEXT, URL_KEY_CONTEXT};
+    let known = [
+        "Shell",
+        "Input",
+        RUNNING_CONTEXT,
+        LIVE_CONTEXT,
+        URL_KEY_CONTEXT,
+    ];
+    let cancel = (registry().into_iter())
+        .find(|c| c.id == "request.cancel")
+        .expect("request.cancel");
+    let names: BTreeSet<&str> = (cancel.targets.iter())
+        .flat_map(|t| t.context.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for name in &names {
+        assert!(known.contains(name), "unknown context {name}");
+    }
+    for name in [RUNNING_CONTEXT, LIVE_CONTEXT, URL_KEY_CONTEXT] {
+        assert!(names.contains(name), "no cancel target mentions {name}");
+    }
+}
