@@ -399,7 +399,7 @@ fn the_callback_answers_approved_then_stored_lines_and_fails_closed_otherwise() 
     let first = target(col.path());
     let approved = LaunchConsent::for_collection(col.path(), &first).unwrap();
     let ask = run_consent(
-        vec![approved],
+        std::sync::Arc::new(std::sync::Mutex::new(vec![approved])),
         col.path().to_path_buf(),
         Some(trust.clone()),
     );

@@ -52,6 +52,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -720,6 +721,7 @@ pub struct RunOptions {
     /// The log hold a parallel run opened for one send, published when its result is released.
     hold: Option<SendHold>,
     mcp_consent: Option<McpConsent>,
+    mcp_ask: Option<McpAsk>,
 }
 
 /// Which reply statuses fail a request that otherwise passed.
@@ -784,6 +786,12 @@ type Ended = Arc<dyn Fn() + Send + Sync>;
 /// Asked for the consent to spawn a stdio MCP target's command line.
 type McpConsent = Arc<dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync>;
 
+/// The answer to an [`McpAsk`]: a consent for the asked line, or `None` to refuse it.
+pub type McpAnswer = Pin<Box<dyn Future<Output = Option<LaunchConsent>> + Send>>;
+
+/// Asked mid-run for a stdio line its before-connect script changed and no consent covered.
+pub type McpAsk = Arc<dyn Fn(&McpTarget) -> McpAnswer + Send + Sync>;
+
 impl fmt::Debug for RunOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunOptions")
@@ -812,6 +820,7 @@ impl fmt::Debug for RunOptions {
             .field("load", &self.load)
             .field("hold", &self.hold.is_some())
             .field("mcp_consent", &self.mcp_consent.is_some())
+            .field("mcp_ask", &self.mcp_ask.is_some())
             .finish()
     }
 }
@@ -826,6 +835,13 @@ impl RunOptions {
     /// refuses every stdio target.
     pub fn mcp_consent(mut self, consent: McpConsent) -> RunOptions {
         self.mcp_consent = Some(consent);
+        self
+    }
+
+    /// Asked when an item's before-connect script changed its stdio command line and
+    /// `mcp_consent` had no consent for the new one; without it such a line is refused.
+    pub fn mcp_ask(mut self, ask: McpAsk) -> RunOptions {
+        self.mcp_ask = Some(ask);
         self
     }
 
@@ -2943,9 +2959,27 @@ async fn setup_mcp(
     }
     // Without a consent the connect refuses a stdio target before anything spawns.
     let mut options = McpOptions::new();
-    if target.launch().is_some()
-        && let Some(consent) = opts.mcp_consent.as_ref().and_then(|ask| ask(&target))
+    let mut consent = (target.launch().is_some())
+        .then(|| opts.mcp_consent.as_ref().and_then(|ask| ask(&target)))
+        .flatten();
+    // A line the script changed and no consent covers is put to the run's ask; the connect
+    // still checks that whatever comes back matches the line it spawns.
+    if consent.is_none()
+        && seed.is_some()
+        && let (Some(before), Some(launch), Some(ask)) =
+            (before.as_ref(), target.launch(), opts.mcp_ask.as_ref())
+        && !same_line(before, launch)
     {
+        // `cancel.run` builds the question before it checks the token, so check first.
+        if cancel.is_cancelled() {
+            return McpSetup::Cancelled;
+        }
+        match cancel.run(ask(&target)).await {
+            None => return McpSetup::Cancelled,
+            Some(answer) => consent = answer,
+        }
+    }
+    if let Some(consent) = consent {
         options = options.consent(consent);
     }
     let connect = cancel.run(Box::pin(exec.connect_mcp(&target, options)));
@@ -3426,6 +3460,7 @@ impl Nesting {
             load: opts.load,
             hold: None,
             mcp_consent: None,
+            mcp_ask: None,
         };
         Nesting {
             depth: 0,
