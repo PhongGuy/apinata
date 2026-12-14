@@ -3,11 +3,15 @@
 use crate::support::*;
 
 use apinata_app::mcp_model::{McpModel, McpPhase};
-use apinata_app::request_editor::CancelRequest;
+use apinata_app::request_editor::{CancelRequest, LIVE_KEY_CONTEXT, RequestEditor, Section};
+use apinata_app::shortcuts::HOST_OS;
 use apinata_app::tab_area::{SendActive, StopActive, TabArea};
 use apinata_app::tabs::TabId;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, AsKeystroke as _, Context, Entity, KeyContext,
+    TestAppContext, Window,
+};
 use tempfile::TempDir;
 
 fn setup(cx: &mut TestAppContext) -> (mcp_fixture::McpServer, TempDir, Started, TabId) {
@@ -180,4 +184,65 @@ fn the_escape_key_disconnects_an_open_session(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}
+
+fn editor(cx: &mut TestAppContext, s: &Started, tab: TabId) -> Entity<RequestEditor> {
+    cx.read(|app| {
+        (s.shell.read(app).tab_area().read(app))
+            .editor(tab)
+            .expect("editor")
+            .clone()
+    })
+}
+
+// An open session with the Scripts section shown and the caret in the After call editor.
+fn open_in_after_call(
+    cx: &mut TestAppContext,
+) -> (mcp_fixture::McpServer, TempDir, Started, Entity<McpModel>) {
+    let (server, col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    click(cx, s.win, "mcp-connect");
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Open);
+    let e = editor(cx, &s, tab);
+    e.update(cx, |e, cx| e.show(Section::Script, cx));
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click_at("script-post-response-code", code_at(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    (server, col, s, m)
+}
+
+#[gpui_kit::test]
+fn escape_in_the_after_call_editor_keeps_the_session(cx: &mut TestAppContext) {
+    let (_server, _col, s, m) = open_in_after_call(cx);
+    cx.update_window(s.win, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(phase(cx, &m), McpPhase::Open, "the editor keeps its Escape");
+    // The URL still ends the session, so the binding itself is live.
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}
+
+#[gpui_kit::test]
+fn the_disconnect_tooltip_names_escape(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab) = setup(cx);
+    let context = KeyContext::parse(LIVE_KEY_CONTEXT).expect("a key context");
+    let keys = cx
+        .update_window(s.win, |_, w, _| {
+            w.highest_precedence_binding_for_action_in_context(&CancelRequest, context)
+                .and_then(|b| {
+                    b.keystrokes()
+                        .first()
+                        .map(|k| k.as_keystroke().unparse(HOST_OS))
+                })
+        })
+        .unwrap();
+    assert_eq!(keys.as_deref(), Some("escape"));
 }

@@ -327,3 +327,23 @@ fn plain_enter_in_the_url_connects_but_never_sends_a_message(cx: &mut TestAppCon
         "no message sent"
     );
 }
+
+#[gpui_kit::test]
+fn escape_in_the_composer_keeps_the_session(cx: &mut TestAppContext) {
+    let (peer, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    click(cx, s.win, "ws-connect");
+    wait_real(cx, |cx| is_open(cx, &m));
+    click(cx, s.win, "ws-composer");
+    cx.update_window(s.win, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(is_open(cx, &m), "the composer keeps its Escape");
+    assert!(closes(&peer).is_empty());
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    wait_real(cx, |_| closes(&peer) == ["1000"]);
+}

@@ -5,7 +5,7 @@ use crate::support;
 use std::collections::BTreeSet;
 
 use apinata_app::app_menu::app_menu_items;
-use apinata_app::commands::{Scope, places, registry};
+use apinata_app::commands::{Scope, binds_in_shell, places, registry};
 use apinata_app::keymap::bindings;
 use apinata_app::palette::palette_items;
 use gpui_kit::{AsKeystroke as _, KeyBinding};
@@ -199,7 +199,21 @@ fn today() -> Vec<Triple> {
     let mut e: Vec<(String, &str, &str)> = vec![
         (secondary("enter"), "apinata::SendActive", s),
         ("escape".into(), "apinata::CancelRequest", "RunningRequest"),
-        ("escape".into(), "apinata::CancelRequest", s),
+        (
+            "escape".into(),
+            "apinata::CancelRequest",
+            "Shell && !(LiveSession > Input)",
+        ),
+        (
+            "escape".into(),
+            "apinata::CancelRequest",
+            "LiveSession && !Input",
+        ),
+        (
+            "escape".into(),
+            "apinata::CancelRequest",
+            "LiveSession > RequestUrl",
+        ),
         (secondary("enter"), "apinata::SendRequest", "RequestEditor"),
         (
             secondary("enter"),
@@ -576,11 +590,15 @@ fn ids_are_stable_unique_and_grouped() {
         );
         assert!(!c.targets.is_empty(), "{}", c.id);
         assert!(!c.label.is_empty() && !c.label.to_lowercase().contains("bruno"));
-        let in_shell = c.targets.iter().any(|t| t.context == "Shell");
+        let in_shell = c.targets.iter().any(|t| binds_in_shell(t.context));
         assert_eq!(c.scope == Scope::Shell, in_shell, "{}", c.id);
+        // The palette runs the first target, so a window command's first target is its window action.
+        let shell_action = (c.targets.iter())
+            .find(|t| binds_in_shell(t.context))
+            .map(|t| t.action.as_ref());
         assert!(
-            !in_shell || c.targets[0].context == "Shell",
-            "{}: Shell target first",
+            shell_action.is_none_or(|a| c.targets[0].action.partial_eq(a)),
+            "{}: the first target runs the shell action",
             c.id
         );
     }
@@ -780,4 +798,13 @@ fn every_scope_context_has_a_place_and_nests_only_in_places() {
             assert!(named.contains(w), "{} sits within the place {w}", p.context);
         }
     }
+}
+
+#[test]
+fn a_shell_target_is_the_shell_or_a_narrowed_shell() {
+    assert!(binds_in_shell("Shell"));
+    assert!(binds_in_shell("Shell && !(LiveSession > Input)"));
+    assert!(!binds_in_shell("Shell > Select"));
+    assert!(!binds_in_shell("RunningRequest"));
+    assert!(!binds_in_shell("ShellLike"));
 }
