@@ -195,6 +195,21 @@ const GO_TO_CHORDS: [&str; 8] = [
     "secondary-8",
 ];
 
+// Where Escape ends a live session: the shell beyond the session's inputs and its URL field.
+// The `LiveSession && !Input` target adds no window coverage; it lets the Disconnect tooltip,
+// which looks up the session context alone, find Escape.
+const SHELL_OUTSIDE_LIVE_INPUT: &str = "Shell && !(LiveSession > Input)";
+const LIVE_OUTSIDE_INPUT: &str = "LiveSession && !Input";
+const LIVE_URL: &str = "LiveSession > RequestUrl";
+
+/// Whether a binding context reaches the whole window: the shell, or the shell narrowed by `&&`.
+pub fn binds_in_shell(context: &str) -> bool {
+    context == SHELL_CONTEXT
+        || context
+            .strip_prefix(SHELL_CONTEXT)
+            .is_some_and(|rest| rest.starts_with(" && "))
+}
+
 // A command's scope follows its targets, so the registry cannot disagree with itself.
 fn command(
     id: &'static str,
@@ -203,7 +218,7 @@ fn command(
     targets: Vec<Target>,
     default_chords: &[&'static str],
 ) -> Command {
-    let scope = if targets.iter().any(|t| t.context == SHELL_CONTEXT) {
+    let scope = if targets.iter().any(|t| binds_in_shell(t.context)) {
         Scope::Shell
     } else {
         Scope::Editor(targets[0].context)
@@ -606,16 +621,17 @@ pub fn registry() -> Vec<Command> {
             shell(StopActive),
             &[],
         ),
-        // Escape cancels with focus anywhere in the window, once nearer handlers such as the
-        // sidebar filter, a menu or an input have passed it on. The running editor's own target
-        // keeps the Cancel tooltip's chord, and both pass the key on while nothing runs.
+        // Escape cancels an HTTP send or gRPC call from anywhere, but a live session's inputs
+        // keep it, all but the URL. The running editor's target comes first for the palette hint.
         command(
             "request.cancel",
             "Cancel request",
             Request,
             vec![
-                at(CancelRequest, SHELL_CONTEXT),
                 at(CancelRequest, RUNNING_REQUEST),
+                at(CancelRequest, SHELL_OUTSIDE_LIVE_INPUT),
+                at(CancelRequest, LIVE_OUTSIDE_INPUT),
+                at(CancelRequest, LIVE_URL),
             ],
             &["escape"],
         ),

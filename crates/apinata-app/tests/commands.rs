@@ -5,7 +5,7 @@ use crate::support;
 use std::collections::BTreeSet;
 
 use apinata_app::app_menu::app_menu_items;
-use apinata_app::commands::{Scope, places, registry};
+use apinata_app::commands::{Scope, binds_in_shell, places, registry};
 use apinata_app::keymap::bindings;
 use apinata_app::palette::palette_items;
 use gpui_kit::{AsKeystroke as _, KeyBinding};
@@ -199,7 +199,21 @@ fn today() -> Vec<Triple> {
     let mut e: Vec<(String, &str, &str)> = vec![
         (secondary("enter"), "apinata::SendActive", s),
         ("escape".into(), "apinata::CancelRequest", "RunningRequest"),
-        ("escape".into(), "apinata::CancelRequest", s),
+        (
+            "escape".into(),
+            "apinata::CancelRequest",
+            "Shell && !(LiveSession > Input)",
+        ),
+        (
+            "escape".into(),
+            "apinata::CancelRequest",
+            "LiveSession && !Input",
+        ),
+        (
+            "escape".into(),
+            "apinata::CancelRequest",
+            "LiveSession > RequestUrl",
+        ),
         (secondary("enter"), "apinata::SendRequest", "RequestEditor"),
         (
             secondary("enter"),
@@ -576,11 +590,15 @@ fn ids_are_stable_unique_and_grouped() {
         );
         assert!(!c.targets.is_empty(), "{}", c.id);
         assert!(!c.label.is_empty() && !c.label.to_lowercase().contains("bruno"));
-        let in_shell = c.targets.iter().any(|t| t.context == "Shell");
+        let in_shell = c.targets.iter().any(|t| binds_in_shell(t.context));
         assert_eq!(c.scope == Scope::Shell, in_shell, "{}", c.id);
+        // The palette runs the first target, so a window command's first target is its window action.
+        let shell_action = (c.targets.iter())
+            .find(|t| binds_in_shell(t.context))
+            .map(|t| t.action.as_ref());
         assert!(
-            !in_shell || c.targets[0].context == "Shell",
-            "{}: Shell target first",
+            shell_action.is_none_or(|a| c.targets[0].action.partial_eq(a)),
+            "{}: the first target runs the shell action",
             c.id
         );
     }
@@ -779,5 +797,41 @@ fn every_scope_context_has_a_place_and_nests_only_in_places() {
         for w in p.within {
             assert!(named.contains(w), "{} sits within the place {w}", p.context);
         }
+    }
+}
+
+#[test]
+fn a_shell_target_is_the_shell_or_a_narrowed_shell() {
+    assert!(binds_in_shell("Shell"));
+    assert!(binds_in_shell("Shell && !(LiveSession > Input)"));
+    assert!(!binds_in_shell("Shell > Select"));
+    assert!(!binds_in_shell("RunningRequest"));
+    assert!(!binds_in_shell("ShellLike"));
+}
+
+// Cancel's Escape predicates are literals; each name in them must be a context the editor sets,
+// so renaming a context constant fails here rather than silently unbinding Escape.
+#[test]
+fn cancel_predicates_name_the_editor_contexts() {
+    use apinata_app::request_editor::{LIVE_CONTEXT, RUNNING_CONTEXT, URL_KEY_CONTEXT};
+    let known = [
+        "Shell",
+        "Input",
+        RUNNING_CONTEXT,
+        LIVE_CONTEXT,
+        URL_KEY_CONTEXT,
+    ];
+    let cancel = (registry().into_iter())
+        .find(|c| c.id == "request.cancel")
+        .expect("request.cancel");
+    let names: BTreeSet<&str> = (cancel.targets.iter())
+        .flat_map(|t| t.context.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for name in &names {
+        assert!(known.contains(name), "unknown context {name}");
+    }
+    for name in [RUNNING_CONTEXT, LIVE_CONTEXT, URL_KEY_CONTEXT] {
+        assert!(names.contains(name), "no cancel target mentions {name}");
     }
 }

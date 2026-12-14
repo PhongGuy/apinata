@@ -134,6 +134,15 @@ pub const RUNNING_CONTEXT: &str = "RunningRequest";
 /// The request editor's whole key context while its request runs.
 pub const RUNNING_KEY_CONTEXT: &str = "RequestEditor RunningRequest";
 
+/// The context a live WebSocket, Socket.IO or MCP session adds to the request editor's own.
+pub const LIVE_CONTEXT: &str = "LiveSession";
+
+/// The request editor's whole key context while a WebSocket, Socket.IO or MCP session is live.
+pub const LIVE_KEY_CONTEXT: &str = "RequestEditor LiveSession";
+
+/// The key context around the URL field, where Escape still ends a live session.
+pub const URL_KEY_CONTEXT: &str = "RequestUrl";
+
 /// The custom method field's placeholder, short to fit; its tooltip says "Custom method".
 pub const CUSTOM_METHOD_PLACEHOLDER: &str = "Method";
 
@@ -3593,14 +3602,8 @@ impl Render for RequestEditor {
             .gap_2()
             .px(style::PANE_INSET)
             .pt(style::PANE_INSET)
-            // Cancel's Escape binds only while a request runs, so idle Escape stays free.
-            .key_context(
-                if self.send_model.read(cx).is_sending() || self.session_shown.0 {
-                    RUNNING_KEY_CONTEXT
-                } else {
-                    KEY_CONTEXT
-                },
-            )
+            // Cancel's Escape binds only while something runs; a live session leaves it to inputs.
+            .key_context(self.key_context_now(cx))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SaveRequest, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &UndoEdit, window, cx| this.undo_edit(window, cx)))
@@ -4272,7 +4275,7 @@ impl RequestEditor {
         };
         // A command is no URL, so a pasted curl line stays as typed text.
         let command = self.url_is_command;
-        VarField::new(
+        let field = VarField::new(
             "url-vars",
             &self.url,
             ui::padded_input(
@@ -4286,8 +4289,13 @@ impl RequestEditor {
             ),
             self.variables.clone().filter(|_| !url_locked),
         )
-        .w_full()
-        .into_any_element()
+        .w_full();
+        // Escape in the URL still ends a live session, unlike the editor's other inputs.
+        div()
+            .key_context(URL_KEY_CONTEXT)
+            .w_full()
+            .child(field)
+            .into_any_element()
     }
 
     // The namespace sits at a fixed width after the URL; it takes no variables.
@@ -4717,7 +4725,7 @@ impl RequestEditor {
             Button::new(id)
                 .solid_ring(cx)
                 .label(label)
-                .tooltip_with_action(label, &CancelRequest, Some(RUNNING_KEY_CONTEXT))
+                .tooltip_with_action(label, &CancelRequest, Some(self.key_context_now(cx)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cancel_running(cx);
                 }))
@@ -4731,6 +4739,19 @@ impl RequestEditor {
                 .on_click(cx.listener(|this, _, _, cx| this.send_from(None, cx)))
         };
         self.slot_frame().child(button.w_full()).into_any_element()
+    }
+
+    // A live WebSocket, Socket.IO or MCP session marks itself apart, so Escape inside its inputs
+    // stays with them; an HTTP send or a gRPC call cancels from anywhere.
+    fn key_context_now(&self, cx: &App) -> &'static str {
+        let live = self.session_shown.0;
+        if live && self.kind(cx) != RequestKind::Grpc {
+            LIVE_KEY_CONTEXT
+        } else if live || self.send_model.read(cx).is_sending() {
+            RUNNING_KEY_CONTEXT
+        } else {
+            KEY_CONTEXT
+        }
     }
 
     // Which button the send slot holds: 0 Send, 1 Cancel, 2 Stop, 3 Disconnect.
