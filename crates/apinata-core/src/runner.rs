@@ -789,7 +789,7 @@ type McpConsent = Arc<dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync>
 /// The answer to an [`McpAsk`]: a consent for the asked line, or `None` to refuse it.
 pub type McpAnswer = Pin<Box<dyn Future<Output = Option<LaunchConsent>> + Send>>;
 
-/// Asked mid-run for a stdio line its before-connect script changed and no consent covered.
+/// Asked mid-run for a stdio line no consent covered at connect.
 pub type McpAsk = Arc<dyn Fn(&McpTarget) -> McpAnswer + Send + Sync>;
 
 impl fmt::Debug for RunOptions {
@@ -838,8 +838,7 @@ impl RunOptions {
         self
     }
 
-    /// Asked when an item's before-connect script changed its stdio command line and
-    /// `mcp_consent` had no consent for the new one; without it such a line is refused.
+    /// Asked when a stdio line has no consent at connect. Without it, the line is refused.
     pub fn mcp_ask(mut self, ask: McpAsk) -> RunOptions {
         self.mcp_ask = Some(ask);
         self
@@ -2962,13 +2961,11 @@ async fn setup_mcp(
     let mut consent = (target.launch().is_some())
         .then(|| opts.mcp_consent.as_ref().and_then(|ask| ask(&target)))
         .flatten();
-    // A line the script changed and no consent covers is put to the run's ask; the connect
-    // still checks that whatever comes back matches the line it spawns.
+    // A line no consent covers is put to the run's ask; the connect still checks the answer
+    // matches the line it spawns.
     if consent.is_none()
-        && seed.is_some()
-        && let (Some(before), Some(launch), Some(ask)) =
-            (before.as_ref(), target.launch(), opts.mcp_ask.as_ref())
-        && !same_line(before, launch)
+        && target.launch().is_some()
+        && let Some(ask) = opts.mcp_ask.as_ref()
     {
         // `cancel.run` builds the question before it checks the token, so check first.
         if cancel.is_cancelled() {
