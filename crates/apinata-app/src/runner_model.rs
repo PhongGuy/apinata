@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, MAX_PARALLEL, McpPlan,
-    PlanOptions, RequestFile, RequestKind, RequestResult, ResultsReport, RunEvent, RunOptions,
-    StatusRule, StreamLimits, Summary, TagFilter, VarContext, iteration_total, rerun_slots,
+    CancelHandle, CookieInfo, CookieJar, Executor, ItemPath, IterationData, LaunchConsent,
+    MAX_PARALLEL, McpPlan, McpTarget, PlanOptions, RequestFile, RequestKind, RequestResult,
+    ResultsReport, RunEvent, RunOptions, StatusRule, StreamLimits, Summary, TagFilter, VarContext,
+    iteration_total, rerun_slots,
 };
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
@@ -18,13 +19,14 @@ use crate::app::AppState;
 use crate::command::Planned;
 use crate::executor;
 use crate::last_response::{self, SendExtra};
-use crate::mcp_launch;
-use crate::mcp_launch_dialog::{Question, open_list};
+use crate::mcp_launch::{self, LaunchAnswer, LaunchRow};
+use crate::mcp_launch_dialog::{self, Question, open_list};
 use crate::mcp_model::close_question;
 use crate::prompt_vars::prompt_answers;
 use crate::run_launch::{
-    RunLaunchAnswer, SKIP_NOTE, approved_for, declined_items, launch_groups, launch_notes,
-    pending_launches, run_answer_of, run_ask, run_consent,
+    Approved, MidRunAsk, RunLaunchAnswer, SKIP_NOTE, approved_for, declined_items, launch_groups,
+    launch_notes, mid_answer_of, mid_run_ask, pending_launches, run_answer_of, run_ask,
+    run_consent, run_mid_ask,
 };
 use crate::run_prep::{self, PlanAnswer};
 use crate::script_gate::{Gated, Prepared, dialog_window, prepare};
@@ -1118,7 +1120,20 @@ impl RunnerModel {
                 }
                 approved_for(picked, &launches)
             };
-            let consent = run_consent(Arc::new(Mutex::new(approved)), root.clone(), trust);
+            // One approved set serves the consent and the mid-run question, so a yes given
+            // mid-run covers the later iterations' connects.
+            let approved: Approved = Arc::new(Mutex::new(approved));
+            let consent = run_consent(Arc::clone(&approved), root.clone(), trust.clone());
+            // Unbounded: a full channel would refuse a question without asking it.
+            let (ask_tx, ask_rx) = async_channel::unbounded::<MidRunAsk>();
+            let mid = MidAsks {
+                window,
+                asks: ask_rx,
+                approved,
+                root: root.clone(),
+                trust,
+                cancel: cancel.clone(),
+            };
             let _ = this.update(cx, |m, cx| {
                 m.waiting = false;
                 m.template = planned
@@ -1221,6 +1236,7 @@ impl RunnerModel {
             }
             let mut opts = RunOptions::new()
                 .mcp_consent(consent)
+                .mcp_ask(run_mid_ask(ask_tx))
                 .bail(bail)
                 .scripts(scripts)
                 .delay(Duration::from_millis(delay))
@@ -1246,8 +1262,15 @@ impl RunnerModel {
                     apinata_core::run(planned.plan, planned.context, exec, opts, cancel, on_event);
                 tokio_bridge::spawn(cx, run)
             });
+            // The answering task lives exactly as long as the run; a question sent after it
+            // is dropped finds the channel closed and is refused.
+            let asks = cx.spawn({
+                let this = this.clone();
+                async move |cx| answer_mid_asks(this, mid, cx).await
+            });
             drain(this, rx, cx).await;
             drop(run);
+            drop(asks);
             admitted.save(cx).await;
         }));
         true
@@ -1268,6 +1291,9 @@ impl RunnerModel {
                 self.cancelled = true;
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
+                }
+                if let Some((window, question)) = self.asking.take() {
+                    close_question(window, question, cx);
                 }
             }
             _ => {}
@@ -1536,6 +1562,98 @@ fn read_data(path: &Path) -> Result<IterationData, String> {
         IterationData::from_csv(&text)
     };
     parsed.map_err(|e| fail(e.to_string()))
+}
+
+/// What a run's mid-run questions are answered with.
+pub struct MidAsks {
+    /// The window the questions open in; `None` refuses every question.
+    pub window: Option<AnyWindowHandle>,
+    /// The run's questions.
+    pub asks: async_channel::Receiver<MidRunAsk>,
+    /// The run's approved lines, the set its consent reads.
+    pub approved: Approved,
+    /// The collection root.
+    pub root: PathBuf,
+    /// The trust file Always is stored in; `None` offers no Always.
+    pub trust: Option<PathBuf>,
+    /// The run's own handle, the one `RunnerModel::cancel` cancels.
+    pub cancel: CancelHandle,
+}
+
+/// Answers each question until the channel closes: `None` without opening when `cancel` is
+/// cancelled, else the dialog's answer.
+pub async fn answer_mid_asks(this: WeakEntity<RunnerModel>, job: MidAsks, cx: &mut AsyncApp) {
+    while let Ok(MidRunAsk {
+        target,
+        rows,
+        reply,
+    }) = job.asks.recv().await
+    {
+        let consent = answer_mid_ask(&this, &job, &target, rows, cx).await;
+        // The run may have moved on (cancelled), so nobody hearing the answer is fine.
+        let _ = reply.send(consent);
+    }
+}
+
+// One question: a cancelled run or a missing window refuses without opening. The cancel is
+// checked again once the question is registered, since a cancel in between saw nothing to
+// withdraw.
+async fn answer_mid_ask(
+    this: &WeakEntity<RunnerModel>,
+    job: &MidAsks,
+    target: &McpTarget,
+    rows: Vec<LaunchRow>,
+    cx: &mut AsyncApp,
+) -> Option<LaunchConsent> {
+    if job.cancel.is_cancelled() {
+        return None;
+    }
+    let window = job.window?;
+    let ask = mid_run_ask(job.trust.is_some());
+    let question = ask.clone();
+    let (answer, asked) = window
+        .update(cx, |_, w, cx| {
+            mcp_launch_dialog::open(question, rows, w, cx)
+        })
+        .ok()?;
+    let registered = this.update(cx, |m, _| m.asking = Some((window, asked.clone())));
+    if registered.is_err() || job.cancel.is_cancelled() {
+        let _ = this.update(cx, |m, _| m.asking = None);
+        cx.update(|cx| close_question(window, asked, cx));
+        return None;
+    }
+    // A withdrawn question drops its sender, so a closed channel is a Cancel.
+    let index = answer.recv().await.ok();
+    let _ = this.update(cx, |m, _| m.asking = None);
+    let picked = index.map_or(LaunchAnswer::Cancel, |i| mid_answer_of(&ask, i));
+    if picked == LaunchAnswer::Cancel || job.cancel.is_cancelled() {
+        return None;
+    }
+    if let (LaunchAnswer::Always, Some(path)) = (picked, &job.trust) {
+        match mcp_launch::remember(path, &job.root, target) {
+            Ok(consent) => return Some(job.approve(consent)),
+            Err(e) => {
+                let note =
+                    format!("The approval could not be remembered: {e}. It covers this run only.");
+                let _ = this.update(cx, |m, cx| {
+                    m.skipped.push(note);
+                    cx.notify();
+                });
+            }
+        }
+    }
+    LaunchConsent::for_collection(&job.root, target).map(|c| job.approve(c))
+}
+
+impl MidAsks {
+    // A yes joins the run's approved set, so later connects of the same line do not ask.
+    fn approve(&self, consent: LaunchConsent) -> LaunchConsent {
+        let mut set = self.approved.lock().unwrap_or_else(PoisonError::into_inner);
+        if !set.contains(&consent) {
+            set.push(consent.clone());
+        }
+        consent
+    }
 }
 
 // The sender drops when the run ends, closing the channel; a run that dies before its
