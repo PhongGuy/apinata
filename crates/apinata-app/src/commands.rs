@@ -195,8 +195,9 @@ const GO_TO_CHORDS: [&str; 8] = [
     "secondary-8",
 ];
 
-// Where Escape ends a live session: the shell beyond the session's inputs, the session's own
-// non-input controls, and its URL field.
+// Where Escape ends a live session: the shell beyond the session's inputs and its URL field.
+// The `LiveSession && !Input` target adds no window coverage; it lets the Disconnect tooltip,
+// which looks up the session context alone, find Escape.
 const SHELL_OUTSIDE_LIVE_INPUT: &str = "Shell && !(LiveSession > Input)";
 const LIVE_OUTSIDE_INPUT: &str = "LiveSession && !Input";
 const LIVE_URL: &str = "LiveSession > RequestUrl";
