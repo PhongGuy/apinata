@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use apinata_core::{
@@ -1118,7 +1118,7 @@ impl RunnerModel {
                 }
                 approved_for(picked, &launches)
             };
-            let consent = run_consent(approved, root.clone(), trust);
+            let consent = run_consent(Arc::new(Mutex::new(approved)), root.clone(), trust);
             let _ = this.update(cx, |m, cx| {
                 m.waiting = false;
                 m.template = planned

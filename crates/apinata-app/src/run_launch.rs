@@ -1,15 +1,15 @@
 //! The stdio launches a run would start.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use apinata_core::{
-    ItemPath, IterationData, LaunchConsent, McpTarget, McpTransport, RequestFile, RunPlan,
-    ScriptPhase, ScriptTrust, VarContext, iteration_total, prepare_mcp,
+    ItemPath, IterationData, LaunchConsent, McpAnswer, McpAsk, McpTarget, McpTransport,
+    RequestFile, RunPlan, ScriptPhase, ScriptTrust, VarContext, iteration_total, prepare_mcp,
 };
 
 use crate::confirm::{Ask, Choice};
-use crate::mcp_launch::{LaunchRow, launch_rows};
+use crate::mcp_launch::{LaunchAnswer, LaunchRow, launch_rows};
 use crate::mcp_launch_dialog::LaunchGroup;
 
 /// The most command lines the run question lists.
@@ -279,17 +279,98 @@ pub fn approved_for(answer: RunLaunchAnswer, launches: &Launches) -> Vec<LaunchC
 /// The callback a run asks before it starts a stdio command line.
 pub type RunConsent = Arc<dyn Fn(&McpTarget) -> Option<LaunchConsent> + Send + Sync>;
 
+/// The lines approved for one run, shared by its consent and its mid-run question.
+pub type Approved = Arc<Mutex<Vec<LaunchConsent>>>;
+
 /// The run's consent: an approved line, else one stored as Always (read at connect), else none.
-pub fn run_consent(
-    approved: Vec<LaunchConsent>,
-    root: PathBuf,
-    trust: Option<PathBuf>,
-) -> RunConsent {
+pub fn run_consent(approved: Approved, root: PathBuf, trust: Option<PathBuf>) -> RunConsent {
     // The approved set answers without file IO; only a miss reads the trust file, so a line
     // stored as Always during the run (or one that resolved only at run time) still runs.
     Arc::new(move |target: &McpTarget| {
         let line = LaunchConsent::for_collection(&root, target);
-        line.filter(|c| approved.contains(c))
+        let known = |c: &LaunchConsent| {
+            let set = approved.lock().unwrap_or_else(PoisonError::into_inner);
+            set.contains(c)
+        };
+        line.filter(known)
             .or_else(|| crate::mcp_launch::approved(trust.as_deref(), &root, target))
     })
+}
+
+/// One mid-run question: the line, its rows, and where the answer goes.
+#[derive(Debug)]
+pub struct MidRunAsk {
+    /// The line the before-connect script built.
+    pub target: McpTarget,
+    /// The line as rows, secret env values masked.
+    pub rows: Vec<LaunchRow>,
+    /// Where the consent for the line goes; `None` or a drop refuses it.
+    pub reply: tokio::sync::oneshot::Sender<Option<LaunchConsent>>,
+}
+
+/// The run's `McpAsk`: sends each question over `asks`; a closed channel or a dropped reply
+/// answers `None`.
+pub fn run_mid_ask(asks: async_channel::Sender<MidRunAsk>) -> McpAsk {
+    // The send happens before the future is built, so the future owns only the reply end
+    // and outlives the borrowed target.
+    Arc::new(move |target: &McpTarget| -> McpAnswer {
+        let Some(launch) = target.launch() else {
+            return Box::pin(async { None });
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let ask = MidRunAsk {
+            target: target.clone(),
+            rows: launch_rows(launch),
+            reply,
+        };
+        if asks.try_send(ask).is_err() {
+            return Box::pin(async { None });
+        }
+        Box::pin(async move { answer.await.ok().flatten() })
+    })
+}
+
+/// Element id of the mid-run Always allow button.
+pub const MID_ALWAYS: &str = "run-mid-always";
+/// Element id of the mid-run Allow for this run button.
+pub const MID_ONCE: &str = "run-mid-once";
+/// Element id of the mid-run Don't start it button.
+pub const MID_DENY: &str = "run-mid-deny";
+
+/// The mid-run question's explanation under its title.
+pub const MID_DETAIL: &str = "This request's before-connect script built this command line. \
+    It starts on your computer with your user's access. Approve it only if you trust where \
+    this collection came from.";
+
+/// The mid-run question. Always is offered only when `always`; Don't start it is last,
+/// default and cancel.
+pub fn mid_run_ask(always: bool) -> Ask {
+    let choice = |id: &'static str, label: &'static str| Choice {
+        id,
+        label: label.into(),
+        danger: false,
+    };
+    let mut choices = Vec::new();
+    if always {
+        choices.push(choice(MID_ALWAYS, "Always allow"));
+    }
+    choices.push(choice(MID_ONCE, "Allow for this run"));
+    choices.push(choice(MID_DENY, "Don't start it"));
+    let last = choices.len() - 1;
+    Ask {
+        title: "Run this local command?".into(),
+        detail: Some(MID_DETAIL.into()),
+        choices,
+        default: last,
+        cancel: last,
+    }
+}
+
+/// The answer index `index` of `ask` means; anything unknown is `LaunchAnswer::Cancel`.
+pub fn mid_answer_of(ask: &Ask, index: usize) -> LaunchAnswer {
+    match ask.choices.get(index).map(|c| c.id) {
+        Some(MID_ALWAYS) => LaunchAnswer::Always,
+        Some(MID_ONCE) => LaunchAnswer::Once,
+        _ => LaunchAnswer::Cancel,
+    }
 }
