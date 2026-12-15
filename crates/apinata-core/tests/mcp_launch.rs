@@ -189,3 +189,37 @@ fn an_env_name_that_is_empty_or_holds_equals_or_nul_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_secret_composed_into_a_code_loading_value_still_hides_code() {
+    let under = "  command: node\n  env:\n    - name: LD_PRELOAD\n      value: \"/opt/{{tok}}.so\"\n    - name: NODE_OPTIONS\n      value: \"--require {{plain}}\"\n    - name: TOKEN\n      value: \"{{tok}}\"\n";
+    let options = ContextOptions::new()
+        .sensitive_env_var("tok", "s3cr3t-1475")
+        .env_var("plain", "./x.js");
+    let it = stdio(under, options);
+    let t = prepare(&it).expect("resolves");
+    let rows: Vec<_> = (t.launch().unwrap().env().iter())
+        .map(|e| (e.name.as_str(), e.secret, e.hides_code()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("LD_PRELOAD", true, true),
+            ("NODE_OPTIONS", false, false),
+            ("TOKEN", true, false)
+        ]
+    );
+}
+
+#[test]
+fn a_process_env_value_feeding_a_code_loading_name_hides_code() {
+    let options =
+        ContextOptions::new().process_env([("APINATA_T_PRELOAD", "/nonexistent/apinata-1475.so")]);
+    let it = stdio(
+        "  command: node\n  env:\n    - name: LD_PRELOAD\n      value: \"{{process.env.APINATA_T_PRELOAD}}\"\n",
+        options,
+    );
+    let t = prepare(&it).expect("resolves");
+    let row = &t.launch().unwrap().env()[0];
+    assert!(row.secret && row.hides_code(), "{row:?}");
+}

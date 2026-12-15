@@ -102,6 +102,61 @@ impl McpEnvVar {
             read_secrets: Vec::new(),
         }
     }
+
+    /// Whether the row's value is hidden and its name makes the program load code from it.
+    pub fn hides_code(&self) -> bool {
+        self.secret && loads_code(&self.name)
+    }
+}
+
+/// Env names that make a program, its dynamic loader or its shell load code: sudo's initial
+/// bad-env table plus glibc's unsecure env list, extended with common runtimes.
+const CODE_PREFIXES: &[&str] = &["LD_", "DYLD_", "LDR_", "_RLD", "GIT_CONFIG_", "BASH_FUNC_"];
+const CODE_NAMES: &[&str] = &[
+    "LIBPATH",
+    "SHLIB_PATH",
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
+    "ENV",
+    "BASH_ENV",
+    "ZDOTDIR",
+    "FPATH",
+    "PS4",
+    "PROMPT_COMMAND",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "CLASSPATH",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "PERL5DB",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "RUBYOPT",
+    "RUBYLIB",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_EXEC_PATH",
+    "DOTNET_STARTUP_HOOKS",
+    "CORECLR_PROFILER_PATH",
+    "COR_PROFILER_PATH",
+    "LUA_INIT",
+    "LUA_PATH",
+    "LUA_CPATH",
+    "PATH",
+];
+
+/// Whether env name `name` makes a program, its loader or its shell load code, in any case.
+pub(crate) fn loads_code(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    CODE_PREFIXES.iter().any(|p| name.starts_with(p)) || CODE_NAMES.contains(&name.as_str())
 }
 
 impl fmt::Debug for McpEnvVar {
@@ -572,5 +627,70 @@ mod tests {
             !format!("{consent:?}")
                 .contains(&fingerprint(target("a.js").launch().unwrap()).unwrap())
         );
+    }
+
+    fn secret_row(name: &str) -> McpEnvVar {
+        let mut row = McpEnvVar::new(name, "/nonexistent/apinata-1475.so");
+        row.secret = true;
+        row
+    }
+
+    #[test]
+    fn a_hidden_value_on_a_code_loading_name_hides_code() {
+        for name in [
+            "LD_PRELOAD",
+            "node_options",
+            "DYLD_INSERT_LIBRARIES",
+            "BASH_FUNC_f%%",
+            "PYTHONPATH",
+            "Path",
+            "GIT_CONFIG_PARAMETERS",
+        ] {
+            assert!(secret_row(name).hides_code(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_plain_value_or_an_ordinary_name_does_not_hide_code() {
+        assert!(!McpEnvVar::new("LD_PRELOAD", "/x.so").hides_code());
+        assert!(!McpEnvVar::new("NODE_OPTIONS", "1").hides_code());
+        for name in ["TOKEN", "OLD_PRELOAD", "PATHEXT", "MY_LD_PATH", "PATH_INFO"] {
+            assert!(!secret_row(name).hides_code(), "{name}");
+        }
+    }
+
+    #[test]
+    fn loads_code_matches_prefixes_and_exact_names_in_any_case() {
+        for name in [
+            "LD_LIBRARY_PATH",
+            "ld_preload",
+            "DYLD_LIBRARY_PATH",
+            "LDR_CNTRL",
+            "_RLD_ROOT",
+            "GIT_CONFIG_COUNT",
+            "BASH_FUNC_x%%",
+            "ENV",
+            "bash_env",
+            "JAVA_TOOL_OPTIONS",
+            "PERL5OPT",
+            "RUBYOPT",
+            "PYTHONSTARTUP",
+            "LUA_INIT",
+            "PATH",
+        ] {
+            assert!(loads_code(name), "{name}");
+        }
+        for name in [
+            "",
+            "LD",
+            "HOME",
+            "ENVIRONMENT",
+            "PATHEXT",
+            "XLD_PRELOAD",
+            "NODE_ENV",
+            "PYTHONUNBUFFERED",
+        ] {
+            assert!(!loads_code(name), "{name}");
+        }
     }
 }
