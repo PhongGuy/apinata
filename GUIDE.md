@@ -556,7 +556,7 @@ the command never exits with that code.
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
 | `socketio` | stopped by count, idle gap, time limit or a normal disconnect | - | the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings | usage or collection error, not a Socket.IO request, or an unknown `--message` title |
 | `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an empty or unknown `--message` title, nothing to send, or the wrong number of messages |
-| `mcp-call` | listed, and every call returned a result that is not a tool error | - | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
+| `mcp-call` | listed, and every call returned a result that is not a tool error and passed its checks | a test or assertion failed | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
 | `ls` | listed | - | - | usage or collection error, the path is not a folder, or JSON output could not be written |
@@ -1327,6 +1327,18 @@ without reaching the server. An empty `--tool` name or an unknown `--call`
 title also exits 3. A failed list or call does not stop the run: every step runs, and the
 exit code is 2 if any failed or a tool returned an error.
 
+Each call's answer is judged by the request's assertions, after-call script
+and tests, as `run` judges a reply; a `--tool` call is judged by them too. In
+a script the answer is `bru.mcp.response`. The results print as one report
+after the last step, with the totals as in `run`, and with `--json` a `checks`
+line follows each judged call's `result` line. A request with no checks
+prints only the calls. A failed test or assertion exits 1, and a step that
+failed or a check that errored exits 2. Scripts run by default; `--no-scripts`,
+`--script-timeout`, `--allow-packages`, `--allow-fs` and `--allow-fs-write`
+work as for `run`. Before-connect and after-close scripts do not run. Calls
+resolve before anything connects, so a later call cannot use a variable that
+an earlier call's script set.
+
 A stdio request runs a command on this machine, so `mcp-call` first prints the
 resolved command on stderr: the program and arguments, the working directory
 and one line per env var, with values that come from secrets shown as `****`.
@@ -1341,8 +1353,8 @@ each call. The `connected:` line and every error go to stderr, and a tool
 error also prints `error: NAME returned a tool error`, where NAME is the saved
 call's title, or the tool name for `--tool`. With `--json` each step is one
 JSON object per line on stdout, with a `type` of `server`, `tools`,
-`resources`, `prompts`, `result` or `error`; a tool error is a `result` with
-`is_error` set. Errors from resolving, refusals, the command block and a
+`resources`, `prompts`, `result`, `checks` or `error`; a tool error is a
+`result` with `is_error` set. Errors from resolving, refusals, the command block and a
 failed connect stay plain lines on stderr, even with `--json`. Secret values
 of four or more characters are replaced by `[redacted]` on either stream, so a
 server that echoes a secret back does not print it. Ctrl+C at any point stops

@@ -154,7 +154,8 @@ enum Command {
     Grpc(Box<grpc_cmd::GrpcArgs>),
     /// Connect to an MCP request and list its server's tools, resources and prompts, or call its tools.
     #[command(after_help = "Exit codes:\n    \
-        0  listed, and every call returned a result that is not a tool error\n    \
+        0  listed, and every call returned a result that is not a tool error and passed its checks\n    \
+        1  a test or assertion failed\n    \
         2  the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error\n    \
         3  usage or collection error, not an MCP request, a secret or bad shape in the command, bad --args or saved arguments, an unknown --call title, or a stdio request without --allow-stdio\n  \
         130  stopped with Ctrl+C")]
