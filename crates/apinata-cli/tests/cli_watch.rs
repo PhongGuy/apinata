@@ -284,6 +284,7 @@ async fn a_report_in_a_subfolder_does_not_loop() {
 }
 
 /// A request whose tests script never yields, so only a cancel ends it before its timeout.
+#[cfg(unix)]
 fn busy_request(url: &str) -> String {
     format!(
         "info:\n  name: A\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"{url}\"\nruntime:\n  scripts:\n    - type: tests\n      code: \"for (;;) {{}}\"\n"
