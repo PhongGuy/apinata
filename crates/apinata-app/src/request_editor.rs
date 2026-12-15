@@ -408,6 +408,8 @@ pub struct RequestEditor {
     // The tab's session (live, open) as last drawn, WebSocket or MCP by the tab's kind, so a
     // flood of log rows never redraws the editor.
     session_shown: (bool, bool),
+    // Whether an MCP request was in flight as last drawn; the Disconnect tooltip follows it.
+    mcp_calling: bool,
     // An MCP tab's session, its tools pane and its output view.
     mcp_model: Entity<McpModel>,
     mcp_tools: Entity<McpToolsSection>,
@@ -536,8 +538,8 @@ enum PartInputs {
     Url(bool, bool, Option<(Same<VariableSet>, u64)>, bool),
     // The request kind (a WebSocket request has no Send), whether Save shows, which of Send,
     // Cancel and Stop the slot holds, whether the buttons last laid out on their own line,
-    // and the undefined names the badge lists.
-    Buttons(RequestKind, bool, u8, bool, Vec<SharedString>),
+    // the undefined names the badge lists, and whether an MCP request is in flight.
+    Buttons(RequestKind, bool, u8, bool, Vec<SharedString>, bool),
     // The request kind, the shown section, and each strip section with its count and mode mark.
     Sections(
         RequestKind,
@@ -1148,6 +1150,7 @@ impl RequestEditor {
             url_holder: URL_PLACEHOLDER,
             ws_log,
             session_shown: (false, false),
+            mcp_calling: false,
             slot_focus: cx.focus_handle(),
             section_body_focus: cx.focus_handle(),
             slot_kind: Cell::new(0),
@@ -1684,7 +1687,7 @@ impl RequestEditor {
     }
 
     // Redraws the URL bar's Connect slot and the Messages section's Send buttons only when the
-    // session the tab's kind uses moves between idle, live and open.
+    // session the tab's kind uses moves between idle, live and open, or an MCP call starts or ends.
     fn follow_session_phase(&mut self, cx: &mut Context<Self>) {
         let shown = match self.kind(cx) {
             RequestKind::Mcp => {
@@ -1703,6 +1706,11 @@ impl RequestEditor {
                 (m.is_live(), *m.phase() == WsPhase::Open)
             }
         };
+        let calling = self.kind(cx) == RequestKind::Mcp && self.mcp_model.read(cx).is_calling();
+        if self.mcp_calling != calling {
+            self.mcp_calling = calling;
+            cx.notify();
+        }
         if self.session_shown != shown {
             self.session_shown = shown;
             match self.kind(cx) {
@@ -3962,6 +3970,7 @@ impl RequestEditor {
                 self.slot_now(cx),
                 self.buttons_wrapped.get(),
                 self.undefined_shown(),
+                self.mcp_calling,
             ),
             ChromePart::Sections => PartInputs::Sections(
                 self.kind(cx),
@@ -4724,7 +4733,7 @@ impl RequestEditor {
             let mcp = self.kind(cx) == RequestKind::Mcp;
             let button = Button::new(id).solid_ring(cx).label(label);
             // Escape cancels an MCP call in flight, so the tooltip names no key then.
-            let button = if mcp && self.mcp_model.read(cx).is_calling() {
+            let button = if mcp && self.mcp_calling {
                 button.tooltip(label)
             } else {
                 button.tooltip_with_action(label, &CancelRequest, Some(self.key_context_now(cx)))

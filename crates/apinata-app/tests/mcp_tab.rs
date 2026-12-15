@@ -3,6 +3,7 @@
 use crate::support::*;
 
 use apinata_app::mcp_model::{McpCallOutcome, McpModel, McpPhase, STOP_GRACE};
+use apinata_app::request_chrome::ChromePart;
 use apinata_app::request_editor::{CancelRequest, LIVE_KEY_CONTEXT, RequestEditor, Section};
 use apinata_app::shortcuts::HOST_OS;
 use apinata_app::tab_area::{SendActive, StopActive, TabArea};
@@ -379,4 +380,32 @@ fn the_disconnect_button_ends_the_session_even_mid_call(cx: &mut TestAppContext)
     click(cx, s.win, "mcp-disconnect");
     wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
     assert!(!cancelled(cx, &m), "the button disconnects, not cancels");
+}
+
+// One frame as the platform draws it: views nobody notified are reused, not rebuilt.
+fn draw(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    cx.run_until_parked();
+    cx.update_window(win, |_, w, cx| w.draw(cx).clear(cx))
+        .unwrap();
+}
+
+// The Disconnect tooltip drops its Escape hint while a call runs, so the cached buttons
+// must redraw as a call starts and again as it ends.
+#[gpui_kit::test]
+fn the_buttons_redraw_as_a_call_starts_and_ends(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    open_session(cx, &s, &m);
+    draw(cx, s.win);
+    let e = editor(cx, &s, tab);
+    let buttons = e.read_with(cx, |e, _| e.chrome(ChromePart::Buttons).clone());
+    let renders = |cx: &mut TestAppContext| buttons.read_with(cx, |v, _| v.renders());
+    let idle = renders(cx);
+    start_slow(cx, &s, &m);
+    draw(cx, s.win);
+    let calling = renders(cx);
+    assert!(calling > idle, "the buttons redraw as the call starts");
+    m.update(cx, |m, cx| m.cancel_call(cx));
+    draw(cx, s.win);
+    assert!(renders(cx) > calling, "the buttons redraw as the call ends");
 }
