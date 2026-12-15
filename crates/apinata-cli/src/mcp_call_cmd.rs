@@ -218,7 +218,7 @@ fn stopped(printer: &Printer) -> u8 {
 
 /// The resolved command line on stderr: program and arguments shell-quoted, then the working
 /// directory and one row per env var, with secret rows shown as `****` and a warning after a
-/// hidden value whose name makes the program load code.
+/// hidden value whose name makes the program load or run code.
 fn print_launch(printer: &Printer, launch: &McpLaunch) {
     for line in launch_lines(launch) {
         printer.note(&line);
@@ -240,7 +240,7 @@ pub(crate) fn launch_lines(launch: &McpLaunch) -> Vec<String> {
         lines.push(format!("  env {}={value}", row.name));
         if row.hides_code() {
             lines.push(format!(
-                "  warning: env {} is hidden and makes the program load code from it",
+                "  warning: env {} is hidden and makes the program load or run code from it",
                 row.name
             ));
         }

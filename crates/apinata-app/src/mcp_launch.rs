@@ -25,7 +25,7 @@ pub struct LaunchRow {
     pub value: String,
     /// Where the value came from, when it read variables.
     pub note: Option<String>,
-    /// A warning shown under the row, set when its hidden value makes the program load code.
+    /// A warning shown under the row, set when its hidden value makes the program load or run code.
     pub warning: Option<String>,
 }
 
@@ -41,8 +41,9 @@ impl LaunchRow {
     }
 }
 
-/// The warning under an env row whose hidden value makes the program load code.
-pub const CODE_WARNING: &str = "This value is hidden and makes the program load code from it";
+/// The warning under an env row whose hidden value makes the program load or run code.
+pub const CODE_WARNING: &str =
+    "This value is hidden and makes the program load or run code from it";
 
 /// Whether any of `rows` carries a warning.
 pub fn warned(rows: &[LaunchRow]) -> bool {
@@ -50,9 +51,9 @@ pub fn warned(rows: &[LaunchRow]) -> bool {
 }
 
 /// Leads a summary that names one env name.
-pub const SUMMARY_ONE: &str = "A hidden value makes the program load code: ";
+pub const SUMMARY_ONE: &str = "A hidden value makes the program load or run code: ";
 /// Leads a summary that names several.
-pub const SUMMARY_MANY: &str = "Hidden values make the program load code: ";
+pub const SUMMARY_MANY: &str = "Hidden values make the program load or run code: ";
 
 /// One line naming the env rows of `rows` that warn, or None when none warns.
 pub fn warning_summary(rows: &[&LaunchRow]) -> Option<String> {

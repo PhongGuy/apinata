@@ -288,7 +288,7 @@ fn a_hidden_preload_from_dotenv_warns_and_dont_run_spawns_nothing(cx: &mut TestA
     assert_eq!(warnings, 1);
     assert_eq!(
         launch_summary(cx, l.s.win).as_deref(),
-        Some("A hidden value makes the program load code: LD_PRELOAD")
+        Some("A hidden value makes the program load or run code: LD_PRELOAD")
     );
     answer(cx, &l, CANCEL);
     settle_real(cx);

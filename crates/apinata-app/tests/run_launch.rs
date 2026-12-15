@@ -550,7 +550,7 @@ fn a_warned_row_shows_its_warning_under_it(cx: &mut gpui_kit::TestAppContext) {
     assert!(!present(cx, s.win, ("mcp-launch-warning", 0usize)));
     assert_eq!(
         launch_summary(cx, s.win).as_deref(),
-        Some("A hidden value makes the program load code: LD_PRELOAD")
+        Some("A hidden value makes the program load or run code: LD_PRELOAD")
     );
     cx.simulate_keystrokes(s.win, "enter");
     cx.run_until_parked();

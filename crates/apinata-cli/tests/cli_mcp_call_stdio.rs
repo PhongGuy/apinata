@@ -201,6 +201,45 @@ async fn a_server_that_exits_early_exits_2_with_its_masked_stderr() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_askpass_env_value_is_warned_about_but_a_plain_editor_is_not() {
+    const ASKPASS: &str = "/nonexistent/apinata-1479-askpass";
+    let block = stdio_block(
+        "serve",
+        &[("GIT_ASKPASS", "{{API_TOKEN}}"), ("EDITOR", "vim")],
+    );
+    let dir = collection(&item(&block, &[], ""));
+    let ran = mcp_call(
+        dir.path(),
+        &[
+            "peer.yml",
+            "--no-keychain",
+            "--env-var",
+            "API_TOKEN",
+            "--tool",
+            "add",
+        ],
+        &[("API_TOKEN", ASKPASS)],
+    )
+    .await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "  env GIT_ASKPASS=****\n  warning: env GIT_ASKPASS is hidden and makes the program load or run code from it\n"
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("  env EDITOR=vim\n"), "{}", ran.stderr);
+    assert_eq!(
+        ran.stderr.matches("warning: env").count(),
+        1,
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains(ASKPASS), "{}", ran.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hidden_code_loading_env_value_is_warned_about_without_its_value() {
     const PRELOAD: &str = "/nonexistent/apinata-1475.so";
     let block = stdio_block("serve", &[("LD_PRELOAD", "{{API_TOKEN}}")]);
@@ -221,7 +260,7 @@ async fn a_hidden_code_loading_env_value_is_warned_about_without_its_value() {
     assert_eq!(ran.code, Some(3), "{}", ran.stderr);
     assert!(
         ran.stderr.contains(
-            "  env LD_PRELOAD=****\n  warning: env LD_PRELOAD is hidden and makes the program load code from it\n"
+            "  env LD_PRELOAD=****\n  warning: env LD_PRELOAD is hidden and makes the program load or run code from it\n"
         ),
         "{}",
         ran.stderr
