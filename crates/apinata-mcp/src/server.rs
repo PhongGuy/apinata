@@ -2241,7 +2241,7 @@ impl ApinataServer {
             }
             RequestKind::Mcp => {
                 return Err(format!(
-                    "`{item}` is an MCP request; MCP requests cannot be sent yet; nothing was sent"
+                    "`{item}` is an MCP request; run its saved calls and checks with run_folder on `{item}`; nothing was sent"
                 ));
             }
             RequestKind::Grpc => {

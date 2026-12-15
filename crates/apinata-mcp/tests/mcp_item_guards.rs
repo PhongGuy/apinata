@@ -61,11 +61,11 @@ async fn send_request_refuses_both_transports() {
     let (server, _d, marker) = start(&mock).await;
     for item in ["tools.yml", "local.yml"] {
         let e = server.err("send_request", json!({"path": item})).await;
-        assert!(
-            e.contains(&format!(
-                "`{item}` is an MCP request; MCP requests cannot be sent yet"
-            )) && e.ends_with("nothing was sent"),
-            "{e}"
+        assert_eq!(
+            e,
+            format!(
+                "`{item}` is an MCP request; run its saved calls and checks with run_folder on `{item}`; nothing was sent"
+            )
         );
     }
     assert!(served(&mock).await.is_empty());
