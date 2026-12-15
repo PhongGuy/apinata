@@ -3157,6 +3157,9 @@ async fn call_grpc(
             if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
                 return cancelled(result);
             }
+        } else {
+            // Scripts off: list the tests script as skipped so the row does not read as unchecked.
+            record.tests.extend(scripts_off_tests(request, ctx));
         }
         result.outcome = decide(code != 0, &result.assertions, &record.tests);
     } else {

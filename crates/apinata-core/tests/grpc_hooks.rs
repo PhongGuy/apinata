@@ -407,16 +407,43 @@ async fn folder_scripts_never_run_on_a_grpc_item() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_scripts_off_no_hook_runs_and_no_entry_is_recorded() {
+async fn with_scripts_off_no_hook_runs_and_only_the_tests_script_is_skipped() {
     let s = grpc_server().await;
     let scripts = [
         ("grpc:before-call-start", "throw new Error('no');"),
+        ("grpc:after-call-end", "test('hook', () => {});"),
         ("tests", "test('t', () => {});"),
     ];
     let r = one(&s, HI, &scripts, RunOptions::new()).await;
     assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
-    assert!(r.tests.is_empty() && r.console.is_empty());
+    assert_eq!(
+        tests(&r),
+        ["tests this request's tests: skipped scripts are off"]
+    );
+    assert!(r.console.is_empty());
     assert!(!s.seen.all().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_scripts_off_a_folders_tests_script_leaves_no_entry_on_a_grpc_item() {
+    let s = grpc_server().await;
+    let dir = tree(&[
+        (
+            "f/folder.yml",
+            folder(&script("tests", "test('folder', () => {});")),
+        ),
+        ("f/g.yml", item("g", 1, &s.url(false), UNARY, &[HI], "")),
+    ]);
+    let report = run_grpc(
+        dir.path(),
+        RunOptions::new(),
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    let r = &report.results[0];
+    assert_eq!(r.outcome, Outcome::Passed, "{:?}", r.error);
+    assert!(r.tests.is_empty(), "{:?}", tests(r));
 }
 
 // As on HTTP, a throw after the send becomes a script-error entry and the later phase still runs.
