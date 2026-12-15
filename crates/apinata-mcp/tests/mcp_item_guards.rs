@@ -59,14 +59,20 @@ fn not_spawned(marker: &Path) {
 async fn send_request_refuses_both_transports() {
     let mock = mock().await;
     let (server, _d, marker) = start(&mock).await;
-    for item in ["tools.yml", "local.yml"] {
+    // run_folder skips an item that runs a local command, so only the HTTP item is pointed there.
+    let expected = [
+        (
+            "tools.yml",
+            "`tools.yml` is an MCP request; run its saved calls and checks with run_folder on `tools.yml`; nothing was sent",
+        ),
+        (
+            "local.yml",
+            "`local.yml` is an MCP request that runs a local command; it is not run here; nothing was started",
+        ),
+    ];
+    for (item, text) in expected {
         let e = server.err("send_request", json!({"path": item})).await;
-        assert_eq!(
-            e,
-            format!(
-                "`{item}` is an MCP request; run its saved calls and checks with run_folder on `{item}`; nothing was sent"
-            )
-        );
+        assert_eq!(e, text);
     }
     assert!(served(&mock).await.is_empty());
     not_spawned(&marker);

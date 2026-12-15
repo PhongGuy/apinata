@@ -14,9 +14,9 @@ use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, CaptureRequest, Collection,
     CookieJar, EnvOverlay, ExecError, ExecOptions, ExecutionMode, Executor, Filing, GitOptions,
-    IntrospectGuard, IntrospectOptions, ItemPath, LoadEvent, OAuth2Error, Outcome, PlanOptions,
-    RequestKind, RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT, ScriptPhase,
-    ScriptTextKind, SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions,
+    IntrospectGuard, IntrospectOptions, ItemPath, LoadEvent, McpTransport, OAuth2Error, Outcome,
+    PlanOptions, RequestKind, RunError, RunEvent, RunOptions, RuntimeVars, SCHEMA_BODY_LIMIT,
+    ScriptPhase, ScriptTextKind, SecretStore, SyncDirection, TokenCache, WsEnd, WsError, WsOptions,
     assertion_sensitive_values, introspect, prepare_ws, request_secrets, script_texts, send_one,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -2237,6 +2237,12 @@ impl ApinataServer {
             RequestKind::SocketIo => {
                 return Err(format!(
                     "`{item}` is a Socket.IO request; Socket.IO requests cannot be sent yet; nothing was sent"
+                ));
+            }
+            // run_folder skips an item that runs a local command, so only HTTP items go there.
+            RequestKind::Mcp if file.mcp_transport() == Some(McpTransport::Stdio) => {
+                return Err(format!(
+                    "`{item}` is an MCP request that runs a local command; it is not run here; nothing was started"
                 ));
             }
             RequestKind::Mcp => {

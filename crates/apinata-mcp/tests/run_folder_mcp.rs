@@ -531,6 +531,11 @@ async fn run_folder_on_one_mcp_file_reports_its_tests_and_masks_secrets() {
     assert_eq!(row["error"], serde_json::Value::Null, "{row}");
     assert_eq!(row["outcome"], "failed", "{r}");
     assert_eq!(row["tests"][0]["status"], "fail", "{row}");
+    let name = row["tests"][0]["name"].as_str().unwrap_or_default();
+    assert!(
+        name.starts_with("Bearer "),
+        "the header was not echoed: {row}"
+    );
     assert_eq!(row["mcp"]["title"], "who", "{row}");
     assert!(!r.to_string().contains(SECRET), "{r}");
 }
