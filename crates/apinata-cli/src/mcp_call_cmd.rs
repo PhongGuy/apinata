@@ -14,8 +14,8 @@ use apinata_core::{
 use crate::import::secret_store;
 use crate::mcp_call_out::{Printer, Step};
 use crate::{
-    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, network, out, parse_env_var,
-    run as run_cmd,
+    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, ScriptArgs, network, out,
+    parse_env_var, run as run_cmd,
 };
 
 // --http-version stays parseable so it can be refused with a reason; an MCP session picks
@@ -57,6 +57,8 @@ pub struct McpCallArgs {
     /// Print one JSON object per line instead of text.
     #[arg(long)]
     pub json: bool,
+    #[command(flatten)]
+    pub scripts: ScriptArgs,
     #[command(flatten)]
     pub network: NetworkArgs,
 }
@@ -137,6 +139,8 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
             ),
         ));
     }
+    // A bad write folder is a usage error, refused before anything connects.
+    run_cmd::script_options(&args.scripts, collection.root()).map_err(usage)?;
     let chosen = chosen_calls(file, &args.call).map_err(usage)?;
     let mcp_target =
         prepare_mcp(file, &target.ctx, collection.root()).map_err(|e| resolve_failure(&e, ""))?;

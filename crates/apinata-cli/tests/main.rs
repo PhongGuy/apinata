@@ -93,6 +93,7 @@ mod cli_load;
 mod cli_ls;
 mod cli_mcp;
 mod cli_mcp_call;
+mod cli_mcp_call_checks;
 mod cli_mcp_call_json;
 mod cli_mcp_call_stdio;
 mod cli_mcp_call_stops;
