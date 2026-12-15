@@ -32,6 +32,8 @@ pub const MODE: &str = "APINATA_TEST_MCP_PEER";
 pub const MARKER: &str = "APINATA_TEST_MCP_MARKER";
 /// An env row naming a file the `hang` tool writes the child's process id to once it is called.
 pub const HANGING: &str = "APINATA_TEST_MCP_HANGING";
+/// An env row naming a file the `add` tool writes the child's process id to once it is called.
+pub const CALLED: &str = "APINATA_TEST_MCP_CALLED";
 const CHILD: &str = "common::mcp_peer::serve_mcp_peer";
 
 /// The arguments that run this test binary as the stdio peer.
@@ -212,6 +214,10 @@ impl ServerHandler for Peer {
         let args = request.arguments.clone().unwrap_or_default();
         let result = match request.name.as_ref() {
             "add" => {
+                // A test that signals while the answer's script runs waits for this file.
+                if let Some(path) = std::env::var_os(CALLED) {
+                    std::fs::write(path, std::process::id().to_string()).expect("called");
+                }
                 let n = |k: &str| args.get(k).and_then(Value::as_i64).unwrap_or(0);
                 let sum = n("a") + n("b");
                 let mut result = CallToolResult::success(vec![ContentBlock::text(sum.to_string())]);

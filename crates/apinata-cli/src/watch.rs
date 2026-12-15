@@ -8,34 +8,11 @@ use apinata_core::Collection;
 use apinata_core::watch::{Change, CollectionWatcher};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+use crate::interrupt::Interrupt;
 use crate::{EXIT_INTERRUPTED, EXIT_USAGE, RunArgs, run, run_once};
 
 /// Quiet time awaited after a change, on top of the watcher's own debounce.
 const QUIET: Duration = Duration::from_millis(300);
-
-/// SIGINT, registered before the first run so an early signal is not lost.
-pub(crate) struct Interrupt {
-    #[cfg(unix)]
-    signal: Option<tokio::signal::unix::Signal>,
-}
-
-impl Interrupt {
-    pub(crate) fn new() -> Interrupt {
-        Interrupt {
-            #[cfg(unix)]
-            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok(),
-        }
-    }
-
-    pub(crate) async fn recv(&mut self) {
-        #[cfg(unix)]
-        if let Some(signal) = self.signal.as_mut() {
-            signal.recv().await;
-            return;
-        }
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
 
 /// The collection root around the run's path, opened to learn which directories to watch.
 fn open_collection(args: &RunArgs) -> anyhow::Result<Collection> {
@@ -152,12 +129,18 @@ pub async fn run(args: &RunArgs) -> u8 {
             return EXIT_USAGE;
         }
     };
-    let mut interrupt = Interrupt::new();
+    let interrupt = match Interrupt::install() {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return EXIT_USAGE;
+        }
+    };
     // Placing the watches first reports every existing entry once. Wait for that baseline so
     // edits made during the first run are caught and the baseline starts no rerun.
     let baseline = tokio::select! {
         b = tokio::time::timeout(Duration::from_secs(10), changes.recv()) => b,
-        () = interrupt.recv() => return EXIT_INTERRUPTED,
+        () = interrupt.wait() => return EXIT_INTERRUPTED,
     };
     match baseline {
         Ok(Some(Change::Failed(m))) => {
@@ -177,11 +160,13 @@ pub async fn run(args: &RunArgs) -> u8 {
     eprintln!("watching for changes; press Ctrl+C to stop");
     let mut last: Option<u8> = None;
     loop {
-        // An interrupt abandons a run in flight; the last finished run's code stands.
-        tokio::select! {
-            code = run_once(args) => last = Some(code),
-            () = interrupt.recv() => return last.unwrap_or(EXIT_INTERRUPTED),
+        // The signal cancels the run in flight, which returns with its partial report; the
+        // last finished run's code stands.
+        let code = run_once(args, Some(&interrupt)).await;
+        if interrupt.heard() {
+            return last.unwrap_or(EXIT_INTERRUPTED);
         }
+        last = Some(code);
         // A run may add folders, so refresh the watched set before waiting.
         if let Ok(fresh) = open_collection(args) {
             watcher.set_dirs(dirs_of(&fresh));
@@ -195,7 +180,7 @@ pub async fn run(args: &RunArgs) -> u8 {
                     return EXIT_USAGE;
                 }
             }
-            () = interrupt.recv() => return last.unwrap_or(EXIT_INTERRUPTED),
+            () = interrupt.wait() => return last.unwrap_or(EXIT_INTERRUPTED),
         }
         announce_rerun();
     }

@@ -109,7 +109,7 @@ pub fn run(args: SendArgs) -> ExitCode {
                     return ExitCode::from(EXIT_USAGE);
                 }
             };
-            ExitCode::from(runtime.block_on(crate::run_once(&run_args)))
+            ExitCode::from(runtime.block_on(crate::run_once(&run_args, None)))
         }
         Err(e) => {
             if !e.is::<Reported>() {
