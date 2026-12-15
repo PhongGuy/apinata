@@ -386,6 +386,30 @@ fn a_cancel_mid_check_reads_cancelled(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn a_cancel_while_the_script_question_is_up_closes_it(cx: &mut TestAppContext) {
+    let l = local_with(
+        cx,
+        &scripts(&[("after-response", "console.log('x')")]),
+        false,
+    );
+    run_saved(cx, &l, "add", Some(0));
+    asking(cx, &l);
+    assert!(l.model.update(cx, |m, cx| m.cancel_call(cx)));
+    wait_real(cx, |cx| {
+        frame(cx, l.s.win);
+        !present(cx, l.s.win, "script-trust-skip")
+    });
+    assert_eq!(tool_calls(cx, &l.model), 0, "nothing was sent");
+    l.model.read_with(cx, |m, _| {
+        assert!(matches!(
+            m.last_call(),
+            Some(McpCallOutcome::Cancelled { .. })
+        ));
+        assert_eq!(*m.phase(), McpPhase::Open);
+    });
+}
+
 // Calls the stdio fixture's `pid` tool and returns the process id it answers with.
 fn pid_now(cx: &mut TestAppContext, l: &Local) -> String {
     let root = l.s.root.clone();
