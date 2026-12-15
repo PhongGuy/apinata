@@ -1953,7 +1953,7 @@ fn main() -> ExitCode {
     if args.users.is_some() {
         return ExitCode::from(runtime.block_on(load_cmd::run(&args)));
     }
-    ExitCode::from(runtime.block_on(run_once(&args)))
+    ExitCode::from(runtime.block_on(run_once(&args, None)))
 }
 
 impl RunArgs {
@@ -2113,7 +2113,7 @@ pub(crate) fn write_report(path: &std::path::Path, body: &str) -> bool {
 }
 
 /// One complete run: execute, print the report, write the report files; returns the exit code.
-async fn run_once(args: &RunArgs) -> u8 {
+async fn run_once(args: &RunArgs, interrupt: Option<&interrupt::Interrupt>) -> u8 {
     // The JSON report carries the response itself, so stdout gets nothing else in that case.
     let mode = match (args.show_response, args.body, args.format) {
         (_, true, _) => show::Mode::Body,
@@ -2130,8 +2130,8 @@ async fn run_once(args: &RunArgs) -> u8 {
     };
     let save_failed = show.failure_flag();
     let jar_failed = std::sync::atomic::AtomicBool::new(false);
-    let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    match run::run(args, show, &jar_failed, &interrupted).await {
+    let interrupted = std::sync::atomic::AtomicBool::new(false);
+    match run::run(args, show, &jar_failed, interrupt, &interrupted).await {
         Ok(report) => {
             let json = report.to_json();
             match args.format {

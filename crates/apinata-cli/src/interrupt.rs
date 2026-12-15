@@ -53,7 +53,6 @@ async fn recv_term(term: &mut Option<Term>) -> Option<()> {
 pub(crate) struct Interrupt {
     cancel: CancelHandle,
     heard: tokio::sync::watch::Receiver<bool>,
-    #[expect(dead_code, reason = "run and watch adopt it next")]
     asks: tokio::sync::mpsc::UnboundedSender<std::sync::mpsc::Sender<()>>,
 }
 
@@ -117,7 +116,6 @@ impl Interrupt {
     }
 
     /// Also stop on SIGTERM from now on; idempotent, returns once registered. A no-op on Windows.
-    #[expect(dead_code, reason = "run and watch adopt it next")]
     pub(crate) fn terminate_too(&self) -> anyhow::Result<()> {
         // The watcher thread answers at once, so the brief block on this thread is harmless.
         let (ack, done) = std::sync::mpsc::channel();
@@ -133,7 +131,6 @@ impl Interrupt {
     }
 
     /// Whether the first signal has arrived.
-    #[expect(dead_code, reason = "run and watch adopt it next")]
     pub(crate) fn heard(&self) -> bool {
         *self.heard.borrow()
     }

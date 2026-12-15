@@ -179,7 +179,7 @@ pub async fn run(args: &RunArgs) -> u8 {
     loop {
         // An interrupt abandons a run in flight; the last finished run's code stands.
         tokio::select! {
-            code = run_once(args) => last = Some(code),
+            code = run_once(args, None) => last = Some(code),
             () = interrupt.recv() => return last.unwrap_or(EXIT_INTERRUPTED),
         }
         // A run may add folders, so refresh the watched set before waiting.
