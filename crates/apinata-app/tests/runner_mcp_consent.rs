@@ -4,7 +4,7 @@ use crate::mcp_launch_connect::settle_real;
 use crate::runner_mcp::{SUM, finished_rows, with_calls};
 use crate::support::*;
 
-use apinata_app::run_launch::{RUN_ALWAYS, RUN_CANCEL, RUN_ONCE, RUN_WITHOUT};
+use apinata_app::run_launch::{MID_DENY, RUN_ALWAYS, RUN_CANCEL, RUN_ONCE, RUN_WITHOUT};
 use apinata_app::runner_model::{RunState, RunnerModel};
 use apinata_core::Outcome;
 use gpui_kit::test::TestWindowExt as _;
@@ -149,9 +149,10 @@ fn rerun_failed_asks_again(cx: &mut TestAppContext) {
 }
 
 // The plan holds each file as it was planned, so a mid-run change reaches a launch only
-// through a variable. Local's script moves `v` from the data row's "a" to "b" after the answer.
+// through a variable. Local's script moves `v` from "a" to "b" after the answer, so Second's
+// X=b line is asked about mid-run; a no refuses it and nothing spawns.
 #[gpui_kit::test]
-fn a_line_changed_after_the_answer_errors_and_spawns_nothing(cx: &mut TestAppContext) {
+fn a_line_changed_after_the_answer_is_asked_and_a_no_spawns_nothing(cx: &mut TestAppContext) {
     let spot = tempfile::tempdir().unwrap();
     let local = format!(
         "{}runtime:\n  scripts:\n    - type: after-response\n      code: \"bru.setVar('v', 'b')\"\n",
@@ -179,6 +180,16 @@ fn a_line_changed_after_the_answer_errors_and_spawns_nothing(cx: &mut TestAppCon
     answer(cx, &r, "script-trust-run");
     wait_real(cx, |cx| asked(cx, &r));
     answer(cx, &r, RUN_ONCE);
+    wait_real(cx, |cx| {
+        frame(cx, r.s.win);
+        present(cx, r.s.win, MID_DENY)
+    });
+    assert_eq!(
+        marker_pid(&r.spot.path().join("pid2")),
+        None,
+        "nothing spawns before the answer"
+    );
+    answer(cx, &r, MID_DENY);
     let rows = finished_rows(cx, &m);
     assert_eq!(
         rows.iter().map(|x| x.outcome).collect::<Vec<_>>(),

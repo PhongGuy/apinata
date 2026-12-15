@@ -11,8 +11,8 @@ use crate::runner_mcp_consent::{PID, Run, answer, asked, pid, setup_files};
 use apinata_app::mcp_launch::{LaunchAnswer, launch_rows};
 use apinata_app::run_launch::RUN_ONCE;
 use apinata_app::run_launch::{
-    Approved, MID_ALWAYS, MID_DENY, MID_ONCE, MidRunAsk, mid_answer_of, mid_run_ask, run_consent,
-    run_mid_ask,
+    Approved, MID_ALWAYS, MID_DENY, MID_DETAIL, MID_ONCE, MidRunAsk, mid_answer_of, mid_run_ask,
+    run_consent, run_mid_ask,
 };
 use apinata_app::runner_model::{MidAsks, RunnerModel, answer_mid_asks};
 use apinata_core::{CancelHandle, Outcome};
@@ -269,6 +269,7 @@ fn a_question_queued_before_a_cancel_is_refused_and_never_opens(cx: &mut TestApp
         root,
         trust: None,
         cancel,
+        declined: Mutex::default(),
     };
     let _task = m.update(cx, |_, cx| {
         cx.spawn(async move |this, cx| answer_mid_asks(this, job, cx).await)
@@ -281,4 +282,33 @@ fn a_question_queued_before_a_cancel_is_refused_and_never_opens(cx: &mut TestApp
     assert!(!mid_asked(cx, &r), "no dialog opened");
     assert!(approved.lock().unwrap().is_empty());
     drop(tx);
+}
+
+#[test]
+fn the_mid_run_question_explains_the_line_without_blaming_this_requests_script() {
+    assert!(MID_DETAIL.starts_with("This command line was built during the run"));
+    assert!(!MID_DETAIL.contains("This request's"));
+    let detail = mid_run_ask(false).detail.expect("detail").to_string();
+    assert_eq!(detail, MID_DETAIL);
+}
+
+// Each iteration's script builds X=b again; a second question would block the run, so
+// finishing is the proof that Don't start it covered the later iterations.
+#[gpui_kit::test]
+fn a_declined_line_is_not_asked_again_in_later_iterations(cx: &mut TestAppContext) {
+    let (r, data) = scripted(cx, 3);
+    let m = start_allowed(cx, &r, data);
+    wait_real(cx, |cx| mid_asked(cx, &r));
+    answer(cx, &r, MID_DENY);
+    let rows = finished_rows(cx, &m);
+    assert_eq!(rows.len(), 3);
+    for row in &rows {
+        assert_eq!(row.outcome, Outcome::Errored);
+        let text = (row.error.as_ref())
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(text.contains("has not been approved to run"), "{text}");
+    }
+    assert!(!mid_asked(cx, &r));
+    assert_eq!(pid(&r), None);
 }
