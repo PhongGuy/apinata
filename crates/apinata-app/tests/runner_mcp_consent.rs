@@ -251,7 +251,7 @@ fn a_hidden_preload_warns_in_the_run_question_and_cancel_starts_nothing(cx: &mut
     assert_eq!(warnings(cx, &r), 1);
     assert_eq!(
         launch_summary(cx, r.s.win).as_deref(),
-        Some("A hidden value makes the program load code: LD_PRELOAD")
+        Some("A hidden value makes the program load or run code: LD_PRELOAD")
     );
     answer(cx, &r, RUN_CANCEL);
     wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
@@ -304,7 +304,7 @@ fn a_hidden_preload_warns_in_the_mid_run_question_and_dont_start_it_spawns_nothi
     assert_eq!(warnings(cx, &r), 1);
     assert_eq!(
         launch_summary(cx, r.s.win).as_deref(),
-        Some("A hidden value makes the program load code: LD_PRELOAD")
+        Some("A hidden value makes the program load or run code: LD_PRELOAD")
     );
     answer(cx, &r, MID_DENY);
     let rows = finished_rows(cx, &m);

@@ -179,7 +179,7 @@ fn a_hidden_value_on_a_code_loading_name_warns_and_never_shows() {
     assert!(!format!("{rows:?}").contains("s3cr3t-1475"));
     assert_eq!(
         CODE_WARNING,
-        "This value is hidden and makes the program load code from it"
+        "This value is hidden and makes the program load or run code from it"
     );
 }
 
@@ -228,27 +228,33 @@ fn no_warning_gives_no_summary() {
 
 #[test]
 fn one_warned_name_reads_in_the_singular() {
-    assert_eq!(SUMMARY_ONE, "A hidden value makes the program load code: ");
+    assert_eq!(
+        SUMMARY_ONE,
+        "A hidden value makes the program load or run code: "
+    );
     let rows = [
         LaunchRow::new("Program", "node", None),
         warned_env("LD_PRELOAD"),
     ];
     assert_eq!(
         summary_of(&rows).as_deref(),
-        Some("A hidden value makes the program load code: LD_PRELOAD")
+        Some("A hidden value makes the program load or run code: LD_PRELOAD")
     );
 }
 
 #[test]
 fn two_warned_names_read_in_the_plural_in_row_order() {
-    assert_eq!(SUMMARY_MANY, "Hidden values make the program load code: ");
+    assert_eq!(
+        SUMMARY_MANY,
+        "Hidden values make the program load or run code: "
+    );
     let rows = [
         warned_env("LD_PRELOAD"),
         warned_env("DYLD_INSERT_LIBRARIES"),
     ];
     assert_eq!(
         summary_of(&rows).as_deref(),
-        Some("Hidden values make the program load code: LD_PRELOAD, DYLD_INSERT_LIBRARIES")
+        Some("Hidden values make the program load or run code: LD_PRELOAD, DYLD_INSERT_LIBRARIES")
     );
 }
 
@@ -259,12 +265,12 @@ fn a_name_in_two_groups_is_named_once() {
     let all: Vec<&LaunchRow> = a.iter().chain(b.iter()).collect();
     assert_eq!(
         warning_summary(&all).as_deref(),
-        Some("Hidden values make the program load code: LD_PRELOAD, BASH_ENV")
+        Some("Hidden values make the program load or run code: LD_PRELOAD, BASH_ENV")
     );
     let twice: Vec<&LaunchRow> = a.iter().chain(a.iter()).collect();
     assert_eq!(
         warning_summary(&twice).as_deref(),
-        Some("A hidden value makes the program load code: LD_PRELOAD")
+        Some("A hidden value makes the program load or run code: LD_PRELOAD")
     );
 }
 
@@ -324,4 +330,32 @@ fn the_summary_never_shows_a_secret_value() {
     let summary = summary_of(&rows).expect("warned");
     assert_eq!(summary, format!("{SUMMARY_ONE}LD_PRELOAD"));
     assert!(!summary.contains("s3cr3t-1478"));
+}
+
+#[test]
+fn a_hidden_askpass_warns_and_is_summarised_but_a_plain_editor_is_not() {
+    let options = ContextOptions::new()
+        .sensitive_env_var("tok", "s3cr3t-1479")
+        .env_var("ed", "vim");
+    let (_dir, t) = target(
+        &[
+            ("GIT_ASKPASS", "/nonexistent/{{tok}}"),
+            ("EDITOR", "{{ed}}"),
+        ],
+        options,
+    );
+    let rows = launch_rows(t.launch().expect("stdio"));
+    let askpass = rows
+        .iter()
+        .find(|r| r.label == "Env GIT_ASKPASS")
+        .expect("row");
+    assert_eq!(askpass.value, "****");
+    assert_eq!(askpass.warning.as_deref(), Some(CODE_WARNING));
+    let editor = rows.iter().find(|r| r.label == "Env EDITOR").expect("row");
+    assert_eq!(editor.warning, None);
+    assert_eq!(
+        summary_of(&rows).as_deref(),
+        Some("A hidden value makes the program load or run code: GIT_ASKPASS")
+    );
+    assert!(!format!("{rows:?}").contains("s3cr3t-1479"));
 }

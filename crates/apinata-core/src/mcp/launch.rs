@@ -110,7 +110,8 @@ impl McpEnvVar {
 }
 
 /// Env names that make a program, its loader or its shell load or run code: sudo's bad-env
-/// table, glibc's unsecure env list, common runtimes, and commands git, ssh, sudo and Unix tools run.
+/// table, glibc's unsecure env list, common runtimes, and commands git, ssh, sudo and Unix
+/// tools run.
 const CODE_PREFIXES: &[&str] = &["LD_", "DYLD_", "LDR_", "_RLD", "GIT_CONFIG_", "BASH_FUNC_"];
 const CODE_NAMES: &[&str] = &[
     "LIBPATH",
