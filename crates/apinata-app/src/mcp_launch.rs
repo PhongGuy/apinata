@@ -25,6 +25,8 @@ pub struct LaunchRow {
     pub value: String,
     /// Where the value came from, when it read variables.
     pub note: Option<String>,
+    /// A warning shown under the row, set when its hidden value makes the program load code.
+    pub warning: Option<String>,
 }
 
 impl LaunchRow {
@@ -34,8 +36,17 @@ impl LaunchRow {
             label: label.to_owned(),
             value: value.to_owned(),
             note: note.map(str::to_owned),
+            warning: None,
         }
     }
+}
+
+/// The warning under an env row whose hidden value makes the program load code.
+pub const CODE_WARNING: &str = "This value is hidden and makes the program load code from it";
+
+/// Whether any of `rows` carries a warning.
+pub fn warned(rows: &[LaunchRow]) -> bool {
+    rows.iter().any(|r| r.warning.is_some())
 }
 
 /// What the person answered.
@@ -75,6 +86,7 @@ pub fn launch_rows(launch: &McpLaunch) -> Vec<LaunchRow> {
         label: launch_text(label),
         value: launch_text(value),
         note,
+        warning: None,
     };
     let mut rows = vec![row("Program", launch.program(), None)];
     for (ix, arg) in launch.args().iter().enumerate() {
@@ -99,7 +111,10 @@ pub fn launch_rows(launch: &McpLaunch) -> Vec<LaunchRow> {
         };
         // The question can be on a shared screen, so a secret never shows, as in the CLI.
         let value = if var.secret { "****" } else { &var.value };
-        rows.push(row(&format!("Env {}", var.name), value, note));
+        let mut env_row = row(&format!("Env {}", var.name), value, note);
+        // Core judges the name and the masking, so every shell warns on the same rows.
+        env_row.warning = var.hides_code().then(|| CODE_WARNING.to_owned());
+        rows.push(env_row);
     }
     rows
 }
@@ -110,19 +125,21 @@ const DETAIL: &str = "This MCP request starts the program below on your computer
     covers exactly this command line. The files it reads, and which program PATH finds, can \
     still change.";
 
-/// The question; Always is offered only when `always`. Don't run is last, default and cancel.
-pub fn launch_ask(always: bool) -> Ask {
-    let choice = |id: &'static str, label: &'static str| Choice {
+/// The question about `rows`; Always is offered only when `always`, and a warned row styles
+/// the allows as danger. Don't run is last, default and cancel.
+pub fn launch_ask(always: bool, rows: &[LaunchRow]) -> Ask {
+    let danger = warned(rows);
+    let choice = |id: &'static str, label: &'static str, allow: bool| Choice {
         id,
         label: label.into(),
-        danger: false,
+        danger: allow && danger,
     };
     let mut choices = Vec::new();
     if always {
-        choices.push(choice(ALWAYS, "Always allow"));
+        choices.push(choice(ALWAYS, "Always allow", true));
     }
-    choices.push(choice(ONCE, "Allow once"));
-    choices.push(choice(CANCEL, "Don't run"));
+    choices.push(choice(ONCE, "Allow once", true));
+    choices.push(choice(CANCEL, "Don't run", false));
     let last = choices.len() - 1;
     Ask {
         title: "Run this local command?".into(),

@@ -256,3 +256,37 @@ fn disconnecting_the_top_question_keeps_the_lower_one_and_dont_run_refuses(
     assert_eq!(phase(cx, &top), McpPhase::Idle);
     assert!(!l.marker().exists(), "a refused command ran");
 }
+
+#[gpui_kit::test]
+fn a_hidden_preload_from_dotenv_warns_and_dont_run_spawns_nothing(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let spot = tempfile::tempdir().unwrap();
+    let col = stdio_collection(
+        &spot.path().join("pid"),
+        &[("LD_PRELOAD", "{{process.env.APINATA_QA_PRELOAD}}")],
+    );
+    std::fs::write(
+        col.path().join(".env"),
+        "APINATA_QA_PRELOAD=/nonexistent/apinata-1475.so\n",
+    )
+    .unwrap();
+    let s = started_with(cx, &col, |_| {});
+    let ws = s.ws.clone();
+    let model = cx.new(|_| McpModel::new(ws));
+    let l = Local {
+        spot,
+        _col: col,
+        s,
+        model,
+    };
+    connect(cx, &l);
+    wait_real(cx, |cx| asked(cx, &l));
+    let warnings = (0..32usize)
+        .filter(|ix| present(cx, l.s.win, ("mcp-launch-warning", *ix)))
+        .count();
+    assert_eq!(warnings, 1);
+    answer(cx, &l, CANCEL);
+    settle_real(cx);
+    assert_eq!(phase(cx, &l.model), McpPhase::Idle);
+    assert!(!l.marker().exists(), "a declined command ran");
+}

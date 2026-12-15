@@ -1083,7 +1083,7 @@ impl RunnerModel {
                     (names.iter().find(|(q, _)| q == p))
                         .map_or_else(|| p.as_str().to_owned(), |(_, n)| n.clone())
                 };
-                let ask = run_ask(trust.is_some(), launches.more);
+                let ask = run_ask(trust.is_some(), &launches);
                 let (groups, notes) = (launch_groups(&launches, name), launch_notes(&launches));
                 let question = ask.clone();
                 let Ok((answer, asked)) =
@@ -1632,7 +1632,7 @@ async fn answer_mid_ask(
         }
     }
     let window = job.window?;
-    let ask = mid_run_ask(job.trust.is_some());
+    let ask = mid_run_ask(job.trust.is_some(), &rows);
     let question = ask.clone();
     let (answer, asked) = window
         .update(cx, |_, w, cx| {

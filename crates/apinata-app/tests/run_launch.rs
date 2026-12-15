@@ -2,7 +2,7 @@
 
 use crate::support::*;
 
-use apinata_app::mcp_launch::{LaunchRow, remember};
+use apinata_app::mcp_launch::{CODE_WARNING, LaunchRow, remember, warned};
 use apinata_app::run_launch::{Launches, MAX_LISTED, pending_launches};
 use apinata_core::{
     Collection, ContextOptions, IterationData, McpPlan, PlanOptions, VarContext, prepare_mcp,
@@ -261,7 +261,7 @@ fn thirty_distinct_data_rows_stop_at_the_twenty_first() {
 #[test]
 fn the_run_ask_offers_allow_only_when_every_line_is_shown() {
     let ids = |a: &apinata_app::confirm::Ask| a.choices.iter().map(|c| c.id).collect::<Vec<_>>();
-    let full = run_ask(true, false);
+    let full = run_ask(true, &listed(false));
     assert_eq!(ids(&full), [RUN_ALWAYS, RUN_ONCE, RUN_WITHOUT, RUN_CANCEL]);
     let labels: Vec<String> = full.choices.iter().map(|c| c.label.to_string()).collect();
     assert_eq!(
@@ -276,10 +276,10 @@ fn the_run_ask_offers_allow_only_when_every_line_is_shown() {
     assert_eq!((full.default, full.cancel), (3, 3));
     assert_eq!(full.title.to_string(), "Run local commands?");
     assert_eq!(
-        ids(&run_ask(false, false)),
+        ids(&run_ask(false, &listed(false))),
         [RUN_ONCE, RUN_WITHOUT, RUN_CANCEL]
     );
-    let past = run_ask(true, true);
+    let past = run_ask(true, &listed(true));
     assert_eq!(ids(&past), [RUN_WITHOUT, RUN_CANCEL]);
     assert_eq!((past.default, past.cancel), (1, 1));
     assert_eq!(run_answer_of(&full, 1), RunLaunchAnswer::ThisRun);
@@ -339,7 +339,7 @@ fn the_list_opens_with_each_group_and_note(cx: &mut gpui_kit::TestAppContext) {
     ];
     let (rx, _q) = cx
         .update_window(s.win, |_, w, cx| {
-            open_list(run_ask(true, false), vec![group], notes, w, cx)
+            open_list(run_ask(true, &listed(false)), vec![group], notes, w, cx)
         })
         .unwrap();
     frame(cx, s.win);
@@ -496,5 +496,98 @@ fn each_group_notes_a_secret_difference_and_a_scripted_line() {
             Some(SCRIPTED.to_owned()),
             None,
         ]
+    );
+}
+
+#[test]
+fn a_listed_line_with_a_hidden_preload_warns_only_its_rows() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-run-1475");
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "x.js", &[("LD_PRELOAD", "{{tok}}")])),
+            ("b.yml", item("b", 2, "y.js", &[("HOME_DIR", "/tmp")])),
+        ],
+        options,
+    );
+    let l = s.launches(None, None);
+    assert_eq!(l.ask.len(), 2);
+    let groups = launch_groups(&l, |p| p.as_str().to_owned());
+    assert!(warned(&groups[0].rows));
+    assert!(!warned(&groups[1].rows));
+    assert!(!format!("{groups:?}").contains("s3cr3t-run-1475"));
+}
+
+#[gpui_kit::test]
+fn a_warned_row_shows_its_warning_under_it(cx: &mut gpui_kit::TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+    ]);
+    let s = started(cx, &col);
+    let mut preload = LaunchRow::new("Env LD_PRELOAD", "****", Some("secret, from {{tok}}"));
+    preload.warning = Some(CODE_WARNING.to_owned());
+    let group = apinata_app::mcp_launch_dialog::LaunchGroup {
+        heading: "Local".into(),
+        note: None,
+        rows: vec![LaunchRow::new("Program", "node", None), preload],
+    };
+    let (rx, _q) = cx
+        .update_window(s.win, |_, w, cx| {
+            open_list(
+                run_ask(true, &listed(false)),
+                vec![group],
+                Vec::new(),
+                w,
+                cx,
+            )
+        })
+        .unwrap();
+    frame(cx, s.win);
+    assert!(present(cx, s.win, ("mcp-launch-warning", 1usize)));
+    assert!(!present(cx, s.win, ("mcp-launch-warning", 0usize)));
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(3), "Enter answers Cancel run");
+}
+
+/// A run's launches with only the past-cap flag set.
+fn listed(more: bool) -> Launches {
+    Launches {
+        more,
+        ..Launches::default()
+    }
+}
+
+#[test]
+fn a_warned_run_ask_styles_only_its_allows_as_danger() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-run-1475");
+    let s = setup(
+        &[("a.yml", item("a", 1, "x.js", &[("LD_PRELOAD", "{{tok}}")]))],
+        options,
+    );
+    let ask = run_ask(true, &s.launches(None, None));
+    let danger: Vec<(&str, bool)> = ask.choices.iter().map(|c| (c.id, c.danger)).collect();
+    assert_eq!(
+        danger,
+        [
+            (RUN_ALWAYS, true),
+            (RUN_ONCE, true),
+            (RUN_WITHOUT, false),
+            (RUN_CANCEL, false)
+        ]
+    );
+    assert_eq!((ask.default, ask.cancel), (3, 3));
+    assert!(
+        run_ask(true, &listed(false))
+            .choices
+            .iter()
+            .all(|c| !c.danger)
+    );
+    assert!(
+        run_ask(true, &listed(true))
+            .choices
+            .iter()
+            .all(|c| !c.danger)
     );
 }

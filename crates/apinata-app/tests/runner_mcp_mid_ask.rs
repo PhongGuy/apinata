@@ -8,7 +8,7 @@ use crate::support::*;
 use crate::mcp_launch_connect::settle_real;
 use crate::runner_mcp::{finished_rows, with_calls};
 use crate::runner_mcp_consent::{PID, Run, answer, asked, pid, setup_files};
-use apinata_app::mcp_launch::{LaunchAnswer, launch_rows};
+use apinata_app::mcp_launch::{CODE_WARNING, LaunchAnswer, LaunchRow, launch_rows};
 use apinata_app::run_launch::RUN_ONCE;
 use apinata_app::run_launch::{
     Approved, MID_ALWAYS, MID_DENY, MID_DETAIL, MID_ONCE, MidRunAsk, mid_answer_of, mid_run_ask,
@@ -68,11 +68,15 @@ fn a_line_approved_mid_run_is_consented_and_the_question_defaults_to_no() {
     );
 
     let ids = |always| -> Vec<&'static str> {
-        mid_run_ask(always).choices.iter().map(|c| c.id).collect()
+        mid_run_ask(always, &[])
+            .choices
+            .iter()
+            .map(|c| c.id)
+            .collect()
     };
     assert_eq!(ids(true), [MID_ALWAYS, MID_ONCE, MID_DENY]);
     assert_eq!(ids(false), [MID_ONCE, MID_DENY]);
-    let ask = mid_run_ask(true);
+    let ask = mid_run_ask(true, &[]);
     assert_eq!((ask.default, ask.cancel), (2, 2));
     assert_eq!(mid_answer_of(&ask, 0), LaunchAnswer::Always);
     assert_eq!(mid_answer_of(&ask, 1), LaunchAnswer::Once);
@@ -288,7 +292,7 @@ fn a_question_queued_before_a_cancel_is_refused_and_never_opens(cx: &mut TestApp
 fn the_mid_run_question_explains_the_line_without_blaming_this_requests_script() {
     assert!(MID_DETAIL.starts_with("This command line was built during the run"));
     assert!(!MID_DETAIL.contains("This request's"));
-    let detail = mid_run_ask(false).detail.expect("detail").to_string();
+    let detail = mid_run_ask(false, &[]).detail.expect("detail").to_string();
     assert_eq!(detail, MID_DETAIL);
 }
 
@@ -311,4 +315,18 @@ fn a_declined_line_is_not_asked_again_in_later_iterations(cx: &mut TestAppContex
     }
     assert!(!mid_asked(cx, &r));
     assert_eq!(pid(&r), None);
+}
+
+#[test]
+fn a_warned_mid_run_ask_styles_its_allows_as_danger() {
+    let mut row = LaunchRow::new("Env LD_PRELOAD", "****", Some("secret"));
+    row.warning = Some(CODE_WARNING.to_owned());
+    let ask = mid_run_ask(true, std::slice::from_ref(&row));
+    let danger: Vec<(&str, bool)> = ask.choices.iter().map(|c| (c.id, c.danger)).collect();
+    assert_eq!(
+        danger,
+        [(MID_ALWAYS, true), (MID_ONCE, true), (MID_DENY, false)]
+    );
+    assert_eq!((ask.default, ask.cancel), (2, 2));
+    assert!(mid_run_ask(false, &[]).choices.iter().all(|c| !c.danger));
 }
