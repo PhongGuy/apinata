@@ -45,6 +45,7 @@ const TESTS_NO_CALL: &str = "Call a tool to run its tests.";
 const TESTS_NOT_A_TOOL: &str = "Tests run on tool calls only.";
 const TESTS_NO_ANSWER: &str = "No tests ran: the call did not return.";
 const TESTS_NO_CHECK: &str = "No tests ran: the check did not finish.";
+const TESTS_CANCELLED: &str = "No tests ran: the call was cancelled.";
 const TESTS_SCRIPTS_OFF: &str =
     "Scripts did not run, so the after-call script and tests were not checked.";
 
@@ -360,13 +361,14 @@ impl McpOutputView {
                 .child(text)
                 .into_any_element();
         };
-        let (status, message) = match outcome {
+        // A cancel is the user's own choice, so it reads muted rather than as a failure.
+        let (status, message, alarming) = match outcome {
             McpCallOutcome::Done { is_error, .. } => {
-                (if *is_error { "Tool error" } else { "OK" }, None)
+                (if *is_error { "Tool error" } else { "OK" }, None, *is_error)
             }
-            McpCallOutcome::Failed { message, .. } => ("Failed", Some(message.clone())),
+            McpCallOutcome::Failed { message, .. } => ("Failed", Some(message.clone()), true),
+            McpCallOutcome::Cancelled { .. } => ("Cancelled", None, false),
         };
-        let ok = status == "OK";
         let max = style::EDITOR_HEIGHT.to_pixels(window.rem_size());
         let blocks = self.blocks.iter().enumerate().map(|(ix, (label, state))| {
             v_flex()
@@ -401,7 +403,7 @@ impl McpOutputView {
                     .id("mcp-result-status")
                     .test_support()
                     .font_weight(FontWeight::MEDIUM)
-                    .when(!ok, |d| d.text_color(danger))
+                    .when(alarming, |d| d.text_color(danger))
                     .aria_label(status)
                     .child(status),
             )
@@ -451,13 +453,18 @@ impl McpOutputView {
         };
         let checks = match m.last_call() {
             None => None,
-            Some(McpCallOutcome::Done { subject, .. } | McpCallOutcome::Failed { subject, .. })
-                if !matches!(subject, McpSubject::Tool(_)) =>
-            {
+            Some(
+                McpCallOutcome::Done { subject, .. }
+                | McpCallOutcome::Failed { subject, .. }
+                | McpCallOutcome::Cancelled { subject },
+            ) if !matches!(subject, McpSubject::Tool(_)) => {
                 return div().p_2().child(note(TESTS_NOT_A_TOOL)).into_any_element();
             }
             Some(McpCallOutcome::Failed { .. }) => {
                 return div().p_2().child(note(TESTS_NO_ANSWER)).into_any_element();
+            }
+            Some(McpCallOutcome::Cancelled { .. }) => {
+                return div().p_2().child(note(TESTS_CANCELLED)).into_any_element();
             }
             Some(McpCallOutcome::Done { .. }) => m.last_checks(),
         };

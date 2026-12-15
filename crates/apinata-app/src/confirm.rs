@@ -10,6 +10,7 @@ use gpui_kit::{
     TestSupportExt, Window, div,
 };
 
+use crate::mcp_launch_dialog::Question;
 use crate::ui::dialog_footer;
 
 /// One answer button; `danger` paints it destructive.
@@ -43,12 +44,28 @@ pub struct Ask {
 /// after its click handler cannot pull focus out of it. The receiver yields the chosen index
 /// once; it errs when the dialog goes away unanswered (window closed).
 pub fn ask(spec: Ask, window: &mut Window, cx: &mut App) -> async_channel::Receiver<usize> {
+    ask_question(spec, window, cx).0
+}
+
+/// `ask`, plus the question, so its owner can withdraw this dialog alone.
+pub fn ask_question(
+    spec: Ask,
+    window: &mut Window,
+    cx: &mut App,
+) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
+    let question = Question::default();
+    let this = question.clone();
     window.defer(cx, move |window, cx| {
+        if this.is_withdrawn() {
+            return;
+        }
         let nested = window.has_active_dialog(cx);
+        let watch = this.clone();
         // The builder runs every frame, so each handler clones what it captures.
         crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
+            watch.on_frame(window, cx);
             let dialog = if nested {
                 crate::dialog_frame::place_nested(dialog, window)
             } else {
@@ -116,8 +133,9 @@ pub fn ask(spec: Ask, window: &mut Window, cx: &mut App) -> async_channel::Recei
                         }),
                 )
         });
+        this.record_host(window, cx);
     });
-    rx
+    (rx, question)
 }
 
 /// The delete prompt: `[Cancel, Delete]`, Delete the danger-styled default (index 1).

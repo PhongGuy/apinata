@@ -26,7 +26,8 @@ use tokio::net::TcpListener;
 /// What the server observed, read by the tests after the fact.
 #[derive(Default)]
 pub struct McpSeen {
-    /// Set when the `slow` tool saw its request cancelled.
+    /// Set when the `slow` tool, the `file:///slow` read or the `slow` prompt saw its request
+    /// cancelled.
     pub cancelled: AtomicBool,
     /// The `capabilities` object of the client's `initialize`, as JSON.
     pub client_capabilities: Mutex<Option<Value>>,
@@ -55,6 +56,9 @@ pub struct McpScript {
     pub tools_changed: bool,
     /// Capabilities omit tools, and `tools/list` fails.
     pub tools_undeclared: bool,
+    /// `resources/list` and `prompts/list` also offer `file:///slow` and `slow`, which answer
+    /// only once cancelled or after 30 s.
+    pub slow_offers: bool,
 }
 
 /// A running fixture server: its MCP endpoint URL and what it saw.
@@ -80,6 +84,14 @@ struct Fixture {
 impl Fixture {
     fn script(&self) -> McpScript {
         *self.script.lock().expect("lock")
+    }
+
+    /// Holds a request open until the client cancels it, noting the cancel, or 30 s pass.
+    async fn wait_or_cancel(&self, context: &RequestContext<RoleServer>) {
+        tokio::select! {
+            () = context.ct.cancelled() => self.seen.cancelled.store(true, Ordering::SeqCst),
+            () = tokio::time::sleep(Duration::from_secs(30)) => {}
+        }
     }
 }
 
@@ -217,7 +229,11 @@ impl ServerHandler for Fixture {
         }
         let mut readme = Resource::new("file:///readme.md", "readme");
         readme.mime_type = Some("text/markdown".to_owned());
-        Ok(ListResourcesResult::with_all_items(vec![readme]))
+        let mut listed = vec![readme];
+        if self.script().slow_offers {
+            listed.push(Resource::new("file:///slow", "slow"));
+        }
+        Ok(ListResourcesResult::with_all_items(listed))
     }
 
     async fn list_prompts(
@@ -238,14 +254,26 @@ impl ServerHandler for Fixture {
             Some("Summarises a topic"),
             Some(vec![topic, style]),
         );
-        Ok(ListPromptsResult::with_all_items(vec![prompt]))
+        let mut listed = vec![prompt];
+        if self.script().slow_offers {
+            listed.push(Prompt::new("slow", Some("Waits until cancelled"), None));
+        }
+        Ok(ListPromptsResult::with_all_items(listed))
     }
 
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        // `file:///slow` waits whether listed or not, so core tests can read it unlisted.
+        if request.uri == "file:///slow" {
+            self.wait_or_cancel(&context).await;
+            let late = ResourceContents::text("late", "file:///slow");
+            return Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                vec![late],
+            )));
+        }
         if request.uri != "file:///readme.md" {
             let message = format!("no resource {}", request.uri);
             return Err(ErrorData::invalid_params(message, None));
@@ -262,8 +290,13 @@ impl ServerHandler for Fixture {
     async fn get_prompt(
         &self,
         request: GetPromptRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
+        if request.name == "slow" {
+            self.wait_or_cancel(&context).await;
+            let late = vec![PromptMessage::new_text(Role::User, "late")];
+            return Ok(GetPromptResponse::Complete(GetPromptResult::new(late)));
+        }
         if request.name != "summarise" {
             let message = format!("no prompt {}", request.name);
             return Err(ErrorData::invalid_params(message, None));
@@ -301,10 +334,7 @@ impl ServerHandler for Fixture {
             }
             "fail" => CallToolResult::error(vec![ContentBlock::text("it broke")]),
             "slow" => {
-                tokio::select! {
-                    () = context.ct.cancelled() => self.seen.cancelled.store(true, Ordering::SeqCst),
-                    () = tokio::time::sleep(Duration::from_secs(30)) => {}
-                }
+                self.wait_or_cancel(&context).await;
                 CallToolResult::success(vec![ContentBlock::text("done")])
             }
             "ask" => {

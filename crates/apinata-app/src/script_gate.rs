@@ -17,7 +17,8 @@ use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
 use crate::app::AppState;
 use crate::approvals::Approvals;
 use crate::command::Planned;
-use crate::confirm::{Ask, Choice, ask};
+use crate::confirm::{Ask, Choice, ask_question};
+use crate::mcp_launch_dialog::Question;
 use crate::script_grant_dialog::{self, GrantScript, GrantView};
 use crate::script_prompt::kind_label;
 use crate::settings::{RunScripts, SCRIPT_TIMEOUT_SECS};
@@ -618,6 +619,30 @@ pub fn prepare_texts(
     }))
 }
 
+// Withdraws the open question when `ask` is dropped unanswered, as a cancelled call drops it.
+struct WithdrawOnDrop {
+    window: AnyWindowHandle,
+    question: Option<Question>,
+    cx: AsyncApp,
+}
+
+impl Drop for WithdrawOnDrop {
+    fn drop(&mut self) {
+        let Some(question) = self.question.take() else {
+            return;
+        };
+        let window = self.window;
+        // Spawned, not run here: the drop may come from inside an entity update.
+        self.cx
+            .spawn(async move |cx| {
+                cx.update(|cx| {
+                    let _ = window.update(cx, |_, w, cx| question.withdraw(w, cx));
+                });
+            })
+            .detach();
+    }
+}
+
 impl TrustQuestion {
     /// Asks in the shell window and records the answer; a dialog that goes away unanswered
     /// skips this send and records nothing, as does Don't run.
@@ -662,13 +687,20 @@ impl TrustQuestion {
             _ => Gated::plain(off.clone()),
         };
         let ids: Vec<&'static str> = question.choices.iter().map(|c| c.id).collect();
-        let Ok(answer) = window.update(cx, |_, window, cx| match view {
+        let Ok((answer, dialog)) = window.update(cx, |_, window, cx| match view {
             Some(view) => script_grant_dialog::open(question, view, window, cx),
-            None => ask(question, window, cx),
+            None => ask_question(question, window, cx),
         }) else {
             return unanswered;
         };
-        let Ok(answer) = answer.recv().await else {
+        let mut guard = WithdrawOnDrop {
+            window,
+            question: Some(dialog),
+            cx: cx.clone(),
+        };
+        let answer = answer.recv().await;
+        guard.question = None;
+        let Ok(answer) = answer else {
             return unanswered;
         };
         let answer = match ids.get(answer).copied() {

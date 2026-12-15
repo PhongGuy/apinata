@@ -7,7 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
-use crate::mcp_list_ui::{empty_line, list_column, listing_empty_text, pick_row};
+use crate::mcp_list_ui::{cancel_button, empty_line, list_column, listing_empty_text, pick_row};
 use crate::mcp_model::{McpListing, McpModel, McpPhase, McpSubject};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui::{self, LockButton as _, SolidRing as _};
@@ -201,17 +201,18 @@ impl Render for McpPromptsSection {
             .and_then(|name| prompts.iter().find(|p| p.name == name))
             .and_then(|p| p.description.clone());
         let calling = m.is_calling();
-        // Any request locks the button, but only a get of the selected prompt relabels it.
+        // Any request locks the button, but only a get of the selected prompt makes it Cancel.
         let busy = matches!((m.in_flight(), selected.as_deref()),
             (Some(McpSubject::Prompt(x)), Some(sel)) if x == sel);
         let gettable = *m.phase() == McpPhase::Open && selected.is_some() && !calling;
-        let get = Button::new("mcp-get")
-            .solid_ring(cx)
-            .primary()
-            .small()
-            .label(if busy { "Getting…" } else { "Get" })
-            .lock_filled(!gettable, cx)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(McpPromptsEvent::Get)));
+        let get = Button::new("mcp-get").solid_ring(cx).primary().small();
+        let get = if busy {
+            cancel_button(get, self.model.clone())
+        } else {
+            get.label("Get")
+                .lock_filled(!gettable, cx)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(McpPromptsEvent::Get)))
+        };
         let args = self.arg_cells(cx);
         let detail = v_flex()
             .flex_1()

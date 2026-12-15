@@ -116,6 +116,9 @@ impl McpSession {
 
     /// The contents of `uri`, each as [`McpContent::Resource`]; fails as
     /// [`McpSession::list_tools`] does.
+    ///
+    /// Dropping the returned future before it answers sends `notifications/cancelled` for the
+    /// request and leaves the session open.
     pub async fn read_resource(&self, uri: &str) -> Result<Vec<McpContent>, McpError> {
         let params = ReadResourceRequestParams::new(uri);
         let result = self.request(self.peer.read_resource(params)).await?;
@@ -128,6 +131,9 @@ impl McpSession {
 
     /// Gets a resolved prompt after teaching the log its hidden values, so the sent row is
     /// masked; fails as [`McpSession::list_tools`] does.
+    ///
+    /// Dropping the returned future before it answers sends `notifications/cancelled` for the
+    /// request and leaves the session open.
     pub async fn get_prompt(&self, prompt: &McpPromptCall) -> Result<McpPromptResult, McpError> {
         self.log.learn(prompt.hidden());
         let mut params = GetPromptRequestParams::new(prompt.name());
@@ -148,6 +154,9 @@ impl McpSession {
     /// Arguments that are not a JSON object fail with [`McpError::InvalidArguments`] before
     /// anything is sent. A tool's own error is a result with `is_error` set; a call past the
     /// timeout is cancelled on the server and fails with [`McpError::TimedOut`].
+    ///
+    /// Dropping the returned future before it answers sends `notifications/cancelled` for the
+    /// request and leaves the session open.
     pub async fn call_tool(&self, name: &str, args_json: &str) -> Result<McpCallResult, McpError> {
         let mut params = CallToolRequestParams::new(name.to_owned());
         if !args_json.trim().is_empty() {
@@ -165,6 +174,9 @@ impl McpSession {
 
     /// Calls a resolved call's tool as [`McpSession::call_tool`] does, after teaching the log
     /// the sensitive values expanded into its arguments so the sent row is masked.
+    ///
+    /// Dropping the returned future before it answers sends `notifications/cancelled` for the
+    /// request and leaves the session open.
     pub async fn call(&self, call: &McpOutgoing) -> Result<McpCallResult, McpError> {
         self.log.learn(call.hidden());
         self.call_tool(call.tool(), call.args_json()).await

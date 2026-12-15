@@ -168,7 +168,7 @@ fn the_dialog_lists_capped_scripts_and_modules_and_escape_runs_without(cx: &mut 
         modules: vec!["lib/a.js changed".into()],
     };
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -200,7 +200,7 @@ fn a_click_on_run_with_answers_zero(cx: &mut TestAppContext) {
         modules: vec![],
     };
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -241,7 +241,7 @@ fn the_module_list_has_a_heading(cx: &mut TestAppContext) {
     };
     let ask = grant_ask_for(&view);
     let _rx = cx
-        .update_window(s.win, |_, w, cx| open(ask, view, w, cx))
+        .update_window(s.win, |_, w, cx| open(ask, view, w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -284,7 +284,7 @@ fn a_masked_script_offers_no_run_until_its_hidden_parts_are_shown(cx: &mut TestA
     let col = write_tree(&[("opencollection.yml", ROOT)]);
     let s = started(cx, &col);
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), masked_view(), w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), masked_view(), w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -323,7 +323,7 @@ fn enter_before_the_reveal_runs_without_grants(cx: &mut TestAppContext) {
     let col = write_tree(&[("opencollection.yml", ROOT)]);
     let s = started(cx, &col);
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), masked_view(), w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), masked_view(), w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -339,7 +339,7 @@ fn enter_before_the_reveal_never_grants_even_when_the_default_would(cx: &mut Tes
     let mut ask = grant_ask();
     ask.default = 0;
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -354,7 +354,7 @@ fn the_trust_question_offers_no_granted_run_until_the_reveal(cx: &mut TestAppCon
     let s = started(cx, &col);
     let ask = grant_question(trust_question_for(false));
     let _rx = cx
-        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -376,7 +376,7 @@ fn the_trust_question_offers_no_run_without_grants_until_the_reveal(cx: &mut Tes
     let ask = grant_question(trust_question_for(false));
     let skip = ask.choices.iter().position(|c| c.id == "script-trust-skip");
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -391,7 +391,7 @@ fn the_trust_question_offers_no_run_without_grants_until_the_reveal(cx: &mut Tes
     cx.simulate_keystrokes(s.win, "escape");
     cx.run_until_parked();
     let rx2 = cx
-        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx))
+        .update_window(s.win, |_, w, cx| open(ask, masked_view(), w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -410,7 +410,7 @@ fn an_unmasked_view_shows_no_reveal(cx: &mut TestAppContext) {
         modules: vec![],
     };
     let _rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -442,7 +442,7 @@ fn a_script_cut_at_the_cap_offers_no_run_until_shown_whole(cx: &mut TestAppConte
         modules: vec![],
     };
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
@@ -477,7 +477,7 @@ fn a_masked_and_a_cut_script_share_one_note(cx: &mut TestAppContext) {
     let mut view = masked_view();
     view.scripts.push(GrantScript::new("c", &long_text()));
     let rx = cx
-        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx))
+        .update_window(s.win, |_, w, cx| open(grant_ask(), view, w, cx).0)
         .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);

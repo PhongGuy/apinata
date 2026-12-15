@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window};
 
-use crate::mcp_list_ui::{empty_line, list_column, listing_empty_text, pick_row};
+use crate::mcp_list_ui::{cancel_button, empty_line, list_column, listing_empty_text, pick_row};
 use crate::mcp_model::{McpListing, McpModel, McpPhase, McpSubject};
 use crate::style::{self, SPACE_2};
 use crate::ui::{LockButton as _, SolidRing as _};
@@ -69,17 +69,18 @@ impl Render for McpResourcesSection {
             .flatten()
             .collect();
         let calling = m.is_calling();
-        // Any request locks the button, but only a read of the selected resource relabels it.
+        // Any request locks the button, but only a read of the selected resource makes it Cancel.
         let busy = matches!((m.in_flight(), selected.as_deref()),
             (Some(McpSubject::Resource(x)), Some(sel)) if x == sel);
         let readable = *m.phase() == McpPhase::Open && selected.is_some() && !calling;
-        let read = Button::new("mcp-read")
-            .solid_ring(cx)
-            .primary()
-            .small()
-            .label(if busy { "Reading…" } else { "Read" })
-            .lock_filled(!readable, cx)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(McpResourcesEvent::Read)));
+        let read = Button::new("mcp-read").solid_ring(cx).primary().small();
+        let read = if busy {
+            cancel_button(read, self.model.clone())
+        } else {
+            read.label("Read")
+                .lock_filled(!readable, cx)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(McpResourcesEvent::Read)))
+        };
         let detail = h_flex()
             .w_full()
             .items_start()

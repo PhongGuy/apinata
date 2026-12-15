@@ -10,8 +10,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
 use crate::mcp_calls;
-use crate::mcp_list_ui::{empty_line, list_column, pick_row};
-use crate::mcp_model::{McpModel, McpPhase};
+use crate::mcp_list_ui::{cancel_button, empty_line, list_column, pick_row};
+use crate::mcp_model::{McpModel, McpPhase, McpSubject};
 use crate::style::{self, SPACE_2};
 use crate::ui::{self, LockButton as _, SolidRing as _};
 
@@ -118,22 +118,24 @@ impl McpCallsSection {
     fn detail(&self, index: usize, cx: &mut Context<Self>) -> Div {
         let m = self.model.read(cx);
         let calling = m.is_calling();
+        let in_call = matches!(m.in_flight(), Some(McpSubject::Tool(_)));
         let runnable = *m.phase() == McpPhase::Open && !calling;
         let tool = self.calls[index].tool.clone();
-        let run = Button::new("mcp-call-run")
-            .solid_ring(cx)
-            .primary()
-            .small()
-            .label(if calling { "Running…" } else { "Run" })
-            .tooltip(if runnable {
-                "Call the tool with these arguments"
-            } else if calling {
-                "A call is running"
-            } else {
-                "Connect first"
-            })
-            .lock_filled(!runnable, cx)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(McpCallsEvent::Run(index))));
+        let run = Button::new("mcp-call-run").solid_ring(cx).primary().small();
+        let run = if in_call {
+            cancel_button(run, self.model.clone())
+        } else {
+            run.label("Run")
+                .tooltip(if runnable {
+                    "Call the tool with these arguments"
+                } else if calling {
+                    "A request is running"
+                } else {
+                    "Connect first"
+                })
+                .lock_filled(!runnable, cx)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(McpCallsEvent::Run(index))))
+        };
         let delete = Button::new("mcp-call-delete")
             .solid_ring(cx)
             .ghost()

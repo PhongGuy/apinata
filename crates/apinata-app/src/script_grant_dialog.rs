@@ -18,6 +18,7 @@ use apinata_core::{GrantReview, ModuleChange, ModuleChangeKind};
 
 use crate::approval_prompt::untrusted_text;
 use crate::confirm::{Ask, Choice};
+use crate::mcp_launch_dialog::Question;
 use crate::script_prompt::{kind_label, untrusted_lines};
 use crate::ui::{SolidRing as _, dialog_footer};
 
@@ -300,9 +301,11 @@ pub fn open(
     view: GrantView,
     window: &mut Window,
     cx: &mut App,
-) -> async_channel::Receiver<usize> {
+) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
+    let question = Question::default();
+    let this = question.clone();
     // Until the person reveals what a mask hides, the granting choices stay off the footer.
     let packages = ask.choices.iter().any(|c| PACKAGES.contains(&c.id));
     let note = view.reveal_note_for(packages);
@@ -311,9 +314,14 @@ pub fn open(
     let modules: Vec<SharedString> = view.modules.into_iter().map(Into::into).collect();
     let scroll = ScrollHandle::new();
     window.defer(cx, move |window, cx| {
+        if this.is_withdrawn() {
+            return;
+        }
         let nested = window.has_active_dialog(cx);
+        let watch = this.clone();
         // The builder runs every frame, so each handler clones what it captures.
         crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
+            watch.on_frame(window, cx);
             // The list scrolls in what the titled body leaves after the detail line and the
             // footer's buttons, its top padding and its ring room.
             let header = if ask.detail.is_some() { 3. } else { 1. };
@@ -440,8 +448,9 @@ pub fn open(
                         }),
                 )
         });
+        this.record_host(window, cx);
     });
-    rx
+    (rx, question)
 }
 
 /// One script as a dialog lists it: its heading, its shown text, the note under a cut text,

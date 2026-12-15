@@ -1,15 +1,18 @@
 //! MCP items on disk for the MCP tests.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, GlobalProxy, McpError,
-    McpOptions, McpSession, NetworkSettings, PlanOptions, RequestFile, RunOptions, RunReport,
-    VarContext, prepare_mcp, run,
+    McpEventKind, McpOptions, McpSession, NetworkSettings, PlanOptions, RequestFile, RunOptions,
+    RunReport, VarContext, prepare_mcp, run,
 };
 use tempfile::TempDir;
 
 use crate::common::bounded;
+use crate::common::mcp_server::McpSeen;
 use crate::common::{ROOT, request, write_tree};
 
 /// An MCP item `m.yml` in a collection whose root file is `root`, with its context; `dir`
@@ -63,6 +66,49 @@ pub async fn open(item: &McpItem) -> McpSession {
         Ok(session) => session,
         Err(e) => panic!("connect failed: {e}"),
     }
+}
+
+/// Drives `pending` until the session's log shows a sent `method` row, then drops it unanswered.
+pub async fn drop_once_sent<F: Future>(s: &McpSession, method: &str, pending: F) {
+    let sent = McpEventKind::Sent {
+        method: Some(method.to_owned()),
+    };
+    let mut pending = Box::pin(pending);
+    bounded(async {
+        while !s.events_since(0).events.iter().any(|e| e.kind == sent) {
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("{method} answered before it was dropped"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+    })
+    .await;
+    drop(pending);
+}
+
+/// Waits until the fixture saw a request cancelled, then checks the log sent that cancel with
+/// the reason rmcp gives an abandoned request.
+pub async fn saw_cancel(s: &McpSession, seen: &McpSeen) {
+    bounded(async {
+        while !seen.cancelled.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let cancelled = McpEventKind::Sent {
+        method: Some("notifications/cancelled".to_owned()),
+    };
+    let events = s.events_since(0).events;
+    let row = events
+        .iter()
+        .find(|e| e.kind == cancelled)
+        .expect("a sent cancel row");
+    assert!(
+        row.data.contains("request abandoned by the caller"),
+        "{}",
+        row.data
+    );
 }
 
 /// `"mcp:\n  transport: http\n  url: \"<url>\"\n"`.

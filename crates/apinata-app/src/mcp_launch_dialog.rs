@@ -38,6 +38,25 @@ impl Question {
         self.close_if_on_top(window, cx);
     }
 
+    /// Whether the owner took the question back, so a dialog not yet open never opens.
+    pub(crate) fn is_withdrawn(&self) -> bool {
+        self.0.withdrawn.get()
+    }
+
+    /// From the dialog builder each frame: a question withdrawn while covered closes on the
+    /// first frame it is on top again.
+    pub(crate) fn on_frame(&self, window: &mut Window, cx: &mut App) {
+        if self.0.withdrawn.get() && !self.0.closed.get() {
+            let watch = self.clone();
+            window.defer(cx, move |window, cx| watch.close_if_on_top(window, cx));
+        }
+    }
+
+    /// After the dialog opens: remembers its focus node, so `withdraw` closes this dialog alone.
+    pub(crate) fn record_host(&self, window: &Window, cx: &App) {
+        *self.0.host.borrow_mut() = window.focused(cx);
+    }
+
     fn close_if_on_top(&self, window: &mut Window, cx: &mut App) {
         let state = &self.0;
         let on_top = (state.host.borrow().as_ref()).is_some_and(|h| h.contains_focused(window, cx));
@@ -141,18 +160,14 @@ fn build(
     let this = question.clone();
     let scroll = ScrollHandle::new();
     window.defer(cx, move |window, cx| {
-        if this.0.withdrawn.get() {
+        if this.is_withdrawn() {
             return;
         }
         let nested = window.has_active_dialog(cx);
         let watch = this.clone();
         // The builder runs every frame, so each handler clones what it captures.
         crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
-            // A question withdrawn while covered closes on the first frame it is on top again.
-            if watch.0.withdrawn.get() && !watch.0.closed.get() {
-                let watch = watch.clone();
-                window.defer(cx, move |window, cx| watch.close_if_on_top(window, cx));
-            }
+            watch.on_frame(window, cx);
             // The list scrolls in what the titled body leaves after the detail, the summary
             // (two clamped lines and a gap) and the footer.
             let header = if ask.detail.is_some() { 3. } else { 1. };
@@ -364,7 +379,7 @@ fn build(
                         }),
                 )
         });
-        *this.0.host.borrow_mut() = window.focused(cx);
+        this.record_host(window, cx);
     });
     (rx, question)
 }

@@ -1240,7 +1240,7 @@ impl TabArea {
         }
         let mcp = editor.read(cx).mcp_model().clone();
         if mcp.read(cx).is_live() {
-            mcp.update(cx, |m, cx| m.disconnect(cx));
+            mcp.update(cx, |m, cx| m.stop(cx));
             return;
         }
         let grpc = editor.read(cx).grpc_call().clone();
