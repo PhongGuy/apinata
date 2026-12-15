@@ -4,11 +4,15 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    ContextOptions, LaunchConsent, McpLaunch, McpOptions, McpOutgoing, McpSession, RequestFile,
-    RequestKind, ResolveError, derived_secrets, mcp_call, mcp_call_text, prepare_mcp, shell_word,
+    CancelHandle, ContextOptions, ExecutionMode, Executor, ItemPath, LaunchConsent, McpAnswered,
+    McpLaunch, McpOptions, McpOutgoing, McpSession, RequestFile, RequestKind, RequestResult,
+    ResolveError, ResultsReport, RunOptions, VarContext, check_mcp_call, derived_secrets, mcp_call,
+    mcp_call_text, prepare_mcp, shell_word,
 };
 
 use crate::import::secret_store;
@@ -94,10 +98,22 @@ struct Plan {
     calls: Vec<Call>,
 }
 
-/// One resolved call and its saved title; `None` for `--tool`.
+/// One resolved call with its saved title and index; both `None` for `--tool`.
 struct Call {
     title: Option<String>,
+    index: Option<usize>,
     outgoing: McpOutgoing,
+}
+
+/// What judging each answer needs: the item, its context, the executor scripts send through,
+/// the run options and the session target's hidden values.
+struct Judge<'a> {
+    item: ItemPath,
+    file: &'a RequestFile,
+    ctx: &'a VarContext,
+    exec: &'a Arc<Executor>,
+    opts: RunOptions,
+    hidden: Vec<String>,
 }
 
 /// Resolve the item and every call, connect, then run the steps; the exit code on success.
@@ -122,8 +138,11 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
     )
     .map_err(usage)?;
     let collection = &target.collection;
-    let Some(file) = (collection.item_path(&path)).and_then(|item| collection.request(&item))
-    else {
+    let found = collection.item_path(&path).and_then(|item| {
+        let file = collection.request(&item)?;
+        Some((item, file))
+    });
+    let Some((item, file)) = found else {
         // A file that failed to load says why; anything else under the root is no request.
         let error = (collection.load_errors().iter()).find(|e| e.path() == path);
         let message = error.map_or("not a request file", |e| e.message());
@@ -140,11 +159,12 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         ));
     }
     // A bad write folder is a usage error, refused before anything connects.
-    run_cmd::script_options(&args.scripts, collection.root()).map_err(usage)?;
+    let scripts = run_cmd::script_options(&args.scripts, collection.root()).map_err(usage)?;
     let chosen = chosen_calls(file, &args.call).map_err(usage)?;
     let mcp_target =
         prepare_mcp(file, &target.ctx, collection.root()).map_err(|e| resolve_failure(&e, ""))?;
     let mut hidden = mcp_target.hidden_values();
+    let target_hidden = hidden.clone();
     // Every call resolves before anything connects, so a bad one costs no connection.
     let plan = match plan(file, &target.ctx, args, &chosen) {
         Ok(plan) => plan,
@@ -180,6 +200,17 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
     }
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
+    let executor = Arc::new(executor);
+    let judge = Judge {
+        item,
+        file,
+        ctx: &target.ctx,
+        exec: &executor,
+        opts: RunOptions::new()
+            .execution_mode(ExecutionMode::Cli)
+            .scripts(scripts),
+        hidden: target_hidden,
+    };
     Ok(runtime.block_on(async {
         // Ctrl+C is watched from before connecting: the first poll in the select below installs
         // the handler, so an interrupt at any stage drops the session and ends with 130.
@@ -203,7 +234,7 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         let code = tokio::select! {
             biased;
             () = &mut interrupted => None,
-            code = steps(&session, &plan, &printer) => Some(code),
+            code = steps(&session, &plan, &judge, &printer) => Some(code),
         };
         // Dropping the session kills a stdio child's process group before the 130 is returned.
         let Some(code) = code else {
@@ -264,7 +295,11 @@ fn plan(
     for &index in chosen {
         let outgoing = mcp_call(file, ctx, index).map_err(|e| resolve_failure(&e, ""))?;
         let title = Some(titles[index].title.clone());
-        calls.push(Call { title, outgoing });
+        calls.push(Call {
+            title,
+            index: Some(index),
+            outgoing,
+        });
     }
     if let Some(tool) = &args.tool {
         let text = args.args.as_deref().unwrap_or("{}");
@@ -272,6 +307,7 @@ fn plan(
             mcp_call_text(file, ctx, tool, text).map_err(|e| resolve_failure(&e, "--args: "))?;
         calls.push(Call {
             title: None,
+            index: None,
             outgoing,
         });
     }
@@ -321,8 +357,8 @@ fn chosen_calls(file: &RequestFile, titles: &[String]) -> anyhow::Result<Vec<usi
 
 /// Runs every step, then closes the session. A failed step only turns the code to 2; a failed
 /// stdout write stops at once and leaves the session to be dropped, which kills a stdio child.
-async fn steps(session: &McpSession, plan: &Plan, printer: &Printer) -> u8 {
-    match try_steps(session, plan, printer).await {
+async fn steps(session: &McpSession, plan: &Plan, judge: &Judge<'_>, printer: &Printer) -> u8 {
+    match try_steps(session, plan, judge, printer).await {
         Ok(code) => {
             session.close().await;
             code
@@ -337,7 +373,14 @@ async fn steps(session: &McpSession, plan: &Plan, printer: &Printer) -> u8 {
     }
 }
 
-async fn try_steps(session: &McpSession, plan: &Plan, printer: &Printer) -> std::io::Result<u8> {
+/// Lists when asked, then makes each call and judges its answer with the request's checks.
+/// The judged rows that carry checks print as one report after the last call.
+async fn try_steps(
+    session: &McpSession,
+    plan: &Plan,
+    judge: &Judge<'_>,
+    printer: &Printer,
+) -> std::io::Result<u8> {
     let mut code = 0;
     printer.server(session.server_info())?;
     if plan.list {
@@ -363,12 +406,42 @@ async fn try_steps(session: &McpSession, plan: &Plan, printer: &Printer) -> std:
             }
         }
     }
-    for Call { title, outgoing } in &plan.calls {
+    let mut judged: Vec<RequestResult> = Vec::new();
+    for Call {
+        title,
+        index,
+        outgoing,
+    } in &plan.calls
+    {
+        let started = Instant::now();
         match session.call(outgoing).await {
             Ok(result) => {
+                let round_trip = started.elapsed();
                 printer.result(title.as_deref(), outgoing.tool(), &result)?;
                 if result.is_error {
                     code = EXIT_FAILED;
+                }
+                let answered = McpAnswered::new(outgoing.clone(), result, round_trip)
+                    .saved_call(*index)
+                    .hidden(judge.hidden.clone());
+                let row = check_mcp_call(
+                    judge.item.clone(),
+                    judge.file,
+                    answered,
+                    judge.ctx,
+                    judge.exec,
+                    &judge.opts,
+                    &CancelHandle::new(),
+                )
+                .await;
+                // A request with no checks keeps today's output and exit code.
+                let checked = !row.assertions.is_empty()
+                    || !row.tests.is_empty()
+                    || !row.console.is_empty()
+                    || row.error.is_some();
+                if checked {
+                    code = code.max(ResultsReport::new([], [&row]).exit_code());
+                    judged.push(row);
                 }
             }
             Err(e) => {
@@ -377,6 +450,9 @@ async fn try_steps(session: &McpSession, plan: &Plan, printer: &Printer) -> std:
                 code = EXIT_FAILED;
             }
         }
+    }
+    if !judged.is_empty() {
+        printer.report(&ResultsReport::new([], judged.iter()))?;
     }
     Ok(code)
 }

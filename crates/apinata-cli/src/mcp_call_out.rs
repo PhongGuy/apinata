@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use apinata_core::{
     McpCallResult, McpContent, McpPrompt, McpResource, McpServerInfo, McpTool, NamedSecret,
-    replace_secrets,
+    ResultsReport, replace_secrets,
 };
 
 use serde::Serialize;
@@ -182,6 +182,14 @@ impl Printer {
             self.note(&format!("error: {name} returned a tool error"));
         }
         Ok(())
+    }
+
+    /// The judged rows as `ResultsReport::to_text`, masked, on stdout; text mode only.
+    pub fn report(&self, report: &ResultsReport) -> std::io::Result<()> {
+        if self.json {
+            return Ok(());
+        }
+        self.stdout(&report.to_text())
     }
 
     /// The stderr `error:` line, or the `error` object, for a failed list or call.
