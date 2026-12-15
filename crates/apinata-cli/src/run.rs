@@ -388,9 +388,9 @@ pub fn global_environments() -> anyhow::Result<GlobalEnvironments> {
     Ok(GlobalEnvironments::open(dir)?)
 }
 
-/// Run the planned requests in order on one executor through core's runner. The run cancels on
-/// `interrupt`'s first signal, or, given none, on SIGINT or SIGTERM when it starts a local MCP
-/// server; a plan with one also catches SIGTERM. `interrupted` is set once a signal stopped it.
+/// Run the planned requests in order on one executor through core's runner. Cancels on the
+/// first signal of `interrupt`, or of its own watcher when the plan starts a local MCP server;
+/// such a plan also stops on SIGTERM. `interrupted` is set once a signal stopped it.
 pub async fn run(
     args: &RunArgs,
     show: Show,

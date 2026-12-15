@@ -106,17 +106,22 @@ impl Watch {
 
     /// Send SIGINT and return the exit code.
     fn interrupt(&mut self) -> Option<i32> {
+        self.stop_within("-INT", WAIT)
+    }
+
+    /// Send `signal` and return the exit code, failing if it takes longer than `within`.
+    fn stop_within(&mut self, signal: &str, within: Duration) -> Option<i32> {
         let status = Command::new("kill")
-            .args(["-INT", &self.pid.to_string()])
+            .args([signal, &self.pid.to_string()])
             .status()
             .expect("kill");
         assert!(status.success());
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + within;
         loop {
             if let Some(status) = self.child.try_wait().expect("wait") {
                 return status.code();
             }
-            assert!(Instant::now() < deadline, "did not exit");
+            assert!(Instant::now() < deadline, "did not exit within {within:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -276,4 +281,39 @@ async fn a_report_in_a_subfolder_does_not_loop() {
     assert!(report.is_file());
     assert!(w.quiet_for(Duration::from_millis(2500)), "{:#?}", w.seen);
     assert_eq!(w.runs(), 1);
+}
+
+/// A request whose tests script never yields, so only a cancel ends it before its timeout.
+fn busy_request(url: &str) -> String {
+    format!(
+        "info:\n  name: A\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"{url}\"\nruntime:\n  scripts:\n    - type: tests\n      code: \"for (;;) {{}}\"\n"
+    )
+}
+
+// The busy script holds the watch's only thread; SIGINT must still end it at once, and with
+// no finished run the exit is 130.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigint_stops_a_busy_script_and_exits_130() {
+    let server = MockServer::start().await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let url = format!("{}/ok", server.uri());
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &busy_request(&url))]);
+    let mut w = Watch::start(dir.path(), &["--script-timeout", "120"]);
+    let deadline = Instant::now() + WAIT;
+    while server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "the request never arrived");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The response is on its way back; let the tests script start looping.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(w.stop_within("-INT", Duration::from_secs(15)), Some(130));
 }

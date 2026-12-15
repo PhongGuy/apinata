@@ -8,11 +8,34 @@ use apinata_core::{
 };
 
 use crate::run::{NothingToRun, base_exec, base_options, data_file, note_untested, tag_filter};
-use crate::watch::Interrupt;
 use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
 
 /// The placeholder core puts where a secret value would appear.
 const REDACTED: &str = "[redacted]";
+
+/// SIGINT, registered before the first run so an early signal is not lost.
+struct Interrupt {
+    #[cfg(unix)]
+    signal: Option<tokio::signal::unix::Signal>,
+}
+
+impl Interrupt {
+    fn new() -> Interrupt {
+        Interrupt {
+            #[cfg(unix)]
+            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok(),
+        }
+    }
+
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        if let Some(signal) = self.signal.as_mut() {
+            signal.recv().await;
+            return;
+        }
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
 
 /// Run the collection as `--users` virtual users, print the load report as the plain path prints
 /// its report, and return the exit code: the report's own, or 3 for a refusal or a failed write.
