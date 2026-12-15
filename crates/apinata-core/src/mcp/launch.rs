@@ -103,14 +103,14 @@ impl McpEnvVar {
         }
     }
 
-    /// Whether the row's value is hidden and its name makes the program load code from it.
+    /// Whether the row's value is hidden and its name makes the program load or run code from it.
     pub fn hides_code(&self) -> bool {
         self.secret && loads_code(&self.name)
     }
 }
 
-/// Env names that make a program, its dynamic loader or its shell load code: sudo's initial
-/// bad-env table plus glibc's unsecure env list, extended with common runtimes.
+/// Env names that make a program, its loader or its shell load or run code: sudo's bad-env
+/// table, glibc's unsecure env list, common runtimes, and commands git, ssh, sudo and Unix tools run.
 const CODE_PREFIXES: &[&str] = &["LD_", "DYLD_", "LDR_", "_RLD", "GIT_CONFIG_", "BASH_FUNC_"];
 const CODE_NAMES: &[&str] = &[
     "LIBPATH",
@@ -151,9 +151,30 @@ const CODE_NAMES: &[&str] = &[
     "LUA_PATH",
     "LUA_CPATH",
     "PATH",
+    "GIT_ASKPASS",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PROXY_COMMAND",
+    "GIT_TEMPLATE_DIR",
+    "GIT_DIR",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "SUDO_EDITOR",
+    "NULLCMD",
+    "READNULLCMD",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "MANPAGER",
+    "BROWSER",
+    "LESSOPEN",
+    "LESSCLOSE",
+    "NPM_CONFIG_SCRIPT_SHELL",
 ];
 
-/// Whether env name `name` makes a program, its loader or its shell load code, in any case.
+/// Whether env name `name` makes a program, its loader or its shell load or run code, in any case.
 pub(crate) fn loads_code(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     CODE_PREFIXES.iter().any(|p| name.starts_with(p)) || CODE_NAMES.contains(&name.as_str())
@@ -633,6 +654,60 @@ mod tests {
         let mut row = McpEnvVar::new(name, "/nonexistent/apinata-1475.so");
         row.secret = true;
         row
+    }
+
+    #[test]
+    fn command_naming_env_names_load_or_run_code_in_any_case() {
+        for name in [
+            "GIT_ASKPASS",
+            "git_editor",
+            "Git_Sequence_Editor",
+            "GIT_PAGER",
+            "git_external_diff",
+            "GIT_PROXY_COMMAND",
+            "Git_Template_Dir",
+            "git_dir",
+            "SSH_ASKPASS",
+            "sudo_askpass",
+            "SUDO_EDITOR",
+            "NullCmd",
+            "READNULLCMD",
+            "editor",
+            "Visual",
+            "PAGER",
+            "ManPager",
+            "browser",
+            "LESSOPEN",
+            "lessclose",
+            "npm_config_script_shell",
+        ] {
+            assert!(loads_code(name), "{name}");
+            assert!(secret_row(name).hides_code(), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_that_only_look_like_command_names_do_not_match() {
+        for name in [
+            "OLD_EDITOR",
+            "EDITOR_X",
+            "GIT_CONFIG",
+            "git_config",
+            "SSH_ASKPASS_REQUIRE",
+            "NPM_CONFIG_REGISTRY",
+            "PAGERS",
+            "MY_BROWSER",
+            "GIT_DIRS",
+        ] {
+            assert!(!loads_code(name), "{name}");
+            assert!(!secret_row(name).hides_code(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_plain_editor_value_does_not_hide_code() {
+        assert!(!McpEnvVar::new("EDITOR", "vim").hides_code());
+        assert!(!McpEnvVar::new("GIT_ASKPASS", "/usr/bin/ksshaskpass").hides_code());
     }
 
     #[test]
