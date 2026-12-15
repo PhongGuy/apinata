@@ -649,3 +649,31 @@ fn a_reconnect_starts_the_rows_over_and_closes_opened_ones(cx: &mut TestAppConte
         "the dropped count starts over"
     );
 }
+
+#[gpui_kit::test]
+fn a_cancelled_call_shows_cancelled_and_no_tests(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup_at(cx, None);
+    let (m, out) = parts(cx, &s, tab);
+    let root = s.root.clone();
+    m.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.tools().is_empty()));
+    out.update(cx, |o, cx| o.show_log(true, cx));
+    m.update(cx, |m, cx| m.select_tool("slow", cx));
+    assert!(m.update(cx, |m, cx| m.call(&root, ip("tools.yml"), cx)));
+    frame(cx, s.win);
+    assert!(m.update(cx, |m, cx| m.cancel_call(cx)));
+    assert_eq!(
+        label(cx, s.win, "mcp-result-status").as_deref(),
+        Some("Cancelled")
+    );
+    assert!(
+        !out.read_with(cx, |o, _| o.showing_log()),
+        "a cancel shows the result tab"
+    );
+    assert_eq!(label(cx, s.win, "mcp-result-message"), None);
+    click(cx, s.win, "mcp-tab-tests");
+    assert_eq!(
+        label(cx, s.win, "mcp-tests-note").as_deref(),
+        Some("No tests ran: the call was cancelled.")
+    );
+}

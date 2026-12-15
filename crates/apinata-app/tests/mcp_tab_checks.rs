@@ -8,7 +8,9 @@ use crate::mcp_connect::{connect as connect_http, live, wait_open as wait_http};
 use crate::mcp_launch_connect::{Local, answer, open_always};
 use crate::support::*;
 
-use apinata_app::mcp_model::{McpCallOutcome, McpChecks, McpListing, McpModel, McpSubject};
+use apinata_app::mcp_model::{
+    McpCallOutcome, McpChecks, McpListing, McpModel, McpPhase, McpSubject,
+};
 use apinata_app::mcp_result::ResultBlock;
 use apinata_app::request_editor::Section;
 use apinata_app::script_gate::{Prepared, call_texts, prepare_texts};
@@ -359,4 +361,60 @@ fn a_disconnect_mid_check_keeps_nothing(cx: &mut TestAppContext) {
     l.model.read_with(cx, |m, _| {
         assert!(m.last_call().is_none() && m.last_checks().is_none())
     });
+}
+
+#[gpui_kit::test]
+fn a_cancel_mid_check_reads_cancelled(cx: &mut TestAppContext) {
+    let code = "bru.setVar('started', '1');\nawait bru.sleep(4000);\nbru.setVar('late', '1');";
+    let l = local_with(cx, &scripts(&[("after-response", code)]), true);
+    run_saved(cx, &l, "add", Some(0));
+    wait_real(cx, |cx| has_var(cx, &l, "started"));
+    assert!(
+        l.model.read_with(cx, |m, _| m.is_calling()),
+        "the check finished too early"
+    );
+    assert!(l.model.update(cx, |m, cx| m.cancel_call(cx)));
+    l.model.read_with(cx, |m, _| {
+        assert_eq!(
+            m.last_call(),
+            Some(&McpCallOutcome::Cancelled {
+                subject: McpSubject::Tool("add".into())
+            })
+        );
+        assert!(m.last_checks().is_none() && !m.is_calling());
+        assert_eq!(*m.phase(), McpPhase::Open);
+    });
+}
+
+// Calls the stdio fixture's `pid` tool and returns the process id it answers with.
+fn pid_now(cx: &mut TestAppContext, l: &Local) -> String {
+    let root = l.s.root.clone();
+    assert!(l.model.update(cx, |m, cx| {
+        m.select_tool("pid", cx);
+        m.call(&root, ip("local.yml"), cx)
+    }));
+    judged(cx, &l.model);
+    match l.model.read_with(cx, |m, _| m.last_call().cloned()) {
+        Some(McpCallOutcome::Done { blocks, .. }) => blocks[0].body.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn a_cancelled_stdio_call_keeps_the_same_server(cx: &mut TestAppContext) {
+    let l = local_with(cx, "", true);
+    let before = pid_now(cx, &l);
+    let root = l.s.root.clone();
+    assert!(l.model.update(cx, |m, cx| {
+        m.select_tool("slow", cx);
+        m.call(&root, ip("local.yml"), cx)
+    }));
+    wait_real(cx, |cx| tool_calls(cx, &l.model) == 2);
+    assert!(l.model.update(cx, |m, cx| m.cancel_call(cx)));
+    assert!(matches!(
+        l.model.read_with(cx, |m, _| m.last_call().cloned()),
+        Some(McpCallOutcome::Cancelled { .. })
+    ));
+    assert_eq!(pid_now(cx, &l), before, "the same server process answers");
+    assert_eq!(std::fs::read_to_string(l.marker()).unwrap(), before);
 }

@@ -3,10 +3,11 @@
 use crate::mcp_connect::{Live, connect, live, phase, wait_open};
 use crate::support::*;
 
-use apinata_app::mcp_model::{McpCallOutcome, McpPhase, McpSubject};
+use apinata_app::mcp_model::{McpCallOutcome, McpModel, McpPhase, McpSubject};
 use apinata_app::mcp_result::ResultBlock;
 use apinata_core::McpEventKind;
 use gpui_kit::TestAppContext;
+use std::sync::atomic::Ordering;
 
 fn start(cx: &mut TestAppContext, l: &Live, tool: &str, args: &str) -> bool {
     let root = l.root.clone();
@@ -199,4 +200,76 @@ fn a_call_outcome_masks_a_target_secret_the_tool_echoes(cx: &mut TestAppContext)
         }
         other => panic!("{other:?}"),
     }
+}
+
+// The fixture item with a call timeout past the slow tool's 30 s wait, so only a cancel ends it.
+fn opened_patient(cx: &mut TestAppContext) -> Live {
+    use gpui_kit::AppContext as _;
+    http_ready(cx);
+    let server = mcp_served(cx);
+    let item = mcp_item(&server.url).replace("callTimeout: 2000", "callTimeout: 60000");
+    let col = write_tree(&[("opencollection.yml", ROOT), ("tools.yml", &item)]);
+    let (state, ws, root) = open_dir(cx, &col);
+    let model = cx.new(|_| McpModel::new(ws.clone()));
+    let l = Live {
+        _server: server,
+        _col: col,
+        _state: state,
+        _ws: ws,
+        root,
+        model,
+    };
+    connect(cx, &l);
+    wait_open(cx, &l);
+    l
+}
+
+#[gpui_kit::test]
+fn a_cancelled_call_keeps_the_session_and_the_next_one_runs(cx: &mut TestAppContext) {
+    let l = opened_patient(cx);
+    assert!(start(cx, &l, "slow", ""), "a call starts");
+    wait_real(cx, |cx| tool_calls(cx, &l) == 1);
+    assert!(l.model.update(cx, |m, cx| m.cancel_call(cx)));
+    l.model.read_with(cx, |m, _| {
+        assert!(!m.is_calling());
+        assert_eq!(
+            m.last_call(),
+            Some(&McpCallOutcome::Cancelled {
+                subject: McpSubject::Tool("slow".into())
+            })
+        );
+        assert!(m.last_checks().is_none());
+    });
+    assert_eq!(phase(cx, &l.model), McpPhase::Open);
+    wait_real(cx, |_| l._server.seen.cancelled.load(Ordering::SeqCst));
+    let cancelled = McpEventKind::Sent {
+        method: Some("notifications/cancelled".into()),
+    };
+    wait_real(cx, |cx| {
+        l.model
+            .read_with(cx, |m, _| m.log().events().any(|e| e.kind == cancelled))
+    });
+    assert!(matches!(
+        call(cx, &l, "add", "{\"a\": 2, \"b\": 2}"),
+        McpCallOutcome::Done { .. }
+    ));
+}
+
+#[gpui_kit::test]
+fn cancel_does_nothing_without_a_call_in_flight(cx: &mut TestAppContext) {
+    let l = opened(cx);
+    assert!(
+        !l.model.update(cx, |m, cx| m.cancel_call(cx)),
+        "nothing runs yet"
+    );
+    let done = call(cx, &l, "add", "{\"a\": 1, \"b\": 1}");
+    assert!(
+        !l.model.update(cx, |m, cx| m.cancel_call(cx)),
+        "the call already answered"
+    );
+    assert_eq!(
+        l.model.read_with(cx, |m, _| m.last_call().cloned()),
+        Some(done)
+    );
+    assert_eq!(phase(cx, &l.model), McpPhase::Open);
 }

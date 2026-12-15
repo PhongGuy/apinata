@@ -28,7 +28,7 @@ impl ServerHandler for Fixture {
     ) -> Result<ListToolsResult, ErrorData> {
         let empty = Arc::new(serde_json::Map::new());
         Ok(ListToolsResult::with_all_items(
-            ["pid", "add", "fail"]
+            ["pid", "add", "fail", "slow"]
                 .map(|name| Tool::new(name, name, Arc::clone(&empty)))
                 .to_vec(),
         ))
@@ -37,7 +37,7 @@ impl ServerHandler for Fixture {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         match request.name.as_ref() {
             "pid" => Ok(CallToolResponse::Complete(CallToolResult::success(vec![
@@ -54,6 +54,16 @@ impl ServerHandler for Fixture {
             "fail" => Ok(CallToolResponse::Complete(CallToolResult::error(vec![
                 ContentBlock::text("it broke"),
             ]))),
+            // Holds the call until the client cancels it or 30 s pass.
+            "slow" => {
+                tokio::select! {
+                    () = context.ct.cancelled() => {}
+                    () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                }
+                Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+                    ContentBlock::text("done"),
+                ])))
+            }
             other => Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
         }
     }

@@ -104,6 +104,11 @@ pub enum McpCallOutcome {
         /// Why, masked.
         message: String,
     },
+    /// Cancelled before it answered; the session stays open.
+    Cancelled {
+        /// What was asked for.
+        subject: McpSubject,
+    },
 }
 
 /// Why a connect attempt failed, with the URL it tried once one was resolved, and a short
@@ -558,6 +563,20 @@ impl McpModel {
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, None, cx));
         });
         self.calling = Some((busy, task));
+        cx.notify();
+        true
+    }
+
+    /// Drops the request in flight, which cancels it on the server, and records it as
+    /// Cancelled with no checks; false, doing nothing, when no request is in flight.
+    pub fn cancel_call(&mut self, cx: &mut Context<Self>) -> bool {
+        // Dropping the task, never detaching it, is what aborts the request and sends the cancel.
+        let Some((subject, task)) = self.calling.take() else {
+            return false;
+        };
+        drop(task);
+        self.last_call = Some(McpCallOutcome::Cancelled { subject });
+        self.last_checks = None;
         cx.notify();
         true
     }
