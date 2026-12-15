@@ -16,6 +16,7 @@ use apinata_core::{
 };
 
 use crate::import::secret_store;
+use crate::interrupt::Interrupt;
 use crate::mcp_call_out::{Printer, Step};
 use crate::{
     EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE, EnvVar, NetworkArgs, ScriptArgs, network, out,
@@ -202,8 +203,7 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     let executor = Arc::new(executor);
-    let cancel = CancelHandle::new();
-    let heard = watch_interrupt(cancel.clone()).map_err(usage)?;
+    let interrupt = Interrupt::install().map_err(usage)?;
     let judge = Judge {
         item,
         file,
@@ -213,16 +213,12 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
             .execution_mode(ExecutionMode::Cli)
             .scripts(scripts),
         hidden: target_hidden,
-        cancel,
+        cancel: interrupt.cancel_handle(),
     };
     Ok(runtime.block_on(async {
         // Ctrl+C is watched from before connecting, so an interrupt at any stage drops the
         // session and ends with 130. A watcher that died without hearing one never fires.
-        let interrupted = async {
-            if heard.await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
+        let interrupted = interrupt.wait();
         tokio::pin!(interrupted);
         let connected = tokio::select! {
             biased;
@@ -249,39 +245,6 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         };
         code
     }))
-}
-
-/// Watches Ctrl+C on its own thread, since a check's script can hold the run's only thread:
-/// the first interrupt fires the returned receiver, then cancels `cancel` so a running script
-/// stops. Returns once the handler is installed, so an early interrupt is not lost.
-fn watch_interrupt(cancel: CancelHandle) -> anyhow::Result<tokio::sync::oneshot::Receiver<()>> {
-    let (fire, heard) = tokio::sync::oneshot::channel();
-    let (ready, installed) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        runtime.block_on(async move {
-            #[cfg(unix)]
-            let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
-            #[cfg(windows)]
-            let signal = tokio::signal::windows::ctrl_c();
-            let Ok(mut signal) = signal else {
-                return;
-            };
-            let _ = ready.send(());
-            signal.recv().await;
-            let _ = fire.send(());
-            cancel.cancel();
-        });
-    });
-    installed
-        .recv()
-        .map_err(|_| anyhow!("cannot watch for Ctrl+C"))?;
-    Ok(heard)
 }
 
 /// The interrupt's last stderr line and exit code.

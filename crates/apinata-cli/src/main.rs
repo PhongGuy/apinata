@@ -24,6 +24,7 @@ mod har_cmd;
 mod hosts_cmd;
 mod import;
 mod init_cmd;
+mod interrupt;
 mod item_cmd;
 mod item_request;
 mod load_cmd;
