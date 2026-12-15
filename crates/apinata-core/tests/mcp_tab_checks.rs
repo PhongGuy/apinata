@@ -230,13 +230,52 @@ async fn set_var_reaches_the_contexts_runtime_variables() {
 }
 
 #[tokio::test]
-async fn with_scripts_off_assertions_still_run_and_no_test_is_recorded() {
-    let top = format!("{}{FIVE}", scripts(&[("tests", "test('t', () => {})")]));
+async fn with_scripts_off_assertions_still_run_and_the_tests_script_is_skipped() {
+    let top = format!(
+        "{}{FIVE}",
+        scripts(&[
+            ("after-response", "bru.setVar('ran', '1')"),
+            ("tests", "test('t', () => {})"),
+        ])
+    );
     let item = mcp(&top, ContextOptions::new());
     let r = check(&item, answered(&item, Some(0)), RunOptions::new()).await;
     assert_eq!(verdicts(&r), ["pass"]);
-    assert!(r.tests.is_empty(), "{:?}", tests(&r));
+    assert_eq!(
+        tests(&r),
+        ["tests this request's tests: skipped scripts are off"]
+    );
     assert_eq!(r.outcome, Outcome::Passed);
+    assert!(
+        !r.is_unverified(),
+        "the passing assertion still verifies it"
+    );
+}
+
+#[tokio::test]
+async fn with_scripts_off_a_call_whose_only_check_is_a_tests_script_is_unverified() {
+    let item = mcp(
+        &scripts(&[("tests", "test('t', () => {})")]),
+        ContextOptions::new(),
+    );
+    let r = check(&item, answered(&item, Some(0)), RunOptions::new()).await;
+    assert_eq!(
+        tests(&r),
+        ["tests this request's tests: skipped scripts are off"]
+    );
+    assert_eq!(r.outcome, Outcome::Passed);
+    assert!(r.is_unverified() && !r.has_no_checks());
+}
+
+#[tokio::test]
+async fn with_scripts_off_an_after_call_script_alone_records_nothing() {
+    let item = mcp(
+        &scripts(&[("after-response", "bru.setVar('ran', '1')")]),
+        ContextOptions::new(),
+    );
+    let r = check(&item, answered(&item, Some(0)), RunOptions::new()).await;
+    assert!(r.tests.is_empty(), "{:?}", tests(&r));
+    assert!(r.has_no_checks());
 }
 
 #[tokio::test]

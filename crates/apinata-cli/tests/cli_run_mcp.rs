@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use predicates::str::contains;
+use serde_json::json;
 
 use crate::common::mcp_peer::{
     MARKER, collection, http_block, http_peer, item, item_named, stdio_block,
@@ -288,4 +289,20 @@ fn allow_stdio_prints_the_command_line_the_before_connect_script_left() {
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(stderr.matches("  env EXTRA=after").count(), 1, "{stderr}");
     assert!(!stderr.contains("{{extra}}"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_scripts_reports_a_calls_tests_script_as_skipped() {
+    let url = http_peer().await;
+    let top = "runtime:\n  scripts:\n    - type: tests\n      code: \"test('good', () => {})\"\n";
+    let dir = collection(&item(&http_block(&url), &[SUM], top));
+    let (code, report) = run_json(dir.path(), &["--no-scripts"]);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(
+        report["results"][0]["tests"],
+        json!([{"phase": "tests", "name": "this request's tests", "status": "skipped", "message": "scripts are off"}]),
+        "{report}"
+    );
+    assert_eq!(report["summary"]["skipped_tests"], 1, "{report}");
+    assert_eq!(report["summary"]["unverified"], 1, "{report}");
 }

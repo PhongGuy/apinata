@@ -41,7 +41,7 @@ use crate::script::mcp_call::{McpCallRecord, McpCallView};
 use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
-    ScriptPhase, TestOutcome,
+    ScriptPhase, TestOutcome, scripts_off_tests,
 };
 use crate::secret_names::log_values;
 use crate::session_log::{ConsoleLine, HoldGuard, Logged, Redactor, SendHold, SendSource};
@@ -2632,6 +2632,8 @@ async fn judge_call(judge: McpJudge<'_>, result: &mut RequestResult, record: &mu
         result,
         record,
         state.as_ref(),
+        request,
+        ctx,
         answer.is_error,
         opts,
         cancel,
@@ -2840,10 +2842,14 @@ fn merge_after_close(row: &mut RequestResult, mut record: Record) {
 
 /// Runs a returned call's after-response and tests phases, both able to read its assertions,
 /// and decides the row by them and `is_error`; a cancel during a phase cancels the row instead.
+/// With scripts off (no `state`) the tests `request` would run are recorded as skipped.
+#[allow(clippy::too_many_arguments)]
 async fn mcp_phases(
     result: &mut RequestResult,
     record: &mut Record,
     state: Option<&Arc<HostState>>,
+    request: &RequestFile,
+    ctx: &VarContext,
     is_error: bool,
     opts: &RunOptions,
     cancel: &CancelHandle,
@@ -2860,6 +2866,8 @@ async fn mcp_phases(
         if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
             return cancelled(result);
         }
+    } else {
+        record.tests.extend(scripts_off_tests(request, ctx));
     }
     result.outcome = mcp_checks::decide(is_error, &result.assertions, &record.tests);
 }
@@ -3149,6 +3157,9 @@ async fn call_grpc(
             if let PhaseEnd::Cancelled = record.run(state, phase, &opts.scripts, cancel).await {
                 return cancelled(result);
             }
+        } else {
+            // Scripts off: list the tests script as skipped so the row does not read as unchecked.
+            record.tests.extend(scripts_off_tests(request, ctx));
         }
         result.outcome = decide(code != 0, &result.assertions, &record.tests);
     } else {
@@ -3915,10 +3926,7 @@ async fn exchange(
             }
         }
         None => {
-            record.tests = segments(request, ctx, ScriptPhase::Tests)
-                .into_iter()
-                .map(|s| TestOutcome::skipped(ScriptPhase::Tests, s.name(), "scripts are off"))
-                .collect();
+            record.tests = scripts_off_tests(request, ctx);
         }
     }
     // Assertions read the body a post-response script set; the result keeps the original.

@@ -539,3 +539,21 @@ async fn run_folder_on_one_mcp_file_reports_its_tests_and_masks_secrets() {
     assert_eq!(row["mcp"]["title"], "who", "{row}");
     assert!(!r.to_string().contains(SECRET), "{r}");
 }
+
+#[tokio::test]
+async fn skip_scripts_lists_an_mcp_calls_tests_script_as_skipped() {
+    let s = mcp_server(McpScript::default()).await;
+    let top = "runtime:\n  scripts:\n    - type: tests\n      code: \"test('t', () => {})\"\n";
+    let m = mcp_item("m", 1, &s.url, "", &[SUM], top);
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    let r = server
+        .ok("run_folder", json!({"path": "", "skip_scripts": true}))
+        .await;
+    let row = &rows(&r)[0];
+    assert_eq!(row["outcome"], "passed", "{r}");
+    assert_eq!(row["tests"].as_array().map(Vec::len), Some(1), "{row}");
+    assert_eq!(row["tests"][0]["name"], "this request's tests", "{row}");
+    assert_eq!(row["tests"][0]["status"], "skipped", "{row}");
+    assert_eq!(row["tests"][0]["message"], "scripts are off", "{row}");
+    assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
+}
