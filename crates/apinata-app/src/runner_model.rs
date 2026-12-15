@@ -1133,6 +1133,7 @@ impl RunnerModel {
                 root: root.clone(),
                 trust,
                 cancel: cancel.clone(),
+                declined: Mutex::default(),
             };
             let _ = this.update(cx, |m, cx| {
                 m.waiting = false;
@@ -1578,6 +1579,8 @@ pub struct MidAsks {
     pub trust: Option<PathBuf>,
     /// The run's own handle, the one `RunnerModel::cancel` cancels.
     pub cancel: CancelHandle,
+    /// Lines refused during this run; asked again, they are refused without a dialog.
+    pub declined: Mutex<Vec<LaunchConsent>>,
 }
 
 /// Answers each question until the channel closes: `None` without opening when `cancel` is
@@ -1608,6 +1611,26 @@ async fn answer_mid_ask(
     if job.cancel.is_cancelled() {
         return None;
     }
+    // A line already declined or approved this run answers without a dialog.
+    let known = LaunchConsent::for_collection(&job.root, target);
+    if let Some(line) = &known {
+        if job
+            .declined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(line)
+        {
+            return None;
+        }
+        if job
+            .approved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(line)
+        {
+            return known;
+        }
+    }
     let window = job.window?;
     let ask = mid_run_ask(job.trust.is_some());
     let question = ask.clone();
@@ -1627,6 +1650,10 @@ async fn answer_mid_ask(
     let _ = this.update(cx, |m, _| m.asking = None);
     let picked = index.map_or(LaunchAnswer::Cancel, |i| mid_answer_of(&ask, i));
     if picked == LaunchAnswer::Cancel || job.cancel.is_cancelled() {
+        // Only a real pick of Don't start it is remembered; a withdrawn question is not.
+        if index.is_some() && !job.cancel.is_cancelled() {
+            job.decline(known);
+        }
         return None;
     }
     if let (LaunchAnswer::Always, Some(path)) = (picked, &job.trust) {
@@ -1646,6 +1673,15 @@ async fn answer_mid_ask(
 }
 
 impl MidAsks {
+    // A no joins the run's declined set once, so later iterations are refused silently.
+    fn decline(&self, line: Option<LaunchConsent>) {
+        let Some(line) = line else { return };
+        let mut set = self.declined.lock().unwrap_or_else(PoisonError::into_inner);
+        if !set.contains(&line) {
+            set.push(line);
+        }
+    }
+
     // A yes joins the run's approved set, so later connects of the same line do not ask.
     fn approve(&self, consent: LaunchConsent) -> LaunchConsent {
         let mut set = self.approved.lock().unwrap_or_else(PoisonError::into_inner);

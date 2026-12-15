@@ -217,17 +217,19 @@ pub fn launch_notes(launches: &Launches) -> Vec<String> {
     match launches.unresolved.len() {
         0 => {}
         1 => notes.push(
-            "1 request builds its command line during the run and is not listed. It runs only \
-             if its command line was allowed with Always."
+            "1 request builds its command line during the run, so it is not listed. The run \
+             asks about it then."
                 .to_owned(),
         ),
         n => notes.push(format!(
-            "{n} requests build their command lines during the run and are not listed. They \
-             run only if their command lines were allowed with Always."
+            "{n} requests build their command lines during the run, so they are not listed. \
+             The run asks about them then."
         )),
     }
     if launches.more {
-        notes.push("More command lines are not shown, so they cannot be allowed here.".to_owned());
+        notes.push(
+            "More command lines are not shown. The run asks about them during the run.".to_owned(),
+        );
     }
     notes
 }
@@ -338,9 +340,9 @@ pub const MID_ONCE: &str = "run-mid-once";
 pub const MID_DENY: &str = "run-mid-deny";
 
 /// The mid-run question's explanation under its title.
-pub const MID_DETAIL: &str = "This request's before-connect script built this command line. \
-    It starts on your computer with your user's access. Approve it only if you trust where \
-    this collection came from.";
+pub const MID_DETAIL: &str = "This command line was built during the run, so the question \
+    before the run could not show it. It starts on your computer with your user's access. \
+    Approve it only if you trust where this collection came from.";
 
 /// The mid-run question. Always is offered only when `always`; Don't start it is last,
 /// default and cancel.
