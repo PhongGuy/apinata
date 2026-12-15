@@ -2,7 +2,7 @@
 
 use crate::support::*;
 
-use apinata_app::mcp_model::{McpModel, McpPhase};
+use apinata_app::mcp_model::{McpCallOutcome, McpModel, McpPhase, STOP_GRACE};
 use apinata_app::request_editor::{CancelRequest, LIVE_KEY_CONTEXT, RequestEditor, Section};
 use apinata_app::shortcuts::HOST_OS;
 use apinata_app::tab_area::{SendActive, StopActive, TabArea};
@@ -12,6 +12,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, AsKeystroke as _, Context, Entity, KeyContext,
     TestAppContext, Window,
 };
+use std::time::Duration;
 use tempfile::TempDir;
 
 fn setup(cx: &mut TestAppContext) -> (mcp_fixture::McpServer, TempDir, Started, TabId) {
@@ -91,6 +92,13 @@ fn ctrl_enter_connects_then_calls_and_stop_disconnects(cx: &mut TestAppContext) 
     wait_real(cx, |cx| {
         m.read_with(cx, |m, _| m.last_call().is_some() && !m.is_calling())
     });
+    act(cx, &s, |a, w, cx| a.stop_active(&StopActive, w, cx));
+    assert_eq!(
+        phase(cx, &m),
+        McpPhase::Open,
+        "a Stop just after the call answered does nothing"
+    );
+    past_grace(cx);
     act(cx, &s, |a, w, cx| a.stop_active(&StopActive, w, cx));
     wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
 }
@@ -271,4 +279,104 @@ fn cancel_from_the_after_call_editor_still_disconnects(cx: &mut TestAppContext) 
     })
     .unwrap();
     wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}
+
+fn open_session(cx: &mut TestAppContext, s: &Started, m: &Entity<McpModel>) {
+    click(cx, s.win, "mcp-connect");
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| {
+            *m.phase() == McpPhase::Open && !m.tools().is_empty()
+        })
+    });
+}
+
+fn start_slow(cx: &mut TestAppContext, s: &Started, m: &Entity<McpModel>) {
+    let root = s.root.clone();
+    let started = m.update(cx, |m, cx| {
+        m.select_tool("slow", cx);
+        m.call(&root, ip("tools.yml"), cx)
+    });
+    assert!(started, "the slow call starts");
+}
+
+fn cancelled(cx: &mut TestAppContext, m: &Entity<McpModel>) -> bool {
+    m.read_with(cx, |m, _| {
+        !m.is_calling() && matches!(m.last_call(), Some(McpCallOutcome::Cancelled { .. }))
+    })
+}
+
+// Moves the test clock past the grace window; real time never moves it.
+fn past_grace(cx: &mut TestAppContext) {
+    cx.executor()
+        .advance_clock(STOP_GRACE + Duration::from_millis(1));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn stop_cancels_a_call_before_it_disconnects(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    open_session(cx, &s, &m);
+    start_slow(cx, &s, &m);
+    act(cx, &s, |a, w, cx| a.stop_active(&StopActive, w, cx));
+    assert!(cancelled(cx, &m), "the first Stop cancels the call");
+    assert_eq!(phase(cx, &m), McpPhase::Open);
+    act(cx, &s, |a, w, cx| a.stop_active(&StopActive, w, cx));
+    assert_eq!(
+        phase(cx, &m),
+        McpPhase::Open,
+        "a Stop inside the grace does nothing"
+    );
+    past_grace(cx);
+    act(cx, &s, |a, w, cx| a.stop_active(&StopActive, w, cx));
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}
+
+#[gpui_kit::test]
+fn escape_cancels_a_call_before_it_disconnects(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    open_session(cx, &s, &m);
+    start_slow(cx, &s, &m);
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cancelled(cx, &m), "the first Escape cancels the call");
+    assert_eq!(phase(cx, &m), McpPhase::Open);
+    past_grace(cx);
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("escape", cx)
+    })
+    .unwrap();
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+}
+
+#[gpui_kit::test]
+fn escape_in_the_after_call_editor_keeps_the_call(cx: &mut TestAppContext) {
+    let (_server, _col, s, m) = open_in_after_call(cx);
+    start_slow(cx, &s, &m);
+    cx.update_window(s.win, |_, w, cx| w.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        m.read_with(cx, |m, _| m.is_calling()),
+        "the editor keeps its Escape"
+    );
+}
+
+#[gpui_kit::test]
+fn the_disconnect_button_ends_the_session_even_mid_call(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    open_session(cx, &s, &m);
+    start_slow(cx, &s, &m);
+    click(cx, s.win, "mcp-disconnect");
+    wait_real(cx, |cx| phase(cx, &m) == McpPhase::Closed);
+    assert!(!cancelled(cx, &m), "the button disconnects, not cancels");
 }

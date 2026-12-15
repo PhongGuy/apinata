@@ -1371,8 +1371,7 @@ impl RequestEditor {
             return true;
         }
         if self.mcp_model.read(cx).is_live() {
-            self.mcp_model.update(cx, |m, cx| m.disconnect(cx));
-            return true;
+            return self.mcp_model.update(cx, |m, cx| m.stop(cx));
         }
         if self.grpc_call.read(cx).is_live() {
             self.grpc_call.update(cx, |m, cx| m.cancel(cx));
@@ -4722,13 +4721,22 @@ impl RequestEditor {
         self.carry_focus(window, cx);
         let button = if self.session_shown.0 {
             let (id, label) = stop;
-            Button::new(id)
-                .solid_ring(cx)
-                .label(label)
-                .tooltip_with_action(label, &CancelRequest, Some(self.key_context_now(cx)))
-                .on_click(cx.listener(|this, _, _, cx| {
+            let mcp = self.kind(cx) == RequestKind::Mcp;
+            let button = Button::new(id).solid_ring(cx).label(label);
+            // Escape cancels an MCP call in flight, so the tooltip names no key then.
+            let button = if mcp && self.mcp_model.read(cx).is_calling() {
+                button.tooltip(label)
+            } else {
+                button.tooltip_with_action(label, &CancelRequest, Some(self.key_context_now(cx)))
+            };
+            // The MCP Disconnect button always disconnects; only Stop and Escape cancel first.
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                if mcp {
+                    this.mcp_model.update(cx, |m, cx| m.disconnect(cx));
+                } else {
                     this.cancel_running(cx);
-                }))
+                }
+            }))
         } else {
             let (id, label) = start;
             Button::new(id)

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use apinata_core::{
     CancelHandle, ExecutionMode, Executor, ItemPath, LaunchConsent, McpAnswered, McpBatch,
@@ -158,6 +158,9 @@ pub struct McpChecks {
     pub had_scripts: bool,
 }
 
+/// How long after a request ends a Stop or Escape with none in flight does nothing.
+pub const STOP_GRACE: Duration = Duration::from_secs(1);
+
 /// One tab's session and its log. Dropping the model drops its session.
 pub struct McpModel {
     workspace: Entity<Workspace>,
@@ -185,6 +188,8 @@ pub struct McpModel {
     prompt_drafts: HashMap<(String, String), String>,
     /// The request in flight and what it is about, so only its own button reads as busy.
     calling: Option<(McpSubject, Task<()>)>,
+    /// The grace timer after a request ends, while Stop and Escape do nothing.
+    settling: Option<Task<()>>,
     last_call: Option<McpCallOutcome>,
     /// The last call's checks, replaced and cleared together with `last_call`.
     last_checks: Option<McpChecks>,
@@ -222,6 +227,7 @@ impl McpModel {
             drafts: HashMap::new(),
             prompt_drafts: HashMap::new(),
             calling: None,
+            settling: None,
             last_call: None,
             last_checks: None,
             asking: None,
@@ -577,8 +583,35 @@ impl McpModel {
         drop(task);
         self.last_call = Some(McpCallOutcome::Cancelled { subject });
         self.last_checks = None;
+        self.settle(cx);
         cx.notify();
         true
+    }
+
+    /// What Stop and Escape do: cancel the request in flight; else nothing within
+    /// `STOP_GRACE` of the last one ending; else disconnect a live session. False only when
+    /// the session is not live and nothing runs.
+    pub fn stop(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_call(cx) {
+            return true;
+        }
+        // A press aimed at a call that just answered must not end the session instead.
+        if self.settling.is_some() && self.is_live() {
+            return true;
+        }
+        if self.is_live() {
+            self.disconnect(cx);
+            return true;
+        }
+        false
+    }
+
+    // Starts the grace window, on the GPUI clock so tests can move past it.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.settling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STOP_GRACE).await;
+            let _ = this.update(cx, |m, _| m.settling = None);
+        }));
     }
 
     /// Records a call's outcome and checks unless the attempt it ran on has since been replaced.
@@ -596,6 +629,7 @@ impl McpModel {
         if let Some((_, task)) = self.calling.take() {
             task.detach();
         }
+        self.settle(cx);
         self.last_call = Some(outcome);
         self.last_checks = checks;
         // An after-call script may have changed cookies through `bru.sendRequest`.
@@ -614,6 +648,7 @@ impl McpModel {
         self.session = None;
         self.pump = None;
         self.calling = None;
+        self.settling = None;
         self.tools.clear();
         self.tools_error = None;
         self.listing.clear();
@@ -674,6 +709,7 @@ impl McpModel {
                 self.connecting = None;
                 self.pump = None;
                 self.calling = None;
+                self.settling = None;
                 self.session = None;
                 self.attempt += 1;
                 self.phase = McpPhase::Idle;
@@ -681,6 +717,7 @@ impl McpModel {
             }
             McpPhase::Open => {
                 self.calling = None;
+                self.settling = None;
                 self.abandon_lists();
                 self.phase = McpPhase::Closing;
                 if let Some(session) = self.session.clone() {
