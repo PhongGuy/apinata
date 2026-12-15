@@ -3,8 +3,8 @@
 use crate::support::*;
 
 use apinata_app::mcp_launch::{
-    ALWAYS, CANCEL, CODE_WARNING, LaunchAnswer, LaunchRow, ONCE, answer_of, approved, launch_ask,
-    launch_rows, launch_text, remember, warned,
+    ALWAYS, CANCEL, CODE_WARNING, LaunchAnswer, LaunchRow, ONCE, SUMMARY_MANY, SUMMARY_ONE,
+    answer_of, approved, launch_ask, launch_rows, launch_text, remember, warned, warning_summary,
 };
 use apinata_core::{ContextOptions, McpTarget};
 use std::path::Path;
@@ -202,4 +202,126 @@ fn a_warned_question_styles_its_allows_as_danger_and_keeps_dont_run_default() {
         assert!(!ask.choices[last].danger);
         assert!(ask.choices[..last].iter().all(|c| c.danger));
     }
+}
+
+fn warned_env(name: &str) -> LaunchRow {
+    let mut row = LaunchRow::new(&format!("Env {name}"), "****", Some("secret"));
+    row.warning = Some(CODE_WARNING.to_owned());
+    row
+}
+
+fn summary_of(rows: &[LaunchRow]) -> Option<String> {
+    warning_summary(&rows.iter().collect::<Vec<_>>())
+}
+
+#[test]
+fn no_warning_gives_no_summary() {
+    assert_eq!(summary_of(&[]), None);
+    assert_eq!(
+        summary_of(&[
+            LaunchRow::new("Program", "node", None),
+            LaunchRow::new("Env PATH", "/bin", None),
+        ]),
+        None
+    );
+}
+
+#[test]
+fn one_warned_name_reads_in_the_singular() {
+    assert_eq!(SUMMARY_ONE, "A hidden value makes the program load code: ");
+    let rows = [
+        LaunchRow::new("Program", "node", None),
+        warned_env("LD_PRELOAD"),
+    ];
+    assert_eq!(
+        summary_of(&rows).as_deref(),
+        Some("A hidden value makes the program load code: LD_PRELOAD")
+    );
+}
+
+#[test]
+fn two_warned_names_read_in_the_plural_in_row_order() {
+    assert_eq!(SUMMARY_MANY, "Hidden values make the program load code: ");
+    let rows = [
+        warned_env("LD_PRELOAD"),
+        warned_env("DYLD_INSERT_LIBRARIES"),
+    ];
+    assert_eq!(
+        summary_of(&rows).as_deref(),
+        Some("Hidden values make the program load code: LD_PRELOAD, DYLD_INSERT_LIBRARIES")
+    );
+}
+
+#[test]
+fn a_name_in_two_groups_is_named_once() {
+    let a = [warned_env("LD_PRELOAD")];
+    let b = [warned_env("LD_PRELOAD"), warned_env("BASH_ENV")];
+    let all: Vec<&LaunchRow> = a.iter().chain(b.iter()).collect();
+    assert_eq!(
+        warning_summary(&all).as_deref(),
+        Some("Hidden values make the program load code: LD_PRELOAD, BASH_ENV")
+    );
+    let twice: Vec<&LaunchRow> = a.iter().chain(a.iter()).collect();
+    assert_eq!(
+        warning_summary(&twice).as_deref(),
+        Some("A hidden value makes the program load code: LD_PRELOAD")
+    );
+}
+
+#[test]
+fn a_long_name_is_cut_to_forty_chars() {
+    let long = format!("LD_{}", "X".repeat(197));
+    let cut: String = long.chars().take(40).collect();
+    assert_eq!(
+        summary_of(&[warned_env(&long)]),
+        Some(format!("{SUMMARY_ONE}{cut}…"))
+    );
+    let wide = format!("LD_{}", "é".repeat(60));
+    let cut: String = wide.chars().take(40).collect();
+    assert_eq!(
+        summary_of(&[warned_env(&wide)]),
+        Some(format!("{SUMMARY_ONE}{cut}…"))
+    );
+    let exact = format!("LD_{}", "Y".repeat(37));
+    assert_eq!(
+        summary_of(&[warned_env(&exact)]),
+        Some(format!("{SUMMARY_ONE}{exact}"))
+    );
+}
+
+#[test]
+fn past_three_names_the_rest_are_counted() {
+    let three = ["LD_A", "LD_B", "LD_C"].map(warned_env);
+    assert_eq!(
+        summary_of(&three),
+        Some(format!("{SUMMARY_MANY}LD_A, LD_B, LD_C"))
+    );
+    let five = ["LD_A", "LD_B", "LD_C", "LD_D", "LD_E"].map(warned_env);
+    assert_eq!(
+        summary_of(&five),
+        Some(format!("{SUMMARY_MANY}LD_A, LD_B, LD_C, and 2 more"))
+    );
+}
+
+#[test]
+fn a_warned_row_without_the_env_prefix_is_named_by_its_label() {
+    let mut row = LaunchRow::new("Program", "node", None);
+    row.warning = Some(CODE_WARNING.to_owned());
+    assert_eq!(summary_of(&[row]), Some(format!("{SUMMARY_ONE}Program")));
+}
+
+#[test]
+fn the_summary_never_shows_a_secret_value() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-1478");
+    let (_dir, t) = target(
+        &[
+            ("LD_PRELOAD", "/nonexistent/{{tok}}.so"),
+            ("API_TOKEN", "{{tok}}"),
+        ],
+        options,
+    );
+    let rows = launch_rows(t.launch().expect("stdio"));
+    let summary = summary_of(&rows).expect("warned");
+    assert_eq!(summary, format!("{SUMMARY_ONE}LD_PRELOAD"));
+    assert!(!summary.contains("s3cr3t-1478"));
 }
