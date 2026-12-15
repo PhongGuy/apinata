@@ -582,7 +582,7 @@ the command never exits with that code.
 
 One more code exists. `130` is a `git clone`, `git branches --fetch`,
 `git pull` or `git push` stopped with Ctrl+C, a `team sign-in` stopped with
-Ctrl+C, a `ws`, `grpc` or `mcp-call` stopped with Ctrl+C, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
+Ctrl+C, a `ws`, `grpc` or `mcp-call` stopped with Ctrl+C, a `run` with a local MCP server stopped with Ctrl+C or SIGTERM, and a `run --watch` stopped with Ctrl+C before any run finished. A usage error from the argument parser (an unknown flag, a missing
 value) exits 3 for every command, not clap's usual 2. `--help` and `--version`
 exit 0.
 
@@ -623,7 +623,7 @@ apinata run ./my-api/users --format json --bail
 apinata run ./my-api/users/get-user.yml --env local
 ```
 
-`--watch` runs once, then reruns with the same options whenever a collection file changes, until Ctrl+C. A run in flight always finishes, edits made meanwhile cause one rerun, and report files are overwritten each time. Ctrl+C exits with the last finished run's code, or 130 if none finished. It cannot be combined with `--format json`.
+`--watch` runs once, then reruns with the same options whenever a collection file changes, until Ctrl+C. A file change never interrupts a run in flight: edits made meanwhile cause one rerun, and report files are overwritten each time. Ctrl+C stops a run in flight at once, even one whose script is busy, prints its partial report, and exits with the last finished run's code, or 130 if none finished. It cannot be combined with `--format json`.
 
 ```sh
 apinata run ./my-api --env local --watch

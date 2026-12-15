@@ -23,8 +23,7 @@ fn send(child: &Reaped, signal: &str) {
 }
 
 /// A tests script that never yields, so only a cancel ends it before its timeout.
-pub(crate) const BUSY: &str =
-    "runtime:\n  scripts:\n    - type: tests\n      code: \"for (;;) {}\"\n";
+const BUSY: &str = "runtime:\n  scripts:\n    - type: tests\n      code: \"for (;;) {}\"\n";
 
 fn exited_within(child: &mut Reaped, within: Duration) -> ExitStatus {
     let deadline = Instant::now() + within;
