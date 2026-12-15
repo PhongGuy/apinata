@@ -63,7 +63,15 @@ pub struct LaunchGroup {
 struct Group {
     heading: Option<SharedString>,
     note: Option<SharedString>,
-    rows: Vec<(SharedString, SharedString, Option<SharedString>)>,
+    rows: Vec<Row>,
+}
+
+/// A row as the builder draws it.
+struct Row {
+    label: SharedString,
+    value: SharedString,
+    note: Option<SharedString>,
+    warning: Option<SharedString>,
 }
 
 fn group(heading: Option<String>, note: Option<String>, rows: Vec<LaunchRow>) -> Group {
@@ -72,7 +80,12 @@ fn group(heading: Option<String>, note: Option<String>, rows: Vec<LaunchRow>) ->
         note: note.map(Into::into),
         rows: rows
             .into_iter()
-            .map(|r| (r.label.into(), r.value.into(), r.note.map(Into::into)))
+            .map(|r| Row {
+                label: r.label.into(),
+                value: r.value.into(),
+                note: r.note.map(Into::into),
+                warning: r.warning.map(Into::into),
+            })
             .collect(),
     }
 }
@@ -179,6 +192,7 @@ fn build(
                 .collect();
             let last = buttons.pop();
             let muted = cx.theme().muted_foreground;
+            let warning = cx.theme().warning;
             let mono = cx.theme().mono_font_family.clone();
             let border = cx.theme().border;
             // Each part reads as its label, then its value whole in a wrapping code block,
@@ -190,7 +204,15 @@ fn build(
                     let start = first_row;
                     first_row += g.rows.len();
                     let rows = v_flex().gap_3().children(g.rows.iter().enumerate().map(
-                        |(ix, (label, value, note))| {
+                        |(
+                            ix,
+                            Row {
+                                label,
+                                value,
+                                note,
+                                warning: alert,
+                            },
+                        )| {
                             let ix = start + ix;
                             v_flex()
                                 .gap_1()
@@ -224,6 +246,17 @@ fn build(
                                             .text_size(crate::style::TEXT_SMALL)
                                             .text_color(muted)
                                             .child(note),
+                                    )
+                                })
+                                .when_some(alert.clone(), |el, alert| {
+                                    el.child(
+                                        div()
+                                            .id(("mcp-launch-warning", ix))
+                                            .test_support()
+                                            .aria_label(alert.clone())
+                                            .text_size(crate::style::TEXT_SMALL)
+                                            .text_color(warning)
+                                            .child(alert),
                                     )
                                 })
                         },

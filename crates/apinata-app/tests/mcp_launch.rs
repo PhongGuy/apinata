@@ -3,8 +3,8 @@
 use crate::support::*;
 
 use apinata_app::mcp_launch::{
-    ALWAYS, CANCEL, LaunchAnswer, LaunchRow, ONCE, answer_of, approved, launch_ask, launch_rows,
-    launch_text, remember,
+    ALWAYS, CANCEL, CODE_WARNING, LaunchAnswer, LaunchRow, ONCE, answer_of, approved, launch_ask,
+    launch_rows, launch_text, remember, warned,
 };
 use apinata_core::{ContextOptions, McpTarget};
 use std::path::Path;
@@ -149,4 +149,42 @@ fn an_unreadable_trust_file_approves_nothing_and_is_left_alone() {
     assert!(approved(Some(&trust), dir.path(), &t).is_none());
     assert!(remember(&trust, dir.path(), &t).is_err());
     assert_eq!(std::fs::read_to_string(&trust).unwrap(), "{not json");
+}
+
+#[test]
+fn a_hidden_value_on_a_code_loading_name_warns_and_never_shows() {
+    let options = ContextOptions::new()
+        .sensitive_env_var("tok", "s3cr3t-1475")
+        .env_var("lib", "/opt/plain.so");
+    let (_dir, t) = target(
+        &[
+            ("LD_PRELOAD", "/nonexistent/{{tok}}.so"),
+            ("LD_LIBRARY_PATH", "{{lib}}"),
+            ("API_TOKEN", "{{tok}}"),
+        ],
+        options,
+    );
+    let rows = launch_rows(t.launch().expect("stdio"));
+    let preload = rows
+        .iter()
+        .find(|r| r.label == "Env LD_PRELOAD")
+        .expect("row");
+    assert_eq!(preload.value, "****");
+    assert_eq!(preload.warning.as_deref(), Some(CODE_WARNING));
+    assert!(
+        (rows.iter().filter(|r| r.label != "Env LD_PRELOAD")).all(|r| r.warning.is_none()),
+        "{rows:?}"
+    );
+    assert!(warned(&rows));
+    assert!(!format!("{rows:?}").contains("s3cr3t-1475"));
+    assert_eq!(
+        CODE_WARNING,
+        "This value is hidden and makes the program load code from it"
+    );
+}
+
+#[test]
+fn rows_without_a_hidden_code_loading_value_do_not_warn() {
+    let (_dir, t) = target(&[("NODE_OPTIONS", "1")], ContextOptions::new());
+    assert!(!warned(&launch_rows(t.launch().unwrap())));
 }

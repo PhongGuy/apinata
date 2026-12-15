@@ -2,7 +2,7 @@
 
 use crate::support::*;
 
-use apinata_app::mcp_launch::{LaunchRow, remember};
+use apinata_app::mcp_launch::{CODE_WARNING, LaunchRow, remember, warned};
 use apinata_app::run_launch::{Launches, MAX_LISTED, pending_launches};
 use apinata_core::{
     Collection, ContextOptions, IterationData, McpPlan, PlanOptions, VarContext, prepare_mcp,
@@ -497,4 +497,50 @@ fn each_group_notes_a_secret_difference_and_a_scripted_line() {
             None,
         ]
     );
+}
+
+#[test]
+fn a_listed_line_with_a_hidden_preload_warns_only_its_rows() {
+    let options = ContextOptions::new().sensitive_env_var("tok", "s3cr3t-run-1475");
+    let s = setup(
+        &[
+            ("a.yml", item("a", 1, "x.js", &[("LD_PRELOAD", "{{tok}}")])),
+            ("b.yml", item("b", 2, "y.js", &[("HOME_DIR", "/tmp")])),
+        ],
+        options,
+    );
+    let l = s.launches(None, None);
+    assert_eq!(l.ask.len(), 2);
+    let groups = launch_groups(&l, |p| p.as_str().to_owned());
+    assert!(warned(&groups[0].rows));
+    assert!(!warned(&groups[1].rows));
+    assert!(!format!("{groups:?}").contains("s3cr3t-run-1475"));
+}
+
+#[gpui_kit::test]
+fn a_warned_row_shows_its_warning_under_it(cx: &mut gpui_kit::TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+    ]);
+    let s = started(cx, &col);
+    let mut preload = LaunchRow::new("Env LD_PRELOAD", "****", Some("secret, from {{tok}}"));
+    preload.warning = Some(CODE_WARNING.to_owned());
+    let group = apinata_app::mcp_launch_dialog::LaunchGroup {
+        heading: "Local".into(),
+        note: None,
+        rows: vec![LaunchRow::new("Program", "node", None), preload],
+    };
+    let (rx, _q) = cx
+        .update_window(s.win, |_, w, cx| {
+            open_list(run_ask(true, false), vec![group], Vec::new(), w, cx)
+        })
+        .unwrap();
+    frame(cx, s.win);
+    assert!(present(cx, s.win, ("mcp-launch-warning", 1usize)));
+    assert!(!present(cx, s.win, ("mcp-launch-warning", 0usize)));
+    cx.simulate_keystrokes(s.win, "enter");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(3), "Enter answers Cancel run");
 }
