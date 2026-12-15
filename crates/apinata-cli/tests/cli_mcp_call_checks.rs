@@ -293,3 +293,30 @@ async fn json_checks_mask_a_secret_and_stay_one_object_per_line() {
         ran.stdout
     );
 }
+
+const PASSING_TEST: &str =
+    "runtime:\n  scripts:\n    - type: tests\n      code: \"test('good', () => {})\"\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_scripts_lists_the_tests_script_as_skipped_and_counts_it() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[SUM], PASSING_TEST));
+    let off = mcp_call(
+        dir.path(),
+        &["peer.yml", "--call", "sum", "--no-scripts"],
+        &[],
+    )
+    .await;
+    assert_eq!(off.code, Some(0), "{}", off.stderr);
+    for line in [
+        "   - this request's tests (skipped: scripts are off)\n",
+        "Requests: 1 (1 passed (1 unverified), 0 failed, 0 errored, 0 not sent)\n",
+        "\nTests: 0 passed, 0 failed, 1 skipped\n",
+    ] {
+        assert!(
+            off.stdout.contains(line),
+            "missing {line:?} in\n{}",
+            off.stdout
+        );
+    }
+}
