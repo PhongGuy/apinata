@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use apinata_core::{
     McpCallResult, McpContent, McpPrompt, McpResource, McpServerInfo, McpTool, NamedSecret,
-    replace_secrets,
+    ResultsReport, replace_secrets,
 };
 
 use serde::Serialize;
@@ -184,6 +184,33 @@ impl Printer {
         Ok(())
     }
 
+    /// The judged rows as `ResultsReport::to_text`, masked, on stdout; text mode only.
+    pub fn report(&self, report: &ResultsReport) -> std::io::Result<()> {
+        if self.json {
+            return Ok(());
+        }
+        self.stdout(&report.to_text())
+    }
+
+    /// The `checks` object for one judged call, its report embedded as one line; JSON mode only.
+    pub fn checks(
+        &self,
+        title: Option<&str>,
+        tool: &str,
+        report: &ResultsReport,
+    ) -> std::io::Result<()> {
+        if !self.json {
+            return Ok(());
+        }
+        // The report renders pretty-printed, so it is parsed back to keep one object per line.
+        let report = serde_json::from_str(&report.to_json()).map_err(std::io::Error::other)?;
+        self.object(&Line::Checks {
+            title,
+            tool,
+            report,
+        })
+    }
+
     /// The stderr `error:` line, or the `error` object, for a failed list or call.
     pub fn step_error(
         &self,
@@ -279,6 +306,11 @@ enum Line<'a> {
         is_error: bool,
         content: Vec<ContentDto<'a>>,
         structured: Option<Value>,
+    },
+    Checks {
+        title: Option<&'a str>,
+        tool: &'a str,
+        report: Value,
     },
     Error {
         step: Step,

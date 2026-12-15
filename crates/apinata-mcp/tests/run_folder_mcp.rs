@@ -500,3 +500,42 @@ async fn an_item_with_only_an_after_close_script_is_host_checked_before_the_run(
     );
     assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
 }
+
+const NAMED_TEST: &str =
+    "test(bru.mcp.response.result.content[0].text, () => expect(1).to.equal(2))";
+
+// One MCP file run alone gives its call's test results. `whoami` (a listed fixture tool)
+// echoes the Authorization header, so the secret lands in the test's name and must be masked.
+#[tokio::test]
+async fn run_folder_on_one_mcp_file_reports_its_tests_and_masks_secrets() {
+    const SECRET: &str = "Echo-Secret-31";
+    let s = mcp_server(McpScript::default()).await;
+    let under = "  headers:\n    - name: Authorization\n      value: \"Bearer {{tok}}\"\n";
+    let top = format!("runtime:\n  scripts:\n    - type: tests\n      code: \"{NAMED_TEST}\"\n");
+    let m = mcp_item("m", 1, &s.url, under, &[("who", "whoami", "")], &top);
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("m.yml", &m),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: tok\n    secret: true\n",
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "tok", SECRET);
+    server.approve_scripts(&[NAMED_TEST]);
+    let r = server
+        .ok("run_folder", json!({"path": "m.yml", "environment": "dev"}))
+        .await;
+    let row = &rows(&r)[0];
+    assert_eq!(row["error"], serde_json::Value::Null, "{row}");
+    assert_eq!(row["outcome"], "failed", "{r}");
+    assert_eq!(row["tests"][0]["status"], "fail", "{row}");
+    let name = row["tests"][0]["name"].as_str().unwrap_or_default();
+    assert!(
+        name.starts_with("Bearer "),
+        "the header was not echoed: {row}"
+    );
+    assert_eq!(row["mcp"]["title"], "who", "{row}");
+    assert!(!r.to_string().contains(SECRET), "{r}");
+}

@@ -19,7 +19,7 @@ use apinata_core::{
 use crate::import::{default_keychain, platform_store, secret_store};
 use crate::network;
 use crate::show::Show;
-use crate::{EnvVar, RunArgs, collection_arg};
+use crate::{EnvVar, RunArgs, ScriptArgs, collection_arg};
 use apinata_core::{ConnectCause, ResultsReport, WorkspaceFile, status_description};
 
 /// An opened collection, the run planned from the selected path and its variable context.
@@ -436,9 +436,11 @@ pub async fn run(
     if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
         return Err(NothingToRun(message).into());
     }
-    target.plan = target
-        .plan
-        .parallel(args.parallel as usize, &target.ctx, !args.no_scripts)?;
+    target.plan = target.plan.parallel(
+        args.parallel as usize,
+        &target.ctx,
+        !args.scripts.no_scripts,
+    )?;
     // A parallel run drops its MCP items, which can leave nothing to send.
     if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
         return Err(NothingToRun(message).into());
@@ -772,13 +774,7 @@ pub(crate) fn base_options(
         .delay(Duration::from_millis(args.delay))
         .fail_on_status(args.fail_on_status)
         .stream(limits)
-        .scripts(
-            ScriptOptions::new()
-                .enabled(!args.no_scripts)
-                .timeout(Duration::from_secs(args.script_timeout))
-                .packages(args.allow_packages)
-                .files(script_fs(args, root)?),
-        )
+        .scripts(script_options(&args.scripts, root)?)
         .execution_mode(ExecutionMode::Cli)
         .authorize(AuthorizeOptions::new().refetch(args.refetch_tokens));
     if let Some(data) = data {
@@ -787,9 +783,19 @@ pub(crate) fn base_options(
     Ok(options)
 }
 
+/// The script settings the flags ask for. Errors when `--allow-fs-write` names a folder
+/// scripts may not write in, so the caller can refuse before anything is sent.
+pub(crate) fn script_options(args: &ScriptArgs, root: &Path) -> anyhow::Result<ScriptOptions> {
+    Ok(ScriptOptions::new()
+        .enabled(!args.no_scripts)
+        .timeout(Duration::from_secs(args.script_timeout))
+        .packages(args.allow_packages)
+        .files(script_fs(args, root)?))
+}
+
 /// The file access the flags grant scripts; a write folder implies reading. The folder is
 /// taken relative to the collection root, a leading `./` dropped, and checked before any send.
-fn script_fs(args: &RunArgs, root: &Path) -> anyhow::Result<ScriptFs> {
+fn script_fs(args: &ScriptArgs, root: &Path) -> anyhow::Result<ScriptFs> {
     let Some(given) = &args.allow_fs_write else {
         return Ok(if args.allow_fs {
             ScriptFs::Read

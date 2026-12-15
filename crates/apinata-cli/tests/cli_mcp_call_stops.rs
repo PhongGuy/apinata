@@ -155,3 +155,55 @@ fn a_closed_stdout_exits_0_and_kills_a_lingering_server() {
     assert_eq!(status.code(), Some(0));
     wait_gone(pid_in(&marker), Duration::from_secs(5));
 }
+
+// A tests script that never yields holds the run's thread; Ctrl+C must still stop it at once
+// rather than when the script timeout ends it.
+#[test]
+fn ctrl_c_during_a_busy_check_script_exits_130_and_kills_the_server() {
+    let marks = tempfile::tempdir().expect("tempdir");
+    let marker = marks.path().join("pid");
+    let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
+    let busy = "runtime:\n  scripts:\n    - type: tests\n      code: \"for (;;) {}\"\n";
+    let dir = collection(&item(&block, &[], busy));
+    let mut child = Reaped(
+        apinata_std()
+            .current_dir(dir.path())
+            .args(["mcp-call", "peer.yml", "--allow-stdio", "--tool", "add"])
+            .args(["--script-timeout", "60"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawns"),
+    );
+    // The answer prints before its check runs, so once it is out the script is looping.
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut seen = String::new();
+    while !seen.contains("# tool add") {
+        let mut line = String::new();
+        if stdout.read_line(&mut line).expect("read") == 0 {
+            panic!("ended before answering: {seen}");
+        }
+        seen.push_str(&line);
+    }
+    let server = pid_in(&marker);
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the busy script held off SIGINT");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut rest = String::new();
+    let mut stderr = child.stderr.take().expect("stderr");
+    std::io::Read::read_to_string(&mut stderr, &mut rest).expect("rest");
+    assert_eq!(status.code(), Some(130), "{rest}");
+    assert!(rest.trim_end().ends_with("stopped: interrupted"), "{rest}");
+    wait_gone(server, Duration::from_secs(10));
+}

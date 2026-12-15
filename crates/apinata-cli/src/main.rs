@@ -154,8 +154,9 @@ enum Command {
     Grpc(Box<grpc_cmd::GrpcArgs>),
     /// Connect to an MCP request and list its server's tools, resources and prompts, or call its tools.
     #[command(after_help = "Exit codes:\n    \
-        0  listed, and every call returned a result that is not a tool error\n    \
-        2  the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, or a tool returned an error\n    \
+        0  listed, and every call returned a result that is not a tool error and passed its checks\n    \
+        1  a test or assertion failed\n    \
+        2  the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, a tool returned an error, or a script or check errored\n    \
         3  usage or collection error, not an MCP request, a secret or bad shape in the command, bad --args or saved arguments, an unknown --call title, or a stdio request without --allow-stdio\n  \
         130  stopped with Ctrl+C")]
     McpCall(Box<mcp_call_cmd::McpCallArgs>),
@@ -1525,6 +1526,27 @@ pub struct NetworkArgs {
     pub http_version: Option<HttpVersionPolicy>,
 }
 
+/// The script flags `run` and `mcp-call` share: whether scripts run, how long a phase may take
+/// and what they may load, read and write.
+#[derive(clap::Args)]
+pub struct ScriptArgs {
+    /// Let scripts load packages from the collection's node_modules folder.
+    #[arg(long)]
+    pub allow_packages: bool,
+    /// Let scripts read files inside the collection folder.
+    #[arg(long)]
+    pub allow_fs: bool,
+    /// Also let scripts create, change and delete files inside DIR, relative to the collection root.
+    #[arg(long, value_name = "DIR")]
+    pub allow_fs_write: Option<PathBuf>,
+    /// Do not run collection, folder or request scripts; their tests are reported as skipped.
+    #[arg(long)]
+    pub no_scripts: bool,
+    /// The most whole seconds one script phase may take.
+    #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    pub script_timeout: u64,
+}
+
 #[derive(clap::Args)]
 pub struct RunArgs {
     /// The collection directory, a folder inside it, or a request file.
@@ -1599,27 +1621,14 @@ pub struct RunArgs {
     /// such a file is refused and nothing is sent.
     #[arg(long)]
     pub allow_outside_files: bool,
-    /// Let scripts load packages from the collection's node_modules folder.
-    #[arg(long)]
-    pub allow_packages: bool,
-    /// Let scripts read files inside the collection folder.
-    #[arg(long)]
-    pub allow_fs: bool,
-    /// Also let scripts create, change and delete files inside DIR, relative to the collection root.
-    #[arg(long, value_name = "DIR")]
-    pub allow_fs_write: Option<PathBuf>,
+    #[command(flatten)]
+    pub scripts: ScriptArgs,
     /// Do not store or send cookies between requests in this run.
     #[arg(long)]
     pub disable_cookies: bool,
     /// Keep cookies between runs in this JSON file (plain text: keep it out of git). Cannot be combined with --disable-cookies.
     #[arg(long, value_name = "FILE", conflicts_with = "disable_cookies")]
     pub cookie_jar: Option<PathBuf>,
-    /// Do not run collection, folder or request scripts; their tests are reported as skipped.
-    #[arg(long)]
-    pub no_scripts: bool,
-    /// The most whole seconds one script phase may take.
-    #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=86_400))]
-    pub script_timeout: u64,
     /// Cap every request's timeout at this many whole seconds. The lower of the request's own timeout and this value wins, so a request with a shorter timeout of its own keeps it.
     #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=86_400))]
     pub timeout: Option<u64>,

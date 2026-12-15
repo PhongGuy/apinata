@@ -445,6 +445,10 @@ fn the_guide_documents_mcp_call_and_every_flag() {
         "--json",
         "--env-var",
         "--no-keychain",
+        "--no-scripts",
+        "--script-timeout",
+        "--allow-packages",
+        "--allow-fs-write",
     ] {
         assert!(
             section.contains(flag),
@@ -452,6 +456,14 @@ fn the_guide_documents_mcp_call_and_every_flag() {
         );
         assert!(options.contains(flag), "mcp-call --help lacks {flag}");
     }
+    assert!(
+        section.contains("`checks`"),
+        "the MCP requests section lacks the checks line"
+    );
+    assert!(
+        options.contains("1  a test or assertion failed"),
+        "{options}"
+    );
     assert!(section.contains("apinata mcp-call "), "no example");
     assert!(
         section.contains("(#exit-codes)"),
