@@ -169,7 +169,11 @@ fn scripts_left_off_say_so_above_the_assertions(cx: &mut TestAppContext) {
     assert!(present(cx, t.s.win, ("assertion", 0usize)));
     assert_eq!(
         label(cx, t.s.win, "tests-total").as_deref(),
-        Some("1 passed, 0 failed")
+        Some("1 passed, 0 failed, 1 skipped")
+    );
+    assert_eq!(
+        label(cx, t.s.win, "mcp-tests-count").as_deref(),
+        Some("1 passed, 1 skipped")
     );
 }
 

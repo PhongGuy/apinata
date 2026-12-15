@@ -320,7 +320,14 @@ fn an_unsaved_typed_script_is_asked_about_before_the_call(cx: &mut TestAppContex
     asking(cx, &l);
     answer(cx, &l, "script-trust-skip");
     let c = judged(cx, &l.model).expect("an answered call has checks");
-    assert!(!c.scripts_ran && c.had_scripts && c.result.tests.is_empty());
+    assert!(!c.scripts_ran && c.had_scripts);
+    let entries: Vec<(&str, bool)> = (c.result.tests.iter())
+        .map(|t| {
+            let off = matches!(&t.verdict, Verdict::Skipped { reason, .. } if reason == "scripts are off");
+            (t.name.as_str(), off)
+        })
+        .collect();
+    assert_eq!(entries, [("this request's tests", true)]);
     assert_eq!(tool_calls(cx, &l.model), 1);
 }
 

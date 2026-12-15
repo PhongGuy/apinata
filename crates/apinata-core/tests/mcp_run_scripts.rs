@@ -377,3 +377,34 @@ async fn a_secret_argument_the_tool_echoes_is_masked_in_the_json_row_and_console
     assert!(!json.contains("918273645"), "{json}");
     assert!(json.contains("[redacted]"), "{json}");
 }
+
+#[tokio::test]
+async fn with_scripts_off_each_calls_own_tests_script_is_skipped_and_a_folders_is_not() {
+    let server = mcp_server(McpScript::default()).await;
+    let block = http_block(&server.url);
+    let own = scripts(&[("tests", "test('t', () => {})")]);
+    let report = go(
+        &[
+            (
+                "f/folder.yml",
+                folder(&script("tests", "test('f', () => {})")),
+            ),
+            ("f/m.yml", mcp_yaml("m", 1, &block, &[SUM, SUM], &own)),
+            ("f/n.yml", mcp_yaml("n", 2, &block, &[SUM], "")),
+        ],
+        RunOptions::new(),
+    )
+    .await;
+    assert_eq!(rows(&report), ["m#0:Passed", "m#1:Passed", "n#0:Passed"]);
+    for r in &report.results[..2] {
+        assert_eq!(
+            tests(r),
+            ["tests this request's tests: skipped scripts are off"]
+        );
+    }
+    assert!(
+        report.results[2].tests.is_empty(),
+        "{:?}",
+        tests(&report.results[2])
+    );
+}
