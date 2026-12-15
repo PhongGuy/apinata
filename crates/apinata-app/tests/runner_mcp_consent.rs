@@ -1,6 +1,6 @@
 //! A run with stdio MCP items asks once before it starts and spawns only what was allowed.
 
-use crate::mcp_launch_connect::settle_real;
+use crate::mcp_launch_connect::{launch_summary, settle_real};
 use crate::runner_mcp::{SUM, finished_rows, with_calls};
 use crate::support::*;
 
@@ -249,6 +249,10 @@ fn a_hidden_preload_warns_in_the_run_question_and_cancel_starts_nothing(cx: &mut
     let m = start(cx, &r, 0);
     wait_real(cx, |cx| asked(cx, &r));
     assert_eq!(warnings(cx, &r), 1);
+    assert_eq!(
+        launch_summary(cx, r.s.win).as_deref(),
+        Some("A hidden value makes the program load code: LD_PRELOAD")
+    );
     answer(cx, &r, RUN_CANCEL);
     wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
     settle_real(cx);
@@ -291,12 +295,17 @@ fn a_hidden_preload_warns_in_the_mid_run_question_and_dont_start_it_spawns_nothi
     answer(cx, &r, "script-trust-run");
     wait_real(cx, |cx| asked(cx, &r));
     assert_eq!(warnings(cx, &r), 0, "only local.yml's plain line is listed");
+    assert_eq!(launch_summary(cx, r.s.win), None);
     answer(cx, &r, RUN_ONCE);
     wait_real(cx, |cx| {
         frame(cx, r.s.win);
         present(cx, r.s.win, MID_DENY)
     });
     assert_eq!(warnings(cx, &r), 1);
+    assert_eq!(
+        launch_summary(cx, r.s.win).as_deref(),
+        Some("A hidden value makes the program load code: LD_PRELOAD")
+    );
     answer(cx, &r, MID_DENY);
     let rows = finished_rows(cx, &m);
     assert_eq!(

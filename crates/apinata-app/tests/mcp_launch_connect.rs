@@ -92,6 +92,7 @@ fn asking_waits_and_dont_run_spawns_nothing(cx: &mut TestAppContext) {
     assert_eq!(phase(cx, &l.model), McpPhase::Approving);
     assert_eq!(badge(&McpPhase::Approving, None), "Waiting for approval");
     assert!(present(cx, l.s.win, "mcp-launch-rows"));
+    assert_eq!(launch_summary(cx, l.s.win), None);
     answer(cx, &l, CANCEL);
     settle_real(cx);
     assert_eq!(phase(cx, &l.model), McpPhase::Idle);
@@ -285,8 +286,30 @@ fn a_hidden_preload_from_dotenv_warns_and_dont_run_spawns_nothing(cx: &mut TestA
         .filter(|ix| present(cx, l.s.win, ("mcp-launch-warning", *ix)))
         .count();
     assert_eq!(warnings, 1);
+    assert_eq!(
+        launch_summary(cx, l.s.win).as_deref(),
+        Some("A hidden value makes the program load code: LD_PRELOAD")
+    );
     answer(cx, &l, CANCEL);
     settle_real(cx);
     assert_eq!(phase(cx, &l.model), McpPhase::Idle);
     assert!(!l.marker().exists(), "a declined command ran");
+}
+
+/// The launch question's summary, checked to end above the top of its scrolling rows.
+pub fn launch_summary(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle) -> Option<String> {
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        let (text, bottom) = {
+            let s = w.try_find("mcp-launch-summary")?;
+            (s.label().map(str::to_owned), s.bounds().bottom())
+        };
+        let rows = w.find("mcp-launch-rows").bounds();
+        assert!(
+            bottom <= rows.top(),
+            "summary {bottom:?} overlaps rows {rows:?}"
+        );
+        text
+    })
+    .unwrap()
 }

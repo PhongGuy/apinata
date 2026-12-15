@@ -49,6 +49,41 @@ pub fn warned(rows: &[LaunchRow]) -> bool {
     rows.iter().any(|r| r.warning.is_some())
 }
 
+/// Leads a summary that names one env name.
+pub const SUMMARY_ONE: &str = "A hidden value makes the program load code: ";
+/// Leads a summary that names several.
+pub const SUMMARY_MANY: &str = "Hidden values make the program load code: ";
+
+/// One line naming the env rows of `rows` that warn, or None when none warns.
+pub fn warning_summary(rows: &[&LaunchRow]) -> Option<String> {
+    // Names are cut by chars so a multibyte name never splits; repeats across groups count once.
+    let mut names: Vec<String> = Vec::new();
+    for row in rows.iter().filter(|r| r.warning.is_some()) {
+        let name = row.label.strip_prefix("Env ").unwrap_or(&row.label);
+        let cut = if name.chars().nth(40).is_some() {
+            format!("{}…", name.chars().take(40).collect::<String>())
+        } else {
+            name.to_owned()
+        };
+        if !names.contains(&cut) {
+            names.push(cut);
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let lead = if names.len() == 1 {
+        SUMMARY_ONE
+    } else {
+        SUMMARY_MANY
+    };
+    let mut text = format!("{lead}{}", names[..names.len().min(3)].join(", "));
+    if names.len() > 3 {
+        text.push_str(&format!(", and {} more", names.len() - 3));
+    }
+    Some(text)
+}
+
 /// What the person answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchAnswer {

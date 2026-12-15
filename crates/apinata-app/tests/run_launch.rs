@@ -9,6 +9,7 @@ use apinata_core::{
 };
 use tempfile::TempDir;
 
+use crate::mcp_launch_connect::launch_summary;
 use crate::runner_mcp::with_calls;
 use apinata_app::mcp_launch_dialog::open_list;
 use apinata_app::run_launch::*;
@@ -346,6 +347,7 @@ fn the_list_opens_with_each_group_and_note(cx: &mut gpui_kit::TestAppContext) {
     assert!(present(cx, s.win, ("run-launch-group", 0usize)));
     assert!(present(cx, s.win, ("run-launch-note", 0usize)));
     assert!(present(cx, s.win, "mcp-launch-rows"));
+    assert_eq!(launch_summary(cx, s.win), None);
     cx.simulate_keystrokes(s.win, "escape");
     cx.run_until_parked();
     assert_eq!(rx.try_recv().ok(), Some(3));
@@ -546,6 +548,10 @@ fn a_warned_row_shows_its_warning_under_it(cx: &mut gpui_kit::TestAppContext) {
     frame(cx, s.win);
     assert!(present(cx, s.win, ("mcp-launch-warning", 1usize)));
     assert!(!present(cx, s.win, ("mcp-launch-warning", 0usize)));
+    assert_eq!(
+        launch_summary(cx, s.win).as_deref(),
+        Some("A hidden value makes the program load code: LD_PRELOAD")
+    );
     cx.simulate_keystrokes(s.win, "enter");
     cx.run_until_parked();
     assert_eq!(rx.try_recv().ok(), Some(3), "Enter answers Cancel run");
@@ -589,5 +595,65 @@ fn a_warned_run_ask_styles_only_its_allows_as_danger() {
             .choices
             .iter()
             .all(|c| !c.danger)
+    );
+}
+
+/// Opens one group of `rows`, returns the footer's bottom, then cancels with Escape.
+fn footer_bottom(
+    cx: &mut gpui_kit::TestAppContext,
+    s: &Started,
+    rows: Vec<LaunchRow>,
+) -> gpui_kit::Pixels {
+    use gpui_kit::test::TestWindowExt as _;
+    let group = apinata_app::mcp_launch_dialog::LaunchGroup {
+        heading: "Local".into(),
+        note: None,
+        rows,
+    };
+    let (rx, _q) = cx
+        .update_window(s.win, |_, w, cx| {
+            open_list(
+                run_ask(true, &listed(false)),
+                vec![group],
+                Vec::new(),
+                w,
+                cx,
+            )
+        })
+        .unwrap();
+    frame(cx, s.win);
+    let bottom = cx
+        .update_window(s.win, |_, w, _| {
+            w.within("mcp-launch-dialog")
+                .find("dialog-footer")
+                .bounds()
+                .bottom()
+        })
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "escape");
+    cx.run_until_parked();
+    assert_eq!(rx.try_recv().ok(), Some(3));
+    bottom
+}
+
+#[gpui_kit::test]
+fn a_summary_keeps_the_footer_where_it_was(cx: &mut gpui_kit::TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+    ]);
+    let s = started(cx, &col);
+    let plain = |n: usize| LaunchRow::new(&format!("Argument {n}"), "--flag", None);
+    let many: Vec<LaunchRow> = (1..=40).map(plain).collect();
+    let before = footer_bottom(cx, &s, many.clone());
+    let mut warned_rows = many;
+    let mut preload = LaunchRow::new("Env LD_PRELOAD", "****", Some("secret"));
+    preload.warning = Some(CODE_WARNING.to_owned());
+    warned_rows.push(preload);
+    let after = footer_bottom(cx, &s, warned_rows);
+    assert!(
+        (after - before).abs() <= gpui_kit::px(1.),
+        "footer moved from {before:?} to {after:?}"
     );
 }

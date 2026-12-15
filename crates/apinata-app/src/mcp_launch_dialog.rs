@@ -10,11 +10,11 @@ use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, FocusHandle, InteractiveElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt, Window, div,
+    StatefulInteractiveElement as _, Styled, TestSupportExt, Window, div, relative,
 };
 
 use crate::confirm::Ask;
-use crate::mcp_launch::LaunchRow;
+use crate::mcp_launch::{LaunchRow, warning_summary};
 use crate::ui::{SolidRing as _, dialog_footer};
 
 /// One open question, so its owner can take back this question alone and not whichever
@@ -98,7 +98,15 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> (async_channel::Receiver<usize>, Question) {
-    build(ask, vec![group(None, None, rows)], Vec::new(), window, cx)
+    let summary = warning_summary(&rows.iter().collect::<Vec<_>>()).map(Into::into);
+    build(
+        ask,
+        vec![group(None, None, rows)],
+        Vec::new(),
+        summary,
+        window,
+        cx,
+    )
 }
 
 /// As `open`, the list grouped (heading id ("run-launch-group", ix)), then `notes`
@@ -110,17 +118,20 @@ pub fn open_list(
     window: &mut Window,
     cx: &mut App,
 ) -> (async_channel::Receiver<usize>, Question) {
+    let all: Vec<&LaunchRow> = groups.iter().flat_map(|g| &g.rows).collect();
+    let summary = warning_summary(&all).map(Into::into);
     let groups = (groups.into_iter())
         .map(|g| group(Some(g.heading), g.note, g.rows))
         .collect();
     let notes = notes.into_iter().map(Into::into).collect();
-    build(ask, groups, notes, window, cx)
+    build(ask, groups, notes, summary, window, cx)
 }
 
 fn build(
     ask: Ask,
     groups: Vec<Group>,
     notes: Vec<SharedString>,
+    summary: Option<SharedString>,
     window: &mut Window,
     cx: &mut App,
 ) -> (async_channel::Receiver<usize>, Question) {
@@ -142,10 +153,12 @@ fn build(
                 let watch = watch.clone();
                 window.defer(cx, move |window, cx| watch.close_if_on_top(window, cx));
             }
-            // The list scrolls in what the titled body leaves after the detail and the footer.
+            // The list scrolls in what the titled body leaves after the detail, the summary
+            // (two clamped lines and a gap) and the footer.
             let header = if ask.detail.is_some() { 3. } else { 1. };
             let room = crate::dialog_frame::titled_body_room(window)
                 - window.rem_size() * header
+                - window.rem_size() * if summary.is_some() { 3. } else { 0. }
                 - window.rem_size() * 2.5
                 - window.rem_size() * 2.5 * notes.len() as f32
                 - crate::style::resolve(crate::style::DIALOG_FOOTER_GAP, window)
@@ -305,6 +318,22 @@ fn build(
                                     .aria_label(detail.clone())
                                     .text_color(muted)
                                     .child(detail),
+                            )
+                        })
+                        // Above the scroll so the red allows are explained without scrolling;
+                        // a long summary cuts at two lines, and each row keeps its own warning.
+                        .when_some(summary.clone(), |el, summary| {
+                            el.child(
+                                div()
+                                    .id("mcp-launch-summary")
+                                    .test_support()
+                                    .aria_label(summary.clone())
+                                    .text_size(crate::style::TEXT_SMALL)
+                                    .text_color(warning)
+                                    .line_height(relative(1.15))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .child(summary),
                             )
                         })
                         .child(
