@@ -125,19 +125,21 @@ const DETAIL: &str = "This MCP request starts the program below on your computer
     covers exactly this command line. The files it reads, and which program PATH finds, can \
     still change.";
 
-/// The question; Always is offered only when `always`. Don't run is last, default and cancel.
-pub fn launch_ask(always: bool) -> Ask {
-    let choice = |id: &'static str, label: &'static str| Choice {
+/// The question about `rows`; Always is offered only when `always`, and a warned row styles
+/// the allows as danger. Don't run is last, default and cancel.
+pub fn launch_ask(always: bool, rows: &[LaunchRow]) -> Ask {
+    let danger = warned(rows);
+    let choice = |id: &'static str, label: &'static str, allow: bool| Choice {
         id,
         label: label.into(),
-        danger: false,
+        danger: allow && danger,
     };
     let mut choices = Vec::new();
     if always {
-        choices.push(choice(ALWAYS, "Always allow"));
+        choices.push(choice(ALWAYS, "Always allow", true));
     }
-    choices.push(choice(ONCE, "Allow once"));
-    choices.push(choice(CANCEL, "Don't run"));
+    choices.push(choice(ONCE, "Allow once", true));
+    choices.push(choice(CANCEL, "Don't run", false));
     let last = choices.len() - 1;
     Ask {
         title: "Run this local command?".into(),

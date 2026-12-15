@@ -104,7 +104,7 @@ fn a_value_with_a_line_break_stays_one_row() {
 
 #[test]
 fn the_question_puts_dont_run_last_as_default_and_cancel() {
-    let ask = launch_ask(true);
+    let ask = launch_ask(true, &[]);
     let ids: Vec<&str> = ask.choices.iter().map(|c| c.id).collect();
     assert_eq!(ids, [ALWAYS, ONCE, CANCEL]);
     let labels: Vec<String> = ask.choices.iter().map(|c| c.label.to_string()).collect();
@@ -118,7 +118,7 @@ fn the_question_puts_dont_run_last_as_default_and_cancel() {
     assert!(detail.contains("files it reads"), "{detail}");
     assert!(!detail.contains("Bruno"), "{detail}");
 
-    let without = launch_ask(false);
+    let without = launch_ask(false, &[]);
     let ids: Vec<&str> = without.choices.iter().map(|c| c.id).collect();
     assert_eq!(ids, [ONCE, CANCEL]);
     assert_eq!((without.default, without.cancel), (1, 1));
@@ -187,4 +187,19 @@ fn a_hidden_value_on_a_code_loading_name_warns_and_never_shows() {
 fn rows_without_a_hidden_code_loading_value_do_not_warn() {
     let (_dir, t) = target(&[("NODE_OPTIONS", "1")], ContextOptions::new());
     assert!(!warned(&launch_rows(t.launch().unwrap())));
+}
+
+#[test]
+fn a_warned_question_styles_its_allows_as_danger_and_keeps_dont_run_default() {
+    let mut row = LaunchRow::new("Env LD_PRELOAD", "****", Some("secret"));
+    row.warning = Some(CODE_WARNING.to_owned());
+    for always in [true, false] {
+        assert!(launch_ask(always, &[]).choices.iter().all(|c| !c.danger));
+        let ask = launch_ask(always, std::slice::from_ref(&row));
+        let last = ask.choices.len() - 1;
+        assert_eq!((ask.default, ask.cancel), (last, last));
+        assert_eq!(ask.choices[last].id, CANCEL);
+        assert!(!ask.choices[last].danger);
+        assert!(ask.choices[..last].iter().all(|c| c.danger));
+    }
 }

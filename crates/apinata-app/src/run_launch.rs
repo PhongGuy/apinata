@@ -9,7 +9,7 @@ use apinata_core::{
 };
 
 use crate::confirm::{Ask, Choice};
-use crate::mcp_launch::{LaunchAnswer, LaunchRow, launch_rows};
+use crate::mcp_launch::{LaunchAnswer, LaunchRow, launch_rows, warned};
 use crate::mcp_launch_dialog::LaunchGroup;
 
 /// The most command lines the run question lists.
@@ -174,23 +174,26 @@ pub enum RunLaunchAnswer {
     Cancel,
 }
 
-/// The run question. Always is offered only when `always`; past the cap (`past_cap`) some
-/// lines are not shown, so neither allow is offered. Cancel run is last, default and cancel.
-pub fn run_ask(always: bool, past_cap: bool) -> Ask {
-    let choice = |id: &'static str, label: &'static str| Choice {
+/// The run question about `launches`. Always is offered only when `always`; past the cap some
+/// lines are not shown, so neither allow is offered. A warned listed row styles the allows as
+/// danger. Cancel run is last, default and cancel.
+pub fn run_ask(always: bool, launches: &Launches) -> Ask {
+    let danger = launches.ask.iter().any(|l| warned(&l.rows));
+    let choice = |id: &'static str, label: &'static str, allow: bool| Choice {
         id,
         label: label.into(),
-        danger: false,
+        danger: allow && danger,
     };
     let mut choices = Vec::new();
-    if !past_cap {
+    if !launches.more {
         if always {
-            choices.push(choice(RUN_ALWAYS, "Always allow"));
+            choices.push(choice(RUN_ALWAYS, "Always allow", true));
         }
-        choices.push(choice(RUN_ONCE, "Allow for this run"));
+        choices.push(choice(RUN_ONCE, "Allow for this run", true));
     }
-    choices.push(choice(RUN_WITHOUT, "Run without them"));
-    choices.push(choice(RUN_CANCEL, "Cancel run"));
+    // Skipping the lines is not an allow, so it never takes the danger style.
+    choices.push(choice(RUN_WITHOUT, "Run without them", false));
+    choices.push(choice(RUN_CANCEL, "Cancel run", false));
     let last = choices.len() - 1;
     Ask {
         title: "Run local commands?".into(),
@@ -346,20 +349,21 @@ pub const MID_DETAIL: &str = "This command line was built during the run, so the
     before the run could not show it. It starts on your computer with your user's access. \
     Approve it only if you trust where this collection came from.";
 
-/// The mid-run question. Always is offered only when `always`; Don't start it is last,
-/// default and cancel.
-pub fn mid_run_ask(always: bool) -> Ask {
-    let choice = |id: &'static str, label: &'static str| Choice {
+/// The mid-run question about `rows`. Always is offered only when `always`, and a warned row
+/// styles the allows as danger. Don't start it is last, default and cancel.
+pub fn mid_run_ask(always: bool, rows: &[LaunchRow]) -> Ask {
+    let danger = warned(rows);
+    let choice = |id: &'static str, label: &'static str, allow: bool| Choice {
         id,
         label: label.into(),
-        danger: false,
+        danger: allow && danger,
     };
     let mut choices = Vec::new();
     if always {
-        choices.push(choice(MID_ALWAYS, "Always allow"));
+        choices.push(choice(MID_ALWAYS, "Always allow", true));
     }
-    choices.push(choice(MID_ONCE, "Allow for this run"));
-    choices.push(choice(MID_DENY, "Don't start it"));
+    choices.push(choice(MID_ONCE, "Allow for this run", true));
+    choices.push(choice(MID_DENY, "Don't start it", false));
     let last = choices.len() - 1;
     Ask {
         title: "Run this local command?".into(),

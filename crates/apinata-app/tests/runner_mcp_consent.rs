@@ -224,3 +224,84 @@ fn kill_all_ends_a_run_child_mid_run(cx: &mut TestAppContext) {
     assert!(pid_gone(child), "{child} outlived kill_all");
     m.update(cx, |m, cx| m.cancel(cx));
 }
+
+const PRELOAD_ENV: &str = "APINATA_QA_PRELOAD=/nonexistent/apinata-1475.so\n";
+const PRELOAD_ROW: (&str, &str) = ("LD_PRELOAD", "{{process.env.APINATA_QA_PRELOAD}}");
+
+fn warnings(cx: &mut TestAppContext, r: &Run) -> usize {
+    (0..32usize)
+        .filter(|ix| present(cx, r.s.win, ("mcp-launch-warning", *ix)))
+        .count()
+}
+
+#[gpui_kit::test]
+fn a_hidden_preload_warns_in_the_run_question_and_cancel_starts_nothing(cx: &mut TestAppContext) {
+    let spot = tempfile::tempdir().unwrap();
+    let item = with_calls(
+        &stdio_item(&spot.path().join("pid"), &[PRELOAD_ROW]),
+        &[PID],
+    );
+    let r = setup_files(
+        cx,
+        spot,
+        &[("local.yml", item), (".env", PRELOAD_ENV.to_owned())],
+    );
+    let m = start(cx, &r, 0);
+    wait_real(cx, |cx| asked(cx, &r));
+    assert_eq!(warnings(cx, &r), 1);
+    answer(cx, &r, RUN_CANCEL);
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
+    settle_real(cx);
+    assert_eq!(pid(&r), None);
+}
+
+// `v` is set only by local.yml's after-response script, so second.yml's line is unknown before
+// the run and is asked mid-run.
+#[gpui_kit::test]
+fn a_hidden_preload_warns_in_the_mid_run_question_and_dont_start_it_spawns_nothing(
+    cx: &mut TestAppContext,
+) {
+    let spot = tempfile::tempdir().unwrap();
+    let local = format!(
+        "{}runtime:\n  scripts:\n    - type: after-response\n      code: \"bru.setVar('v', 'b')\"\n",
+        with_calls(&stdio_item(&spot.path().join("pid"), &[]), &[PID])
+    );
+    let second = with_calls(
+        &stdio_item(&spot.path().join("pid2"), &[("X", "{{v}}"), PRELOAD_ROW]),
+        &[PID],
+    )
+    .replace(
+        "name: Local\n  type: mcp\n  seq: 1",
+        "name: Second\n  type: mcp\n  seq: 2",
+    );
+    let r = setup_files(
+        cx,
+        spot,
+        &[
+            ("local.yml", local),
+            ("second.yml", second),
+            (".env", PRELOAD_ENV.to_owned()),
+        ],
+    );
+    let m = start(cx, &r, 0);
+    wait_real(cx, |cx| {
+        frame(cx, r.s.win);
+        present(cx, r.s.win, "script-trust-run")
+    });
+    answer(cx, &r, "script-trust-run");
+    wait_real(cx, |cx| asked(cx, &r));
+    assert_eq!(warnings(cx, &r), 0, "only local.yml's plain line is listed");
+    answer(cx, &r, RUN_ONCE);
+    wait_real(cx, |cx| {
+        frame(cx, r.s.win);
+        present(cx, r.s.win, MID_DENY)
+    });
+    assert_eq!(warnings(cx, &r), 1);
+    answer(cx, &r, MID_DENY);
+    let rows = finished_rows(cx, &m);
+    assert_eq!(
+        rows.iter().map(|x| x.outcome).collect::<Vec<_>>(),
+        [Outcome::Passed, Outcome::Errored]
+    );
+    assert_eq!(marker_pid(&r.spot.path().join("pid2")), None);
+}
