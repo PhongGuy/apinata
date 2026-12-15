@@ -41,7 +41,7 @@ use crate::script::mcp_call::{McpCallRecord, McpCallView};
 use crate::script::segments::{phases, segments};
 use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
-    ScriptPhase, TestOutcome,
+    ScriptPhase, TestOutcome, scripts_off_tests,
 };
 use crate::secret_names::log_values;
 use crate::session_log::{ConsoleLine, HoldGuard, Logged, Redactor, SendHold, SendSource};
@@ -3915,10 +3915,7 @@ async fn exchange(
             }
         }
         None => {
-            record.tests = segments(request, ctx, ScriptPhase::Tests)
-                .into_iter()
-                .map(|s| TestOutcome::skipped(ScriptPhase::Tests, s.name(), "scripts are off"))
-                .collect();
+            record.tests = scripts_off_tests(request, ctx);
         }
     }
     // Assertions read the body a post-response script set; the result keeps the original.

@@ -475,6 +475,18 @@ pub(crate) struct Record {
     pub(crate) parallel_refused: Option<(ScriptPhase, String)>,
 }
 
+/// The entries a tests phase leaves when scripts are off: one skipped "scripts are off" entry
+/// per tests segment `request` would run, named as the segment names itself.
+pub(crate) fn scripts_off_tests(
+    request: &crate::request::RequestFile,
+    ctx: &crate::context::VarContext,
+) -> Vec<TestOutcome> {
+    segments::segments(request, ctx, ScriptPhase::Tests)
+        .into_iter()
+        .map(|s| TestOutcome::skipped(ScriptPhase::Tests, s.name(), "scripts are off"))
+        .collect()
+}
+
 impl Record {
     /// Runs `phase`'s scripts for the send `state` describes and records what they produced.
     /// A failure in a later phase becomes an entry; one in a phase before the send is returned.
