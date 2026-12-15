@@ -228,7 +228,9 @@ pub fn launch_notes(launches: &Launches) -> Vec<String> {
     }
     if launches.more {
         notes.push(
-            "More command lines are not shown. The run asks about them during the run.".to_owned(),
+            "More command lines are not shown, so they cannot be allowed here. Run without them \
+             skips them."
+                .to_owned(),
         );
     }
     notes
@@ -302,7 +304,7 @@ pub fn run_consent(approved: Approved, root: PathBuf, trust: Option<PathBuf>) ->
 /// One mid-run question: the line, its rows, and where the answer goes.
 #[derive(Debug)]
 pub struct MidRunAsk {
-    /// The line the before-connect script built.
+    /// The line built during the run.
     pub target: McpTarget,
     /// The line as rows, secret env values masked.
     pub rows: Vec<LaunchRow>,

@@ -300,7 +300,7 @@ fn notes_count_unresolved_requests_and_say_when_lines_are_not_shown() {
     let l = s.launches(None, Some(25));
     assert_eq!(launch_notes(&l), [
         "1 request builds its command line during the run, so it is not listed. The run asks about it then.".to_owned(),
-        "More command lines are not shown. The run asks about them during the run.".to_owned(),
+        "More command lines are not shown, so they cannot be allowed here. Run without them skips them.".to_owned(),
     ]);
     let groups = launch_groups(&l, |p| p.as_str().trim_end_matches(".yml").to_owned());
     assert_eq!(groups.len(), MAX_LISTED);
@@ -335,7 +335,7 @@ fn the_list_opens_with_each_group_and_note(cx: &mut gpui_kit::TestAppContext) {
         rows: vec![LaunchRow::new("Program", "node", None)],
     };
     let notes = vec![
-        "More command lines are not shown. The run asks about them during the run.".to_owned(),
+        "More command lines are not shown, so they cannot be allowed here. Run without them skips them.".to_owned(),
     ];
     let (rx, _q) = cx
         .update_window(s.win, |_, w, cx| {
