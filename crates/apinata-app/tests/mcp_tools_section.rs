@@ -2,7 +2,7 @@
 
 use crate::support::*;
 
-use apinata_app::mcp_model::{McpCallOutcome, McpModel};
+use apinata_app::mcp_model::{McpCallOutcome, McpModel, McpSubject};
 use apinata_app::mcp_tools_section::McpToolsSection;
 use apinata_app::request_editor::Section;
 use apinata_app::tabs::TabId;
@@ -156,4 +156,23 @@ fn call_runs_the_selected_tool_with_its_draft(cx: &mut TestAppContext) {
         panic!("{outcome:?}")
     };
     assert_eq!(blocks[0].body, "7");
+}
+
+#[gpui_kit::test]
+fn call_reads_cancel_while_a_call_runs_and_cancels_it(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    open_session(cx, &s, &m);
+    m.update(cx, |m, cx| m.select_tool("slow", cx));
+    assert_eq!(label(cx, s.win, "mcp-call").as_deref(), Some("Call"));
+    click(cx, s.win, "mcp-call");
+    assert_eq!(label(cx, s.win, "mcp-call").as_deref(), Some("Cancel"));
+    click(cx, s.win, "mcp-call");
+    assert_eq!(
+        m.read_with(cx, |m, _| m.last_call().cloned()),
+        Some(McpCallOutcome::Cancelled {
+            subject: McpSubject::Tool("slow".into())
+        })
+    );
+    assert_eq!(label(cx, s.win, "mcp-call").as_deref(), Some("Call"));
 }

@@ -340,3 +340,40 @@ fn an_undo_of_a_delete_shows_the_restored_list_before_it_saves(cx: &mut TestAppC
         ]
     );
 }
+
+// The saved call's Run label on a fresh frame.
+fn run_label(cx: &mut TestAppContext, t: &Tab) -> Option<String> {
+    cx.update_window(t.s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.try_find("mcp-call-run")
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn run_reads_cancel_while_a_tool_call_runs(cx: &mut TestAppContext) {
+    let t = setup(cx, true);
+    open(cx, &t);
+    t.e.update(cx, |e, cx| e.show(Section::Calls, cx));
+    frame(cx, t.s.win);
+    cx.update_window(t.s.win, |_, w, cx| w.click(("mcp-call", 0usize), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(run_label(cx, &t).as_deref(), Some("Run"));
+    let root = t.s.root.clone();
+    assert!(t.m.update(cx, |m, cx| {
+        m.run_saved(&root, ip("tools.yml"), "slow", "{}", None, cx)
+    }));
+    assert_eq!(run_label(cx, &t).as_deref(), Some("Cancel"));
+    cx.update_window(t.s.win, |_, w, cx| w.click("mcp-call-run", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        t.m.read_with(cx, |m, _| m.last_call().cloned()),
+        Some(McpCallOutcome::Cancelled {
+            subject: McpSubject::Tool("slow".into())
+        })
+    );
+    assert_eq!(run_label(cx, &t).as_deref(), Some("Run"));
+}

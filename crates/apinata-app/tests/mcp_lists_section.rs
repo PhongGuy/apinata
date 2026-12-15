@@ -290,3 +290,39 @@ fn a_read_in_flight_names_its_resource(cx: &mut TestAppContext) {
     finished(cx, &m);
     assert_eq!(m.read_with(cx, |m, _| m.in_flight().cloned()), None);
 }
+
+#[gpui_kit::test]
+fn read_and_get_read_cancel_while_their_request_runs(cx: &mut TestAppContext) {
+    let script = mcp_fixture::McpScript {
+        slow_offers: true,
+        ..Default::default()
+    };
+    let (_server, _col, s, tab) = setup_with(cx, script);
+    let m = model(cx, &s, tab);
+    open_lists(cx, &s, &m);
+    m.update(cx, |m, cx| {
+        m.select_resource("file:///slow", cx);
+        m.select_prompt("slow", cx);
+    });
+    show(cx, &s, tab, Section::Resources);
+    click(cx, s.win, "mcp-read");
+    assert_eq!(label(cx, s.win, "mcp-read").as_deref(), Some("Cancel"));
+    click(cx, s.win, "mcp-read");
+    assert_eq!(
+        m.read_with(cx, |m, _| m.last_call().cloned()),
+        Some(McpCallOutcome::Cancelled {
+            subject: McpSubject::Resource("file:///slow".into())
+        })
+    );
+    assert_eq!(label(cx, s.win, "mcp-read").as_deref(), Some("Read"));
+    show(cx, &s, tab, Section::Prompts);
+    click(cx, s.win, "mcp-get");
+    assert_eq!(label(cx, s.win, "mcp-get").as_deref(), Some("Cancel"));
+    click(cx, s.win, "mcp-get");
+    assert_eq!(
+        m.read_with(cx, |m, _| m.last_call().cloned()),
+        Some(McpCallOutcome::Cancelled {
+            subject: McpSubject::Prompt("slow".into())
+        })
+    );
+}

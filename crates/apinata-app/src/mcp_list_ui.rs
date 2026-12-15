@@ -1,14 +1,16 @@
 //! The pieces the MCP tab's list sections share: a selectable row, the line standing in for an
-//! empty list, and the column the rows sit in.
+//! empty list, the column the rows sit in, and the Cancel form of a request button.
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Stateful, TestSupportExt, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, Stateful, TestSupportExt, Window, div, px,
 };
 
-use crate::mcp_model::McpListing;
+use crate::mcp_model::{McpListing, McpModel};
+use crate::request_editor::{CancelRequest, LIVE_KEY_CONTEXT};
 use crate::style::{self, SPACE_1, SPACE_2};
 
 /// Why a listing shows no rows, naming its `noun` ("resources" or "prompts"). Only an empty
@@ -84,4 +86,15 @@ pub(crate) fn list_column(id: &'static str, rows: Vec<Div>) -> Stateful<Div> {
         .flex_none()
         .gap(SPACE_1)
         .children(rows)
+}
+
+/// Turns a request button into its Cancel form while its own request is in flight: a click
+/// cancels the call and leaves the session open, as Escape does.
+pub(crate) fn cancel_button(button: Button, model: Entity<McpModel>) -> Button {
+    button
+        .label("Cancel")
+        .tooltip_with_action("Cancel", &CancelRequest, Some(LIVE_KEY_CONTEXT))
+        .on_click(move |_, _, cx| {
+            model.update(cx, |m, cx| m.cancel_call(cx));
+        })
 }

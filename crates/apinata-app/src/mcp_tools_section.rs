@@ -9,8 +9,8 @@ use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Win
 
 use crate::body_text::reindent_json;
 use crate::editor_keys::EditorKeys;
-use crate::mcp_list_ui::pick_row;
-use crate::mcp_model::{McpModel, McpPhase};
+use crate::mcp_list_ui::{cancel_button, pick_row};
+use crate::mcp_model::{McpModel, McpPhase, McpSubject};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui::{self, LockButton as _, SolidRing as _};
 
@@ -192,14 +192,16 @@ impl Render for McpToolsSection {
             .and_then(|name| m.tools().iter().find(|t| t.name == name))
             .and_then(|t| t.description.clone());
         let calling = m.is_calling();
+        let in_call = matches!(m.in_flight(), Some(McpSubject::Tool(_)));
         let callable = *m.phase() == McpPhase::Open && selected.is_some() && !calling;
-        let call = Button::new("mcp-call")
-            .solid_ring(cx)
-            .primary()
-            .small()
-            .label(if calling { "Calling…" } else { "Call" })
-            .lock_filled(!callable, cx)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(McpToolsEvent::Call)));
+        let call = Button::new("mcp-call").solid_ring(cx).primary().small();
+        let call = if in_call {
+            cancel_button(call, self.model.clone())
+        } else {
+            call.label("Call")
+                .lock_filled(!callable, cx)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(McpToolsEvent::Call)))
+        };
         let list = v_flex()
             .id("mcp-tools-list")
             .w(style::ENV_EDITOR_LIST_WIDTH)
