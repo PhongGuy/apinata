@@ -2,7 +2,7 @@
 //! the server requests a call may trigger, refused with -32601.
 
 use crate::common::bounded;
-use crate::common::mcp::{drop_once_sent, http_item, open, saw_cancel};
+use crate::common::mcp::{drop_once_waiting, http_item, open, saw_cancel};
 use crate::common::mcp_server::{McpScript, mcp_server};
 use apinata_core::{ContextOptions, McpContent, McpError, McpEventKind};
 use std::sync::atomic::Ordering;
@@ -298,7 +298,7 @@ async fn a_call_in_flight_ends_with_the_session_instead_of_running_on() {
 async fn a_dropped_call_is_cancelled_and_the_session_stays_open() {
     let server = mcp_server(McpScript::default()).await;
     let s = open(&http_item(&server.url, "", "")).await;
-    drop_once_sent(&s, "tools/call", s.call_tool("slow", "")).await;
+    drop_once_waiting(&server.seen, s.call_tool("slow", "")).await;
     saw_cancel(&s, &server.seen).await;
     let r = s
         .call_tool("add", r#"{"a": 1, "b": 2}"#)

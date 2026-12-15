@@ -29,6 +29,9 @@ pub struct McpSeen {
     /// Set when the `slow` tool, the `file:///slow` read or the `slow` prompt saw its request
     /// cancelled.
     pub cancelled: AtomicBool,
+    /// Every slow request that reached its handler and started waiting, so a test cancels
+    /// only once the server knows the request it is cancelling.
+    pub waiting: AtomicUsize,
     /// The `capabilities` object of the client's `initialize`, as JSON.
     pub client_capabilities: Mutex<Option<Value>>,
     /// Every `tools/list`, counted on arrival.
@@ -88,6 +91,7 @@ impl Fixture {
 
     /// Holds a request open until the client cancels it, noting the cancel, or 30 s pass.
     async fn wait_or_cancel(&self, context: &RequestContext<RoleServer>) {
+        self.seen.waiting.fetch_add(1, Ordering::SeqCst);
         tokio::select! {
             () = context.ct.cancelled() => self.seen.cancelled.store(true, Ordering::SeqCst),
             () = tokio::time::sleep(Duration::from_secs(30)) => {}

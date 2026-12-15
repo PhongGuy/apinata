@@ -229,6 +229,8 @@ fn a_cancelled_call_keeps_the_session_and_the_next_one_runs(cx: &mut TestAppCont
     let l = opened_patient(cx);
     assert!(start(cx, &l, "slow", ""), "a call starts");
     wait_real(cx, |cx| tool_calls(cx, &l) == 1);
+    // Cancel only once the server holds the call; an earlier cancel can overtake it and be ignored.
+    wait_real(cx, |_| l._server.seen.waiting.load(Ordering::SeqCst) == 1);
     assert!(l.model.update(cx, |m, cx| m.cancel_call(cx)));
     l.model.read_with(cx, |m, _| {
         assert!(!m.is_calling());

@@ -68,17 +68,17 @@ pub async fn open(item: &McpItem) -> McpSession {
     }
 }
 
-/// Drives `pending` until the session's log shows a sent `method` row, then drops it unanswered.
-pub async fn drop_once_sent<F: Future>(s: &McpSession, method: &str, pending: F) {
-    let sent = McpEventKind::Sent {
-        method: Some(method.to_owned()),
-    };
+/// Drives `pending` until the fixture's handler is waiting on it, then drops it unanswered.
+/// Waiting on the server, not the client log, keeps the cancel from overtaking the request:
+/// over HTTP they are separate POSTs, and a server ignores a cancel for an id it has not seen.
+pub async fn drop_once_waiting<F: Future>(seen: &McpSeen, pending: F) {
+    let before = seen.waiting.load(Ordering::SeqCst);
     let mut pending = Box::pin(pending);
     bounded(async {
-        while !s.events_since(0).events.iter().any(|e| e.kind == sent) {
+        while seen.waiting.load(Ordering::SeqCst) == before {
             tokio::select! {
                 biased;
-                _ = &mut pending => panic!("{method} answered before it was dropped"),
+                _ = &mut pending => panic!("the request answered before it was dropped"),
                 () = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
