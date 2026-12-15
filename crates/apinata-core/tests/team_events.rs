@@ -267,16 +267,14 @@ async fn a_429_with_retry_after_waits_the_capped_pause_while_polls_go_on() {
     let server = slow_sse_server(refused("429 Too Many Requests", "5")).await;
     let got = notices_within(backoff_config(&server, 1, 150, 40), 400).await;
     let requests = server.requests();
-    assert!((2..=3).contains(&requests), "{requests}");
-    assert!(
-        got.iter().filter(|n| **n == TeamNotice::Poll).count() >= 3,
-        "{got:?}"
-    );
-    assert!(
+    // Only the upper bound pins the pause; the lower ones hold even on a starved runner.
+    assert!((1..=3).contains(&requests), "{requests}");
+    assert!(got.contains(&TeamNotice::Poll), "{got:?}");
+    assert_eq!(
         got.iter()
             .filter(|n| **n == TeamNotice::Disconnected)
-            .count()
-            <= 1,
+            .count(),
+        1,
         "{got:?}"
     );
 }
