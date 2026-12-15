@@ -2,7 +2,7 @@
 //! arguments expand with their secrets masked in the log, and nothing is answered from a cache.
 
 use crate::common::ROOT;
-use crate::common::mcp::{http_item, mcp_item, open};
+use crate::common::mcp::{drop_once_sent, http_item, mcp_item, open, saw_cancel};
 use crate::common::mcp_json::json_server;
 use crate::common::mcp_server::{McpScript, mcp_server};
 use apinata_core::{
@@ -117,4 +117,28 @@ fn an_undefined_variable_in_a_prompt_argument_fails_to_resolve() {
         matches!(&err, ResolveError::UndefinedVariable { name, .. } if name == "nope"),
         "{err:?}"
     );
+}
+
+#[tokio::test]
+async fn a_dropped_read_is_cancelled_and_the_session_stays_open() {
+    let server = mcp_server(McpScript::default()).await;
+    let s = open(&http_item(&server.url, "", "")).await;
+    drop_once_sent(&s, "resources/read", s.read_resource("file:///slow")).await;
+    saw_cancel(&s, &server.seen).await;
+    assert!(
+        s.read_resource("file:///readme.md").await.is_ok(),
+        "still open"
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_prompt_get_is_cancelled_and_the_session_stays_open() {
+    let server = mcp_server(McpScript::default()).await;
+    let under = format!("  url: \"{}\"\n", server.url);
+    let item = mcp_item(ROOT, "http", &under, "", ContextOptions::new());
+    let s = open(&item).await;
+    let p = mcp_prompt(&item.file, &item.ctx, "slow", &[]).expect("resolves");
+    drop_once_sent(&s, "prompts/get", s.get_prompt(&p)).await;
+    saw_cancel(&s, &server.seen).await;
+    assert!(s.list_prompts().await.is_ok(), "still open");
 }
