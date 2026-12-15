@@ -238,3 +238,78 @@ async fn a_server_that_accepts_and_never_answers_reads_as_disconnected() {
     held.abort();
     assert_eq!(got.first(), Some(&TeamNotice::Disconnected), "{got:?}");
 }
+
+/// A config whose backoff starts at `first_ms` and stops doubling at `max_ms`.
+fn backoff_config(server: &SlowServer, first_ms: u64, max_ms: u64, poll_ms: u64) -> EventsConfig {
+    EventsConfig::new(
+        server.url(PATH),
+        TeamAuth::new(server.url(""), TOKEN),
+        "main",
+    )
+    .timings(
+        Duration::from_millis(first_ms),
+        Duration::from_millis(max_ms),
+        Duration::from_millis(poll_ms),
+        Duration::from_secs(5),
+    )
+}
+
+fn refused(code: &str, retry_after: &str) -> Script {
+    Script::raw_head(
+        format!("HTTP/1.1 {code}\r\nretry-after: {retry_after}\r\ncontent-length: 0\r\n\r\n"),
+        Vec::new(),
+    )
+}
+
+#[tokio::test]
+async fn a_429_with_retry_after_waits_the_capped_pause_while_polls_go_on() {
+    // Retry-After: 5 is capped at the 150 ms ceiling, so attempts land about 150 ms apart.
+    let server = slow_sse_server(refused("429 Too Many Requests", "5")).await;
+    let got = notices_within(backoff_config(&server, 1, 150, 40), 400).await;
+    let requests = server.requests();
+    assert!((2..=3).contains(&requests), "{requests}");
+    assert!(
+        got.iter().filter(|n| **n == TeamNotice::Poll).count() >= 3,
+        "{got:?}"
+    );
+    assert!(
+        got.iter()
+            .filter(|n| **n == TeamNotice::Disconnected)
+            .count()
+            <= 1,
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_503_with_retry_after_waits_too() {
+    let server = slow_sse_server(refused("503 Service Unavailable", "5")).await;
+    notices_within(backoff_config(&server, 1, 150, 1000), 400).await;
+    assert!(server.requests() <= 3, "{}", server.requests());
+}
+
+#[tokio::test]
+async fn a_429_without_retry_after_keeps_the_short_backoff() {
+    let server = slow_sse_server(status("429 Too Many Requests")).await;
+    notices_within(backoff_config(&server, 1, 150, 1000), 400).await;
+    assert!(server.requests() >= 5, "{}", server.requests());
+}
+
+#[tokio::test]
+async fn a_stream_retry_field_spaces_out_reconnects() {
+    // A delivering stream resets the backoff to 1 ms, so only the 120 ms floor holds attempts apart.
+    let spaced = slow_sse_server(Script::sse(vec![
+        Step::Chunk("retry: 120\n\n".into()),
+        Step::Abort,
+    ]))
+    .await;
+    let eager = slow_sse_server(Script::sse(vec![
+        Step::Chunk(": hello\n\n".into()),
+        Step::Abort,
+    ]))
+    .await;
+    notices_within(backoff_config(&spaced, 1, 150, 1000), 400).await;
+    notices_within(backoff_config(&eager, 1, 150, 1000), 400).await;
+    assert!(spaced.requests() <= 4, "{}", spaced.requests());
+    assert!(eager.requests() >= 6, "{}", eager.requests());
+}
