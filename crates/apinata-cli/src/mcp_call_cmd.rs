@@ -106,7 +106,7 @@ struct Call {
 }
 
 /// What judging each answer needs: the item, its context, the executor scripts send through,
-/// the run options and the session target's hidden values.
+/// the run options, the session target's hidden values and the handle Ctrl+C cancels.
 struct Judge<'a> {
     item: ItemPath,
     file: &'a RequestFile,
@@ -114,6 +114,7 @@ struct Judge<'a> {
     exec: &'a Arc<Executor>,
     opts: RunOptions,
     hidden: Vec<String>,
+    cancel: CancelHandle,
 }
 
 /// Resolve the item and every call, connect, then run the steps; the exit code on success.
@@ -201,6 +202,8 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     let executor = Arc::new(executor);
+    let cancel = CancelHandle::new();
+    let heard = watch_interrupt(cancel.clone()).map_err(usage)?;
     let judge = Judge {
         item,
         file,
@@ -210,12 +213,15 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
             .execution_mode(ExecutionMode::Cli)
             .scripts(scripts),
         hidden: target_hidden,
+        cancel,
     };
     Ok(runtime.block_on(async {
-        // Ctrl+C is watched from before connecting: the first poll in the select below installs
-        // the handler, so an interrupt at any stage drops the session and ends with 130.
+        // Ctrl+C is watched from before connecting, so an interrupt at any stage drops the
+        // session and ends with 130. A watcher that died without hearing one never fires.
         let interrupted = async {
-            let _ = tokio::signal::ctrl_c().await;
+            if heard.await.is_err() {
+                std::future::pending::<()>().await;
+            }
         };
         tokio::pin!(interrupted);
         let connected = tokio::select! {
@@ -243,6 +249,39 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         };
         code
     }))
+}
+
+/// Watches Ctrl+C on its own thread, since a check's script can hold the run's only thread:
+/// the first interrupt fires the returned receiver, then cancels `cancel` so a running script
+/// stops. Returns once the handler is installed, so an early interrupt is not lost.
+fn watch_interrupt(cancel: CancelHandle) -> anyhow::Result<tokio::sync::oneshot::Receiver<()>> {
+    let (fire, heard) = tokio::sync::oneshot::channel();
+    let (ready, installed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(async move {
+            #[cfg(unix)]
+            let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+            #[cfg(windows)]
+            let signal = tokio::signal::windows::ctrl_c();
+            let Ok(mut signal) = signal else {
+                return;
+            };
+            let _ = ready.send(());
+            signal.recv().await;
+            let _ = fire.send(());
+            cancel.cancel();
+        });
+    });
+    installed
+        .recv()
+        .map_err(|_| anyhow!("cannot watch for Ctrl+C"))?;
+    Ok(heard)
 }
 
 /// The interrupt's last stderr line and exit code.
@@ -431,9 +470,13 @@ async fn try_steps(
                     judge.ctx,
                     judge.exec,
                     &judge.opts,
-                    &CancelHandle::new(),
+                    &judge.cancel,
                 )
                 .await;
+                // An interrupt stopped the check; the interrupt arm in `connect` ends the run.
+                if judge.cancel.is_cancelled() {
+                    std::future::pending::<()>().await;
+                }
                 // A request with no checks keeps today's output and exit code.
                 let checked = !row.assertions.is_empty()
                     || !row.tests.is_empty()

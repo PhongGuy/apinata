@@ -1332,12 +1332,12 @@ and tests, as `run` judges a reply; a `--tool` call is judged by them too. In
 a script the answer is `bru.mcp.response`. The results print as one report
 after the last step, with the totals as in `run`. With `--json` there is no
 text report: a `checks` line follows each judged call's `result` line
-instead. A request with no checks prints only the calls. A failed test or assertion exits 1, and a step that
-failed or a check that errored exits 2. Scripts run by default; `--no-scripts`,
-`--script-timeout`, `--allow-packages`, `--allow-fs` and `--allow-fs-write`
-work as for `run`. Before-connect and after-close scripts do not run. Calls
-resolve before anything connects, so a later call cannot use a variable that
-an earlier call's script set.
+instead. A request with no checks prints only the calls. A failed test or
+assertion exits 1, and a step that failed or a check that errored exits 2.
+Scripts run by default; `--no-scripts`, `--script-timeout`, `--allow-packages`,
+`--allow-fs` and `--allow-fs-write` work as for `run`. Before-connect and
+after-close scripts do not run. Calls resolve before anything connects, so a
+later call cannot use a variable that an earlier call's script set.
 
 A stdio request runs a command on this machine, so `mcp-call` first prints the
 resolved command on stderr: the program and arguments, the working directory
@@ -1355,11 +1355,11 @@ call's title, or the tool name for `--tool`. With `--json` each step is one
 JSON object per line on stdout, with a `type` of `server`, `tools`,
 `resources`, `prompts`, `result`, `checks` or `error`; a tool error is a
 `result` with `is_error` set. Errors from resolving, refusals, the command
-block and a failed connect stay plain lines on stderr, even with `--json`. Secret values
-of four or more characters are replaced by `[redacted]` on either stream, so a
-server that echoes a secret back does not print it. Ctrl+C at any point stops
-`mcp-call`, ends the session (stopping a stdio command) and exits 130. The
-codes are in the [exit code table](#exit-codes).
+block and a failed connect stay plain lines on stderr, even with `--json`.
+Secret values of four or more characters are replaced by `[redacted]` on either
+stream, so a server that echoes a secret back does not print it. Ctrl+C at any
+point stops `mcp-call`, ends the session (stopping a stdio command) and exits
+130. The codes are in the [exit code table](#exit-codes).
 
 ```sh
 apinata mcp-call ./my-api/tools.yml --env local
