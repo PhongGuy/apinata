@@ -81,6 +81,8 @@ pub struct SseParser {
     retry: Option<u64>,
     /// Number of `data` lines in the event being built.
     data_lines: usize,
+    /// The stream's reconnection time: the last valid `retry:` value, kept across events.
+    reconnect_time: Option<u64>,
 }
 
 impl Default for SseParser {
@@ -108,6 +110,7 @@ impl SseParser {
             data: None,
             retry: None,
             data_lines: 0,
+            reconnect_time: None,
         }
     }
 
@@ -119,6 +122,12 @@ impl SseParser {
     /// Bytes of `data` gathered for the event being built.
     pub fn buffered_data(&self) -> usize {
         self.data.as_ref().map_or(0, String::len)
+    }
+
+    /// The stream's reconnection time in milliseconds, set by any valid `retry:` field so far,
+    /// including one in a block with no `data` that dispatches nothing.
+    pub fn reconnect_time(&self) -> Option<u64> {
+        self.reconnect_time
     }
 
     /// Feeds `bytes` and returns the events they completed.
@@ -191,6 +200,7 @@ impl SseParser {
             "id" if !value.contains('\0') => self.id = Some(value.to_string()),
             "retry" if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) => {
                 self.retry = value.parse().ok();
+                self.reconnect_time = self.retry.or(self.reconnect_time);
             }
             _ => {}
         }
@@ -210,5 +220,23 @@ impl SseParser {
                 retry,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SseParser;
+
+    #[test]
+    fn a_retry_field_sets_the_reconnect_time_even_without_data() {
+        let mut p = SseParser::new();
+        assert_eq!(p.reconnect_time(), None);
+        assert!(p.push(b"retry: 120\n\n").is_empty());
+        assert_eq!(p.reconnect_time(), Some(120));
+        // It persists across later events and ignores a value that is not all digits.
+        p.push(b"data: x\n\nretry: 5s\n\n");
+        assert_eq!(p.reconnect_time(), Some(120));
+        p.push(b"retry: 0\n");
+        assert_eq!(p.reconnect_time(), Some(0));
     }
 }
