@@ -3,6 +3,7 @@
 
 use crate::common::mcp_peer::{collection, http_block, http_peer, item, mcp_call};
 use crate::common::{apinata, check};
+use serde_json::{Value, json};
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
 
@@ -224,5 +225,71 @@ async fn a_secret_in_a_test_name_is_masked() {
         !ran.stderr.contains("s3cret"),
         "stderr leaks: {}",
         ran.stderr
+    );
+}
+
+fn lines(stdout: &str) -> Vec<Value> {
+    stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn json_puts_a_checks_line_after_each_judged_result() {
+    let url = http_peer().await;
+    let dir = collection(&item(&http_block(&url), &[SUM], &asserting("4")));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--json", "--call", "sum"], &[]).await;
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let out = lines(&ran.stdout);
+    let types: Vec<&str> = out
+        .iter()
+        .map(|o| o["type"].as_str().expect("type"))
+        .collect();
+    assert_eq!(types, ["server", "result", "checks"], "{}", ran.stdout);
+    assert_eq!(out[2]["title"], "sum");
+    assert_eq!(out[2]["tool"], "add");
+    let row = &out[2]["report"]["results"][0];
+    assert_eq!(row["outcome"], "failed", "{row}");
+    assert_eq!(row["assertions"][0]["verdict"], "fail", "{row}");
+    assert!(!ran.stdout.contains("Assertions: "), "{}", ran.stdout);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn json_checks_mask_a_secret_and_stay_one_object_per_line() {
+    const SECRET: &str = "s3cret-check-5";
+    let url = http_peer().await;
+    let calls = [("say", "echo", r#"{"note": "{{API_TOKEN}}"}"#)];
+    let top = "runtime:\n  scripts:\n    - type: tests\n      code: \"test(bru.mcp.response.result.content[0].text, () => expect(1).to.equal(2))\"\n";
+    let dir = collection(&item(&http_block(&url), &calls, top));
+    let ran = mcp_call(
+        dir.path(),
+        &[
+            "peer.yml",
+            "--json",
+            "--env-var",
+            "API_TOKEN",
+            "--call",
+            "say",
+        ],
+        &[("API_TOKEN", SECRET)],
+    )
+    .await;
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let out = lines(&ran.stdout);
+    assert_eq!(
+        out.last().expect("a line")["type"],
+        "checks",
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(
+        out.last().expect("a line")["report"]["results"][0]["tests"][0]["status"],
+        json!("fail")
+    );
+    assert!(
+        !ran.stdout.contains("s3cret"),
+        "stdout leaks: {}",
+        ran.stdout
     );
 }

@@ -440,7 +440,9 @@ async fn try_steps(
                     || !row.console.is_empty()
                     || row.error.is_some();
                 if checked {
-                    code = code.max(ResultsReport::new([], [&row]).exit_code());
+                    let report = ResultsReport::new([], [&row]);
+                    printer.checks(title.as_deref(), outgoing.tool(), &report)?;
+                    code = code.max(report.exit_code());
                     judged.push(row);
                 }
             }
