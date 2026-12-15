@@ -1042,8 +1042,8 @@ async fn consent_for(
     let Some(window) = window else {
         return Some(Err(failed("Connect needs approval in a window")));
     };
-    // Always is offered only when there is a trust file to remember it in.
     let rows = mcp_launch::launch_rows(launch);
+    // Always is offered only when there is a trust file to remember it in.
     let ask = mcp_launch::launch_ask(trust.is_some(), &rows);
     let question = ask.clone();
     let (answer, asked) = window
