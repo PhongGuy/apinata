@@ -199,3 +199,38 @@ async fn a_server_that_exits_early_exits_2_with_its_masked_stderr() {
     assert!(ran.stderr.contains("boom: no config"), "{}", ran.stderr);
     assert!(!ran.stderr.contains(SECRET), "{}", ran.stderr);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_code_loading_env_value_is_warned_about_without_its_value() {
+    const PRELOAD: &str = "/nonexistent/apinata-1475.so";
+    let block = stdio_block("serve", &[("LD_PRELOAD", "{{API_TOKEN}}")]);
+    let dir = collection(&item(&block, &[], ""));
+    let ran = mcp_call(
+        dir.path(),
+        &[
+            "peer.yml",
+            "--no-keychain",
+            "--env-var",
+            "API_TOKEN",
+            "--tool",
+            "add",
+        ],
+        &[("API_TOKEN", PRELOAD)],
+    )
+    .await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "  env LD_PRELOAD=****\n  warning: env LD_PRELOAD is hidden and makes the program load code from it\n"
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(
+        ran.stderr.matches("warning: env").count(),
+        1,
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stderr.contains(PRELOAD), "{}", ran.stderr);
+}
