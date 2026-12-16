@@ -4,7 +4,9 @@ use crate::support;
 
 use apinata_app::script_complete::{BRU, REQ, RES, ScriptFlavor, items, items_for};
 use apinata_app::script_section::ScriptSection;
-use apinata_core::ScriptPhase::{AfterClose, BeforeConnect, PostResponse, PreRequest, Tests};
+use apinata_core::ScriptPhase::{
+    AfterCallEnd, AfterClose, BeforeCallStart, BeforeConnect, PostResponse, PreRequest, Tests,
+};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::Rope;
 use lsp_types::{CompletionTextEdit, Position, Range, TextEdit};
@@ -306,4 +308,38 @@ fn the_request_flavor_ignores_the_phase() {
     };
     assert_eq!(request(BeforeConnect), labels(text));
     assert_eq!(request(PreRequest), labels(text));
+}
+
+fn grpc_labels(text: &str) -> Vec<String> {
+    let mut l: Vec<_> = items_for(
+        &Rope::from(text),
+        text.len(),
+        ScriptFlavor::Grpc,
+        AfterCallEnd,
+    )
+    .into_iter()
+    .map(|i| i.label)
+    .collect();
+    l.sort();
+    l
+}
+
+#[test]
+fn grpc_bru_offers_grpc_and_never_run_request() {
+    let all = grpc_labels("bru.");
+    assert!(all.contains(&"grpc".to_owned()));
+    assert!(!all.contains(&"runRequest".to_owned()));
+    assert!(!all.contains(&"mcp".to_owned()));
+    assert_eq!(all.len(), BRU.len());
+    assert_eq!(grpc_labels("x = bru.grp"), ["grpc"]);
+    let before = items_for(&Rope::from("bru."), 4, ScriptFlavor::Grpc, BeforeCallStart);
+    assert_eq!(before.len(), BRU.len());
+}
+
+#[test]
+fn grpc_objects_other_than_bru_get_nothing() {
+    assert!(grpc_labels("req.").is_empty());
+    assert!(grpc_labels("res.").is_empty());
+    assert!(grpc_labels("bru.grpc.").is_empty());
+    assert!(grpc_labels("mybru.").is_empty());
 }

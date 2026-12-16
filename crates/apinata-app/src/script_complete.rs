@@ -42,13 +42,15 @@ pub const RES: &[&str] = &[
     "setBody",
 ];
 
-/// Which runtime a script editor writes for: a request's, or an MCP call's.
+/// Which runtime a script editor writes for: a request's, an MCP call's or a gRPC call's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptFlavor {
     /// A script for any kind but MCP.
     Request,
     /// An MCP tool call's script, with `bru.mcp` and no `runRequest`.
     Mcp,
+    /// A gRPC call's script, with `bru.grpc` and no `runRequest`.
+    Grpc,
 }
 
 /// Items at `offset` (bytes) when the text before it is `bru.`, `req.` or `res.` (not part of a
@@ -60,7 +62,8 @@ pub fn items(text: &Rope, offset: usize) -> Vec<CompletionItem> {
 /// `items` for a `flavor` editor of `phase`: Request is `items` unchanged, whatever the phase.
 /// Mcp offers after `bru.` the `BRU` members that `phase` runs with (see `mcp_members`); after
 /// a dotted path that is a key of `phase`'s `bru.mcp` member table (starting at an identifier
-/// boundary), that key's members; nothing else.
+/// boundary), that key's members; nothing else. Grpc offers after `bru.` the `BRU` members
+/// but `runRequest`, plus `grpc`, in every phase; nothing else.
 pub fn items_for(
     text: &Rope,
     offset: usize,
@@ -86,6 +89,11 @@ pub fn items_for(
             _ => return Vec::new(),
         },
         ScriptFlavor::Mcp => mcp_members(trailing_path(before), phase),
+        ScriptFlavor::Grpc if trailing_path(before) == "bru" => (BRU.iter().copied())
+            .filter(|m| *m != "runRequest")
+            .chain(["grpc"])
+            .collect(),
+        ScriptFlavor::Grpc => return Vec::new(),
     };
     // A member typed in full opens no menu, so Enter after it still breaks the line.
     if members.contains(&prefix) {

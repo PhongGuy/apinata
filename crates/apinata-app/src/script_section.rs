@@ -322,6 +322,8 @@ fn label(phase: ScriptPhase, flavor: ScriptFlavor) -> &'static str {
         ScriptPhase::PostResponse if flavor == ScriptFlavor::Mcp => "After call",
         ScriptPhase::BeforeConnect => "Before connect",
         ScriptPhase::AfterClose => "After close",
+        ScriptPhase::BeforeCallStart => "Before call start",
+        ScriptPhase::AfterCallEnd => "After call end",
         ScriptPhase::PreRequest => "Pre-request",
         ScriptPhase::PostResponse => "Post-response",
         _ => "Tests",
@@ -335,6 +337,11 @@ fn hint(phase: ScriptPhase, flavor: ScriptFlavor) -> &'static str {
             "Runs after each saved call in a collection run."
         }
         (ScriptPhase::Tests, ScriptFlavor::Mcp) => "Add tests to check each saved call.",
+        (ScriptPhase::Tests, ScriptFlavor::Grpc) => {
+            "Add tests to check the call in a collection run."
+        }
+        (ScriptPhase::BeforeCallStart, _) => "Runs before the call starts in a collection run.",
+        (ScriptPhase::AfterCallEnd, _) => "Runs after the call ends in a collection run.",
         (ScriptPhase::BeforeConnect, _) => {
             "Runs once before the session connects in a collection run."
         }
@@ -358,6 +365,8 @@ impl ScriptSection {
     /// [`ScriptSection::new`] for `flavor`: an MCP section heads the post-response editor
     /// "After call", hints at the collection run, offers no snippets and completes `bru.mcp`.
     /// Before-connect and after-close phases each get their own side, in the order given.
+    /// A gRPC section has "Before call start" and "After call end" sides, the tests stacked
+    /// under after call end, and likewise hints at the collection run with no snippets.
     pub fn with_flavor(
         phases: &[ScriptPhase],
         flavor: ScriptFlavor,
@@ -516,18 +525,24 @@ impl ScriptSection {
                 ScriptFlavor::Request => {
                     // The tests count toward the post-response side they show on.
                     let later: String = (self.editors.iter())
-                        .filter(|e| side(e.phase) == ScriptPhase::PostResponse)
+                        .filter(|e| self.side_of(e.phase) == ScriptPhase::PostResponse)
                         .map(|e| code.get(e.phase))
                         .collect();
                     default_side(&code.pre_request, &later)
                 }
-                // An MCP item opens on its first side holding a script, After call when none does.
-                ScriptFlavor::Mcp => (self.sides().into_iter())
+                // An MCP or gRPC item opens on its first side holding a script, else on After
+                // call (MCP) or Before call start (gRPC).
+                flavor @ (ScriptFlavor::Mcp | ScriptFlavor::Grpc) => (self.sides().into_iter())
                     .find(|&s| {
-                        (self.editors.iter())
-                            .any(|e| side(e.phase) == s && !code.get(e.phase).trim().is_empty())
+                        (self.editors.iter()).any(|e| {
+                            self.side_of(e.phase) == s && !code.get(e.phase).trim().is_empty()
+                        })
                     })
-                    .unwrap_or(ScriptPhase::PostResponse),
+                    .unwrap_or(if flavor == ScriptFlavor::Mcp {
+                        ScriptPhase::PostResponse
+                    } else {
+                        ScriptPhase::BeforeCallStart
+                    }),
             };
             self.shown = self.side_index(want);
         }
@@ -656,7 +671,7 @@ impl ScriptSection {
         let ix = ix.or_else(|| {
             self.editors
                 .iter()
-                .position(|e| side(e.phase) == side(phase))
+                .position(|e| self.side_of(e.phase) == self.side_of(phase))
         });
         if let Some(ix) = ix {
             self.shown = ix;
@@ -719,21 +734,30 @@ impl ScriptSection {
     fn sides(&self) -> Vec<ScriptPhase> {
         let mut sides: Vec<ScriptPhase> = Vec::new();
         for e in &self.editors {
-            if !sides.contains(&side(e.phase)) {
-                sides.push(side(e.phase));
+            if !sides.contains(&self.side_of(e.phase)) {
+                sides.push(self.side_of(e.phase));
             }
         }
         sides
     }
 
+    // The switch side `phase` shows under here: a gRPC section stacks its tests under after
+    // call end, any other under post-response.
+    fn side_of(&self, phase: ScriptPhase) -> ScriptPhase {
+        match (phase, self.flavor) {
+            (ScriptPhase::Tests, ScriptFlavor::Grpc) => ScriptPhase::AfterCallEnd,
+            _ => side(phase),
+        }
+    }
+
     fn shown_side(&self) -> ScriptPhase {
-        side(self.editors[self.shown].phase)
+        self.side_of(self.editors[self.shown].phase)
     }
 
     // The first editor on `want`, or the first editor when none is.
     fn side_index(&self, want: ScriptPhase) -> usize {
         (self.editors.iter())
-            .position(|e| side(e.phase) == want)
+            .position(|e| self.side_of(e.phase) == want)
             .unwrap_or(0)
     }
 
@@ -790,7 +814,7 @@ impl ScriptSection {
         let selected = sides.iter().position(|s| *s == self.shown_side());
         let tabs = sides.iter().enumerate().map(|(ix, &on)| {
             let has_script = (self.editors.iter())
-                .filter(|e| side(e.phase) == on)
+                .filter(|e| self.side_of(e.phase) == on)
                 .any(|e| !e.code.read(cx).value().trim().is_empty());
             Tab::new().child(
                 h_flex()
@@ -835,7 +859,7 @@ impl Render for ScriptSection {
         // text, caret and history. Stacked editors are each headed by their phase.
         let on = self.shown_side();
         let shown: Vec<&PhaseEditor> = (self.editors.iter())
-            .filter(|e| side(e.phase) == on)
+            .filter(|e| self.side_of(e.phase) == on)
             .collect();
         let stacked = shown.len() > 1;
         v_flex()
