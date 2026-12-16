@@ -425,7 +425,7 @@ NOTES
     cat <<NOTES
 - **Desktop app on Windows, macOS and the Linux AppImage:** Apinata checks for a new version once a day and offers it in the app. It installs the new version when you quit, after checking its signature. On macOS, keep Apinata in Applications: a copy opened straight from the .dmg cannot update itself, and the system may ask for keychain access the first time the app starts after an update.
 - **Linux .deb:** does not update itself; get new versions from the [Releases page](https://github.com/$repo/releases).
-- **Command line:** run \`apinata self-update\` to install a new version after checking its signature. The command line that comes with the desktop app updates along with the app, and the one in the .deb with a new .deb.
+- **Command line:** run \`apinata update\` to install a new version after checking its signature. The command line that comes with the desktop app updates along with the app, and the one in the .deb with a new .deb.
 NOTES
   } >"$out"
 }

@@ -210,6 +210,8 @@ enum Command {
         0  up to date, installed, declined, or not replaceable\n  \
         2  an update is available (--check; the one use of 2 that is not a request failure)\n  \
         3  error")]
+    // `self-update` was the first name; release notes and scripts still use it.
+    #[command(name = "update", alias = "self-update")]
     SelfUpdate(SelfUpdateArgs),
     /// Import requests from other tools' formats into a collection.
     #[command(after_help = "Exit codes:\n  \

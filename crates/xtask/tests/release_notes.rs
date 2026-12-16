@@ -333,7 +333,7 @@ fn before_you_install_and_updates_cover_each_platform() {
         "after checking its signature",
         "keychain",
         "**Linux .deb:** does not update itself",
-        "**Command line:** run `apinata self-update`",
+        "**Command line:** run `apinata update`",
     ] {
         assert!(updates.contains(needle), "{needle}: {updates}");
     }
