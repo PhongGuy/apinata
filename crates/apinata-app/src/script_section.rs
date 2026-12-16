@@ -504,7 +504,7 @@ impl ScriptSection {
     /// Shows `code` without emitting an edit; an editor whose `script_code` already equals
     /// the snapshot's `script_code` is left alone, so typed edge whitespace survives the echo.
     /// A replaced text is no longer counted as typed. The first load shows [`default_side`]
-    /// (an MCP section: its first side with a script) unless `show` already chose a phase.
+    /// (an MCP or gRPC section: its first side with a script) unless `show` already chose a phase.
     pub fn load(&mut self, code: &ScriptCode, window: &mut Window, cx: &mut Context<Self>) {
         let all: Vec<ScriptPhase> = self.editors.iter().map(|e| e.phase).collect();
         self.load_phases(code, &all, window, cx);
