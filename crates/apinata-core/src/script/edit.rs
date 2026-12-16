@@ -4,10 +4,14 @@ use super::ScriptPhase;
 use crate::js::script_code;
 use yaml_serde::{Mapping, Value};
 
-const PHASES: [ScriptPhase; 5] = [
+// The order the reference writer emits entries in: the gRPC call hooks follow the HTTP scripts
+// and precede `tests`. The MCP session hooks wrap everything.
+const PHASES: [ScriptPhase; 7] = [
     ScriptPhase::BeforeConnect,
     ScriptPhase::PreRequest,
     ScriptPhase::PostResponse,
+    ScriptPhase::BeforeCallStart,
+    ScriptPhase::AfterCallEnd,
     ScriptPhase::Tests,
     ScriptPhase::AfterClose,
 ];
