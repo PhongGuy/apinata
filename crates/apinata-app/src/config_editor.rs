@@ -473,6 +473,22 @@ impl ConfigEditor {
         }
     }
 
+    /// Shows Tests for a tests hit and Script otherwise, then selects `range` in that phase's editor.
+    pub fn show_script(
+        &mut self,
+        phase: ScriptPhase,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (section, script) = match phase {
+            ScriptPhase::Tests => (ConfigSection::Tests, self.tests_script.clone()),
+            _ => (ConfigSection::Script, self.script.clone()),
+        };
+        self.set_section(section, cx);
+        script.update(cx, |s, cx| s.select(phase, range, window, cx));
+    }
+
     /// The enabled rows this folder or collection owns in a counted section: Headers, and
     /// Vars with its post-response rows; `None` for the other sections or before a snapshot.
     pub fn section_count(&self, section: ConfigSection, cx: &App) -> Option<usize> {

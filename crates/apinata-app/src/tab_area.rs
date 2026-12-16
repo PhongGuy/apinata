@@ -500,6 +500,22 @@ impl TabArea {
         }
     }
 
+    /// Shows settings tab `tab`'s script section for `phase` with `range` selected, building
+    /// the editor now when the tab has not been shown yet; nothing for a non-settings tab.
+    pub fn show_config_script(
+        &mut self,
+        tab: TabId,
+        phase: apinata_core::ScriptPhase,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_view(tab, window, cx);
+        if let Some(editor) = self.config_editor(tab).cloned() {
+            editor.update(cx, |e, cx| e.show_script(phase, range, window, cx));
+        }
+    }
+
     /// Shows `section` in request tab `tab`'s editor, building it now when the tab has not
     /// been shown yet; does nothing for a tab that is not a request.
     pub fn show_section(

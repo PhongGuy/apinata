@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use apinata_core::{
     ItemPath, ReplaceReport, ReplaceScope, RequestKind, SEARCH_HIT_CAP, ScriptPhase, SearchField,
-    SearchHit, SearchOptions, SearchResults,
+    SearchHit, SearchItem, SearchOptions, SearchResults,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -36,14 +36,16 @@ actions!(
     ]
 );
 
-/// Opens a search hit's request, showing `section` when the match is not in the URL bar; the
-/// Shell handles it.
+/// Opens a search hit: a request, showing `section` when the match is not in the URL bar, or a
+/// folder's or the collection's settings on the matched script. The Shell handles it.
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = apinata, no_json)]
 pub struct OpenSearchHit {
-    /// The root of the request's collection.
+    /// The root of the hit's collection.
     pub root: PathBuf,
-    /// The request's path in its collection.
+    /// What the hit was found in: a request, a folder or the collection.
+    pub item: SearchItem,
+    /// The request's or folder's path in its collection; the root for the collection.
     pub path: ItemPath,
     /// The request editor section holding the match.
     pub section: Option<Section>,
@@ -397,6 +399,7 @@ impl SearchForm {
         };
         let action: Box<dyn Action> = Box::new(OpenSearchHit {
             root: self.root.clone(),
+            item: hit.item,
             path: hit.path.clone(),
             section: section_for(hit.field),
             script: script_for(hit),

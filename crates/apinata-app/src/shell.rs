@@ -12,7 +12,7 @@ use apinata_core::import::{
     ImportedRequest, SpecLocation, parse_collections, read_reason, write_collection,
 };
 use apinata_core::team::TeamState;
-use apinata_core::{DraftSnapshot, ItemPath, RequestKind};
+use apinata_core::{DraftSnapshot, ItemPath, RequestKind, SearchItem};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
@@ -3740,6 +3740,22 @@ impl Render for Shell {
                 this.check_secret_renames(window, cx)
             }))
             .on_action(cx.listener(|this, a: &OpenSearchHit, window, cx| {
+                // A folder or collection hit is always in a script, shown in its settings tab.
+                let settings = match a.item {
+                    SearchItem::Folder => Some(TabKind::Folder(a.path.clone())),
+                    SearchItem::Collection => Some(TabKind::Collection),
+                    _ => None,
+                };
+                if let Some(kind) = settings {
+                    let tab =
+                        (this.workspace).update(cx, |w, cx| w.open_settings(&a.root, kind, cx));
+                    if let (Some(tab), Some((phase, range))) = (tab, a.script.clone()) {
+                        (this.tab_area).update(cx, |t, cx| {
+                            t.show_config_script(tab, phase, range, window, cx)
+                        });
+                    }
+                    return;
+                }
                 let tab = (this.workspace)
                     .update(cx, |w, cx| w.open_item(&a.root, a.path.clone(), false, cx));
                 let Some(tab) = tab else { return };
