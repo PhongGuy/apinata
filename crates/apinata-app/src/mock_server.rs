@@ -79,17 +79,22 @@ pub fn received_more(total: usize) -> Option<String> {
     (total > RECEIVED_CAP).then(|| format!("and {} older", total - RECEIVED_CAP))
 }
 
+/// Core's RFC 3339 stamp as local "HH:MM:SS", or the stamp itself when it does not parse.
+pub fn hit_time(at: &str) -> String {
+    at.parse::<jiff::Timestamp>().map_or_else(
+        |_| at.to_owned(),
+        |at| {
+            at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%H:%M:%S")
+                .to_string()
+        },
+    )
+}
+
 /// One received call as "time METHOD path · example", the example being "no match" for a miss.
 /// The time is core's UTC stamp shown in local time.
 pub fn received_line(hit: &mock::MockHit) -> String {
-    let time = chrono::DateTime::parse_from_rfc3339(&hit.at).map_or_else(
-        |_| hit.at.clone(),
-        |at| {
-            at.with_timezone(&chrono::Local)
-                .format("%H:%M:%S")
-                .to_string()
-        },
-    );
+    let time = hit_time(&hit.at);
     let answer = hit.example.as_deref().unwrap_or("no match");
     format!("{time} {} {} · {answer}", hit.method, hit.path)
 }

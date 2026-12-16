@@ -9,7 +9,6 @@ use std::time::{Duration, SystemTime};
 use apinata_core::{
     ClosedBy, RequestFile, WsBatch, WsDirection, WsEnd, WsEvent, WsEventKind, WsStops,
 };
-use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -105,9 +104,12 @@ pub(crate) fn in_range(
 
 /// An event's time as RFC 3339 in UTC with milliseconds, the shape every event doc carries.
 pub(crate) fn stamp(at: SystemTime) -> String {
-    DateTime::<Utc>::from(at)
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+    let at = jiff::Timestamp::try_from(at).unwrap_or(if at > std::time::UNIX_EPOCH {
+        jiff::Timestamp::MAX
+    } else {
+        jiff::Timestamp::MIN
+    });
+    at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// The indexes of the saved messages `pick` names, in sending order. An unknown title is an
@@ -381,6 +383,13 @@ mod tests {
 
     fn json_len(value: &impl Serialize) -> usize {
         serde_json::to_vec(value).unwrap().len()
+    }
+
+    #[test]
+    fn an_event_stamp_is_utc_with_milliseconds() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_893_553_445_123_999_000);
+        assert_eq!(stamp(at), "2030-01-02T03:04:05.123Z");
+        assert_eq!(stamp(std::time::UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
     }
 
     #[test]

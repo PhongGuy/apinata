@@ -365,23 +365,27 @@ pub struct JwtView {
     pub expiry: String,
 }
 
+/// A token's Unix-seconds time as "2030-01-02 03:04:05 UTC", or the number when out of range.
+pub fn jwt_date(at: i64) -> String {
+    jiff::Timestamp::from_second(at).map_or_else(
+        |_| at.to_string(),
+        |d| d.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    )
+}
+
 impl JwtView {
     // The clock is read here, once per decode, and handed to core.
     fn of(jwt: &apinata_core::DecodedJwt) -> JwtView {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let date = |at: i64| {
-            chrono::DateTime::from_timestamp(at, 0).map_or_else(
-                || at.to_string(),
-                |d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-            )
-        };
         let expiry = match jwt.expiry(now) {
             apinata_core::Expiry::Absent => "No expiry".to_owned(),
-            apinata_core::Expiry::Valid { expires_at } => format!("Expires {}", date(expires_at)),
+            apinata_core::Expiry::Valid { expires_at } => {
+                format!("Expires {}", jwt_date(expires_at))
+            }
             apinata_core::Expiry::Expired { expires_at } => {
-                format!("Expires {} (expired)", date(expires_at))
+                format!("Expires {} (expired)", jwt_date(expires_at))
             }
             _ => String::new(),
         };

@@ -8,14 +8,15 @@ use apinata_app::last_response::{saved_date, saved_label, saved_tooltip, short_a
 use apinata_app::response_pane::ResponsePane;
 use apinata_app::send_model::{Restored, SendModel};
 use apinata_core::{Outcome, RequestResult, Response};
-use chrono::{DateTime, FixedOffset, TimeZone};
 use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
+use jiff::ZonedDateTime;
+use jiff::tz::{self, TimeZone};
 use support::*;
 
-fn t(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<FixedOffset> {
-    FixedOffset::east_opt(2 * 3600)
-        .unwrap()
-        .with_ymd_and_hms(y, mo, d, h, mi, s)
+fn t(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> ZonedDateTime {
+    jiff::civil::date(y, mo, d)
+        .at(h, mi, s, 0)
+        .to_zoned_datetime(TimeZone::fixed(tz::offset(2)))
         .unwrap()
 }
 
@@ -23,35 +24,35 @@ fn t(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<FixedOffset> 
 fn the_label_reads_date_time_and_age() {
     let saved = t(2026, 10, 10, 20, 41, 7);
     assert_eq!(
-        saved_label(saved, t(2026, 10, 10, 20, 41, 30)),
+        saved_label(&saved, &t(2026, 10, 10, 20, 41, 30)),
         "10 Oct, 20:41 (just now)"
     );
     assert_eq!(
-        saved_label(saved, t(2026, 10, 10, 20, 42, 7)),
+        saved_label(&saved, &t(2026, 10, 10, 20, 42, 7)),
         "10 Oct, 20:41 (1 minute ago)"
     );
     assert_eq!(
-        saved_label(saved, t(2026, 10, 10, 22, 50, 0)),
+        saved_label(&saved, &t(2026, 10, 10, 22, 50, 0)),
         "10 Oct, 20:41 (2 hours ago)"
     );
     assert_eq!(
-        saved_label(saved, t(2026, 10, 11, 20, 41, 7)),
+        saved_label(&saved, &t(2026, 10, 11, 20, 41, 7)),
         "10 Oct, 20:41 (1 day ago)"
     );
     assert_eq!(
-        saved_label(saved, t(2026, 12, 20, 0, 0, 0)),
+        saved_label(&saved, &t(2026, 12, 20, 0, 0, 0)),
         "10 Oct, 20:41 (2 months ago)"
     );
     assert_eq!(
-        saved_label(saved, t(2028, 1, 1, 0, 0, 0)),
+        saved_label(&saved, &t(2028, 1, 1, 0, 0, 0)),
         "10 Oct 2026, 20:41 (1 year ago)"
     );
     assert_eq!(
-        saved_label(saved, t(2026, 10, 10, 20, 0, 0)),
+        saved_label(&saved, &t(2026, 10, 10, 20, 0, 0)),
         "10 Oct, 20:41 (just now)"
     );
     assert_eq!(
-        saved_label(t(2026, 3, 5, 9, 5, 0), t(2026, 3, 5, 9, 6, 0)),
+        saved_label(&t(2026, 3, 5, 9, 5, 0), &t(2026, 3, 5, 9, 6, 0)),
         "5 Mar, 09:05 (1 minute ago)"
     );
 }
@@ -61,9 +62,9 @@ fn the_label_reads_date_time_and_age() {
 #[test]
 fn the_status_row_date_has_no_year() {
     let saved = t(2026, 10, 10, 20, 41, 7);
-    assert_eq!(saved_date(saved), "10 Oct, 20:41");
+    assert_eq!(saved_date(&saved), "10 Oct, 20:41");
     assert_eq!(
-        saved_label(saved, t(2028, 1, 1, 0, 0, 0)),
+        saved_label(&saved, &t(2028, 1, 1, 0, 0, 0)),
         "10 Oct 2026, 20:41 (1 year ago)"
     );
 }
@@ -88,7 +89,7 @@ fn the_short_age_counts_in_short_units() {
 #[test]
 fn the_tooltip_is_the_exact_time() {
     assert_eq!(
-        saved_tooltip(t(2026, 10, 10, 20, 41, 7)),
+        saved_tooltip(&t(2026, 10, 10, 20, 41, 7)),
         "2026-10-10 20:41:07 +02:00"
     );
 }

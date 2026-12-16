@@ -11,7 +11,7 @@ autotests = false
 [dependencies]
 apinata-core = { path = "../apinata-core" }
 base64.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 percent-encoding.workspace = true
 rmcp = { workspace = true, features = ["server", "macros", "transport-io"] }
 schemars.workspace = true

@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rand::rngs::StdRng;
 use rand::{Rng, RngCore, SeedableRng};
 
@@ -71,14 +71,14 @@ pub(crate) fn draw_seed() -> (u64, SystemTime) {
 /// generator repeats exactly.
 pub(crate) struct Generator {
     rng: StdRng,
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 impl Generator {
     pub(crate) fn seeded(seed: u64, now: SystemTime) -> Generator {
         Generator {
             rng: StdRng::seed_from_u64(seed),
-            now: now.into(),
+            now: crate::utc::timestamp(now),
         }
     }
 
@@ -86,7 +86,7 @@ impl Generator {
     pub(crate) fn system() -> Generator {
         Generator {
             rng: StdRng::from_os_rng(),
-            now: SystemTime::now().into(),
+            now: Timestamp::now(),
         }
     }
 
@@ -94,7 +94,8 @@ impl Generator {
     pub(crate) fn value(&mut self, name: &str) -> Option<String> {
         let value = match name {
             "guid" | "randomUUID" => self.uuid(),
-            "timestamp" => self.now.timestamp().to_string(),
+            // Whole seconds rounded down, as Unix time counts them before 1970 too.
+            "timestamp" => self.now.as_millisecond().div_euclid(1000).to_string(),
             "isoTimestamp" => iso(self.now),
             "randomNanoId" => self.chars(
                 b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",
@@ -253,12 +254,13 @@ impl Generator {
 
     /// The clock moved by a random number of milliseconds within `range`.
     fn offset(&mut self, range: std::ops::RangeInclusive<i64>) -> String {
-        iso(self.now + chrono::Duration::milliseconds(self.rng.random_range(range)))
+        let by = SignedDuration::from_millis(self.rng.random_range(range));
+        iso(self.now.checked_add(by).unwrap_or(self.now))
     }
 }
 
-fn iso(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn iso(t: Timestamp) -> String {
+    t.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// The first `{{$name}}` in `text` that interpolation generates a value for: its start, name
@@ -315,7 +317,7 @@ mod tests {
     fn hex(c: char) -> bool {
         c.is_ascii_digit() || ('a'..='f').contains(&c)
     }
-    fn iso_ms(s: &str) -> chrono::DateTime<chrono::Utc> {
+    fn iso_ms(s: &str) -> Timestamp {
         assert_eq!(s.len(), 24, "{s}");
         assert!(s.ends_with('Z') && s.as_bytes()[19] == b'.', "{s}");
         s.parse().expect(s)
@@ -480,9 +482,9 @@ mod tests {
         assert_eq!(g.value("timestamp").unwrap(), "1791705600");
         assert_eq!(g.value("isoTimestamp").unwrap(), "2026-10-11T08:00:00.123Z");
         let now = iso_ms("2026-10-11T08:00:00.123Z");
-        let day = chrono::Duration::days(1);
-        let year = chrono::Duration::days(365);
-        let second = chrono::Duration::seconds(1);
+        let day = SignedDuration::from_hours(24);
+        let year = SignedDuration::from_hours(24 * 365);
+        let second = SignedDuration::from_secs(1);
         for v in many("randomDateFuture") {
             let t = iso_ms(&v);
             assert!(t >= now + second && t <= now + year, "{v}");

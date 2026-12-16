@@ -138,9 +138,11 @@ pub(crate) fn pause_from(value: &str) -> Option<Duration> {
     if let Ok(secs) = value.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
-    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    let ahead = date.signed_duration_since(chrono::Utc::now());
-    Some(ahead.to_std().unwrap_or_default())
+    let date = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
+    let ahead = date.duration_since(jiff::Timestamp::now());
+    Some(Duration::try_from(ahead).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -160,5 +162,23 @@ mod tests {
         let past = "Wed, 21 Oct 2015 07:28:00 GMT";
         assert_eq!(pause_from(past), Some(Duration::ZERO));
         assert_eq!(pause_from("soon"), None);
+    }
+
+    // A future date waits until then, whether it names GMT, a numeric offset or no weekday.
+    #[test]
+    fn retry_after_waits_until_a_future_date() {
+        let until = Duration::from_secs(4_102_444_800).saturating_sub(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap(),
+        );
+        for value in [
+            "Fri, 01 Jan 2100 00:00:00 GMT",
+            "Fri, 01 Jan 2100 02:00:00 +0200",
+            "01 Jan 2100 00:00:00 GMT",
+        ] {
+            let pause = pause_from(value).expect(value);
+            assert!(pause.abs_diff(until) < Duration::from_secs(5), "{value}");
+        }
     }
 }

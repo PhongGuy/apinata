@@ -2177,17 +2177,13 @@ async fn run_once(args: &RunArgs, interrupt: Option<&interrupt::Interrupt>) -> u
                 write_failed |= !write_report(path, &json);
             }
             if let Some(path) = &args.reporter_junit {
-                let timestamp = chrono::Utc::now()
-                    .format("%Y-%m-%dT%H:%M:%S%.3f")
-                    .to_string();
+                let timestamp = junit_stamp(std::time::SystemTime::now());
                 let hostname = gethostname::gethostname();
                 let xml = report.to_junit(&timestamp, &hostname.to_string_lossy(), args.bail);
                 write_failed |= !write_report(path, &xml);
             }
             if let Some(path) = &args.reporter_html {
-                let generated = chrono::Utc::now()
-                    .format("%Y-%m-%d %H:%M:%S UTC")
-                    .to_string();
+                let generated = html_stamp(std::time::SystemTime::now());
                 write_failed |= !write_report(path, &report.to_html(&generated));
             }
             // A stopped run's partial report is out; the stop decides the exit, not the rows.
@@ -2211,6 +2207,33 @@ async fn run_once(args: &RunArgs, interrupt: Option<&interrupt::Interrupt>) -> u
             eprintln!("error: {e:#}");
             EXIT_USAGE
         }
+    }
+}
+
+/// A JUnit report's `timestamp`: UTC with milliseconds and no zone suffix.
+fn junit_stamp(at: std::time::SystemTime) -> String {
+    ws_out::timestamp(at)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3f")
+        .to_string()
+}
+
+/// The HTML report's generated line: UTC to the second, labelled.
+fn html_stamp(at: std::time::SystemTime) -> String {
+    ws_out::timestamp(at)
+        .strftime("%Y-%m-%d %H:%M:%S UTC")
+        .to_string()
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::{html_stamp, junit_stamp};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn report_stamps_are_utc() {
+        let at = UNIX_EPOCH + Duration::from_nanos(1_893_553_445_123_999_000);
+        assert_eq!(junit_stamp(at), "2030-01-02T03:04:05.123");
+        assert_eq!(html_stamp(at), "2030-01-02 03:04:05 UTC");
     }
 }
 

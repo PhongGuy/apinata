@@ -215,8 +215,8 @@ async fn a_rate_limit_carries_retry_after_and_a_bare_error_keeps_its_status() {
 #[tokio::test]
 async fn a_rate_limit_reads_retry_after_given_as_an_http_date() {
     let s = MockServer::start().await;
-    let at = chrono::Utc::now() + chrono::Duration::seconds(120);
-    let date = at.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+    let at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
+    let date = at.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
     let limited = ResponseTemplate::new(429)
         .insert_header("retry-after", date.as_str())
         .set_body_json(error("rate_limited", "Slow down.", None));

@@ -234,7 +234,7 @@ fn fresh_values_are_random_and_a_current_filetime() {
     let (a, ft) = fresh().unwrap();
     let (b, _) = fresh().unwrap();
     assert_ne!(a, b);
-    let now = chrono::Utc::now().timestamp() as u64 * 10_000_000 + 116_444_736_000_000_000;
+    let now = jiff::Timestamp::now().as_second() as u64 * 10_000_000 + 116_444_736_000_000_000;
     assert!(ft.abs_diff(now) < 600_000_000, "{ft} vs {now}");
 }
 

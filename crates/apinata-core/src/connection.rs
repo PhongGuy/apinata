@@ -53,8 +53,8 @@ pub struct TlsDetails {
 impl TlsDetails {
     /// [`TlsDetails::expires`] as `2126-09-15 05:03:13 UTC`.
     pub fn expires_label(&self) -> Option<String> {
-        let at: chrono::DateTime<chrono::Utc> = self.expires?.into();
-        Some(at.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        let at = crate::utc::timestamp(self.expires?);
+        Some(at.strftime("%Y-%m-%d %H:%M:%S UTC").to_string())
     }
 
     /// The heap bytes the details own.

@@ -1,5 +1,6 @@
-# Checks the locked dependencies against the RustSec advisory database. Not a required check:
-# its path filter skips most pull requests, and a skipped required check would never report.
+# Checks the locked dependencies against the RustSec advisory database and the bans list.
+# Not a required check: its path filter skips most pull requests, and a skipped required check
+# would never report.
 name: Advisories
 
 on:
@@ -35,4 +36,4 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           arguments: --locked
-          command: check advisories
+          command: check advisories bans

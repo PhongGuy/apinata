@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use apinata_core::{CookieError, CookieInfo, CookieJar, Persistence, SameSite};
-use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -20,6 +19,7 @@ use gpui_kit::{
     App, Div, Entity, Focusable, Pixels, Point, Result, ScrollHandle, SharedString, Subscription,
     Task, TestSupportExt, Window, div, px,
 };
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use crate::executor::{JarChanged, jar_changed, save_cookies, shared};
 use crate::import_report::failure_text;
@@ -67,9 +67,9 @@ pub fn parse_expires(text: &str, now: SystemTime) -> Result<Option<SystemTime>, 
     }
     let at = local_minutes(text)
         .or_else(|| {
-            DateTime::parse_from_rfc3339(text)
+            text.parse::<jiff::Timestamp>()
                 .ok()
-                .map(SystemTime::from)
+                .and_then(|at| SystemTime::try_from(at).ok())
         })
         .ok_or_else(|| format!("Enter a date and time like {EXPIRES_EXAMPLE}"))?;
     if at <= now {
@@ -101,23 +101,25 @@ const SAME_SITE_CHOICES: [(&str, Option<SameSite>); 4] = [
 const EXPIRES_EXAMPLE: &str = "2027-01-01 12:00";
 
 // The instant a local `YYYY-MM-DD HH:MM` names. A time in a DST gap has none; an overlap
-// takes the earlier one.
+// takes the instant with the smaller offset, the standard-time one, as it always has.
 fn local_minutes(text: &str) -> Option<SystemTime> {
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
-        .ok()
-        .and_then(|t| Local.from_local_datetime(&t).earliest())
-        .map(SystemTime::from)
+    let civil = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", text).ok()?;
+    let at = TimeZone::system().to_ambiguous_timestamp(civil);
+    if matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    at.later().ok().and_then(|at| SystemTime::try_from(at).ok())
 }
 
 // A saved expiry as the form shows it: the short local form a person types when that reads
 // back as the same instant, else local RFC 3339 with seconds, so an untouched field saves it.
 fn expires_text(at: SystemTime) -> String {
-    let local = DateTime::<Local>::from(at);
-    let short = local.format("%Y-%m-%d %H:%M").to_string();
+    let local = crate::last_response::local(at);
+    let short = local.strftime("%Y-%m-%d %H:%M").to_string();
     if local_minutes(&short) == Some(at) {
         short
     } else {
-        local.to_rfc3339_opts(SecondsFormat::Secs, false)
+        local.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
     }
 }
 
@@ -968,7 +970,7 @@ impl CookieJarView {
         let hint: SharedString = format!(
             "Leave Expires blank for a session cookie, or enter a local date and time like \
              {EXPIRES_EXAMPLE} (UTC{}).",
-            Local::now().format("%:z")
+            jiff::ZonedDateTime::now().strftime("%:z")
         )
         .into();
         v_flex()
@@ -1284,4 +1286,58 @@ fn form_guard(view: &Entity<CookieJarView>) -> crate::dialog_guard::Guard {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expires_text, local_minutes};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const TZ_CHILD: &str = "APINATA_COOKIE_JAR_TZ_CHILD";
+    const THIS_TEST: &str = "cookie_jar::tests::expiry_text_follows_the_zone_across_dst";
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    fn in_berlin() {
+        // The skipped spring hour names no instant; the repeated autumn hour reads as its
+        // standard-time instant, so the summer-time one keeps its offset in the text.
+        assert_eq!(local_minutes("2030-03-31 02:30"), None);
+        assert_eq!(local_minutes("2030-10-27 02:30"), Some(at(1_919_295_000)));
+        assert_eq!(expires_text(at(1_919_295_000)), "2030-10-27 02:30");
+        assert_eq!(expires_text(at(1_919_291_400)), "2030-10-27T02:30:00+02:00");
+        assert_eq!(expires_text(at(1_893_553_440)), "2030-01-02 04:04");
+        assert_eq!(expires_text(at(1_893_553_445)), "2030-01-02T04:04:05+01:00");
+        let fraction = at(1_893_553_445) + Duration::from_millis(500);
+        assert_eq!(expires_text(fraction), "2030-01-02T04:04:05+01:00");
+    }
+
+    fn in_utc() {
+        assert_eq!(expires_text(at(1_893_553_440)), "2030-01-02 03:04");
+        assert_eq!(expires_text(at(1_893_553_445)), "2030-01-02T03:04:05+00:00");
+    }
+
+    // Each zone runs in a child process, so the shared test process keeps its own.
+    #[test]
+    fn expiry_text_follows_the_zone_across_dst() {
+        match std::env::var(TZ_CHILD).as_deref() {
+            Ok("Europe/Berlin") => return in_berlin(),
+            Ok("UTC") => return in_utc(),
+            _ => {}
+        }
+        for zone in ["Europe/Berlin", "UTC"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", THIS_TEST, "--test-threads=1"])
+                .env(TZ_CHILD, zone)
+                .env("TZ", zone)
+                .output()
+                .expect("the test binary re-runs");
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && out.contains("1 passed"),
+                "{zone}: {out}"
+            );
+        }
+    }
 }

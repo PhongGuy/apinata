@@ -114,8 +114,8 @@ impl Account {
     pub fn expired(&self) -> bool {
         self.expires_at
             .as_deref()
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .is_some_and(|at| at <= chrono::Utc::now())
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            .is_some_and(|at| at <= jiff::Timestamp::now())
     }
 }
 
