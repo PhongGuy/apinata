@@ -138,9 +138,11 @@ pub(crate) fn pause_from(value: &str) -> Option<Duration> {
     if let Ok(secs) = value.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
-    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    let ahead = date.signed_duration_since(chrono::Utc::now());
-    Some(ahead.to_std().unwrap_or_default())
+    let date = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
+    let ahead = date.duration_since(jiff::Timestamp::now());
+    Some(Duration::try_from(ahead).unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -519,6 +519,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "insta",
+ "jiff 1.0.2",
  "jsonwebtoken",
  "keyring-core",
  "libc",

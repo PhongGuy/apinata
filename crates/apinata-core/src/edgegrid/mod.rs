@@ -269,8 +269,8 @@ pub(crate) fn body_limit(max: Option<f64>) -> Option<usize> {
 
 /// `at` in UTC as EdgeGrid's `20300102T03:04:05+0000`.
 pub(crate) fn timestamp_at(at: std::time::SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(at)
-        .format("%Y%m%dT%H:%M:%S+0000")
+    crate::utc::timestamp(at)
+        .strftime("%Y%m%dT%H:%M:%S+0000")
         .to_string()
 }
 

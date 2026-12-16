@@ -36,9 +36,7 @@ pub(crate) fn created_now() -> String {
 }
 
 fn created_at(at: std::time::SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(at)
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+    crate::utc::millis(at)
 }
 
 #[cfg(test)]
@@ -171,7 +169,7 @@ mod tests {
         let c = created_now();
         assert_eq!(c.len(), 24, "{c}");
         assert!(
-            c.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(&c).is_ok(),
+            c.ends_with('Z') && c.parse::<jiff::Timestamp>().is_ok(),
             "{c}"
         );
     }

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use rquickjs::Function;
 use serde_json::{Value, json};
 use url::Url;
@@ -142,9 +141,7 @@ fn shown(name: &str) -> String {
 
 /// A cookie as scripts read it.
 fn cookie_json(c: &CookieInfo) -> Value {
-    let expires = c
-        .expires
-        .map(|at| DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::Millis, true));
+    let expires = c.expires.map(crate::utc::millis);
     json!({
         "key": c.name, "value": c.value, "domain": c.domain, "path": c.path,
         "secure": c.secure, "httpOnly": c.http_only, "expires": expires, "hostOnly": c.host_only,

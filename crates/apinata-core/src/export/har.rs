@@ -4,7 +4,6 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::response::Response;
@@ -338,7 +337,7 @@ fn entry(x: &HarExchange) -> Value {
 }
 
 fn started(at: SystemTime) -> String {
-    DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::Millis, true)
+    crate::utc::millis(at)
 }
 
 fn pairs(list: &[(String, String)]) -> Value {

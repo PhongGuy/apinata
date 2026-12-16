@@ -128,6 +128,7 @@ lsp-types = "=0.97.0"
 # Exact: the seeded dynamic-variable sequence is part of core tests.
 rand = { version = "=0.9.5", default-features = false, features = ["std", "std_rng", "os_rng"] }
 uuid = { version = "=1.29.3", default-features = false, features = ["std", "v1", "v3", "v4", "v5", "v6", "v7"] }
+jiff = "1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 gethostname = "1.1"
 notify-debouncer-full = "=0.8.0"

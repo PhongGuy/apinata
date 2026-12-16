@@ -284,7 +284,7 @@ impl MockHit {
 
 /// `at` as RFC 3339 UTC to the second, the shape [`MockHit::at`] carries.
 fn hit_stamp(at: std::time::SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    crate::utc::seconds(at)
 }
 
 #[cfg(test)]

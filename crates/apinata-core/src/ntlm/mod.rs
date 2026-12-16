@@ -219,7 +219,7 @@ pub(crate) fn fresh() -> Option<([u8; 8], u64)> {
     use rand::{TryRngCore, rngs::OsRng};
     let mut challenge = [0u8; 8];
     OsRng.try_fill_bytes(&mut challenge).ok()?;
-    let micros = u64::try_from(chrono::Utc::now().timestamp_micros()).ok()?;
+    let micros = u64::try_from(jiff::Timestamp::now().as_microsecond()).ok()?;
     Some((challenge, micros * 10 + FILETIME_UNIX_EPOCH))
 }
 
