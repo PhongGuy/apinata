@@ -1,6 +1,6 @@
-# Only the advisories check runs (see .github/workflows/advisories.yml).
-[advisories]
-ignore = [
-    # Unmaintained, no successor named, and the UI kit depends on it too. Tracked in #1136.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no successor yet, see #1136" },
-]
+# The advisories and bans checks run (see .github/workflows/advisories.yml).
+
+# Several versions of one crate are fine; chrono is unmaintained and stays out of the tree.
+[bans]
+multiple-versions = "allow"
+deny = [{ crate = "chrono" }]

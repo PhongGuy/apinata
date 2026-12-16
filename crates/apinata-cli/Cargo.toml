@@ -16,7 +16,6 @@ path = "src/main.rs"
 apinata-core = { path = "../apinata-core", default-features = false, features = ["keychain", "update"] }
 apinata-mcp = { path = "../apinata-mcp" }
 anyhow.workspace = true
-chrono.workspace = true
 jiff.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
