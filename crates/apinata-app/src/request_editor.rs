@@ -236,12 +236,13 @@ const MCP_STDIO_SECTIONS: [Section; 9] = [
 ];
 
 // The sections a gRPC request shows: its method first, then what its call carries.
-const GRPC_SECTIONS: [Section; 6] = [
+const GRPC_SECTIONS: [Section; 7] = [
     Section::Method,
     Section::Messages,
     Section::Headers,
     Section::Auth,
     Section::Vars,
+    Section::Script,
     Section::Docs,
 ];
 
@@ -401,6 +402,8 @@ pub struct RequestEditor {
     script: Entity<ScriptSection>,
     // An MCP tab's after-call script and tests; only the section for the tab's kind is drawn.
     mcp_script: Entity<ScriptSection>,
+    // A gRPC tab's call hooks and tests.
+    grpc_script: Entity<ScriptSection>,
     send_model: Entity<SendModel>,
     // A WebSocket tab's session and its log pane; dropping the editor closes the session.
     ws_model: Entity<WsModel>,
@@ -715,6 +718,14 @@ impl RequestEditor {
                     ScriptPhase::AfterClose,
                 ],
                 ScriptFlavor::Mcp,
+                window,
+                cx,
+            )
+        });
+        let grpc_script = cx.new(|cx| {
+            ScriptSection::with_flavor(
+                RequestKind::Grpc.script_phases(),
+                ScriptFlavor::Grpc,
                 window,
                 cx,
             )
@@ -1068,6 +1079,9 @@ impl RequestEditor {
             cx.subscribe_in(&script, window, move |this, _, e, _, cx| {
                 on_edit(this, e, false, cx)
             }),
+            cx.subscribe_in(&grpc_script, window, move |this, _, e, _, cx| {
+                on_edit(this, e, false, cx)
+            }),
             cx.subscribe_in(
                 &mcp_script,
                 window,
@@ -1132,6 +1146,7 @@ impl RequestEditor {
             docs,
             script,
             mcp_script,
+            grpc_script,
             send_model,
             ws_model,
             mcp_model,
@@ -1929,12 +1944,18 @@ impl RequestEditor {
         &self.mcp_script
     }
 
-    // The script section this tab draws and loads: the MCP one on an MCP tab.
+    /// The gRPC script section: a gRPC tab's call hooks and tests.
+    pub fn grpc_script(&self) -> &Entity<ScriptSection> {
+        &self.grpc_script
+    }
+
+    // The script section this tab draws and loads: the MCP one on an MCP tab, the gRPC one on
+    // a gRPC tab.
     fn script_view(&self, cx: &App) -> &Entity<ScriptSection> {
-        if self.kind(cx) == RequestKind::Mcp {
-            &self.mcp_script
-        } else {
-            &self.script
+        match self.kind(cx) {
+            RequestKind::Mcp => &self.mcp_script,
+            RequestKind::Grpc => &self.grpc_script,
+            _ => &self.script,
         }
     }
 
@@ -3092,7 +3113,7 @@ impl RequestEditor {
             (self.mcp_calls).update(cx, |s, cx| s.load(&m.calls, window, cx));
         }
         // The two scripts load together, so an edit in flight in either holds both back; the
-        // tests and each MCP session script load on their own.
+        // tests and each MCP and gRPC session script load on their own.
         let mut phases = Vec::new();
         if !self.busy(Field::ScriptPreRequest, cx) && !self.busy(Field::ScriptPostResponse, cx) {
             phases.extend([ScriptPhase::PreRequest, ScriptPhase::PostResponse]);
@@ -3105,6 +3126,12 @@ impl RequestEditor {
         }
         if !self.busy(Field::ScriptAfterClose, cx) {
             phases.push(ScriptPhase::AfterClose);
+        }
+        if !self.busy(Field::ScriptBeforeCallStart, cx) {
+            phases.push(ScriptPhase::BeforeCallStart);
+        }
+        if !self.busy(Field::ScriptAfterCallEnd, cx) {
+            phases.push(ScriptPhase::AfterCallEnd);
         }
         let script = self.script_view(cx).clone();
         script.update(cx, |s, cx| {
@@ -3141,7 +3168,7 @@ fn is_stdio(view: &RequestView) -> bool {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 31] = [
+const LOADED_ALONE: [Field; 33] = [
     Field::UrlParams,
     Field::Method,
     Field::Headers,
@@ -3157,6 +3184,8 @@ const LOADED_ALONE: [Field; 31] = [
     Field::ScriptTests,
     Field::ScriptBeforeConnect,
     Field::ScriptAfterClose,
+    Field::ScriptBeforeCallStart,
+    Field::ScriptAfterCallEnd,
     Field::WsMessages,
     Field::WsSettings,
     Field::McpCommand,
