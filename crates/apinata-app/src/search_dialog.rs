@@ -1,5 +1,5 @@
-//! The Search collection dialog: a query over the current collection's request text, with the
-//! hits grouped under their request. Opening a hit opens its request and shows the section
+//! The Search collection dialog: a query over the current collection's request text and folder
+//! and collection scripts, with the hits grouped under their file. Opening a hit opens its request and shows the section
 //! that holds the match.
 
 use crate::ui::SolidRing as _;
@@ -192,8 +192,8 @@ fn hit_what(hit: &SearchHit, kind: RequestKind) -> String {
 
 const REPLACE_HINT: &str = "Changes are written to disk. Revert them with git.";
 
-const NOTE: &str =
-    "Searches request text, including unsaved edits. Only secret variable values are left out.";
+const NOTE: &str = "Searches request text and folder and collection scripts, including unsaved \
+                    edits. Only secret variable values are left out.";
 
 struct SearchForm {
     workspace: Entity<Workspace>,
@@ -413,11 +413,13 @@ impl SearchForm {
         let theme = cx.theme();
         let (active, hover, muted) = (theme.list_active, theme.list_hover, theme.muted_foreground);
         let (_, highlight) = crate::body_find::match_colours(cx);
-        let kind = self
-            .workspace
-            .read(cx)
-            .request(&self.root, &hit.path, cx)
-            .map_or(RequestKind::Http, |v| v.kind);
+        // Only a request hit has a request to name its kind; a folder's path would not find one.
+        let kind = match hit.item {
+            SearchItem::Request => (self.workspace.read(cx))
+                .request(&self.root, &hit.path, cx)
+                .map_or(RequestKind::Http, |v| v.kind),
+            _ => RequestKind::Http,
+        };
         let what = hit_what(hit, kind);
         let label = format!("{what}: {}", hit.snippet);
         let text = StyledText::new(hit.snippet.clone()).with_highlights([(
@@ -483,30 +485,51 @@ impl Render for SearchForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let hits = self.results.hits.clone();
-        // Flat children: a header where the request changes, then its rows. `at` is the
+        // Flat children: a header where the file changes, then its rows. `at` is the
         // selected row's child index and `header` its group header's when it is the group's
         // first hit.
         let mut rows: Vec<AnyElement> = Vec::new();
-        let (mut group, mut at, mut last) = (0usize, 0usize, None::<&ItemPath>);
+        let (mut group, mut at, mut last) = (0usize, 0usize, None::<(SearchItem, &ItemPath)>);
         let mut header = None::<usize>;
         for (ix, hit) in hits.iter().enumerate() {
-            let first = last != Some(&hit.path);
+            let first = last != Some((hit.item, &hit.path));
             if first {
-                last = Some(&hit.path);
+                last = Some((hit.item, &hit.path));
                 if ix == self.selected {
                     header = Some(rows.len());
                 }
+                // A group is named for its file; the collection's needs no path beside its name.
+                let path = hit.path.as_str().to_owned();
+                let (aria, name, shown_path) = match hit.item {
+                    SearchItem::Folder => (
+                        format!("{path}/folder.yml"),
+                        hit.request_name.clone(),
+                        Some(path),
+                    ),
+                    SearchItem::Collection => (
+                        "opencollection.yml".to_owned(),
+                        "Collection settings".to_owned(),
+                        None,
+                    ),
+                    _ => (path.clone(), hit.request_name.clone(), Some(path)),
+                };
                 rows.push(
                     h_flex()
                         .id(("search-group", group))
                         .test_support()
-                        .aria_label(hit.path.as_str().to_owned())
+                        .aria_label(aria)
                         .gap(style::SPACE_2)
                         .px(style::SPACE_3)
                         .pt(style::SPACE_2)
                         .font_weight(FontWeight::MEDIUM)
-                        .child(hit.request_name.clone())
-                        .child(div().text_color(muted).child(hit.path.as_str().to_owned()))
+                        .child(
+                            div()
+                                .id(("search-group-name", group))
+                                .test_support()
+                                .aria_label(name.clone())
+                                .child(name),
+                        )
+                        .children(shown_path.map(|p| div().text_color(muted).child(p)))
                         .into_any_element(),
                 );
                 group += 1;
