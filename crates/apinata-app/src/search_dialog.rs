@@ -164,8 +164,6 @@ pub fn script_hit_label(phase: ScriptPhase, kind: RequestKind) -> &'static str {
         (ScriptPhase::PreRequest, _) => "Pre-request script",
         (ScriptPhase::PostResponse, _) => "Post-response script",
         (ScriptPhase::Tests, _) => "Test script",
-        (ScriptPhase::BeforeCallStart, _) => "Before-call script",
-        (ScriptPhase::AfterCallEnd, _) => "After-call script",
         _ => "Script",
     }
 }
