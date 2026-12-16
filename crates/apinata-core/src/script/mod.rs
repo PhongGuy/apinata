@@ -97,6 +97,22 @@ impl ScriptPhase {
         }
     }
 
+    /// The phase `as_str` names; `None` for any other text.
+    pub fn from_name(name: &str) -> Option<ScriptPhase> {
+        use ScriptPhase::*;
+        [
+            PreRequest,
+            PostResponse,
+            Tests,
+            BeforeCallStart,
+            AfterCallEnd,
+            BeforeConnect,
+            AfterClose,
+        ]
+        .into_iter()
+        .find(|p| p.as_str() == name)
+    }
+
     /// How errors name this phase's script: `Pre-request script`, `Post-response script`,
     /// `Test script`, `Before-call-start hook`, `After-call-end hook`, `Before-connect script`
     /// or `After-close script`.

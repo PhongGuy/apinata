@@ -3111,6 +3111,20 @@ impl RequestEditor {
             s.load_phases(&view.scripts, &phases, window, cx)
         });
     }
+
+    /// Shows the Scripts section and selects `range` in `phase`'s editor.
+    pub fn show_script(
+        &mut self,
+        phase: ScriptPhase,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(Section::Script, cx);
+        // An open tab's editor already holds the view's scripts, so the range lands on the match.
+        let script = self.script_view(cx).clone();
+        script.update(cx, |s, cx| s.select(phase, range, window, cx));
+    }
 }
 
 // Whether a pasted curl command or payload can become a request of `kind`. Only HTTP and GraphQL

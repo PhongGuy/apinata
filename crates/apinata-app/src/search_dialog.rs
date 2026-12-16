@@ -4,11 +4,12 @@
 
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use apinata_core::{
-    ItemPath, ReplaceReport, ReplaceScope, SEARCH_HIT_CAP, SearchField, SearchHit, SearchOptions,
-    SearchResults,
+    ItemPath, ReplaceReport, ReplaceScope, RequestKind, SEARCH_HIT_CAP, ScriptPhase, SearchField,
+    SearchHit, SearchOptions, SearchResults,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -46,6 +47,8 @@ pub struct OpenSearchHit {
     pub path: ItemPath,
     /// The request editor section holding the match.
     pub section: Option<Section>,
+    /// The script phase and the match's byte range in its text, for a script hit.
+    pub script: Option<(ScriptPhase, Range<usize>)>,
 }
 
 /// Counts the searches started, so only the newest answer is shown.
@@ -86,6 +89,15 @@ pub fn section_for(field: SearchField) -> Option<Section> {
         SearchField::Docs => Some(Section::Docs),
         _ => None,
     }
+}
+
+/// The phase and whole-field range of a script hit; `None` for any other hit or an unknown phase.
+pub fn script_for(hit: &SearchHit) -> Option<(ScriptPhase, Range<usize>)> {
+    if hit.field != SearchField::Script {
+        return None;
+    }
+    let phase = ScriptPhase::from_name(hit.key.as_deref()?)?;
+    Some((phase, hit.field_range.clone()))
 }
 
 // Longest list of request names a toast spells out.
@@ -143,8 +155,21 @@ fn replace_toast(ix: usize, note: String, failed: bool) -> Notification {
     })
 }
 
+/// What a search hit in `phase`'s script is called on an item of `kind`.
+pub fn script_hit_label(phase: ScriptPhase, kind: RequestKind) -> &'static str {
+    match (phase, kind) {
+        (ScriptPhase::BeforeConnect, _) => "Before-connect script",
+        (ScriptPhase::AfterClose, _) => "After-close script",
+        (ScriptPhase::PostResponse, RequestKind::Mcp) => "After-call script",
+        (ScriptPhase::PreRequest, _) => "Pre-request script",
+        (ScriptPhase::PostResponse, _) => "Post-response script",
+        (ScriptPhase::Tests, _) => "Test script",
+        _ => "Script",
+    }
+}
+
 // What a hit is in, from its structured field and key.
-fn hit_what(hit: &SearchHit) -> String {
+fn hit_what(hit: &SearchHit, kind: RequestKind) -> String {
     let key = hit.key.as_deref().unwrap_or("");
     match hit.field {
         SearchField::Name => "Name".to_owned(),
@@ -154,7 +179,10 @@ fn hit_what(hit: &SearchHit) -> String {
         SearchField::HeaderValue => format!("Header {key}"),
         SearchField::Body if key.is_empty() => "Body".to_owned(),
         SearchField::Body => format!("Body {key}"),
-        SearchField::Script => format!("Script {key}"),
+        SearchField::Script => match ScriptPhase::from_name(key) {
+            Some(phase) => script_hit_label(phase, kind).to_owned(),
+            None => format!("Script {key}"),
+        },
         SearchField::Docs => "Docs".to_owned(),
         _ => "Match".to_owned(),
     }
@@ -371,6 +399,7 @@ impl SearchForm {
             root: self.root.clone(),
             path: hit.path.clone(),
             section: section_for(hit.field),
+            script: script_for(hit),
         });
         window.close_dialog(cx);
         self.target.focus(window, cx);
@@ -381,7 +410,12 @@ impl SearchForm {
         let theme = cx.theme();
         let (active, hover, muted) = (theme.list_active, theme.list_hover, theme.muted_foreground);
         let (_, highlight) = crate::body_find::match_colours(cx);
-        let what = hit_what(hit);
+        let kind = self
+            .workspace
+            .read(cx)
+            .request(&self.root, &hit.path, cx)
+            .map_or(RequestKind::Http, |v| v.kind);
+        let what = hit_what(hit, kind);
         let label = format!("{what}: {}", hit.snippet);
         let text = StyledText::new(hit.snippet.clone()).with_highlights([(
             hit.match_range.clone(),
