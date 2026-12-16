@@ -82,6 +82,7 @@ pub fn apinata_std() -> std::process::Command {
 /// files beside the binary; it carries the same pinned environment.
 pub fn apinata_copy_at(path: &Path) -> std::process::Command {
     fs::copy(assert_cmd::cargo::cargo_bin("apinata"), path).expect("copy the binary");
+    wait_until_runnable(path, &["--version"]);
     let pinned = apinata_std();
     let mut cmd = std::process::Command::new(path);
     for (key, value) in pinned.get_envs() {
@@ -91,6 +92,30 @@ pub fn apinata_copy_at(path: &Path) -> std::process::Command {
         };
     }
     cmd
+}
+
+/// Run `path` with `probe` until it no longer fails as busy. A child that another test thread
+/// forks while the file is still open for writing holds that descriptor until it execs, and
+/// running the file in that window fails with ETXTBSY.
+pub fn wait_until_runnable(path: &Path, probe: &[&str]) {
+    let ready = (0..100).any(|_| {
+        match std::process::Command::new(path)
+            .args(probe)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+            other => {
+                other.expect("probe the new executable");
+                true
+            }
+        }
+    });
+    assert!(ready, "{} stayed busy", path.display());
 }
 
 /// [`apinata_std`] started through `wrapper` with `before` ahead of the binary's path, such

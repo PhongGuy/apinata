@@ -105,11 +105,12 @@ mod launch {
         let record = dir.join("argv.txt");
         let app = bin.join("apinata-app");
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}.tmp'\nmv '{0}.tmp' '{0}'\n",
+            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}.tmp'\nmv '{0}.tmp' '{0}'\n",
             record.display()
         );
         std::fs::write(&app, script).unwrap();
         std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::wait_until_runnable(&app, &["--probe"]);
         (cli, record)
     }
 
