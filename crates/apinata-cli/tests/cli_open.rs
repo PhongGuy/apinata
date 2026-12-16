@@ -97,12 +97,11 @@ mod launch {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    // A copy of the CLI with a fake app beside it that writes its arguments, one per line.
+    // Where the CLI copy goes, beside a fake app that writes its arguments one per line.
     fn install(dir: &Path) -> (PathBuf, PathBuf) {
         let bin = dir.join("bin");
         std::fs::create_dir(&bin).unwrap();
         let cli = bin.join("apinata");
-        std::fs::copy(assert_cmd::cargo::cargo_bin("apinata"), &cli).unwrap();
         let record = dir.join("argv.txt");
         let app = bin.join("apinata-app");
         let script = format!(
@@ -125,17 +124,10 @@ mod launch {
         panic!("the fake app never ran");
     }
 
-    // The pinned test environment, aimed at the copy beside the fake app.
+    // The copy runs with only system dirs on PATH, so the sibling is the one app it can find.
     fn cli(path: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-        let pinned = crate::common::apinata_std();
-        let mut cmd = std::process::Command::new(path);
-        for (key, value) in pinned.get_envs() {
-            match value {
-                Some(value) => cmd.env(key, value),
-                None => cmd.env_remove(key),
-            };
-        }
-        cmd.current_dir(cwd)
+        crate::common::apinata_copy_at(path)
+            .current_dir(cwd)
             .env("DISPLAY", ":99")
             .env("PATH", "/usr/bin:/bin")
             .args(args)

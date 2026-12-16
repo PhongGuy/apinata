@@ -78,6 +78,21 @@ pub fn apinata_std() -> std::process::Command {
     cmd
 }
 
+/// [`apinata_std`] run from a copy of the binary written to `path`, for tests that need
+/// files beside the binary; it carries the same pinned environment.
+pub fn apinata_copy_at(path: &Path) -> std::process::Command {
+    fs::copy(assert_cmd::cargo::cargo_bin("apinata"), path).expect("copy the binary");
+    let pinned = apinata_std();
+    let mut cmd = std::process::Command::new(path);
+    for (key, value) in pinned.get_envs() {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
+    cmd
+}
+
 /// [`apinata_std`] started through `wrapper` with `before` ahead of the binary's path, such
 /// as a shell that runs it as a job; it carries the same pinned environment.
 pub fn apinata_wrapped(wrapper: &str, before: &[&str]) -> std::process::Command {
