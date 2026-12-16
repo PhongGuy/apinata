@@ -145,7 +145,7 @@ fn opening_a_header_hit_shows_the_headers_section(cx: &mut TestAppContext) {
 
 const MCP_SCRIPTS: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:9/mcp\"\nruntime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"// \u{fc}\u{e9}\\nbc_marker()\"\n    - type: after-response\n      code: x()\n    - type: mcp:after-close\n      code: ac_marker()\n";
 const HTTP_SCRIPTS: &str = "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://x/h\"\nruntime:\n  scripts:\n    - type: before-request\n      code: p()\n    - type: tests\n      code: \"t();\\ntests_marker()\"\n";
-const GRPC_SCRIPTS: &str = "info:\n  name: g\n  type: grpc\n  seq: 3\n\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /demo.Demo/Get\n  methodType: unary\n  auth: inherit\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: s()\n    - type: tests\n      code: \"t();\\ngt_marker()\"\n";
+const GRPC_SCRIPTS: &str = "info:\n  name: g\n  type: grpc\n  seq: 3\n\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /demo.Demo/Get\n  methodType: unary\n  auth: inherit\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: s()\n    - type: grpc:after-call-end\n      code: \"e();\\nhook_end()\"\n    - type: tests\n      code: \"t();\\ngt_marker()\"\n";
 
 fn script_collection() -> tempfile::TempDir {
     write_tree(&[
@@ -1176,6 +1176,14 @@ fn script_hits_are_labelled_by_phase_and_kind() {
         "Post-response script"
     );
     assert_eq!(script_hit_label(Tests, RequestKind::Http), "Test script");
+    assert_eq!(
+        script_hit_label(BeforeCallStart, RequestKind::Grpc),
+        "Before-call-start hook"
+    );
+    assert_eq!(
+        script_hit_label(AfterCallEnd, RequestKind::Grpc),
+        "After-call-end hook"
+    );
 }
 
 #[gpui_kit::test]
@@ -1342,4 +1350,18 @@ fn opening_a_grpc_tests_hit_shows_the_after_call_end_side(cx: &mut TestAppContex
     // The first load alone would show Before call start, which holds a script.
     assert_eq!(shown, Some(ScriptPhase::AfterCallEnd));
     assert_eq!(&value[sel], "gt_marker");
+}
+
+#[gpui_kit::test]
+fn opening_a_grpc_after_call_end_hit_selects_it_on_that_side(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "hook_end");
+    assert_eq!(tab_names(cx, &s.ws), ["g.yml"]);
+    let e = active_editor(cx, &s);
+    assert_eq!(e.read_with(cx, |e, _| e.section()), Section::Script);
+    let grpc = e.read_with(cx, |e, _| e.grpc_script().clone());
+    let (shown, sel, value) = picked(cx, &grpc, ScriptPhase::AfterCallEnd);
+    assert_eq!(shown, Some(ScriptPhase::AfterCallEnd));
+    assert_eq!(&value[sel], "hook_end");
 }

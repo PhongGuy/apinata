@@ -7,18 +7,10 @@ use crate::item_path::ItemPath;
 use crate::request::RequestFile;
 use crate::script::ScriptPhase;
 use crate::search::{
-    CONFIG_PHASES, Matcher, SearchError, SearchField, SearchHit, SearchItem, SearchOptions,
-    walk_order,
+    CONFIG_PHASES, Matcher, SEARCHED_PHASES, SearchError, SearchField, SearchHit, SearchItem,
+    SearchOptions, walk_order,
 };
 use std::collections::HashMap;
-
-const PHASES: [ScriptPhase; 5] = [
-    ScriptPhase::BeforeConnect,
-    ScriptPhase::PreRequest,
-    ScriptPhase::PostResponse,
-    ScriptPhase::Tests,
-    ScriptPhase::AfterClose,
-];
 
 /// How much a replace touches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,7 +228,7 @@ impl Model {
             params: r.params(),
             headers: r.headers(),
             body: r.body(),
-            scripts: PHASES.iter().map(|&p| (p, r.script(p))).collect(),
+            scripts: SEARCHED_PHASES.iter().map(|&p| (p, r.script(p))).collect(),
             docs: r.docs(),
         }
     }
