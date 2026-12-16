@@ -3,39 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use apinata_core::{
-    CancelHandle, Executor, LoadError, LoadEvent, LoadLimits, LoadOptions, PlanOptions,
-};
+use apinata_core::{Executor, LoadError, LoadEvent, LoadLimits, LoadOptions, PlanOptions};
 
+use crate::interrupt::Interrupt;
 use crate::run::{NothingToRun, base_exec, base_options, data_file, note_untested, tag_filter};
 use crate::{EXIT_USAGE, Format, RunArgs, plural, stdout_claims, write_report};
 
 /// The placeholder core puts where a secret value would appear.
 const REDACTED: &str = "[redacted]";
-
-/// SIGINT, registered before the first run so an early signal is not lost.
-struct Interrupt {
-    #[cfg(unix)]
-    signal: Option<tokio::signal::unix::Signal>,
-}
-
-impl Interrupt {
-    fn new() -> Interrupt {
-        Interrupt {
-            #[cfg(unix)]
-            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok(),
-        }
-    }
-
-    async fn recv(&mut self) {
-        #[cfg(unix)]
-        if let Some(signal) = self.signal.as_mut() {
-            signal.recv().await;
-            return;
-        }
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
 
 /// Run the collection as `--users` virtual users, print the load report as the plain path prints
 /// its report, and return the exit code: the report's own, or 3 for a refusal or a failed write.
@@ -136,25 +111,18 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
         }
     });
     // Catch SIGINT before the run starts, since the start line prints from inside it; the
-    // first Ctrl+C cancels the run so core still returns the partial report.
-    let cancel = CancelHandle::new();
-    let mut interrupt = Interrupt::new();
-    let on_interrupt = cancel.clone();
-    let watcher = tokio::spawn(async move {
-        interrupt.recv().await;
-        on_interrupt.cancel();
-    });
+    // first Ctrl+C cancels the run so core still returns the partial report, a second exits.
+    let interrupt = Interrupt::install()?;
     let report = apinata_core::run_load(
         target.plan,
         target.ctx,
         exec,
         options,
         load,
-        cancel,
+        interrupt.cancel_handle(),
         on_event,
     )
     .await;
-    watcher.abort();
     Ok(report?)
 }
 
