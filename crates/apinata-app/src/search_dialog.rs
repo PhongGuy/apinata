@@ -1,6 +1,6 @@
 //! The Search collection dialog: a query over the current collection's request text and folder
-//! and collection scripts, with the hits grouped under their file. Opening a hit opens its request and shows the section
-//! that holds the match.
+//! and collection scripts, with the hits grouped under their file. Opening a hit opens its
+//! request or settings tab and shows the section that holds the match.
 
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
@@ -105,7 +105,7 @@ pub fn script_for(hit: &SearchHit) -> Option<(ScriptPhase, Range<usize>)> {
 // Longest list of request names a toast spells out.
 const NAMES_SHOWN: usize = 5;
 
-/// The toast texts for a finished replace: the summary, then one text naming the requests
+/// The toast texts for a finished replace: the summary, then one text naming the items
 /// skipped for unsaved edits and one naming the failures, when there are any.
 pub fn replace_notes(report: &ReplaceReport) -> Vec<String> {
     let mut notes = vec![report.summary()];
