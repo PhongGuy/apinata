@@ -703,7 +703,7 @@ pub fn open(
     cx: &mut App,
 ) {
     let target = window.focused(cx).unwrap_or(fallback);
-    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search requests"));
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search the collection"));
     let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
     let form = cx.new(|cx| SearchForm {
         replacing: false,
