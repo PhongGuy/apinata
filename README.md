@@ -178,7 +178,8 @@ The macOS and Windows packages have not yet been tested on those systems.
 
 ### The desktop app
 
-Start `apinata-app`, or pass it a collection folder: `apinata-app ./my-api`.
+Start `apinata-app`, or pass it a collection folder: `apinata-app ./my-api`,
+or from the command line `apinata ./my-api`.
 From its menu or command palette, choose Open collection for an existing one,
 New collection to create one (with its own git repository if you like), Import
 collection to bring one in from another tool, or Clone repository to fetch one
