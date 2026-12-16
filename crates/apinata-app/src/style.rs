@@ -110,8 +110,10 @@ pub const HISTORY_TAG_WIDTH: Rems = ui(56.);
 /// in pixels at every zoom.
 pub const SMALL_INPUT_TEXT_INSET: Pixels = px(9.);
 
-/// The column of a search hit's field label.
+/// A narrow label column, as the check dialog's severity column.
 pub const SEARCH_FIELD_WIDTH: Rems = ui(120.);
+/// The column of a search hit's label: room for the longest fixed one, "Before-connect script".
+pub const SEARCH_HIT_LABEL_WIDTH: Rems = ui(176.);
 /// Width of a form's label column; longer labels wrap.
 pub const FORM_LABEL_WIDTH: Rems = ui(200.);
 /// Below this row width a form row puts its label above its control.
