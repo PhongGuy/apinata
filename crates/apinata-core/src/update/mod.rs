@@ -16,7 +16,7 @@ use url::{Host, Url};
 
 pub use apply::{app_staging_dir, install_app, stage_app, start_installer};
 pub use fetch::{check, download};
-pub use install::{install_kind, install_standalone};
+pub use install::{canonical, install_kind, install_standalone, mac_bundle};
 pub use manifest::evaluate;
 pub use notes::{
     GroupKind, NOTES_SCHEMA, NotesGroup, NotesItem, NotesRelease, ReleaseNotes, UpdateNotes,
