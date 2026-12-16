@@ -21,6 +21,7 @@ tree-sitter-powershell.workspace = true
 tree-sitter-swift.workspace = true
 lsp-types.workspace = true
 chrono.workspace = true
+jiff.workspace = true
 notify-debouncer-full.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 serde.workspace = true

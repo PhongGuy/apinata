@@ -14,8 +14,9 @@ use apinata_core::{
     Assertion, AssertionOutcome, DigestKey, ItemPath, Outcome, RequestResult, Response, RunError,
     ScriptPhase, TestOutcome, Verdict,
 };
-use chrono::{DateTime, Datelike as _, FixedOffset, Local};
 use gpui_kit::{App, AppContext, Global};
+use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
@@ -1815,31 +1816,40 @@ pub fn keeps(root: &Path, item: &ItemPath) -> bool {
 }
 
 /// "10 Oct, 20:41 (2 hours ago)", with the year after the month when it differs from `now`'s.
-pub fn saved_label(saved: DateTime<FixedOffset>, now: DateTime<FixedOffset>) -> String {
-    let seconds = (now - saved).num_seconds().max(0);
+pub fn saved_label(saved: &ZonedDateTime, now: &ZonedDateTime) -> String {
+    let seconds = now.duration_since(saved).as_secs().max(0);
     let date = if saved.year() == now.year() {
         saved_date(saved)
     } else {
-        saved.format("%-d %b %Y, %H:%M").to_string()
+        saved.strftime("%-d %b %Y, %H:%M").to_string()
     };
     format!("{date} ({})", age(seconds))
 }
 
 /// "10 Oct, 20:41", never with the year, so the status row never grows as the year turns.
-pub fn saved_date(saved: DateTime<FixedOffset>) -> String {
-    saved.format("%-d %b, %H:%M").to_string()
+pub fn saved_date(saved: &ZonedDateTime) -> String {
+    saved.strftime("%-d %b, %H:%M").to_string()
 }
 
 /// The exact time for the tooltip: "2026-10-10 20:41:07 +02:00".
-pub fn saved_tooltip(saved: DateTime<FixedOffset>) -> String {
-    saved.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+pub fn saved_tooltip(saved: &ZonedDateTime) -> String {
+    saved.strftime("%Y-%m-%d %H:%M:%S %:z").to_string()
 }
 
 /// Both, for a `SystemTime`, in the local zone.
 pub fn local_labels(saved: SystemTime, now: SystemTime) -> (String, String) {
-    let saved = DateTime::<Local>::from(saved).fixed_offset();
-    let now = DateTime::<Local>::from(now).fixed_offset();
-    (saved_label(saved, now), saved_tooltip(saved))
+    let (saved, now) = (local(saved), local(now));
+    (saved_label(&saved, &now), saved_tooltip(&saved))
+}
+
+/// `at` in the system's zone, clamped to the years -9999 to 9999 the labels can write.
+pub fn local(at: SystemTime) -> ZonedDateTime {
+    let at = jiff::Timestamp::try_from(at).unwrap_or(if at > std::time::UNIX_EPOCH {
+        jiff::Timestamp::MAX
+    } else {
+        jiff::Timestamp::MIN
+    });
+    at.to_zoned_datetime(TimeZone::system())
 }
 
 /// How long before `now` the send was saved: "just now", "2 minutes ago" and so on.

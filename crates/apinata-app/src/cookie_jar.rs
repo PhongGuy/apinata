@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use apinata_core::{CookieError, CookieInfo, CookieJar, Persistence, SameSite};
-use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -20,6 +19,7 @@ use gpui_kit::{
     App, Div, Entity, Focusable, Pixels, Point, Result, ScrollHandle, SharedString, Subscription,
     Task, TestSupportExt, Window, div, px,
 };
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use crate::executor::{JarChanged, jar_changed, save_cookies, shared};
 use crate::import_report::failure_text;
@@ -67,9 +67,9 @@ pub fn parse_expires(text: &str, now: SystemTime) -> Result<Option<SystemTime>, 
     }
     let at = local_minutes(text)
         .or_else(|| {
-            DateTime::parse_from_rfc3339(text)
+            text.parse::<jiff::Timestamp>()
                 .ok()
-                .map(SystemTime::from)
+                .and_then(|at| SystemTime::try_from(at).ok())
         })
         .ok_or_else(|| format!("Enter a date and time like {EXPIRES_EXAMPLE}"))?;
     if at <= now {
@@ -101,23 +101,25 @@ const SAME_SITE_CHOICES: [(&str, Option<SameSite>); 4] = [
 const EXPIRES_EXAMPLE: &str = "2027-01-01 12:00";
 
 // The instant a local `YYYY-MM-DD HH:MM` names. A time in a DST gap has none; an overlap
-// takes the earlier one.
+// takes the instant with the smaller offset, the standard-time one, as it always has.
 fn local_minutes(text: &str) -> Option<SystemTime> {
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
-        .ok()
-        .and_then(|t| Local.from_local_datetime(&t).earliest())
-        .map(SystemTime::from)
+    let civil = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", text).ok()?;
+    let at = TimeZone::system().to_ambiguous_timestamp(civil);
+    if matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    at.later().ok().and_then(|at| SystemTime::try_from(at).ok())
 }
 
 // A saved expiry as the form shows it: the short local form a person types when that reads
 // back as the same instant, else local RFC 3339 with seconds, so an untouched field saves it.
 fn expires_text(at: SystemTime) -> String {
-    let local = DateTime::<Local>::from(at);
-    let short = local.format("%Y-%m-%d %H:%M").to_string();
+    let local = crate::last_response::local(at);
+    let short = local.strftime("%Y-%m-%d %H:%M").to_string();
     if local_minutes(&short) == Some(at) {
         short
     } else {
-        local.to_rfc3339_opts(SecondsFormat::Secs, false)
+        local.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
     }
 }
 
@@ -968,7 +970,7 @@ impl CookieJarView {
         let hint: SharedString = format!(
             "Leave Expires blank for a session cookie, or enter a local date and time like \
              {EXPIRES_EXAMPLE} (UTC{}).",
-            Local::now().format("%:z")
+            jiff::ZonedDateTime::now().strftime("%:z")
         )
         .into();
         v_flex()

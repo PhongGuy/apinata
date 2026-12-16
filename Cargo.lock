@@ -402,6 +402,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "jiff 1.0.2",
  "lsp-types",
  "markdown",
  "notify-debouncer-full",

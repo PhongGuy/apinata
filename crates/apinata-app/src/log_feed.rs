@@ -152,7 +152,7 @@ pub fn omitted_label(n: usize, noun: &str) -> String {
 
 /// Local wall-clock time as "HH:MM:SS.mmm".
 pub fn clock_label(at: SystemTime) -> String {
-    chrono::DateTime::<chrono::Local>::from(at)
-        .format("%H:%M:%S%.3f")
+    crate::last_response::local(at)
+        .strftime("%H:%M:%S%.3f")
         .to_string()
 }

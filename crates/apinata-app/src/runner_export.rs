@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use apinata_core::ResultsReport;
-use chrono::{DateTime, Utc};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, Entity, Window};
@@ -50,17 +49,17 @@ pub fn render(
     report: &ResultsReport,
     format: ReportFormat,
     bail: bool,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     hostname: &str,
 ) -> String {
     match format {
         ReportFormat::Json => report.to_json(),
         ReportFormat::Junit => {
-            let stamp = now.format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
+            let stamp = now.strftime("%Y-%m-%dT%H:%M:%S%.3f").to_string();
             report.to_junit(&stamp, hostname, bail)
         }
         ReportFormat::Html => {
-            let stamp = now.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+            let stamp = now.strftime("%Y-%m-%d %H:%M:%S UTC").to_string();
             report.to_html(&stamp)
         }
     }
@@ -81,7 +80,13 @@ pub fn export_results(
     };
     let make = move || {
         let host = gethostname::gethostname();
-        render(&report, format, bail, Utc::now(), &host.to_string_lossy())
+        render(
+            &report,
+            format,
+            bail,
+            jiff::Timestamp::now(),
+            &host.to_string_lossy(),
+        )
     };
     let what = ExportWhat {
         file_name: format.file_name(),

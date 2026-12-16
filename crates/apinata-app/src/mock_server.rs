@@ -81,11 +81,11 @@ pub fn received_more(total: usize) -> Option<String> {
 
 /// Core's RFC 3339 stamp as local "HH:MM:SS", or the stamp itself when it does not parse.
 pub fn hit_time(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at).map_or_else(
+    at.parse::<jiff::Timestamp>().map_or_else(
         |_| at.to_owned(),
         |at| {
-            at.with_timezone(&chrono::Local)
-                .format("%H:%M:%S")
+            at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%H:%M:%S")
                 .to_string()
         },
     )

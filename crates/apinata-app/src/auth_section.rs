@@ -367,9 +367,9 @@ pub struct JwtView {
 
 /// A token's Unix-seconds time as "2030-01-02 03:04:05 UTC", or the number when out of range.
 pub fn jwt_date(at: i64) -> String {
-    chrono::DateTime::from_timestamp(at, 0).map_or_else(
-        || at.to_string(),
-        |d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    jiff::Timestamp::from_second(at).map_or_else(
+        |_| at.to_string(),
+        |d| d.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
     )
 }
 

@@ -9,7 +9,6 @@ use apinata_app::executor::{SharedExecutor, install, shared};
 use apinata_app::persist::Paths;
 use apinata_core::{CookieInfo, CookieJar, Persistence, SameSite, SecretStore};
 use apinata_core::{ExecOptions, Executor, MemoryStore};
-use chrono::TimeZone as _;
 use gpui_kit::ElementId;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt;
@@ -319,14 +318,12 @@ fn expiry_text_parses_local_minutes_and_rfc3339_and_rejects_the_past() {
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_893_553_445)
         ))
     );
-    let local = chrono::NaiveDate::from_ymd_opt(2030, 1, 2)
-        .unwrap()
-        .and_hms_opt(3, 4, 0)
-        .unwrap();
-    let expected = chrono::Local
-        .from_local_datetime(&local)
-        .earliest()
-        .map(SystemTime::from);
+    let local = jiff::civil::date(2030, 1, 2).at(3, 4, 0, 0);
+    let expected = jiff::tz::TimeZone::system()
+        .to_ambiguous_timestamp(local)
+        .later()
+        .ok()
+        .map(|at| SystemTime::try_from(at).unwrap());
     assert_eq!(parse_expires("2030-01-02 03:04", now), Ok(expected));
     assert!(
         parse_expires("2020-01-01T00:00:00Z", now)
