@@ -219,6 +219,7 @@ mod console_dock_tabs;
 mod console_view;
 mod content_type_notice;
 mod convert_kind;
+mod cookie_expiry_zone;
 mod cookie_jar;
 mod cookie_jar_confirm;
 mod cookie_jar_form_focus;

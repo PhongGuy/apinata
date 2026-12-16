@@ -100,15 +100,17 @@ const SAME_SITE_CHOICES: [(&str, Option<SameSite>); 4] = [
 // The local date and time the Expires field shows as its example.
 const EXPIRES_EXAMPLE: &str = "2027-01-01 12:00";
 
-// The instant a local `YYYY-MM-DD HH:MM` names. A time in a DST gap has none; an overlap
-// takes the instant with the smaller offset, the standard-time one, as it always has.
+// The instant a local `YYYY-MM-DD HH:MM` names. A time in a DST gap has none; a time in the
+// repeated hour takes its first occurrence, so the expiry never lands later than the one typed.
 fn local_minutes(text: &str) -> Option<SystemTime> {
     let civil = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M", text).ok()?;
     let at = TimeZone::system().to_ambiguous_timestamp(civil);
     if matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
         return None;
     }
-    at.later().ok().and_then(|at| SystemTime::try_from(at).ok())
+    at.earlier()
+        .ok()
+        .and_then(|at| SystemTime::try_from(at).ok())
 }
 
 // A saved expiry as the form shows it: the short local form a person types when that reads
@@ -1302,11 +1304,11 @@ mod tests {
 
     fn in_berlin() {
         // The skipped spring hour names no instant; the repeated autumn hour reads as its
-        // standard-time instant, so the summer-time one keeps its offset in the text.
+        // summer-time instant, so the standard-time one keeps its offset in the text.
         assert_eq!(local_minutes("2030-03-31 02:30"), None);
-        assert_eq!(local_minutes("2030-10-27 02:30"), Some(at(1_919_295_000)));
-        assert_eq!(expires_text(at(1_919_295_000)), "2030-10-27 02:30");
-        assert_eq!(expires_text(at(1_919_291_400)), "2030-10-27T02:30:00+02:00");
+        assert_eq!(local_minutes("2030-10-27 02:30"), Some(at(1_919_291_400)));
+        assert_eq!(expires_text(at(1_919_291_400)), "2030-10-27 02:30");
+        assert_eq!(expires_text(at(1_919_295_000)), "2030-10-27T02:30:00+01:00");
         assert_eq!(expires_text(at(1_893_553_440)), "2030-01-02 04:04");
         assert_eq!(expires_text(at(1_893_553_445)), "2030-01-02T04:04:05+01:00");
         let fraction = at(1_893_553_445) + Duration::from_millis(500);
