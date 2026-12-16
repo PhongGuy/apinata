@@ -624,3 +624,73 @@ fn every_http_only_field_is_refused_on_a_websocket_item() {
         assert_eq!(a.tree(), before, "{flags:?} wrote nothing");
     }
 }
+
+const MCP: &str = "info:\n  name: tools\n  type: mcp\n  seq: 7\n\nmcp:\n  transport: http\n  url: http://127.0.0.1:9/mcp\n";
+
+const GRPC: &str = "info:\n  name: greet\n  type: grpc\n  seq: 8\n\ngrpc:\n  url: grpc://127.0.0.1:9\n  method: /helloworld.Greeter/SayHello\n  methodType: unary\n  auth: inherit\n";
+
+const SIO: &str = "info:\n  name: chat\n  type: socketio\n  seq: 9\n\nsocketio:\n  url: http://localhost:3000\n  auth: inherit\n";
+
+fn session_copy() -> Copy {
+    Copy::of(&write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("ws.yml", WS),
+        ("mcp.yml", MCP),
+        ("grpc.yml", GRPC),
+        ("sio.yml", SIO),
+    ]))
+}
+
+#[tokio::test]
+async fn assertions_on_mcp_and_grpc_items_are_saved_as_update_request_saves_them() {
+    let assertions = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
+    for (path, source) in [("mcp.yml", MCP), ("grpc.yml", GRPC)] {
+        let a = session_copy();
+        let b = session_copy();
+        let out = stdout(
+            &a.item(&["request", path, "--assert", "res.status=eq 0"])
+                .code(0),
+        );
+        assert_eq!(out, format!("updated {path}\n"));
+        b.mcp(
+            "update_request",
+            json!({"path": path, "assertions": [
+                {"expression": "res.status", "operator": "eq", "value": "0", "enabled": true},
+            ]}),
+        )
+        .await
+        .expect("the tool succeeds");
+        let tree = a.tree();
+        assert_eq!(tree, b.tree(), "{path}: cli and update_request differ");
+        assert_eq!(tree[path], format!("{source}\n{assertions}"), "{path}");
+
+        a.item(&["request", path, "--unset-assert", "res.status"])
+            .code(0);
+        assert_eq!(
+            a.tree()[path],
+            source,
+            "{path}: removing the last one drops runtime"
+        );
+    }
+}
+
+#[test]
+fn assertions_on_websocket_and_socketio_items_are_refused_and_write_nothing() {
+    for (path, label) in [("ws.yml", "WebSocket"), ("sio.yml", "Socket.IO")] {
+        for flags in [
+            &["--assert", "res.status=eq 200"][..],
+            &["--unset-assert", "res.status"][..],
+            &["--enable-assert", "res.status"][..],
+            &["--name", "renamed", "--assert", "res.status=eq 200"][..],
+        ] {
+            let a = session_copy();
+            let before = a.tree();
+            let mut args = vec!["request", path];
+            args.extend_from_slice(flags);
+            a.item(&args).code(3).stderr(contains(format!(
+                "`assertions` cannot be set on {label} requests"
+            )));
+            assert_eq!(a.tree(), before, "{path} {flags:?} wrote nothing");
+        }
+    }
+}

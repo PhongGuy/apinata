@@ -111,10 +111,7 @@ impl RequestFile {
 
     /// Replace `runtime.assertions`; none removes the key, and an emptied `runtime` with it.
     pub fn set_assertions(&mut self, assertions: Vec<Assertion>) {
-        // MCP and gRPC items run assertions against each call's result; WebSocket and Socket.IO
-        // still refuse.
-        let asserts = matches!(self.kind(), RequestKind::Mcp | RequestKind::Grpc);
-        if !asserts && self.refuse_ws("assertions") {
+        if !self.kind().has_assertions() && self.refuse_ws("assertions") {
             return;
         }
         let items = assertions.iter().map(Assertion::to_yaml).collect();
@@ -484,6 +481,19 @@ impl RequestFile {
         if kind.is_session() {
             return Err(EditError::WrongKind {
                 field: field.to_owned(),
+                kind,
+            });
+        }
+        Ok(())
+    }
+
+    /// `Ok` when the request's kind keeps assertions; `WrongKind` naming `assertions` otherwise.
+    /// The early check a shell makes before an assertion edit; it records nothing.
+    pub fn assertions_allowed(&self) -> Result<(), EditError> {
+        let kind = self.kind();
+        if !kind.has_assertions() {
+            return Err(EditError::WrongKind {
+                field: "assertions".to_owned(),
                 kind,
             });
         }

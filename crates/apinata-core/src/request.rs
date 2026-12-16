@@ -54,6 +54,16 @@ impl RequestKind {
         }
     }
 
+    /// Whether items of this kind keep `runtime.assertions`: every kind but WebSocket and
+    /// Socket.IO, whose messages have no single result to judge.
+    pub fn has_assertions(self) -> bool {
+        // Exhaustive on purpose: a new kind must decide here whether it takes assertions.
+        match self {
+            RequestKind::Http | RequestKind::Graphql | RequestKind::Mcp | RequestKind::Grpc => true,
+            RequestKind::Websocket | RequestKind::SocketIo => false,
+        }
+    }
+
     /// The script phases an item of this kind keeps, in run order. Socket items
     /// keep the HTTP phases but run none of them.
     pub fn script_phases(self) -> &'static [ScriptPhase] {
