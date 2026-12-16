@@ -827,7 +827,7 @@ stops on that host and exits 1.
 
 One line on stderr says the test has started. Ctrl+C stops it: requests in
 flight get the same 10 seconds, the report so far prints, and the run exits 130.
-A second Ctrl+C is ignored while it winds down.
+A second Ctrl+C while it winds down exits 130 at once, without the report.
 
 Some requests cannot run under load, since every user shares one token cache and
 a subscription has no latency to measure. A GraphQL subscription is refused
