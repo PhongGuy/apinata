@@ -665,6 +665,26 @@ impl ScriptSection {
         }
     }
 
+    /// Shows the side of `phase` and selects `range` (UTF-8 bytes of its text) in its editor,
+    /// focused; a range past the text clamps to its end. Nothing when the section lacks `phase`.
+    pub fn select(
+        &mut self,
+        phase: ScriptPhase,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // `show` alone would fall back to the side's first editor, so check the phase first.
+        let Some(code) = self.code(phase).cloned() else {
+            return;
+        };
+        self.show(phase, cx);
+        code.update(cx, |c, cx| {
+            c.set_selected_range(range, cx);
+            c.focus(window, cx);
+        });
+    }
+
     /// Whether the editor of `phase` wraps long lines; `false` for a phase this section lacks.
     pub fn wrap(&self, phase: ScriptPhase) -> bool {
         self.index(phase).is_some_and(|ix| self.editors[ix].wrap)

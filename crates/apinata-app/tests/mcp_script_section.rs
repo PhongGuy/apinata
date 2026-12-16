@@ -5,7 +5,7 @@ use crate::support;
 
 use apinata_app::script_section::{ScriptFlavor, ScriptSection};
 use apinata_app::snapshot::ScriptCode;
-use apinata_core::ScriptPhase::{AfterClose, BeforeConnect, PostResponse, Tests};
+use apinata_core::ScriptPhase::{AfterClose, BeforeConnect, PostResponse, PreRequest, Tests};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use support::*;
@@ -196,4 +196,77 @@ fn the_first_load_opens_the_first_side_with_a_script(cx: &mut TestAppContext) {
         loaded(cx, blank).1.read_with(cx, |s, _| s.shown()),
         Some(PostResponse)
     );
+}
+
+// The selected range and text of `phase`'s editor.
+fn selection(
+    cx: &mut TestAppContext,
+    s: &gpui_kit::Entity<ScriptSection>,
+    phase: apinata_core::ScriptPhase,
+) -> (std::ops::Range<usize>, String) {
+    let code = s.read_with(cx, |s, _| s.code(phase).cloned()).unwrap();
+    code.read_with(cx, |c, _| (c.selected_range(), c.value().to_string()))
+}
+
+#[gpui_kit::test]
+fn select_shows_the_phase_and_selects_its_bytes(cx: &mut TestAppContext) {
+    let text = "// \u{fc}\u{e9}\nmarker('ac')";
+    let code = ScriptCode {
+        before_connect: "x".into(),
+        after_close: text.into(),
+        ..Default::default()
+    };
+    let (win, s) = loaded(cx, code);
+    assert_eq!(s.read_with(cx, |s, _| s.shown()), Some(BeforeConnect));
+    let at = text.find("marker").unwrap();
+    assert_ne!(at, text[..at].chars().count());
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.select(AfterClose, at..at + 6, w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    assert_eq!(s.read_with(cx, |s, _| s.shown()), Some(AfterClose));
+    let (sel, value) = selection(cx, &s, AfterClose);
+    assert_eq!(sel, at..at + 6);
+    assert_eq!(&value[sel], "marker");
+}
+
+#[gpui_kit::test]
+fn a_stale_range_clamps_to_the_end(cx: &mut TestAppContext) {
+    let code = ScriptCode {
+        before_connect: "x".into(),
+        ..Default::default()
+    };
+    let (win, s) = loaded(cx, code);
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.select(BeforeConnect, 50..60, w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    assert_eq!(selection(cx, &s, BeforeConnect).0, 1..1);
+}
+
+#[gpui_kit::test]
+fn a_tests_hit_selects_on_the_post_response_side(cx: &mut TestAppContext) {
+    let (win, host) = host_section(cx, |w, cx| {
+        ScriptSection::new(&[PreRequest, PostResponse, Tests], w, cx)
+    });
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let code = ScriptCode {
+        pre_request: "p()".into(),
+        tests: "t();\nmarker()".into(),
+        ..Default::default()
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
+        .unwrap();
+    frame(cx, win);
+    assert_eq!(s.read_with(cx, |s, _| s.shown()), Some(PreRequest));
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.select(Tests, 5..11, w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    assert_eq!(s.read_with(cx, |s, _| s.shown()), Some(PostResponse));
+    let (sel, value) = selection(cx, &s, Tests);
+    assert_eq!(&value[sel], "marker");
 }
