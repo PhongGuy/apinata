@@ -101,11 +101,13 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
         ("method", p.method.is_some()),
         ("params", p.params.is_some() || p.sync_query.is_some()),
         ("body", p.body.is_some()),
-        ("assertions", p.assertions.is_some()),
         ("settings", p.settings.is_some()),
     ];
     for (field, _) in http_only.iter().filter(|(_, asked)| *asked) {
         r.http_only(field).map_err(|e| e.to_string())?;
+    }
+    if p.assertions.is_some() {
+        r.assertions_allowed().map_err(|e| e.to_string())?;
     }
     if let Some(name) = &p.name {
         r.set_name(name.clone());

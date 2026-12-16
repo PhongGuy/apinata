@@ -387,7 +387,8 @@ URL derives the params again). The list flags work as in `item folder`: `--heade
 `--var`, `--query` (query params) and `--form` (form-urlencoded or multipart text fields)
 take `NAME=VALUE`, each with `--unset-`, `--enable-` and `--disable-` forms, and
 `--assert 'EXPR=OP VALUE'` with `--unset-assert`, `--enable-assert` and
-`--disable-assert` edits assertions. `--path-param NAME=VALUE` sets a path param the URL
+`--disable-assert` edits assertions (WebSocket and Socket.IO requests have none, so
+they refuse). `--path-param NAME=VALUE` sets a path param the URL
 names. `--body-mode none|json|xml|text|sparql|form-urlencoded|multipart|file` switches
 the body, `--body TEXT` or `--body-file FILE` (`-` for standard input) sets its text (a
 GraphQL request's query, with `--graphql-variables`), `--form-file NAME=PATH` and
