@@ -501,7 +501,7 @@ impl Sink {
                         self.scripts(&who, |phase| file.script(phase))
                     })
                 }),
-                _ => {
+                SearchItem::Collection => {
                     let who = Subject {
                         item,
                         path: &path,
@@ -608,9 +608,9 @@ fn snippet_around(text: &str, found: Range<usize>) -> (String, Range<usize>) {
 impl Collection {
     /// Search the loaded requests and the folder and collection scripts for `query`,
     /// case-insensitively, in walk order (the collection, then the tree, each folder before its
-    /// children) and then field order. It reads only text held in the files themselves: variables stay as
-    /// `{{name}}` and secret values, `.env` and authentication are never consulted. Unsaved
-    /// edits held in memory count. A blank query finds nothing.
+    /// children) and then field order. It reads only text held in the files themselves:
+    /// variables stay as `{{name}}` and secret values, `.env` and authentication are never
+    /// consulted. Unsaved edits held in memory count. A blank query finds nothing.
     pub fn search(&self, query: &str) -> SearchResults {
         self.search_with(query, &SearchOptions::default())
             .unwrap_or_default()
