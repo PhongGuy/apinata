@@ -370,7 +370,8 @@ pub use script_snippets::{Snippet, SnippetPhase, script_snippets};
 pub use script_trust::{ModuleRecord, ScriptDecision, ScriptTrust, script_hash};
 pub use sealed::Persistence;
 pub use search::{
-    SEARCH_HIT_CAP, SearchError, SearchField, SearchHit, SearchOptions, SearchPage, SearchResults,
+    SEARCH_HIT_CAP, SearchError, SearchField, SearchHit, SearchItem, SearchOptions, SearchPage,
+    SearchResults,
 };
 pub use secret_forms::{FormKind, FormPolicy, WireForm, host_forms, replace_ascii_ci, wire_forms};
 pub use secret_names::{

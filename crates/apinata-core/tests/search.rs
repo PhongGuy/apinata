@@ -2,8 +2,8 @@
 
 use crate::common::write_tree;
 use apinata_core::{
-    Collection, MAX_PAGE_LIMIT, PageError, SEARCH_HIT_CAP, ScriptPhase, SearchError, SearchField,
-    SearchOptions,
+    Collection, ItemPath, MAX_PAGE_LIMIT, PageError, SEARCH_HIT_CAP, ScriptPhase, SearchError,
+    SearchField, SearchItem, SearchOptions,
 };
 use tempfile::TempDir;
 
@@ -392,4 +392,154 @@ fn a_phase_name_reads_back_as_its_phase() {
     }
     assert_eq!(ScriptPhase::from_name("before-request"), None);
     assert_eq!(ScriptPhase::from_name(""), None);
+}
+
+const SCRIPTED_ROOT: &str = "opencollection: 1.0.0\ninfo:\n  name: Shop\nrequest:\n  scripts:\n    - type: tests\n      code: needle_c()\n";
+
+fn folder_yml(name: &str, scripts: &str) -> String {
+    format!("info:\n  name: {name}\n  type: folder\nrequest:\n  scripts:\n{scripts}")
+}
+
+fn script_entry(kind: &str, code: &str) -> String {
+    format!("    - type: {kind}\n      code: {code}\n")
+}
+
+/// A collection script, a folder with two scripts, a nested folder, a folder without
+/// `folder.yml` and one whose `folder.yml` does not parse.
+fn config_tree() -> (TempDir, Collection) {
+    let users = folder_yml(
+        "Users",
+        &(script_entry("before-request", "needle_f()")
+            + &script_entry("after-response", "needle_post()")),
+    );
+    let admin = folder_yml("Admin", &script_entry("tests", "needle_nested()"));
+    let r_rest = "runtime:\n  scripts:\n    - type: before-request\n      code: needle_rs()\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", SCRIPTED_ROOT),
+        ("users/folder.yml", &users),
+        ("users/admin/folder.yml", &admin),
+        (
+            "users/admin/r.yml",
+            &request("needle_r", "https://x.test/", r_rest),
+        ),
+        ("users/broken/folder.yml", "info: [needle_broken\n"),
+        (
+            "users/plain/q.yml",
+            &request("needle_q", "https://x.test/", ""),
+        ),
+        ("a.yml", &request("needle_a", "https://x.test/", "")),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    (dir, c)
+}
+
+type Row<'a> = (SearchItem, &'a str, &'a str, SearchField, Option<&'a str>);
+
+fn rows(hits: &[apinata_core::SearchHit]) -> Vec<Row<'_>> {
+    hits.iter()
+        .map(|h| {
+            (
+                h.item,
+                h.path.as_str(),
+                h.request_name.as_str(),
+                h.field,
+                h.key.as_deref(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn config_scripts_are_searched_collection_first_then_folders_before_children() {
+    use SearchField::{Name, Script};
+    use SearchItem::{Collection as Col, Folder, Request};
+    let (_d, c) = config_tree();
+    let found = c.search("needle");
+    assert_eq!(
+        rows(&found.hits),
+        [
+            (Col, "", "Shop", Script, Some("tests")),
+            (Folder, "users", "Users", Script, Some("pre-request")),
+            (Folder, "users", "Users", Script, Some("post-response")),
+            (Folder, "users/admin", "Admin", Script, Some("tests")),
+            (Request, "users/admin/r.yml", "needle_r", Name, None),
+            (
+                Request,
+                "users/admin/r.yml",
+                "needle_r",
+                Script,
+                Some("pre-request")
+            ),
+            (Request, "users/plain/q.yml", "needle_q", Name, None),
+            (Request, "a.yml", "needle_a", Name, None),
+        ]
+    );
+    // One entry per phase, and the request after a folder counts its own phases from 0.
+    assert!(found.hits.iter().all(|h| h.occurrence == 0), "{found:?}");
+    assert!(c.search("needle_broken").hits.is_empty());
+}
+
+#[test]
+fn unsaved_folder_and_collection_scripts_are_searched_with_whole_field_ranges() {
+    let (_d, mut c) = config_tree();
+    c.folder_file_mut(&ItemPath::new("users/admin").unwrap())
+        .unwrap()
+        .set_script(ScriptPhase::Tests, "a();\nneedle_draft()");
+    c.file_mut()
+        .set_script(ScriptPhase::PreRequest, "needle_cdraft()");
+    let hits = c.search("needle_draft").hits;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].item, SearchItem::Folder);
+    assert_eq!(hits[0].path.as_str(), "users/admin");
+    assert_eq!(hits[0].field_range, 5..17);
+    let col = c.search("needle_cdraft").hits;
+    assert_eq!(col.len(), 1, "{col:?}");
+    assert_eq!(col[0].item, SearchItem::Collection);
+    assert_eq!(col[0].key.as_deref(), Some("pre-request"));
+}
+
+#[test]
+fn the_collection_hit_survives_the_cap() {
+    let names: Vec<(String, String)> = (0..SEARCH_HIT_CAP + 1)
+        .map(|i| {
+            (
+                format!("r{i:04}.yml"),
+                request(&format!("needle {i}"), "https://x.test/", ""),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = vec![("opencollection.yml", SCRIPTED_ROOT)];
+    files.extend(names.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let dir = write_tree(&files);
+    let c = Collection::open(dir.path()).expect("opens");
+    let found = c.search("needle");
+    assert!(found.capped);
+    assert_eq!(found.hits.len(), SEARCH_HIT_CAP);
+    assert_eq!(found.hits[0].item, SearchItem::Collection);
+}
+
+#[test]
+fn pages_follow_the_same_walk_order() {
+    let (_d, c) = config_tree();
+    let first = c
+        .search_page("needle", &SearchOptions::default().with_limit(2))
+        .unwrap();
+    assert_eq!(first.total, 8);
+    assert!(first.has_more);
+    let items: Vec<SearchItem> = first.hits.iter().map(|h| h.item).collect();
+    assert_eq!(items, [SearchItem::Collection, SearchItem::Folder]);
+    let second = c
+        .search_page(
+            "needle",
+            &SearchOptions::default().with_offset(2).with_limit(1),
+        )
+        .unwrap();
+    assert_eq!(second.hits[0].key.as_deref(), Some("post-response"));
+}
+
+#[test]
+fn search_items_have_stable_names() {
+    assert_eq!(SearchItem::Request.as_str(), "request");
+    assert_eq!(SearchItem::Folder.as_str(), "folder");
+    assert_eq!(SearchItem::Collection.as_str(), "collection");
 }
