@@ -1310,9 +1310,14 @@ received), `metadata`, `trailers` and `duration` in milliseconds.
 Assertions read the call through the usual names: `res.status` is the gRPC
 status code (0 to 16), `res.statusText` the status message, `res.headers` the
 response metadata, `res.body` a JSON array of the received messages (even for
-a unary call) and `res.responseTime` the call's duration. Trailers are checked
-with `test()` through `bru.grpc.response.trailers`. Any other left-hand side is
-skipped.
+a unary call), `res.trailers` the trailing metadata and `res.responseTime` the
+call's duration. Read one metadata entry by its lowercase name, as in
+`res.trailers['x-why'] eq 'gone'`; a missing entry is undefined, so the
+assertion fails. Repeated entries are joined with `, `, a `-bin` value
+compares as its base64 text, and the transport's own `grpc-` entries are left
+out (use `res.status` and `res.statusText`). A value that matches a secret is
+masked before assertions see it, so it compares as the masked text. Any other
+left-hand side is skipped.
 
 When an assertion or test gave a pass or a fail, those results alone decide the
 request, so `res.status eq 5` can pass a call that ended NOT_FOUND. When none

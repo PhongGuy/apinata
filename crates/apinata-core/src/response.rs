@@ -37,6 +37,8 @@ pub struct Response {
     warnings: Vec<Warning>,
     redirects_followed: usize,
     stopped_at_redirect_limit: bool,
+    /// A call's trailing metadata, names lowercased; `None` for HTTP, which has none to read.
+    trailers: Option<Vec<(String, String)>>,
 }
 
 /// Where a [`Response::set_cookies`] or [`crate::RequestResult::set_cookies`] row came from.
@@ -243,6 +245,7 @@ impl Response {
             warnings: Vec::new(),
             redirects_followed: 0,
             stopped_at_redirect_limit: false,
+            trailers: None,
         }
     }
 
@@ -327,6 +330,15 @@ impl Response {
     pub fn with_header(mut self, name: impl AsRef<str>, value: impl Into<String>) -> Response {
         self.headers
             .push((name.as_ref().to_ascii_lowercase(), value.into()));
+        self
+    }
+
+    /// Sets a call's trailing metadata; names are ASCII-lowercased and repeats kept in order.
+    pub(crate) fn with_trailers(mut self, trailers: Vec<(String, String)>) -> Response {
+        let lowered = trailers
+            .into_iter()
+            .map(|(n, v)| (n.to_ascii_lowercase(), v));
+        self.trailers = Some(lowered.collect());
         self
     }
 
@@ -518,6 +530,23 @@ impl Response {
             }
         }
         merged
+    }
+
+    /// A call's trailers with repeats joined by `, `, as assertions read them; `None` for HTTP.
+    pub(crate) fn trailers_value(&self) -> Option<Map<String, Value>> {
+        let mut merged = Map::new();
+        for (name, value) in self.trailers.as_deref()? {
+            match merged.get_mut(name) {
+                Some(Value::String(joined)) => {
+                    joined.push_str(", ");
+                    joined.push_str(value);
+                }
+                _ => {
+                    merged.insert(name.clone(), Value::String(value.clone()));
+                }
+            }
+        }
+        Some(merged)
     }
 }
 
