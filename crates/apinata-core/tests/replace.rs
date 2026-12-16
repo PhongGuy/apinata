@@ -763,3 +763,20 @@ fn emptying_a_folder_script_removes_its_entry() {
     let folder = c.folder(&users()).unwrap().file().unwrap();
     assert_eq!(folder.script(ScriptPhase::PreRequest), "");
 }
+
+#[test]
+fn a_grpc_hook_hit_rewrites_only_that_hook() {
+    let item = "info:\n  name: g\n  type: grpc\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /echo.Echo/Unary\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: old_start()\n    - type: grpc:after-call-end\n      code: old_end()\n";
+    let (d, mut c) = open(&[("g.yml", item)]);
+    let hit = (c.search("old").hits.into_iter())
+        .find(|h| h.key.as_deref() == Some("after-call-end"))
+        .expect("an after-call-end hit");
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::hit(hit))
+        .unwrap();
+    assert!(r.scripts_changed);
+    assert_eq!(r.replaced, 1);
+    let text = disk(&d, "g.yml");
+    assert!(text.contains("code: new_end()"), "{text}");
+    assert!(text.contains("code: old_start()"), "{text}");
+}

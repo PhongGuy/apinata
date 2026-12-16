@@ -543,3 +543,30 @@ fn search_items_have_stable_names() {
     assert_eq!(SearchItem::Folder.as_str(), "folder");
     assert_eq!(SearchItem::Collection.as_str(), "collection");
 }
+
+const GRPC: &str = "info:\n  name: g\n  type: grpc\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /echo.Echo/Unary\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: \"marker('bcs')\"\n    - type: tests\n      code: \"marker('t')\"\n    - type: grpc:after-call-end\n      code: \"// \u{fc}\u{e9}\\nmarker('ace')\"\n";
+
+#[test]
+fn grpc_call_hook_hits_carry_their_phase_and_field_range_in_walk_order() {
+    let (_d, c) = open(&[("g.yml", GRPC)]);
+    let hits: Vec<_> = (c.search("marker").hits.into_iter())
+        .filter(|h| h.field == SearchField::Script)
+        .collect();
+    let keys: Vec<_> = hits.iter().map(|h| h.key.as_deref()).collect();
+    assert_eq!(
+        keys,
+        [
+            Some("before-call-start"),
+            Some("after-call-end"),
+            Some("tests")
+        ]
+    );
+    assert!(hits.iter().all(|h| h.occurrence == 0));
+    assert_eq!(hits[0].field_range, 0.."marker".len());
+    let after = "// \u{fc}\u{e9}\nmarker('ace')";
+    let at = after.find("marker").unwrap();
+    assert_eq!(hits[1].field_range, at..at + "marker".len());
+    let phase = |h: &apinata_core::SearchHit| ScriptPhase::from_name(h.key.as_deref().unwrap());
+    assert_eq!(phase(&hits[0]), Some(ScriptPhase::BeforeCallStart));
+    assert_eq!(phase(&hits[1]), Some(ScriptPhase::AfterCallEnd));
+}

@@ -326,6 +326,18 @@ pub enum SearchError {
     Page(#[from] PageError),
 }
 
+/// The script phases a request file holds, in search order: each kind's phases come in run
+/// order, so a gRPC item's hooks precede its tests and an MCP item's session hooks wrap the rest.
+pub(crate) const SEARCHED_PHASES: [ScriptPhase; 7] = [
+    ScriptPhase::BeforeConnect,
+    ScriptPhase::PreRequest,
+    ScriptPhase::PostResponse,
+    ScriptPhase::BeforeCallStart,
+    ScriptPhase::AfterCallEnd,
+    ScriptPhase::Tests,
+    ScriptPhase::AfterClose,
+];
+
 /// The script phases a `folder.yml` or `opencollection.yml` holds, in search order.
 pub(crate) const CONFIG_PHASES: [ScriptPhase; 3] = [
     ScriptPhase::PreRequest,
@@ -439,13 +451,7 @@ impl Sink {
                 && self.offer(who, HeaderValue, Some(&h.name), &h.value);
         }
         ok = ok && self.body(who, &r.body());
-        for phase in [
-            ScriptPhase::BeforeConnect,
-            ScriptPhase::PreRequest,
-            ScriptPhase::PostResponse,
-            ScriptPhase::Tests,
-            ScriptPhase::AfterClose,
-        ] {
+        for phase in SEARCHED_PHASES {
             ok = ok && self.offer(who, Script, Some(phase.as_str()), &r.script(phase));
         }
         ok && self.offer(who, Docs, None, &r.docs())
