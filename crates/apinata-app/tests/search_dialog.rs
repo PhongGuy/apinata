@@ -1075,3 +1075,53 @@ fn mcp_session_script_hits_show_their_phase(cx: &mut TestAppContext) {
         Some("After-close script")
     );
 }
+
+// Width of `text` shaped in the window's default text style, which a hit row's label uses.
+fn text_width(w: &mut gpui_kit::Window, text: &str) -> gpui_kit::Pixels {
+    let size = w.text_style().font_size.to_pixels(w.rem_size());
+    let run = w.text_style().to_run(text.len());
+    w.text_system()
+        .shape_line(text.to_owned().into(), size, &[run], None)
+        .width
+}
+
+#[gpui_kit::test]
+fn every_fixed_hit_label_fits_its_column(cx: &mut TestAppContext) {
+    use ScriptPhase::*;
+    let kinds = [
+        RequestKind::Http,
+        RequestKind::Graphql,
+        RequestKind::Websocket,
+        RequestKind::SocketIo,
+        RequestKind::Mcp,
+        RequestKind::Grpc,
+    ];
+    let phases = [
+        PreRequest,
+        PostResponse,
+        Tests,
+        BeforeCallStart,
+        AfterCallEnd,
+        BeforeConnect,
+        AfterClose,
+    ];
+    let mut labels = vec!["Name", "URL", "Header name", "Body", "Docs", "Match"];
+    for kind in kinds {
+        labels.extend(phases.iter().map(|p| script_hit_label(*p, kind)));
+    }
+    let s = started(cx, &collection());
+    open_search(cx, &s);
+    type_query(cx, &s, "needle");
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let column = w.find(("search-what", 0usize)).bounds().size.width;
+        for label in &labels {
+            let text = text_width(w, label);
+            assert!(
+                text <= column,
+                "{label:?} is {text:?} wide in a column of {column:?}"
+            );
+        }
+    })
+    .unwrap();
+}

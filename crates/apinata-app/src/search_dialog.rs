@@ -441,7 +441,7 @@ impl SearchForm {
                     .test_support()
                     .aria_label(what.clone())
                     .flex_none()
-                    .w(style::SEARCH_FIELD_WIDTH)
+                    .w(style::SEARCH_HIT_LABEL_WIDTH)
                     .text_color(muted)
                     .truncate()
                     .child(what),
