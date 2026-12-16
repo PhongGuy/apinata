@@ -72,6 +72,8 @@ pub struct SearchHit {
     pub snippet: String,
     /// The matched text within `snippet`, as byte offsets on char boundaries.
     pub match_range: Range<usize>,
+    /// The first match within the field's whole text, as byte offsets on char boundaries.
+    pub field_range: Range<usize>,
 }
 
 /// The hits of one search.
@@ -348,6 +350,7 @@ impl Sink {
             self.out.capped = true;
             return false;
         }
+        let field_range = found.clone();
         let (snippet, match_range) = snippet_around(text, found);
         self.out.hits.push(SearchHit {
             path: who.path.clone(),
@@ -357,6 +360,7 @@ impl Sink {
             occurrence,
             snippet,
             match_range,
+            field_range,
         });
         true
     }

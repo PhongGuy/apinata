@@ -2,7 +2,8 @@
 
 use crate::common::write_tree;
 use apinata_core::{
-    Collection, MAX_PAGE_LIMIT, PageError, SEARCH_HIT_CAP, SearchError, SearchField, SearchOptions,
+    Collection, MAX_PAGE_LIMIT, PageError, SEARCH_HIT_CAP, ScriptPhase, SearchError, SearchField,
+    SearchOptions,
 };
 use tempfile::TempDir;
 
@@ -337,4 +338,53 @@ fn a_search_page_refuses_limit_zero_and_clamps_a_large_limit() {
 fn open_one() -> (TempDir, Collection, ()) {
     let (d, c) = open(&[("a.yml", &request("a", "http://x/needle", ""))]);
     (d, c, ())
+}
+
+const MCP: &str = "info:\n  name: m\n  type: mcp\nmcp:\n  transport: http\n  url: http://127.0.0.1:9/mcp\n  auth: inherit\nruntime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"// \u{fc}\u{e9}\\nmarker('bc')\"\n    - type: mcp:after-close\n      code: \"marker('ac')\"\n";
+
+#[test]
+fn mcp_session_script_hits_carry_their_phase_and_field_range() {
+    let (_d, c) = open(&[("m.yml", MCP)]);
+    let hits: Vec<_> = (c.search("marker").hits.into_iter())
+        .filter(|h| h.field == SearchField::Script)
+        .collect();
+    let keys: Vec<_> = hits.iter().map(|h| h.key.as_deref()).collect();
+    assert_eq!(keys, [Some("before-connect"), Some("after-close")]);
+    let before = "// \u{fc}\u{e9}\nmarker('bc')";
+    let at = before.find("marker").unwrap();
+    // The prefix is non-ASCII, so the byte offset is not the char offset.
+    assert_ne!(at, before[..at].chars().count());
+    assert_eq!(hits[0].field_range, at..at + "marker".len());
+    assert_eq!(hits[1].field_range, 0.."marker".len());
+    let phase = |h: &apinata_core::SearchHit| ScriptPhase::from_name(h.key.as_deref().unwrap());
+    assert_eq!(phase(&hits[0]), Some(ScriptPhase::BeforeConnect));
+    assert_eq!(phase(&hits[1]), Some(ScriptPhase::AfterClose));
+}
+
+#[test]
+fn field_range_indexes_the_whole_field_not_the_snippet() {
+    let body = "line one\\nline two has the NEEDLE here\\nline three";
+    let rest = format!("  body:\n    type: text\n    data: \"{body}\"\n");
+    let (_d, c) = open(&[("a.yml", &request("a", "https://x.test/", &rest))]);
+    let hit = &c.search("needle").hits[0];
+    let text = "line one\nline two has the NEEDLE here\nline three";
+    assert_eq!(&text[hit.field_range.clone()], "NEEDLE");
+}
+
+#[test]
+fn a_phase_name_reads_back_as_its_phase() {
+    use ScriptPhase::*;
+    for p in [
+        PreRequest,
+        PostResponse,
+        Tests,
+        BeforeCallStart,
+        AfterCallEnd,
+        BeforeConnect,
+        AfterClose,
+    ] {
+        assert_eq!(ScriptPhase::from_name(p.as_str()), Some(p));
+    }
+    assert_eq!(ScriptPhase::from_name("before-request"), None);
+    assert_eq!(ScriptPhase::from_name(""), None);
 }
