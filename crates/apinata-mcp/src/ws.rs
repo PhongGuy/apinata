@@ -9,7 +9,6 @@ use std::time::{Duration, SystemTime};
 use apinata_core::{
     ClosedBy, RequestFile, WsBatch, WsDirection, WsEnd, WsEvent, WsEventKind, WsStops,
 };
-use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -105,9 +104,12 @@ pub(crate) fn in_range(
 
 /// An event's time as RFC 3339 in UTC with milliseconds, the shape every event doc carries.
 pub(crate) fn stamp(at: SystemTime) -> String {
-    DateTime::<Utc>::from(at)
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+    let at = jiff::Timestamp::try_from(at).unwrap_or(if at > std::time::UNIX_EPOCH {
+        jiff::Timestamp::MAX
+    } else {
+        jiff::Timestamp::MIN
+    });
+    at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// The indexes of the saved messages `pick` names, in sending order. An unknown title is an
