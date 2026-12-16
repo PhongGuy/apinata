@@ -257,6 +257,35 @@ fn opening_an_http_tests_hit_shows_the_post_response_side(cx: &mut TestAppContex
     assert_eq!(&value[sel], "tests_marker");
 }
 
+// In a short window, as under a shown response, the tests editor stacks below the fold of the
+// section body, so opening a tests hit must scroll the body until the selected match shows.
+#[gpui_kit::test]
+fn opening_a_tests_hit_scrolls_the_stacked_editor_into_view(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(500.)));
+    frame(cx, s.win);
+    open_first_hit(cx, &s, "tests_marker");
+    let http = active_editor(cx, &s).read_with(cx, |e, _| e.script().clone());
+    let (body, tests) = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            (
+                w.find("section-body").bounds(),
+                w.find("script-tests-code").bounds(),
+            )
+        })
+        .unwrap();
+    let caret = http.read_with(cx, |h, cx| h.caret(cx)).expect("a caret");
+    // Bounds land on sub-pixel edges, so the caret may overhang the body by less than a pixel.
+    let half = gpui_kit::px(0.5);
+    assert!(
+        body.top() <= caret.top() + half && caret.bottom() <= body.bottom() + half,
+        "caret {caret:?} of the tests editor {tests:?} lies outside the body {body:?}"
+    );
+}
+
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
 use apinata_app::search_dialog::OpenSearchHit;
 use apinata_app::tabs::TabKind;

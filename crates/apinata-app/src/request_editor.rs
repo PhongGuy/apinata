@@ -469,7 +469,8 @@ pub struct RequestEditor {
     // The focused GraphQL caret or Docs row last followed, and how many renders may still follow it.
     caret_key: Option<crate::graphql_section::CaretKey>,
     caret_follow: u8,
-    // Renders left in which the section body follows the script caret a snippet insert placed.
+    // Renders left in which the section body follows the script caret a snippet insert or a
+    // search hit placed.
     snippet_follow: u8,
     section_reveal: ui::Reveal,
     // Keeps the section tab that holds keyboard focus in view, apart from the chosen one.
@@ -3153,6 +3154,10 @@ impl RequestEditor {
         // An open tab's editor already holds the view's scripts, so the range lands on the match.
         let script = self.script_view(cx).clone();
         script.update(cx, |s, cx| s.select(phase, range, window, cx));
+        // A stacked editor such as Tests can sit below the body's fold, so the body follows the
+        // selection's caret over the next renders.
+        self.snippet_follow = 3;
+        cx.notify();
     }
 }
 
