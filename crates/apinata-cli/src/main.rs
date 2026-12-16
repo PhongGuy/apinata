@@ -2187,15 +2187,15 @@ async fn run_once(args: &RunArgs, interrupt: Option<&interrupt::Interrupt>) -> u
 
 /// A JUnit report's `timestamp`: UTC with milliseconds and no zone suffix.
 fn junit_stamp(at: std::time::SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(at)
-        .format("%Y-%m-%dT%H:%M:%S%.3f")
+    ws_out::timestamp(at)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string()
 }
 
 /// The HTML report's generated line: UTC to the second, labelled.
 fn html_stamp(at: std::time::SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(at)
-        .format("%Y-%m-%d %H:%M:%S UTC")
+    ws_out::timestamp(at)
+        .strftime("%Y-%m-%d %H:%M:%S UTC")
         .to_string()
 }
 

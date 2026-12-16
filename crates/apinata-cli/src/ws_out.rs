@@ -2,7 +2,7 @@
 //! counters are kept, so a long session costs no memory here.
 
 use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
-use chrono::{DateTime, Local, Utc};
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use std::time::SystemTime;
 
@@ -59,8 +59,27 @@ impl Printer {
 }
 
 /// Local wall-clock time to the millisecond, the stamp every line starts with.
-pub(crate) fn stamp(at: DateTime<Local>) -> String {
-    at.format("%H:%M:%S%.3f").to_string()
+pub(crate) fn stamp(at: SystemTime) -> String {
+    local(at).strftime("%H:%M:%S%.3f").to_string()
+}
+
+/// `at` in the system's zone.
+pub(crate) fn local(at: SystemTime) -> jiff::ZonedDateTime {
+    timestamp(at).to_zoned_datetime(TimeZone::system())
+}
+
+/// `at` in UTC with milliseconds, the `at` of every JSON event line.
+pub(crate) fn utc_millis(at: SystemTime) -> String {
+    timestamp(at).strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// `at` as a timestamp, clamped to the years -9999 to 9999 the formats can write.
+pub(crate) fn timestamp(at: SystemTime) -> jiff::Timestamp {
+    jiff::Timestamp::try_from(at).unwrap_or(if at > std::time::UNIX_EPOCH {
+        jiff::Timestamp::MAX
+    } else {
+        jiff::Timestamp::MIN
+    })
 }
 
 /// Text `HH:MM:SS.mmm * N events dropped` (local time of `at`, the same stamp as event lines),
@@ -69,7 +88,7 @@ pub(crate) fn eviction_line(dropped: u64, at: SystemTime, json: bool) -> String 
     if json {
         json!({ "dropped": dropped }).to_string()
     } else {
-        format!("{} * {dropped} events dropped", stamp(at.into()))
+        format!("{} * {dropped} events dropped", stamp(at))
     }
 }
 
@@ -80,10 +99,9 @@ fn json_line(event: &WsEvent) -> String {
         WsDirection::Incoming => "incoming",
         _ => "info",
     };
-    let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
     let mut line = json!({
         "seq": event.seq,
-        "at": at.to_string(),
+        "at": utc_millis(event.at),
         "direction": direction,
         "data": event.data,
         "size": event.size,
@@ -211,7 +229,7 @@ fn text_line(event: &WsEvent) -> String {
     } else {
         String::new()
     };
-    format!("{} {body}{cut}", stamp(event.at.into()))
+    format!("{} {body}{cut}", stamp(event.at))
 }
 
 /// A Socket.IO event name, JSON-quoted so spaces and control characters stay unambiguous.
@@ -320,9 +338,7 @@ mod tests {
     #[test]
     fn eviction_lines_have_a_fixed_format() {
         let at = SystemTime::UNIX_EPOCH + Duration::from_millis(86_400_000 + 1_234);
-        let stamp = chrono::DateTime::<chrono::Local>::from(at)
-            .format("%H:%M:%S%.3f")
-            .to_string();
+        let stamp = super::local(at).strftime("%H:%M:%S%.3f").to_string();
         assert_eq!(stamp.len(), 12);
         assert_eq!(
             eviction_line(3, at, false),

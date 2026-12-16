@@ -17,6 +17,7 @@ apinata-core = { path = "../apinata-core", default-features = false, features = 
 apinata-mcp = { path = "../apinata-mcp" }
 anyhow.workspace = true
 chrono.workspace = true
+jiff.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 gethostname.workspace = true

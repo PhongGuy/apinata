@@ -5,11 +5,10 @@
 use std::time::SystemTime;
 
 use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind, GrpcService, grpc_status_name};
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::out::try_write;
-use crate::ws_out::{escape, eviction_line, stamp};
+use crate::ws_out::{escape, eviction_line, stamp, utc_millis};
 
 /// Prints the command's output as text lines, or as JSON when `json` is set, and counts what
 /// a call's events said.
@@ -101,10 +100,9 @@ impl Printer {
 
 /// One event as a JSON object: the shared keys in a fixed order, then the kind's own fields.
 pub(crate) fn json_line(event: &GrpcEvent) -> String {
-    let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
     let mut line = json!({
         "seq": event.seq,
-        "at": at.to_string(),
+        "at": utc_millis(event.at),
         "data": event.data,
         "size": event.size,
         "truncated": event.truncated,
@@ -164,7 +162,7 @@ fn text_line(event: &GrpcEvent) -> String {
     } else {
         String::new()
     };
-    format!("{} {body}{cut}", stamp(event.at.into()))
+    format!("{} {body}{cut}", stamp(event.at))
 }
 
 /// Metadata as `name: value, name: value`, escaped to stay on one line.

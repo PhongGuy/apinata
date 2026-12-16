@@ -106,7 +106,7 @@ fn announce_rerun() {
 pub(crate) fn rerun_line(at: std::time::SystemTime) -> String {
     format!(
         "--- rerun at {} ---",
-        chrono::DateTime::<chrono::Local>::from(at).format("%H:%M:%S")
+        crate::ws_out::local(at).strftime("%H:%M:%S")
     )
 }
 
