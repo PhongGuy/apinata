@@ -363,12 +363,17 @@ fn mcp_session_script_hits_carry_their_phase_and_field_range() {
 
 #[test]
 fn field_range_indexes_the_whole_field_not_the_snippet() {
-    let body = "line one\\nline two has the NEEDLE here\\nline three";
+    // Over 40 chars, with non-ASCII ones, precede the match so the snippet is cut at the front.
+    let lead = "\u{fc}\u{e9}".repeat(30);
+    let body = format!("{lead}\\nline two has the NEEDLE here\\nline three");
     let rest = format!("  body:\n    type: text\n    data: \"{body}\"\n");
     let (_d, c) = open(&[("a.yml", &request("a", "https://x.test/", &rest))]);
     let hit = &c.search("needle").hits[0];
-    let text = "line one\nline two has the NEEDLE here\nline three";
+    let text = format!("{lead}\nline two has the NEEDLE here\nline three");
     assert_eq!(&text[hit.field_range.clone()], "NEEDLE");
+    assert!(hit.snippet.starts_with('\u{2026}'));
+    assert_eq!(&hit.snippet[hit.match_range.clone()], "NEEDLE");
+    assert_ne!(hit.match_range, hit.field_range);
 }
 
 #[test]
