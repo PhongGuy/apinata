@@ -3742,7 +3742,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, a: &OpenSearchHit, window, cx| {
                 let tab = (this.workspace)
                     .update(cx, |w, cx| w.open_item(&a.root, a.path.clone(), false, cx));
-                if let (Some(tab), Some(section)) = (tab, a.section) {
+                let Some(tab) = tab else { return };
+                if let Some((phase, range)) = a.script.clone() {
+                    (this.tab_area)
+                        .update(cx, |t, cx| t.show_script(tab, phase, range, window, cx));
+                } else if let Some(section) = a.section {
                     (this.tab_area).update(cx, |t, cx| t.show_section(tab, section, window, cx));
                 }
             }))

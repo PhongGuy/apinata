@@ -4,11 +4,12 @@
 
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use apinata_core::{
-    ItemPath, ReplaceReport, ReplaceScope, SEARCH_HIT_CAP, SearchField, SearchHit, SearchOptions,
-    SearchResults,
+    ItemPath, ReplaceReport, ReplaceScope, SEARCH_HIT_CAP, ScriptPhase, SearchField, SearchHit,
+    SearchOptions, SearchResults,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -46,6 +47,8 @@ pub struct OpenSearchHit {
     pub path: ItemPath,
     /// The request editor section holding the match.
     pub section: Option<Section>,
+    /// The script phase and the match's byte range in its text, for a script hit.
+    pub script: Option<(ScriptPhase, Range<usize>)>,
 }
 
 /// Counts the searches started, so only the newest answer is shown.
@@ -86,6 +89,15 @@ pub fn section_for(field: SearchField) -> Option<Section> {
         SearchField::Docs => Some(Section::Docs),
         _ => None,
     }
+}
+
+/// The phase and whole-field range of a script hit; `None` for any other hit or an unknown phase.
+pub fn script_for(hit: &SearchHit) -> Option<(ScriptPhase, Range<usize>)> {
+    if hit.field != SearchField::Script {
+        return None;
+    }
+    let phase = ScriptPhase::from_name(hit.key.as_deref()?)?;
+    Some((phase, hit.field_range.clone()))
 }
 
 // Longest list of request names a toast spells out.
@@ -371,6 +383,7 @@ impl SearchForm {
             root: self.root.clone(),
             path: hit.path.clone(),
             section: section_for(hit.field),
+            script: script_for(hit),
         });
         window.close_dialog(cx);
         self.target.focus(window, cx);

@@ -3,12 +3,13 @@
 
 use crate::support;
 
-use apinata_app::request_editor::Section;
-use apinata_app::search_dialog::{Latest, section_for, summary};
-use apinata_core::SearchField;
+use apinata_app::request_editor::{RequestEditor, Section};
+use apinata_app::script_section::ScriptSection;
+use apinata_app::search_dialog::{Latest, script_for, section_for, summary};
+use apinata_core::{ScriptPhase, SearchField};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use support::*;
 
 fn files() -> Vec<(&'static str, String)> {
@@ -138,6 +139,138 @@ fn opening_a_header_hit_shows_the_headers_section(cx: &mut TestAppContext) {
             .map(|e| e.read(cx).section())
     });
     assert_eq!(section, Some(Section::Headers));
+}
+
+// ---- script hits ----
+
+const MCP_SCRIPTS: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:9/mcp\"\nruntime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"// \u{fc}\u{e9}\\nbc_marker()\"\n    - type: after-response\n      code: x()\n    - type: mcp:after-close\n      code: ac_marker()\n";
+const HTTP_SCRIPTS: &str = "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://x/h\"\nruntime:\n  scripts:\n    - type: before-request\n      code: p()\n    - type: tests\n      code: \"t();\\ntests_marker()\"\n";
+
+fn script_collection() -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("m.yml", MCP_SCRIPTS),
+        ("h.yml", HTTP_SCRIPTS),
+    ])
+}
+
+// Searches for `query` and opens the first hit.
+fn open_first_hit(cx: &mut TestAppContext, s: &Started, query: &str) {
+    open_search(cx, s);
+    type_query(cx, s, query);
+    cx.simulate_keystrokes(s.win, "enter");
+    frame(cx, s.win);
+    frame(cx, s.win);
+}
+
+fn active_editor(cx: &mut TestAppContext, s: &Started) -> Entity<RequestEditor> {
+    s.shell.read_with(cx, |sh, cx| {
+        let tab = sh.workspace().read(cx).tabs().active().unwrap().id;
+        sh.tab_area().read(cx).editor(tab).cloned().expect("editor")
+    })
+}
+
+// The side on show and `phase`'s selected text and range.
+fn picked(
+    cx: &mut TestAppContext,
+    section: &Entity<ScriptSection>,
+    phase: ScriptPhase,
+) -> (Option<ScriptPhase>, std::ops::Range<usize>, String) {
+    let shown = section.read_with(cx, |s, _| s.shown());
+    let code = section
+        .read_with(cx, |s, _| s.code(phase).cloned())
+        .unwrap();
+    let (sel, value) = code.read_with(cx, |c, _| (c.selected_range(), c.value().to_string()));
+    (shown, sel, value)
+}
+
+#[test]
+fn a_script_hit_carries_its_phase_and_range() {
+    let dir = script_collection();
+    let c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let hits = c.search("ac_marker").hits;
+    let hit = hits
+        .iter()
+        .find(|h| h.field == SearchField::Script)
+        .unwrap();
+    assert_eq!(script_for(hit), Some((ScriptPhase::AfterClose, 0..9)));
+    let name = &c.search("Tools").hits[0];
+    assert_eq!(name.field, SearchField::Name);
+    assert_eq!(script_for(name), None);
+}
+
+#[gpui_kit::test]
+fn opening_a_before_connect_hit_selects_it_in_a_fresh_tab(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "bc_marker");
+    assert_eq!(tab_names(cx, &s.ws), ["m.yml"]);
+    let e = active_editor(cx, &s);
+    assert_eq!(e.read_with(cx, |e, _| e.section()), Section::Script);
+    let mcp = e.read_with(cx, |e, _| e.mcp_script().clone());
+    let (shown, sel, value) = picked(cx, &mcp, ScriptPhase::BeforeConnect);
+    assert_eq!(shown, Some(ScriptPhase::BeforeConnect));
+    let at = value.find("bc_marker").unwrap();
+    assert_ne!(at, value[..at].chars().count());
+    assert_eq!(sel, at..at + 9);
+}
+
+#[gpui_kit::test]
+fn opening_an_after_close_hit_switches_to_its_tab(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "ac_marker");
+    let e = active_editor(cx, &s);
+    let mcp = e.read_with(cx, |e, _| e.mcp_script().clone());
+    let (shown, sel, value) = picked(cx, &mcp, ScriptPhase::AfterClose);
+    // The first load alone would show Before connect, the first side with a script.
+    assert_eq!(shown, Some(ScriptPhase::AfterClose));
+    assert_eq!(&value[sel], "ac_marker");
+}
+
+#[gpui_kit::test]
+fn a_second_hit_in_an_open_tab_moves_the_side_and_selection(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "ac_marker");
+    open_first_hit(cx, &s, "bc_marker");
+    assert_eq!(tab_names(cx, &s.ws), ["m.yml"]);
+    let e = active_editor(cx, &s);
+    let mcp = e.read_with(cx, |e, _| e.mcp_script().clone());
+    let (shown, sel, value) = picked(cx, &mcp, ScriptPhase::BeforeConnect);
+    assert_eq!(shown, Some(ScriptPhase::BeforeConnect));
+    assert_eq!(&value[sel], "bc_marker");
+}
+
+#[gpui_kit::test]
+fn opening_an_http_tests_hit_shows_the_post_response_side(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "tests_marker");
+    let e = active_editor(cx, &s);
+    assert_eq!(e.read_with(cx, |e, _| e.section()), Section::Script);
+    let http = e.read_with(cx, |e, _| e.script().clone());
+    let (shown, sel, value) = picked(cx, &http, ScriptPhase::Tests);
+    assert_eq!(shown, Some(ScriptPhase::PostResponse));
+    assert_eq!(&value[sel], "tests_marker");
+}
+
+#[gpui_kit::test]
+fn the_shortcut_opens_the_dialog_from_a_focused_script_editor(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "ac_marker");
+    let mcp = active_editor(cx, &s).read_with(cx, |e, _| e.mcp_script().clone());
+    let code = mcp.read_with(cx, |s, _| s.code(ScriptPhase::AfterClose).cloned());
+    let handle = code
+        .unwrap()
+        .read_with(cx, gpui_kit::Focusable::focus_handle);
+    assert!(
+        cx.update_window(s.win, |_, w, _| handle.is_focused(w))
+            .unwrap()
+    );
+    open_search(cx, &s);
+    assert!(dialog_open(cx, &s));
 }
 
 #[gpui_kit::test]

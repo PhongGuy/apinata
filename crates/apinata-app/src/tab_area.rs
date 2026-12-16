@@ -514,6 +514,21 @@ impl TabArea {
         }
     }
 
+    /// Shows the Scripts section of request tab `tab` with `range` selected in `phase`'s editor,
+    /// building the editor now when the tab has not been shown yet; nothing for a non-request.
+    pub fn show_script(
+        &mut self,
+        tab: TabId,
+        phase: apinata_core::ScriptPhase,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.ensure_editor(tab, window, cx).cloned() {
+            editor.update(cx, |e, cx| e.show_script(phase, range, window, cx));
+        }
+    }
+
     /// Shows kept send `seq` in request tab `tab`'s response pane, building its editor now
     /// when the tab has not been shown yet; does nothing for a tab that is not a request.
     pub fn show_kept_send(

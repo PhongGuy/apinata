@@ -512,6 +512,8 @@ pub struct RequestEditor {
     // The request name being retyped in the breadcrumb, and the name crumb's focus.
     title_rename: Option<title_rename::TitleRename>,
     title_focus: FocusHandle,
+    // A script hit to select once the view has loaded its text into the phase editors.
+    pending_script: Option<(ScriptPhase, std::ops::Range<usize>)>,
 }
 
 // Everything a chrome part's render reads that does not notify the part itself: a frame
@@ -1206,6 +1208,7 @@ impl RequestEditor {
             chrome,
             title_rename: None,
             title_focus: cx.focus_handle().tab_stop(true),
+            pending_script: None,
         };
         editor.refresh(window, cx);
         editor
@@ -3110,6 +3113,31 @@ impl RequestEditor {
         script.update(cx, |s, cx| {
             s.load_phases(&view.scripts, &phases, window, cx)
         });
+        self.apply_pending_script(window, cx);
+    }
+
+    /// Shows the Scripts section and selects `range` in `phase`'s editor, once the view has loaded.
+    pub fn show_script(
+        &mut self,
+        phase: ScriptPhase,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(Section::Script, cx);
+        self.pending_script = Some((phase, range));
+        if self.view(cx).is_some() {
+            self.apply_pending_script(window, cx);
+        }
+    }
+
+    // Selects the stored script hit in the section this tab's kind draws; before the view has
+    // loaded the editors are empty and the range would clamp to their start.
+    fn apply_pending_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((phase, range)) = self.pending_script.take() {
+            let script = self.script_view(cx).clone();
+            script.update(cx, |s, cx| s.select(phase, range, window, cx));
+        }
     }
 }
 
