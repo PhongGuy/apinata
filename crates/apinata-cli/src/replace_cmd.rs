@@ -1,4 +1,5 @@
-//! `apinata replace`: preview or apply a text replacement across a collection's requests.
+//! `apinata replace`: preview or apply a text replacement across a collection's requests and
+//! its folder and collection scripts.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -6,18 +7,8 @@ use std::process::ExitCode;
 use apinata_core::{Collection, ReplaceReport, ReplaceScope, SearchOptions};
 use serde::Serialize;
 
+use crate::search_cmd::{HitDoc, hit_doc, shown_path};
 use crate::{EXIT_USAGE, ReplaceArgs, collection_arg, trust};
-
-#[derive(Serialize)]
-struct HitDoc {
-    path: String,
-    request: String,
-    field: &'static str,
-    key: Option<String>,
-    snippet: String,
-    match_start: usize,
-    match_end: usize,
-}
 
 #[derive(Serialize)]
 struct DryRunDoc {
@@ -76,19 +67,7 @@ fn execute(args: &ReplaceArgs) -> anyhow::Result<()> {
     if args.dry_run {
         let results = collection.search_with(pattern, &options)?;
         if args.json {
-            let hits = results
-                .hits
-                .iter()
-                .map(|h| HitDoc {
-                    path: h.path.as_str().to_owned(),
-                    request: h.request_name.clone(),
-                    field: h.field.as_str(),
-                    key: h.key.clone(),
-                    snippet: h.snippet.clone(),
-                    match_start: h.match_range.start,
-                    match_end: h.match_range.end,
-                })
-                .collect();
+            let hits = results.hits.iter().map(hit_doc).collect();
             let doc = DryRunDoc {
                 dry_run: true,
                 hits,
@@ -134,15 +113,17 @@ fn report_doc(report: &ReplaceReport) -> ReportDoc {
     }
 }
 
-/// Hits grouped under their file path, one indented line per hit.
+/// Hits grouped under their file, one indented line per hit. A folder and a request can share
+/// a path, so the group is the item kind and path together.
 fn dry_run_text(results: &apinata_core::SearchResults) -> String {
     let mut out = String::new();
-    let mut current: Option<&str> = None;
+    let mut current = None;
     for h in &results.hits {
-        if current != Some(h.path.as_str()) {
-            out.push_str(h.path.as_str());
+        let group = (h.item, h.path.as_str());
+        if current != Some(group) {
+            out.push_str(&shown_path(h.item.as_str(), h.path.as_str()));
             out.push('\n');
-            current = Some(h.path.as_str());
+            current = Some(group);
         }
         let key = h
             .key

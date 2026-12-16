@@ -237,3 +237,71 @@ async fn same_named_requests_in_two_folders_are_both_listed() {
         .await;
     assert_eq!(out["changed_files"], json!(["one/a.yml", "two/a.yml"]));
 }
+
+const SCRIPTED_ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: shop\nrequest:\n  scripts:\n    - type: tests\n      code: needle_c()\n";
+const USERS: &str = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: needle_f()\n";
+
+async fn config_server() -> TestServer {
+    TestServer::start(&[
+        ("opencollection.yml", SCRIPTED_ROOT),
+        ("users/folder.yml", USERS),
+        ("a.yml", &request("a", 1, "GET", "http://x/needle")),
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn a_dry_run_counts_config_files_and_names_each_hits_item() {
+    let server = config_server().await;
+    let doc = server
+        .ok(
+            "replace",
+            json!({"pattern": "needle", "replacement": "pin"}),
+        )
+        .await;
+    assert_eq!(doc["summary"], "Would replace in 3 files");
+    let items: Vec<&str> = doc["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["item"].as_str().unwrap())
+        .collect();
+    assert_eq!(items, ["collection", "folder", "request"]);
+    assert!(read(&server, "users/folder.yml").contains("needle_f()"));
+}
+
+#[tokio::test]
+async fn a_real_run_lists_folder_yml_and_opencollection_yml_as_changed_files() {
+    let server = config_server().await;
+    let doc = server
+        .ok(
+            "replace",
+            json!({"pattern": "needle", "replacement": "pin", "dry_run": false}),
+        )
+        .await;
+    assert_eq!(
+        doc["changed_files"],
+        json!(["opencollection.yml", "users/folder.yml", "a.yml"])
+    );
+    assert_eq!(doc["files_changed"], 3);
+    assert_eq!(doc["scripts_changed"], true);
+    assert!(doc["note"].is_string());
+    assert!(read(&server, "users/folder.yml").contains("pin_f()"));
+    assert!(read(&server, "opencollection.yml").contains("pin_c()"));
+}
+
+#[tokio::test]
+async fn the_replace_description_names_folder_and_collection_scripts() {
+    let server = server().await;
+    let tools = server.tools().await;
+    let tool = tools.iter().find(|t| t.name == "replace").expect("listed");
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(
+        description.contains("folder and collection scripts"),
+        "{description}"
+    );
+    assert!(
+        !description.contains("Requests with unsaved edits"),
+        "{description}"
+    );
+}

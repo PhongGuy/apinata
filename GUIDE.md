@@ -182,8 +182,8 @@ there is no trash to keep it in.
 
 ### Search
 
-`apinata search [collection] <text>` finds text in the collection's requests, as lines of
-path, field and snippet, or with `--json` as data. It lists at most 500 hits
+`apinata search [collection] <text>` finds text in the collection's requests and its folder
+and collection scripts, as lines of file, field and snippet, or with `--json` as data. It lists at most 500 hits
 and says when more matched. Secret variable values are never searched.
 
 ### Check
@@ -525,7 +525,7 @@ setting and exports with a note.
 ### Replace
 
 `apinata replace [collection] <pattern> <replacement>` rewrites the matches in the same
-fields, touching only the matched bytes of each file. `--dry-run` lists the
+fields and scripts, touching only the matched bytes of each file. `--dry-run` lists the
 hits and writes nothing, `--regex` reads the pattern as a regular expression
 (`$1` works in the replacement), `--case` matches letter case exactly, and
 `--json` prints data. A changed script asks for trust again.
@@ -2358,7 +2358,7 @@ tools under the same secret rules), import a request, send a request, run a fold
 cookies, set or delete one cookie, list the trusted hosts, and read the git status and one file's
 diff since the last commit, and commit collection changes locally with
 `git_commit` (the repository's hooks run; nothing is pushed). It can also find and replace text across the
-requests with `replace`, which only previews the hits until `dry_run` is set
+requests and folder and collection scripts with `replace`, which only previews the hits until `dry_run` is set
 to false.
 
 These are all the tools the server offers.
@@ -2367,7 +2367,7 @@ Reading the collection:
 
 - `get_collection`: the collection's name, root, environments, default environment and any files that failed to load.
 - `list_items`: the folders and requests as a tree, one folder or one page at a time on a large collection.
-- `search`: find text in requests' names, URLs, headers, bodies, scripts and docs, never in secret values.
+- `search`: find text in requests' names, URLs, headers, bodies, scripts and docs, and in folder and collection scripts, never in secret values.
 - `check_collection`: the `apinata check` report, without sending anything.
 - `read_request`: one request file, with its saved examples; for a WebSocket request, its settings and saved messages.
 - `read_folder`: the headers, auth, variables and docs a folder (or the collection root) shares.
@@ -2384,7 +2384,7 @@ Changing requests and folders:
 - `delete_item`: move an item to the trash.
 - `restore_item`: put back the item the newest delete moved to the trash.
 - `restore_pruned`: put back the requests one pruning `import_collection` update moved to the trash.
-- `replace`: find and replace text across the requests, previewing until `dry_run` is false.
+- `replace`: find and replace text across the requests and folder and collection scripts, previewing until `dry_run` is false.
 
 Sending, examples and exports:
 

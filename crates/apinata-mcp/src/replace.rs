@@ -1,4 +1,5 @@
-//! `replace`: `Collection::replace` over the request files, previewing unless told otherwise.
+//! `replace`: `Collection::replace` over the request files and the folder and collection
+//! scripts, previewing unless told otherwise.
 
 use std::collections::BTreeSet;
 
@@ -27,10 +28,10 @@ pub(crate) struct ReplaceArgs {
     pub dry_run: Option<bool>,
 }
 
-/// A request that could not be edited or saved.
+/// An item that could not be edited or saved.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct FailureDoc {
-    /// The request's name.
+    /// The request's, folder's or collection's name.
     request: String,
     /// Why it was left as on disk.
     reason: String,
@@ -52,16 +53,16 @@ pub(crate) struct ReplaceDoc {
     /// Real run only: matches replaced in saved files.
     #[serde(skip_serializing_if = "Option::is_none")]
     replaced: Option<usize>,
-    /// Real run only: request files rewritten.
+    /// Real run only: files rewritten (request files, `folder.yml` and `opencollection.yml`).
     #[serde(skip_serializing_if = "Option::is_none")]
     files_changed: Option<usize>,
     /// Real run only: the paths of the rewritten files.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed_files: Option<Vec<String>>,
-    /// Real run only: requests with matches left alone because the app holds unsaved edits.
+    /// Real run only: items with matches left alone because the app holds unsaved edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped_unsaved: Option<Vec<String>>,
-    /// Real run only: requests that could not be edited or saved.
+    /// Real run only: items that could not be edited or saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<Vec<FailureDoc>>,
     /// Real run only: a script changed.
@@ -84,7 +85,7 @@ pub(crate) fn replace(c: &mut Collection, args: &ReplaceArgs) -> Result<ReplaceD
         let n = results
             .hits
             .iter()
-            .map(|h| h.path.as_str())
+            .map(|h| (h.item.as_str(), h.path.as_str()))
             .collect::<BTreeSet<_>>()
             .len();
         let noun = if n == 1 { "file" } else { "files" };

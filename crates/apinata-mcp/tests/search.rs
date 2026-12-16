@@ -153,7 +153,7 @@ async fn without_paging_arguments_the_reply_is_the_legacy_shape() {
     let found = server.ok("search", json!({"query": "needle"})).await;
     assert_eq!(
         found,
-        json!({"hits": [{"path": "a.yml", "request": "a", "field": "url",
+        json!({"hits": [{"item": "request", "path": "a.yml", "request": "a", "field": "url",
                          "snippet": "http://x/needle", "match_start": 9, "match_end": 15}],
                "capped": false})
     );
@@ -221,4 +221,52 @@ async fn the_search_description_tells_an_agent_to_page() {
     for word in ["offset", "limit", "has_more", "total"] {
         assert!(text.contains(word), "{word}: {text}");
     }
+}
+
+const SCRIPTED_ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: shop\nrequest:\n  scripts:\n    - type: tests\n      code: needle_c()\n";
+const USERS: &str = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: needle_f()\n";
+
+#[tokio::test]
+async fn folder_and_collection_script_hits_name_their_item() {
+    let server = TestServer::start(&[
+        ("opencollection.yml", SCRIPTED_ROOT),
+        ("users/folder.yml", USERS),
+        ("a.yml", &request("a", 1, "GET", "http://x/needle")),
+    ])
+    .await;
+    let found = server.ok("search", json!({"query": "needle"})).await;
+    let hits = found["hits"].as_array().unwrap();
+    let got: Vec<(&str, &str, &str, &str)> = hits
+        .iter()
+        .map(|h| {
+            (
+                h["item"].as_str().unwrap(),
+                h["path"].as_str().unwrap(),
+                h["request"].as_str().unwrap(),
+                h["field"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("collection", "", "shop", "script"),
+            ("folder", "users", "Users", "script"),
+            ("request", "a.yml", "a", "url"),
+        ]
+    );
+    assert_eq!(hits[0]["key"], "tests");
+    assert_eq!(hits[1]["key"], "pre-request");
+}
+
+#[tokio::test]
+async fn the_search_description_names_folder_and_collection_scripts() {
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let tools = server.tools().await;
+    let tool = tools.iter().find(|t| t.name == "search").expect("listed");
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(
+        description.contains("folder and collection scripts"),
+        "{description}"
+    );
 }

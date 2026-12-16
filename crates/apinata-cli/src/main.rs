@@ -247,7 +247,7 @@ enum Command {
         3  git failed, the file is not a request file or is outside the collection, or usage or collection error (clone: bad URL or folder name, or the folder exists)\n  \
         130  a clone, fetch, pull or push was cancelled with Ctrl+C")]
     Git(GitArgs),
-    /// Search the text of a collection's requests.
+    /// Search the text of a collection's requests and its folder and collection scripts.
     #[command(after_help = "Exit codes:\n  \
         0  searched, with or without hits\n  \
         3  usage or collection error, or the JSON could not be written")]
@@ -258,7 +258,8 @@ enum Command {
         1  at least one error finding\n  \
         3  usage error, collection cannot be opened, unknown --env, or the JSON could not be written")]
     Check(CheckArgs),
-    /// Replace text across a collection's requests; preview first with --dry-run.
+    /// Replace text across a collection's requests and its folder and collection scripts; preview
+    /// first with --dry-run.
     #[command(after_help = "Exit codes:\n  \
         0  replaced or previewed, with or without matches\n  \
         3  usage or collection error, or an invalid regular expression")]

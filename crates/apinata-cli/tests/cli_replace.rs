@@ -196,3 +196,60 @@ fn dry_run_notes_the_cap_in_text_and_json() {
     let json: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["capped"], true);
 }
+
+const SCRIPTED_ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\nrequest:\n  scripts:\n    - type: tests\n      code: needle_c()\n";
+const USERS: &str = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: needle_f()\n";
+
+#[test]
+fn a_dry_run_groups_config_hits_under_their_file() {
+    let dir = write_tree(&[
+        ("opencollection.yml", SCRIPTED_ROOT),
+        ("users/folder.yml", USERS),
+        ("a.yml", &request("a", "http://x/needle")),
+    ]);
+    let out = stdout(
+        apinata()
+            .current_dir(dir.path())
+            .args(["replace", "needle", "pin", "--dry-run"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        out,
+        "opencollection.yml\n  script tests  needle_c()\n\
+         users/folder.yml\n  script pre-request  needle_f()\n\
+         a.yml\n  url  http://x/needle\n"
+    );
+    let json = stdout(
+        apinata()
+            .current_dir(dir.path())
+            .args(["replace", "needle", "pin", "--dry-run", "--json"])
+            .assert()
+            .success(),
+    );
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["hits"][0]["item"], "collection");
+    assert_eq!(json["hits"][1]["item"], "folder");
+
+    let real = stdout(
+        apinata()
+            .current_dir(dir.path())
+            .args(["replace", "needle", "pin", "--json"])
+            .assert()
+            .success(),
+    );
+    let real: Value = serde_json::from_str(&real).unwrap();
+    assert_eq!(real["files_changed"], 3);
+    assert_eq!(real["scripts_changed"], true);
+    assert!(
+        std::fs::read_to_string(dir.path().join("users/folder.yml"))
+            .unwrap()
+            .contains("pin_f()")
+    );
+}
+
+#[test]
+fn replace_help_names_folder_and_collection_scripts() {
+    let help = stdout(apinata().args(["replace", "--help"]).assert().success());
+    assert!(help.contains("folder and collection scripts"), "{help}");
+}
