@@ -136,13 +136,27 @@ fn script_code_reads_each_phase_its_own_code() {
         tests: "tests".into(),
         before_connect: "connect".into(),
         after_close: "close".into(),
+        before_call_start: "start".into(),
+        after_call_end: "end".into(),
     };
     assert_eq!(code.get(ScriptPhase::PreRequest), "pre");
     assert_eq!(code.get(ScriptPhase::PostResponse), "post");
     assert_eq!(code.get(ScriptPhase::Tests), "tests");
     assert_eq!(code.get(ScriptPhase::BeforeConnect), "connect");
     assert_eq!(code.get(ScriptPhase::AfterClose), "close");
-    assert_eq!(code.get(ScriptPhase::BeforeCallStart), "");
+    assert_eq!(code.get(ScriptPhase::BeforeCallStart), "start");
+    assert_eq!(code.get(ScriptPhase::AfterCallEnd), "end");
+}
+
+#[test]
+fn each_grpc_hook_edits_its_own_field() {
+    let field = |phase| Edit::Script(phase, String::new()).field();
+    assert_eq!(
+        field(ScriptPhase::BeforeCallStart),
+        Field::ScriptBeforeCallStart
+    );
+    assert_eq!(field(ScriptPhase::AfterCallEnd), Field::ScriptAfterCallEnd);
+    assert_eq!(field(ScriptPhase::Tests), Field::ScriptTests);
 }
 
 #[test]

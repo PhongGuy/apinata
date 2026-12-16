@@ -244,6 +244,8 @@ pub struct ScriptCode {
     pub tests: String,
     pub before_connect: String,
     pub after_close: String,
+    pub before_call_start: String,
+    pub after_call_end: String,
 }
 
 impl ScriptCode {
@@ -255,6 +257,8 @@ impl ScriptCode {
             tests: script(ScriptPhase::Tests),
             before_connect: script(ScriptPhase::BeforeConnect),
             after_close: script(ScriptPhase::AfterClose),
+            before_call_start: script(ScriptPhase::BeforeCallStart),
+            after_call_end: script(ScriptPhase::AfterCallEnd),
         }
     }
 
@@ -266,6 +270,8 @@ impl ScriptCode {
             ScriptPhase::Tests => &self.tests,
             ScriptPhase::BeforeConnect => &self.before_connect,
             ScriptPhase::AfterClose => &self.after_close,
+            ScriptPhase::BeforeCallStart => &self.before_call_start,
+            ScriptPhase::AfterCallEnd => &self.after_call_end,
             _ => "",
         }
     }
