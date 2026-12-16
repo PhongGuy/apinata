@@ -92,7 +92,7 @@ impl ReplaceReport {
 
 /// The searched fields of one request, copied out so they can be edited and written back.
 /// It mirrors the request walk in `search.rs`, which must cover exactly the same fields; the
-/// config script walk there is mirrored by [`Collection::replace_config`].
+/// config script walk there is mirrored by `Collection::replace_config`.
 struct Model {
     name: String,
     url: String,
@@ -278,9 +278,9 @@ impl Collection {
     /// file through its edit setters so the rest of its bytes stay as they were. In regex mode
     /// `$1`..`$99`, `${n}`, `$&` and `$$` expand in the replacement. Files with unsaved edits
     /// are skipped and named; one that cannot be edited or saved is reloaded from disk and
-    /// reported in `failed`. Fails only for an
-    /// invalid pattern, before anything changes. A URL replace rewrites an existing `params`
-    /// block only when it changed the params the URL implies, and never adds one.
+    /// reported in `failed`. Fails only for an invalid pattern, before anything changes. A URL
+    /// replace rewrites an existing `params` block only when it changed the params the URL
+    /// implies, and never adds one.
     pub fn replace(
         &mut self,
         query: &str,

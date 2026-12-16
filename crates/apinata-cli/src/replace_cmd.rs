@@ -113,8 +113,8 @@ fn report_doc(report: &ReplaceReport) -> ReportDoc {
     }
 }
 
-/// Hits grouped under their file, one indented line per hit. A folder and a request can share
-/// a path, so the group is the item kind and path together.
+/// Hits grouped under their file, one indented line per hit. A folder's path names its
+/// directory, not its file, so the group is the item kind and path together.
 fn dry_run_text(results: &apinata_core::SearchResults) -> String {
     let mut out = String::new();
     let mut current = None;

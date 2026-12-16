@@ -183,8 +183,8 @@ there is no trash to keep it in.
 ### Search
 
 `apinata search [collection] <text>` finds text in the collection's requests and its folder
-and collection scripts, as lines of file, field and snippet, or with `--json` as data. It lists at most 500 hits
-and says when more matched. Secret variable values are never searched.
+and collection scripts, as lines of file, field and snippet, or with `--json` as data. It
+lists at most 500 hits and says when more matched. Secret variable values are never searched.
 
 ### Check
 
