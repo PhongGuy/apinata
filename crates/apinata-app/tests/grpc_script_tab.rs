@@ -172,3 +172,20 @@ fn each_script_types_saves_undoes_and_reloads(cx: &mut TestAppContext) {
     assert_eq!(text(cx, &e, ScriptPhase::AfterCallEnd), "end()");
     assert_eq!(text(cx, &e, ScriptPhase::Tests), "check()");
 }
+
+// Whether a gRPC item holding only a `kind` script marks its Scripts tab.
+fn hook_marks(cx: &mut TestAppContext, kind: &str) -> bool {
+    let only = format!("\nruntime:\n  scripts:\n    - type: {kind}\n      code: hook()\n");
+    let (_col, _s, e) = open_grpc(cx, &grpc_with(&only));
+    cx.read(|app| e.read(app).section_marked(Section::Script, app))
+}
+
+#[gpui_kit::test]
+fn a_before_call_start_script_alone_marks_the_scripts_tab(cx: &mut TestAppContext) {
+    assert!(hook_marks(cx, "grpc:before-call-start"));
+}
+
+#[gpui_kit::test]
+fn an_after_call_end_script_alone_marks_the_scripts_tab(cx: &mut TestAppContext) {
+    assert!(hook_marks(cx, "grpc:after-call-end"));
+}

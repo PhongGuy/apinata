@@ -2378,7 +2378,7 @@ impl RequestEditor {
     }
 
     /// What a marked section's dot says when hovered: Body with a body, Auth with a mode of
-    /// its own other than No Auth, Scripts with any script (MCP before-connect and after-close included),
+    /// its own other than No Auth, Scripts with any script (MCP and gRPC hooks included),
     /// Docs with docs, Settings with a setting off its default or a tag;
     /// `None` when unmarked. Inherited and default values never mark a section.
     pub fn section_mark(&self, section: Section, cx: &App) -> Option<SharedString> {
@@ -2404,6 +2404,8 @@ impl RequestEditor {
                     &s.tests,
                     &s.before_connect,
                     &s.after_close,
+                    &s.before_call_start,
+                    &s.after_call_end,
                 ]
                 .iter()
                 .any(|code| !code.is_empty())
