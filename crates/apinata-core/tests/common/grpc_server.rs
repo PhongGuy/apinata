@@ -136,7 +136,8 @@ impl GrpcServer {
 /// and `sleep` 30 s first; `status:<msg>` answers INVALID_ARGUMENT `<msg>`; `bin` answers with
 /// only the binary metadata `x-raw-bin` (bytes `69 b7`). Every other unary reply carries
 /// `x-head: h`. `ServerStream` sends `count`
-/// replies `text0..`; with `text` `abort` it sends one and ends ABORTED "stopped".
+/// replies `text0..`; with `text` `abort` it sends one and ends ABORTED "stopped", and with
+/// `trail` it sends `count` replies and ends OK with the trailer `x-tail: t`.
 /// `ClientStream` joins every `text` with `,`, but answers PERMISSION_DENIED "denied" at once,
 /// reading no further, when a message's `text` is `deny`. `Bidi` echoes each message as it arrives. A
 /// path under `/moved/` is a plain 307 to `/echo.Echo/Unary`, a unary call under `/raw.Raw/`
@@ -190,13 +191,20 @@ pub async fn route(
                         Err(Status::aborted("stopped")),
                     ]
                 } else {
-                    (0..m.count)
+                    let mut items: Vec<_> = (0..m.count)
                         .map(|i| {
                             Ok(EchoReply {
                                 text: format!("{}{i}", m.text),
                             })
                         })
-                        .collect()
+                        .collect();
+                    // An OK status carried as an error is how tonic ends a stream with trailers.
+                    if m.text == "trail" {
+                        let mut md = tonic::metadata::MetadataMap::new();
+                        md.insert("x-tail", "t".parse().expect("ascii"));
+                        items.push(Err(Status::with_metadata(Code::Ok, "", md)));
+                    }
+                    items
                 };
                 Ok::<_, Status>(Response::new(futures_util::stream::iter(items)))
             });

@@ -105,7 +105,7 @@ async fn only_skipped_checks_leave_a_not_found_failed() {
         &s,
         UNARY,
         "{\"text\":\"fail\"}",
-        &asserted(&[("res.trailers.x", "1")]),
+        &asserted(&[("res.body.length", "1")]),
         RunOptions::new(),
     )
     .await;
@@ -177,6 +177,49 @@ async fn a_bin_header_compares_as_its_wire_base64() {
     assert_eq!(
         (r.outcome, verdicts(&r)),
         (Outcome::Passed, vec!["pass"]),
+        "{:?}",
+        r.assertions
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trailer_assertion_passes_on_the_call_trailers() {
+    let s = grpc_server().await;
+    let top = asserted(&[("res.trailers['x-why']", "'gone'"), ("res.status", "5")]);
+    let r = one(&s, UNARY, "{\"text\":\"fail\"}", &top, RunOptions::new()).await;
+    assert_eq!(
+        (r.outcome, verdicts(&r)),
+        (Outcome::Passed, vec!["pass"; 2]),
+        "{:?}",
+        r.assertions
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_header_is_not_a_trailer() {
+    let s = grpc_server().await;
+    let top = asserted(&[("res.trailers['x-head']", "'h'")]);
+    let r = one(&s, UNARY, HI, &top, RunOptions::new()).await;
+    assert_eq!((r.outcome, verdicts(&r)), (Outcome::Failed, vec!["fail"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_trailer_fails_its_assertion() {
+    let s = grpc_server().await;
+    let top = asserted(&[("res.trailers['x-why']", "'gone'")]);
+    let r = one(&s, UNARY, HI, &top, RunOptions::new()).await;
+    assert_eq!((r.outcome, verdicts(&r)), (Outcome::Failed, vec!["fail"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ok_call_trailer_passes_its_assertion() {
+    let s = grpc_server().await;
+    let msg = "{\"text\":\"trail\",\"count\":1}";
+    let top = asserted(&[("res.trailers['x-tail']", "'t'"), ("res.status", "0")]);
+    let r = one(&s, STREAM, msg, &top, RunOptions::new()).await;
+    assert_eq!(
+        (r.outcome, verdicts(&r)),
+        (Outcome::Passed, vec!["pass"; 2]),
         "{:?}",
         r.assertions
     );

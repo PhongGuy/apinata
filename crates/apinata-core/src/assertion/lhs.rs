@@ -44,8 +44,8 @@ pub(crate) enum Unsupported {
 /// Evaluates a response expression against `res` as Bruno's QuickJS sandbox would.
 ///
 /// `Ok(None)` is `undefined`. Only `res.status`, `res.statusText`, `res.responseTime`,
-/// `res.headers.<k>` and `res.body` property chains are supported; anything else is
-/// `Err(NeedsJs)`, and any `res.body` chain on a truncated body is `Err(Truncated)`.
+/// `res.headers.<k>`, a call's `res.trailers.<k>` and `res.body` property chains are
+/// supported; anything else is `Err(NeedsJs)`, and any `res.body` chain on a truncated body is `Err(Truncated)`.
 pub(crate) fn evaluate_expression(
     expression: &str,
     res: &Response,
@@ -66,15 +66,23 @@ pub(crate) fn evaluate_expression(
             std::slice::from_ref(only),
         )
         .ok_or(NeedsJs),
+        // Only a call has trailers; on HTTP the chain falls back to JavaScript as before.
+        Root::Trailer(only) => {
+            let trailers = res.trailers_value().ok_or(NeedsJs)?;
+            walk(Some(Value::Object(trailers)), std::slice::from_ref(only)).ok_or(NeedsJs)
+        }
         Root::Body(_) if res.truncated() => Err(Unsupported::Truncated),
         Root::Body(chain) => walk(Some(res.body_value()), chain).ok_or(NeedsJs),
     }
 }
 
 /// Whether `expression` falls inside the evaluated subset, judged without a response; a
-/// `res.body` chain may still need JavaScript once the actual body is known.
+/// `res.body` chain may still need JavaScript once the actual body is known. A `res.trailers`
+/// chain is left out: only a call has trailers, so on HTTP it still needs JavaScript.
 pub(crate) fn supported_shape(expression: &str) -> bool {
-    parse_expression(expression).is_some_and(|segments| root(&segments).is_some())
+    parse_expression(expression).is_some_and(
+        |segments| matches!(root(&segments), Some(r) if !matches!(r, Root::Trailer(_))),
+    )
 }
 
 /// Whether `expression` is a `res.body` chain or `res.responseTime`.
@@ -89,6 +97,7 @@ enum Root<'a> {
     StatusText,
     ResponseTime,
     Header(&'a Segment),
+    Trailer(&'a Segment),
     Body(&'a [Segment]),
 }
 
@@ -109,6 +118,7 @@ fn root(segments: &[Segment]) -> Option<Root<'_>> {
         ("statusText", []) => Some(Root::StatusText),
         ("responseTime", []) => Some(Root::ResponseTime),
         ("headers", [only]) => Some(Root::Header(only)),
+        ("trailers", [only]) => Some(Root::Trailer(only)),
         ("body", chain) => Some(Root::Body(chain)),
         _ => None,
     }
@@ -315,6 +325,47 @@ mod tests {
             eval("res.body.missing.x.y"),
             type_error("cannot read property 'x' of undefined")
         );
+    }
+
+    fn call() -> Response {
+        Response::new(5)
+            .with_header("x-head", "h")
+            .with_trailers(vec![
+                ("X-Why".to_owned(), "gone".to_owned()),
+                ("x-dup".to_owned(), "a".to_owned()),
+                ("x-dup".to_owned(), "b".to_owned()),
+            ])
+    }
+
+    #[test]
+    fn a_call_trailer_reads_by_its_lowercased_name() {
+        let res = call();
+        let read = |e: &str| evaluate_expression(e, &res);
+        assert_eq!(read("res.trailers['x-why']"), Ok(Some(json!("gone"))));
+        assert_eq!(read("res.trailers['X-Why']"), Ok(None));
+        assert_eq!(read("res.trailers['x-head']"), Ok(None));
+        assert_eq!(read("res.trailers.missing"), Ok(None));
+    }
+
+    #[test]
+    fn repeated_trailers_join_with_a_comma() {
+        assert_eq!(
+            evaluate_expression("res.trailers['x-dup']", &call()),
+            Ok(Some(json!("a, b")))
+        );
+    }
+
+    #[test]
+    fn trailers_without_a_call_need_javascript() {
+        let reason = evaluate_expression("res.trailers.x", &response());
+        assert_eq!(reason, Err(Unsupported::NeedsJs));
+        assert!(!supported_shape("res.trailers.x"));
+        let none = Response::new(0).with_trailers(Vec::new());
+        assert_eq!(evaluate_expression("res.trailers.x", &none), Ok(None));
+        for expression in ["res.trailers", "res.trailers.a.b", "res.trailers.toString"] {
+            let reason = evaluate_expression(expression, &call());
+            assert_eq!(reason, Err(Unsupported::NeedsJs), "{expression}");
+        }
     }
 
     #[test]
