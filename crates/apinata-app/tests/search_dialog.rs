@@ -68,6 +68,16 @@ fn the_shortcut_opens_the_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_empty_query_names_everything_search_covers(cx: &mut TestAppContext) {
+    let s = started(cx, &collection());
+    open_search(cx, &s);
+    assert_eq!(
+        label(cx, &s, "search-input").as_deref(),
+        Some("Search the collection")
+    );
+}
+
+#[gpui_kit::test]
 fn hits_are_grouped_under_their_request(cx: &mut TestAppContext) {
     let s = started(cx, &collection());
     open_search(cx, &s);
