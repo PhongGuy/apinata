@@ -424,3 +424,9 @@ fn a_base_url_that_fails_to_parse_on_a_later_hop_is_an_error() {
     assert!(signer.data_to_sign(&hop, NONCE, TIMESTAMP).is_err());
     assert!(signer.sign(&hop).is_err());
 }
+
+#[test]
+fn the_timestamp_is_utc_to_the_second() {
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_893_553_445_987);
+    assert_eq!(super::timestamp_at(at), "20300102T03:04:05+0000");
+}

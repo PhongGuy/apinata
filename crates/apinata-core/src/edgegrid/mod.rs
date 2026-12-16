@@ -122,11 +122,10 @@ impl Signer {
             .nonce
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let timestamp = self.timestamp.clone().unwrap_or_else(|| {
-            chrono::Utc::now()
-                .format("%Y%m%dT%H:%M:%S+0000")
-                .to_string()
-        });
+        let timestamp = self
+            .timestamp
+            .clone()
+            .unwrap_or_else(|| timestamp_at(std::time::SystemTime::now()));
         // The signing key is the base64 text of HMAC(secret, timestamp), used as UTF-8 bytes.
         let key = hmac_base64(self.client_secret.as_bytes(), timestamp.as_bytes());
         let data = self.data_to_sign(hop, &nonce, &timestamp)?;
@@ -266,6 +265,13 @@ pub(crate) fn body_limit(max: Option<f64>) -> Option<usize> {
         return Some(0);
     }
     Some(digits.parse().unwrap_or(usize::MAX))
+}
+
+/// `at` in UTC as EdgeGrid's `20300102T03:04:05+0000`.
+pub(crate) fn timestamp_at(at: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(at)
+        .format("%Y%m%dT%H:%M:%S+0000")
+        .to_string()
 }
 
 #[cfg(test)]

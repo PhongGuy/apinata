@@ -263,8 +263,59 @@ pub(crate) fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::eviction_line;
+    use super::{eviction_line, json_line};
+    use apinata_core::{GrpcEvent, GrpcEventKind, WsDirection, WsEvent, WsEventKind};
     use std::time::{Duration, SystemTime};
+
+    const TZ_CHILD: &str = "APINATA_WS_OUT_TZ_CHILD";
+    const THIS_TEST: &str = "ws_out::tests::local_stamps_follow_the_zone_and_keep_milliseconds";
+
+    fn at_nanos(n: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_nanos(n)
+    }
+
+    #[test]
+    fn json_events_are_stamped_in_utc_with_milliseconds() {
+        let at = at_nanos(1_893_553_445_123_999_000);
+        let kind = WsEventKind::Received { binary: false };
+        let ws = WsEvent::new(1, at, WsDirection::Incoming, kind, "x".into(), 1, false);
+        let ws: serde_json::Value = serde_json::from_str(&json_line(&ws)).unwrap();
+        assert_eq!(ws["at"], "2030-01-02T03:04:05.123Z");
+        let grpc = GrpcEvent::new(1, at, GrpcEventKind::Received, "{}".into(), 2, false);
+        let grpc: serde_json::Value =
+            serde_json::from_str(&crate::grpc_out::json_line(&grpc)).unwrap();
+        assert_eq!(grpc["at"], "2030-01-02T03:04:05.123Z");
+    }
+
+    // The zone is set in a child process, so the shared test process keeps its own.
+    #[test]
+    fn local_stamps_follow_the_zone_and_keep_milliseconds() {
+        if std::env::var_os(TZ_CHILD).is_some() {
+            let winter = at_nanos(1_893_553_445_123_999_000);
+            assert_eq!(
+                eviction_line(2, winter, false),
+                "04:04:05.123 * 2 events dropped"
+            );
+            let summer = at_nanos(1_909_224_000_500_000_000);
+            assert_eq!(
+                eviction_line(2, summer, false),
+                "14:00:00.500 * 2 events dropped"
+            );
+            assert_eq!(
+                crate::watch::rerun_line(winter),
+                "--- rerun at 04:04:05 ---"
+            );
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", THIS_TEST, "--test-threads=1"])
+            .env(TZ_CHILD, "1")
+            .env("TZ", "Europe/Berlin")
+            .output()
+            .expect("the test binary re-runs");
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+    }
 
     #[test]
     fn eviction_lines_have_a_fixed_format() {

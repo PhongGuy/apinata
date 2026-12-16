@@ -1285,3 +1285,57 @@ fn form_guard(view: &Entity<CookieJarView>) -> crate::dialog_guard::Guard {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{expires_text, local_minutes};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const TZ_CHILD: &str = "APINATA_COOKIE_JAR_TZ_CHILD";
+    const THIS_TEST: &str = "cookie_jar::tests::expiry_text_follows_the_zone_across_dst";
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    fn in_berlin() {
+        // The skipped spring hour names no instant; the repeated autumn hour reads as its
+        // standard-time instant, so the summer-time one keeps its offset in the text.
+        assert_eq!(local_minutes("2030-03-31 02:30"), None);
+        assert_eq!(local_minutes("2030-10-27 02:30"), Some(at(1_919_295_000)));
+        assert_eq!(expires_text(at(1_919_295_000)), "2030-10-27 02:30");
+        assert_eq!(expires_text(at(1_919_291_400)), "2030-10-27T02:30:00+02:00");
+        assert_eq!(expires_text(at(1_893_553_440)), "2030-01-02 04:04");
+        assert_eq!(expires_text(at(1_893_553_445)), "2030-01-02T04:04:05+01:00");
+        let fraction = at(1_893_553_445) + Duration::from_millis(500);
+        assert_eq!(expires_text(fraction), "2030-01-02T04:04:05+01:00");
+    }
+
+    fn in_utc() {
+        assert_eq!(expires_text(at(1_893_553_440)), "2030-01-02 03:04");
+        assert_eq!(expires_text(at(1_893_553_445)), "2030-01-02T03:04:05+00:00");
+    }
+
+    // Each zone runs in a child process, so the shared test process keeps its own.
+    #[test]
+    fn expiry_text_follows_the_zone_across_dst() {
+        match std::env::var(TZ_CHILD).as_deref() {
+            Ok("Europe/Berlin") => return in_berlin(),
+            Ok("UTC") => return in_utc(),
+            _ => {}
+        }
+        for zone in ["Europe/Berlin", "UTC"] {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", THIS_TEST, "--test-threads=1"])
+                .env(TZ_CHILD, zone)
+                .env("TZ", zone)
+                .output()
+                .expect("the test binary re-runs");
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && out.contains("1 passed"),
+                "{zone}: {out}"
+            );
+        }
+    }
+}

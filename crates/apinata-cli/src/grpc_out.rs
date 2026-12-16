@@ -100,7 +100,7 @@ impl Printer {
 }
 
 /// One event as a JSON object: the shared keys in a fixed order, then the kind's own fields.
-fn json_line(event: &GrpcEvent) -> String {
+pub(crate) fn json_line(event: &GrpcEvent) -> String {
     let at = DateTime::<Utc>::from(event.at).format("%Y-%m-%dT%H:%M:%S%.3fZ");
     let mut line = json!({
         "seq": event.seq,

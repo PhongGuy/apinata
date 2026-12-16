@@ -161,4 +161,22 @@ mod tests {
         assert_eq!(pause_from(past), Some(Duration::ZERO));
         assert_eq!(pause_from("soon"), None);
     }
+
+    // A future date waits until then, whether it names GMT, a numeric offset or no weekday.
+    #[test]
+    fn retry_after_waits_until_a_future_date() {
+        let until = Duration::from_secs(4_102_444_800).saturating_sub(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap(),
+        );
+        for value in [
+            "Fri, 01 Jan 2100 00:00:00 GMT",
+            "Fri, 01 Jan 2100 02:00:00 +0200",
+            "01 Jan 2100 00:00:00 GMT",
+        ] {
+            let pause = pause_from(value).expect(value);
+            assert!(pause.abs_diff(until) < Duration::from_secs(5), "{value}");
+        }
+    }
 }

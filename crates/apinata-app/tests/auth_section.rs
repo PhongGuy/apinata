@@ -1,6 +1,6 @@
 use crate::support;
 
-use apinata_app::auth_section::{AuthField, AuthMode, AuthSection};
+use apinata_app::auth_section::{AuthField, AuthMode, AuthSection, jwt_date};
 use apinata_app::command::Edit;
 use apinata_app::style::{FORM_LABEL_WIDTH, JWT_BLOCK_MAX_HEIGHT, at_zoom};
 use apinata_core::{
@@ -1353,4 +1353,11 @@ fn switching_to_asap_sends_the_default_spec_and_back_restores(cx: &mut TestAppCo
     assert_eq!(last_auth(cx, &host), basic("u", "p"));
     mode(cx, win, &s, AuthMode::Asap);
     assert_eq!(last_auth(cx, &host), typed);
+}
+
+#[test]
+fn a_token_time_reads_as_utc_or_as_its_number() {
+    assert_eq!(jwt_date(1_893_553_445), "2030-01-02 03:04:05 UTC");
+    assert_eq!(jwt_date(0), "1970-01-01 00:00:00 UTC");
+    assert_eq!(jwt_date(i64::MAX), "9223372036854775807");
 }

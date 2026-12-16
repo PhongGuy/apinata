@@ -99,10 +99,15 @@ fn announce_rerun() {
     if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         out!("\x1b[2J\x1b[H");
     }
-    outln!(
+    outln!("{}", rerun_line(std::time::SystemTime::now()));
+}
+
+/// The banner before each rerun, stamped with local wall-clock time to the second.
+pub(crate) fn rerun_line(at: std::time::SystemTime) -> String {
+    format!(
         "--- rerun at {} ---",
-        chrono::Local::now().format("%H:%M:%S")
-    );
+        chrono::DateTime::<chrono::Local>::from(at).format("%H:%M:%S")
+    )
 }
 
 /// Run once, then again after each relevant change; returns the exit code for the process.

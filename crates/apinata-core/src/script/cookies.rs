@@ -187,3 +187,20 @@ fn request_url(state: &HostState) -> Option<Url> {
     };
     Url::parse(&raw).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::cookie_json;
+    use crate::CookieInfo;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn a_cookie_expiry_reads_as_utc_with_milliseconds() {
+        let mut c = CookieInfo::new("a.test", "n", "v");
+        assert!(cookie_json(&c)["expires"].is_null());
+        c.expires = Some(UNIX_EPOCH + Duration::from_nanos(1_893_553_445_123_999_000));
+        assert_eq!(cookie_json(&c)["expires"], "2030-01-02T03:04:05.123Z");
+        c.expires = Some(UNIX_EPOCH + Duration::from_secs(1_893_553_445));
+        assert_eq!(cookie_json(&c)["expires"], "2030-01-02T03:04:05.000Z");
+    }
+}

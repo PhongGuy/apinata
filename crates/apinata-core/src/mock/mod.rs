@@ -258,7 +258,7 @@ impl MockHit {
         fallback: bool,
     ) -> Self {
         MockHit {
-            at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            at: hit_stamp(std::time::SystemTime::now()),
             method: method.to_string(),
             path: path.to_string(),
             status,
@@ -280,6 +280,18 @@ impl MockHit {
             _ => format!("{head}{} (no match)", self.status),
         }
     }
+}
+
+/// `at` as RFC 3339 UTC to the second, the shape [`MockHit::at`] carries.
+fn hit_stamp(at: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+#[test]
+fn a_hit_is_stamped_in_utc_to_the_second() {
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_893_553_445_987);
+    assert_eq!(hit_stamp(at), "2030-01-02T03:04:05Z");
 }
 
 /// Builds throwaway collections for the module's unit tests.

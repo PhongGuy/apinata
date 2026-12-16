@@ -384,6 +384,13 @@ mod tests {
     }
 
     #[test]
+    fn an_event_stamp_is_utc_with_milliseconds() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_893_553_445_123_999_000);
+        assert_eq!(stamp(at), "2030-01-02T03:04:05.123Z");
+        assert_eq!(stamp(std::time::UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+    }
+
+    #[test]
     fn events_fill_the_cap_exactly_and_never_pass_it() {
         // Fill with equal docs, then size a last doc so the array lands on the cap byte for
         // byte: kept docs plus a comma each, minus one, plus the two brackets.

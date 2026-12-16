@@ -32,7 +32,11 @@ pub(crate) fn nonce() -> Option<String> {
 
 /// Now in UTC as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 pub(crate) fn created_now() -> String {
-    chrono::Utc::now()
+    created_at(std::time::SystemTime::now())
+}
+
+fn created_at(at: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(at)
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string()
 }
@@ -65,6 +69,16 @@ mod tests {
         ("inherit-folder-wsse", "folder", "fp"),
         ("inherit-folder-inherit-collection-wsse", "coll", "cp"),
     ];
+
+    #[test]
+    fn created_is_utc_with_milliseconds() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_893_553_445_123_999_000);
+        assert_eq!(created_at(at), "2030-01-02T03:04:05.123Z");
+        assert_eq!(
+            created_at(std::time::UNIX_EPOCH),
+            "1970-01-01T00:00:00.000Z"
+        );
+    }
 
     fn vectors() -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
