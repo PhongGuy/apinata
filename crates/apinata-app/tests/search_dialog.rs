@@ -5,8 +5,8 @@ use crate::support;
 
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::script_section::ScriptSection;
-use apinata_app::search_dialog::{Latest, script_for, section_for, summary};
-use apinata_core::{ScriptPhase, SearchField};
+use apinata_app::search_dialog::{Latest, script_for, script_hit_label, section_for, summary};
+use apinata_core::{RequestKind, ScriptPhase, SearchField};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -1031,4 +1031,47 @@ fn the_dialog_toggles_report_whether_they_are_on(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(pressed(cx, &s, id), Some(true), "{id} after a click");
     }
+}
+
+#[test]
+fn script_hits_are_labelled_by_phase_and_kind() {
+    use ScriptPhase::*;
+    assert_eq!(
+        script_hit_label(BeforeConnect, RequestKind::Mcp),
+        "Before-connect script"
+    );
+    assert_eq!(
+        script_hit_label(AfterClose, RequestKind::Mcp),
+        "After-close script"
+    );
+    assert_eq!(
+        script_hit_label(PostResponse, RequestKind::Mcp),
+        "After-call script"
+    );
+    assert_eq!(script_hit_label(Tests, RequestKind::Mcp), "Test script");
+    assert_eq!(
+        script_hit_label(PreRequest, RequestKind::Http),
+        "Pre-request script"
+    );
+    assert_eq!(
+        script_hit_label(PostResponse, RequestKind::Http),
+        "Post-response script"
+    );
+    assert_eq!(script_hit_label(Tests, RequestKind::Http), "Test script");
+}
+
+#[gpui_kit::test]
+fn mcp_session_script_hits_show_their_phase(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_search(cx, &s);
+    type_query(cx, &s, "c_marker");
+    assert_eq!(
+        label(cx, &s, ("search-what", 0usize)).as_deref(),
+        Some("Before-connect script")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-what", 1usize)).as_deref(),
+        Some("After-close script")
+    );
 }
