@@ -1046,7 +1046,7 @@ fn advisories_run_on_dependency_changes_daily_and_on_demand() {
         .into_iter()
         .find(|s| str_of(&s["uses"]).starts_with("EmbarkStudios/cargo-deny-action@"))
         .expect("a cargo-deny step");
-    assert_eq!(str_of(&deny["with"]["command"]), "check advisories");
+    assert_eq!(str_of(&deny["with"]["command"]), "check advisories bans");
     assert_eq!(str_of(&deny["with"]["arguments"]), "--locked");
 }
 
