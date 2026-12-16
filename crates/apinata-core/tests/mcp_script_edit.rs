@@ -1,4 +1,4 @@
-//! Script and assertion edits on MCP items, and which saved scripts a kind never runs.
+//! Script and assertion edits on MCP and gRPC items, and which saved scripts a kind never runs.
 
 use crate::common;
 use crate::websocket_corpus::staged;
@@ -139,9 +139,27 @@ fn editing_tests_keeps_a_hand_written_before_request() {
     assert!(out.contains("console.log('pre')"), "{out}");
 }
 
+const GRPC_SAVED: &str = "info:\n  name: g\n  type: grpc\n  seq: 3\n\nruntime:\n  scripts:\n    - type: tests\n      code: test('t', () => 1);\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"0\"\n";
+
+/// The gRPC writer puts `runtime.assertions` after the scripts, as it does for every kind.
 #[test]
-fn grpc_assertions_are_still_refused() {
-    let (_d, path) = staged(GRPC);
+fn grpc_assertions_save_after_the_scripts() {
+    let out = edited(GRPC, |r| {
+        r.set_script(ScriptPhase::Tests, "test('t', () => 1);");
+        r.set_assertions(vec![Assertion::new("res.status", "eq", Some("0".into()))]);
+    });
+    assert_eq!(out, GRPC_SAVED);
+    let round_trip = edited(GRPC_SAVED, |r| {
+        let assertions = r.assertions();
+        r.set_assertions(assertions);
+    });
+    assert_eq!(round_trip, GRPC_SAVED);
+}
+
+#[test]
+fn socketio_assertions_are_still_refused() {
+    const SIO: &str = "info:\n  name: Chat\n  type: socketio\n  seq: 2\n";
+    let (_d, path) = staged(SIO);
     let mut r = RequestFile::load(&path).expect("loads");
     r.set_assertions(vec![Assertion::new("res.body.id", "isDefined", None)]);
     let e = r.save().expect_err("refused");
@@ -149,15 +167,14 @@ fn grpc_assertions_are_still_refused() {
         matches!(
             e,
             SaveError::Refused {
-                kind: RequestKind::Grpc,
+                kind: RequestKind::SocketIo,
                 ..
             }
         ),
         "{e:?}"
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), GRPC, "nothing written");
+    assert_eq!(fs::read_to_string(&path).unwrap(), SIO, "nothing written");
 }
-
 #[test]
 fn the_session_phases_name_themselves() {
     use ScriptPhase::*;

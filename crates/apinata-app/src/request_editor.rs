@@ -236,13 +236,14 @@ const MCP_STDIO_SECTIONS: [Section; 9] = [
 ];
 
 // The sections a gRPC request shows: its method first, then what its call carries.
-const GRPC_SECTIONS: [Section; 7] = [
+const GRPC_SECTIONS: [Section; 8] = [
     Section::Method,
     Section::Messages,
     Section::Headers,
     Section::Auth,
     Section::Vars,
     Section::Script,
+    Section::Assertions,
     Section::Docs,
 ];
 
