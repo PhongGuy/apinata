@@ -474,6 +474,83 @@ async fn ctrl_c_prints_the_partial_report_and_exits_130() {
     assert!(report["counts"]["sent"].as_u64().expect("sent") > 0);
 }
 
+// The first Ctrl+C ends a load run in milliseconds, so a reporter file that is a FIFO with no
+// reader holds the process after it; only the second Ctrl+C can then end it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_ctrl_c_exits_130_while_the_first_is_still_finishing() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let fifo = dir.path().join("report.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let mut child = common::apinata_tokio()
+        .arg("run")
+        .arg(dir.path())
+        .args([
+            "--no-scripts",
+            "--users",
+            "2",
+            "--duration",
+            "120s",
+            "--delay",
+            "20",
+            "--format",
+            "json",
+            "--reporter-json",
+        ])
+        .arg(&fifo)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawns");
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr")).lines();
+    let started = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while let Some(line) = stderr.next_line().await.expect("reads") {
+            if line.starts_with("Load test running") {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("start line within 20s");
+    assert!(started, "the run never started");
+    let pid = child.id().expect("pid").to_string();
+    let interrupt = || {
+        let sent = std::process::Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .expect("kill");
+        assert!(sent.success());
+    };
+    interrupt();
+    // The report on stdout shows the first signal was handled; the FIFO write comes after it.
+    let mut out = child.stdout.take().expect("stdout");
+    let mut stdout = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut chunk = [0u8; 4096];
+        while !String::from_utf8_lossy(&stdout).contains("\"cancelled\"") {
+            let n = out.read(&mut chunk).await.expect("reads stdout");
+            assert!(n > 0, "stdout closed before the report");
+            stdout.extend_from_slice(&chunk[..n]);
+        }
+    })
+    .await
+    .expect("the partial report within 20s of the first SIGINT");
+    interrupt();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait())
+        .await
+        .expect("exits within 15s of the second SIGINT")
+        .expect("waits");
+    assert_eq!(status.code(), Some(130));
+}
+
 #[test]
 fn run_help_documents_load_mode() {
     let out = apinata().args(["run", "--help"]).output().expect("runs");
