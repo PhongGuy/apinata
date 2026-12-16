@@ -54,7 +54,7 @@ pub fn install_kind(
 
 /// Whether `text` is absolute for `os` and free of `.` and `..` segments. Judged on the text
 /// rather than the host's path rules, since `os` need not be the host.
-fn canonical(os: Os, text: &str) -> bool {
+pub fn canonical(os: Os, text: &str) -> bool {
     let (absolute, separators): (bool, &[char]) = match os {
         Os::Windows => {
             let b = text.as_bytes();
@@ -81,7 +81,7 @@ fn inside_app_bundle(exe: &Path) -> bool {
 }
 
 /// The `X.app` directory when `exe` sits at `X.app/Contents/MacOS/<exe>`.
-fn mac_bundle(exe: &Path) -> Option<PathBuf> {
+pub fn mac_bundle(exe: &Path) -> Option<PathBuf> {
     let named = |dir: &&Path, name: &str| dir.file_name() == Some(OsStr::new(name));
     let macos = exe.parent().filter(|d| named(d, "MacOS"))?;
     let contents = macos.parent().filter(|d| named(d, "Contents"))?;

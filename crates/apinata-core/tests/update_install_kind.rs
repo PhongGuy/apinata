@@ -234,3 +234,19 @@ fn not_owned_names_its_reason() {
         "this copy cannot update itself: it ships with the Apinata app, so update the app instead"
     );
 }
+
+#[test]
+fn the_bundle_and_canonical_rules_are_public_for_the_cli_open_command() {
+    use apinata_core::update::{canonical, mac_bundle};
+    assert_eq!(
+        mac_bundle(Path::new(
+            "/Applications/Apinata.app/Contents/MacOS/apinata"
+        )),
+        Some(PathBuf::from("/Applications/Apinata.app"))
+    );
+    assert_eq!(mac_bundle(Path::new("/opt/apinata/MacOS/apinata")), None);
+    assert!(canonical(Os::Linux, "/tmp/.mount_x"));
+    assert!(!canonical(Os::Linux, "/tmp/../x"));
+    assert!(!canonical(Os::Linux, "tmp/x"));
+    assert!(canonical(Os::Windows, r"C:\Apinata\apinata.exe"));
+}
