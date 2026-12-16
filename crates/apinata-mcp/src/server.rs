@@ -725,7 +725,8 @@ impl ApinataServer {
 
     #[tool(
         description = "Search the text of the collection's requests (names, URLs, path params, \
-                       headers, bodies, scripts and docs). Matching ignores letter case unless \
+                       headers, bodies, scripts and docs) and its folder and collection \
+                       scripts. Matching ignores letter case unless \
                        `case` is true, and `query` is literal text unless `regex` is true, \
                        when it is an ECMAScript regular expression (an invalid one is an \
                        error). Returns at most 500 hits in tree order, with `capped` set when \
@@ -762,7 +763,8 @@ impl ApinataServer {
 
     #[tool(
         description = "Find and replace text across the collection's requests (names, URLs, \
-                       path params, headers, bodies, scripts and docs). dry_run defaults to \
+                       path params, headers, bodies, scripts and docs) and its folder and \
+                       collection scripts. dry_run defaults to \
                        true: nothing is written until dry_run is false, and a dry run returns \
                        the hits a real run would change. Matching ignores letter case unless \
                        `case` is true, and `pattern` is literal text unless `regex` is true, \
@@ -770,7 +772,7 @@ impl ApinataServer {
                        `replacement` (an invalid one is an error). Secret variable values are \
                        never matched. Edits go through the same writer as the editor, so \
                        unchanged bytes stay identical. Changed scripts get new hashes and ask \
-                       the user to trust them again. Requests with unsaved edits in the app \
+                       the user to trust them again. Files with unsaved edits in the app \
                        are not visible: only the files are read, and the app skips those.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]

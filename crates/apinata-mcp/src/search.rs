@@ -1,4 +1,5 @@
-//! `search`: `Collection::search` over the request files' own text, as the CLI prints it.
+//! `search`: `Collection::search` over the requests' own text and the folder and collection
+//! scripts, as the CLI prints it.
 
 use apinata_core::{Collection, SearchOptions};
 use schemars::JsonSchema;
@@ -26,12 +27,14 @@ pub(crate) struct SearchArgs {
     pub offset: Option<usize>,
 }
 
-/// One match in one field of one request.
+/// One match in one field of one request, folder or the collection.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct HitDoc {
-    /// The request's path, as other tools take it.
+    /// What the hit is in: request, folder or collection.
+    item: &'static str,
+    /// The request's or folder's path, as other tools take it; empty for the collection.
     path: String,
-    /// The request's name.
+    /// The request's, folder's or collection's name.
     request: String,
     /// Where the match is: name, url, path_param, header_name, header_value, body, script or
     /// docs.
@@ -52,6 +55,7 @@ impl HitDoc {
     /// The document for one core hit; `replace` previews with the same shape.
     pub(crate) fn from_hit(h: &apinata_core::SearchHit) -> HitDoc {
         HitDoc {
+            item: h.item.as_str(),
             path: h.path.as_str().to_owned(),
             request: h.request_name.clone(),
             field: h.field.as_str(),

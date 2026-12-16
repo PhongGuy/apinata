@@ -10,7 +10,8 @@ use crate::{EXIT_USAGE, SearchArgs, collection_arg, trust};
 
 /// One hit as JSON; the same shape the MCP `search` tool returns.
 #[derive(Serialize)]
-struct HitDoc {
+pub(crate) struct HitDoc {
+    item: &'static str,
     path: String,
     request: String,
     field: &'static str,
@@ -94,8 +95,10 @@ fn split_query(args: &SearchArgs) -> (Option<PathBuf>, &str) {
     }
 }
 
-fn hit_doc(h: &apinata_core::SearchHit) -> HitDoc {
+/// The JSON for one hit; `replace --dry-run --json` prints the same shape.
+pub(crate) fn hit_doc(h: &apinata_core::SearchHit) -> HitDoc {
     HitDoc {
+        item: h.item.as_str(),
         path: h.path.as_str().to_owned(),
         request: h.request_name.clone(),
         field: h.field.as_str(),
@@ -130,7 +133,17 @@ fn print_json(results: &ResultsDoc) -> ExitCode {
     }
 }
 
-/// One line per hit: the request path, the field with its key, then the snippet; a closing line
+/// The file a hit lives in as the user sees it: a folder's `folder.yml`, the collection's
+/// `opencollection.yml`, otherwise the request's own path.
+pub(crate) fn shown_path(item: &str, path: &str) -> String {
+    match item {
+        "folder" => format!("{path}/folder.yml"),
+        "collection" => "opencollection.yml".to_owned(),
+        _ => path.to_owned(),
+    }
+}
+
+/// One line per hit: the hit's file, the field with its key, then the snippet; a closing line
 /// when the cap cut the list short.
 fn text(results: &ResultsDoc) -> String {
     let mut out = String::new();
@@ -140,7 +153,8 @@ fn text(results: &ResultsDoc) -> String {
             .as_deref()
             .map(|k| format!(" {k}"))
             .unwrap_or_default();
-        out.push_str(&format!("{}  {}{key}  {}\n", h.path, h.field, h.snippet));
+        let file = shown_path(h.item, &h.path);
+        out.push_str(&format!("{file}  {}{key}  {}\n", h.field, h.snippet));
     }
     if results.capped == Some(true) {
         out.push_str(&format!("(showing the first {SEARCH_HIT_CAP} hits)\n"));

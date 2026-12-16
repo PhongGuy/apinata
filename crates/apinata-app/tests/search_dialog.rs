@@ -257,6 +257,93 @@ fn opening_an_http_tests_hit_shows_the_post_response_side(cx: &mut TestAppContex
     assert_eq!(&value[sel], "tests_marker");
 }
 
+use apinata_app::config_editor::{ConfigEditor, ConfigSection};
+use apinata_app::search_dialog::OpenSearchHit;
+use apinata_app::tabs::TabKind;
+use apinata_core::SearchItem;
+
+const CONFIG_ROOT: &str = "opencollection: 1.0.0\ninfo:\n  name: c\nrequest:\n  scripts:\n    - type: tests\n      code: \"t();\\nc_marker()\"\n";
+const CONFIG_USERS: &str = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: \"p();\\nf_marker()\"\n    - type: after-response\n      code: post_marker()\n";
+
+fn config_collection() -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", CONFIG_ROOT),
+        ("users/folder.yml", CONFIG_USERS),
+        ("users/r.yml", &request("r", "http://x/r")),
+    ])
+}
+
+// The active tab's kind and its settings editor.
+fn active_config(cx: &mut TestAppContext, s: &Started) -> (TabKind, Entity<ConfigEditor>) {
+    s.shell.read_with(cx, |sh, cx| {
+        let tab = sh.workspace().read(cx).tabs().active().unwrap().clone();
+        let editor =
+            (sh.tab_area().read(cx).config_editor(tab.id).cloned()).expect("a settings editor");
+        (tab.kind, editor)
+    })
+}
+
+#[gpui_kit::test]
+fn opening_a_folder_script_hit_selects_it_in_the_folder_settings(cx: &mut TestAppContext) {
+    let s = started(cx, &config_collection());
+    open_first_hit(cx, &s, "f_marker");
+    let (kind, editor) = active_config(cx, &s);
+    assert_eq!(kind, TabKind::Folder(ip("users")));
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.section()),
+        ConfigSection::Script
+    );
+    let script = editor.read_with(cx, |e, _| e.script().clone());
+    let (shown, sel, value) = picked(cx, &script, ScriptPhase::PreRequest);
+    assert_eq!(shown, Some(ScriptPhase::PreRequest));
+    assert_eq!(&value[sel], "f_marker");
+}
+
+#[gpui_kit::test]
+fn a_second_folder_hit_moves_the_side_in_the_same_tab(cx: &mut TestAppContext) {
+    let s = started(cx, &config_collection());
+    open_first_hit(cx, &s, "f_marker");
+    open_first_hit(cx, &s, "post_marker");
+    assert_eq!(s.ws.read_with(cx, |w, _| w.tabs().entries().len()), 1);
+    let (_, editor) = active_config(cx, &s);
+    let script = editor.read_with(cx, |e, _| e.script().clone());
+    let (shown, sel, value) = picked(cx, &script, ScriptPhase::PostResponse);
+    assert_eq!(shown, Some(ScriptPhase::PostResponse));
+    assert_eq!(&value[sel], "post_marker");
+}
+
+#[gpui_kit::test]
+fn opening_a_collection_tests_hit_shows_the_tests_section(cx: &mut TestAppContext) {
+    let s = started(cx, &config_collection());
+    open_first_hit(cx, &s, "c_marker");
+    let (kind, editor) = active_config(cx, &s);
+    assert_eq!(kind, TabKind::Collection);
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.section()),
+        ConfigSection::Tests
+    );
+    let tests = editor.read_with(cx, |e, _| e.tests_script().clone());
+    let (_, sel, value) = picked(cx, &tests, ScriptPhase::Tests);
+    assert_eq!(&value[sel], "c_marker");
+}
+
+#[gpui_kit::test]
+fn a_hit_on_a_vanished_folder_opens_nothing(cx: &mut TestAppContext) {
+    let s = started(cx, &config_collection());
+    cx.dispatch_action(
+        s.win,
+        OpenSearchHit {
+            root: s.root.clone(),
+            item: SearchItem::Folder,
+            path: ip("gone"),
+            section: None,
+            script: Some((ScriptPhase::PreRequest, 0..1)),
+        },
+    );
+    frame(cx, s.win);
+    assert!(s.ws.read_with(cx, |w, _| w.tabs().entries().is_empty()));
+}
+
 #[gpui_kit::test]
 fn the_shortcut_opens_the_dialog_from_a_focused_script_editor(cx: &mut TestAppContext) {
     http_ready(cx);
@@ -1126,6 +1213,91 @@ fn every_fixed_hit_label_fits_its_column(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn config_hits_group_under_collection_settings_and_the_folder(cx: &mut TestAppContext) {
+    let s = started(cx, &config_collection());
+    open_search(cx, &s);
+    type_query(cx, &s, "marker");
+    assert_eq!(label(cx, &s, "search-summary").as_deref(), Some("3 hits"));
+    assert_eq!(
+        label(cx, &s, ("search-group", 0usize)).as_deref(),
+        Some("opencollection.yml")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-group-name", 0usize)).as_deref(),
+        Some("Collection settings")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-group", 1usize)).as_deref(),
+        Some("users/folder.yml")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-group-name", 1usize)).as_deref(),
+        Some("Users")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-hit", 0usize)).as_deref(),
+        Some("Test script: t(); c_marker()")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-hit", 1usize)).as_deref(),
+        Some("Pre-request script: p(); f_marker()")
+    );
+    assert_eq!(
+        label(cx, &s, ("search-hit", 2usize)).as_deref(),
+        Some("Post-response script: post_marker()")
+    );
+}
+
+#[gpui_kit::test]
+fn the_note_says_folder_and_collection_scripts_are_searched(cx: &mut TestAppContext) {
+    let s = started(cx, &collection());
+    open_search(cx, &s);
+    assert_eq!(
+        label(cx, &s, "search-note").as_deref(),
+        Some(
+            "Searches request text and folder and collection scripts, including unsaved \
+             edits. Only secret variable values are left out."
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn an_open_folder_settings_tab_shows_the_replaced_script(cx: &mut TestAppContext) {
+    // Bound so the directory outlives the replace, which saves to it.
+    let col = config_collection();
+    let s = started(cx, &col);
+    let tab =
+        s.ws.update(cx, |w, cx| {
+            w.open_settings(&s.root, TabKind::Folder(ip("users")), cx)
+        })
+        .expect("a settings tab");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let editor = s.shell.read_with(cx, |sh, cx| {
+        sh.tab_area()
+            .read(cx)
+            .config_editor(tab)
+            .cloned()
+            .expect("built")
+    });
+    let script = editor.read_with(cx, |e, _| e.script().clone());
+    assert!(
+        picked(cx, &script, ScriptPhase::PreRequest)
+            .2
+            .contains("f_marker")
+    );
+    ready(cx, &s, "f_marker", "g_marker");
+    click_id(cx, &s, "search-replace-all");
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        picked(cx, &script, ScriptPhase::PreRequest)
+            .2
+            .contains("g_marker")
+    });
+    assert!(on_disk(&s, "users/folder.yml").contains("g_marker()"));
 }
 
 #[gpui_kit::test]

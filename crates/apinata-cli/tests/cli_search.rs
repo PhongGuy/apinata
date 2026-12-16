@@ -125,9 +125,10 @@ fn search_without_paging_flags_prints_exactly_the_legacy_output() {
     assert_eq!(
         json,
         serde_json::json!({"hits": [
-            {"path": "a.yml", "request": "a", "field": "url", "key": null,
+            {"item": "request", "path": "a.yml", "request": "a", "field": "url", "key": null,
              "snippet": "http://x/needle", "match_start": 9, "match_end": 15},
-            {"path": "a.yml", "request": "a", "field": "header_name", "key": "X-Needle",
+            {"item": "request", "path": "a.yml", "request": "a", "field": "header_name",
+             "key": "X-Needle",
              "snippet": "X-Needle", "match_start": 2, "match_end": 8}
         ], "capped": false})
     );
@@ -170,4 +171,50 @@ fn search_limit_zero_exits_3_and_negative_values_are_rejected() {
             .assert()
             .failure();
     }
+}
+
+const SCRIPTED_ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\nrequest:\n  scripts:\n    - type: tests\n      code: needle_c()\n";
+const USERS: &str = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: needle_f()\n";
+
+fn config_dir() -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", SCRIPTED_ROOT),
+        ("users/folder.yml", USERS),
+        ("a.yml", &request("a", "http://x/needle")),
+    ])
+}
+
+#[test]
+fn config_hits_print_their_file_and_carry_their_item_in_json() {
+    let dir = config_dir();
+    assert_eq!(
+        search_out(dir.path(), &["needle"]),
+        "opencollection.yml  script tests  needle_c()\n\
+         users/folder.yml  script pre-request  needle_f()\n\
+         a.yml  url  http://x/needle\n\
+         a.yml  header_name X-Needle  X-Needle\n"
+    );
+    let json: Value = serde_json::from_str(&search_out(dir.path(), &["--json", "needle"])).unwrap();
+    let got: Vec<(&str, &str)> = json["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (h["item"].as_str().unwrap(), h["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("collection", ""),
+            ("folder", "users"),
+            ("request", "a.yml"),
+            ("request", "a.yml")
+        ]
+    );
+}
+
+#[test]
+fn search_help_names_folder_and_collection_scripts() {
+    let help = apinata().args(["search", "--help"]).assert().success();
+    let help = String::from_utf8(help.get_output().stdout.clone()).unwrap();
+    assert!(help.contains("folder and collection scripts"), "{help}");
 }

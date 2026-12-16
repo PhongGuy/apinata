@@ -1,7 +1,9 @@
 //! Script edits written as Bruno writes them, from the
 //! script-edit parity corpus.
 
-use apinata_core::{Collection, ItemPath, RequestFile, ScriptPhase, script_code};
+use apinata_core::{
+    Collection, ItemPath, ReplaceScope, RequestFile, ScriptPhase, SearchOptions, script_code,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -219,4 +221,38 @@ fn script_code_trims_as_javascript_does() {
     assert_eq!(script_code("\n  a();  \n"), "a();");
     assert_eq!(script_code("\u{feff}\u{a0}a()\u{2028}"), "a()");
     assert_eq!(script_code(" \t\n"), "");
+}
+
+fn bruno_tests() -> PathBuf {
+    research().join("2026-10-14-bru-migration-parity/expected/collections/bruno-tests")
+}
+
+// Edits existing `|-` scripts in Bruno-written files. `set_script` stores the code js-trimmed,
+// so the replacement sits inside the code, never at its ends.
+#[test]
+fn a_replace_in_bruno_written_config_scripts_changes_only_the_match() {
+    let src = bruno_tests();
+    let root = fs::read_to_string(src.join("opencollection.yml")).unwrap();
+    let folder = fs::read_to_string(src.join("scripting/js/folder.yml")).unwrap();
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("js")).unwrap();
+    fs::write(dir.path().join("opencollection.yml"), &root).unwrap();
+    fs::write(dir.path().join("js/folder.yml"), &folder).unwrap();
+    let mut c = Collection::open(dir.path()).unwrap();
+    let options = SearchOptions::default().with_case_sensitive(true);
+    let r = c
+        .replace("shouldTest", "runTest", &options, ReplaceScope::all())
+        .unwrap();
+    assert!(r.failed.is_empty() && r.skipped_unsaved.is_empty(), "{r:?}");
+    let changed: Vec<&str> = r.changed_paths.iter().map(|p| p.as_str()).collect();
+    assert_eq!(changed, ["opencollection.yml", "js/folder.yml"]);
+    assert_eq!(r.replaced, 8);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("js/folder.yml")).unwrap(),
+        folder.replace("shouldTest", "runTest")
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("opencollection.yml")).unwrap(),
+        root.replace("shouldTest", "runTest")
+    );
 }

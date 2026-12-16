@@ -1,4 +1,4 @@
-//! Text search over a collection's loaded requests.
+//! Text search over a collection's loaded requests and its folder and collection scripts.
 
 use crate::collection::{Collection, Folder, Sibling};
 use crate::edit::{BodySpec, MultipartValue, ParamKind};
@@ -52,20 +52,45 @@ impl SearchField {
     }
 }
 
-/// One match in one field of one request.
+/// What kind of item a hit was found in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SearchItem {
+    /// A request file.
+    Request,
+    /// A folder's `folder.yml` scripts.
+    Folder,
+    /// The collection's `opencollection.yml` scripts.
+    Collection,
+}
+
+impl SearchItem {
+    /// The item's lowercase name, as the CLI and MCP print it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SearchItem::Request => "request",
+            SearchItem::Folder => "folder",
+            SearchItem::Collection => "collection",
+        }
+    }
+}
+
+/// One match in one field of one request, folder or the collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SearchHit {
-    /// The request's path in the collection.
+    /// What kind of item the match is in.
+    pub item: SearchItem,
+    /// The item's path in the collection; the root path for the collection.
     pub path: ItemPath,
-    /// The request's name.
+    /// The item's display name: the request's, folder's or collection's.
     pub request_name: String,
     /// Where the match is.
     pub field: SearchField,
     /// The header, param or form field name, the script phase or the GraphQL part; `None` when
     /// the field has no such label.
     pub key: Option<String>,
-    /// Which of the request's fields sharing this `field` and `key` this is, counting from 0 in
+    /// Which of the item's fields sharing this `field` and `key` this is, counting from 0 in
     /// walk order and counting every such field, matching or not.
     pub occurrence: usize,
     /// One line of the field's text around the first match.
@@ -76,21 +101,21 @@ pub struct SearchHit {
     pub field_range: Range<usize>,
 }
 
-/// The hits of one search.
+/// The hits of one search over requests and folder and collection scripts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SearchResults {
-    /// The hits in tree order, then field order.
+    /// The hits in walk order (the collection, then the tree), then field order.
     pub hits: Vec<SearchHit>,
     /// More hits existed than [`SEARCH_HIT_CAP`].
     pub capped: bool,
 }
 
-/// One page of a search's hits.
+/// One page of a search's hits over requests and folder and collection scripts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SearchPage {
-    /// The page's hits, in tree order then field order.
+    /// The page's hits, in walk order then field order.
     pub hits: Vec<SearchHit>,
     /// How many hits the whole collection holds, past [`SEARCH_HIT_CAP`] too.
     pub total: usize,
@@ -301,6 +326,39 @@ pub enum SearchError {
     Page(#[from] PageError),
 }
 
+/// The script phases a `folder.yml` or `opencollection.yml` holds, in search order.
+pub(crate) const CONFIG_PHASES: [ScriptPhase; 3] = [
+    ScriptPhase::PreRequest,
+    ScriptPhase::PostResponse,
+    ScriptPhase::Tests,
+];
+
+/// Subjects in walk order: the collection (`ItemPath::root()`) first, then the tree as the
+/// sidebar lists it, each folder before its own children (folders, then requests).
+pub(crate) fn walk_order(c: &Collection) -> Vec<(SearchItem, ItemPath)> {
+    fn walk(c: &Collection, folder: &Folder, out: &mut Vec<(SearchItem, ItemPath)>) {
+        for item in folder.siblings() {
+            match item {
+                Sibling::Folder(f) => {
+                    if let Some(path) = c.item_path(f.path()) {
+                        out.push((SearchItem::Folder, path));
+                    }
+                    walk(c, f, out);
+                }
+                Sibling::Request(r) => {
+                    if let Some(path) = c.item_path(r.path()) {
+                        out.push((SearchItem::Request, path));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![(SearchItem::Collection, ItemPath::root())];
+    walk(c, c.tree(), &mut out);
+    out
+}
+
 /// Characters of context kept before and after a match in a snippet.
 const BEFORE: usize = 40;
 const AFTER: usize = 80;
@@ -309,15 +367,16 @@ const AFTER: usize = 80;
 struct Sink {
     matcher: Matcher,
     out: SearchResults,
-    /// Fields seen so far in the current request, per field and key, for `occurrence`.
+    /// Fields seen so far in the current subject, per field and key, for `occurrence`.
     seen: HashMap<(SearchField, Option<String>), usize>,
     /// The hit positions to keep when paging; every hit is then counted and none stops the walk.
     window: Option<Range<usize>>,
     total: usize,
 }
 
-/// The request being searched, so each hit carries its identity.
+/// The item being searched, so each hit carries its identity.
 struct Subject<'a> {
+    item: SearchItem,
     path: &'a ItemPath,
     name: &'a str,
 }
@@ -353,6 +412,7 @@ impl Sink {
         let field_range = found.clone();
         let (snippet, match_range) = snippet_around(text, found);
         self.out.hits.push(SearchHit {
+            item: who.item,
             path: who.path.clone(),
             request_name: who.name.to_owned(),
             field,
@@ -367,7 +427,6 @@ impl Sink {
 
     fn request(&mut self, who: &Subject<'_>, r: &RequestFile) -> bool {
         use SearchField::*;
-        self.seen.clear();
         let mut ok = self.offer(who, Name, None, r.name()) && self.offer(who, Url, None, r.url());
         for p in r.params().iter().filter(|p| p.kind == ParamKind::Path) {
             ok = ok
@@ -418,28 +477,56 @@ impl Sink {
         }
     }
 
-    /// Walk folders before requests, as the sidebar lists them; false once the cap is hit.
-    fn folder(&mut self, c: &Collection, folder: &Folder) -> bool {
-        for item in folder.siblings() {
+    /// Search every subject in [`walk_order`]; false once the cap is hit. A folder without a
+    /// loadable `folder.yml` has no scripts to search.
+    fn walk(&mut self, c: &Collection) -> bool {
+        for (item, path) in walk_order(c) {
+            self.seen.clear();
             let ok = match item {
-                Sibling::Folder(f) => self.folder(c, f),
-                Sibling::Request(r) => match c.item_path(r.path()) {
-                    Some(path) => {
+                SearchItem::Request => c.request(&path).is_none_or(|r| {
+                    let who = Subject {
+                        item,
+                        path: &path,
+                        name: r.name(),
+                    };
+                    self.request(&who, r)
+                }),
+                SearchItem::Folder => c.folder(&path).is_none_or(|f| {
+                    f.file().is_none_or(|file| {
                         let who = Subject {
+                            item,
                             path: &path,
-                            name: r.name(),
+                            name: f.name(),
                         };
-                        self.request(&who, r)
-                    }
-                    None => true,
-                },
-                _ => true,
+                        self.scripts(&who, |phase| file.script(phase))
+                    })
+                }),
+                SearchItem::Collection => {
+                    let who = Subject {
+                        item,
+                        path: &path,
+                        name: c.name(),
+                    };
+                    self.scripts(&who, |phase| c.file().script(phase))
+                }
             };
             if !ok {
                 return false;
             }
         }
         true
+    }
+
+    /// Offer a folder's or the collection's script phases.
+    fn scripts(&mut self, who: &Subject<'_>, script: impl Fn(ScriptPhase) -> String) -> bool {
+        CONFIG_PHASES.iter().all(|&phase| {
+            self.offer(
+                who,
+                SearchField::Script,
+                Some(phase.as_str()),
+                &script(phase),
+            )
+        })
     }
 }
 
@@ -519,10 +606,11 @@ fn snippet_around(text: &str, found: Range<usize>) -> (String, Range<usize>) {
 }
 
 impl Collection {
-    /// Search the loaded requests for `query`, case-insensitively, in tree order and then field
-    /// order. It reads only text held in the request files themselves: variables stay as
-    /// `{{name}}` and secret values, `.env` and authentication are never consulted. Unsaved
-    /// edits held in memory count. A blank query finds nothing.
+    /// Search the loaded requests and the folder and collection scripts for `query`,
+    /// case-insensitively, in walk order (the collection, then the tree, each folder before its
+    /// children) and then field order. It reads only text held in the files themselves:
+    /// variables stay as `{{name}}` and secret values, `.env` and authentication are never
+    /// consulted. Unsaved edits held in memory count. A blank query finds nothing.
     pub fn search(&self, query: &str) -> SearchResults {
         self.search_with(query, &SearchOptions::default())
             .unwrap_or_default()
@@ -543,7 +631,7 @@ impl Collection {
             total: 0,
         };
         if !sink.matcher.is_blank() {
-            sink.folder(self, self.tree());
+            sink.walk(self);
         }
         Ok(sink.out)
     }
@@ -567,7 +655,7 @@ impl Collection {
             total: 0,
         };
         if !sink.matcher.is_blank() {
-            sink.folder(self, self.tree());
+            sink.walk(self);
         }
         Ok(SearchPage {
             hits: sink.out.hits,

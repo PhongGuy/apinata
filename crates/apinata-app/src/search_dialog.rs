@@ -1,6 +1,6 @@
-//! The Search collection dialog: a query over the current collection's request text, with the
-//! hits grouped under their request. Opening a hit opens its request and shows the section
-//! that holds the match.
+//! The Search collection dialog: a query over the current collection's request text and folder
+//! and collection scripts, with the hits grouped under their file. Opening a hit opens its
+//! request or settings tab and shows the section that holds the match.
 
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use apinata_core::{
     ItemPath, ReplaceReport, ReplaceScope, RequestKind, SEARCH_HIT_CAP, ScriptPhase, SearchField,
-    SearchHit, SearchOptions, SearchResults,
+    SearchHit, SearchItem, SearchOptions, SearchResults,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -36,14 +36,16 @@ actions!(
     ]
 );
 
-/// Opens a search hit's request, showing `section` when the match is not in the URL bar; the
-/// Shell handles it.
+/// Opens a search hit: a request, showing `section` when the match is not in the URL bar, or a
+/// folder's or the collection's settings on the matched script. The Shell handles it.
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = apinata, no_json)]
 pub struct OpenSearchHit {
-    /// The root of the request's collection.
+    /// The root of the hit's collection.
     pub root: PathBuf,
-    /// The request's path in its collection.
+    /// What the hit was found in: a request, a folder or the collection.
+    pub item: SearchItem,
+    /// The request's or folder's path in its collection; the root for the collection.
     pub path: ItemPath,
     /// The request editor section holding the match.
     pub section: Option<Section>,
@@ -103,7 +105,7 @@ pub fn script_for(hit: &SearchHit) -> Option<(ScriptPhase, Range<usize>)> {
 // Longest list of request names a toast spells out.
 const NAMES_SHOWN: usize = 5;
 
-/// The toast texts for a finished replace: the summary, then one text naming the requests
+/// The toast texts for a finished replace: the summary, then one text naming the items
 /// skipped for unsaved edits and one naming the failures, when there are any.
 pub fn replace_notes(report: &ReplaceReport) -> Vec<String> {
     let mut notes = vec![report.summary()];
@@ -190,8 +192,8 @@ fn hit_what(hit: &SearchHit, kind: RequestKind) -> String {
 
 const REPLACE_HINT: &str = "Changes are written to disk. Revert them with git.";
 
-const NOTE: &str =
-    "Searches request text, including unsaved edits. Only secret variable values are left out.";
+const NOTE: &str = "Searches request text and folder and collection scripts, including unsaved \
+                    edits. Only secret variable values are left out.";
 
 struct SearchForm {
     workspace: Entity<Workspace>,
@@ -397,6 +399,7 @@ impl SearchForm {
         };
         let action: Box<dyn Action> = Box::new(OpenSearchHit {
             root: self.root.clone(),
+            item: hit.item,
             path: hit.path.clone(),
             section: section_for(hit.field),
             script: script_for(hit),
@@ -410,11 +413,13 @@ impl SearchForm {
         let theme = cx.theme();
         let (active, hover, muted) = (theme.list_active, theme.list_hover, theme.muted_foreground);
         let (_, highlight) = crate::body_find::match_colours(cx);
-        let kind = self
-            .workspace
-            .read(cx)
-            .request(&self.root, &hit.path, cx)
-            .map_or(RequestKind::Http, |v| v.kind);
+        // Only a request hit has a request to name its kind; a folder's path would not find one.
+        let kind = match hit.item {
+            SearchItem::Request => (self.workspace.read(cx))
+                .request(&self.root, &hit.path, cx)
+                .map_or(RequestKind::Http, |v| v.kind),
+            _ => RequestKind::Http,
+        };
         let what = hit_what(hit, kind);
         let label = format!("{what}: {}", hit.snippet);
         let text = StyledText::new(hit.snippet.clone()).with_highlights([(
@@ -480,30 +485,51 @@ impl Render for SearchForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let hits = self.results.hits.clone();
-        // Flat children: a header where the request changes, then its rows. `at` is the
+        // Flat children: a header where the file changes, then its rows. `at` is the
         // selected row's child index and `header` its group header's when it is the group's
         // first hit.
         let mut rows: Vec<AnyElement> = Vec::new();
-        let (mut group, mut at, mut last) = (0usize, 0usize, None::<&ItemPath>);
+        let (mut group, mut at, mut last) = (0usize, 0usize, None::<(SearchItem, &ItemPath)>);
         let mut header = None::<usize>;
         for (ix, hit) in hits.iter().enumerate() {
-            let first = last != Some(&hit.path);
+            let first = last != Some((hit.item, &hit.path));
             if first {
-                last = Some(&hit.path);
+                last = Some((hit.item, &hit.path));
                 if ix == self.selected {
                     header = Some(rows.len());
                 }
+                // A group is named for its file; the collection's needs no path beside its name.
+                let path = hit.path.as_str().to_owned();
+                let (aria, name, shown_path) = match hit.item {
+                    SearchItem::Folder => (
+                        format!("{path}/folder.yml"),
+                        hit.request_name.clone(),
+                        Some(path),
+                    ),
+                    SearchItem::Collection => (
+                        "opencollection.yml".to_owned(),
+                        "Collection settings".to_owned(),
+                        None,
+                    ),
+                    _ => (path.clone(), hit.request_name.clone(), Some(path)),
+                };
                 rows.push(
                     h_flex()
                         .id(("search-group", group))
                         .test_support()
-                        .aria_label(hit.path.as_str().to_owned())
+                        .aria_label(aria)
                         .gap(style::SPACE_2)
                         .px(style::SPACE_3)
                         .pt(style::SPACE_2)
                         .font_weight(FontWeight::MEDIUM)
-                        .child(hit.request_name.clone())
-                        .child(div().text_color(muted).child(hit.path.as_str().to_owned()))
+                        .child(
+                            div()
+                                .id(("search-group-name", group))
+                                .test_support()
+                                .aria_label(name.clone())
+                                .child(name),
+                        )
+                        .children(shown_path.map(|p| div().text_color(muted).child(p)))
                         .into_any_element(),
                 );
                 group += 1;

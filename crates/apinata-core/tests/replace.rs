@@ -2,7 +2,9 @@
 //! handling.
 
 use crate::common::write_tree;
-use apinata_core::{Collection, ReplaceScope, SearchField, SearchOptions};
+use apinata_core::{
+    Collection, ItemPath, ReplaceScope, ScriptPhase, SearchField, SearchItem, SearchOptions,
+};
 use std::fs;
 use tempfile::TempDir;
 
@@ -555,4 +557,209 @@ fn hits_on_header_and_form_field_names_are_found_and_replaced_one_by_one() {
         total >= 20 && repeated >= 2,
         "{total} hits, {repeated} repeats"
     );
+}
+
+const SCRIPTED_ROOT: &str = "opencollection: 1.0.0\ninfo:\n  name: Shop\nrequest:\n  scripts:\n    - type: tests\n      code: old_c()\n";
+const USERS: &str = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: old_f()\n";
+
+fn config_open(extra: &[(&str, &str)]) -> (TempDir, Collection) {
+    let mut all = vec![
+        ("opencollection.yml", SCRIPTED_ROOT),
+        ("users/folder.yml", USERS),
+    ];
+    all.extend_from_slice(extra);
+    let dir = write_tree(&all);
+    let c = Collection::open(dir.path()).expect("opens");
+    (dir, c)
+}
+
+fn users() -> ItemPath {
+    ItemPath::new("users").unwrap()
+}
+
+fn paths(r: &apinata_core::ReplaceReport) -> Vec<&str> {
+    r.changed_paths.iter().map(|p| p.as_str()).collect()
+}
+
+#[test]
+fn replace_all_rewrites_folder_and_collection_scripts_in_walk_order() {
+    let (d, mut c) = config_open(&[("a.yml", &request("a", "https://x.test/old", ""))]);
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(
+        paths(&r),
+        ["opencollection.yml", "users/folder.yml", "a.yml"]
+    );
+    assert_eq!((r.replaced, r.files_changed), (3, 3));
+    assert!(r.scripts_changed);
+    assert!(disk(&d, "opencollection.yml").contains("new_c()"));
+    assert!(disk(&d, "users/folder.yml").contains("new_f()"));
+    assert_eq!(c.file().script(ScriptPhase::Tests), "new_c()");
+    let folder = c.folder(&users()).unwrap().file().unwrap();
+    assert_eq!(folder.script(ScriptPhase::PreRequest), "new_f()");
+    assert!(!folder.is_dirty() && !c.file().is_dirty());
+    assert!(c.search("old").hits.is_empty());
+}
+
+#[test]
+fn a_config_script_replace_is_summarised_as_a_script_change() {
+    let (_d, mut c) = config_open(&[]);
+    let r = c
+        .replace("old_f", "new_f", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(paths(&r), ["users/folder.yml"]);
+    assert_eq!(
+        r.summary(),
+        "Replaced 1 in 1 file; scripts changed, they will ask for trust again"
+    );
+}
+
+#[test]
+fn a_folder_hit_replaces_only_that_folder() {
+    let admin = "info:\n  name: Admin\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: old_a()\n";
+    let (d, mut c) = config_open(&[("users/admin/folder.yml", admin)]);
+    let (root_before, users_before) =
+        (disk(&d, "opencollection.yml"), disk(&d, "users/folder.yml"));
+    let hit = c
+        .search("old")
+        .hits
+        .into_iter()
+        .find(|h| h.item == SearchItem::Folder && h.path.as_str() == "users/admin")
+        .unwrap();
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::hit(hit))
+        .unwrap();
+    assert_eq!(paths(&r), ["users/admin/folder.yml"]);
+    assert_eq!(r.replaced, 1);
+    assert!(disk(&d, "users/admin/folder.yml").contains("new_a()"));
+    assert_eq!(disk(&d, "opencollection.yml"), root_before);
+    assert_eq!(disk(&d, "users/folder.yml"), users_before);
+}
+
+#[test]
+fn a_collection_hit_replaces_only_the_collection_file() {
+    let (d, mut c) = config_open(&[]);
+    let users_before = disk(&d, "users/folder.yml");
+    let hit = c.search("old").hits.remove(0);
+    assert_eq!(hit.item, SearchItem::Collection);
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::hit(hit))
+        .unwrap();
+    assert_eq!(paths(&r), ["opencollection.yml"]);
+    assert_eq!(disk(&d, "users/folder.yml"), users_before);
+}
+
+#[test]
+fn a_stale_folder_hit_replaces_nothing() {
+    // The hit names the pre-request script; once that no longer matches, the tests script,
+    // which still does, must stay untouched.
+    let admin = "info:\n  name: Admin\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: old_p()\n    - type: tests\n      code: old_t()\n";
+    let (d, mut c) = config_open(&[("users/admin/folder.yml", admin)]);
+    let hit = c
+        .search("old")
+        .hits
+        .into_iter()
+        .find(|h| h.path.as_str() == "users/admin" && h.key.as_deref() == Some("pre-request"))
+        .unwrap();
+    c.replace("old_p", "new_p", &lit(), ReplaceScope::all())
+        .unwrap();
+    let before = disk(&d, "users/admin/folder.yml");
+    let r = c
+        .replace("old", "x", &lit(), ReplaceScope::hit(hit))
+        .unwrap();
+    assert_eq!(r.replaced, 0);
+    assert_eq!(disk(&d, "users/admin/folder.yml"), before);
+    assert!(before.contains("old_t()"), "{before}");
+}
+
+#[test]
+fn dirty_folder_and_collection_files_are_skipped_and_named() {
+    let (d, mut c) = config_open(&[]);
+    let (root_before, users_before) =
+        (disk(&d, "opencollection.yml"), disk(&d, "users/folder.yml"));
+    c.folder_file_mut(&users()).unwrap().set_docs("edited");
+    c.file_mut().set_docs("edited");
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(r.skipped_unsaved, ["Shop", "Users"]);
+    assert_eq!(r.files_changed, 0);
+    assert_eq!(disk(&d, "opencollection.yml"), root_before);
+    assert_eq!(disk(&d, "users/folder.yml"), users_before);
+    let folder = c.folder(&users()).unwrap().file().unwrap();
+    assert!(folder.is_dirty());
+    assert_eq!(folder.script(ScriptPhase::PreRequest), "old_f()");
+}
+
+#[test]
+fn no_folder_yml_is_ever_created() {
+    let (d, mut c) = open(&[("bare/r.yml", &request("r", "https://x.test/old", ""))]);
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(paths(&r), ["bare/r.yml"]);
+    assert!(!d.path().join("bare/folder.yml").exists());
+    // A stub from `folder_file_mut` is an unsaved draft: searched, then skipped as dirty.
+    let bare = ItemPath::new("bare").unwrap();
+    c.folder_file_mut(&bare)
+        .unwrap()
+        .set_script(ScriptPhase::PreRequest, "old_s()");
+    let hit = c.search("old_s").hits.remove(0);
+    assert_eq!((hit.item, hit.path.as_str()), (SearchItem::Folder, "bare"));
+    let r = c
+        .replace("old_s", "new_s", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(r.skipped_unsaved, ["bare"]);
+    assert!(!d.path().join("bare/folder.yml").exists());
+}
+
+#[test]
+fn a_save_conflict_reverts_the_folder_to_the_disk() {
+    let (d, mut c) = config_open(&[]);
+    let theirs = "info:\n  name: Users\n  type: folder\nrequest:\n  scripts:\n    - type: before-request\n      code: theirs_old()\n";
+    fs::write(d.path().join("users/folder.yml"), theirs).unwrap();
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert_eq!(r.failed[0].0, "Users");
+    assert!(r.failed[0].1.contains("changed on disk"), "{r:?}");
+    assert_eq!(paths(&r), ["opencollection.yml"]);
+    assert_eq!(disk(&d, "users/folder.yml"), theirs);
+    let folder = c.folder(&users()).unwrap().file().unwrap();
+    assert!(!folder.is_dirty());
+    assert_eq!(folder.script(ScriptPhase::PreRequest), "theirs_old()");
+}
+
+#[test]
+fn a_root_file_broken_on_disk_keeps_the_loaded_script_and_reports_the_load_error() {
+    let (d, mut c) = config_open(&[]);
+    fs::write(d.path().join("opencollection.yml"), "opencollection: [\n").unwrap();
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert_eq!(r.failed[0].0, "Shop");
+    assert_eq!(paths(&r), ["users/folder.yml"]);
+    assert!(!c.file().is_dirty());
+    assert_eq!(c.file().script(ScriptPhase::Tests), "old_c()");
+    assert!(
+        c.load_errors()
+            .iter()
+            .any(|e| e.path().ends_with("opencollection.yml")),
+        "{:?}",
+        c.load_errors()
+    );
+}
+
+#[test]
+fn emptying_a_folder_script_removes_its_entry() {
+    let (d, mut c) = config_open(&[]);
+    c.replace("old_f()", "", &lit(), ReplaceScope::all())
+        .unwrap();
+    let text = disk(&d, "users/folder.yml");
+    assert!(!text.contains("before-request"), "{text}");
+    let folder = c.folder(&users()).unwrap().file().unwrap();
+    assert_eq!(folder.script(ScriptPhase::PreRequest), "");
 }
