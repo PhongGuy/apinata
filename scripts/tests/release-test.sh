@@ -463,7 +463,7 @@ test_release_notes_say_per_package_how_it_updates() {
   line=$(grep -F -- '- **Desktop app' <<<"$updates")
   [[ $line == *AppImage* ]] || fail "app update line"
   line=$(grep -F -- '- **Command line:**' <<<"$updates")
-  [[ $line == *'apinata self-update'* ]] || fail "CLI update line"
+  [[ $line == *'apinata update'* ]] || fail "CLI update line"
   grep -q 'keychain' <<<"$updates" || fail "keychain note"
 }
 

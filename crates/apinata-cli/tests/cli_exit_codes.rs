@@ -1,6 +1,6 @@
 //! The exit-code convention, one test per command and code:
 //! 0 success; 1 a result the user asked to judge failed; 2 a request or transport failure;
-//! 3 a usage, input or setup error. `self-update --check` keeps 2 for "update available"
+//! 3 a usage, input or setup error. `update --check` keeps 2 for "update available"
 //! (pinned in cli_self_update) and `mock` Ctrl+C exits 0 (pinned in cli_mock).
 
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! `apinata self-update` against a local server; installs act on a temporary copy only.
+//! `apinata update` against a local server; installs act on a temporary copy only.
 #![cfg(unix)]
 // The helpers serve only the debug-gated tests below.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -80,9 +80,14 @@ fn install() -> (tempfile::TempDir, PathBuf) {
     (dir, exe)
 }
 
-fn self_update(s: &MockServer, trusted: &Key, exe: &Path) -> assert_cmd::Command {
+fn update(s: &MockServer, trusted: &Key, exe: &Path) -> assert_cmd::Command {
+    update_as("update", s, trusted, exe)
+}
+
+/// `subcommand` is `update` or its hidden alias `self-update`.
+fn update_as(subcommand: &str, s: &MockServer, trusted: &Key, exe: &Path) -> assert_cmd::Command {
     let mut c = apinata();
-    c.arg("self-update")
+    c.arg(subcommand)
         .env(
             "APINATA_UPDATE_MANIFEST_URL",
             format!("{}/latest.json", s.uri()),
@@ -112,7 +117,7 @@ async fn unconfigured_builds_say_so_and_make_no_request() {
         .mount(&s)
         .await;
     apinata()
-        .arg("self-update")
+        .arg("update")
         .env(
             "APINATA_UPDATE_MANIFEST_URL",
             format!("{}/latest.json", s.uri()),
@@ -131,7 +136,7 @@ async fn unconfigured_builds_say_so_and_make_no_request() {
 async fn check_reports_an_available_update_with_exit_2() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     release(&s, &k, "99.0.0").await;
-    self_update(&s, &k, &exe)
+    update(&s, &k, &exe)
         .arg("--check")
         .assert()
         .code(2)
@@ -147,7 +152,7 @@ async fn check_reports_an_available_update_with_exit_2() {
 async fn the_running_version_is_up_to_date() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     release(&s, &k, env!("CARGO_PKG_VERSION")).await;
-    self_update(&s, &k, &exe)
+    update(&s, &k, &exe)
         .assert()
         .code(0)
         .stdout(contains("is up to date"));
@@ -159,7 +164,7 @@ async fn the_running_version_is_up_to_date() {
 async fn yes_installs_into_the_standalone_copy() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     release(&s, &k, "99.0.0").await;
-    self_update(&s, &k, &exe)
+    update(&s, &k, &exe)
         .arg("--yes")
         .assert()
         .code(0)
@@ -177,7 +182,7 @@ async fn yes_installs_into_the_standalone_copy() {
 async fn a_declined_prompt_installs_nothing() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     release(&s, &k, "99.0.0").await;
-    self_update(&s, &k, &exe)
+    update(&s, &k, &exe)
         .write_stdin("n\n")
         .assert()
         .code(0)
@@ -194,7 +199,7 @@ async fn a_copy_shipped_with_the_app_is_never_replaced() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     std::fs::write(exe.with_file_name("apinata-app"), b"app").unwrap();
     release(&s, &k, "99.0.0").await;
-    self_update(&s, &k, &exe)
+    update(&s, &k, &exe)
         .arg("--yes")
         .assert()
         .code(0)
@@ -211,7 +216,7 @@ async fn check_on_a_copy_shipped_with_the_app_says_how_to_update() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     std::fs::write(exe.with_file_name("apinata-app"), b"app").unwrap();
     release(&s, &k, "99.0.0").await;
-    self_update(&s, &k, &exe)
+    update(&s, &k, &exe)
         .arg("--check")
         .assert()
         .code(0)
@@ -224,10 +229,59 @@ async fn check_on_a_copy_shipped_with_the_app_says_how_to_update() {
 // The update test seams exist only in debug builds.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_self_update_alias_refuses_an_app_copy_exactly_like_update() {
+    let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
+    std::fs::write(exe.with_file_name("apinata-app"), b"app").unwrap();
+    release(&s, &k, "99.0.0").await;
+    let new = update_as("update", &s, &k, &exe)
+        .arg("--yes")
+        .output()
+        .unwrap();
+    let old = update_as("self-update", &s, &k, &exe)
+        .arg("--yes")
+        .output()
+        .unwrap();
+    assert_eq!(old.status.code(), Some(0));
+    assert!(
+        printed(&old).contains("update the app instead"),
+        "{}",
+        printed(&old)
+    );
+    assert_eq!(
+        (old.status.code(), printed(&old), old.stderr),
+        (new.status.code(), printed(&new), new.stderr)
+    );
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+}
+
+#[test]
+fn update_has_its_own_help() {
+    apinata()
+        .args(["update", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("Usage: apinata update"))
+        .stdout(contains("--check"));
+}
+
+#[test]
+fn top_level_help_lists_update_and_hides_self_update() {
+    let out = apinata().arg("--help").output().unwrap();
+    let help = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        help.lines().any(|l| l.trim_start().starts_with("update ")),
+        "{help}"
+    );
+    assert!(!help.contains("self-update"), "{help}");
+}
+
+// The update test seams exist only in debug builds.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_release_signed_by_another_key_is_an_error() {
     let (s, signer, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     release(&s, &signer, "99.0.0").await;
-    self_update(&s, &Key::generate(), &exe)
+    update(&s, &Key::generate(), &exe)
         .arg("--yes")
         .assert()
         .code(3)
@@ -304,7 +358,7 @@ async fn check_lists_the_notes_of_every_newer_release() {
         ResponseTemplate::new(200).set_body_bytes(notes.clone()),
     )
     .await;
-    let out = self_update(&s, &k, &exe).arg("--check").output().unwrap();
+    let out = update(&s, &k, &exe).arg("--check").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     insta::assert_snapshot!(printed(&out), @r#"
     Apinata 99.0.0 is available (this is <current>).
@@ -331,7 +385,7 @@ async fn check_lists_the_notes_of_every_newer_release() {
 async fn check_says_when_the_notes_could_not_be_loaded() {
     let (s, k, (_d, exe)) = (MockServer::start().await, Key::generate(), install());
     release_with_notes(&s, &k, &notes_json(), ResponseTemplate::new(404)).await;
-    let out = self_update(&s, &k, &exe).arg("--check").output().unwrap();
+    let out = update(&s, &k, &exe).arg("--check").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     insta::assert_snapshot!(printed(&out), @r#"
     Apinata 99.0.0 is available (this is <current>).
@@ -353,7 +407,7 @@ async fn check_prints_json_with_the_notes_or_the_reason() {
         ResponseTemplate::new(200).set_body_bytes(notes.clone()),
     )
     .await;
-    let out = (self_update(&s, &k, &exe).args(["--check", "--format", "json"]))
+    let out = (update(&s, &k, &exe).args(["--check", "--format", "json"]))
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -416,7 +470,7 @@ async fn check_prints_json_with_the_notes_or_the_reason() {
 
     let (s, k) = (MockServer::start().await, Key::generate());
     release_with_notes(&s, &k, &notes, ResponseTemplate::new(404)).await;
-    let out = (self_update(&s, &k, &exe).args(["--check", "--format", "json"]))
+    let out = (update(&s, &k, &exe).args(["--check", "--format", "json"]))
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -434,7 +488,7 @@ async fn check_prints_json_with_the_notes_or_the_reason() {
 #[test]
 fn format_needs_check() {
     apinata()
-        .args(["self-update", "--format", "json"])
+        .args(["update", "--format", "json"])
         .assert()
         .code(3);
 }

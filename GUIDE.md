@@ -546,7 +546,7 @@ collection that does not open, an address that cannot be bound and an output
 file that cannot be written. A failed write to standard output (a full disk,
 `/dev/full`) also exits 3, with one `error:` line on stderr; a closed pipe, as
 with `| head`, is not an error and exits 0 quietly. The one exception is
-`self-update --check`, which exits 2 when an update is available. A dash means
+`update --check`, which exits 2 when an update is available. A dash means
 the command never exits with that code.
 
 | Command | 0 | 1 | 2 | 3 |
@@ -577,7 +577,7 @@ the command never exits with that code.
 | `mock` | stopped with Ctrl+C | - | - | the server could not start: usage error, collection does not open, address refused or cannot be bound |
 | `capture` | stopped with Ctrl+C and the HAR file written | - | - | usage or setup error: an address refused or busy, `--out` exists without `--force`, a bad `--upstream`, or the HAR file could not be written |
 | `mcp` | the client disconnected | - | the stdio transport failed | the server could not start: no collection to serve, a bad option or a setup failure |
-| `self-update` | up to date, installed, declined or not replaceable | - | `--check` found an update | an error |
+| `update` | up to date, installed, declined or not replaceable | - | `--check` found an update | an error |
 | `completions` | script printed | - | - | usage error, such as an unknown shell |
 
 One more code exists. `130` is a `git clone`, `git branches --fetch`,
@@ -2564,9 +2564,11 @@ apinata trust scripts --collection ./my-api
 ## Updates
 
 ```sh
-apinata self-update --check
-apinata self-update
+apinata update --check
+apinata update
 ```
+
+`apinata self-update` is the older name and still works the same way.
 
 `--check` only reports, and exits 2 when an update is available (see the [exit codes](#exit-codes)). It lists
 what changed in every release newer than yours, newest first, grouped into new

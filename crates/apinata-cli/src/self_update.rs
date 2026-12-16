@@ -1,4 +1,4 @@
-//! `apinata self-update`: check the signed release manifest and replace a standalone binary.
+//! `apinata update`: check the signed release manifest and replace a standalone binary.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
