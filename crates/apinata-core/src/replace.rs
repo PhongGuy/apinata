@@ -1,12 +1,15 @@
-//! Replacing text across a collection's requests, through the same edit setters the editor
-//! uses so unchanged bytes stay byte-identical.
+//! Replacing text across a collection's requests and its folder and collection scripts,
+//! through the same edit setters the editor uses so unchanged bytes stay byte-identical.
 
-use crate::collection::{Collection, Folder, Sibling};
+use crate::collection::{Collection, FOLDER_FILE, ROOT_FILE};
 use crate::edit::{BodySpec, KeyValue, MultipartValue, Param, ParamKind};
 use crate::item_path::ItemPath;
 use crate::request::RequestFile;
 use crate::script::ScriptPhase;
-use crate::search::{Matcher, SearchError, SearchField, SearchHit, SearchOptions};
+use crate::search::{
+    CONFIG_PHASES, Matcher, SearchError, SearchField, SearchHit, SearchItem, SearchOptions,
+    walk_order,
+};
 use std::collections::HashMap;
 
 const PHASES: [ScriptPhase; 5] = [
@@ -23,7 +26,7 @@ const PHASES: [ScriptPhase; 5] = [
 pub enum ReplaceScope {
     /// Every match in every searched field.
     All,
-    /// Only the first match in the field the hit describes: its request, field and key.
+    /// Only the first match in the field the hit describes: its item, field and key.
     Hit(SearchHit),
 }
 
@@ -46,13 +49,14 @@ impl ReplaceScope {
 pub struct ReplaceReport {
     /// Matches replaced, in files that were saved.
     pub replaced: usize,
-    /// Request files rewritten.
+    /// Files rewritten: requests, folder.yml and opencollection.yml.
     pub files_changed: usize,
-    /// Paths of the rewritten requests, in tree order; skipped and failed requests are absent.
+    /// Item paths of the rewritten files in walk order (a folder's as `<folder>/folder.yml`,
+    /// the collection's as `opencollection.yml`); skipped and failed ones are absent.
     pub changed_paths: Vec<ItemPath>,
-    /// Names of requests with matches that were left alone because they hold unsaved edits.
+    /// Names of items with matches that were left alone because they hold unsaved edits.
     pub skipped_unsaved: Vec<String>,
-    /// Requests that could not be edited or saved, with the reason; each is left as on disk.
+    /// Items that could not be edited or saved, with the reason; each is left as on disk.
     pub failed: Vec<(String, String)>,
     /// A script changed, so its new hash asks for trust again.
     pub scripts_changed: bool,
@@ -87,7 +91,8 @@ impl ReplaceReport {
 }
 
 /// The searched fields of one request, copied out so they can be edited and written back.
-/// It mirrors the field walk in `search.rs`, which must cover exactly the same fields.
+/// It mirrors the request walk in `search.rs`, which must cover exactly the same fields; the
+/// config script walk there is mirrored by [`Collection::replace_config`].
 struct Model {
     name: String,
     url: String,
@@ -121,7 +126,18 @@ struct Editor<'a> {
     seen: HashMap<(SearchField, Option<String>), usize>,
 }
 
-impl Editor<'_> {
+impl<'a> Editor<'a> {
+    fn new(matcher: &'a Matcher, replacement: &'a str, target: Option<&'a SearchHit>) -> Self {
+        Editor {
+            matcher,
+            replacement,
+            target,
+            count: 0,
+            done: false,
+            seen: HashMap::new(),
+        }
+    }
+
     fn apply(&mut self, field: SearchField, key: Option<&str>, text: &mut String) -> bool {
         let slot = self
             .seen
@@ -256,23 +272,13 @@ impl Model {
     }
 }
 
-/// Request paths in tree order, folders before requests as the sidebar lists them.
-fn request_paths(c: &Collection, folder: &Folder, out: &mut Vec<ItemPath>) {
-    for item in folder.siblings() {
-        match item {
-            Sibling::Folder(f) => request_paths(c, f, out),
-            Sibling::Request(r) => out.extend(c.item_path(r.path())),
-            _ => {}
-        }
-    }
-}
-
 impl Collection {
     /// Replace `query` with `replacement` in the fields [`search_with`](Self::search_with)
-    /// covers, saving each changed request through its edit setters so the rest of its bytes
-    /// stay as they were. In regex mode `$1`..`$99`, `${n}`, `$&` and `$$` expand in the
-    /// replacement. Requests with unsaved edits are skipped and named; a request that cannot
-    /// be edited or saved is reloaded from disk and reported in `failed`. Fails only for an
+    /// covers, request fields and folder and collection scripts alike, saving each changed
+    /// file through its edit setters so the rest of its bytes stay as they were. In regex mode
+    /// `$1`..`$99`, `${n}`, `$&` and `$$` expand in the replacement. Files with unsaved edits
+    /// are skipped and named; one that cannot be edited or saved is reloaded from disk and
+    /// reported in `failed`. Fails only for an
     /// invalid pattern, before anything changes. A URL replace rewrites an existing `params`
     /// block only when it changed the params the URL implies, and never adds one.
     pub fn replace(
@@ -291,59 +297,136 @@ impl Collection {
             ReplaceScope::Hit(h) => Some(h),
             _ => None,
         };
-        let mut paths = Vec::new();
-        request_paths(self, self.tree(), &mut paths);
-        for path in paths {
-            if target.is_some_and(|t| t.path != path) {
+        for (item, path) in walk_order(self) {
+            if target.is_some_and(|t| t.item != item || t.path != path) {
                 continue;
             }
-            let Some(request) = self.request_mut(&path) else {
-                continue;
-            };
-            let mut model = Model::of(request);
-            let mut editor = Editor {
-                matcher: &matcher,
-                replacement,
-                target,
-                count: 0,
-                done: false,
-                seen: HashMap::new(),
-            };
-            let touched = editor.model(&mut model);
-            if editor.count == 0 {
-                continue;
-            }
-            let name = request.name().to_owned();
-            if request.is_dirty() {
-                report.skipped_unsaved.push(name);
-                continue;
-            }
-            let outcome = model
-                .write(request, &touched)
-                .map_err(|e| e.to_string())
-                .and_then(|()| request.save().map_err(|e| e.to_string()));
-            match outcome {
-                Ok(()) => {
-                    report.replaced += editor.count;
-                    report.files_changed += 1;
-                    report.changed_paths.push(path);
-                    report.scripts_changed |= !touched.scripts.is_empty();
-                }
-                Err(reason) => {
-                    // Drop the half-edited model by reading the file back.
-                    let reason = match RequestFile::load(request.path()) {
-                        Ok(fresh) => {
-                            *request = fresh;
-                            reason
-                        }
-                        Err(e) => format!(
-                            "{reason}; reloading it also failed ({e}), so memory may still hold the edit"
-                        ),
-                    };
-                    report.failed.push((name, reason));
+            let mut editor = Editor::new(&matcher, replacement, target);
+            match item {
+                SearchItem::Request => self.replace_request(&path, &mut editor, &mut report),
+                SearchItem::Folder | SearchItem::Collection => {
+                    self.replace_config(item, &path, &mut editor, &mut report)
                 }
             }
         }
         Ok(report)
+    }
+
+    /// Replace in one request's fields, saving it through its setters.
+    fn replace_request(
+        &mut self,
+        path: &ItemPath,
+        editor: &mut Editor<'_>,
+        report: &mut ReplaceReport,
+    ) {
+        let Some(request) = self.request_mut(path) else {
+            return;
+        };
+        let mut model = Model::of(request);
+        let touched = editor.model(&mut model);
+        if editor.count == 0 {
+            return;
+        }
+        let name = request.name().to_owned();
+        if request.is_dirty() {
+            report.skipped_unsaved.push(name);
+            return;
+        }
+        let outcome = model
+            .write(request, &touched)
+            .map_err(|e| e.to_string())
+            .and_then(|()| request.save().map_err(|e| e.to_string()));
+        match outcome {
+            Ok(()) => {
+                report.replaced += editor.count;
+                report.files_changed += 1;
+                report.changed_paths.push(path.clone());
+                report.scripts_changed |= !touched.scripts.is_empty();
+            }
+            Err(reason) => {
+                // Drop the half-edited model by reading the file back.
+                let reason = match RequestFile::load(request.path()) {
+                    Ok(fresh) => {
+                        *request = fresh;
+                        reason
+                    }
+                    Err(e) => format!(
+                        "{reason}; reloading it also failed ({e}), so memory may still hold the edit"
+                    ),
+                };
+                report.failed.push((name, reason));
+            }
+        }
+    }
+
+    /// Replace in the scripts of a folder's `folder.yml` or of `opencollection.yml`. A folder
+    /// without a loaded file is passed over, so no `folder.yml` is ever created.
+    fn replace_config(
+        &mut self,
+        item: SearchItem,
+        path: &ItemPath,
+        editor: &mut Editor<'_>,
+        report: &mut ReplaceReport,
+    ) {
+        // Copy the scripts out under a shared borrow; the file is borrowed mutably only once
+        // there is something to write.
+        let (name, mut scripts, dirty) = if item == SearchItem::Collection {
+            let file = self.file();
+            let scripts = CONFIG_PHASES.map(|p| (p, file.script(p)));
+            (self.name().to_owned(), scripts, file.is_dirty())
+        } else {
+            let Some((folder, file)) = self.folder(path).and_then(|f| Some((f, f.file()?))) else {
+                return;
+            };
+            let scripts = CONFIG_PHASES.map(|p| (p, file.script(p)));
+            (folder.name().to_owned(), scripts, file.is_dirty())
+        };
+        let mut changed = Vec::new();
+        for (phase, code) in &mut scripts {
+            if editor.apply(SearchField::Script, Some(phase.as_str()), code) {
+                changed.push(*phase);
+            }
+        }
+        if editor.count == 0 {
+            return;
+        }
+        if dirty {
+            report.skipped_unsaved.push(name);
+            return;
+        }
+        let edits = scripts.into_iter().filter(|(p, _)| changed.contains(p));
+        let (file_path, saved, shown) = if item == SearchItem::Collection {
+            let file = self.file_mut();
+            edits.for_each(|(phase, code)| file.set_script(phase, code));
+            (
+                file.path().to_owned(),
+                file.save(),
+                ItemPath::new(ROOT_FILE),
+            )
+        } else {
+            let Some(file) = self.folder_file_mut(path) else {
+                return;
+            };
+            edits.for_each(|(phase, code)| file.set_script(phase, code));
+            (file.path().to_owned(), file.save(), path.join(FOLDER_FILE))
+        };
+        match saved {
+            Ok(()) => {
+                report.replaced += editor.count;
+                report.files_changed += 1;
+                report.changed_paths.extend(shown);
+                report.scripts_changed = true;
+            }
+            Err(e) => {
+                // Drop the unsaved edit by settling the file against the disk again.
+                let reason = match self.revert(&file_path) {
+                    Ok(()) => e.to_string(),
+                    Err(err) => format!(
+                        "{e}; reloading it also failed ({err}), so memory may still hold the edit"
+                    ),
+                };
+                report.failed.push((name, reason));
+            }
+        }
     }
 }
