@@ -107,6 +107,7 @@ mod cli_network_proxy;
 mod cli_oauth1;
 mod cli_oauth2;
 mod cli_oauth2_tokens;
+mod cli_open;
 mod cli_output_errors;
 mod cli_output_large;
 mod cli_outside_files;

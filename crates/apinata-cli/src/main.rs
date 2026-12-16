@@ -37,6 +37,7 @@ mod network;
 mod network_notice;
 mod network_secrets;
 mod oauth2_cmd;
+mod open_cmd;
 mod proxy_cmd;
 mod query_notice;
 mod renames_cmd;
@@ -55,6 +56,7 @@ mod watch;
 mod ws_cmd;
 mod ws_out;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -86,7 +88,9 @@ pub(crate) fn plural(n: usize, noun: &str) -> String {
     name = "apinata",
     version,
     about,
-    after_help = "Licences of the bundled Rust crates: THIRD-PARTY-CRATES.md, shipped with each release."
+    after_help = "`apinata <FOLDER>` opens a collection folder in the desktop app, like `apinata open \
+        <FOLDER>`; for a folder named like a command, write `apinata ./run`.\n\n\
+        Licences of the bundled Rust crates: THIRD-PARTY-CRATES.md, shipped with each release."
 )]
 struct Cli {
     /// Hide notices that are not errors, such as a changed-network-settings warning.
@@ -308,6 +312,25 @@ enum Command {
         3  usage or local error, such as --no-keychain with sign-in or sign-out, or a team file or keychain failure\n  \
         130  sign-in stopped with Ctrl+C")]
     Team(team_cmd::TeamArgs),
+    /// Open a collection folder in the desktop app; `apinata <FOLDER>` does the same.
+    #[command(
+        after_help = "A folder named like a command opens with `apinata ./run` or \
+        `apinata open run`.\n\n\
+        Exit codes:\n  \
+        0  the app was started\n  \
+        3  the path is missing or not a folder, no display, the app was not found, \
+        or it could not be started"
+    )]
+    Open(OpenArgs),
+    // A first word that is no subcommand: a folder to open, or a typo.
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
+}
+
+#[derive(clap::Args)]
+struct OpenArgs {
+    /// The collection folder to open.
+    path: OsString,
 }
 
 #[derive(clap::Args)]
@@ -1921,6 +1944,8 @@ fn main() -> ExitCode {
         Command::Network(args) => return hosts_cmd::run(&args),
         Command::Oauth2(args) => return oauth2_cmd::run(&args),
         Command::Team(args) => return team_cmd::run(&args),
+        Command::Open(args) => return open_cmd::run_open(&args.path),
+        Command::External(words) => return open_cmd::run_external(&words),
     };
     // Fold `--collection` into the positional so the rest of the run sees one path.
     match collection_arg::require(

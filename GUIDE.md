@@ -20,6 +20,7 @@ and a quick start, see the [README](README.md).
   - [Replace](#replace)
 - [Command line](#command-line)
   - [Exit codes](#exit-codes)
+  - [Opening the desktop app](#opening-the-desktop-app)
   - [Shell completions](#shell-completions)
   - [Running requests](#running-requests)
   - [Load testing](#load-testing)
@@ -579,6 +580,7 @@ the command never exits with that code.
 | `mcp` | the client disconnected | - | the stdio transport failed | the server could not start: no collection to serve, a bad option or a setup failure |
 | `update` | up to date, installed, declined or not replaceable | - | `--check` found an update | an error |
 | `completions` | script printed | - | - | usage error, such as an unknown shell |
+| `open` | the app was started | - | - | the path is missing or not a folder, no display, the app was not found, or it could not be started |
 
 One more code exists. `130` is a `git clone`, `git branches --fetch`,
 `git pull` or `git push` stopped with Ctrl+C, a `team sign-in` stopped with
@@ -591,6 +593,21 @@ request exits 1 rather than 2, a request file that fails to load exits 1 while
 the rest of the test still runs (3 only when nothing at all loaded), an
 unconfirmed host exits 3 before anything is sent, a limit not met exits 1, and
 Ctrl+C prints the partial report and exits 130. See [Load testing](#load-testing).
+
+### Opening the desktop app
+
+`apinata <folder>` opens a collection folder in the desktop app and returns at
+once; `apinata open <folder>` does the same. The app is found next to
+`apinata` first (every package ships both), inside the AppImage or the macOS
+app bundle when `apinata` runs from one, and on `PATH` last, absolute entries
+only. Only folders open: a file or a missing path exits 3 and starts nothing.
+On Linux a Wayland or X11 display must be set. A folder named like a command
+opens with `apinata ./run` or `apinata open run`. A mistyped command, such as
+`apinata chekc`, suggests the nearest command instead.
+
+```sh
+apinata open ./my-api
+```
 
 ### Shell completions
 
