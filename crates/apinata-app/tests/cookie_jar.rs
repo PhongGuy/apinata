@@ -321,7 +321,7 @@ fn expiry_text_parses_local_minutes_and_rfc3339_and_rejects_the_past() {
     let local = jiff::civil::date(2030, 1, 2).at(3, 4, 0, 0);
     let expected = jiff::tz::TimeZone::system()
         .to_ambiguous_timestamp(local)
-        .later()
+        .earlier()
         .ok()
         .map(|at| SystemTime::try_from(at).unwrap());
     assert_eq!(parse_expires("2030-01-02 03:04", now), Ok(expected));
