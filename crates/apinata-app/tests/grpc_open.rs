@@ -103,3 +103,19 @@ fn an_item_with_only_an_http_phase_script_has_no_note(cx: &mut TestAppContext) {
     assert!(!scripted_runs_nothing(cx, "before-request"));
     assert!(!scripted_runs_nothing(cx, "after-response"));
 }
+
+#[gpui_kit::test]
+fn the_view_carries_both_call_hooks(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: start()\n    - type: grpc:after-call-end\n      code: end()\n",
+        grpc_item("H", "grpc://127.0.0.1:1", "")
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("h.yml", &text)]);
+    let model = open(cx, &col);
+    let scripts = snap(cx, &model).content.requests[&ip("h.yml")]
+        .scripts
+        .clone();
+    assert_eq!(scripts.before_call_start, "start()");
+    assert_eq!(scripts.after_call_end, "end()");
+    assert_eq!(scripts.tests, "");
+}

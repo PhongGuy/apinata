@@ -145,12 +145,14 @@ fn opening_a_header_hit_shows_the_headers_section(cx: &mut TestAppContext) {
 
 const MCP_SCRIPTS: &str = "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:9/mcp\"\nruntime:\n  scripts:\n    - type: mcp:before-connect\n      code: \"// \u{fc}\u{e9}\\nbc_marker()\"\n    - type: after-response\n      code: x()\n    - type: mcp:after-close\n      code: ac_marker()\n";
 const HTTP_SCRIPTS: &str = "info:\n  name: h\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://x/h\"\nruntime:\n  scripts:\n    - type: before-request\n      code: p()\n    - type: tests\n      code: \"t();\\ntests_marker()\"\n";
+const GRPC_SCRIPTS: &str = "info:\n  name: g\n  type: grpc\n  seq: 3\n\ngrpc:\n  url: \"grpc://127.0.0.1:1\"\n  method: /demo.Demo/Get\n  methodType: unary\n  auth: inherit\nruntime:\n  scripts:\n    - type: grpc:before-call-start\n      code: s()\n    - type: tests\n      code: \"t();\\ngt_marker()\"\n";
 
 fn script_collection() -> tempfile::TempDir {
     write_tree(&[
         ("opencollection.yml", ROOT),
         ("m.yml", MCP_SCRIPTS),
         ("h.yml", HTTP_SCRIPTS),
+        ("g.yml", GRPC_SCRIPTS),
     ])
 }
 
@@ -1124,4 +1126,19 @@ fn every_fixed_hit_label_fits_its_column(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn opening_a_grpc_tests_hit_shows_the_after_call_end_side(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let s = started(cx, &script_collection());
+    open_first_hit(cx, &s, "gt_marker");
+    assert_eq!(tab_names(cx, &s.ws), ["g.yml"]);
+    let e = active_editor(cx, &s);
+    assert_eq!(e.read_with(cx, |e, _| e.section()), Section::Script);
+    let grpc = e.read_with(cx, |e, _| e.grpc_script().clone());
+    let (shown, sel, value) = picked(cx, &grpc, ScriptPhase::Tests);
+    // The first load alone would show Before call start, which holds a script.
+    assert_eq!(shown, Some(ScriptPhase::AfterCallEnd));
+    assert_eq!(&value[sel], "gt_marker");
 }

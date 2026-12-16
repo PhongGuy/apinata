@@ -359,6 +359,8 @@ mod grpc_method_section;
 mod grpc_model;
 mod grpc_open;
 mod grpc_pick_undo;
+mod grpc_script_section;
+mod grpc_script_tab;
 mod grpc_tab;
 mod har_export;
 mod harness;
