@@ -2095,6 +2095,14 @@ nor its Open in browser copy runs scripts, so tables work but charts drawn by
 JavaScript do not; when the HTML holds a script, the tab says so. The
 visualization belongs to that one response and is not kept in history.
 
+Interface font and Editor font in Preferences' Appearance section pick the
+typeface of the app's text and of the code editors and response body from the
+fonts installed on your computer; type in the list to search it. A choice applies
+at once and stays across themes and light or dark mode, and its reset button goes
+back to the theme's font, Inter and JetBrains Mono in the built-in themes. A font
+that is no longer installed is kept as your choice, but the theme's font is drawn
+in its place and the row says "Not installed" until the font is back.
+
 Editor key map in Preferences sets the keys of the body, script and docs
 editors: Default, Vim, Emacs or Sublime. Vim has Normal and Insert modes, with
 the mode shown under the editor. Emacs moves with Ctrl+A, E, F, B, N and P and

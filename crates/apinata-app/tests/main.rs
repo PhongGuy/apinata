@@ -308,6 +308,7 @@ mod focus_modality;
 mod focus_not_filter;
 mod focus_redraw;
 mod focus_survives;
+mod font_choice;
 mod fonts;
 mod form_label_align;
 mod generate_code;
