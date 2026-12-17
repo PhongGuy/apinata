@@ -10,10 +10,8 @@ const MACROS: [&str; 3] = ["eprintln!(", "eprint!(", "dbg!("];
 
 // The files that may still print, with how many times: `report`'s own echo, and the modules
 // not moved onto it yet.
-const ALLOWED: [(&str, usize); 10] = [
+const ALLOWED: [(&str, usize); 8] = [
     ("applog.rs", 1),
-    ("draft_file.rs", 2),
-    ("draft_store.rs", 9),
     ("executor.rs", 1),
     ("main.rs", 3),
     ("persisted.rs", 1),
