@@ -153,6 +153,62 @@ fn drafts_restore_dirty_with_their_keys_after_the_saved_tabs(cx: &mut TestAppCon
     assert_eq!(toasts(cx, &s), 1, "one toast says the drafts were reopened");
 }
 
+// A draft of a session kind as an earlier run kept it, from the request's JSON.
+fn kept(root: &Path, ms: u64, json: &str) -> DraftFile {
+    let snap = DraftSnapshot::from_json(json).expect("a request snapshot");
+    let key = ip(&format!("untitled-{ms}000007.draft"));
+    draft_file::build(&key, root, &ItemPath::root(), &snap, false, &[]).expect("kept")
+}
+
+#[gpui_kit::test]
+fn grpc_mcp_and_socketio_drafts_restore_as_their_own_kind_with_their_fields(
+    cx: &mut TestAppContext,
+) {
+    use apinata_core::RequestKind;
+    let col = tree();
+    let root = col.path().to_path_buf();
+    let grpc = r#"{"info":{"name":"Rpc","type":"grpc"},"grpc":{"url":"grpc://127.0.0.1:9","method":"/demo.Demo/Get","metadata":[{"name":"x-trace","value":"1"}],"message":[{"title":"message 1","message":"{}"}],"auth":"inherit"}}"#;
+    let mcp = r#"{"info":{"name":"Tools","type":"mcp"},"mcp":{"transport":"stdio","command":"node","args":["server.js"],"env":[{"name":"K","value":"v"}]}}"#;
+    let sio = r#"{"info":{"name":"Chat","type":"socketio"},"socketio":{"url":"http://127.0.0.1:9","namespace":"/chat","auth":"inherit"}}"#;
+    let drafts = [
+        kept(&root, 1_760_600_000_001, grpc),
+        kept(&root, 1_760_600_000_002, mcp),
+        kept(&root, 1_760_600_000_003, sio),
+    ];
+    let s = restarted(
+        cx,
+        data_dir(&root, CollectionSession::default(), &drafts),
+        root.clone(),
+    );
+    let tabs = draft_tabs(cx, &s);
+    assert_eq!(tabs.len(), 3, "{tabs:?}");
+    let snap = ws_snap(cx, &s.ws, &s.root);
+    let view = |n: usize| &snap.content.requests[&tabs[n].0];
+    let seen: Vec<_> = (0..3)
+        .map(|n| (view(n).name.as_str(), view(n).kind, view(n).dirty))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Rpc", RequestKind::Grpc, true),
+            ("Tools", RequestKind::Mcp, true),
+            ("Chat", RequestKind::SocketIo, true),
+        ]
+    );
+    assert_eq!(view(0).url, "grpc://127.0.0.1:9");
+    assert_eq!(view(0).headers.len(), 1, "the metadata row");
+    assert_eq!(view(2).url, "http://127.0.0.1:9");
+    let held = |n: usize| view(n).snapshot.as_ref().expect("a snapshot").to_json();
+    for (n, text) in [
+        (0, "/demo.Demo/Get"),
+        (1, r#""command":"node""#),
+        (1, "server.js"),
+        (2, "/chat"),
+    ] {
+        assert!(held(n).contains(text), "{text}: {}", held(n));
+    }
+}
+
 #[test]
 fn the_reopened_toast_names_one_draft_and_counts_more() {
     use apinata_app::draft_store::reopened_message;
