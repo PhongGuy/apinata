@@ -31,6 +31,7 @@ hdrhistogram = { version = "7.6.0", default-features = false }
 socket2 = "0.6"
 thiserror = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+log = "0.4"
 similar = "2.7"
 regress = { version = "0.12", features = ["utf16"] }
 markdown = "=1.0.0"

@@ -7,6 +7,7 @@ pub mod about;
 pub mod actor;
 pub mod app;
 pub mod app_menu;
+pub mod applog;
 pub mod approval_prompt;
 pub mod approvals;
 pub mod assertions_section;
