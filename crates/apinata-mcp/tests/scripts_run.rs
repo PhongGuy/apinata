@@ -118,3 +118,28 @@ async fn a_run_files_a_host_approval_for_a_script_send_to_an_untrusted_host() {
     assert_eq!(pending[0].host, "api.example.com");
     assert_eq!(pending[0].request, "a.yml");
 }
+
+#[tokio::test]
+async fn a_skipped_result_says_what_skipped_it_and_others_say_nothing() {
+    const SKIP: &str = "bru.runner.skipRequest()";
+    const STOP: &str = "bru.runner.stopExecution()";
+    let s = mock(1).await;
+    let a = req("a", 1, &format!("{}/a", s.uri()), "before-request", SKIP);
+    let b = req("b", 2, &format!("{}/b", s.uri()), "after-response", STOP);
+    let c = req("c", 3, &format!("{}/c", s.uri()), "tests", A);
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &a),
+        ("b.yml", &b),
+        ("c.yml", &c),
+    ])
+    .await;
+    server.approve_scripts(&[SKIP, STOP, A]);
+    let result = server.ok("run_folder", json!({"path": ""})).await;
+    let rows = &result["results"];
+    assert_eq!(rows[0]["skipped_by"], "script", "{result}");
+    assert_eq!(rows[1]["outcome"], "passed", "{result}");
+    assert!(rows[1].get("skipped_by").is_none(), "{result}");
+    assert_eq!(rows[2]["outcome"], "skipped", "{result}");
+    assert_eq!(rows[2]["skipped_by"], "script_stop", "{result}");
+}

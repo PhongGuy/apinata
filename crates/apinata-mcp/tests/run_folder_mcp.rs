@@ -557,3 +557,16 @@ async fn skip_scripts_lists_an_mcp_calls_tests_script_as_skipped() {
     assert_eq!(row["tests"][0]["message"], "scripts are off", "{row}");
     assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
 }
+
+#[tokio::test]
+async fn a_before_connect_skip_says_a_script_skipped_the_row() {
+    const SKIP: &str = "bru.runner.skipRequest()";
+    let s = mcp_server(McpScript::default()).await;
+    let m = mcp_item("m", 1, &s.url, "", &[SUM], &before_connect(SKIP));
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    server.approve_scripts(&[SKIP]);
+    let r = server.ok("run_folder", json!({"path": ""})).await;
+    assert_eq!(rows(&r)[0]["outcome"], "skipped", "{r}");
+    assert_eq!(rows(&r)[0]["skipped_by"], "script", "{r}");
+    assert!(s.seen.client_capabilities.lock().expect("lock").is_none());
+}
