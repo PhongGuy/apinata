@@ -25,7 +25,9 @@ use crate::mcp::launch::{LaunchConsent, McpLaunch, same_line};
 use crate::mcp::outgoing::{McpOutgoing, mcp_call, mcp_call_text};
 use crate::mcp::session::McpSession;
 use crate::mcp::target::{McpTarget, prepare_mcp_seeded};
-use crate::mcp::types::{McpCallResult, McpError, McpOptions, McpServerInfo};
+use crate::mcp::types::{
+    McpCallResult, McpError, McpOptions, McpPrompt, McpResource, McpServerInfo, McpTool,
+};
 use crate::mcp_edit::McpTransport;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
@@ -1789,6 +1791,7 @@ impl Walk {
                         cancel,
                         root: &plan.root,
                         on_event: &mut *on_event,
+                        opened: None,
                     };
                     Box::pin(send_mcp(send, &mut slot)).await.result
                 } else if request.kind() == RequestKind::Grpc {
@@ -2317,10 +2320,10 @@ struct McpSlot {
     calls: Vec<McpCallRecord>,
 }
 
-/// A connected session and the names of the tools it listed.
+/// A connected session and the tools it listed.
 struct McpLive {
     session: Arc<McpSession>,
-    tools: Vec<String>,
+    tools: Vec<McpTool>,
 }
 
 impl McpSlot {
@@ -2353,6 +2356,104 @@ struct McpSend<'a> {
     cancel: &'a CancelHandle,
     root: &'a Path,
     on_event: &'a mut (dyn FnMut(RunEvent) + Send),
+    /// What the slot was opened in ahead of this call, when a session opened it first.
+    opened: Option<McpOpened>,
+}
+
+/// What opening an MCP slot ran in, so the row that carries it continues there: the record
+/// before-connect wrote to, the nesting and the open log hold. `stopped` when a cancel ended it.
+struct McpOpened {
+    record: Record,
+    nesting: Nesting,
+    guard: Option<HoldGuard>,
+    stopped: bool,
+}
+
+impl McpOpened {
+    /// A fresh record and nesting, with the hold a top-level send stages its log items in.
+    fn fresh(exec: &Executor, opts: &RunOptions) -> McpOpened {
+        let mut nesting = Nesting::top(opts);
+        let mut guard = None;
+        if nesting.hold.is_none()
+            && let Some(log) = exec.session_log()
+        {
+            let (hold, open) = SendHold::open(log.clone());
+            nesting.hold = Some(hold);
+            guard = Some(open);
+        }
+        McpOpened {
+            record: Record::default(),
+            nesting,
+            guard,
+            stopped: false,
+        }
+    }
+}
+
+/// The refusal of a guarded run without an MCP guard: its guard judges a resolved HTTP
+/// request, which an MCP call never has, so nothing may connect or spawn.
+fn unguarded(opts: &RunOptions) -> Option<RunError> {
+    (opts.guard.is_some() && opts.mcp_guard.is_none()).then(|| RunError::Refused {
+        message: "MCP requests cannot be checked by this run's guard, so this one was not sent"
+            .to_owned(),
+    })
+}
+
+/// Sets up the session of the item at `path` into `slot`, as the item's first call does, and
+/// hands back what the setup ran in. A cancel leaves `slot` empty.
+async fn open_mcp(
+    path: &ItemPath,
+    last: usize,
+    root: &Path,
+    with: McpClose<'_>,
+    started: &mut (dyn FnMut(Weak<McpSession>) + Send),
+    slot: &mut Option<McpSlot>,
+) -> McpOpened {
+    let McpClose {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+    } = with;
+    let mut opened = McpOpened::fresh(exec, opts);
+    // Boxed, as a call is, so the session futures never sit on the walk stack.
+    let setup = Box::pin(setup_mcp(
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        root,
+        &mut opened.record,
+        opened.nesting.clone(),
+        started,
+    ));
+    let (skipped, hidden, setup) = match setup.await {
+        McpSetup::Cancelled => {
+            opened.stopped = true;
+            return opened;
+        }
+        McpSetup::Skipped(hidden) => {
+            let message = "skipped before connect".to_owned();
+            (true, hidden, Err(RunError::Refused { message }))
+        }
+        McpSetup::Ready(hidden, setup) => (false, hidden, setup),
+    };
+    let facts = setup.as_ref().ok().map(|live| {
+        let names = live.tools.iter().map(|t| t.name.clone()).collect();
+        (live.session.server_info().clone(), names)
+    });
+    *slot = Some(McpSlot {
+        path: path.clone(),
+        last,
+        skipped,
+        hidden,
+        setup,
+        facts,
+        calls: Vec::new(),
+    });
+    opened
 }
 
 /// Which call one MCP send makes: a saved call by index into `RequestFile::mcp_calls`, or a
@@ -2436,7 +2537,7 @@ impl fmt::Debug for McpOnce {
     }
 }
 
-/// Runs one saved or typed call of an MCP item as a one-call run: before-connect, auth, the
+/// Runs one saved or typed call of an MCP item as a one-call session: before-connect, auth, the
 /// MCP guard and connect policy, the tool-listed check, judging, then after-close. A typed
 /// call's row carries no MCP summary, since it is no saved call.
 pub async fn run_mcp_once(
@@ -2449,36 +2550,317 @@ pub async fn run_mcp_once(
     root: &Path,
 ) -> McpOnce {
     let McpOnceCall { path, which } = call;
-    let mut slot = None;
-    let mut on_event = |_: RunEvent| {};
-    let send = McpSend {
-        index: 0,
-        path: &path,
-        request,
-        which,
-        ctx,
-        exec,
-        opts,
-        cancel,
-        root,
-        on_event: &mut on_event,
+    let session = McpSessionCall::new(path.clone(), vec![which]);
+    let with = McpSessionRun::new(request, ctx, exec, opts, cancel, root);
+    let mut row = None;
+    let mut keep = |event| {
+        if let McpSessionEvent::Call(once) = event {
+            row = Some(once);
+        }
     };
-    let mut once = Box::pin(send_mcp(send, &mut slot)).await;
-    // The one call is the session's last, so it closes here and after-close joins its row.
-    if let Some(open) = slot.take() {
-        let killed = once.result.outcome == Outcome::Cancelled || cancel.is_cancelled();
-        let with = McpClose {
+    Box::pin(run_mcp_session(session, with, &mut keep)).await;
+    // Every call reports a row, so this only keeps the path free of a panic.
+    row.unwrap_or_else(|| McpOnce {
+        result: cancelled_row(path, request, None),
+        answer: None,
+    })
+}
+
+/// The item one MCP session runs, its calls in order, and whether it lists what the server
+/// offers before the first call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpSessionCall {
+    /// The item's path in its collection.
+    pub path: ItemPath,
+    /// The calls to make, in order; none makes the session a bare connect or listing.
+    pub calls: Vec<McpWhich>,
+    /// Whether to list the server's tools, resources and prompts once connected.
+    pub list: bool,
+}
+
+impl McpSessionCall {
+    /// `calls` of the item at `path`, without a listing.
+    pub fn new(path: ItemPath, calls: Vec<McpWhich>) -> McpSessionCall {
+        McpSessionCall {
+            path,
+            calls,
+            list: false,
+        }
+    }
+
+    /// Sets whether the session lists what the server offers.
+    #[must_use]
+    pub fn list(mut self, list: bool) -> McpSessionCall {
+        self.list = list;
+        self
+    }
+}
+
+/// What a session runs with: the item's file, its context, the executor, the run options,
+/// the cancel handle and the collection root.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct McpSessionRun<'a> {
+    /// The item's file.
+    pub request: &'a RequestFile,
+    /// The variables the item resolves with.
+    pub ctx: &'a VarContext,
+    /// The executor that connects and sends.
+    pub exec: &'a Arc<Executor>,
+    /// The run options: scripts, guards, consent and token fetching.
+    pub opts: &'a RunOptions,
+    /// The handle that cancels the session.
+    pub cancel: &'a CancelHandle,
+    /// The collection root, which a stdio line's paths resolve against.
+    pub root: &'a Path,
+}
+
+impl<'a> McpSessionRun<'a> {
+    /// A session of `request` under `ctx`, sent by `exec` with `opts`, cancelled by `cancel`,
+    /// in the collection at `root`.
+    pub fn new(
+        request: &'a RequestFile,
+        ctx: &'a VarContext,
+        exec: &'a Arc<Executor>,
+        opts: &'a RunOptions,
+        cancel: &'a CancelHandle,
+        root: &'a Path,
+    ) -> McpSessionRun<'a> {
+        McpSessionRun {
             request,
             ctx,
             exec,
             opts,
             cancel,
-        };
-        if Box::pin(finish_mcp(open, killed, &mut once.result, with)).await {
-            cancelled(&mut once.result);
+            root,
         }
     }
-    once
+}
+
+// The file and context hold header values and secrets, so Debug shows the root only.
+impl fmt::Debug for McpSessionRun<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpSessionRun")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a listing returned, each list on its own so one failure keeps the others. An error is
+/// the session's already masked message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpSessionListing {
+    /// The tools the session listed as it connected; empty when the server declares none.
+    pub tools: Result<Vec<McpTool>, String>,
+    /// The server's resources.
+    pub resources: Result<Vec<McpResource>, String>,
+    /// The server's prompts.
+    pub prompts: Result<Vec<McpPrompt>, String>,
+}
+
+/// What one MCP session reports as it runs, in order: connected, listed when asked, then one
+/// row per call.
+// Each event is built once and handed straight to the callback, so boxing the row saves
+// nothing and costs callers a deref.
+#[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
+pub enum McpSessionEvent {
+    /// The session connected: what the server said, and the values its target hides.
+    Connected {
+        /// What the server said about itself.
+        info: McpServerInfo,
+        /// The values the target hides, to mask in anything printed from here on.
+        hidden: Vec<String>,
+    },
+    /// The listing, when asked for; before any call.
+    Listed(McpSessionListing),
+    /// One call's final row and answer.
+    Call(McpOnce),
+}
+
+// The hidden values are secrets and a listing can be long, so Debug shows sizes only.
+impl fmt::Debug for McpSessionEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn size<T>(list: &Result<Vec<T>, String>) -> Result<usize, &'static str> {
+            list.as_ref().map(Vec::len).map_err(|_| "error")
+        }
+        match self {
+            McpSessionEvent::Connected { info, hidden } => f
+                .debug_struct("Connected")
+                .field("info", info)
+                .field("hidden", &hidden.len())
+                .finish(),
+            McpSessionEvent::Listed(listing) => f
+                .debug_struct("Listed")
+                .field("tools", &size(&listing.tools))
+                .field("resources", &size(&listing.resources))
+                .field("prompts", &size(&listing.prompts))
+                .finish(),
+            McpSessionEvent::Call(once) => f.debug_tuple("Call").field(once).finish(),
+        }
+    }
+}
+
+/// Runs one session of an MCP item, reporting `Connected`, `Listed` when asked, and one `Call`
+/// row per call to `on`. Returns the setup row only when there are no calls to carry it.
+pub async fn run_mcp_session(
+    call: McpSessionCall,
+    with: McpSessionRun<'_>,
+    on: &mut (dyn FnMut(McpSessionEvent) + Send),
+) -> Option<RequestResult> {
+    let McpSessionCall { path, calls, list } = call;
+    let McpSessionRun {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        root,
+    } = with;
+    let close = McpClose {
+        request,
+        ctx,
+        exec,
+        opts,
+        cancel,
+    };
+    let mut slot = None;
+    let mut opened = None;
+    // A run whose guard cannot judge MCP opens nothing; each row then reports the refusal.
+    if unguarded(opts).is_none() {
+        let first = calls.first().and_then(McpWhich::saved).unwrap_or(0);
+        let mut started = |_: Weak<McpSession>| {};
+        let mut ran = Box::pin(open_mcp(&path, first, root, close, &mut started, &mut slot)).await;
+        if let Some(open) = slot.as_ref()
+            && let (Some((info, _)), Ok(live)) = (&open.facts, &open.setup)
+        {
+            on(McpSessionEvent::Connected {
+                info: info.clone(),
+                hidden: open.hidden.clone(),
+            });
+            if list {
+                match list_mcp(live, cancel).await {
+                    Some(listing) => on(McpSessionEvent::Listed(listing)),
+                    None => ran.stopped = true,
+                }
+            }
+        }
+        opened = Some(ran);
+    }
+    let Some(last) = calls.len().checked_sub(1) else {
+        return Some(Box::pin(bare_mcp(path, opened, slot, close)).await);
+    };
+    let mut sink = |_: RunEvent| {};
+    let mut stopped = false;
+    for (index, which) in calls.into_iter().enumerate() {
+        let mut once = if stopped {
+            McpOnce {
+                result: cancelled_row(path.clone(), request, which.saved()),
+                answer: None,
+            }
+        } else {
+            let send = McpSend {
+                index,
+                path: &path,
+                request,
+                which,
+                ctx,
+                exec,
+                opts,
+                cancel,
+                root,
+                on_event: &mut sink,
+                opened: opened.take(),
+            };
+            Box::pin(send_mcp(send, &mut slot)).await
+        };
+        stopped = once.result.outcome == Outcome::Cancelled || cancel.is_cancelled();
+        // The last row waits for the close, so after-close joins it before it is reported; a
+        // cancel on an earlier row kills the session at once.
+        if index == last {
+            if let Some(open) = slot.take()
+                && Box::pin(finish_mcp(open, stopped, &mut once.result, close)).await
+            {
+                cancelled(&mut once.result);
+            }
+        } else if stopped && let Some(open) = slot.take() {
+            open.close(true).await;
+        }
+        on(McpSessionEvent::Call(once));
+    }
+    None
+}
+
+/// The row of a call a cancel kept from running, with saved call `call`'s summary.
+fn cancelled_row(path: ItemPath, request: &RequestFile, call: Option<usize>) -> RequestResult {
+    let mut result = RequestResult::new(path, request, Outcome::Cancelled);
+    cancelled(&mut result);
+    result.mcp = call.map(|i| mcp_summary(request, i));
+    result
+}
+
+/// What a listed session shows: the tools setup fetched, then the resources and prompts, each
+/// failing on its own. `None` when a cancel cut the listing short.
+async fn list_mcp(live: &McpLive, cancel: &CancelHandle) -> Option<McpSessionListing> {
+    let resources = cancel.run(Box::pin(live.session.list_resources())).await?;
+    let prompts = cancel.run(Box::pin(live.session.list_prompts())).await?;
+    Some(McpSessionListing {
+        tools: Ok(live.tools.clone()),
+        resources: resources.map_err(|e| e.to_string()),
+        prompts: prompts.map_err(|e| e.to_string()),
+    })
+}
+
+/// The row of a session that makes no call, which no call row can stand in for: how its setup
+/// ended, with before-connect's output, then the close and after-close as a last row gets them.
+async fn bare_mcp(
+    path: ItemPath,
+    opened: Option<McpOpened>,
+    mut slot: Option<McpSlot>,
+    with: McpClose<'_>,
+) -> RequestResult {
+    let (request, opts) = (with.request, with.opts);
+    let mut row = RequestResult::new(path, request, Outcome::Errored);
+    if request.unrun_scripts().contains(&ScriptPhase::PreRequest) {
+        row.warnings.push(Warning::McpPreRequestNotRun);
+    }
+    let Some(opened) = opened else {
+        row.error = unguarded(opts);
+        return row;
+    };
+    // The setup's hold is dropped once the row is settled, before after-close opens its own.
+    {
+        let hold = opened.nesting.hold.as_ref();
+        let extra = slot.as_ref().map(|s| s.hidden.clone()).unwrap_or_default();
+        match slot.as_ref() {
+            Some(open) if !opened.stopped => match &open.setup {
+                _ if open.skipped => row.outcome = Outcome::Skipped,
+                // Before-connect's tests are the only checks a session without a call has.
+                Ok(_) => row.outcome = mcp_checks::decide(false, &[], &opened.record.tests),
+                Err(e) => row.error = Some(e.clone()),
+            },
+            _ => cancelled(&mut row),
+        }
+        settle(
+            &mut row,
+            opened.record,
+            request,
+            with.ctx,
+            opts,
+            hold,
+            extra,
+        );
+        drop(opened.guard);
+    }
+    if let Some(open) = slot.take() {
+        let killed = row.outcome == Outcome::Cancelled || with.cancel.is_cancelled();
+        if Box::pin(finish_mcp(open, killed, &mut row, with)).await {
+            cancelled(&mut row);
+        }
+    }
+    row
 }
 
 /// The summary a row of saved call `call` starts from: its title and tool, nothing run yet.
@@ -2545,19 +2927,16 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
         cancel,
         root,
         on_event,
+        opened,
     } = send;
     let mut result = RequestResult::new(path.clone(), request, Outcome::Errored);
     // The item's own before-request script has no request to run before, so say so on each row.
     if request.unrun_scripts().contains(&ScriptPhase::PreRequest) {
         result.warnings.push(Warning::McpPreRequestNotRun);
     }
-    // The guard judges a resolved HTTP request, which an MCP call never has, so a guarded
-    // run without an MCP guard refuses the row before anything connects or spawns.
-    if opts.guard.is_some() && opts.mcp_guard.is_none() {
-        result.error = Some(RunError::Refused {
-            message: "MCP requests cannot be checked by this run's guard, so this one was not sent"
-                .to_owned(),
-        });
+    // A guarded run without an MCP guard refuses the row before anything connects or spawns.
+    if let Some(refusal) = unguarded(opts) {
+        result.error = Some(refusal);
         result.mcp = which.saved().map(|i| mcp_summary(request, i));
         return McpOnce {
             result,
@@ -2570,55 +2949,35 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
     let (mut is_error, mut duration) = (None, None);
     let mut returned = None;
     let mut extra = Vec::new();
-    // A top-level send opens the hold its script log items stage in, as `send_grpc` does.
-    let mut nesting = Nesting::top(opts);
-    let mut _hold_guard = None;
-    if nesting.hold.is_none()
-        && let Some(log) = exec.session_log()
-    {
-        let (hold, guard) = SendHold::open(log.clone());
-        nesting.hold = Some(hold);
-        _hold_guard = Some(guard);
-    }
-    let hold = nesting.hold.clone();
-    let mut record = Record::default();
-    'row: {
-        if slot.is_none() {
-            // Boxed, as the call below is, so the session futures never sit on the walk stack.
+    // The item's first call in the pass sets the session up; a later one, or one whose session
+    // was opened ahead of it, only needs the record, nesting and hold its scripts run in.
+    let opened = match opened {
+        Some(opened) => opened,
+        None if slot.is_none() => {
             let mut started = |session| on_event(RunEvent::McpStarted { index, session });
-            let setup = Box::pin(setup_mcp(
+            let with = McpClose {
                 request,
                 ctx,
                 exec,
                 opts,
                 cancel,
-                root,
-                &mut record,
-                nesting.clone(),
-                &mut started,
-            ));
-            let (skipped, hidden, setup) = match setup.await {
-                McpSetup::Cancelled => {
-                    cancelled(&mut result);
-                    break 'row;
-                }
-                McpSetup::Skipped(hidden) => {
-                    let message = "skipped before connect".to_owned();
-                    (true, hidden, Err(RunError::Refused { message }))
-                }
-                McpSetup::Ready(hidden, setup) => (false, hidden, setup),
             };
-            let facts = (setup.as_ref().ok())
-                .map(|live| (live.session.server_info().clone(), live.tools.clone()));
-            *slot = Some(McpSlot {
-                path: path.clone(),
-                last: saved.unwrap_or(0),
-                skipped,
-                hidden,
-                setup,
-                facts,
-                calls: Vec::new(),
-            });
+            let last = saved.unwrap_or(0);
+            Box::pin(open_mcp(path, last, root, with, &mut started, slot)).await
+        }
+        None => McpOpened::fresh(exec, opts),
+    };
+    let McpOpened {
+        mut record,
+        nesting,
+        guard: _hold_guard,
+        stopped,
+    } = opened;
+    let hold = nesting.hold.clone();
+    'row: {
+        if stopped {
+            cancelled(&mut result);
+            break 'row;
         }
         let Some(open) = slot.as_mut() else {
             break 'row;
@@ -2649,7 +3008,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
             }
         };
         extra.extend_from_slice(outgoing.hidden());
-        if !live.tools.iter().any(|t| t == outgoing.tool()) {
+        if !live.tools.iter().any(|t| t.name == outgoing.tool()) {
             result.outcome = Outcome::Failed;
             result.error = Some(RunError::Mcp {
                 message: format!("the server offers no tool `{}`", outgoing.tool()),
@@ -2900,6 +3259,7 @@ pub async fn check_mcp_call(
 }
 
 /// What an MCP item's after-close script works from.
+#[derive(Clone, Copy)]
 struct McpClose<'a> {
     request: &'a RequestFile,
     ctx: &'a VarContext,
@@ -3165,10 +3525,7 @@ async fn setup_mcp(
             session.kill();
             return McpSetup::Cancelled;
         }
-        Some(Ok(tools)) => Ok(McpLive {
-            session,
-            tools: tools.into_iter().map(|t| t.name).collect(),
-        }),
+        Some(Ok(tools)) => Ok(McpLive { session, tools }),
         // A stdio child must not wait for the slot to drop before it is wound down.
         Some(Err(e)) => {
             Box::pin(session.close()).await;

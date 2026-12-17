@@ -559,7 +559,7 @@ the command never exits with that code.
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
 | `socketio` | stopped by count, idle gap, time limit or a normal disconnect | - | the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings | usage or collection error, not a Socket.IO request, or an unknown `--message` title |
 | `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an empty or unknown `--message` title, nothing to send, or the wrong number of messages |
-| `mcp-call` | listed, and every call returned a result that is not a tool error and passed its checks | a test or assertion failed | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, a tool returned an error, or a script or check errored | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
+| `mcp-call` | listed, and every call returned a result that is not a tool error and passed its checks | a test or assertion failed | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, a tool was not listed by the server, a tool returned an error, or a script or check errored | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
 | `ls` | listed | - | - | usage or collection error, the path is not a folder, or JSON output could not be written |
@@ -1345,11 +1345,20 @@ arguments in `--args JSON`, a JSON object, or `{}` without `--args`; `--args`
 needs `--tool`. The steps always run in one order: the list, then each
 `--call`, then `--tool`. Arguments, saved and typed, resolve variables as the
 request does. A secret in call arguments is sent to the server as is, and
-output shows it as `[redacted]`. Every call resolves before anything connects,
-so an unknown variable exits 2 and arguments that are not a JSON object exit 3
-without reaching the server. An empty `--tool` name or an unknown `--call`
-title also exits 3. A failed list or call does not stop the run: every step runs, and the
-exit code is 2 if any failed or a tool returned an error.
+output shows it as `[redacted]`. When the request has no before-connect,
+after-call or tests script of its own, or with `--no-scripts`, every call resolves before anything connects, so an
+unknown variable exits 2 and arguments that are not a JSON object exit 3
+without reaching the server. With such a script, each call resolves when it
+runs, so a later call can use a variable that an earlier call's script set, and
+a call that does not resolve fails with the same codes after the earlier steps
+ran. An empty `--tool` name or an unknown `--call` title also exits 3. A tool
+the server does not list is not called: the step fails with `the server offers
+no tool`. A failed resources or prompts list or a failed call does not stop the
+run: the remaining steps run, and the exit code is 2 if any failed or a tool
+returned an error. The tools list is different: the session fetches it as it
+connects, so when it fails the session ends with one error line and exit 2, and
+nothing is listed or called. A server that declares no tools still connects;
+its other lists print, and every call fails without being sent.
 
 Each call's answer is judged by the request's assertions, after-call script
 and tests, as `run` judges a reply; a `--tool` call is judged by them too. In
@@ -1359,26 +1368,38 @@ text report: a `checks` line follows each judged call's `result` line
 instead. A request with no checks prints only the calls. A failed test or
 assertion exits 1, and a step that failed or a check that errored exits 2.
 Scripts run by default; `--no-scripts`, `--script-timeout`, `--allow-packages`,
-`--allow-fs` and `--allow-fs-write` work as for `run`. Before-connect and
-after-close scripts do not run. Calls resolve before anything connects, so a
-later call cannot use a variable that an earlier call's script set.
+`--allow-fs` and `--allow-fs-write` work as for `run`. The before-connect
+script runs before anything resolves or connects, so it can set the variables
+the URL, headers or command use; it can skip the request with
+`bru.runner.skipRequest()`, which connects nothing and exits 0. The after-close
+script runs once the session has ended; its output and tests join the last
+call's row, or a row of their own when the run only lists. A before-request
+script does not run, and the report says so. An OAuth 2.0 request fetches its
+token before connecting when none is cached, as `run` does.
 
 A stdio request runs a command on this machine, so `mcp-call` first prints the
 resolved command on stderr: the program and arguments, the working directory
 and one line per env var, with values that come from secrets shown as `****`.
+With a before-connect script the block shows the command as the script left it,
+printed after the script ran.
 It starts the command only with `--allow-stdio`; without it, `mcp-call` stops
-after the command block and exits 3. A secret may feed only an env var: if
-the stdio command, one of its command-line arguments or its working directory
-reads one, `mcp-call` refuses it with exit 3.
+after the command block and exits 3. That happens before any script runs, and
+the block is shown only when the command resolves without the script. A secret
+may feed only an env var: if the stdio command, one of its command-line
+arguments or its working directory reads one, `mcp-call` refuses it with
+exit 3.
 
 Lists and call results go to stdout as text: a `tools:`, `resources:` and
 `prompts:` section, then a `# TITLE (tool NAME)` header and its content for
-each call. The `connected:` line and every error go to stderr, and a tool
+each call. A call's content prints once its checks have run. The `connected:`
+line and every error go to stderr, and a tool
 error also prints `error: NAME returned a tool error`, where NAME is the saved
 call's title, or the tool name for `--tool`. With `--json` each step is one
 JSON object per line on stdout, with a `type` of `server`, `tools`,
 `resources`, `prompts`, `result`, `checks` or `error`; a tool error is a
-`result` with `is_error` set. Errors from resolving, refusals, the command
+`result` with `is_error` set. A run that only lists and whose session scripts
+logged or tested prints one `checks` line with `title` and `tool` null. Errors
+from resolving, refusals, the command
 block and a failed connect stay plain lines on stderr, even with `--json`.
 Secret values of four or more characters are replaced by `[redacted]` on either
 stream, so a server that echoes a secret back does not print it. Ctrl+C at any

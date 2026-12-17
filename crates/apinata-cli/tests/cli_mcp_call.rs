@@ -99,16 +99,6 @@ async fn a_tool_error_exits_2_and_still_prints_the_result() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unknown_tool_on_the_server_exits_2() {
-    let url = http_peer().await;
-    let dir = collection(&item(&http_block(&url), &[], ""));
-    let ran = mcp_call(dir.path(), &["peer.yml", "--tool", "nope"], &[]).await;
-    assert_eq!(ran.code, Some(2), "{}", ran.stderr);
-    assert!(ran.stderr.contains("error: nope: "), "{}", ran.stderr);
-    assert!(ran.stderr.contains("no tool nope"), "{}", ran.stderr);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_timeout_exits_2_and_the_next_call_still_runs() {
     let url = http_peer().await;
     let top = "settings:\n  timeout: 10000\n  callTimeout: 500\n";

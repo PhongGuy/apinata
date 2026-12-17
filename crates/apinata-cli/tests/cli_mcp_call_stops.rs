@@ -9,7 +9,7 @@ use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::common::apinata_std;
-use crate::common::mcp_peer::{MARKER, collection, gone, item, mcp_call, stdio_block};
+use crate::common::mcp_peer::{CALLED, MARKER, collection, gone, item, mcp_call, stdio_block};
 
 /// Owns the spawned command so a panicking test still kills and reaps it.
 pub(crate) struct Reaped(pub(crate) Child);
@@ -162,7 +162,14 @@ fn a_closed_stdout_exits_0_and_kills_a_lingering_server() {
 fn ctrl_c_during_a_busy_check_script_exits_130_and_kills_the_server() {
     let marks = tempfile::tempdir().expect("tempdir");
     let marker = marks.path().join("pid");
-    let block = stdio_block("serve", &[(MARKER, &marker.to_string_lossy())]);
+    let called = marks.path().join("called");
+    let block = stdio_block(
+        "serve",
+        &[
+            (MARKER, &marker.to_string_lossy()),
+            (CALLED, &called.to_string_lossy()),
+        ],
+    );
     let busy = "runtime:\n  scripts:\n    - type: tests\n      code: \"for (;;) {}\"\n";
     let dir = collection(&item(&block, &[], busy));
     let mut child = Reaped(
@@ -170,23 +177,15 @@ fn ctrl_c_during_a_busy_check_script_exits_130_and_kills_the_server() {
             .current_dir(dir.path())
             .args(["mcp-call", "peer.yml", "--allow-stdio", "--tool", "add"])
             .args(["--script-timeout", "60"])
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawns"),
     );
-    // The answer prints before its check runs, so once it is out the script is looping.
-    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let mut seen = String::new();
-    while !seen.contains("# tool add") {
-        let mut line = String::new();
-        if stdout.read_line(&mut line).expect("read") == 0 {
-            panic!("ended before answering: {seen}");
-        }
-        seen.push_str(&line);
-    }
+    // The peer notes the call as it answers, so shortly after that the script is looping.
+    pid_in(&called);
     let server = pid_in(&marker);
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(500));
     let sent = std::process::Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()

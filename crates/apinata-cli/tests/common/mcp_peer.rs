@@ -170,11 +170,15 @@ struct Peer;
 
 impl ServerHandler for Peer {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder()
+        let builder = ServerCapabilities::builder()
             .enable_prompts()
-            .enable_resources()
-            .enable_tools()
-            .build();
+            .enable_resources();
+        // The `notools` stdio mode leaves the tools capability out, as a server with none does.
+        let capabilities = if std::env::var(MODE).as_deref() == Ok("notools") {
+            builder.build()
+        } else {
+            builder.enable_tools().build()
+        };
         ServerConfig::new(capabilities).with_server_info(Implementation::new("peer", "1.0.0"))
     }
 
@@ -183,6 +187,10 @@ impl ServerHandler for Peer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        // The `nolist` stdio mode fails every tools list, for the tests of a session that cannot list.
+        if std::env::var(MODE).as_deref() == Ok("nolist") {
+            return Err(ErrorData::internal_error("tools broke", None));
+        }
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
