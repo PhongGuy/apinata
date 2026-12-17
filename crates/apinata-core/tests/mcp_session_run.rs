@@ -154,6 +154,26 @@ async fn a_bare_list_returns_the_setup_row_with_both_session_scripts() {
 }
 
 #[tokio::test]
+async fn a_bare_list_fails_when_a_before_connect_test_fails() {
+    let server = mcp_server(McpScript::default()).await;
+    let failing = "test('x', () => expect(1).to.equal(2))";
+    let item = http_item(
+        &server.url,
+        "",
+        &scripts(&[("mcp:before-connect", failing)]),
+    );
+    let ran = session(&item, Vec::new(), true, on()).await;
+    assert_eq!(kinds(&ran), ["connected", "listed"]);
+    let row = ran.setup.as_ref().expect("the setup row");
+    // With no call row, before-connect's tests are all that can decide the setup row.
+    assert_eq!(row.outcome, Outcome::Failed);
+    let listed = tests(row);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].contains(" x: fail"), "{listed:?}");
+    assert!(row.error.is_none(), "{:?}", row.error);
+}
+
+#[tokio::test]
 async fn before_connect_lands_on_the_first_row_and_after_close_on_the_last() {
     let server = mcp_server(McpScript::default()).await;
     let top = scripts(&[

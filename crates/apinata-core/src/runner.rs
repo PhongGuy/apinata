@@ -2703,12 +2703,8 @@ impl fmt::Debug for McpSessionEvent {
     }
 }
 
-/// Runs one session of an MCP item: the setup a run does (before-connect, auth, the MCP guard,
-/// consent, connect, the tool list), a listing when asked, each call in order, then the close
-/// and after-close. `on` gets `Connected` once the session is up, `Listed`, and one final
-/// `Call` row per call; after a cancel the remaining rows are cancelled unsent. With calls it
-/// returns `None`, since the first and last rows carry the session scripts' output; with none
-/// it returns the one row that says how the session went.
+/// Runs one session of an MCP item, reporting `Connected`, `Listed` when asked, and one `Call`
+/// row per call to `on`. Returns the setup row only when there are no calls to carry it.
 pub async fn run_mcp_session(
     call: McpSessionCall,
     with: McpSessionRun<'_>,
