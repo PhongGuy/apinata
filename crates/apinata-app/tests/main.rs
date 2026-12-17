@@ -237,6 +237,7 @@ mod default_headers_section;
 mod demo_offer;
 mod derived_credentials;
 mod description_keep;
+mod diagnostics;
 mod dialog_close_x;
 mod dialog_errors;
 mod dialog_escape;

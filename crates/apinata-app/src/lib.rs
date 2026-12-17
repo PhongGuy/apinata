@@ -51,6 +51,7 @@ pub mod cookie_jar;
 pub mod copy_curl;
 pub mod default_headers_section;
 pub mod demo_collection;
+pub mod diagnostics;
 pub mod dialog_focus;
 pub mod dialog_frame;
 pub mod dialog_guard;
