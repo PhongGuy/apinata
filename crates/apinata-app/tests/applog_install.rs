@@ -297,3 +297,16 @@ fn an_unwritable_folder_leaves_the_log_off_with_one_note() {
     }
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
+
+#[test]
+fn a_probe_for_a_font_that_cannot_exist_is_not_logged() {
+    let probe = "failed to load font Font { family: \"gpui-kit-font-that-is-not-installed\", \
+                 weight: FontWeight(400.0) }: no font found";
+    assert!(applog::startup_probe("gpui::text_system", probe));
+    let ours = probe.replace("gpui-kit-font", "apinata-font");
+    assert!(applog::startup_probe("gpui::text_system", &ours));
+    // A real missing font stays in the log, and so does the same text from elsewhere.
+    let real = "failed to load font Font { family: \"Inter\" }: no font found";
+    assert!(!applog::startup_probe("gpui::text_system", real));
+    assert!(!applog::startup_probe("gpui::window", probe));
+}
