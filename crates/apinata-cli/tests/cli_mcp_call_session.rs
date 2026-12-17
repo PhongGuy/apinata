@@ -178,6 +178,41 @@ async fn an_oauth2_item_fetches_its_token() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_token_fetch_exits_2_before_connecting() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(serde_json::json!({"error": "invalid_client"})),
+        )
+        .mount(&provider)
+        .await;
+    let root = format!(
+        "{ROOT}request:\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs-1\n    scope: read\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        provider.uri()
+    );
+    let url = http_peer().await;
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("peer.yml", &item(&http_block(&url), &[SUM], "")),
+    ]);
+    let cache = tempfile::tempdir().expect("tempdir");
+    let cache_dir = cache.path().to_string_lossy().into_owned();
+    let env = [
+        ("APINATA_TEST_TOKEN_CACHE", cache_dir.as_str()),
+        ("APINATA_TEST_TOKEN_KEY", KEY),
+    ];
+    for args in [&["peer.yml", "--call", "sum"][..], &["peer.yml"][..]] {
+        let ran = mcp_call(dir.path(), args, &env).await;
+        assert_eq!(ran.code, Some(2), "{args:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains("error: "), "{args:?}: {}", ran.stderr);
+        assert!(!ran.stderr.contains("connected:"), "{args:?} connected");
+        assert_eq!(ran.stdout, "", "{args:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_later_call_reads_a_variable_an_earlier_calls_script_set() {
     let url = http_peer().await;
     let calls = [SUM, ("next", "add", r#"{"a": {{n}}, "b": 1}"#)];
@@ -363,6 +398,31 @@ async fn a_before_request_script_is_warned_about_and_never_runs() {
         ran.stdout
     );
     assert!(!ran.stdout.contains("never"), "{}", ran.stdout);
+}
+
+// A bare list has no call row to carry the warning, so the session's own row reports it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_list_with_only_a_before_request_script_still_reports_checks() {
+    let url = http_peer().await;
+    let top = scripts(&[("before-request", "console.log('never')")]);
+    let dir = collection(&item(&http_block(&url), &[SUM], &top));
+    let ran = mcp_call(dir.path(), &["peer.yml"], &[]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .contains("   ! before-request scripts don't run on MCP calls\n"),
+        "{}",
+        ran.stdout
+    );
+    let ran = mcp_call(dir.path(), &["peer.yml", "--json"], &[]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let checks: Vec<Value> = (ran.stdout.lines())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .filter(|o: &Value| o["type"] == "checks")
+        .collect();
+    assert_eq!(checks.len(), 1, "{}", ran.stdout);
+    assert_eq!(checks[0]["title"], Value::Null, "{}", ran.stdout);
+    assert_eq!(checks[0]["tool"], Value::Null, "{}", ran.stdout);
 }
 
 // The tools list is fetched as the session connects, so its failure is a setup error: it sits

@@ -559,7 +559,7 @@ the command never exits with that code.
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
 | `socketio` | stopped by count, idle gap, time limit or a normal disconnect | - | the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings | usage or collection error, not a Socket.IO request, or an unknown `--message` title |
 | `grpc` | the call ended with status OK and no message failed, or the methods were listed | - | the call ended with another status or failed, a message failed, a variable did not resolve, the method is blank or malformed, or the schema could not be loaded | usage or collection error, not a gRPC request, an empty or unknown `--message` title, nothing to send, or the wrong number of messages |
-| `mcp-call` | listed, and every call returned a result that is not a tool error and passed its checks | a test or assertion failed | the server could not be reached or started, a variable did not resolve, a list or call failed or timed out, a tool was not listed by the server, a tool returned an error, or a script or check errored | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
+| `mcp-call` | listed, and every call returned a result that is not a tool error and passed its checks, or the before-connect script skipped the request | a test or assertion failed | the server could not be reached or started, an OAuth 2.0 token could not be fetched, a variable did not resolve, a list or call failed or timed out, a tool was not listed by the server, a tool returned an error, or a script or check errored | usage or collection error, not an MCP request, a secret or bad shape in the command, bad `--args` or saved arguments, an unknown `--call` title, or a stdio request without `--allow-stdio` |
 | `check` | no error findings (warnings do not count) | at least one error finding | - | usage error, collection cannot be opened, unknown `--env`, or JSON output could not be written |
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
 | `ls` | listed | - | - | usage or collection error, the path is not a folder, or JSON output could not be written |
@@ -1371,11 +1371,13 @@ Scripts run by default; `--no-scripts`, `--script-timeout`, `--allow-packages`,
 `--allow-fs` and `--allow-fs-write` work as for `run`. The before-connect
 script runs before anything resolves or connects, so it can set the variables
 the URL, headers or command use; it can skip the request with
-`bru.runner.skipRequest()`, which connects nothing and exits 0. The after-close
+`bru.runner.skipRequest()`, which connects nothing and exits 0; what the script
+logged or tested before skipping still prints. The after-close
 script runs once the session has ended; its output and tests join the last
 call's row, or a row of their own when the run only lists. A before-request
 script does not run, and the report says so. An OAuth 2.0 request fetches its
-token before connecting when none is cached, as `run` does.
+token before connecting when none is cached, as `run` does; a fetch that fails
+exits 2 without connecting.
 
 A stdio request runs a command on this machine, so `mcp-call` first prints the
 resolved command on stderr: the program and arguments, the working directory
@@ -1397,8 +1399,10 @@ error also prints `error: NAME returned a tool error`, where NAME is the saved
 call's title, or the tool name for `--tool`. With `--json` each step is one
 JSON object per line on stdout, with a `type` of `server`, `tools`,
 `resources`, `prompts`, `result`, `checks` or `error`; a tool error is a
-`result` with `is_error` set. A run that only lists and whose session scripts
-logged or tested prints one `checks` line with `title` and `tool` null. Errors
+`result` with `is_error` set. A run that only lists prints one `checks` line
+with `title` and `tool` null when its session scripts logged or tested, and
+also when the request has a before-request script, which the line reports as
+not run. Errors
 from resolving, refusals, the command
 block and a failed connect stay plain lines on stderr, even with `--json`.
 Secret values of four or more characters are replaced by `[redacted]` on either
