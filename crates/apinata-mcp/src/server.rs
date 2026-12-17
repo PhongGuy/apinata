@@ -1700,6 +1700,7 @@ impl ApinataServer {
         let overlay = self.overlay.clone();
         let (item, max_answer, typed) =
             (args.path.clone(), args.max_answer_bytes, args.tool.clone());
+        let skip = args.skip_scripts;
         let (ctx, file) = self
             .with_collection(move |c| {
                 let env = args.environment.as_deref();
@@ -1712,6 +1713,12 @@ impl ApinataServer {
         if file.kind() != RequestKind::Mcp {
             return Err(format!(
                 "`{item}` is not an MCP request; mcp_call calls MCP requests only; nothing was sent"
+            ));
+        }
+        // Refused before anything resolves, so a local command is never started.
+        if file.mcp_transport() == Some(McpTransport::Stdio) {
+            return Err(format!(
+                "`{item}` is an MCP request that runs a local command; it is not run here; nothing was started"
             ));
         }
         let saved = file.mcp_calls();
@@ -1728,9 +1735,40 @@ impl ApinataServer {
         early.add_values(assertion_sensitive_values(&file, &ctx));
         self.remember(&early);
         let path = ItemPath::new(&item).ok_or_else(|| format!("`{item}` is not an item path"))?;
+        // Scripts run only as approved by exact text, then the Host header is checked, in
+        // run_folder's order; either refusal comes before anything connects.
+        let hashes: Vec<String> = script_texts(&file, &ctx)
+            .into_iter()
+            .filter(|t| scripts::asks_approval(&t.kind))
+            .map(|t| t.hash)
+            .collect();
+        let scripts = scripts::gate(
+            &hashes,
+            skip,
+            self.options.root(),
+            self.options.script_trust_path(),
+            self.inbox.as_ref(),
+            &item,
+        )?;
+        // A before-connect script may change the target, so that item is judged at connect.
+        let scripted = !skip
+            && script_texts(&file, &ctx).iter().any(|t| {
+                matches!(t.kind, ScriptTextKind::Script { phase, .. } if phase == ScriptPhase::BeforeConnect)
+            });
+        let (values, refusal) = self
+            .with_collection({
+                let (path, file, ctx) = (path.clone(), file.clone(), ctx.clone());
+                move |c| Ok(run::mcp_precheck(c, &path, &file, &ctx, scripted))
+            })
+            .await?;
+        self.remember(&values);
+        if let Some(why) = refusal {
+            return Err(format!("`{item}`: {why}; nothing was sent"));
+        }
         // The guards register each resolved request's and session's secrets and refuse a
         // fronted `Host` or a local command, as in a run.
         let opts = RunOptions::new()
+            .scripts(scripts)
             .guard({
                 let seen = Arc::clone(&self.seen);
                 Arc::new(move |req| run::host_guard(req, &seen))

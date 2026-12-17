@@ -401,25 +401,9 @@ pub(crate) fn prepare(
                     .map(|value| format!("the Host metadata `{value}` differs from the URL's host"))
             })
         } else if file.kind() == RequestKind::Mcp {
-            // An MCP item is judged by its connect target, as `mcp_guard` judges it again at
-            // connect; one that fails to resolve is left for the run unless it has a Host header.
-            // A before-connect script may change the target, so a scripted item is left to connect.
-            match prepare_mcp(file, &ctx, c.root()) {
-                Ok(target) => {
-                    redactor.merge(&mcp_values(&target));
-                    let checked = !scripted.contains(item);
-                    target
-                        .request()
-                        .and_then(send::fronted)
-                        .filter(|_| checked)
-                        .map(|host| format!("the Host header `{host}` differs from the URL's host"))
-                }
-                Err(_) if scripted.contains(item) => None,
-                Err(_) if has_host_header(c, item, file) => {
-                    Some("the Host header could not be checked before the run".to_owned())
-                }
-                Err(_) => None,
-            }
+            let (values, refusal) = mcp_precheck(c, item, file, &ctx, scripted.contains(item));
+            redactor.merge(&values);
+            refusal
         } else {
             match resolve(file, &ctx) {
                 Ok(resolved) => {
@@ -450,6 +434,34 @@ pub(crate) fn prepare(
     }
     let run = PreparedRun { plan, ctx, files };
     (redactor, Ok(run))
+}
+
+/// The pre-connect check of one MCP item: its target's values come back to be remembered,
+/// and an item without a before-connect script (`scripted` false) whose Host header names
+/// another host, or whose Host header cannot be checked, is refused with the reason.
+pub(crate) fn mcp_precheck(
+    c: &Collection,
+    item: &ItemPath,
+    file: &RequestFile,
+    ctx: &VarContext,
+    scripted: bool,
+) -> (Redactor, Option<String>) {
+    // Judged by the connect target, as `mcp_guard` judges it again at connect. A before-connect
+    // script may change the target, so a scripted item is left to connect.
+    match prepare_mcp(file, ctx, c.root()) {
+        Ok(target) => {
+            let refusal = (target.request().and_then(send::fronted))
+                .filter(|_| !scripted)
+                .map(|host| format!("the Host header `{host}` differs from the URL's host"));
+            (mcp_values(&target), refusal)
+        }
+        Err(_) if scripted => (Redactor::default(), None),
+        Err(_) if has_host_header(c, item, file) => (
+            Redactor::default(),
+            Some("the Host header could not be checked before the run".to_owned()),
+        ),
+        Err(_) => (Redactor::default(), None),
+    }
 }
 
 /// Whether a `Host` header, in any case, is enabled on `file` or on the folders and collection
