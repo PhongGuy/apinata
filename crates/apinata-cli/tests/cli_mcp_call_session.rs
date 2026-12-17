@@ -287,6 +287,45 @@ async fn a_before_connect_skip_connects_nothing_and_exits_0() {
     }
 }
 
+// The script's output is all a skipped run has to show, so it prints once: on the first row
+// in text, and as one `checks` object with `--json`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_before_connect_skip_still_prints_what_the_script_logged() {
+    let url = http_peer().await;
+    let code = "console.log('logged-then-skipped'); bru.runner.skipRequest()";
+    let top = scripts(&[("mcp:before-connect", code)]);
+    let calls = [SUM, ("again", "add", "{}")];
+    let dir = collection(&item(&http_block(&url), &calls, &top));
+    let both = ["peer.yml", "--call", "sum", "--call", "again"];
+    for args in [&both[..], &["peer.yml"][..]] {
+        let ran = mcp_call(dir.path(), args, &[]).await;
+        assert_eq!(ran.code, Some(0), "{args:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains("skipped: "), "{args:?}: {}", ran.stderr);
+        assert!(!ran.stderr.contains("connected:"), "{args:?} connected");
+        assert_eq!(
+            ran.stdout.matches("logged-then-skipped").count(),
+            1,
+            "{args:?}: {}",
+            ran.stdout
+        );
+        assert!(!ran.stdout.contains("# "), "{args:?}: {}", ran.stdout);
+
+        let json: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+        let ran = mcp_call(dir.path(), &json, &[]).await;
+        assert_eq!(ran.code, Some(0), "{json:?}: {}", ran.stderr);
+        let out: Vec<Value> = (ran.stdout.lines())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+            .collect();
+        assert_eq!(out.len(), 1, "{json:?}: {}", ran.stdout);
+        assert_eq!(out[0]["type"], "checks", "{json:?}: {}", ran.stdout);
+        assert!(
+            out[0]["report"].to_string().contains("logged-then-skipped"),
+            "{json:?}: {}",
+            ran.stdout
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_before_connect_script_that_throws_exits_2_and_prints_once() {
     let url = http_peer().await;

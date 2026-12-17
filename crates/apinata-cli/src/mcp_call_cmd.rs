@@ -373,11 +373,16 @@ impl Shown<'_> {
                     self.printer
                         .note("skipped: the before-connect script skipped this request");
                 }
-                return Ok(());
+                // Only what the script itself logged or tested is worth a skipped row.
+                if row.tests.is_empty() && row.console.is_empty() {
+                    return Ok(());
+                }
             }
             _ => {}
         }
+        let skipped = row.outcome == Outcome::Skipped;
         match (answer, &row.error, tool) {
+            _ if skipped => {}
             (Some(answer), _, Some(tool)) => {
                 self.printer.result(title, tool, answer)?;
                 if answer.is_error {
@@ -402,7 +407,8 @@ impl Shown<'_> {
             (None, Some(e), _) => self.setup_error(e),
             _ => {}
         }
-        let checked = !row.assertions.is_empty()
+        let checked = skipped
+            || !row.assertions.is_empty()
             || !row.tests.is_empty()
             || !row.console.is_empty()
             || !row.warnings.is_empty()
