@@ -234,16 +234,23 @@ fn unavailable_note(why: &io::Error) {
 impl Sink {
     // Masks first so a multi-line secret is matched whole, then indents and cuts the result.
     fn write(&mut self, level: log::Level, area: &str, message: &str) {
+        if self.file.is_some() {
+            let clean = sanitize(message, self.mask.as_ref());
+            self.write_clean(level, area, &clean);
+        }
+    }
+
+    // Appends text that is already sanitized; a failed write turns the file off for the session.
+    fn write_clean(&mut self, level: log::Level, area: &str, clean: &str) {
         let Some(file) = self.file.as_mut() else {
             return;
         };
-        let clean = sanitize(message, self.mask.as_ref());
         let line = format_line(
             jiff::Timestamp::now(),
             std::process::id(),
             level,
             area,
-            &clean,
+            clean,
         );
         if let Err(e) = file.append(&line) {
             unavailable_note(&e);
@@ -332,6 +339,58 @@ pub fn redact_known(text: &str) -> String {
 /// for the session with one stderr line.
 pub fn record(level: log::Level, area: &str, message: &str) {
     sink().write(level, area, message);
+}
+
+/// The part of the app a reported message comes from; it names the line in the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Area {
+    /// Unsaved drafts kept across runs.
+    Drafts,
+    /// The cookie jar file.
+    Cookies,
+    /// Checking for and installing an update.
+    Update,
+    /// Bundled fonts and themes.
+    Theme,
+    /// The saved session.
+    Session,
+    /// Starting the app and opening its window.
+    Startup,
+    /// The platform keychain.
+    Keychain,
+    /// The app's other files on disk.
+    Files,
+}
+
+impl Area {
+    /// The lowercase name shown in the log line and the stderr echo.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Area::Drafts => "drafts",
+            Area::Cookies => "cookies",
+            Area::Update => "update",
+            Area::Theme => "theme",
+            Area::Session => "session",
+            Area::Startup => "startup",
+            Area::Keychain => "keychain",
+            Area::Files => "files",
+        }
+    }
+}
+
+/// Reports one of the app's own problems: `message` is sanitized as `record` does, appended to
+/// the log when it is writing, and echoed to stderr as `apinata: <area>: <message>` either way.
+/// Pass only paths, counts, keys and error text; never a body, a header or a variable's value.
+pub fn report(level: log::Level, area: Area, message: &str) {
+    let clean = {
+        let mut sink = sink();
+        let clean = sanitize(message, sink.mask.as_ref());
+        sink.write_clean(level, area.as_str(), &clean);
+        clean
+    };
+    // Echoed once the sink is free, so a slow or closed stderr never holds up the log.
+    eprintln!("apinata: {}: {clean}", area.as_str());
 }
 
 // The first `::` segment of a kept target: GPUI, its kit, renderer and event-loop crates.

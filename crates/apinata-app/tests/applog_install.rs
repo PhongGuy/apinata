@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command as Process;
 use std::sync::Arc;
 
-use apinata_app::applog::{self, LogStatus, MAX_MESSAGE, crash_text};
+use apinata_app::applog::{self, Area, LogStatus, MAX_MESSAGE, crash_text};
 use apinata_app::command::Command;
 use apinata_app::persist::Paths;
 use apinata_core::{Collection, MemoryStore, SecretStore};
@@ -21,8 +21,18 @@ const CHILD_DIR: &str = "APINATA_APPLOG_CHILD_DIR";
 
 // Runs `test` alone in a child of this binary over `dir`, and returns its stderr.
 fn run_child(test: &str, dir: &Path) -> String {
+    run_child_with(test, dir, &[])
+}
+
+// The same, with the harness's capture off so what the child prints with `eprintln!` comes back.
+fn run_child_uncaptured(test: &str, dir: &Path) -> String {
+    run_child_with(test, dir, &["--nocapture"])
+}
+
+fn run_child_with(test: &str, dir: &Path, extra: &[&str]) -> String {
     let out = Process::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--test-threads=1"])
+        .args(extra)
         .env(CHILD_DIR, dir)
         .output()
         .expect("the test binary re-runs");
@@ -186,6 +196,121 @@ fn warnings_from_log_and_tracing_reach_the_file_sanitized() {
     for line in log.lines().filter(|l| !l.starts_with("    ")) {
         assert!(line.starts_with("20") && line.contains(" pid="), "{line}");
     }
+}
+
+#[test]
+fn every_area_has_a_short_lowercase_name() {
+    let areas = [
+        (Area::Drafts, "drafts"),
+        (Area::Cookies, "cookies"),
+        (Area::Update, "update"),
+        (Area::Theme, "theme"),
+        (Area::Session, "session"),
+        (Area::Startup, "startup"),
+        (Area::Keychain, "keychain"),
+        (Area::Files, "files"),
+    ];
+    for (area, name) in areas {
+        assert_eq!(area.as_str(), name);
+    }
+}
+
+#[test]
+fn a_report_reaches_the_file_and_stderr_sanitized() {
+    if let Some(dir) = child_dir() {
+        let path = Paths::in_dir(&dir).logs;
+        assert!(matches!(applog::install(&path), LogStatus::Writing(_)));
+        applog::learn_secrets(&["report-secret-3317".to_owned()]);
+        applog::report(
+            log::Level::Error,
+            Area::Cookies,
+            "could not save to https://bob:pw@jar.example.com/c?sid=9#top with report-secret-3317",
+        );
+        applog::report(log::Level::Warn, Area::Drafts, "3 older drafts left closed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let stderr = run_child_uncaptured(
+        "applog_install::a_report_reaches_the_file_and_stderr_sanitized",
+        dir.path(),
+    );
+    let log = read_log(dir.path());
+    assert!(
+        log.contains(
+            " ERROR cookies: could not save to https://jar.example.com/c with [redacted]\n"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains(" WARN drafts: 3 older drafts left closed\n"),
+        "{log}"
+    );
+    assert!(
+        stderr.contains(
+            "apinata: cookies: could not save to https://jar.example.com/c with [redacted]\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("apinata: drafts: 3 older drafts left closed\n"),
+        "{stderr}"
+    );
+    for leaked in ["report-secret-3317", "bob", "sid=9", "#top"] {
+        assert!(!log.contains(leaked), "{leaked} in {log}");
+        assert!(!stderr.contains(leaked), "{leaked} in {stderr}");
+    }
+}
+
+#[test]
+fn a_report_before_install_is_echoed_and_makes_no_file() {
+    if child_dir().is_some() {
+        applog::report(
+            log::Level::Error,
+            Area::Startup,
+            "no home at https://carol:pw@h.example.com/x?k=1",
+        );
+        assert_eq!(applog::status(), LogStatus::NotStarted);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let stderr = run_child_uncaptured(
+        "applog_install::a_report_before_install_is_echoed_and_makes_no_file",
+        dir.path(),
+    );
+    assert!(
+        stderr.contains("apinata: startup: no home at https://h.example.com/x\n"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("carol"), "{stderr}");
+    assert!(!Paths::in_dir(dir.path()).logs.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_is_still_echoed_when_the_log_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Some(dir) = child_dir() {
+        let status = applog::install(&Paths::in_dir(&dir.join("locked")).logs);
+        assert!(matches!(status, LogStatus::Unavailable(_)), "{status:?}");
+        applog::report(log::Level::Warn, Area::Files, "could not remove a file");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Root ignores the mode; the case cannot be shown then.
+    if std::fs::write(locked.join("probe"), "p").is_err() {
+        let stderr = run_child_uncaptured(
+            "applog_install::a_report_is_still_echoed_when_the_log_cannot_be_written",
+            dir.path(),
+        );
+        assert!(
+            stderr.contains("apinata: files: could not remove a file\n"),
+            "{stderr}"
+        );
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]
