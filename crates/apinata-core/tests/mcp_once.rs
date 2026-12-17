@@ -97,6 +97,25 @@ async fn a_typed_call_has_no_saved_summary_and_hides_what_it_expanded() {
 }
 
 #[tokio::test]
+async fn debug_shows_the_answers_size_and_never_the_answer() {
+    const SECRET: &str = "8642097531";
+    let server = mcp_server(McpScript::default()).await;
+    let options = ContextOptions::new().sensitive_env_var("n", SECRET);
+    let under = format!("  url: \"{}\"\n", server.url);
+    let item = mcp_item(ROOT, "http", &under, "", options);
+    let got = once(
+        &item,
+        typed("add", r#"{"a": {{n}}, "b": 0}"#),
+        RunOptions::new(),
+    )
+    .await;
+    assert_eq!(blocks(&got), [t(SECRET)]);
+    let shown = format!("{got:?}");
+    assert!(!shown.contains(SECRET), "{shown}");
+    assert!(shown.contains("answer_bytes"), "{shown}");
+}
+
+#[tokio::test]
 async fn a_typed_tool_the_server_does_not_list_fails_without_a_call() {
     let server = mcp_server(McpScript::default()).await;
     let item = http_item(&server.url, "", "");

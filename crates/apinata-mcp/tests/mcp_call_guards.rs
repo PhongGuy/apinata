@@ -151,3 +151,25 @@ async fn an_approved_after_close_script_runs_after_the_call() {
         .collect();
     assert_eq!(closed, [(json!("closed"), json!("pass"))], "{r}");
 }
+
+#[tokio::test]
+async fn a_refused_token_host_fails_the_call_as_run_folder_reports_it() {
+    const CLIENT_SECRET: &str = "cs-5e1d-SECRET";
+    let s = mcp_server(McpScript::default()).await;
+    let auth = format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"https://auth.example.test/token\"\n    credentials:\n      clientId: app\n      clientSecret: {CLIENT_SECRET}\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
+    );
+    let m = mcp_item("m", 1, &s.url, &auth, &[SUM], "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    let ran = server.err("run_folder", json!({"path": ""})).await;
+    let e = server
+        .err("mcp_call", json!({"path": "m.yml", "call": 0}))
+        .await;
+    assert_eq!(e, ran);
+    assert!(e.contains("`auth.example.test`"), "{e}");
+    assert!(!e.contains(CLIENT_SECRET), "{e}");
+    let pending = server.inbox().pending().expect("inbox");
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].host, "auth.example.test");
+    nothing_connected(&s);
+}

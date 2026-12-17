@@ -2414,13 +2414,26 @@ impl McpOnceCall {
 
 /// One MCP call's row and the tool's answer as received (not masked; mask it with the
 /// row's `hidden_values`). `answer` is `None` when no call returned.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct McpOnce {
     /// The call's row, as a run would report it.
     pub result: RequestResult,
     /// The tool's answer, when the call returned.
     pub answer: Option<McpCallResult>,
+}
+
+// The answer is unmasked and may hold secrets, so Debug shows its size only.
+impl fmt::Debug for McpOnce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let size = |a: &McpCallResult| {
+            let blocks: usize = a.content.iter().map(|b| b.json().len()).sum();
+            blocks + a.structured_json.as_ref().map_or(0, String::len)
+        };
+        f.debug_struct("McpOnce")
+            .field("result", &self.result)
+            .field("answer_bytes", &self.answer.as_ref().map(size))
+            .finish()
+    }
 }
 
 /// Runs one saved or typed call of an MCP item as a one-call run: before-connect, auth, the

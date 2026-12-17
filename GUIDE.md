@@ -2499,7 +2499,7 @@ the `domain`, `path` and `name` a `list_cookies` entry shows and says whether an
 Neither tool ever repeats a cookie's value.
 
 `set_runtime_variable` gives a session variable a value, so the next
-`send_request` or `run_folder` resolves `{{name}}` to it, and
+`send_request`, `run_folder` or `mcp_call` resolves `{{name}}` to it, and
 `clear_runtime_variables` removes some or all of them. They touch no file and no
 secret, and their results never repeat a value.
 
