@@ -84,6 +84,27 @@ fn only_allow_listed_targets_are_kept() {
 }
 
 #[test]
+fn targets_that_log_painted_or_response_text_are_dropped() {
+    for dropped in [
+        "gpui::fast::text",
+        "gpui::fast::text::inner",
+        "gpui_base::text::format",
+        "gpui_base::text::format::markdown",
+    ] {
+        assert!(!applog::target_allowed(dropped), "{dropped}");
+    }
+    for kept in [
+        "gpui",
+        "gpui::fast",
+        "gpui::fast::textual",
+        "gpui_base::text",
+        "gpui_base::text::formatter",
+    ] {
+        assert!(applog::target_allowed(kept), "{kept}");
+    }
+}
+
+#[test]
 fn a_crash_note_keeps_a_static_message_and_withholds_a_formatted_one() {
     let fixed: Box<dyn std::any::Any + Send> = Box::new("static note");
     assert_eq!(

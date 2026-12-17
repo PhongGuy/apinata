@@ -349,11 +349,19 @@ const ALLOWED: &[&str] = &[
     "x11rb",
 ];
 
-/// Whether a record with `target` may reach the file: its first `::` segment starts with
-/// `apinata` or is on the allow-list.
+// Modules inside allowed crates whose messages quote painted text or parsed response content.
+const DENIED: &[&str] = &["gpui::fast::text", "gpui_base::text::format"];
+
+/// Whether a record with `target` may reach the file: it is not a denied module or inside one,
+/// and its first `::` segment starts with `apinata` or is on the allow-list.
 pub fn target_allowed(target: &str) -> bool {
+    let denied = DENIED.iter().any(|prefix| {
+        target
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    });
     let head = target.split("::").next().unwrap_or_default();
-    head.starts_with("apinata") || ALLOWED.contains(&head)
+    !denied && (head.starts_with("apinata") || ALLOWED.contains(&head))
 }
 
 /// The crash note: `panic in thread '<thread>' at <location or "unknown location">: <payload>`,
