@@ -302,6 +302,10 @@ async fn cancel_during_a_delay_ends_the_run_at_once() {
     let outcomes: Vec<Outcome> = report.results.iter().map(|r| r.outcome).collect();
     assert_eq!(outcomes, [Outcome::Passed, Outcome::Skipped]);
     assert_eq!(report.summary.stop, Some(RunStop::Cancelled));
+    assert_eq!(
+        report.results[1].skipped_by,
+        Some(apinata_core::SkipCause::Cancelled)
+    );
     assert_eq!(served(&s).await, ["/a"]);
 }
 

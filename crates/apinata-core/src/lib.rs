@@ -357,8 +357,9 @@ pub use runner::{
     GrpcCallSummary, MAX_PARALLEL, McpAnswer, McpAnswered, McpAsk, McpCallSummary, McpOnce,
     McpOnceCall, McpPlan, McpSessionCall, McpSessionEvent, McpSessionListing, McpSessionRun,
     McpWhich, Outcome, ParallelBlocker, ParallelError, PlanOptions, RecheckRefused, RequestResult,
-    RunError, RunEvent, RunOptions, RunPlan, RunReport, RunStop, SelectError, StatusRule, Summary,
-    check_mcp_call, recheck_assertions, rerun_slots, run, run_mcp_once, run_mcp_session, send_one,
+    RunError, RunEvent, RunOptions, RunPlan, RunReport, RunStop, SelectError, SkipCause,
+    StatusRule, Summary, check_mcp_call, recheck_assertions, rerun_slots, run, run_mcp_once,
+    run_mcp_session, send_one,
 };
 pub use runtime_vars::{RuntimeVar, RuntimeVars};
 pub use schema_test::schema_test_script;

@@ -319,6 +319,10 @@ async fn bail_stops_launching_and_skips_the_rest() {
     );
     assert_eq!(report.summary.stop, Some(RunStop::FirstFailure));
     assert_eq!(
+        report.results[2].skipped_by,
+        Some(apinata_core::SkipCause::FirstFailure)
+    );
+    assert_eq!(
         events,
         [
             "started 3",

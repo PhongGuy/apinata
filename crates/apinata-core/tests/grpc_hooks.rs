@@ -178,6 +178,7 @@ async fn a_start_hook_skip_ends_the_row_unsent() {
     )
     .await;
     assert_eq!(r.outcome, Outcome::Skipped);
+    assert_eq!(r.skipped_by, Some(apinata_core::SkipCause::ScriptSkip));
     assert!(s.seen.all().is_empty());
 }
 

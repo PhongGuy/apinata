@@ -115,6 +115,15 @@ async fn skip_request_and_stop_execution() {
     ]);
     let report = run_dir(dir.path(), on()).await;
     assert_eq!(names(&report), ["A:Skipped", "B:Passed", "C:Skipped"]);
+    let causes: Vec<_> = report.results.iter().map(|r| r.skipped_by).collect();
+    assert_eq!(
+        causes,
+        [
+            Some(apinata_core::SkipCause::ScriptSkip),
+            None,
+            Some(apinata_core::SkipCause::ScriptStop)
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

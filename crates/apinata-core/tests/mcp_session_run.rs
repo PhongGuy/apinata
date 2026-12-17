@@ -256,11 +256,19 @@ async fn a_before_connect_skip_skips_every_row_unconnected() {
     let ran = session(&item, vec![McpWhich::Saved(0)], true, on()).await;
     assert_eq!(kinds(&ran), ["call"]);
     assert_eq!(rows(&ran)[0].outcome, Outcome::Skipped);
+    assert_eq!(
+        rows(&ran)[0].skipped_by,
+        Some(apinata_core::SkipCause::ScriptSkip)
+    );
     let bare = session(&item, Vec::new(), true, on()).await;
     assert!(bare.events.is_empty());
     assert_eq!(
         bare.setup.as_ref().expect("the setup row").outcome,
         Outcome::Skipped
+    );
+    assert_eq!(
+        bare.setup.as_ref().expect("the setup row").skipped_by,
+        Some(apinata_core::SkipCause::ScriptSkip)
     );
     assert!(
         server

@@ -139,6 +139,11 @@ async fn bail_skips_everything_after_the_first_failure_without_starting_it() {
         ]
     );
     assert_eq!(outcomes(&report), [Outcome::Failed, Outcome::Skipped]);
+    assert_eq!(report.results[0].skipped_by, None);
+    assert_eq!(
+        report.results[1].skipped_by,
+        Some(apinata_core::SkipCause::FirstFailure)
+    );
     assert_eq!(report.summary.stop, Some(RunStop::FirstFailure));
     assert!(report.results[1].response.is_none());
     assert_eq!(server.received_requests().await.expect("recorded").len(), 1);

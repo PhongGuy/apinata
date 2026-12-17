@@ -195,6 +195,10 @@ async fn a_before_connect_skip_ends_the_call_skipped_and_unconnected() {
     let item = http_item(&server.url, &calls_yaml(&[SUM]), &top);
     let got = once(&item, McpWhich::Saved(0), on()).await;
     assert_eq!(got.result.outcome, Outcome::Skipped);
+    assert_eq!(
+        got.result.skipped_by,
+        Some(apinata_core::SkipCause::ScriptSkip)
+    );
     assert!(got.answer.is_none());
     assert!(
         server
