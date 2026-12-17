@@ -5,7 +5,9 @@ use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::common::mcp_peer::{collection, http_block, http_peer, item, mcp_call, stdio_block};
+use crate::common::mcp_peer::{
+    collection, http_block, http_peer, item, mcp_call, scripts, stdio_block,
+};
 use crate::common::{ROOT, write_tree};
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
@@ -17,16 +19,6 @@ const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 fn port(url: &str) -> &str {
     url.trim_start_matches("http://127.0.0.1:")
         .trim_end_matches("/mcp")
-}
-
-/// `runtime.scripts` with one entry per (type, one line of code).
-fn scripts(entries: &[(&str, &str)]) -> String {
-    let mut text = String::from("runtime:\n  scripts:\n");
-    for (kind, code) in entries {
-        let code = serde_json::to_string(code).expect("quote");
-        text.push_str(&format!("    - type: {kind}\n      code: {code}\n"));
-    }
-    text
 }
 
 /// A before-connect script that completes `SCRIPTED_URL` for the peer at `url` and logs.
