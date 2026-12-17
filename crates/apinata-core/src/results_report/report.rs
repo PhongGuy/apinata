@@ -44,6 +44,16 @@ fn is_one(n: &u32) -> bool {
     *n == 1
 }
 
+/// Write a skip cause as the word reports use; the field is left out when there is none.
+// serde's `serialize_with` hands the field over as `&Option<T>`, so the signature is fixed.
+#[allow(clippy::ref_option)]
+fn skip_cause_word<S: serde::Serializer>(
+    cause: &Option<crate::SkipCause>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    cause.map(crate::SkipCause::as_str).serialize(serializer)
+}
+
 /// One request: `status` and `duration_ms` are `None` when nothing was sent.
 #[derive(Serialize)]
 pub(crate) struct ResultRow {
@@ -53,6 +63,12 @@ pub(crate) struct ResultRow {
     pub path: String,
     pub name: String,
     pub outcome: Outcome,
+    /// What skipped the request, as `bail`, `script_stop`, `script` or `cancel`; absent otherwise.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "skip_cause_word"
+    )]
+    pub skipped_by: Option<crate::SkipCause>,
     pub status: Option<u16>,
     /// Why a reply status failed the request under fail-on-status; absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -492,6 +508,7 @@ impl From<&crate::RequestResult> for ResultRow {
             path: result.path.as_str().to_owned(),
             name: result.name.clone(),
             outcome,
+            skipped_by: result.skipped_by,
             status: response.map(|r| r.status()),
             status_failure: result.status_failure_reason(),
             attempts: result.attempts(),
@@ -760,6 +777,18 @@ impl ResultRow {
         }
     }
 
+    /// What skipped the request, in the words the text and HTML reports share; `None` when the
+    /// row carries no cause.
+    pub(crate) fn skip_note(&self) -> Option<&'static str> {
+        use crate::SkipCause;
+        Some(match self.skipped_by? {
+            SkipCause::FirstFailure => "skipped by --bail",
+            SkipCause::ScriptStop => "skipped: a script stopped the run",
+            SkipCause::ScriptSkip => "skipped by a script",
+            SkipCause::Cancelled => "skipped: the run was cancelled",
+        })
+    }
+
     fn outcome_line(&self) -> String {
         let path = self.path.strip_suffix(".yml").unwrap_or(&self.path);
         let name = match &self.mcp {
@@ -767,7 +796,10 @@ impl ResultRow {
             None => path.to_owned(),
         };
         match (self.outcome, self.status, &self.error) {
-            (Outcome::Skipped, ..) => format!("{name} (skipped by --bail)"),
+            (Outcome::Skipped, ..) => match self.skip_note() {
+                Some(note) => format!("{name} ({note})"),
+                None => format!("{name} (skipped)"),
+            },
             (_, _, Some(error)) => {
                 format!("{name} ({})", self.error_line.as_ref().unwrap_or(error))
             }
@@ -838,6 +870,7 @@ pub(crate) fn sample() -> Report {
             path: path.into(),
             name: name.into(),
             outcome,
+            skipped_by: None,
             status: None,
             status_failure: None,
             attempts: 1,
@@ -1014,5 +1047,66 @@ mod hint_tests {
             hints,
             ["Nothing is listening at 127.0.0.1:1. Is the server running?"]
         );
+    }
+}
+
+#[cfg(test)]
+mod skip_cause_tests {
+    use super::*;
+    use crate::SkipCause;
+
+    fn with(cause: Option<SkipCause>) -> Report {
+        let mut report = sample();
+        let skipped = report
+            .results
+            .iter_mut()
+            .find(|r| r.outcome == Outcome::Skipped)
+            .unwrap();
+        skipped.skipped_by = cause;
+        report
+    }
+
+    #[test]
+    fn each_cause_words_its_own_headline() {
+        let cases = [
+            (None, "orders/delete (skipped)"),
+            (
+                Some(SkipCause::FirstFailure),
+                "orders/delete (skipped by --bail)",
+            ),
+            (
+                Some(SkipCause::ScriptStop),
+                "orders/delete (skipped: a script stopped the run)",
+            ),
+            (
+                Some(SkipCause::ScriptSkip),
+                "orders/delete (skipped by a script)",
+            ),
+            (
+                Some(SkipCause::Cancelled),
+                "orders/delete (skipped: the run was cancelled)",
+            ),
+        ];
+        for (cause, want) in cases {
+            let text = with(cause).to_text();
+            assert!(text.contains(want), "{cause:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_cause_serializes_as_its_word_and_only_when_present() {
+        let cases = [
+            (SkipCause::FirstFailure, "bail"),
+            (SkipCause::ScriptStop, "script_stop"),
+            (SkipCause::ScriptSkip, "script"),
+            (SkipCause::Cancelled, "cancel"),
+        ];
+        for (cause, word) in cases {
+            let json = serde_json::to_value(&with(Some(cause)).results).unwrap();
+            assert_eq!(json[3]["skipped_by"], word, "{json}");
+            assert!(json[0].get("skipped_by").is_none(), "{json}");
+        }
+        let json = serde_json::to_value(&with(None).results).unwrap();
+        assert!(json[3].get("skipped_by").is_none(), "{json}");
     }
 }

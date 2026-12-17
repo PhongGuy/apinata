@@ -40,7 +40,8 @@ impl Suite<'_> {
     }
 }
 
-/// Render `report` as JUnit XML in bruno-cli's shape; `bail` picks the skipped-request message.
+/// Render `report` as JUnit XML in bruno-cli's shape; `bail` words the skip of a row that
+/// carries no cause of its own.
 pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: bool) -> String {
     let load_errors = report.load_errors.iter().map(|e| Suite {
         name: Cow::Borrowed(&e.path),
@@ -204,7 +205,12 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
         }
     }
     if r.outcome == Outcome::Skipped {
-        suite.skip_message = Some(skip_message);
+        // The row's own cause words the message; only a row without one goes by the run's flag.
+        suite.skip_message = Some(match r.skipped_by {
+            Some(crate::SkipCause::FirstFailure) => "Request skipped due to bail",
+            Some(_) => "Request Skipped",
+            None => skip_message,
+        });
     }
     suite
 }
@@ -344,6 +350,7 @@ fn text_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::render;
+    use crate::SkipCause;
     use crate::results_report::report::{LoadErrorRow, Outcome, Report, ResultRow, sample};
 
     const TS: &str = "2026-10-12T10:00:00.000";
@@ -499,6 +506,32 @@ mod tests {
         let xml = render(&one(r), TS, "h", false);
         assert!(
             xml.contains(r#"errors="1" failures="0" skipped="0" tests="1""#),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn the_rows_own_cause_words_the_message_whatever_the_flag() {
+        let skipped = |cause| {
+            let mut r = bare("s", Outcome::Skipped);
+            r.skipped_by = Some(cause);
+            one(r)
+        };
+        for cause in [
+            SkipCause::ScriptSkip,
+            SkipCause::ScriptStop,
+            SkipCause::Cancelled,
+        ] {
+            let xml = render(&skipped(cause), TS, "h", true);
+            assert!(
+                xml.contains(r#"<skipped message="Request Skipped"/>"#),
+                "{cause:?}: {xml}"
+            );
+            assert!(!xml.contains("due to bail"), "{cause:?}: {xml}");
+        }
+        let xml = render(&skipped(SkipCause::FirstFailure), TS, "h", false);
+        assert!(
+            xml.contains(r#"<skipped message="Request skipped due to bail"/>"#),
             "{xml}"
         );
     }

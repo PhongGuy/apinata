@@ -158,6 +158,9 @@ fn write_request(out: &mut String, r: &ResultRow) {
     if r.attempts > 1 {
         let _ = write!(out, " <span class=\"muted\">{} attempts</span>", r.attempts);
     }
+    if let Some(note) = r.skip_note() {
+        let _ = write!(out, " <span class=\"muted\">{}</span>", escape(note));
+    }
     out.push_str("</summary>\n<div>\n");
 
     if let Some(error) = r.error_text() {
@@ -382,5 +385,20 @@ mod tests {
     #[test]
     fn page_snapshot() {
         insta::assert_snapshot!("html_report", page());
+    }
+
+    #[test]
+    fn a_skipped_request_says_why_after_its_path() {
+        assert!(!page().contains("skipped by"), "no cause, no note");
+        let mut report = sample();
+        report.results[3].skipped_by = Some(crate::SkipCause::ScriptSkip);
+        let html = render(&report, "2026-10-12 10:00:00 UTC");
+        assert!(
+            html.contains(
+                "<span class=\"muted\">orders/delete.yml</span> \
+                 <span class=\"muted\">skipped by a script</span></summary>"
+            ),
+            "{html}"
+        );
     }
 }

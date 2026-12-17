@@ -224,3 +224,74 @@ async fn a_failed_expression_is_listed_in_the_text_report() {
         "{stdout}"
     );
 }
+
+fn numbered(name: &str, seq: u32, url: &str, scripts: &str) -> String {
+    format!(
+        "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: GET\n  url: \"{url}\"\nruntime:\n  scripts:\n{scripts}"
+    )
+}
+
+/// `a` skips itself, `b` stops the run after its reply, so `c` is never sent.
+async fn skip_then_stop() -> (MockServer, tempfile::TempDir) {
+    let s = server().await;
+    let ok = format!("{}/ok", s.uri());
+    let skip = script("before-request", "bru.runner.skipRequest()");
+    let stop = script("after-response", "bru.runner.stopExecution()");
+    let log = script("before-request", "console.log('c')");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &numbered("A", 1, &ok, &skip)),
+        ("b.yml", &numbered("B", 2, &ok, &stop)),
+        ("c.yml", &numbered("C", 3, &ok, &log)),
+    ]);
+    (s, dir)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_skip_and_a_script_stop_each_say_so() {
+    let (_s, dir) = skip_then_stop().await;
+    let (_, report) = run_json(dir.path(), &["--bail"]);
+    let rows = &report["results"];
+    assert_eq!(rows[0]["outcome"], "skipped", "{report}");
+    assert_eq!(rows[0]["skipped_by"], "script", "{report}");
+    assert_eq!(rows[1]["outcome"], "passed", "{report}");
+    assert!(rows[1].get("skipped_by").is_none(), "{report}");
+    assert_eq!(rows[2]["outcome"], "skipped", "{report}");
+    assert_eq!(rows[2]["skipped_by"], "script_stop", "{report}");
+
+    let out = apinata()
+        .arg("run")
+        .arg(dir.path())
+        .arg("--bail")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("a (skipped by a script)"), "{text}");
+    assert!(
+        text.contains("c (skipped: a script stopped the run)"),
+        "{text}"
+    );
+    assert!(!text.contains("--bail)"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_skip_under_bail_is_not_a_bail_skip_in_junit() {
+    let (_s, dir) = skip_then_stop().await;
+    let out_dir = tempfile::TempDir::new().unwrap();
+    let file = out_dir.path().join("junit.xml");
+    apinata()
+        .arg("run")
+        .arg(dir.path())
+        .args(["--bail", "--reporter-junit"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let xml = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        xml.matches(r#"<skipped message="Request Skipped"/>"#)
+            .count(),
+        2,
+        "{xml}"
+    );
+    assert!(!xml.contains("due to bail"), "{xml}");
+}

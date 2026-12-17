@@ -983,6 +983,15 @@ requests that have no assertion and no test at all. The two never overlap. The
 text report shows them as `(U unverified, T no tests)` after the passed count,
 and neither changes the exit code.
 
+A skipped result says what skipped it. In the JSON report it carries
+`skipped_by`: `bail` when `--bail` stopped the run after an earlier failure,
+`script_stop` when a script stopped the run, `script` when one of the
+request's own scripts skipped it, and `cancel` when the run was cancelled. The
+text report reads `(skipped by --bail)`, `(skipped: a script stopped the run)`,
+`(skipped by a script)` or `(skipped: the run was cancelled)`. The JUnit report
+says "Request skipped due to bail" only for a bail skip, and "Request Skipped"
+for the others.
+
 A reply such as 404 or 500 passes a request that has no assertions. To fail
 on the status alone, add `--fail-on-status`: a final reply of 400 or above
 counts as a failed request, so the exit code is 1 and the summary names the
