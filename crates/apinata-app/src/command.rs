@@ -143,6 +143,12 @@ pub enum Edit {
     McpCommand(String),
     /// A stdio MCP request's whole argument list.
     McpArgs(Vec<String>),
+    /// A stdio MCP request's command and whole argument list written together, so a pasted
+    /// command line is one write and one undo step.
+    McpLaunchLine {
+        command: String,
+        args: Vec<String>,
+    },
     /// A stdio MCP request's working directory; `None` removes it.
     McpCwd(Option<String>),
     /// A stdio MCP request's whole environment table.
@@ -278,7 +284,7 @@ impl Edit {
             Edit::SioConnectAuth(_) => Field::SioConnectAuth,
             Edit::SioSettings(_) => Field::SioSettings,
             Edit::SioMessages(_) => Field::SioMessages,
-            Edit::McpCommand(_) => Field::McpCommand,
+            Edit::McpCommand(_) | Edit::McpLaunchLine { .. } => Field::McpCommand,
             Edit::McpArgs(_) => Field::McpArgs,
             Edit::McpCwd(_) => Field::McpCwd,
             Edit::McpEnv(_) => Field::McpEnv,

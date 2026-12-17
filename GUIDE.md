@@ -2051,6 +2051,10 @@ describes.
 An MCP request opens in its own tab too. Connect opens a session over HTTP, or
 over stdio by starting the request's local command, whose arguments, working
 directory and environment are set in its Process section; Disconnect ends it.
+Pasting a whole command line over the command, such as `npx -y @scope/server`,
+fills in the program and each argument, asking first when arguments are already
+set. A line that needs a shell, such as one with a pipe or `$HOME`, is pasted as
+text with a note instead.
 Before a stdio request starts its command, the app shows the whole command line
 and asks: Allow once or Don't run, or Always allow, which remembers that command
 line for the collection. While the session is open, the Tools section lists the

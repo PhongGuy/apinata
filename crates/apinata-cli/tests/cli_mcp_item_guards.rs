@@ -192,3 +192,27 @@ async fn http_only_edits_of_an_mcp_item_are_refused_in_the_cli_and_mcp() {
     assert!(e.contains("`method` cannot be set on MCP requests"), "{e}");
     assert_eq!(a.tree(), before);
 }
+
+#[test]
+fn mcp_call_refuses_a_command_line_in_the_command_before_anything_runs() {
+    let (_m, spawned) = marker();
+    let item = format!(
+        "info:\n  name: Local\n  type: mcp\n  seq: 3\n\nmcp:\n  transport: stdio\n  command: 'touch {}'\n  calls:\n    - title: t\n      selected: false\n      tool: x\n      arguments: \"{{}}\"\n",
+        spawned.display()
+    );
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("local.yml", &item)]);
+    let out = apinata_std()
+        .current_dir(dir.path())
+        .args(["mcp-call", "--no-keychain", "local.yml", "--allow-stdio"])
+        .args(["--call", "t"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("contains spaces and names no file; set the command to the program alone and list each argument under args"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("command: "), "{stderr}");
+    assert!(!spawned.exists(), "the command ran");
+}

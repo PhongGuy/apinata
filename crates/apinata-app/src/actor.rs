@@ -2316,6 +2316,10 @@ impl Actor {
                     Edit::SioMessages(v) => r.set_sio_messages(&v).map_err(failed)?,
                     Edit::McpCommand(v) => r.set_mcp_command(&v).map_err(failed)?,
                     Edit::McpArgs(v) => r.set_mcp_args(&v).map_err(failed)?,
+                    Edit::McpLaunchLine { command, args } => {
+                        r.set_mcp_command(&command).map_err(failed)?;
+                        r.set_mcp_args(&args).map_err(failed)?
+                    }
                     Edit::McpCwd(v) => r.set_mcp_cwd(v.as_deref()).map_err(failed)?,
                     Edit::McpEnv(v) => r.set_mcp_env(v).map_err(failed)?,
                     Edit::GrpcMethod { path, kind } => {

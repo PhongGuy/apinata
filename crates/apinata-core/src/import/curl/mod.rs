@@ -2,7 +2,7 @@
 
 mod body;
 mod flags;
-mod shell;
+pub(crate) mod shell;
 
 use super::protect::{SecretNames, protect_request};
 use super::{ImportNote, ImportedRequest, ImportedSecret, NoteKind};

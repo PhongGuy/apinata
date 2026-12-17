@@ -31,6 +31,9 @@ use crate::tokio_bridge;
 use crate::workspace::Workspace;
 use crate::ws_model::cut_reason;
 
+/// What a connect says when the command holds a whole command line instead of a program.
+pub const COMMAND_LINE_HELP: &str = "The command includes arguments. Put only the program in the command, such as npx, and each argument in its own row under Process.";
+
 /// Where the tab's session stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpPhase {
@@ -1038,6 +1041,9 @@ async fn open_session(
         .ok()?;
     let target = match apinata_core::prepare_mcp(&prepared.file, &context, root) {
         Ok(target) => target,
+        Err(apinata_core::ResolveError::McpCommandLine { .. }) => {
+            return Some(Err(failed(COMMAND_LINE_HELP.to_owned())));
+        }
         Err(e) => return Some(Err(failed(e.to_string()))),
     };
     let mut options = McpOptions::new();

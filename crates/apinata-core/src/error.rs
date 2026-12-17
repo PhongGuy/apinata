@@ -212,6 +212,15 @@ pub enum ResolveError {
     /// The stdio MCP item's command is empty once resolved.
     #[error("the MCP request names no command to run")]
     McpNoCommand,
+    /// The stdio MCP item's command holds whitespace and names no file, so it reads as a whole
+    /// command line; nothing splits it, since the program and each argument are approved apart.
+    #[error(
+        "the command `{program}` contains spaces and names no file; set the command to the program alone and list each argument under args"
+    )]
+    McpCommandLine {
+        /// The command as resolved.
+        program: String,
+    },
     /// A stdio MCP item's command, an argument or the working directory reads a secret, which
     /// would show on the process's command line; secrets may only reach the child through env.
     #[error("the MCP {field} reads a secret variable; secrets may only feed env values")]

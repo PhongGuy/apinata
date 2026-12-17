@@ -153,7 +153,8 @@ impl McpTarget {
 /// Fails with [`ResolveError::NotMcp`] for any other kind, [`ResolveError::McpNoTransport`]
 /// when the transport is missing or unknown. For stdio it fails with
 /// [`ResolveError::McpNoCommand`], [`ResolveError::McpSecretInLaunch`] when anything but env
-/// reads a secret, [`ResolveError::McpEnvName`] and [`ResolveError::McpCwd`]. For HTTP it fails with
+/// reads a secret, [`ResolveError::McpEnvName`], [`ResolveError::McpCwd`] and
+/// [`ResolveError::McpCommandLine`] when the command is a whole command line. For HTTP it fails with
 /// [`ResolveError::UnsupportedAuth`] for an auth mode that signs each hop,
 /// [`ResolveError::InvalidUrl`] for a scheme other than `http` or `https`. Either fails with
 /// the errors of [`resolve`](crate::resolve) otherwise. `root` is the collection root.
@@ -261,6 +262,11 @@ fn resolve_launch(
     if !dir.is_dir() {
         return Err(cwd_error("it is not a directory".to_owned()));
     }
+    // A program is run as given and never split, so one holding whitespace that names no file
+    // is a whole command line; refusing it here keeps it from being approved and then failing.
+    if is_command_line(&program, &dir) {
+        return Err(ResolveError::McpCommandLine { program });
+    }
     // A later row of the same name replaces the earlier one where that one stood, as a shell
     // assignment would.
     let mut env: Vec<McpEnvVar> = Vec::new();
@@ -282,6 +288,13 @@ fn resolve_launch(
         }
     }
     Ok(McpLaunch::new(program, args, dir, env))
+}
+
+/// Whether `program` holds whitespace and is no file, as given or under the working directory.
+fn is_command_line(program: &str, cwd: &Path) -> bool {
+    program.contains(char::is_whitespace)
+        && !Path::new(program).is_file()
+        && !cwd.join(program).is_file()
 }
 
 /// The auth type as a request file writes it, for a mode the executor signs per hop.

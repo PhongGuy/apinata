@@ -3,7 +3,7 @@
 //! the tree is then written through the same API every shell uses.
 
 mod budget;
-mod curl;
+pub(crate) mod curl;
 mod environment;
 mod fetch;
 mod format;

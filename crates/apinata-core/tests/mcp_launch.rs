@@ -223,3 +223,73 @@ fn a_process_env_value_feeding_a_code_loading_name_hides_code() {
     let row = &t.launch().unwrap().env()[0];
     assert!(row.secret && row.hides_code(), "{row:?}");
 }
+
+#[test]
+fn a_pasted_command_line_splits_through_the_public_api() {
+    assert_eq!(
+        apinata_core::split_command_line("npx -y '@scope/my server'"),
+        Ok(vec![
+            "npx".to_owned(),
+            "-y".to_owned(),
+            "@scope/my server".to_owned()
+        ])
+    );
+    assert_eq!(
+        apinata_core::split_command_line("npx server | tee log"),
+        Err(apinata_core::CommandLineError::ShellSyntax)
+    );
+}
+
+#[test]
+fn a_command_holding_a_whole_command_line_is_refused() {
+    let it = stdio("  command: npx -y @scope/server\n", ContextOptions::new());
+    let err = prepare(&it).expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "the command `npx -y @scope/server` contains spaces and names no file; set the command to the program alone and list each argument under args"
+    );
+    assert!(
+        matches!(err, ResolveError::McpCommandLine { ref program, .. } if program == "npx -y @scope/server"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_command_that_resolves_to_a_command_line_is_refused() {
+    let options = ContextOptions::new().env_var("cmd", "uvx server --stdio");
+    let it = stdio("  command: \"{{cmd}}\"\n", options);
+    let err = prepare(&it).expect_err("refused");
+    assert!(
+        matches!(err, ResolveError::McpCommandLine { ref program, .. } if program == "uvx server --stdio"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_program_file_with_a_space_in_its_name_is_a_command() {
+    let it = stdio(
+        "  command: my server\n  cwd: tools\n",
+        ContextOptions::new(),
+    );
+    fs::create_dir(it.dir.path().join("tools")).unwrap();
+    fs::write(it.dir.path().join("tools/my server"), "").unwrap();
+    let t = prepare(&it).expect("a file in the working directory");
+    assert_eq!(t.launch().unwrap().program(), "my server");
+
+    // The same file by its full path, from a collection that does not hold it.
+    let full = it.dir.path().join("tools/my server");
+    let under = format!("  command: \"{}\"\n", full.display());
+    let other = stdio(&under, ContextOptions::new());
+    let t = prepare(&other).expect("a file by its full path");
+    assert_eq!(t.launch().unwrap().program(), full.display().to_string());
+
+    // A directory of that name is no program.
+    let it = stdio("  command: my server\n", ContextOptions::new());
+    fs::create_dir(it.dir.path().join("my server")).unwrap();
+    assert_eq!(
+        prepare(&it).expect_err("a directory"),
+        ResolveError::McpCommandLine {
+            program: "my server".to_owned()
+        }
+    );
+}

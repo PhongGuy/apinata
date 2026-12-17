@@ -363,6 +363,15 @@ pub enum Pasted {
     Imported(Vec<ImportNote>),
     /// The paste looked like an import but did not parse; the draft is unchanged.
     Failed(String),
+    /// A command line pasted over a stdio command could not be split safely, so it went in as
+    /// text; the notice says why and where arguments go.
+    Unsplit(String),
+}
+
+/// The question a command line pasted over `count` existing arguments asks.
+pub fn replace_arguments_question(count: usize) -> String {
+    let noun = if count == 1 { "argument" } else { "arguments" };
+    format!("Replace the command and its {count} {noun}?")
 }
 
 /// Edits the request of one tab through the workspace; buffers follow the snapshots only
@@ -2278,6 +2287,93 @@ impl RequestEditor {
         true
     }
 
+    /// Takes `text` pasted over a stdio command when it is a command line that splits safely:
+    /// the first word becomes the command and the rest its arguments, in one edit, after a
+    /// Replace or Cancel question when arguments exist. `false` leaves the paste to the input:
+    /// one word, a paste into text already there, or a line that cannot be split, which also
+    /// gets a notice.
+    pub fn paste_command(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = self.view(cx).filter(|v| is_stdio(v)) else {
+            return false;
+        };
+        let line = text.trim();
+        // Only a paste that becomes the whole command is a command line; typed text is never
+        // rewritten around it.
+        if !line.contains(char::is_whitespace) || !self.paste_replaces_url(cx) {
+            return false;
+        }
+        let mut words = match apinata_core::split_command_line(line) {
+            Ok(words) if words.len() > 1 => words,
+            Ok(_) => return false,
+            Err(reason) => {
+                self.paste_generation += 1;
+                self.pasted = Some(Pasted::Unsplit(format!(
+                    "Pasted as one line: {reason}. Put only the program in the command and each argument in its own row under Process."
+                )));
+                cx.notify();
+                return false;
+            }
+        };
+        let command = words.remove(0);
+        let existing = view.mcp.as_ref().map_or(0, |m| m.args.len());
+        if existing == 0 {
+            self.apply_launch_line(command, words, cx);
+            return true;
+        }
+        let ask = confirm::Ask {
+            title: replace_arguments_question(existing).into(),
+            detail: Some("The pasted command line takes their place.".into()),
+            choices: vec![
+                confirm::Choice {
+                    id: "confirm-replace",
+                    label: "Replace".into(),
+                    danger: true,
+                },
+                confirm::Choice {
+                    id: "confirm-cancel",
+                    label: "Cancel".into(),
+                    danger: false,
+                },
+            ],
+            default: 1,
+            cancel: 1,
+        };
+        let answer = confirm::ask(ask, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.recv().await == Ok(0) {
+                this.update(cx, |e, cx| e.apply_launch_line(command, words, cx))
+                    .ok();
+            }
+        })
+        .detach();
+        true
+    }
+
+    // Whether a paste would leave nothing of the URL bar's text but blanks around it.
+    fn paste_replaces_url(&self, cx: &App) -> bool {
+        let input = self.url.read(cx);
+        let (value, selected) = (input.value(), input.selected_range());
+        let (start, end) = (
+            selected.start.min(selected.end),
+            selected.start.max(selected.end),
+        );
+        let blank = |part: Option<&str>| part.is_some_and(|text| text.trim().is_empty());
+        blank(value.get(..start)) && blank(value.get(end..))
+    }
+
+    // Writes the pasted command line as one edit; the command bar follows the view.
+    fn apply_launch_line(&mut self, command: String, args: Vec<String>, cx: &mut Context<Self>) {
+        if matches!(self.pasted, Some(Pasted::Unsplit(_))) {
+            self.dismiss_pasted(cx);
+        }
+        self.send_edit(Edit::McpLaunchLine { command, args }, None, cx);
+    }
+
     // Sends the parsed paste to this tab's request and shows its notes, if any, in the banner.
     fn apply_paste(&mut self, mut parsed: ParsedRequest, cx: &mut Context<Self>) {
         let mut notes = parsed.notes;
@@ -2944,7 +3040,7 @@ impl RequestEditor {
         if self.checkpoint.as_ref().is_some_and(saved) {
             self.end_typing(window, cx);
             // The paste's notes are about the unsaved draft; once it is saved they are done.
-            if matches!(self.pasted, Some(Pasted::Imported(_))) {
+            if matches!(self.pasted, Some(Pasted::Imported(_) | Pasted::Unsplit(_))) {
                 self.dismiss_pasted(cx);
             }
         }
@@ -3260,6 +3356,13 @@ fn view_edit(view: &RequestView, edit: &Edit) -> Option<Edit> {
         Edit::WsSettings(_) => Edit::WsSettings(view.ws.as_ref()?.settings),
         Edit::McpCommand(_) => Edit::McpCommand(view.mcp.as_ref()?.command.clone()),
         Edit::McpArgs(_) => Edit::McpArgs(view.mcp.as_ref()?.args.clone()),
+        Edit::McpLaunchLine { .. } => {
+            let mcp = view.mcp.as_ref()?;
+            Edit::McpLaunchLine {
+                command: mcp.command.clone(),
+                args: mcp.args.clone(),
+            }
+        }
         Edit::McpCwd(_) => Edit::McpCwd(view.mcp.as_ref()?.cwd.clone()),
         Edit::McpEnv(_) => Edit::McpEnv(view.mcp.as_ref()?.env.clone()),
         Edit::GrpcMethod { .. } => {
@@ -4329,18 +4432,18 @@ impl RequestEditor {
             let Some(text) = item.text() else {
                 return false;
             };
-            this.update(cx, |e, cx| e.paste_url(&text, window, cx))
-                .unwrap_or(false)
+            this.update(cx, |e, cx| {
+                e.paste_command(&text, window, cx) || e.paste_url(&text, window, cx)
+            })
+            .unwrap_or(false)
         };
-        // A command is no URL, so a pasted curl line stays as typed text.
-        let command = self.url_is_command;
         let field = VarField::new(
             "url-vars",
             &self.url,
             ui::padded_input(
                 ui::lock_input(Input::new(&self.url), &self.url, url_locked, window, cx)
                     .id("url")
-                    .when(!command, |i| i.on_paste(on_paste))
+                    .on_paste(on_paste)
                     .bg(ui::field_fill(url_locked, cx))
                     .font_family(cx.theme().mono_font_family.clone())
                     .w_full(),
@@ -4930,6 +5033,10 @@ impl RequestEditor {
             Pasted::Imported(notes) => notes.iter().map(paste_notes::sentence).collect(),
             Pasted::Failed(message) => vec![vec![paste_notes::Part {
                 text: format!("Not imported: {message}"),
+                code: false,
+            }]],
+            Pasted::Unsplit(notice) => vec![vec![paste_notes::Part {
+                text: notice.clone(),
                 code: false,
             }]],
         };
