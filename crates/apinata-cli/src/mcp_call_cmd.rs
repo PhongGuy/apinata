@@ -11,9 +11,9 @@ use anyhow::{Context, anyhow};
 use apinata_core::{
     AuthorizeOptions, CancelHandle, ContextOptions, ExecutionMode, LaunchConsent, McpCallResult,
     McpLaunch, McpSessionCall, McpSessionEvent, McpSessionListing, McpSessionRun, McpTarget,
-    McpWhich, Outcome, RequestFile, RequestKind, RequestResult, ResolveError, ResultsReport,
-    RunError, RunOptions, ScriptPhase, VarContext, mcp_call, mcp_call_text, prepare_mcp,
-    run_mcp_session, shell_word,
+    McpTransport, McpWhich, Outcome, RequestFile, RequestKind, RequestResult, ResolveError,
+    ResultsReport, RunError, RunOptions, ScriptPhase, VarContext, mcp_call, mcp_call_text,
+    prepare_mcp, run_mcp_session, shell_word,
 };
 
 use crate::import::secret_store;
@@ -152,7 +152,9 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
     let scripted_connect = own(ScriptPhase::BeforeConnect);
     let scripted_calls =
         scripted_connect || own(ScriptPhase::PostResponse) || own(ScriptPhase::Tests);
-    let printer = Printer::new(args.json);
+    let printer = Arc::new(Printer::new(args.json));
+    // Without the flag a stdio item ends below, before any script runs or anything starts.
+    let gated = file.mcp_transport() == Some(McpTransport::Stdio) && !args.allow_stdio;
     let mut early = None;
     if !scripted_connect {
         match prepare_mcp(file, &target.ctx, collection.root()) {
@@ -164,6 +166,10 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
             Err(ResolveError::OAuth2NoToken { .. }) => {}
             Err(e) => return Err(resolve_failure(&e, "")),
         }
+    } else if gated {
+        // The script will not run, so the line is shown only when it resolves without it.
+        let resolved = prepare_mcp(file, &target.ctx, collection.root()).ok();
+        return Ok(refuse_stdio(&printer, args, resolved.as_ref()));
     }
     // Calls no script can change resolve before anything connects, so a bad one costs no
     // connection. A server may echo back a secret it was sent, so their values are masked too.
@@ -173,16 +179,8 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         printer.note(&format!("error: {message}"));
         return Ok(code);
     }
-    // A stdio item shows what it would run before the gate, so a refusal says what it refused.
-    if let Some(launch) = early.as_ref().and_then(McpTarget::launch) {
-        print_launch(&printer, launch);
-        if !args.allow_stdio {
-            printer.note(&format!(
-                "error: {} runs a local command; check the command above, then pass --allow-stdio to run it",
-                args.path.display()
-            ));
-            return Ok(EXIT_USAGE);
-        }
+    if gated {
+        return Ok(refuse_stdio(&printer, args, early.as_ref()));
     }
 
     let saved = file.mcp_calls();
@@ -212,12 +210,18 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
         .execution_mode(ExecutionMode::Cli)
         .scripts(scripts)
         .authorize(AuthorizeOptions::new());
-    // The flag approves the line core is about to start; a key that could not be made is
+    // The flag approves the line core is about to start, asked after the before-connect
+    // script, so the line shown is the one that starts. A key that could not be made is
     // noted, so the refusal that follows can say why.
     let no_key = Arc::new(AtomicBool::new(false));
     if args.allow_stdio {
         let no_key = Arc::clone(&no_key);
+        let printer = Arc::clone(&printer);
         opts = opts.mcp_consent(Arc::new(move |target: &McpTarget| {
+            printer.hide(&target.hidden_values());
+            if let Some(launch) = target.launch() {
+                print_launch(&printer, launch);
+            }
             let consent = LaunchConsent::from_cli_flag(target);
             if consent.is_none() {
                 no_key.store(true, Ordering::Relaxed);
@@ -461,6 +465,26 @@ impl Shown<'_> {
 fn stopped(printer: &Printer) -> u8 {
     printer.note("stopped: interrupted");
     EXIT_INTERRUPTED
+}
+
+/// Refuses a stdio item run without `--allow-stdio`: the command line when it resolved, so
+/// the refusal says what it refused, then the error line; the exit code.
+fn refuse_stdio(printer: &Printer, args: &McpCallArgs, resolved: Option<&McpTarget>) -> u8 {
+    let path = args.path.display();
+    if let Some(target) = resolved {
+        printer.hide(&target.hidden_values());
+    }
+    if let Some(launch) = resolved.and_then(McpTarget::launch) {
+        print_launch(printer, launch);
+        printer.note(&format!(
+            "error: {path} runs a local command; check the command above, then pass --allow-stdio to run it"
+        ));
+    } else {
+        printer.note(&format!(
+            "error: {path} runs a local command that its before-connect script may change; pass --allow-stdio to run it"
+        ));
+    }
+    EXIT_USAGE
 }
 
 /// The resolved command line on stderr: program and arguments shell-quoted, then the working

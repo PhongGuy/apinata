@@ -96,6 +96,7 @@ mod cli_mcp_call;
 mod cli_mcp_call_checks;
 mod cli_mcp_call_json;
 mod cli_mcp_call_session;
+mod cli_mcp_call_session_stdio;
 mod cli_mcp_call_stdio;
 mod cli_mcp_call_stops;
 mod cli_mcp_item_guards;
