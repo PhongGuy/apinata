@@ -146,6 +146,10 @@ test_package_app_removes_the_config_on_success_and_failure() {
   [[ $(cat "$FAKE_LOG.xtask") == "xtask-lite packager-config --out-dir $WORK/o --output $cfg" ]] \
     || fail "config command: $(cat "$FAKE_LOG.xtask")"
 
+  package_app "$WORK/o" app x86_64-apple-darwin || fail "package_app failed with a target"
+  [[ $(cat "$FAKE_LOG.xtask") == "xtask-lite packager-config --out-dir $WORK/o --output $(sed -n 1p "$FAKE_LOG") --target x86_64-apple-darwin" ]] \
+    || fail "config command with a target: $(cat "$FAKE_LOG.xtask")"
+
   if FAKE_PACKAGER_FAIL=1 package_app "$WORK/o"; then fail "packager failure not reported"; fi
   cfg=$(sed -n 1p "$FAKE_LOG")
   [[ ! -e $cfg && ! -e $(dirname "$cfg") ]] || fail "config left after failure"

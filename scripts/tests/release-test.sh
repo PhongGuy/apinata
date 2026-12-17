@@ -29,7 +29,7 @@ test_check_ref_allows_a_branch_only_on_a_dry_run() {
 test_select_targets_builds_the_matrix_in_a_fixed_order() {
   local linux='{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"}'
   local windows='{"os":"windows-2025","target":"x86_64-pc-windows-msvc"}'
-  local macos='{"os":"macos-15","target":"aarch64-apple-darwin"},{"os":"macos-15-intel","target":"x86_64-apple-darwin"}'
+  local macos='{"os":"macos-15","target":"aarch64-apple-darwin"},{"os":"macos-15","target":"x86_64-apple-darwin"}'
   [[ $(select_targets "" false) == "{\"include\":[$linux,$windows,$macos]}" ]] || fail "empty: $(select_targets "" false)"
   [[ $(select_targets "macos, linux" true) == "{\"include\":[$linux,$macos]}" ]] || fail "subset: $(select_targets "macos, linux" true)"
   [[ $(select_targets windows true) == "{\"include\":[$windows]}" ]] || fail "windows: $(select_targets windows true)"
@@ -145,16 +145,103 @@ test_package_stops_at_the_first_failed_step() {
     printf '#!/usr/bin/env bash\necho "%s $*" >>"%s/fail.log"\n' "$t" "$WORK" >"$fake/$t"
   done
   chmod +x "$fake"/*
-  if PATH=$fake:$PATH OUT_DIR=$out bash "$RELEASE_SH" package >/dev/null 2>&1; then fail "package exited 0 after a failed build"; fi
+  if PATH=$fake:$PATH OUT_DIR=$out env -u RELEASE_TARGET bash "$RELEASE_SH" package >/dev/null 2>&1; then fail "package exited 0 after a failed build"; fi
   rm -rf -- "$out"
   [[ $(cat "$WORK/fail.log") == "cargo build --release --locked -p apinata-cli -p apinata-app" ]] \
     || fail "steps ran after the failed build: $(tr '\n' '|' <"$WORK/fail.log")"
 }
 
+# A fake macOS host in DIR whose tools log to DIR/log: the build succeeds, the config step
+# fails with its --output path logged as CONFIG, and lipo reports ARCHS for every file.
+fake_macos_host() {
+  local dir=$1 archs=$2 t
+  mkdir -p "$dir"
+  printf '#!/usr/bin/env bash\necho Darwin\n' >"$dir/uname"
+  cat >"$dir/cargo" <<'FAKE'
+#!/usr/bin/env bash
+log=$(dirname "$0")/log
+case $1 in
+  pkgid) echo "x#apinata-cli@1.2.3" ;;
+  about) if [[ $2 == --version ]]; then echo cargo-about 0.9.3; fi ;;
+  xtask-lite)
+    line=cargo
+    while [[ $# -gt 0 ]]; do
+      if [[ $1 == --output ]]; then line+=" --output CONFIG"; shift 2; else line+=" $1"; shift; fi
+    done
+    echo "$line" >>"$log"
+    exit 1 ;;
+  *) echo "cargo $*" >>"$log" ;;
+esac
+FAKE
+  printf '#!/usr/bin/env bash\necho "lipo $*" >>"%s/log"\necho "%s"\n' "$dir" "$archs" >"$dir/lipo"
+  for t in codesign hdiutil gtar; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >>"%s/log"\n' "$t" "$dir" >"$dir/$t"
+  done
+  chmod +x "$dir"/*
+}
+
+test_package_cross_compiles_for_the_release_target() {
+  local fake=$WORK/cross-bin root out
+  root=$(cd "$(dirname "$RELEASE_SH")/.." && pwd)
+  out=$root/target/release-test-cross-$$
+  fake_macos_host "$fake" x86_64
+  if PATH=$fake:$PATH OUT_DIR=$out CARGO_TARGET_DIR=$WORK/ct RELEASE_TARGET=x86_64-apple-darwin \
+    bash "$RELEASE_SH" package >/dev/null 2>&1; then fail "package exited 0 after a failed config step"; fi
+  rm -rf -- "$out"
+  local bin=$WORK/ct/x86_64-apple-darwin/release
+  local want="cargo build --release --locked -p apinata-cli -p apinata-app --target x86_64-apple-darwin
+lipo -archs $bin/apinata
+lipo -archs $bin/apinata-app
+cargo xtask-lite packager-config --out-dir $out --output CONFIG --target x86_64-apple-darwin"
+  [[ $(cat "$fake/log") == "$want" ]] || fail "cross steps: $(cat "$fake/log")"
+}
+
+test_package_without_a_release_target_builds_for_the_host() {
+  local fake=$WORK/host-bin root out
+  root=$(cd "$(dirname "$RELEASE_SH")/.." && pwd)
+  out=$root/target/release-test-host-$$
+  fake_macos_host "$fake" x86_64
+  if PATH=$fake:$PATH OUT_DIR=$out RELEASE_TARGET='' bash "$RELEASE_SH" package >/dev/null 2>&1; then
+    fail "package exited 0 after a failed config step"
+  fi
+  rm -rf -- "$out"
+  local want="cargo build --release --locked -p apinata-cli -p apinata-app
+cargo xtask-lite packager-config --out-dir $out --output CONFIG"
+  [[ $(cat "$fake/log") == "$want" ]] || fail "host steps: $(cat "$fake/log")"
+}
+
+test_package_stops_at_a_binary_of_the_wrong_architecture() {
+  local fake=$WORK/arch-bin root out msg
+  root=$(cd "$(dirname "$RELEASE_SH")/.." && pwd)
+  out=$root/target/release-test-arch-$$
+  fake_macos_host "$fake" arm64
+  if msg=$(PATH=$fake:$PATH OUT_DIR=$out CARGO_TARGET_DIR=$WORK/ct RELEASE_TARGET=x86_64-apple-darwin \
+    bash "$RELEASE_SH" package 2>&1 >/dev/null); then fail "package accepted an arm64 binary for x86_64"; fi
+  rm -rf -- "$out"
+  [[ $msg == *"arm64"*"x86_64"* ]] || fail "wrong-architecture message: $msg"
+  if grep -q 'xtask-lite' "$fake/log"; then fail "packaging ran after the architecture check failed"; fi
+}
+
+test_check_archs_fails_closed() {
+  local d=$WORK/lipo
+  mkdir -p "$d"
+  printf '#!/usr/bin/env bash\necho "${LIPO_SAYS-}"\nexit "${LIPO_EXIT:-0}"\n' >"$d/lipo"
+  chmod +x "$d/lipo"
+  LIPO=$d/lipo LIPO_SAYS=x86_64 check_archs x86_64-apple-darwin a b || fail "x86_64 refused"
+  LIPO=$d/lipo LIPO_SAYS=arm64 check_archs aarch64-apple-darwin a || fail "arm64 refused for aarch64"
+  if LIPO=$d/lipo LIPO_SAYS=arm64 check_archs x86_64-apple-darwin a 2>/dev/null; then fail "arm64 accepted for x86_64"; fi
+  if LIPO=$d/lipo LIPO_SAYS="x86_64 arm64" check_archs x86_64-apple-darwin a 2>/dev/null; then fail "a universal binary accepted"; fi
+  if LIPO=$d/lipo LIPO_SAYS="" check_archs x86_64-apple-darwin a 2>/dev/null; then fail "empty lipo output accepted"; fi
+  if LIPO=$d/lipo LIPO_SAYS=x86_64 LIPO_EXIT=1 check_archs x86_64-apple-darwin a 2>/dev/null; then fail "a failed lipo accepted"; fi
+  if LIPO=$d/missing check_archs x86_64-apple-darwin a 2>/dev/null; then fail "a missing lipo accepted"; fi
+  if LIPO=$d/lipo LIPO_SAYS=x86_64 check_archs x86_64-pc-windows-msvc a 2>/dev/null; then fail "a non-macOS target accepted"; fi
+  if LIPO=$d/lipo LIPO_SAYS=x86_64 check_archs x86_64-apple-darwin 2>/dev/null; then fail "no files accepted"; fi
+}
+
 test_macos_code_paths_avoid_bash4_only_syntax() {
   local bash4='mapfile|readarray|declare -A|local -A|\|&|;;&|\$\{[A-Za-z_]+(,,|\^\^|@[A-Za-z])'
   if grep -nE "$bash4" "$RELEASE_SH" | grep -vE '^[0-9]+:[[:space:]]*#'; then fail "release.sh uses bash 4 syntax"; fi
-  if declare -f prepare_out_dir package_app cli_archive | grep -nE "$bash4"; then
+  if declare -f prepare_out_dir package_app cli_archive check_archs | grep -nE "$bash4"; then
     fail "a package-linux.sh function used on macOS uses bash 4 syntax"
   fi
 }

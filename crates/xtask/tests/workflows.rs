@@ -426,6 +426,35 @@ fn release_builds_the_guard_matrix_with_make() {
     );
 }
 
+// Both macOS rows share one runner image, so each builds for its matrix target, and the
+// Windows package step keeps building for its host.
+#[test]
+fn release_macos_builds_target_their_matrix_row() {
+    let rel = load("release.yml");
+    let all = steps(&rel, "build");
+    let toolchain = all
+        .iter()
+        .find(|s| str_of(&s["uses"]).starts_with("dtolnay/rust-toolchain@"))
+        .expect("a toolchain step");
+    assert_eq!(
+        str_of(&toolchain["with"]["targets"]),
+        "${{ matrix.target }}"
+    );
+    for step in &all {
+        let want = if str_of(&step["run"]) == "make package-release" {
+            "${{ runner.os == 'macOS' && matrix.target || '' }}"
+        } else {
+            ""
+        };
+        assert_eq!(
+            str_of(&step["env"]["RELEASE_TARGET"]),
+            want,
+            "{:?}",
+            step["name"]
+        );
+    }
+}
+
 /// The gate on the jobs that publish: tag runs that are not dry runs.
 const PUBLISH_GATE: &str = "github.ref_type == 'tag' && !inputs.dry_run";
 
