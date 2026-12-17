@@ -1,8 +1,9 @@
 # <img src="assets/icon/apinata-32.svg" alt="" width="40" height="40" align="top"> Apinata
 
-Apinata is a native API client for HTTP, REST, GraphQL, WebSocket and gRPC,
-written in Rust. It also streams server-sent events and calls the tools of MCP
-servers. It is local-first: your requests are plain YAML files on disk that
+Apinata is a native API client for HTTP, REST, GraphQL, WebSocket, Socket.IO
+and gRPC, written in Rust. It also streams server-sent events, calls the tools
+of MCP servers and records an app's traffic through a local proxy. It is
+local-first: your requests are plain YAML files on disk that
 live in git next to your code, with no account and no cloud service. A team can
 share collections through a server it hosts itself. There is no Electron and no
 webview, so it starts fast and stays light. The same core drives a desktop app,
@@ -33,15 +34,19 @@ source under MIT or Apache-2.0.
   files set in the collection's Protobuf settings, and keeps its messages as
   cards. Its tab makes unary, server-streaming, client-streaming and
   bidirectional calls, with a live log of events and a Cancel button.
-  `apinata grpc` calls gRPC methods from the command line, and `apinata run`
-  and the MCP server's `run_folder` tool run gRPC requests with the rest of a
-  collection.
+  `apinata grpc` calls gRPC methods from the command line, and `apinata run`,
+  the app's runner and the MCP server's `run_folder` tool run gRPC requests
+  with the rest of a collection. A gRPC request has scripts that run before
+  the call starts and after it ends, plus tests and assertions, which can
+  check the status, the messages, the metadata and the trailers.
 
   An MCP request connects to an MCP server over stdio or HTTP. Its tab lists
   the server's tools, resources and prompts, calls tools, reads resources, gets
   prompts and keeps saved calls, and asks before it starts a local program.
   `apinata mcp-call` lists what a server offers and calls its tools from the
-  command line. An AI assistant talks to WebSocket servers, gRPC methods and
+  command line. `apinata run` and the app's runner run an MCP request's saved
+  calls with the rest of a collection, each with its scripts, tests and
+  assertions. An AI assistant talks to WebSocket servers, gRPC methods and
   HTTP MCP servers through the MCP server's `ws_exchange`, `grpc_call`,
   `grpc_methods` and `mcp_call` tools.
 
@@ -53,6 +58,16 @@ source under MIT or Apache-2.0.
   macOS, a URL such as `http://unix:/var/run/docker.sock:/info` sends over a
   Unix socket. HTML responses can be previewed, with secret values masked, and
   the body, script and docs editors offer Vim, Emacs and Sublime key maps.
+  Preferences pick the interface and editor fonts from those installed, and
+  show or hide line numbers.
+
+- **Traffic capture.** `apinata capture` and the app's Capture traffic run a
+  recording proxy on your machine, as a forward proxy or in front of one API,
+  and save what passes through as a HAR file with credentials redacted by
+  name. HTTPS to hosts you choose is decrypted with a CA made for that one
+  capture, which expires within a day. The recording imports as requests, and
+  an AI assistant can capture through the MCP server once you approve it in
+  the app. Details are in [Capturing traffic](GUIDE.md#capturing-traffic).
 
 - **Proxies and certificates.** HTTP and SOCKS proxies, PAC files, client
   certificates (PEM or PKCS#12) and custom CA certificates, plus a per-request
@@ -100,7 +115,9 @@ source under MIT or Apache-2.0.
 
 - **Load testing.** Run a collection with many virtual users from
   `apinata run --users`, the app's runner or the MCP server's `run_load` tool,
-  and read throughput, error rate and latency percentiles.
+  and read throughput, error rate and latency percentiles. On the command
+  line, `--max-p95`, `--max-p99`, `--max-avg` and `--max-error-rate` set
+  limits that fail the run when it goes over them, for CI.
 
 - **Import and export.** Bring in collections from Postman (v2.0 and v2.1, or
   a whole Postman data export at once),
@@ -115,6 +132,13 @@ source under MIT or Apache-2.0.
   [Importing and exporting](GUIDE.md#importing-and-exporting).
 
   ![The import report after importing a collection from another tool](assets/screenshots/import.png)
+
+- **A log file and diagnostic info.** The app writes warnings, errors and
+  crash notes to a log file, never request or response bodies, headers or
+  variable values. Copy diagnostic info puts the version, system and GPU facts
+  on the clipboard for a bug report, and `apinata --version --verbose` prints
+  the same kind of facts. See
+  [Logs and diagnostic info](GUIDE.md#logs-and-diagnostic-info).
 
 - **Mock server and code generation.** `apinata mock` serves your saved
   examples, with fresh random values such as `{{$guid}}` on every hit, as does
@@ -340,7 +364,10 @@ The tools, resources and prompts the server offers are in
 - [Command line](GUIDE.md#command-line): exit codes, completions, running,
   variables, reports, CI, sending, code generation, scripts, limits and reading
   responses;
-- [Mock server](GUIDE.md#mock-server), [Desktop app](GUIDE.md#desktop-app),
+- [Mock server](GUIDE.md#mock-server),
+  [Capturing traffic](GUIDE.md#capturing-traffic),
+  [Desktop app](GUIDE.md#desktop-app), with its fonts, line numbers and
+  [Logs and diagnostic info](GUIDE.md#logs-and-diagnostic-info),
   [Importing and exporting](GUIDE.md#importing-and-exporting),
   [Legacy collections](GUIDE.md#legacy-bru-collections),
   [MCP server](GUIDE.md#mcp-server), [Updates](GUIDE.md#updates);

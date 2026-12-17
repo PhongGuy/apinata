@@ -659,7 +659,7 @@ neither sets a limit. `--tests-only` keeps it only when it has an assertion or a
 carries a `grpc` object with `method`, `status`, `statusName`, `message` (left out when empty),
 `sent` and `received`; WebSocket and Socket.IO requests are still skipped with a note.
 
-Each saved call of an MCP request runs as its own row, in file order, on one session per request. Checks decide the row, and with none a tool error fails it. A request with no saved calls is skipped with a note. MCP requests run only in sequential runs, so `--parallel` above 1 skips them. A stdio request runs only with `--allow-stdio`, which prints each distinct command line before it starts.
+Each saved call of an MCP request runs as its own row, in file order, on one session per request. The request's before-connect script runs once before the session connects, so a variable it sets shapes the URL, headers or command, and it can skip the request. After each call the after-call script runs, then the assertions, then the tests, reading the call as `bru.mcp.request` and `bru.mcp.response`. The after-close script runs once after the session closes and reads `bru.mcp.session`. Checks decide the row, and with none a tool error fails it. A request with no saved calls is skipped with a note. MCP requests run only in sequential runs, so `--parallel` above 1 skips them. A stdio request runs only with `--allow-stdio`, which prints each distinct command line before it starts.
 
 Every `run` flag, by what it changes. `apinata run --help` lists the same flags with their
 defaults. `-q` (`--quiet`) works on every command and hides notices that are not errors, such
@@ -1834,12 +1834,14 @@ Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see
 `apinata capture` runs a recording proxy on your machine, prints what passes
 through and, on Ctrl+C, saves it as a HAR file you can import as a collection.
 It has two modes. As a forward proxy it records plain HTTP; HTTPS passes
-through as a tunnel and is not recorded. As a reverse proxy in front of one API
-(`--upstream`) it records that API in clear, HTTPS included:
+through as a tunnel and is not recorded unless intercepted (`--intercept`,
+below). As a reverse proxy in front of one API (`--upstream`) it records that
+API in clear, HTTPS included:
 
 ```sh
 apinata capture
 apinata capture --upstream https://api.example.com --port 9000
+apinata capture --intercept api.example.com,auth.example.com
 ```
 
 Forward mode: set `http://127.0.0.1:8888` as the client's HTTP proxy. Reverse
@@ -1860,7 +1862,20 @@ exit code 3 when `--out` exists, unless `--force` replaces it, and it writes an
 empty file at the start so an unwritable path fails at once. The file is
 rewritten at most every 5 seconds while traffic arrives and again on Ctrl+C,
 with mode 0600 on unix. A failed save warns once on stderr and is retried.
-`--insecure` accepts any TLS certificate from the `--upstream` server.
+`--insecure` accepts any TLS certificate from the `--upstream` server or an
+intercepted host.
+
+`--intercept HOST,...` decrypts and records the HTTPS of the hosts it names,
+in forward mode only; other HTTPS still passes through as a tunnel. The hosts
+are comma-separated and the flag can be repeated. Each is a plain DNS name: an
+IP address, a port, a path or a wildcard is refused with exit code 3, as is
+`--intercept` together with `--upstream`. The capture makes its own CA for
+this, written beside the HAR file as `<out stem>.ca.pem` (`capture.ca.pem` by
+default). The client must trust that file, and the start lines print its path
+with the setting to use for OpenSSL tools, Node.js, Python requests, curl,
+Chromium and Firefox. The CA signs for the named hosts only, expires within a
+day and is deleted when the capture stops. An existing CA file stops `capture`
+with exit code 3 unless `--force` replaces it.
 
 Three caps bound a long capture: `--body-bytes` (default `1MiB`) cuts each
 body, `--max-entries` (default 5000) stops recording further exchanges, and
@@ -1972,6 +1987,22 @@ first, each with the example it got; choosing a call opens that example. The
 server picks up saved edits by itself, and Stop mock server (or the Mock
 button again) stops it.
 
+Capture traffic, in a collection's sidebar menu or the command palette, opens
+a Capture tab that runs the same recording proxy as
+[`apinata capture`](#capturing-traffic). Listen address and Port say where it
+listens, and Allow non-loopback permits an address that is not loopback. A
+blank Upstream runs a forward proxy; an http or https URL there puts the proxy
+in front of that one API. Body limit, Most exchanges and Most bytes are the
+three caps, Skip upstream certificate checks is `--insecure`, and Decrypt HTTPS
+for hosts with its host list is `--intercept`. Start capture starts the proxy
+and locks the options. The tab then shows the address with how to point a
+client at it, the path of the capture's CA with a Copy path button and the
+trust settings when hosts are decrypted, and one row per exchange, with
+credentials redacted by name and the collection's secret values masked. Stop
+ends the capture. Import into the collection then saves what was recorded as
+requests in the folder named under Into folder; a blank folder imports into the
+collection root.
+
 Run collection and Run folder open a runner tab. Its Cookies choice says which
 cookie jar the run uses: Shared jar (the default) uses the jar every
 send shares, Empty jar gives the run a jar of its own that starts empty, and Copy
@@ -2011,7 +2042,11 @@ blank, and Send makes the call. A client-streaming or bidirectional method opens
 with Start; while the stream is open, each card's Send sends that message, and
 End stream in the log closes the sending side. Cancel stops the call at any
 time. The log shows the call's status in a badge and one row per event, which
-opens to its full text, and Clear empties it.
+opens to its full text, and Clear empties it. The Scripts section has a Before
+call start and an After call end editor, with the tests under the second, and
+the Assertions section holds the assertions. They run when the request is part
+of a collection run, as [gRPC hooks and checks](#grpc-hooks-and-checks)
+describes.
 
 An MCP request opens in its own tab too. Connect opens a session over HTTP, or
 over stdio by starting the request's local command, whose arguments, working
@@ -2024,6 +2059,13 @@ selected tool with the arguments you enter. Resources reads the selected
 resource with Read, and Prompts gets the selected prompt with Get after you fill
 in its arguments. The Calls section keeps saved calls: Run runs the selected
 one, Save arguments as call saves the current arguments, and Delete removes one.
+While a call, read or get is running, its button turns into Cancel; Cancel or
+Escape stops it and leaves the session open. The Scripts section has Before
+connect, After call and After close editors, with the tests under After call,
+and the Assertions section holds the assertions. A tool call made from the tab
+runs the After call script, the assertions and the tests, and the Tests tab
+beside Result shows how they went. Before connect and After close run only in a
+collection run.
 
 A Socket.IO request opens in its own tab, as a WebSocket request does, with the
 namespace in a field beside the URL. Connect, Ctrl+Enter, or Enter in the URL
@@ -2045,8 +2087,12 @@ cannot be sent from the app: opening one says so, and the file is kept as it is.
 The app's runner calls gRPC requests with their saved messages, showing each
 call's status name, time and message counts, and runs their call hooks,
 assertions and tests as `apinata run` does; a single send from the request's
-tab runs none of them. It skips WebSocket, MCP and Socket.IO requests with a note. Load runs
-skip gRPC requests.
+tab runs none of them. It runs MCP requests one at a time, each saved call as
+its own row with its scripts, assertions and tests, as `apinata run` does, and
+before a stdio request starts its local command the runner shows the command
+line and asks. A run with Parallel above 1 skips MCP requests with a note. The
+runner skips WebSocket and Socket.IO requests with a note. Load runs skip gRPC
+requests.
 From the command line, `apinata grpc` calls gRPC methods, as the MCP server's
 `grpc_call` tool does, and `apinata grpc --list` lists them, as `grpc_methods`
 does. `apinata run` runs gRPC requests with the rest of a collection, and
@@ -2103,6 +2149,10 @@ at once and stays across themes and light or dark mode, and its reset button goe
 back to the theme's font, Inter and JetBrains Mono in the built-in themes. A font
 that is no longer installed is kept as your choice, but the theme's font is drawn
 in its place and the row says "Not installed" until the font is back.
+
+Show line numbers in Preferences shows or hides the line numbers of the code
+editors and the response body. It is on by default, and Toggle line numbers in
+the command palette switches it.
 
 Editor key map in Preferences sets the keys of the body, script and docs
 editors: Default, Vim, Emacs or Sublime. Vim has Normal and Insert modes, with
@@ -2447,7 +2497,7 @@ Sending, examples and exports:
 - `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
 - `grpc_methods`: list a gRPC request's services and methods with their kinds, and one method's example input (the request's own method by default), from its proto file or by reflection; the list is capped at 256 KiB, a proto file reaches no host, and reflection to a host other than a local or trusted one needs approval as for `send_request`.
 - `mcp_call`: call one saved call or one named tool of an HTTP MCP request, and return its result row with its tests and assertions and the tool's answer, cut at 32 KiB by default (1 MiB at most); arguments are at most 1 MiB, scripts run once approved, a stdio request is refused, and a host other than a local or trusted one needs approval as for `send_request`.
-- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration.
+- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration. MCP requests over HTTP run each saved call as its own result, in order on one session, with their scripts, assertions and tests; a call passes unless the tool reports an error, or by its checks when any gave a pass or a fail, and its result carries `mcp` with the call, title, tool, error flag and duration. They run only one at a time, so a run with `parallel` above 1 skips them, and an MCP request that runs a local command is skipped and never started.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.
