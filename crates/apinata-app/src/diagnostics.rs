@@ -1,8 +1,27 @@
 //! The plain-text facts a bug report needs: versions, platform, display and the log's place.
 
+use std::path::PathBuf;
+
 use crate::applog::{self, LogStatus};
-use crate::path_display;
-use gpui_kit::{App, Window};
+use crate::{open_external, path_display, ui};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{App, ClipboardItem, Global, Window, actions};
+
+actions!(
+    apinata,
+    [
+        /// Copies the diagnostic facts to the clipboard.
+        CopyDiagnosticInfo,
+        /// Shows the folder that holds the log file.
+        OpenLogsFolder
+    ]
+);
+
+/// The folder that holds the log file, set by `app::start_with_trash` from `paths.logs`' parent.
+pub struct LogFolder(pub PathBuf);
+
+impl Global for LogFolder {}
 
 /// The gpui-kit version the app is built on; a test keeps it equal to the root pin.
 pub const KIT_VERSION: &str = "0.13.0";
@@ -88,4 +107,27 @@ pub fn gather(window: &Window, cx: &App) -> Facts {
         kit: KIT_VERSION.to_owned(),
         log,
     }
+}
+
+/// Writes `render(&gather(window, cx))` to the clipboard and shows the "Copied diagnostic info" toast.
+pub fn copy(window: &mut Window, cx: &mut App) {
+    let text = render(&gather(window, cx));
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    window.push_notification(ui::info_toast("Copied diagnostic info"), cx);
+}
+
+/// Creates the folder (0700 on Unix) when missing and hands it to `open_external::show_in_file_manager`;
+/// with no `LogFolder` set, an error toast "No log folder".
+pub fn open_logs_folder(window: &mut Window, cx: &mut App) {
+    let Some(dir) = cx.try_global::<LogFolder>().map(|f| f.0.clone()) else {
+        window.push_notification(Notification::error("No log folder"), cx);
+        return;
+    };
+    // The log may not have been written yet, and a file manager cannot show a missing folder.
+    if let Err(err) = applog::create_private_dir(&dir) {
+        let note = Notification::error(format!("Could not create the log folder: {err}"));
+        window.push_notification(note, cx);
+        return;
+    }
+    open_external::show_in_file_manager(&dir, window, cx);
 }

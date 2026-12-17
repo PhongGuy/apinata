@@ -238,6 +238,7 @@ mod demo_offer;
 mod derived_credentials;
 mod description_keep;
 mod diagnostics;
+mod diagnostics_commands;
 mod dialog_close_x;
 mod dialog_errors;
 mod dialog_escape;
