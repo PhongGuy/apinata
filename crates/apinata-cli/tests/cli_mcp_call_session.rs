@@ -1,6 +1,7 @@
 //! `apinata mcp-call` as one core session: the before-connect and after-close scripts, the
 //! OAuth 2.0 token fetch, calls that resolve as they run and the tool-listed check.
 
+use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -79,6 +80,33 @@ async fn before_connect_and_after_close_run_around_a_bare_list() {
         "nothing is called: {}",
         ran.stdout
     );
+}
+
+// A bare list calls nothing, so its scripts' checks belong to the session: one object that
+// names no call, after the lists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_json_list_reports_its_scripts_in_one_checks_object_without_a_call() {
+    let url = http_peer().await;
+    let after = "test('closed', () => expect(bru.mcp.session.calls.length).to.equal(0))";
+    let top = scripts(&[
+        ("mcp:before-connect", &picks_port(&url)),
+        ("mcp:after-close", after),
+    ]);
+    let dir = collection(&item(&http_block(SCRIPTED_URL), &[SUM], &top));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--json"], &[]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let out: Vec<Value> = (ran.stdout.lines())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    let at =
+        |kind: &str| -> Vec<usize> { (0..out.len()).filter(|&i| out[i]["type"] == kind).collect() };
+    let (prompts, checks) = (at("prompts"), at("checks"));
+    assert_eq!(checks.len(), 1, "{}", ran.stdout);
+    assert_eq!(prompts.len(), 1, "{}", ran.stdout);
+    assert!(prompts[0] < checks[0], "{}", ran.stdout);
+    let object = out[checks[0]].as_object().expect("an object");
+    assert_eq!(object.get("title"), Some(&Value::Null), "{}", ran.stdout);
+    assert_eq!(object.get("tool"), Some(&Value::Null), "{}", ran.stdout);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -185,6 +213,36 @@ async fn a_call_that_fails_to_resolve_after_a_script_exits_2_once_connected() {
     assert_eq!(ran.code, Some(2), "{}", ran.stderr);
     assert!(ran.stderr.contains("connected:"), "{}", ran.stderr);
     assert!(ran.stderr.contains("missing"), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("# sum (tool add)\n3\n"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!ran.stdout.contains("# late"), "{}", ran.stdout);
+}
+
+// Arguments a script turns into something other than an object are a bad shape, not a
+// missing variable, so the call exits 3 even though the session is connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_whose_arguments_lose_their_shape_after_a_script_exits_3_once_connected() {
+    let url = http_peer().await;
+    let calls = [SUM, ("late", "add", "{{shape}}")];
+    let top = scripts(&[("after-response", "bru.setVar('shape', '[1]')")]);
+    let dir = collection(&item(&http_block(&url), &calls, &top));
+    let ran = mcp_call(
+        dir.path(),
+        &["peer.yml", "--call", "sum", "--call", "late"],
+        &[],
+    )
+    .await;
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(ran.stderr.contains("connected:"), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("error: the arguments of call `late` must be a JSON object"),
+        "{}",
+        ran.stderr
+    );
     assert!(
         ran.stdout.contains("# sum (tool add)\n3\n"),
         "{}",
