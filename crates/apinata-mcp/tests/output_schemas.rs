@@ -3,11 +3,13 @@
 
 use crate::common;
 use crate::common::grpc_server::grpc_server;
+use crate::common::mcp_server::{McpScript, mcp_server};
 use crate::common::raw_server::raw_server;
 use crate::common::ws_peer::{Frame, Script, Then, peer};
 use crate::git_support;
 use crate::grpc_call::{ECHO_PROTO, MESSAGES, grpc_item};
 use crate::read_request::WS_ITEM;
+use crate::run_folder_mcp::mcp_item;
 use crate::ws_exchange::ws_item;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -721,6 +723,34 @@ async fn every_tool_result_matches_its_output_schema() {
         .await;
     ex.run(&server, "run_folder", json!({"path": "g.yml"}))
         .await;
+
+    let mcp = mcp_server(McpScript::default()).await;
+    let sum = [("sum", "add", r#"{"a": 1, "b": 2}"#)];
+    server.write("mc.yml", &mcp_item("mc", 30, &mcp.url, "", &sum, ""));
+    ex.run(
+        &server,
+        "mcp_call",
+        json!({"path": "mc.yml", "call": "sum"}),
+    )
+    .await;
+    ex.run(
+        &server,
+        "mcp_call",
+        json!({"path": "mc.yml", "tool": "add", "arguments": {"a": 2}}),
+    )
+    .await;
+    ex.run(
+        &server,
+        "mcp_call",
+        json!({"path": "mc.yml", "tool": "add", "arguments": {"a": 2}, "max_answer_bytes": 1}),
+    )
+    .await;
+    ex.run(
+        &server,
+        "mcp_call",
+        json!({"path": "mc.yml", "tool": "nope"}),
+    )
+    .await;
 
     // A capture: filed, approved as the app's "Allow once" does, started, read, stopped, imported.
     let capture_args = json!({"hosts": ["127.0.0.1"], "minutes": 5, "upstream": up.uri()});
