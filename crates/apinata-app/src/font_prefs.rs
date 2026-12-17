@@ -105,7 +105,7 @@ pub fn listed(cx: &App) -> Option<Rc<[SharedString]>> {
 
 /// Lists the installed families off the UI thread, hidden ones (a leading dot) left out.
 pub fn list(cx: &App) -> Task<Vec<SharedString>> {
-    let text_system = cx.text_system().clone();
+    let text_system = std::sync::Arc::clone(cx.text_system());
     cx.background_executor().spawn(async move {
         let names = text_system.all_font_names();
         names
