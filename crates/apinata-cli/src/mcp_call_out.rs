@@ -3,10 +3,11 @@
 //! line is masked against the run's secrets.
 
 use std::fmt::Write as _;
+use std::sync::{Mutex, PoisonError};
 
 use apinata_core::{
     McpCallResult, McpContent, McpPrompt, McpResource, McpServerInfo, McpTool, NamedSecret,
-    ResultsReport, replace_secrets,
+    ResultsReport, derived_secrets, replace_secrets,
 };
 
 use serde::Serialize;
@@ -24,16 +25,47 @@ pub enum Step {
     Call,
 }
 
-/// The one writer of a run once its target is known.
+/// The one writer of a run. It learns the run's secrets as they become known, so it is shared
+/// with the session's callbacks.
 pub struct Printer {
     json: bool,
+    secrets: Mutex<Masked>,
+}
+
+/// Every value hidden so far, and the secrets built from them.
+#[derive(Default)]
+struct Masked {
+    values: Vec<String>,
     secrets: Vec<NamedSecret>,
 }
 
 impl Printer {
-    /// Text output, or JSON Lines when `json` is set, masked against `secrets`.
-    pub fn new(json: bool, secrets: Vec<NamedSecret>) -> Printer {
-        Printer { json, secrets }
+    /// Text output, or JSON Lines when `json` is set; nothing is masked until `hide` is called.
+    pub fn new(json: bool) -> Printer {
+        Printer {
+            json,
+            secrets: Mutex::default(),
+        }
+    }
+
+    /// Also mask `values` from now on; values under four characters are ignored.
+    pub fn hide(&self, values: &[String]) {
+        let mut masked = self.secrets.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = masked.values.len();
+        for value in values {
+            if !masked.values.contains(value) {
+                masked.values.push(value.clone());
+            }
+        }
+        // Rebuilt over every value seen, so the longest still masks first.
+        if masked.values.len() != before {
+            masked.secrets = derived_secrets(&masked.values);
+        }
+    }
+
+    fn masked(&self, text: &str) -> String {
+        let masked = self.secrets.lock().unwrap_or_else(PoisonError::into_inner);
+        replace_secrets(text, &masked.secrets)
     }
 
     /// The stderr `connected:` line, or the `server` object.
@@ -192,11 +224,12 @@ impl Printer {
         self.stdout(&report.to_text())
     }
 
-    /// The `checks` object for one judged call, its report embedded as one line; JSON mode only.
+    /// The `checks` object for one judged row, its report embedded as one line; JSON mode only.
+    /// `tool` is `None` for the session row of a bare list.
     pub fn checks(
         &self,
         title: Option<&str>,
-        tool: &str,
+        tool: Option<&str>,
         report: &ResultsReport,
     ) -> std::io::Result<()> {
         if !self.json {
@@ -239,7 +272,7 @@ impl Printer {
 
     /// One masked line on stderr, in either output mode.
     pub fn note(&self, line: &str) {
-        eprintln!("{}", replace_secrets(line, &self.secrets));
+        eprintln!("{}", self.masked(line));
     }
 
     fn section(&self, name: &str, rows: impl Iterator<Item = String>) -> std::io::Result<()> {
@@ -262,7 +295,7 @@ impl Printer {
     }
 
     fn stdout(&self, text: &str) -> std::io::Result<()> {
-        out::try_write(format_args!("{}", replace_secrets(text, &self.secrets)))
+        out::try_write(format_args!("{}", self.masked(text)))
     }
 }
 
@@ -309,7 +342,7 @@ enum Line<'a> {
     },
     Checks {
         title: Option<&'a str>,
-        tool: &'a str,
+        tool: Option<&'a str>,
         report: Value,
     },
     Error {

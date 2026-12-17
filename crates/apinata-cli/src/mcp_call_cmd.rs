@@ -5,14 +5,15 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, anyhow};
 use apinata_core::{
-    CancelHandle, ContextOptions, ExecutionMode, Executor, ItemPath, LaunchConsent, McpAnswered,
-    McpLaunch, McpOptions, McpOutgoing, McpSession, RequestFile, RequestKind, RequestResult,
-    ResolveError, ResultsReport, RunOptions, VarContext, check_mcp_call, derived_secrets, mcp_call,
-    mcp_call_text, prepare_mcp, shell_word,
+    AuthorizeOptions, CancelHandle, ContextOptions, ExecutionMode, LaunchConsent, McpCallResult,
+    McpLaunch, McpSessionCall, McpSessionEvent, McpSessionListing, McpSessionRun, McpTarget,
+    McpWhich, Outcome, RequestFile, RequestKind, RequestResult, ResolveError, ResultsReport,
+    RunError, RunOptions, ScriptPhase, VarContext, mcp_call, mcp_call_text, prepare_mcp,
+    run_mcp_session, shell_word,
 };
 
 use crate::import::secret_store;
@@ -93,32 +94,14 @@ fn usage(e: anyhow::Error) -> Failure {
     (EXIT_USAGE, format!("{e:#}"))
 }
 
-/// What the run does once connected: the list when asked, then each call in order.
-struct Plan {
-    list: bool,
-    calls: Vec<Call>,
-}
-
-/// One resolved call with its saved title and index; both `None` for `--tool`.
-struct Call {
+/// What a call prints under: its saved title, `None` for `--tool`, and its tool name.
+struct Label {
     title: Option<String>,
-    index: Option<usize>,
-    outgoing: McpOutgoing,
+    tool: String,
 }
 
-/// What judging each answer needs: the item, its context, the executor scripts send through,
-/// the run options, the session target's hidden values and the handle Ctrl+C cancels.
-struct Judge<'a> {
-    item: ItemPath,
-    file: &'a RequestFile,
-    ctx: &'a VarContext,
-    exec: &'a Arc<Executor>,
-    opts: RunOptions,
-    hidden: Vec<String>,
-    cancel: CancelHandle,
-}
-
-/// Resolve the item and every call, connect, then run the steps; the exit code on success.
+/// Checks what can be checked before connecting, then runs the session through core and
+/// prints its events; the exit code on success.
 fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
     if args.network.http_version.is_some() {
         let message = "--http-version does not apply to MCP requests";
@@ -163,29 +146,35 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
     // A bad write folder is a usage error, refused before anything connects.
     let scripts = run_cmd::script_options(&args.scripts, collection.root()).map_err(usage)?;
     let chosen = chosen_calls(file, &args.call).map_err(usage)?;
-    let mcp_target =
-        prepare_mcp(file, &target.ctx, collection.root()).map_err(|e| resolve_failure(&e, ""))?;
-    let mut hidden = mcp_target.hidden_values();
-    let target_hidden = hidden.clone();
-    // Every call resolves before anything connects, so a bad one costs no connection.
-    let plan = match plan(file, &target.ctx, args, &chosen) {
-        Ok(plan) => plan,
-        Err((code, message)) => {
-            Printer::new(args.json, derived_secrets(&hidden)).note(&format!("error: {message}"));
-            return Ok(code);
+    // A script that can set a variable defers the checks it could change to the session.
+    let scripts_on = !args.scripts.no_scripts;
+    let own = |phase| scripts_on && !file.script(phase).trim().is_empty();
+    let scripted_connect = own(ScriptPhase::BeforeConnect);
+    let scripted_calls =
+        scripted_connect || own(ScriptPhase::PostResponse) || own(ScriptPhase::Tests);
+    let printer = Printer::new(args.json);
+    let mut early = None;
+    if !scripted_connect {
+        match prepare_mcp(file, &target.ctx, collection.root()) {
+            Ok(resolved) => {
+                printer.hide(&resolved.hidden_values());
+                early = Some(resolved);
+            }
+            // The session fetches a token that is not cached yet.
+            Err(ResolveError::OAuth2NoToken { .. }) => {}
+            Err(e) => return Err(resolve_failure(&e, "")),
         }
-    };
-    // A server may echo back a secret it was sent as an argument, so those are masked too.
-    hidden.extend(
-        plan.calls
-            .iter()
-            .flat_map(|c| c.outgoing.hidden().iter().cloned()),
-    );
-    let printer = Printer::new(args.json, derived_secrets(&hidden));
-
+    }
+    // Calls no script can change resolve before anything connects, so a bad one costs no
+    // connection. A server may echo back a secret it was sent, so their values are masked too.
+    if !scripted_calls
+        && let Err((code, message)) = check_calls(file, &target.ctx, args, &chosen, &printer)
+    {
+        printer.note(&format!("error: {message}"));
+        return Ok(code);
+    }
     // A stdio item shows what it would run before the gate, so a refusal says what it refused.
-    let mut mcp_options = McpOptions::new();
-    if let Some(launch) = mcp_target.launch() {
+    if let Some(launch) = early.as_ref().and_then(McpTarget::launch) {
         print_launch(&printer, launch);
         if !args.allow_stdio {
             printer.note(&format!(
@@ -194,57 +183,278 @@ fn connect(args: &McpCallArgs) -> Result<u8, Failure> {
             ));
             return Ok(EXIT_USAGE);
         }
-        let Some(consent) = LaunchConsent::from_cli_flag(&mcp_target) else {
-            printer.note("error: cannot approve the command: no random key could be made");
-            return Ok(EXIT_USAGE);
-        };
-        mcp_options = mcp_options.consent(consent);
+    }
+
+    let saved = file.mcp_calls();
+    let mut calls = Vec::new();
+    let mut labels = Vec::new();
+    for &index in &chosen {
+        calls.push(McpWhich::Saved(index));
+        labels.push(Label {
+            title: Some(saved[index].title.clone()),
+            tool: saved[index].tool.clone(),
+        });
+    }
+    if let Some(tool) = &args.tool {
+        let args_text = args.args.clone().unwrap_or_else(|| "{}".to_owned());
+        calls.push(McpWhich::Typed {
+            tool: tool.clone(),
+            args_text,
+        });
+        labels.push(Label {
+            title: None,
+            tool: tool.clone(),
+        });
+    }
+    let list = args.list || calls.is_empty();
+
+    let mut opts = RunOptions::new()
+        .execution_mode(ExecutionMode::Cli)
+        .scripts(scripts)
+        .authorize(AuthorizeOptions::new());
+    // The flag approves the line core is about to start; a key that could not be made is
+    // noted, so the refusal that follows can say why.
+    let no_key = Arc::new(AtomicBool::new(false));
+    if args.allow_stdio {
+        let no_key = Arc::clone(&no_key);
+        opts = opts.mcp_consent(Arc::new(move |target: &McpTarget| {
+            let consent = LaunchConsent::from_cli_flag(target);
+            if consent.is_none() {
+                no_key.store(true, Ordering::Relaxed);
+            }
+            consent
+        }));
     }
 
     let (executor, runtime) = network::executor_and_runtime(&args.network).map_err(usage)?;
     let executor = Arc::new(executor);
     let interrupt = Interrupt::install().map_err(usage)?;
-    let judge = Judge {
-        item,
-        file,
-        ctx: &target.ctx,
-        exec: &executor,
-        opts: RunOptions::new()
-            .execution_mode(ExecutionMode::Cli)
-            .scripts(scripts),
-        hidden: target_hidden,
-        cancel: interrupt.cancel_handle(),
+    let cancel = interrupt.cancel_handle();
+    let mut shown = Shown {
+        printer: &printer,
+        labels: &labels,
+        cancel: &cancel,
+        no_key: &no_key,
+        code: 0,
+        connected: false,
+        said: false,
+        next: 0,
+        kept: Vec::new(),
+        failed: None,
     };
-    Ok(runtime.block_on(async {
+    let ended = runtime.block_on(async {
+        let mut on = |event| shown.event(event);
+        let call = McpSessionCall::new(item, calls).list(list);
+        let with = McpSessionRun::new(
+            file,
+            &target.ctx,
+            &executor,
+            &opts,
+            &cancel,
+            collection.root(),
+        );
         // Ctrl+C is watched from before connecting, so an interrupt at any stage drops the
-        // session and ends with 130. A watcher that died without hearing one never fires.
-        let interrupted = interrupt.wait();
-        tokio::pin!(interrupted);
-        let connected = tokio::select! {
+        // session, which kills a stdio child's process group, and ends with 130.
+        tokio::select! {
             biased;
-            () = &mut interrupted => None,
-            r = executor.connect_mcp(&mcp_target, mcp_options) => Some(r),
-        };
-        let session = match connected {
-            None => return stopped(&printer),
-            Some(Ok(session)) => session,
-            Some(Err(e)) => {
-                printer.note(&format!("error: {e}"));
-                return EXIT_FAILED;
+            () = interrupt.wait() => None,
+            row = run_mcp_session(call, with, &mut on) => Some(row),
+        }
+    });
+    let Some(row) = ended else {
+        return Ok(stopped(&printer));
+    };
+    if let Some(row) = row {
+        shown.bare(row);
+    }
+    Ok(shown.end(&interrupt))
+}
+
+/// What one run has printed and decided so far; the session's events arrive through it.
+struct Shown<'a> {
+    printer: &'a Printer,
+    labels: &'a [Label],
+    cancel: &'a CancelHandle,
+    no_key: &'a AtomicBool,
+    /// The highest exit code any step asked for.
+    code: u8,
+    connected: bool,
+    /// Whether the once-only skip or setup line has printed.
+    said: bool,
+    next: usize,
+    /// The rows of the text report printed after the session.
+    kept: Vec<RequestResult>,
+    /// The first failed stdout write, after which nothing more prints.
+    failed: Option<std::io::Error>,
+}
+
+impl Shown<'_> {
+    fn event(&mut self, event: McpSessionEvent) {
+        match event {
+            McpSessionEvent::Connected { info, hidden } => {
+                self.printer.hide(&hidden);
+                self.connected = true;
+                self.wrote(|shown| shown.printer.server(&info));
             }
+            McpSessionEvent::Listed(listing) => self.wrote(|shown| shown.listed(&listing)),
+            McpSessionEvent::Call(once) => {
+                let label = self.labels.get(self.next);
+                self.next += 1;
+                self.wrote(|shown| shown.row(once.result, once.answer.as_ref(), label));
+            }
+            // An event added to core later prints nothing.
+            _ => {}
+        }
+    }
+
+    /// The row of a session that made no call.
+    fn bare(&mut self, row: RequestResult) {
+        self.wrote(|shown| shown.row(row, None, None));
+    }
+
+    /// Runs one step's printing unless a write already failed. A failed write cancels the
+    /// session, so core closes it and a stdio child is killed.
+    fn wrote(&mut self, print: impl FnOnce(&mut Self) -> std::io::Result<()>) {
+        if self.failed.is_some() {
+            return;
+        }
+        if let Err(e) = print(self) {
+            self.cancel.cancel();
+            self.failed = Some(e);
+        }
+    }
+
+    fn fail(&mut self, code: u8) {
+        self.code = self.code.max(code);
+    }
+
+    fn listed(&mut self, listing: &McpSessionListing) -> std::io::Result<()> {
+        match &listing.tools {
+            Ok(tools) => self.printer.tools(tools)?,
+            Err(e) => {
+                self.printer.step_error(Step::Tools, None, None, e)?;
+                self.fail(EXIT_FAILED);
+            }
+        }
+        match &listing.resources {
+            Ok(resources) => self.printer.resources(resources)?,
+            Err(e) => {
+                self.printer.step_error(Step::Resources, None, None, e)?;
+                self.fail(EXIT_FAILED);
+            }
+        }
+        match &listing.prompts {
+            Ok(prompts) => self.printer.prompts(prompts)?,
+            Err(e) => {
+                self.printer.step_error(Step::Prompts, None, None, e)?;
+                self.fail(EXIT_FAILED);
+            }
+        }
+        Ok(())
+    }
+
+    /// Prints one row: its answer or its error, then its checks. Without a label it is the
+    /// session's own row. A row that carries checks is kept for the report after the session.
+    fn row(
+        &mut self,
+        row: RequestResult,
+        answer: Option<&McpCallResult>,
+        label: Option<&Label>,
+    ) -> std::io::Result<()> {
+        // Whatever the row hid is masked before anything of it prints.
+        self.printer.hide(row.hidden_values());
+        self.printer.hide(row.script_sensitive_values());
+        self.printer.hide(row.derived_credentials());
+        let title = label.and_then(|l| l.title.as_deref());
+        let tool = label.map(|l| l.tool.as_str());
+        match row.outcome {
+            // An interrupt's last line must stay the last, so a cancelled row says nothing.
+            Outcome::Cancelled => return Ok(()),
+            Outcome::Skipped => {
+                if !std::mem::replace(&mut self.said, true) {
+                    self.printer
+                        .note("skipped: the before-connect script skipped this request");
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        match (answer, &row.error, tool) {
+            (Some(answer), _, Some(tool)) => {
+                self.printer.result(title, tool, answer)?;
+                if answer.is_error {
+                    self.fail(EXIT_FAILED);
+                }
+            }
+            // Only a session that connected can fail one call; anything earlier is the setup's
+            // error, which sits on every row alike.
+            (None, Some(e), Some(tool)) if self.connected => {
+                if let RunError::Resolve(e) = e {
+                    let prefix = if title.is_none() { "--args: " } else { "" };
+                    let (code, message) = resolve_failure(e, prefix);
+                    self.printer.note(&format!("error: {message}"));
+                    self.fail(code);
+                } else {
+                    let message = e.to_string();
+                    self.printer
+                        .step_error(Step::Call, title, Some(tool), &message)?;
+                    self.fail(EXIT_FAILED);
+                }
+            }
+            (None, Some(e), _) => self.setup_error(e),
+            _ => {}
+        }
+        let checked = !row.assertions.is_empty()
+            || !row.tests.is_empty()
+            || !row.console.is_empty()
+            || !row.warnings.is_empty()
+            || (answer.is_some() && row.error.is_some());
+        if checked {
+            let report = ResultsReport::new([], [&row]);
+            self.printer.checks(title, tool, &report)?;
+            self.fail(report.exit_code());
+            self.kept.push(row);
+        }
+        Ok(())
+    }
+
+    /// The setup's error as one plain line, once however many rows carry it.
+    fn setup_error(&mut self, e: &RunError) {
+        if std::mem::replace(&mut self.said, true) {
+            return;
+        }
+        let (code, message) = if self.no_key.load(Ordering::Relaxed) {
+            let message = "cannot approve the command: no random key could be made";
+            (EXIT_USAGE, message.to_owned())
+        } else if let RunError::Resolve(e) = e {
+            resolve_failure(e, "")
+        } else {
+            (EXIT_FAILED, e.to_string())
         };
-        let code = tokio::select! {
-            biased;
-            () = &mut interrupted => None,
-            code = steps(&session, &plan, &judge, &printer) => Some(code),
-        };
-        // Dropping the session kills a stdio child's process group before the 130 is returned.
-        let Some(code) = code else {
-            drop(session);
-            return stopped(&printer);
-        };
-        code
-    }))
+        self.printer.note(&format!("error: {message}"));
+        self.fail(code);
+    }
+
+    /// Prints the report of the kept rows, then the exit code: a failed write's first, then
+    /// an interrupt's, then the highest any step asked for.
+    fn end(mut self, interrupt: &Interrupt) -> u8 {
+        if self.failed.is_none() && !interrupt.heard() && !self.kept.is_empty() {
+            let report = ResultsReport::new([], self.kept.iter());
+            self.failed = self.printer.report(&report).err();
+        }
+        if let Some(e) = &self.failed {
+            let code = out::exit_code_for(e);
+            if code != 0 {
+                self.printer
+                    .note(&format!("error: cannot write output: {e}"));
+            }
+            return code;
+        }
+        if interrupt.heard() {
+            return stopped(self.printer);
+        }
+        self.code
+    }
 }
 
 /// The interrupt's last stderr line and exit code.
@@ -285,36 +495,26 @@ pub(crate) fn launch_lines(launch: &McpLaunch) -> Vec<String> {
     lines
 }
 
-/// The saved calls in `--call` order, each resolved, then `--tool` with its `--args`.
-fn plan(
+/// Resolves the saved calls in `--call` order, then `--tool` with its `--args`, keeping only
+/// the values each hides, which `printer` masks from then on.
+fn check_calls(
     file: &RequestFile,
-    ctx: &apinata_core::VarContext,
+    ctx: &VarContext,
     args: &McpCallArgs,
     chosen: &[usize],
-) -> Result<Plan, Failure> {
-    let titles = file.mcp_calls();
-    let mut calls = Vec::new();
+    printer: &Printer,
+) -> Result<(), Failure> {
     for &index in chosen {
         let outgoing = mcp_call(file, ctx, index).map_err(|e| resolve_failure(&e, ""))?;
-        let title = Some(titles[index].title.clone());
-        calls.push(Call {
-            title,
-            index: Some(index),
-            outgoing,
-        });
+        printer.hide(outgoing.hidden());
     }
     if let Some(tool) = &args.tool {
         let text = args.args.as_deref().unwrap_or("{}");
         let outgoing =
             mcp_call_text(file, ctx, tool, text).map_err(|e| resolve_failure(&e, "--args: "))?;
-        calls.push(Call {
-            title: None,
-            index: None,
-            outgoing,
-        });
+        printer.hide(outgoing.hidden());
     }
-    let list = args.list || (args.call.is_empty() && args.tool.is_none());
-    Ok(Plan { list, calls })
+    Ok(())
 }
 
 /// An unresolved variable exits 2 with its hint, as `run` and `send` do; any other resolve
@@ -355,112 +555,4 @@ fn chosen_calls(file: &RequestFile, titles: &[String]) -> anyhow::Result<Vec<usi
             })
         })
         .collect()
-}
-
-/// Runs every step, then closes the session. A failed step only turns the code to 2; a failed
-/// stdout write stops at once and leaves the session to be dropped, which kills a stdio child.
-async fn steps(session: &McpSession, plan: &Plan, judge: &Judge<'_>, printer: &Printer) -> u8 {
-    match try_steps(session, plan, judge, printer).await {
-        Ok(code) => {
-            session.close().await;
-            code
-        }
-        Err(e) => {
-            let code = out::exit_code_for(&e);
-            if code != 0 {
-                printer.note(&format!("error: cannot write output: {e}"));
-            }
-            code
-        }
-    }
-}
-
-/// Lists when asked, then makes each call and judges its answer with the request's checks.
-/// The judged rows that carry checks print as one report after the last call.
-async fn try_steps(
-    session: &McpSession,
-    plan: &Plan,
-    judge: &Judge<'_>,
-    printer: &Printer,
-) -> std::io::Result<u8> {
-    let mut code = 0;
-    printer.server(session.server_info())?;
-    if plan.list {
-        match session.list_tools().await {
-            Ok(tools) => printer.tools(&tools)?,
-            Err(e) => {
-                printer.step_error(Step::Tools, None, None, &e.to_string())?;
-                code = EXIT_FAILED;
-            }
-        }
-        match session.list_resources().await {
-            Ok(resources) => printer.resources(&resources)?,
-            Err(e) => {
-                printer.step_error(Step::Resources, None, None, &e.to_string())?;
-                code = EXIT_FAILED;
-            }
-        }
-        match session.list_prompts().await {
-            Ok(prompts) => printer.prompts(&prompts)?,
-            Err(e) => {
-                printer.step_error(Step::Prompts, None, None, &e.to_string())?;
-                code = EXIT_FAILED;
-            }
-        }
-    }
-    let mut judged: Vec<RequestResult> = Vec::new();
-    for Call {
-        title,
-        index,
-        outgoing,
-    } in &plan.calls
-    {
-        let started = Instant::now();
-        match session.call(outgoing).await {
-            Ok(result) => {
-                let round_trip = started.elapsed();
-                printer.result(title.as_deref(), outgoing.tool(), &result)?;
-                if result.is_error {
-                    code = EXIT_FAILED;
-                }
-                let answered = McpAnswered::new(outgoing.clone(), result, round_trip)
-                    .saved_call(*index)
-                    .hidden(judge.hidden.clone());
-                let row = check_mcp_call(
-                    judge.item.clone(),
-                    judge.file,
-                    answered,
-                    judge.ctx,
-                    judge.exec,
-                    &judge.opts,
-                    &judge.cancel,
-                )
-                .await;
-                // An interrupt stopped the check; the interrupt arm in `connect` ends the run.
-                if judge.cancel.is_cancelled() {
-                    std::future::pending::<()>().await;
-                }
-                // A request with no checks keeps today's output and exit code.
-                let checked = !row.assertions.is_empty()
-                    || !row.tests.is_empty()
-                    || !row.console.is_empty()
-                    || row.error.is_some();
-                if checked {
-                    let report = ResultsReport::new([], [&row]);
-                    printer.checks(title.as_deref(), outgoing.tool(), &report)?;
-                    code = code.max(report.exit_code());
-                    judged.push(row);
-                }
-            }
-            Err(e) => {
-                let tool = Some(outgoing.tool());
-                printer.step_error(Step::Call, title.as_deref(), tool, &e.to_string())?;
-                code = EXIT_FAILED;
-            }
-        }
-    }
-    if !judged.is_empty() {
-        printer.report(&ResultsReport::new([], judged.iter()))?;
-    }
-    Ok(code)
 }

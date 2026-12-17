@@ -170,11 +170,15 @@ struct Peer;
 
 impl ServerHandler for Peer {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder()
+        let builder = ServerCapabilities::builder()
             .enable_prompts()
-            .enable_resources()
-            .enable_tools()
-            .build();
+            .enable_resources();
+        // The `notools` stdio mode leaves the tools capability out, as a server with none does.
+        let capabilities = if std::env::var(MODE).as_deref() == Ok("notools") {
+            builder.build()
+        } else {
+            builder.enable_tools().build()
+        };
         ServerConfig::new(capabilities).with_server_info(Implementation::new("peer", "1.0.0"))
     }
 

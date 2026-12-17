@@ -338,3 +338,16 @@ async fn a_secret_is_masked_when_scripts_defer_resolving() {
         ran.stdout
     );
 }
+
+// A server that declares no tools still connects and lists; its tools section is empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_the_tools_capability_lists_no_tools() {
+    let dir = collection(&item(&stdio_block("notools", &[]), &[], ""));
+    let ran = mcp_call(dir.path(), &["peer.yml", "--allow-stdio"], &[]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(ran.stderr.contains("connected:"), "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout,
+        "tools:\n  (none)\nresources:\n  file:///readme.md  readme  text/markdown\nprompts:\n  summarise  Summarises a topic\n"
+    );
+}
