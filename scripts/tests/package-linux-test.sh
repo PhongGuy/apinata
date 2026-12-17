@@ -111,13 +111,15 @@ test_prepare_out_dir_removes_only_known_artifacts() {
   [[ -d $root/target/dist/new ]] || fail "new directory not created"
 }
 
-# A stand-in cargo: `xtask packager-config` writes --output; `packager --config F` records
-# F's mode and fails when FAKE_PACKAGER_FAIL is set.
+# A stand-in cargo: `xtask-lite packager-config` logs its arguments and writes --output;
+# `packager --config F` records F's mode and fails when FAKE_PACKAGER_FAIL is set.
 write_fake_cargo() {
   cat >"$WORK/fake-cargo" <<'EOF'
 #!/usr/bin/env bash
 case $1 in
-  xtask) while [[ $# -gt 0 ]]; do [[ $1 == --output ]] && { printf '{"secret":1}' >"$2"; }; shift; done ;;
+  xtask-lite)
+    echo "$*" >"$FAKE_LOG.xtask"
+    while [[ $# -gt 0 ]]; do [[ $1 == --output ]] && { printf '{"secret":1}' >"$2"; }; shift; done ;;
   packager)
     cfg=$3
     echo "$cfg" >"$FAKE_LOG"
@@ -141,6 +143,8 @@ test_package_app_removes_the_config_on_success_and_failure() {
   [[ $(sed -n 4p "$FAKE_LOG") == "$(umask)" ]] || fail "packager ran with umask $(sed -n 4p "$FAKE_LOG")"
   [[ ! -e $cfg && ! -e $(dirname "$cfg") ]] || fail "config left after success"
   [[ $cfg != "$PWD"/* ]] || fail "config written under the working directory"
+  [[ $(cat "$FAKE_LOG.xtask") == "xtask-lite packager-config --out-dir $WORK/o --output $cfg" ]] \
+    || fail "config command: $(cat "$FAKE_LOG.xtask")"
 
   if FAKE_PACKAGER_FAIL=1 package_app "$WORK/o"; then fail "packager failure not reported"; fi
   cfg=$(sed -n 1p "$FAKE_LOG")

@@ -17,8 +17,8 @@ serde_json.workspace = true
 semver.workspace = true
 sha2.workspace = true
 # The notes.json types, so the generator writes exactly what the updater reads.
-apinata-core = { path = "../apinata-core", default-features = false, features = ["update"] }
-yaml_serde.workspace = true
+apinata-core = { path = "../apinata-core", default-features = false, features = ["update"], optional = true }
+yaml_serde = { workspace = true, optional = true }
 # No text or raster images in the SVGs, so fonts and image decoders stay out.
 resvg = { version = "=0.50.0", default-features = false }
 ico = "=0.5.0"
@@ -28,7 +28,15 @@ icns = { version = "=0.5.0", default-features = false, features = ["pngio"] }
 webpki-root-certs = "=1.0.12"
 base64.workspace = true
 
+[features]
+default = ["notes"]
+# notes-json, the one subcommand that needs the core crate; packaging builds without it.
+notes = ["dep:apinata-core", "dep:yaml_serde"]
+
 [dev-dependencies]
+# The updater's own reader, to check the manifest and notes against it.
+apinata-core = { path = "../apinata-core", default-features = false, features = ["update"] }
+yaml_serde.workspace = true
 tempfile.workspace = true
 # An independent PEM reader to check the CA bundle against.
 rustls-pki-types = "1.15"

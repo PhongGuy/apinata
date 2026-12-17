@@ -179,7 +179,7 @@ package_app() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     chmod 700 "$dir"
-    "$cargo" xtask packager-config --out-dir "$out" --output "$dir/packager-config.json" || exit 1
+    "$cargo" xtask-lite packager-config --out-dir "$out" --output "$dir/packager-config.json" || exit 1
     umask "$saved_umask"
     # linuxdeploy's bundled strip cannot read newer ELF sections; see the research note.
     NO_STRIP=1 "$cargo" packager --config "$dir/packager-config.json" --formats "$formats" || exit 1

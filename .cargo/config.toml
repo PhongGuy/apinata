@@ -1,2 +1,4 @@
 [alias]
 xtask = "run --locked --quiet --package xtask --"
+# xtask without the core crate, for packaging: a far smaller build on every release runner.
+xtask-lite = "run --locked --quiet --package xtask --no-default-features --"
