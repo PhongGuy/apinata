@@ -1383,11 +1383,11 @@ and one line per env var, with values that come from secrets shown as `****`.
 With a before-connect script the block shows the command as the script left it,
 printed after the script ran.
 It starts the command only with `--allow-stdio`; without it, `mcp-call` stops
-after the command block and exits 3. A secret may feed only an env var: if
-the stdio command, one of its command-line arguments or its working directory
-reads one, `mcp-call` refuses it with exit 3. That happens before any script
-runs, and the block is shown only when the command resolves without the
-script.
+after the command block and exits 3. That happens before any script runs, and
+the block is shown only when the command resolves without the script. A secret
+may feed only an env var: if the stdio command, one of its command-line
+arguments or its working directory reads one, `mcp-call` refuses it with
+exit 3.
 
 Lists and call results go to stdout as text: a `tools:`, `resources:` and
 `prompts:` section, then a `# TITLE (tool NAME)` header and its content for
