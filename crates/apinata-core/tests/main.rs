@@ -423,6 +423,7 @@ mod mcp_run_plan;
 mod mcp_run_scripts;
 mod mcp_script_edit;
 mod mcp_session;
+mod mcp_session_run;
 mod mcp_session_scripts;
 mod mcp_snapshot;
 mod mcp_stdio;
