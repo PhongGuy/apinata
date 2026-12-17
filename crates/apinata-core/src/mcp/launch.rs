@@ -498,6 +498,14 @@ mod tests {
     }
 
     #[test]
+    fn a_command_line_and_its_split_form_have_different_digests() {
+        let line = launch("npx -y server", &[], "/w", &[]);
+        let split = launch("npx", &["-y", "server"], "/w", &[]);
+        assert_ne!(digest(&key(1), &line), digest(&key(1), &split));
+        assert!(!same_line(&line, &split));
+    }
+
+    #[test]
     fn env_order_does_not_matter() {
         let a = launch("n", &[], "/w", &[("A", "1"), ("B", "2")]);
         let b = launch("n", &[], "/w", &[("B", "2"), ("A", "1")]);
