@@ -70,5 +70,9 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs or output
+      label: Diagnostic info and logs
+      description: >-
+        In the app, run Copy diagnostic info from the app menu or the command palette and paste it
+        here. For the CLI, paste the output of `apinata --version --verbose`. Lines from the log
+        file (Open logs folder) help too; check them for secrets first.
       render: text

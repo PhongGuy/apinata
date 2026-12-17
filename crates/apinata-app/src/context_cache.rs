@@ -87,6 +87,7 @@ impl ContextCache {
             return Ok(context.clone());
         }
         let context = VarContext::new(c, self.options(env, store))?;
+        crate::applog::learn_secrets(&context.secret_values());
         self.context = Some(context.clone());
         Ok(context)
     }

@@ -14,6 +14,7 @@ use crate::body_node::{
 };
 use crate::check_dialog::CheckCollection;
 use crate::config_editor::SaveConfig;
+use crate::diagnostics::{CopyDiagnosticInfo, OpenLogsFolder};
 use crate::env_editor::SaveEnvironment;
 use crate::env_picker::{IMPORT_ENVIRONMENT, MANAGE_ENVIRONMENTS};
 use crate::env_table::ENV_TABLE_CONTEXT as ENV_TABLE;
@@ -1361,6 +1362,20 @@ pub fn registry() -> Vec<Command> {
             "Check for updates",
             View,
             shell(CheckForUpdates),
+            &[],
+        ),
+        command(
+            "view.open_logs_folder",
+            "Open logs folder",
+            View,
+            shell(OpenLogsFolder),
+            &[],
+        ),
+        command(
+            "view.copy_diagnostic_info",
+            "Copy diagnostic info",
+            View,
+            shell(CopyDiagnosticInfo),
             &[],
         ),
         // An About window only informs, so platforms name it without an ellipsis.

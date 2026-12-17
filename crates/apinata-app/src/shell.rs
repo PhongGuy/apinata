@@ -3645,6 +3645,12 @@ impl Render for Shell {
             .on_action(|_: &crate::about::OpenAbout, window, cx| {
                 crate::about::open(window, cx);
             })
+            .on_action(|_: &crate::diagnostics::CopyDiagnosticInfo, window, cx| {
+                crate::diagnostics::copy(window, cx);
+            })
+            .on_action(|_: &crate::diagnostics::OpenLogsFolder, window, cx| {
+                crate::diagnostics::open_logs_folder(window, cx);
+            })
             .on_action(cx.listener(|this, _: &OpenVariablesOverview, window, cx| {
                 this.show_variables(None, window, cx);
             }))

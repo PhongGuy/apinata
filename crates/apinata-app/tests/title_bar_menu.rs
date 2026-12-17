@@ -208,6 +208,8 @@ fn the_menu_is_five_groups_named_by_the_registry() {
                 "Preferences…",
                 "Check for updates",
                 "Command palette…",
+                "Open logs folder",
+                "Copy diagnostic info",
                 "About Apinata",
             ],
         ]
@@ -262,7 +264,7 @@ fn the_app_menu_folds_the_exports_into_one_row() {
             "Collection settings",
         ]
     );
-    assert_eq!(rows.iter().flatten().count(), 30);
+    assert_eq!(rows.iter().flatten().count(), 32);
     let export_row = app_menu_index(&ExportCollection).expect("in the app menu");
     let exports: [&dyn Action; 4] = [
         &ExportCollection,

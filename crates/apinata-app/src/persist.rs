@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Where the settings, keymap, session, trust file, approval inbox, update state, kept responses, schemas, capture CA files and cookie jar live.
+/// Where the settings, keymap, session, trust file, approval inbox, update state, kept responses, schemas, capture CA files, cookie jar and log live.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paths {
     /// The user's settings file.
@@ -49,6 +49,8 @@ pub struct Paths {
     pub team: PathBuf,
     /// The directory of each running capture's CA certificate, removed on stop and swept daily.
     pub capture_ca: PathBuf,
+    /// The app's log of warnings and errors; its rotated sibling sits beside it.
+    pub logs: PathBuf,
 }
 
 impl Paths {
@@ -76,6 +78,7 @@ impl Paths {
             conflicts: dirs::data_local_dir()?.join("apinata/conflicts"),
             team: TeamStore::default_path()?,
             capture_ca: dirs::cache_dir()?.join("apinata/capture-ca"),
+            logs: dirs::data_local_dir()?.join("apinata/logs/apinata.log"),
         })
     }
 
@@ -109,6 +112,7 @@ impl Paths {
             conflicts: dir.join("conflicts"),
             team: dir.join("team.json"),
             capture_ca: dir.join("capture-ca"),
+            logs: dir.join("logs").join("apinata.log"),
         }
     }
 }

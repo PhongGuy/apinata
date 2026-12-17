@@ -105,7 +105,7 @@ const NOT_LISTED: &[&str] = &[
 const TREE_ONLY: &[&str] = &["sidebar::DeleteSelected", "sidebar::RunSelected"];
 
 // App actions with no key binding, which the bindings cannot reveal.
-const UNBOUND: [&str; 38] = [
+const UNBOUND: [&str; 40] = [
     "apinata::ClearRecentCollections",
     "apinata::CaptureTraffic",
     "apinata::SwitchTab",
@@ -144,6 +144,8 @@ const UNBOUND: [&str; 38] = [
     "sidebar::RunSelected",
     "apinata::CloneRepository",
     "apinata::SwitchBranch",
+    "apinata::CopyDiagnosticInfo",
+    "apinata::OpenLogsFolder",
 ];
 
 fn listed() -> BTreeSet<&'static str> {

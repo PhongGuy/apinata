@@ -21,6 +21,9 @@ tree-sitter-powershell.workspace = true
 tree-sitter-swift.workspace = true
 lsp-types.workspace = true
 jiff.workspace = true
+# The app log: `log` records, and tracing events bridged into them through its `log` feature.
+log.workspace = true
+tracing = { workspace = true, features = ["log"] }
 notify-debouncer-full.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 serde.workspace = true
@@ -53,6 +56,7 @@ rust-embed = { version = "=8.14.0", features = ["debug-embed"] }
 winresource = "=0.1.34"
 
 [dev-dependencies]
+insta.workspace = true
 aes-gcm.workspace = true
 socket2 = { workspace = true }
 gpui-kit = { workspace = true, features = ["test-support"] }

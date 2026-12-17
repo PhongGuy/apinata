@@ -866,7 +866,9 @@ impl Actor {
     /// The variable context for a freshly opened collection, from the actor's options.
     fn saved_context(&mut self, c: &Collection) -> Result<VarContext, PlanError> {
         let options = self.context.options(self.selected.as_deref(), &self.store);
-        VarContext::new(c, options).map_err(|e| PlanError::Context(e.to_string()))
+        let context = VarContext::new(c, options).map_err(|e| PlanError::Context(e.to_string()))?;
+        crate::applog::learn_secrets(&context.secret_values());
+        Ok(context)
     }
 
     /// The variables request `item` sees, from its draft and the cached variable context.

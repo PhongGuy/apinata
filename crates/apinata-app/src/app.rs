@@ -114,6 +114,9 @@ pub fn start_with_trash(
     let keymap = load_json::<Overrides>(&paths.keymap);
     let session = load_json::<Session>(&paths.session);
     let update_state = load_json::<UpdateState>(&paths.update_state);
+    if let Some(dir) = paths.logs.parent() {
+        cx.set_global(crate::diagnostics::LogFolder(dir.to_path_buf()));
+    }
     notes.extend(settings.recovered);
     notes.extend(keymap.recovered);
     notes.extend(diagnose(&registry(), &keymap.value).warnings());

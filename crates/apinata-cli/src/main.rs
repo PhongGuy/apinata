@@ -1887,7 +1887,30 @@ fn parse_env_var_with(
     }
 }
 
+/// The build and platform facts for a bug report, labelled as the desktop app labels them, when
+/// the arguments are exactly `--version` (or `-V`) and `--verbose` in either order.
+fn version_verbose(args: &[std::ffi::OsString]) -> Option<String> {
+    let [a, b] = args else { return None };
+    let is_version = |s: &std::ffi::OsString| s == "--version" || s == "-V";
+    let matches = (is_version(a) && b == "--verbose") || (a == "--verbose" && is_version(b));
+    matches.then(|| {
+        format!(
+            "apinata {}\nCommit: {}\nOS: {}\nArchitecture: {}\nLog: none\n",
+            env!("CARGO_PKG_VERSION"),
+            option_env!("APINATA_COMMIT").unwrap_or("unknown"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+    })
+}
+
 fn main() -> ExitCode {
+    // Answered before clap, which rejects `--verbose` outside a subcommand.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(text) = version_verbose(&args) {
+        out::write_bytes(text.as_bytes());
+        return ExitCode::SUCCESS;
+    }
     // clap exits 2 on a usage error, which here means "a request was not sent", so map it to 3.
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,

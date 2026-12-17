@@ -60,6 +60,8 @@ const MENU_GROUPS: [&[&str]; 5] = [
         "view.preferences",
         "view.check_for_updates",
         "view.command_palette",
+        "view.open_logs_folder",
+        "view.copy_diagnostic_info",
         "view.about",
     ],
 ];

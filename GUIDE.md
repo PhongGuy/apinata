@@ -47,6 +47,7 @@ and a quick start, see the [README](README.md).
 - [Mock server](#mock-server)
 - [Capturing traffic](#capturing-traffic)
 - [Desktop app](#desktop-app)
+  - [Logs and diagnostic info](#logs-and-diagnostic-info)
   - [Team workspaces](#team-workspaces)
 - [Importing and exporting](#importing-and-exporting)
 - [Legacy .bru collections](#legacy-bru-collections)
@@ -2115,6 +2116,28 @@ place of Ctrl, except Delete line, and lines move with Ctrl+Cmd+Up and Down.
 Inside an editor these keys win over the app's shortcuts on the same chord,
 which still work everywhere else; Save keeps its chord. Emacs search, the mark and Sublime's toggle comment
 are not offered.
+
+### Logs and diagnostic info
+
+The app writes warnings, errors and crash notes to a log file. It is not a
+record of what you send. On Linux it is
+`~/.local/share/apinata/logs/apinata.log`, on macOS
+`~/Library/Application Support/apinata/logs/apinata.log` and on Windows
+`%LOCALAPPDATA%\apinata\logs\apinata.log`. With a profile directory
+(`APINATA_PROFILE_DIR`) it is `<profile>/logs/apinata.log`.
+
+The file holds up to 1 MiB. When it fills, it becomes `apinata.1.log` beside
+it, replacing the older one, and a new `apinata.log` starts. Request and
+response bodies, headers and variable values are never written. URLs lose their
+credentials, query string and fragment, and any known secret value is masked.
+
+Open logs folder shows the folder in your file manager. Copy diagnostic info
+puts the app version, build commit, UI kit version, operating system, CPU
+architecture, display server, scale factor, GPU and driver, and the log file's
+path on the clipboard, ready to paste into a bug report. GPU and driver read
+"unknown" where the platform does not report them. Both are in the command palette and the app
+menu. For the command-line runner, `apinata --version --verbose` prints the
+same kind of facts.
 
 ### Team workspaces
 
