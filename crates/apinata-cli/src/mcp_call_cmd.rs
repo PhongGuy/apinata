@@ -333,13 +333,7 @@ impl Shown<'_> {
     }
 
     fn listed(&mut self, listing: &McpSessionListing) -> std::io::Result<()> {
-        match &listing.tools {
-            Ok(tools) => self.printer.tools(tools)?,
-            Err(e) => {
-                self.printer.step_error(Step::Tools, None, None, e)?;
-                self.fail(EXIT_FAILED);
-            }
-        }
+        self.printer.tools(&listing.tools)?;
         match &listing.resources {
             Ok(resources) => self.printer.resources(resources)?,
             Err(e) => {

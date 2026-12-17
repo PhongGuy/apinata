@@ -116,7 +116,7 @@ async fn a_listed_session_connects_lists_then_calls_in_order() {
     let ran = session(&item, calls, true, RunOptions::new()).await;
     assert_eq!(kinds(&ran), ["connected", "listed", "call", "call"]);
     let listed = listing(&ran);
-    let tools = listed.tools.as_ref().expect("tools");
+    let tools = &listed.tools;
     assert!(tools.iter().any(|t| t.name == "add"), "{tools:?}");
     assert!(listed.resources.is_ok() && listed.prompts.is_ok());
     assert_eq!(answers(&ran), ["3", "5"]);
@@ -297,7 +297,7 @@ async fn a_failed_prompt_listing_keeps_the_other_lists_and_the_calls() {
     let item = http_item(&server.url, &calls_yaml(&[SUM]), "");
     let ran = session(&item, vec![McpWhich::Saved(0)], true, RunOptions::new()).await;
     let listed = listing(&ran);
-    assert!(listed.tools.is_ok() && listed.resources.is_ok());
+    assert!(listed.resources.is_ok());
     assert!(listed.prompts.is_err());
     assert_eq!(answers(&ran), ["3"]);
 }
@@ -313,7 +313,7 @@ async fn a_server_that_declares_no_tools_lists_none_and_sends_no_call() {
     let ran = session(&item, vec![typed("slow", "{}")], true, RunOptions::new()).await;
     assert_eq!(kinds(&ran), ["connected", "listed", "call"]);
     let listed = listing(&ran);
-    assert_eq!(listed.tools.as_ref().map(Vec::len), Ok(0));
+    assert!(listed.tools.is_empty());
     assert!(listed.resources.as_ref().is_ok_and(|r| !r.is_empty()));
     assert!(listed.prompts.as_ref().is_ok_and(|p| !p.is_empty()));
     assert_eq!(server.seen.tool_lists.load(Ordering::SeqCst), 0);
