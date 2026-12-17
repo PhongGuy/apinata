@@ -67,7 +67,7 @@ pub(crate) enum McpStage {
 
 /// One call row run on a session, as after-close reads it.
 pub(crate) struct McpCallRecord {
-    pub(crate) index: usize,
+    pub(crate) index: Option<usize>,
     pub(crate) title: String,
     pub(crate) tool: String,
     pub(crate) is_error: Option<bool>,
@@ -489,7 +489,7 @@ bru.runner.skipRequest();";
     fn session_view() -> McpCallView {
         let calls = [
             McpCallRecord {
-                index: 0,
+                index: Some(0),
                 title: "first s3cr3t-77".to_owned(),
                 tool: "add".to_owned(),
                 is_error: Some(false),
@@ -497,7 +497,7 @@ bru.runner.skipRequest();";
                 error: None,
             },
             McpCallRecord {
-                index: 1,
+                index: Some(1),
                 title: String::new(),
                 tool: "fail".to_owned(),
                 is_error: None,

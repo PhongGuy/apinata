@@ -353,10 +353,11 @@ pub use resolve::{
 pub use response::{CookieOrigin, HOP_BODY_LIMIT, Hop, Response, SentRequest};
 pub use results_report::{ResponseDetail, ResultsReport};
 pub use runner::{
-    GrpcCallSummary, MAX_PARALLEL, McpAnswer, McpAnswered, McpAsk, McpCallSummary, McpPlan,
-    Outcome, ParallelBlocker, ParallelError, PlanOptions, RecheckRefused, RequestResult, RunError,
-    RunEvent, RunOptions, RunPlan, RunReport, RunStop, SelectError, StatusRule, Summary,
-    check_mcp_call, recheck_assertions, rerun_slots, run, send_one,
+    GrpcCallSummary, MAX_PARALLEL, McpAnswer, McpAnswered, McpAsk, McpCallSummary, McpOnce,
+    McpOnceCall, McpPlan, McpWhich, Outcome, ParallelBlocker, ParallelError, PlanOptions,
+    RecheckRefused, RequestResult, RunError, RunEvent, RunOptions, RunPlan, RunReport, RunStop,
+    SelectError, StatusRule, Summary, check_mcp_call, recheck_assertions, rerun_slots, run,
+    run_mcp_once, send_one,
 };
 pub use runtime_vars::{RuntimeVar, RuntimeVars};
 pub use schema_test::schema_test_script;

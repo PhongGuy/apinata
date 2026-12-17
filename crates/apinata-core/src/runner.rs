@@ -22,7 +22,7 @@ use crate::item_path::ItemPath;
 use crate::iteration_data::{IterationData, iteration_total};
 use crate::mcp::checks as mcp_checks;
 use crate::mcp::launch::{LaunchConsent, McpLaunch, same_line};
-use crate::mcp::outgoing::{McpOutgoing, mcp_call};
+use crate::mcp::outgoing::{McpOutgoing, mcp_call, mcp_call_text};
 use crate::mcp::session::McpSession;
 use crate::mcp::target::{McpTarget, prepare_mcp_seeded};
 use crate::mcp::types::{McpCallResult, McpError, McpOptions, McpServerInfo};
@@ -1782,7 +1782,7 @@ impl Walk {
                         index,
                         path,
                         request,
-                        call,
+                        which: McpWhich::Saved(call),
                         ctx,
                         exec,
                         opts,
@@ -1790,7 +1790,7 @@ impl Walk {
                         root: &plan.root,
                         on_event: &mut *on_event,
                     };
-                    Box::pin(send_mcp(send, &mut slot)).await
+                    Box::pin(send_mcp(send, &mut slot)).await.result
                 } else if request.kind() == RequestKind::Grpc {
                     // Boxed so the call's state never grows the walk's future on the stack.
                     Box::pin(send_grpc(
@@ -2346,13 +2346,126 @@ struct McpSend<'a> {
     index: usize,
     path: &'a ItemPath,
     request: &'a RequestFile,
-    call: usize,
+    which: McpWhich,
     ctx: &'a VarContext,
     exec: &'a Arc<Executor>,
     opts: &'a RunOptions,
     cancel: &'a CancelHandle,
     root: &'a Path,
     on_event: &'a mut (dyn FnMut(RunEvent) + Send),
+}
+
+/// Which call one MCP send makes: a saved call by index into `RequestFile::mcp_calls`, or a
+/// named tool with its argument text, expanded and checked as a saved call's is.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpWhich {
+    /// The saved call at this index.
+    Saved(usize),
+    /// A tool by name, with arguments as JSON object text that may hold `{{variables}}`.
+    Typed {
+        /// The tool to call.
+        tool: String,
+        /// The argument text before expansion.
+        args_text: String,
+    },
+}
+
+// Debug shows sizes only, since the argument text may name or hold secrets.
+impl fmt::Debug for McpWhich {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            McpWhich::Saved(index) => f.debug_tuple("Saved").field(index).finish(),
+            McpWhich::Typed { tool, args_text } => f
+                .debug_struct("Typed")
+                .field("tool", tool)
+                .field("args_bytes", &args_text.len())
+                .finish(),
+        }
+    }
+}
+
+impl McpWhich {
+    /// The saved call's index; `None` for a typed call.
+    fn saved(&self) -> Option<usize> {
+        match self {
+            McpWhich::Saved(index) => Some(*index),
+            McpWhich::Typed { .. } => None,
+        }
+    }
+}
+
+/// The item an MCP send runs and which call it makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpOnceCall {
+    /// The item's path in its collection.
+    pub path: ItemPath,
+    /// The call to make.
+    pub which: McpWhich,
+}
+
+impl McpOnceCall {
+    /// Call `which` of the item at `path`.
+    pub fn new(path: ItemPath, which: McpWhich) -> McpOnceCall {
+        McpOnceCall { path, which }
+    }
+}
+
+/// One MCP call's row and the tool's answer as received (not masked; mask it with the
+/// row's `hidden_values`). `answer` is `None` when no call returned.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct McpOnce {
+    /// The call's row, as a run would report it.
+    pub result: RequestResult,
+    /// The tool's answer, when the call returned.
+    pub answer: Option<McpCallResult>,
+}
+
+/// Runs one saved or typed call of an MCP item as a one-call run: before-connect, auth, the
+/// MCP guard and connect policy, the tool-listed check, judging, then after-close. A typed
+/// call's row carries no MCP summary, since it is no saved call.
+pub async fn run_mcp_once(
+    call: McpOnceCall,
+    request: &RequestFile,
+    ctx: &VarContext,
+    exec: &Arc<Executor>,
+    opts: &RunOptions,
+    cancel: &CancelHandle,
+    root: &Path,
+) -> McpOnce {
+    let McpOnceCall { path, which } = call;
+    let mut slot = None;
+    let mut on_event = |_: RunEvent| {};
+    let send = McpSend {
+        index: 0,
+        path: &path,
+        request,
+        which,
+        ctx,
+        exec,
+        opts,
+        cancel,
+        root,
+        on_event: &mut on_event,
+    };
+    let mut once = Box::pin(send_mcp(send, &mut slot)).await;
+    // The one call is the session's last, so it closes here and after-close joins its row.
+    if let Some(open) = slot.take() {
+        let killed = once.result.outcome == Outcome::Cancelled || cancel.is_cancelled();
+        let with = McpClose {
+            request,
+            ctx,
+            exec,
+            opts,
+            cancel,
+        };
+        if Box::pin(finish_mcp(open, killed, &mut once.result, with)).await {
+            cancelled(&mut once.result);
+        }
+    }
+    once
 }
 
 /// The summary a row of saved call `call` starts from: its title and tool, nothing run yet.
@@ -2402,16 +2515,17 @@ fn consent_refusal(
     mcp_error(e)
 }
 
-/// Runs one saved call of an MCP item as a row. The item's first call in the pass sets up the
-/// session in `slot`, and every later call reuses it or reports its setup error. A call that
-/// returned passes; a tool the server did not list fails the row without a call; a call that
-/// finds the session dead makes its error the slot's setup error, so nothing reconnects.
-async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResult {
+/// Runs one saved or typed call of an MCP item as a row, with the answer when one returned. The
+/// item's first call in the pass sets up the session in `slot`, and every later call reuses it
+/// or reports its setup error. A call that returned passes; a tool the server did not list fails
+/// the row without a call; a call that finds the session dead makes its error the slot's setup
+/// error, so nothing reconnects.
+async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
     let McpSend {
         index,
         path,
         request,
-        call,
+        which,
         ctx,
         exec,
         opts,
@@ -2431,10 +2545,17 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
             message: "MCP requests cannot be checked by this run's guard, so this one was not sent"
                 .to_owned(),
         });
-        result.mcp = Some(mcp_summary(request, call));
-        return result;
+        result.mcp = which.saved().map(|i| mcp_summary(request, i));
+        return McpOnce {
+            result,
+            answer: None,
+        };
     }
-    let mut summary = mcp_summary(request, call);
+    // A typed call is no saved call, so its row carries no summary; the record still times it.
+    let saved = which.saved();
+    let mut summary = saved.map(|i| mcp_summary(request, i));
+    let (mut is_error, mut duration) = (None, None);
+    let mut returned = None;
     let mut extra = Vec::new();
     // A top-level send opens the hold its script log items stage in, as `send_grpc` does.
     let mut nesting = Nesting::top(opts);
@@ -2478,7 +2599,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                 .map(|live| (live.session.server_info().clone(), live.tools.clone()));
             *slot = Some(McpSlot {
                 path: path.clone(),
-                last: call,
+                last: saved.unwrap_or(0),
                 skipped,
                 hidden,
                 setup,
@@ -2489,7 +2610,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         let Some(open) = slot.as_mut() else {
             break 'row;
         };
-        open.last = call;
+        open.last = saved.unwrap_or(0);
         extra.extend_from_slice(&open.hidden);
         if open.skipped {
             result.outcome = Outcome::Skipped;
@@ -2502,7 +2623,11 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                 break 'row;
             }
         };
-        let outgoing = match mcp_call(request, ctx, call) {
+        let outgoing = match &which {
+            McpWhich::Saved(i) => mcp_call(request, ctx, *i),
+            McpWhich::Typed { tool, args_text } => mcp_call_text(request, ctx, tool, args_text),
+        };
+        let outgoing = match outgoing {
             Ok(outgoing) => outgoing,
             Err(e) => {
                 let e = e.with_hint(|name| ctx.undefined_hint(request, name));
@@ -2532,11 +2657,11 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
             Some(Err(e)) => result.error = Some(mcp_error(&e)),
             Some(Ok(answer)) => {
                 let round_trip = started.elapsed();
-                summary.duration = Some(round_trip);
-                summary.is_error = Some(answer.is_error);
+                duration = Some(round_trip);
+                is_error = Some(answer.is_error);
                 let judge = McpJudge {
                     request,
-                    call: Some(call),
+                    call: saved,
                     outgoing: &outgoing,
                     answer: &answer,
                     round_trip,
@@ -2548,6 +2673,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
                     nesting,
                 };
                 judge_call(judge, &mut result, &mut record).await;
+                returned = Some(answer);
             }
         }
     }
@@ -2560,19 +2686,33 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> RequestResul
         hold.as_ref(),
         extra,
     );
-    summary.title = result.redact(&summary.title);
+    if let Some(summary) = &mut summary {
+        summary.title = result.redact(&summary.title);
+        summary.is_error = is_error;
+        summary.duration = duration;
+    }
     if let Some(open) = slot.as_mut().filter(|s| s.facts.is_some()) {
+        let tool = match &which {
+            McpWhich::Saved(_) => summary.as_ref().map(|s| s.tool.clone()).unwrap_or_default(),
+            McpWhich::Typed { tool, .. } => tool.clone(),
+        };
         open.calls.push(McpCallRecord {
-            index: call,
-            title: summary.title.clone(),
-            tool: summary.tool.clone(),
-            is_error: summary.is_error,
-            response_time: summary.duration,
+            index: saved,
+            title: summary
+                .as_ref()
+                .map(|s| s.title.clone())
+                .unwrap_or_default(),
+            tool,
+            is_error,
+            response_time: duration,
             error: (result.error.as_ref()).map(|e| result.redact(&e.to_string())),
         });
     }
-    result.mcp = Some(summary);
-    result
+    result.mcp = summary;
+    McpOnce {
+        result,
+        answer: returned,
+    }
 }
 
 /// What judging one answered MCP call works from.

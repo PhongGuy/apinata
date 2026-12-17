@@ -24,6 +24,7 @@ mod import_collection;
 mod imports;
 mod items;
 mod load;
+mod mcp_call;
 mod mock;
 mod oauth2;
 mod options;
