@@ -374,6 +374,12 @@ pub fn target_allowed(target: &str) -> bool {
     !denied && (head.starts_with("apinata") || ALLOWED.contains(&head))
 }
 
+/// Whether a record is the text system failing on a family that cannot exist. The kit and the
+/// font preference ask for one on purpose to learn what a missing font resolves to.
+pub fn startup_probe(target: &str, message: &str) -> bool {
+    target == "gpui::text_system" && message.contains("-font-that-is-not-installed")
+}
+
 /// The crash note: `panic in thread '<thread>' at <location or "unknown location">: <payload>`,
 /// then `\nbacktrace:\n<backtrace>` when `backtrace` is not empty. The payload is shown only
 /// when it is a `&'static str`; anything else reads `[message withheld]`.
@@ -409,7 +415,10 @@ impl log::Log for Bridge {
 
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            self::record(record.level(), record.target(), &record.args().to_string());
+            let message = record.args().to_string();
+            if !startup_probe(record.target(), &message) {
+                self::record(record.level(), record.target(), &message);
+            }
         }
     }
 
