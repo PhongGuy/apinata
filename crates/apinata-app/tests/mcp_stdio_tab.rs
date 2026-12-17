@@ -250,7 +250,7 @@ fn several_keystrokes_in_the_working_directory_are_one_undo_step(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn a_curl_paste_in_the_command_bar_stays_the_typed_command(cx: &mut TestAppContext) {
+fn a_curl_paste_in_the_command_bar_is_a_command_line_not_an_import(cx: &mut TestAppContext) {
     use gpui_kit::ClipboardItem;
     use gpui_kit::test::TestWindowExt as _;
     let (_spot, _col, s, _tab) = setup(cx);
@@ -264,8 +264,14 @@ fn a_curl_paste_in_the_command_bar_stays_the_typed_command(cx: &mut TestAppConte
     .unwrap();
     cx.run_until_parked();
     frame(cx, s.win);
+    assert!(
+        present(cx, s.win, "confirm-replace"),
+        "the fixture's arguments are replaced only after asking"
+    );
+    click(cx, &s, "confirm-replace");
     let view = mcp(cx, &s);
-    assert_eq!(view.command, curl);
+    assert_eq!(view.command, "curl");
+    assert_eq!(view.args, ["https://example.invalid/", "-H", "x: 1"]);
     assert_eq!(view.transport, apinata_core::McpTransport::Stdio);
 }
 

@@ -29,6 +29,13 @@ fn paste_and_save(
     })
     .unwrap();
     frame(cx, win);
+    // A stdio command with arguments asks before a pasted command line replaces them.
+    if present(cx, win, "confirm-replace") {
+        cx.update_window(win, |_, w, cx| w.click("confirm-replace", cx))
+            .unwrap();
+        cx.run_until_parked();
+        frame(cx, win);
+    }
     ws.update(cx, |w, cx| {
         w.send(&root, Command::Save(Target::Request(ip(rel))), cx)
     });
@@ -72,6 +79,8 @@ fn a_stdio_mcp_tab_saves_after_a_curl_paste(cx: &mut TestAppContext) {
     assert!(!view.dirty, "the draft saved: {text}");
     assert_eq!(view.kind, RequestKind::Mcp);
     assert!(text.contains("transport: stdio"), "{text}");
+    assert!(text.contains("command: curl\n"), "{text}");
+    assert!(text.contains("- https://example.invalid/\n"), "{text}");
 }
 
 // The URL bar offers curl only where a paste becomes the request.

@@ -68,6 +68,9 @@ fn sent_for<'a>(history: &'a EditHistory, edit: &Edit) -> Option<&'a Edit> {
             // A URL edit shares the params' field but is not a params value.
             (Edit::Params(_), Edit::Params(_)) => true,
             (Edit::Params(_), _) | (_, Edit::Params(_)) => false,
+            // A pasted command line shares the command's field but also holds the arguments.
+            (Edit::McpLaunchLine { .. }, Edit::McpLaunchLine { .. }) => true,
+            (Edit::McpLaunchLine { .. }, _) | (_, Edit::McpLaunchLine { .. }) => false,
             _ => true,
         })
 }
