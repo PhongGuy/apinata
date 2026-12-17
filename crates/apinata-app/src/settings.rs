@@ -32,6 +32,11 @@ pub struct Settings {
     pub light_theme: Option<String>,
     /// The theme used in dark mode, by name; `None` is Apinata Dark.
     pub dark_theme: Option<String>,
+    /// The interface font family; `None`, or a family no longer installed, is the theme's.
+    pub ui_font: Option<String>,
+    /// The code editors' and response body's font family; `None`, or a family no longer
+    /// installed, is the theme's monospace family.
+    pub editor_font: Option<String>,
     /// Check for a newer release at most once a day.
     pub check_for_updates: bool,
     /// Who draws the window's title bar on Linux.
@@ -156,6 +161,8 @@ impl Default for Settings {
             editor_font_offset: 0.0,
             light_theme: None,
             dark_theme: None,
+            ui_font: None,
+            editor_font: None,
             check_for_updates: true,
             linux_title_bar: LinuxTitleBar::default(),
             remember_responses: true,

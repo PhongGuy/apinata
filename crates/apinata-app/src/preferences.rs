@@ -11,7 +11,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{ActiveTheme as _, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -20,6 +21,7 @@ use gpui_kit::{
     linear_color_stop, linear_gradient, point, px, relative,
 };
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use apinata_core::SecretStore;
@@ -27,6 +29,7 @@ use apinata_core::SecretStore;
 use crate::app::{AppState, VolatileSecrets};
 use crate::dialog_frame;
 use crate::executor::{parse_pac, proxy_password_key};
+use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
@@ -38,8 +41,8 @@ use crate::settings::{
 use crate::style::{
     FORM_INPUT_WIDTH, PREFS_DIALOG_CHROME, PREFS_DIALOG_HEIGHT, PREFS_DIALOG_WIDTH,
     PREFS_NAV_WIDTH, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM, SCROLL_FADE_HEIGHT,
-    SCROLLBAR_GUTTER, SPACE_1, SPACE_3, SPACE_4, SPACE_5, TEXT_SMALL, TEXT_TITLE, TEXT_UI, at_zoom,
-    resolve,
+    SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_3, SPACE_4, SPACE_5, TEXT_SMALL, TEXT_TITLE,
+    TEXT_UI, at_zoom, resolve,
 };
 use crate::theme;
 use crate::theme::SelectedStyle;
@@ -205,6 +208,12 @@ pub struct PreferencesView {
     editor_font: Entity<InputState>,
     response_font: Entity<InputState>,
     search: Entity<InputState>,
+    // The interface and editor font pickers, filled once the installed list is known.
+    ui_font: Entity<FontSelect>,
+    editor_family: Entity<FontSelect>,
+    font_names: Option<Rc<[SharedString]>>,
+    // Per picker, the default entry its items were last built with.
+    font_defaults: [SharedString; 2],
     proxy: ProxyInputs,
     ca_file: Entity<InputState>,
     secrets: Option<Arc<dyn SecretStore>>,
@@ -273,6 +282,27 @@ impl PreferencesView {
         let editor_font = cx.new(|cx| InputState::new(window, cx).default_value(editor_text));
         let response_font = cx.new(|cx| InputState::new(window, cx).default_value(response_text));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let ui_font = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
+        });
+        let editor_family = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
+        });
+        // The list is scanned once per process, off the UI thread, the first time this opens.
+        let font_names = font_prefs::listed(cx);
+        if font_names.is_none() {
+            let listing = font_prefs::list(cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let names = listing.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.font_names = Some(font_prefs::keep(names, cx));
+                    this.sync_fonts(window, cx);
+                });
+            })
+            .detach();
+        } else {
+            cx.defer_in(window, |this, window, cx| this.sync_fonts(window, cx));
+        }
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mut text_input = |text: &str| {
             let text = text.to_string();
@@ -320,8 +350,11 @@ impl PreferencesView {
                         this.shown[field as usize] = text;
                     }
                 }
+                this.sync_fonts(window, cx);
                 cx.notify();
             }),
+            // A mode or theme change can change the default each picker offers first.
+            cx.observe_global_in::<Theme>(window, |this, window, cx| this.sync_fonts(window, cx)),
             cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();
@@ -361,6 +394,21 @@ impl PreferencesView {
                 }),
             );
         }
+        for (role, state) in [(FontRole::Ui, &ui_font), (FontRole::Editor, &editor_family)] {
+            subs.push(cx.subscribe(
+                state,
+                move |this, _, e: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                    let SelectEvent::Confirm(picked) = e;
+                    // The first entry stands for the theme's family, which is stored as no name.
+                    let default = font_prefs::default_label(&role.theme_family(cx));
+                    let family = picked.as_ref().filter(|p| **p != default);
+                    let family = family.map(|p| p.to_string());
+                    if role.saved(this.settings.read(cx).get()) != family.as_deref() {
+                        this.edit(|s| role.store(s, family), cx);
+                    }
+                },
+            ));
+        }
         // The disabled note follows the checker, which a test or `main` may set later.
         if let Some(updates) = &updates {
             subs.push(cx.observe(updates, |_, _, cx| cx.notify()));
@@ -398,6 +446,10 @@ impl PreferencesView {
             editor_font,
             response_font,
             search,
+            ui_font,
+            editor_family,
+            font_names,
+            font_defaults: Default::default(),
             proxy,
             ca_file,
             secrets,
@@ -415,6 +467,76 @@ impl PreferencesView {
             focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// The interface and the editor font pickers.
+    pub fn font_selects(&self) -> (&Entity<FontSelect>, &Entity<FontSelect>) {
+        (&self.ui_font, &self.editor_family)
+    }
+
+    // Rebuilds each font picker whose default entry changed and moves its selection to the
+    // saved family. A saved family that is not installed is in no entry, so none is selected.
+    fn sync_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(names) = self.font_names.clone() else {
+            return;
+        };
+        let settings = self.settings.read(cx).get().clone();
+        let pickers = [
+            (FontRole::Ui, self.ui_font.clone()),
+            (FontRole::Editor, self.editor_family.clone()),
+        ];
+        for (ix, (role, state)) in pickers.into_iter().enumerate() {
+            let default = font_prefs::default_label(&role.theme_family(cx));
+            let rebuild = self.font_defaults[ix] != default;
+            let want = role
+                .saved(&settings)
+                .map_or(default.clone(), SharedString::from);
+            state.update(cx, |s, cx| {
+                if rebuild {
+                    let items = std::iter::once(default.clone()).chain(names.iter().cloned());
+                    s.set_items(SearchableVec::new(items.collect::<Vec<_>>()), window, cx);
+                }
+                if s.selected_value() != Some(&want) {
+                    s.set_selected_value(&want, window, cx);
+                }
+            });
+            self.font_defaults[ix] = default;
+        }
+    }
+
+    // A font picker with its reset button, and the note when the saved family is missing.
+    fn font_row(&self, role: FontRole, current: &Settings, cx: &mut Context<Self>) -> Div {
+        let default = font_prefs::default_label(&role.theme_family(cx));
+        let shown = role.saved(current).map_or(default, SharedString::from);
+        let state = match role {
+            FontRole::Ui => &self.ui_font,
+            FontRole::Editor => &self.editor_family,
+        };
+        let select = Select::new(state)
+            .id(role.id())
+            .accessibility_label(role.label())
+            .placeholder(shown)
+            .search_placeholder("Search fonts")
+            .small()
+            .w(SELECT_MAX_WIDTH);
+        let reset = cx.listener(move |this, _, _, cx| this.edit(|s| role.store(s, None), cx));
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .items_start()
+            .gap(SPACE_1)
+            .child(with_reset(select, role.reset_id(), reset, cx))
+            .when_some(font_prefs::missing_hint(role, current, cx), |el, hint| {
+                el.child(
+                    div()
+                        .id(role.hint_id())
+                        .test_support()
+                        .aria_label(hint.clone())
+                        .text_size(TEXT_SMALL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint),
+                )
+            })
     }
 
     /// The search box's state; its text filters the sections.
@@ -1161,6 +1283,18 @@ impl PreferencesView {
             .row("pref-theme", "Theme", theme)
             .row("pref-light-theme", "Light theme", light_theme)
             .row("pref-dark-theme", "Dark theme", dark_theme)
+            .row_with_terms(
+                "pref-ui-font-family",
+                FontRole::Ui.label(),
+                ["font", "typeface", "family"],
+                self.font_row(FontRole::Ui, &current, cx),
+            )
+            .row_with_terms(
+                "pref-editor-font-family",
+                FontRole::Editor.label(),
+                ["font", "typeface", "family", "monospace"],
+                self.font_row(FontRole::Editor, &current, cx),
+            )
             .row("pref-orientation", "Response layout", orientation);
         // Only Linux lets the app choose who draws the title bar.
         if cfg!(target_os = "linux") {

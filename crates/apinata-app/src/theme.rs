@@ -1,5 +1,5 @@
 //! Maps the user's settings onto gpui-kit's global `Theme`: the light or dark mode, and the
-//! zoomed UI and code editor font sizes.
+//! zoomed UI and code editor font sizes and families.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -9,7 +9,9 @@ use gpui_kit::component::{
     ActiveTheme, Colorize, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet,
     try_parse_background, try_parse_color,
 };
-use gpui_kit::{Anchor, App, Entity, Hsla, Pixels, SharedString, Window, WindowAppearance};
+use gpui_kit::{
+    Anchor, App, Entity, Global, Hsla, Pixels, SharedString, Window, WindowAppearance, font,
+};
 
 use crate::persisted::Persisted;
 use crate::settings::{Settings, ThemeChoice};
@@ -48,6 +50,73 @@ pub const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
 ];
+
+/// The interface family of the bundled themes, and of any theme that names none.
+pub const UI_FONT: &str = "Inter";
+/// The monospace family of the bundled themes, and of any theme that names none.
+pub const MONO_FONT: &str = "JetBrains Mono";
+
+/// Answers whether a font family is installed. Unset, the text system is asked; tests set
+/// it, since their stub text system resolves every family alike.
+#[derive(Clone)]
+pub struct FontProbe(pub Rc<dyn Fn(&str) -> bool>);
+
+impl Global for FontProbe {}
+
+/// Whether `family` is installed, by the test probe if one is set. Otherwise a family is
+/// installed when it resolves to another font than a family that cannot exist does.
+pub fn family_installed(family: &str, cx: &App) -> bool {
+    if let Some(probe) = cx.try_global::<FontProbe>() {
+        return (probe.0)(family);
+    }
+    let text_system = cx.text_system();
+    text_system.resolve_font(&font(family))
+        != text_system.resolve_font(&font("apinata-font-that-is-not-installed"))
+}
+
+/// The family to draw with: `saved` when it is set and installed, else the theme's
+/// `default`. GPUI panics laying out a family it cannot find, so a missing one never passes.
+pub fn effective_family(
+    saved: Option<&str>,
+    default: &str,
+    is_installed: impl Fn(&str) -> bool,
+) -> SharedString {
+    match saved {
+        Some(family) if !family.is_empty() && family != default && is_installed(family) => {
+            family.to_string().into()
+        }
+        _ => default.to_string().into(),
+    }
+}
+
+/// The active theme's own interface and monospace families, before any user choice.
+pub fn theme_families(cx: &App) -> (SharedString, SharedString) {
+    let t = Theme::global(cx);
+    let config = if t.mode.is_dark() {
+        &t.dark_theme
+    } else {
+        &t.light_theme
+    };
+    (
+        config.font_family.clone().unwrap_or(UI_FONT.into()),
+        config.mono_font_family.clone().unwrap_or(MONO_FONT.into()),
+    )
+}
+
+// Puts the chosen families on the theme; a write refreshes every window, so only on change.
+fn apply_fonts(settings: &Settings, cx: &mut App) {
+    let (ui_default, mono_default) = theme_families(cx);
+    let installed = |f: &str| family_installed(f, cx);
+    let ui = effective_family(settings.ui_font.as_deref(), &ui_default, installed);
+    let mono = effective_family(settings.editor_font.as_deref(), &mono_default, installed);
+    let t = Theme::global(cx);
+    if t.font_family != ui || t.mono_font_family != mono {
+        Theme::update(cx, |t| {
+            t.font_family = ui;
+            t.mono_font_family = mono;
+        });
+    }
+}
 
 /// Registers the bundled fonts and themes, makes the themes the kit's light and dark themes
 /// and reloads the current mode. Safe to call twice. Fonts or a theme that fail to load leave
@@ -486,6 +555,8 @@ pub fn apply(settings: &Settings, window: &mut Window, cx: &mut App) {
             t.notification.margins.bottom = toast_bottom;
         });
     }
+    // Last, since every mode or theme reload above puts the theme's own families back.
+    apply_fonts(settings, cx);
 }
 
 /// Applies `settings` now, again on each change, and on each change of `window`'s system
