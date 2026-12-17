@@ -190,21 +190,29 @@ fn urls_lose_their_credentials_query_and_fragment() {
 }
 
 #[test]
-fn a_password_holding_url_delimiters_is_still_cut() {
+fn an_at_sign_after_a_delimiter_withholds_the_whole_address() {
+    // Such an `@` may end a password or sit in the path or query; neither reading may leak.
     let cases = [
         ("https://u:p?ss@host/x", "p?ss"),
         ("https://u:p#ss@host/x", "p#ss"),
         ("https://u:p/ss@host/x", "p/ss"),
-        ("https://u:p@ss@host/x?q=1", "p@ss"),
+        (
+            "https://h.example/x?mail=a@secret.example",
+            "secret.example",
+        ),
+        ("https://h.example/x#frag@tail.example/y", "tail.example"),
     ];
-    for (input, password) in cases {
+    for (input, hidden) in cases {
         let out = sanitize(&format!("GET {input} failed"), None);
-        assert_eq!(out, "GET https://host/x failed", "{input}");
-        for part in [password, "ss@", "u:p"] {
-            assert!(!out.contains(part), "{part} left in {out}");
-        }
-        assert!(!out.contains("q=1"), "{out}");
+        assert_eq!(out, "GET https://[address withheld] failed", "{input}");
+        assert!(!out.contains(hidden), "{hidden} left in {out}");
     }
+}
+
+#[test]
+fn a_password_holding_an_at_sign_is_still_cut() {
+    let out = sanitize("GET https://u:p@ss@host/x?q=1 failed", None);
+    assert_eq!(out, "GET https://host/x failed");
 }
 
 #[test]

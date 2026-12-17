@@ -151,6 +151,9 @@ pub fn sanitize(text: &str, mask: Option<&SecretMask>) -> String {
     }
 }
 
+// Stands in for an address whose parts cannot be told apart safely.
+const WITHHELD_ADDRESS: &str = "[address withheld]";
+
 // Each `scheme://` token keeps scheme, host, port and path; userinfo, query and fragment go.
 // A token ends at whitespace, a quote, `<`, `>`, a backtick or `)`.
 fn cut_urls(text: &str) -> String {
@@ -172,10 +175,17 @@ fn cut_urls(text: &str) -> String {
         out.push_str(&rest[..at + 3]);
         let token = &tail[..end];
         if is_url {
-            // A password may hold `?`, `#` or `/`, so the userinfo ends at the token's last `@`;
-            // only then is the query and fragment cut.
-            let located = token.rsplit_once('@').map_or(token, |(_, host)| host);
-            out.push_str(&located[..located.find(['?', '#']).unwrap_or(located.len())]);
+            // The userinfo ends at the last `@`. An `@` after a `/`, `?` or `#` may instead sit in
+            // a password, the path or the query, so the whole address is withheld.
+            match token.rsplit_once('@') {
+                Some((before, _)) if before.contains(['/', '?', '#']) => {
+                    out.push_str(WITHHELD_ADDRESS);
+                }
+                other => {
+                    let located = other.map_or(token, |(_, host)| host);
+                    out.push_str(&located[..located.find(['?', '#']).unwrap_or(located.len())]);
+                }
+            }
         } else {
             out.push_str(token);
         }
