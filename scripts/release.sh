@@ -64,7 +64,7 @@ select_targets() {
   fi
   if ((windows)); then rows+=('{"os":"windows-2025","target":"x86_64-pc-windows-msvc"}'); fi
   if ((mac_arm)); then rows+=('{"os":"macos-15","target":"aarch64-apple-darwin"}'); fi
-  if ((mac_intel)); then rows+=('{"os":"macos-15-intel","target":"x86_64-apple-darwin"}'); fi
+  if ((mac_intel)); then rows+=('{"os":"macos-15","target":"x86_64-apple-darwin"}'); fi
   if ((${#rows[@]} == 0)); then
     echo "release: no platforms selected" >&2
     return 1
@@ -125,8 +125,30 @@ cli_zip() {
   rm -rf -- "$stage"
 }
 
+# Succeed only when lipo reports exactly TARGET's one architecture for every FILE, so a
+# cross build that fell back to the host's architecture never ships.
+check_archs() {
+  local target=$1 want got f
+  shift
+  case $target in
+    x86_64-apple-darwin) want=x86_64 ;;
+    aarch64-apple-darwin) want=arm64 ;;
+    *) echo "release: no macOS architecture for target $target" >&2; return 1 ;;
+  esac
+  if (($# == 0)); then echo "release: no binaries to check for $target" >&2; return 1; fi
+  for f in "$@"; do
+    got=$("${LIPO:-lipo}" -archs "$f") || { echo "release: lipo failed on $f" >&2; return 1; }
+    got=${got%"${got##*[![:space:]]}"}
+    if [[ $got != "$want" ]]; then
+      echo "release: $f holds '$got', want $want for $target" >&2
+      return 1
+    fi
+  done
+}
+
 # Build the CLI archive and the app installer on macOS or Windows into OUT_DIR (default
-# target/dist/<os>). macOS is ad-hoc signed; Windows ships unsigned.
+# target/dist/<os>). macOS is ad-hoc signed; Windows ships unsigned. A non-empty
+# RELEASE_TARGET builds for that triple instead of the host, checked with lipo on macOS.
 package_main() {
   local os
   case $(uname -s) in
@@ -144,20 +166,27 @@ package_main() {
   unset APINATA_MACOS_SIGNING_IDENTITY
   cd "$root"
   version=$(workspace_version)
-  target=$(rustc -vV | sed -n 's/^host: //p')
-  bin_dir=${CARGO_TARGET_DIR:-$root/target}/release
+  local cross=${RELEASE_TARGET:-}
+  if [[ -n $cross ]]; then
+    target=$cross
+    bin_dir=${CARGO_TARGET_DIR:-$root/target}/$cross/release
+  else
+    target=$(rustc -vV | sed -n 's/^host: //p')
+    bin_dir=${CARGO_TARGET_DIR:-$root/target}/release
+  fi
   # The notices go into the app packages too, so they are written before packaging.
   bash "$root/scripts/licenses.sh" generate || return 1
-  cargo build --release --locked -p apinata-cli -p apinata-app
+  cargo build --release --locked -p apinata-cli -p apinata-app ${cross:+--target "$cross"}
   local files=("$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/THIRD-PARTY-CRATES.md" "$root/THIRD-PARTY.md" "$root/licenses" "$root/README.md")
   if [[ $os == macos ]]; then
-    package_app "$out" app
+    if [[ -n $cross ]]; then check_archs "$cross" "$bin_dir/apinata" "$bin_dir/apinata-app" || return 1; fi
+    package_app "$out" app "$cross"
     TAR=gtar macos_dmg "$out" "$version" "${target%%-*}"
     adhoc_sign "$bin_dir/apinata"
     cli_raw "$bin_dir/apinata" "$version" "$target" "$out"
     TAR=gtar cli_archive "$bin_dir/apinata" "$version" "$target" "$out" "${files[@]}"
   else
-    package_app "$out" nsis
+    package_app "$out" nsis "$cross"
     cli_zip "$bin_dir/apinata.exe" "$version" "$target" "$out" "${files[@]}"
     cli_raw "$bin_dir/apinata.exe" "$version" "$target" "$out" .exe
   fi

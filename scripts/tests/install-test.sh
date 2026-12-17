@@ -19,12 +19,13 @@ mkdir -p "$HOME" "$WORK/bin"
 
 cat >"$WORK/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
-# Stub cargo: `build` fakes release binaries, `packager` fakes Apinata.app, `xtask` runs the real one.
+# Stub cargo: `build` fakes release binaries, `packager` fakes Apinata.app, `xtask` runs the real one, `xtask-lite` does nothing.
 set -euo pipefail
 case $1 in
   build) mkdir -p "$CARGO_TARGET_DIR/release"
          for b in apinata apinata-app apinata.exe apinata-app.exe; do printf 'bin %s\n' "$b" >"$CARGO_TARGET_DIR/release/$b"; done ;;
-  xtask) if [[ $2 == packager-config ]]; then exit 0; fi; shift
+  xtask-lite) exit 0 ;;
+  xtask) shift
          if [[ -n $XTASK_TARGET_DIR ]]; then exec env CARGO_TARGET_DIR="$XTASK_TARGET_DIR" "$REAL_CARGO" xtask "$@"; fi
          exec env -u CARGO_TARGET_DIR "$REAL_CARGO" xtask "$@" ;;
   packager) mkdir -p "$INSTALL_STAGE_DIR/Apinata.app/Contents/MacOS"; touch "$INSTALL_STAGE_DIR/Apinata.app/Contents/MacOS/apinata-app" ;;

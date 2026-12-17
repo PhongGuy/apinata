@@ -61,9 +61,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The Intel macOS row cross-compiles on the ARM image; elsewhere the target is the host's.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       - name: Free disk space
         if: runner.os == 'Linux'
         run: |
@@ -95,6 +97,8 @@ jobs:
         env:
           APINATA_UPDATE_MANIFEST_URL: ${{ vars.APINATA_UPDATE_MANIFEST_URL }}
           APINATA_DOWNLOAD_PAGE_URL: ${{ vars.APINATA_DOWNLOAD_PAGE_URL }}
+          # Empty on Windows, which builds for its host as before.
+          RELEASE_TARGET: ${{ runner.os == 'macOS' && matrix.target || '' }}
         run: make package-release
       - name: Drop per-runner checksums
         run: rm -f target/dist/*/SHA256SUMS

@@ -63,6 +63,7 @@ enum Cmd {
         target: Option<String>,
     },
     /// Write the updater's notes.json from published release bodies and this tag's notes.
+    #[cfg(feature = "notes")]
     NotesJson {
         /// The release version, a stable semver.
         #[arg(long)]
@@ -128,6 +129,7 @@ fn main() -> anyhow::Result<ExitCode> {
             output,
             target,
         } => xtask::packager_config::run(&out_dir, &output, target.as_deref()),
+        #[cfg(feature = "notes")]
         Cmd::NotesJson {
             version,
             date,

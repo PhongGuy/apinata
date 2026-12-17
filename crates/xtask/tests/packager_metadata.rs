@@ -172,3 +172,36 @@ fn resources_ship_the_generated_crate_notices() {
         assert!(path.parent().unwrap().join("LICENSE-MIT").is_file());
     }
 }
+
+/// The dependency names of xtask built for packaging, as `cargo xtask-lite` builds it.
+fn lite_tree() -> String {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["tree", "--locked", "-p", "xtask", "--no-default-features"])
+        .args(["-e", "normal,build", "--prefix", "none"])
+        .current_dir(xtask::workspace_root())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+// Packaging runs this build on every release runner, so it must stay free of the core crate.
+#[test]
+fn the_packaging_build_of_xtask_leaves_out_the_core_crate() {
+    let tree = lite_tree();
+    assert!(tree.lines().any(|l| l.starts_with("xtask ")), "{tree}");
+    let core: Vec<&str> = tree.lines().filter(|l| l.starts_with("apinata-")).collect();
+    assert!(core.is_empty(), "{core:?}");
+}
+
+#[test]
+fn the_lite_alias_runs_xtask_without_default_features() {
+    let config =
+        std::fs::read_to_string(xtask::workspace_root().join(".cargo/config.toml")).unwrap();
+    assert!(
+        config.lines().any(|l| l
+            == r#"xtask-lite = "run --locked --quiet --package xtask --no-default-features --""#),
+        "{config}"
+    );
+}

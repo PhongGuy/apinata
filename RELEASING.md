@@ -105,6 +105,12 @@ gh run watch <id> --exit-status
 
 The `release-<version>` artifact holds every file plus `SHA256SUMS`. A non-dry run must build every platform; the guard refuses a subset.
 
+## Runners
+
+Linux builds natively on `ubuntu-24.04` and `ubuntu-24.04-arm`, Windows on `windows-2025`. Both macOS builds run on the ARM `macos-15` image: the workflow passes the matrix target to `scripts/release.sh package` as `RELEASE_TARGET`, so the Intel build is cross-compiled with `cargo build --target x86_64-apple-darwin` and is never run on Intel hardware. After the build, `lipo -archs` must report exactly the target's architecture for both binaries, or the job fails before anything is packaged. Without `RELEASE_TARGET`, as on Windows and in a local `make package-release`, the script builds for the host.
+
+Packaging writes its cargo-packager config with `cargo xtask-lite packager-config`, an xtask build without the `notes` feature and so without `apinata-core`; `cargo xtask notes-json` needs the default build.
+
 ## Tagging
 
 1. Refresh the public suffix list the cookie jar ships with: run

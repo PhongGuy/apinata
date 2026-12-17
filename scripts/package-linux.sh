@@ -168,9 +168,9 @@ prepare_out_dir() {
 
 # Generate the packager config, which may hold signing values, into a private temporary
 # directory and run cargo-packager on it for FORMATS (default deb,appimage); the directory
-# is removed on every exit path.
+# is removed on every exit path. A TARGET triple points it at that target's release binaries.
 package_app() {
-  local out=$1 formats=${2:-deb,appimage} cargo=${PACKAGE_LINUX_CARGO:-cargo} saved_umask
+  local out=$1 formats=${2:-deb,appimage} target=${3:-} cargo=${PACKAGE_LINUX_CARGO:-cargo} saved_umask
   saved_umask=$(umask)
   (
     umask 077
@@ -179,7 +179,8 @@ package_app() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     chmod 700 "$dir"
-    "$cargo" xtask packager-config --out-dir "$out" --output "$dir/packager-config.json" || exit 1
+    "$cargo" xtask-lite packager-config --out-dir "$out" --output "$dir/packager-config.json" \
+      ${target:+--target "$target"} || exit 1
     umask "$saved_umask"
     # linuxdeploy's bundled strip cannot read newer ELF sections; see the research note.
     NO_STRIP=1 "$cargo" packager --config "$dir/packager-config.json" --formats "$formats" || exit 1
