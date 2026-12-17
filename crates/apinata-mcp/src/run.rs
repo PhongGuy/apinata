@@ -215,6 +215,9 @@ pub(crate) struct RunItem {
     pub path: String,
     pub name: String,
     pub outcome: String,
+    /// What skipped the request: `bail`, `script_stop`, `script` or `cancel`; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_by: Option<String>,
     pub status: Option<u16>,
     /// How many times the request was sent; absent when once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -599,6 +602,7 @@ pub(crate) fn item_for(
         path: result.path.as_str().to_owned(),
         name: result.name.clone(),
         outcome: outcome(result.outcome).to_owned(),
+        skipped_by: result.skipped_by.map(|c| c.as_str().to_owned()),
         status: result.response.as_ref().map(|r| r.status()),
         attempts: (result.attempts() > 1).then(|| result.attempts()),
         error,

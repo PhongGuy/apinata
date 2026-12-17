@@ -2689,7 +2689,8 @@ impl ApinataServer {
                        reports `last_attempt_error`, the failure of the attempt before. `fail_on_status` (`error` for \
                        400 and above, `4xx` or `5xx`) fails a request whose final reply is in that range even with \
                        no assertions, and the item reports `status_failure`. Reports progress per request; a \
-                       cancel stops the run. The summary counts `unverified` (passed with every check skipped) \
+                       cancel stops the run. A skipped result reports `skipped_by`: `bail`, `script_stop`, \
+                       `script` or `cancel`. The summary counts `unverified` (passed with every check skipped) \
                        and `no_tests` (passed with no check at all), both subsets of `passed`. Event-streams end at `stream_max_seconds` \
                        (default 30) or `stream_max_events` (default 10000). `timeout_secs` (1 to 86400) caps every \
                        request's timeout, the lower of it and the request's own applying. Only local hosts and hosts the user trusts are \

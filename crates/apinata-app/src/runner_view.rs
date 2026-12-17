@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use apinata_core::{
-    GrpcCallSummary, ItemPath, Outcome, RequestResult, RunError, RunStop, StatusRule, Verdict,
-    Warning, grpc_status_name,
+    GrpcCallSummary, ItemPath, Outcome, RequestResult, RunError, RunStop, SkipCause, StatusRule,
+    Verdict, Warning, grpc_status_name,
 };
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -522,6 +522,21 @@ pub fn result_word(r: &RequestResult) -> &'static str {
         "Unverified"
     } else {
         outcome_word(r.outcome)
+    }
+}
+
+/// What skipped a finished row, for the line under "Not sent"; `None` for a row that was not
+/// skipped or carries no cause.
+pub fn skip_reason(r: &RequestResult) -> Option<&'static str> {
+    if r.outcome != Outcome::Skipped {
+        return None;
+    }
+    match r.skipped_by? {
+        SkipCause::ScriptSkip => Some("Skipped by a script"),
+        SkipCause::FirstFailure => Some("Stopped after the first failure"),
+        SkipCause::ScriptStop => Some("Stopped by a script"),
+        SkipCause::Cancelled => Some("Cancelled before the end"),
+        _ => None,
     }
 }
 
@@ -1823,8 +1838,9 @@ impl Render for RunnerView {
             let view = view.clone();
             let name = row_label(&row.method, &row.name, row.call.as_ref());
             // The reason sits on its own line so a long one wraps instead of widening the row.
-            let (reason, checks, counts, warning, status, time, colour) = match &row.state {
+            let (skip, reason, checks, counts, warning, status, time, colour) = match &row.state {
                 RowState::Done(r) => (
+                    skip_reason(r).map(str::to_owned),
                     failure_reason(r, env.as_deref()),
                     row_checks(r),
                     row_counts(r),
@@ -1833,7 +1849,7 @@ impl Render for RunnerView {
                     row_time(r),
                     status_colour(r, cx),
                 ),
-                _ => (None, None, None, None, None, None, None),
+                _ => (None, None, None, None, None, None, None, None),
             };
             // The whole chain behind a short reach line stays readable on hover.
             let detail = match &row.state {
@@ -1908,6 +1924,7 @@ impl Render for RunnerView {
                         // An empty Method cell indents each detail line under the Name.
                         .children(
                             [
+                                ("run-skip", skip),
                                 ("run-reason", reason),
                                 ("run-checks", checks),
                                 ("run-counts", counts),
@@ -2072,15 +2089,46 @@ mod tests {
     use super::{
         ItemPath, Outcome, RequestResult, RowState, RunRow, Tally, all_rows_text,
         data_summary_text, failure_detail, failure_reason, iteration_header, iterations_hint_text,
-        plan_count_text, result_word, row_checks, row_tone, summary_line, summary_tone, tally,
+        plan_count_text, result_word, row_checks, row_tone, skip_reason, summary_line,
+        summary_tone, tally,
     };
     use crate::ui::Tone;
-    use apinata_core::{Assertion, AssertionOutcome, RunStop, Verdict};
+    use apinata_core::{Assertion, AssertionOutcome, RunStop, SkipCause, Verdict};
     use std::sync::Arc;
 
     fn bare(outcome: Outcome) -> RequestResult {
         let path = ItemPath::new("a.yml").expect("a valid item path");
         RequestResult::from_parts(path, "a", outcome, None, Vec::new())
+    }
+
+    #[test]
+    fn a_skipped_row_says_what_skipped_it() {
+        let with = |cause| {
+            let mut r = bare(Outcome::Skipped);
+            r.skipped_by = cause;
+            r
+        };
+        assert_eq!(skip_reason(&with(None)), None);
+        assert_eq!(
+            skip_reason(&with(Some(SkipCause::ScriptSkip))),
+            Some("Skipped by a script")
+        );
+        assert_eq!(
+            skip_reason(&with(Some(SkipCause::FirstFailure))),
+            Some("Stopped after the first failure")
+        );
+        assert_eq!(
+            skip_reason(&with(Some(SkipCause::ScriptStop))),
+            Some("Stopped by a script")
+        );
+        assert_eq!(
+            skip_reason(&with(Some(SkipCause::Cancelled))),
+            Some("Cancelled before the end")
+        );
+        assert_eq!(result_word(&with(Some(SkipCause::ScriptSkip))), "Not sent");
+        let mut passed = bare(Outcome::Passed);
+        passed.skipped_by = Some(SkipCause::ScriptSkip);
+        assert_eq!(skip_reason(&passed), None);
     }
 
     #[test]

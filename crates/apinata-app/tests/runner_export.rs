@@ -206,3 +206,29 @@ fn failing_request(name: &str, uri: &str) -> String {
     let fails = "runtime:\n  assertions:\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n";
     format!("{}{fails}", request(name, &format!("{uri}/ok")))
 }
+
+#[gpui_kit::test]
+fn a_row_the_bail_stopped_says_so_under_not_sent(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(500));
+    let a = failing_request("a", &server.uri());
+    let b = failing_request("b", &server.uri());
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a), ("b.yml", &b)]);
+    let s = started(cx, &col);
+    let model = open(cx, &s);
+    click(cx, &s, "run-bail");
+    finish(cx, &s, &model);
+    frame(cx, s.win);
+    let line = |cx: &mut TestAppContext, ix: usize| {
+        cx.update_window(s.win, |_, w, _| {
+            w.try_find(("run-skip", ix))
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap()
+    };
+    assert_eq!(line(cx, 0), None);
+    assert_eq!(
+        line(cx, 1).as_deref(),
+        Some("Stopped after the first failure")
+    );
+}

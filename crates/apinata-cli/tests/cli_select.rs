@@ -77,6 +77,7 @@ async fn bail_skips_everything_after_the_first_failure() {
     assert_eq!(column(&report, "outcome"), ["passed", "failed", "skipped"]);
     let skipped = &report["results"][2];
     assert_eq!(skipped["status"], serde_json::Value::Null);
+    assert_eq!(skipped["skipped_by"], "bail");
     assert_eq!(skipped["assertions"], serde_json::json!([]));
     assert_eq!(report["summary"]["skipped"], 1);
     assert_eq!(s.received_requests().await.expect("recorded").len(), 2);

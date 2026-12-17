@@ -1255,6 +1255,9 @@ pub struct RequestResult {
     pub grpc: Option<GrpcCallSummary>,
     /// Which saved call of an MCP item this row ran and how it went; `None` for other kinds.
     pub mcp: Option<McpCallSummary>,
+    /// What skipped the request; `None` unless the outcome is skipped, and for a result rebuilt
+    /// from kept parts.
+    pub skipped_by: Option<SkipCause>,
 }
 
 /// How a run's gRPC call went; `RequestResult::grpc` holds it once the call started.
@@ -1324,6 +1327,7 @@ impl fmt::Debug for RequestResult {
             .field("saved_unmarked", &self.saved_unmarked)
             .field("grpc", &self.grpc)
             .field("mcp", &self.mcp)
+            .field("skipped_by", &self.skipped_by)
             .finish()
     }
 }
@@ -1373,6 +1377,41 @@ pub enum RunStop {
     Cancelled,
     /// A script stopped the run or jumped nowhere.
     Script,
+}
+
+/// What made a request a skipped row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SkipCause {
+    /// An earlier request failed or errored and the run stops on the first failure.
+    FirstFailure,
+    /// The run was cancelled, or a send it needed was declined.
+    Cancelled,
+    /// A script stopped the run or jumped nowhere.
+    ScriptStop,
+    /// One of the request's own scripts skipped it.
+    ScriptSkip,
+}
+
+impl SkipCause {
+    /// The word reports use: `bail`, `cancel`, `script_stop` or `script`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkipCause::FirstFailure => "bail",
+            SkipCause::Cancelled => "cancel",
+            SkipCause::ScriptStop => "script_stop",
+            SkipCause::ScriptSkip => "script",
+        }
+    }
+
+    /// The cause a row gets when the run had already ended as `stop`.
+    fn after(stop: RunStop) -> SkipCause {
+        match stop {
+            RunStop::FirstFailure => SkipCause::FirstFailure,
+            RunStop::Cancelled => SkipCause::Cancelled,
+            RunStop::Script => SkipCause::ScriptStop,
+        }
+    }
 }
 
 /// What a run produced: the plan's load errors and skipped files, each request's result in run
@@ -1769,8 +1808,9 @@ impl Walk {
             }
             // A bail, a cancel or a script that ended the run turns every later request into a
             // skipped result that is never resolved, sent or announced as started.
-            let mut result = if self.stop.is_some() {
+            let mut result = if let Some(stop) = self.stop {
                 let mut skipped = RequestResult::new(path.clone(), request, Outcome::Skipped);
+                skipped.skipped_by = Some(SkipCause::after(stop));
                 skipped.mcp = call.map(|c| mcp_summary(request, c));
                 skipped
             } else {
@@ -1975,9 +2015,13 @@ impl Walk {
                 }
             }
         }
+        // Rows left unlaunched with no stop on record can only follow a cancel.
+        let cause = self.stop.map_or(SkipCause::Cancelled, SkipCause::after);
         for (index, (path, request, _, _)) in plan.requests.iter().enumerate().skip(released) {
+            let mut result = RequestResult::new(path.clone(), request, Outcome::Skipped);
+            result.skipped_by = Some(cause);
             let finished = Finished {
-                result: RequestResult::new(path.clone(), request, Outcome::Skipped),
+                result,
                 journal: JarJournal::default(),
                 guard: None,
             };
@@ -2836,7 +2880,10 @@ async fn bare_mcp(
         let extra = slot.as_ref().map(|s| s.hidden.clone()).unwrap_or_default();
         match slot.as_ref() {
             Some(open) if !opened.stopped => match &open.setup {
-                _ if open.skipped => row.outcome = Outcome::Skipped,
+                _ if open.skipped => {
+                    row.outcome = Outcome::Skipped;
+                    row.skipped_by = Some(SkipCause::ScriptSkip);
+                }
                 // Before-connect's tests are the only checks a session without a call has.
                 Ok(_) => row.outcome = mcp_checks::decide(false, &[], &opened.record.tests),
                 Err(e) => row.error = Some(e.clone()),
@@ -2986,6 +3033,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
         extra.extend_from_slice(&open.hidden);
         if open.skipped {
             result.outcome = Outcome::Skipped;
+            result.skipped_by = Some(SkipCause::ScriptSkip);
             break 'row;
         }
         let live = match &open.setup {
@@ -3593,6 +3641,7 @@ async fn call_grpc(
             if control.skip {
                 control.next = None;
                 result.outcome = Outcome::Skipped;
+                result.skipped_by = Some(SkipCause::ScriptSkip);
                 return;
             }
         }
@@ -4297,6 +4346,7 @@ async fn exchange(
         if control.skip {
             control.next = None;
             result.outcome = Outcome::Skipped;
+            result.skipped_by = Some(SkipCause::ScriptSkip);
             return;
         }
     }
@@ -4722,6 +4772,7 @@ impl RequestResult {
             visualization: None,
             grpc: None,
             mcp: None,
+            skipped_by: None,
         }
     }
 
@@ -4785,6 +4836,7 @@ impl RequestResult {
             visualization: None,
             grpc: None,
             mcp: None,
+            skipped_by: None,
         }
     }
 
@@ -4908,6 +4960,18 @@ mod tests {
         let rebuilt = RequestResult::from_parts(path, "a", Outcome::Passed, None, Vec::new());
         assert!(!rebuilt.secrets_known());
         assert!(!rebuilt.hides_nothing());
+    }
+
+    #[test]
+    fn each_skip_cause_has_its_report_word() {
+        let words = [
+            SkipCause::FirstFailure,
+            SkipCause::Cancelled,
+            SkipCause::ScriptStop,
+            SkipCause::ScriptSkip,
+        ]
+        .map(SkipCause::as_str);
+        assert_eq!(words, ["bail", "cancel", "script_stop", "script"]);
     }
 
     #[test]
