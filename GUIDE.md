@@ -2132,9 +2132,10 @@ response bodies, headers and variable values are never written. URLs lose their
 credentials, query string and fragment, and any known secret value is masked.
 
 Open logs folder shows the folder in your file manager. Copy diagnostic info
-puts the app version, build commit, operating system, CPU architecture, display
-server, scale factor, GPU and driver, and the log file's path on the clipboard,
-ready to paste into a bug report. Both are in the command palette and the app
+puts the app version, build commit, UI kit version, operating system, CPU
+architecture, display server, scale factor, GPU and driver, and the log file's
+path on the clipboard, ready to paste into a bug report. GPU and driver read
+"unknown" where the platform does not report them. Both are in the command palette and the app
 menu. For the command-line runner, `apinata --version --verbose` prints the
 same kind of facts.
 
