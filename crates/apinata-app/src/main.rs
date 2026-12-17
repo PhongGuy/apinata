@@ -25,9 +25,16 @@ fn main() {
         println!("apinata-app {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // A profile directory keeps every app file in one place, as the demo does.
+    let Some(paths) = Paths::for_profile(std::env::var_os("APINATA_PROFILE_DIR")) else {
+        eprintln!("apinata: no home directory for settings");
+        return;
+    };
+    // Installed before GPUI starts so its startup warnings land in the file too.
+    apinata_app::applog::install(&paths.logs);
     gpui_kit::application()
         .with_assets(apinata_app::icons::AppAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             apinata_app::theme::install(cx);
             apinata_app::tokio_bridge::init(cx);
@@ -37,11 +44,6 @@ fn main() {
                 }
             })
             .detach();
-            // A profile directory keeps every app file in one place, as the demo does.
-            let Some(paths) = Paths::for_profile(std::env::var_os("APINATA_PROFILE_DIR")) else {
-                eprintln!("apinata: no home directory for settings");
-                return cx.quit();
-            };
             // Opening and probing the keychain can block, so it runs off the main thread; a
             // keychain that is missing or does not answer leaves secrets in memory for this run.
             let keychain = cx.background_spawn(async { open_keychain(KEYCHAIN_TIMEOUT) });

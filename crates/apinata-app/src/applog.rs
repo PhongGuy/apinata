@@ -1,9 +1,11 @@
 //! The app's log file: warnings and errors as sanitized, size-capped lines with one rotated
 //! sibling, so a bug report can carry what went wrong without any secret or credential.
 
+use std::backtrace::Backtrace;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use apinata_core::SecretMask;
 
@@ -183,4 +185,218 @@ fn cut_urls(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Whether the process log is writing, and where, or why not.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogStatus {
+    /// `install` has not run in this process.
+    NotStarted,
+    /// Lines go to this file.
+    Writing(PathBuf),
+    /// The file could not be opened or written; the reason is shown.
+    Unavailable(String),
+}
+
+// The one process-wide sink. Nothing in this module may call a `log` or `tracing` macro while
+// it is held: the bridge would re-enter and deadlock on this mutex.
+struct Sink {
+    status: LogStatus,
+    file: Option<LogFile>,
+    learned: Vec<String>,
+    mask: Option<SecretMask>,
+}
+
+static SINK: Mutex<Sink> = Mutex::new(Sink {
+    status: LogStatus::NotStarted,
+    file: None,
+    learned: Vec::new(),
+    mask: None,
+});
+
+fn sink() -> MutexGuard<'static, Sink> {
+    SINK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// Written to the process's real stderr, which a test harness's capture of `eprintln!` misses.
+fn unavailable_note(why: &io::Error) {
+    let _ = writeln!(io::stderr(), "apinata: log file unavailable: {why}");
+}
+
+impl Sink {
+    // Masks first so a multi-line secret is matched whole, then indents and cuts the result.
+    fn write(&mut self, level: log::Level, area: &str, message: &str) {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        let clean = sanitize(message, self.mask.as_ref());
+        let line = format_line(
+            jiff::Timestamp::now(),
+            std::process::id(),
+            level,
+            area,
+            &clean,
+        );
+        if let Err(e) = file.append(&line) {
+            unavailable_note(&e);
+            self.file = None;
+            self.status = LogStatus::Unavailable(e.to_string());
+        }
+    }
+}
+
+/// Opens the log at `path`, sets the process logger at Warn and above, and chains a panic
+/// hook in front of the current one. A later call changes nothing and returns `status()`.
+/// A failure to open prints one `apinata: log file unavailable: <reason>` line to stderr.
+pub fn install(path: &Path) -> LogStatus {
+    let status = {
+        let mut sink = sink();
+        if sink.status != LogStatus::NotStarted {
+            return sink.status.clone();
+        }
+        sink.status = match LogFile::open(path, LOG_CAP) {
+            Ok(file) => {
+                sink.file = Some(file);
+                LogStatus::Writing(path.to_path_buf())
+            }
+            Err(e) => {
+                unavailable_note(&e);
+                LogStatus::Unavailable(e.to_string())
+            }
+        };
+        sink.status.clone()
+    };
+    // Another logger set first keeps its place; ours then sees nothing.
+    if log::set_logger(&BRIDGE).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let location = info.location().map(ToString::to_string);
+        let backtrace = Backtrace::force_capture().to_string();
+        let note = crash_text(
+            thread.name().unwrap_or("unnamed"),
+            location.as_deref(),
+            info.payload(),
+            &backtrace,
+        );
+        // A panic while the sink is held skips its note rather than deadlock.
+        let held = match SINK.try_lock() {
+            Ok(sink) => Some(sink),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut sink) = held {
+            sink.write(log::Level::Error, "panic", &note);
+        }
+        previous(info)
+    }));
+    status
+}
+
+/// Whether the process log is writing, and where, or why not.
+pub fn status() -> LogStatus {
+    sink().status.clone()
+}
+
+/// Adds `values` (empty ones skipped) to the secrets every later line is masked against.
+pub fn learn_secrets(values: &[String]) {
+    let mut sink = sink();
+    let before = sink.learned.len();
+    for value in values {
+        if !value.is_empty() && !sink.learned.contains(value) {
+            sink.learned.push(value.clone());
+        }
+    }
+    if sink.learned.len() != before {
+        sink.mask = Some(SecretMask::new(&sink.learned));
+    }
+}
+
+/// `text` through `sanitize` with every learned secret.
+pub fn redact_known(text: &str) -> String {
+    sanitize(text, sink().mask.as_ref())
+}
+
+/// Runs `sanitize(message, learned mask)` first, then `format_line` on the result, then appends;
+/// a no-op before install or once the file failed. A failed rename or write disables the file
+/// for the session with one stderr line.
+pub fn record(level: log::Level, area: &str, message: &str) {
+    sink().write(level, area, message);
+}
+
+// The first `::` segment of a kept target: GPUI, its kit, renderer and event-loop crates.
+// Network, portal and D-Bus crates may carry request data and are left out.
+const ALLOWED: &[&str] = &[
+    "gpui",
+    "gpui_base",
+    "gpui_component",
+    "gpui_kit",
+    "gpui_kit_assets",
+    "gpui_util",
+    "sum_tree",
+    "gpui_linux",
+    "gpui_macos",
+    "gpui_apple",
+    "gpui_ios",
+    "gpui_windows",
+    "gpui_d3d11",
+    "gpui_wgpu",
+    "gpui_web",
+    "wgpu_core",
+    "wgpu_hal",
+    "naga",
+    "calloop",
+    "x11rb",
+];
+
+/// Whether a record with `target` may reach the file: its first `::` segment starts with
+/// `apinata` or is on the allow-list.
+pub fn target_allowed(target: &str) -> bool {
+    let head = target.split("::").next().unwrap_or_default();
+    head.starts_with("apinata") || ALLOWED.contains(&head)
+}
+
+/// The crash note: `panic in thread '<thread>' at <location or "unknown location">: <payload>`,
+/// then `\nbacktrace:\n<backtrace>` when `backtrace` is not empty. The payload is shown only
+/// when it is a `&'static str`; anything else reads `[message withheld]`.
+pub fn crash_text(
+    thread: &str,
+    location: Option<&str>,
+    payload: &(dyn std::any::Any + Send),
+    backtrace: &str,
+) -> String {
+    // A formatted message may hold a value; only a literal is known to be safe.
+    let message = payload
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("[message withheld]");
+    let location = location.unwrap_or("unknown location");
+    let mut note = format!("panic in thread '{thread}' at {location}: {message}");
+    if !backtrace.is_empty() {
+        note.push_str("\nbacktrace:\n");
+        note.push_str(backtrace);
+    }
+    note
+}
+
+// Feeds `log` records, and tracing events bridged into them, to the sink.
+struct Bridge;
+
+static BRIDGE: Bridge = Bridge;
+
+impl log::Log for Bridge {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn && target_allowed(metadata.target())
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self::record(record.level(), record.target(), &record.args().to_string());
+        }
+    }
+
+    // Each line is one unbuffered write, so there is nothing to flush.
+    fn flush(&self) {}
 }
