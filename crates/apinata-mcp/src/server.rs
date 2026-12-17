@@ -2358,6 +2358,8 @@ impl ApinataServer {
                        query is sent. \
                        `warnings` also reports when credentials in the URL were not sent because \
                        the request has path params. \
+                       A script's `skipRequest`, `stopExecution` or `setNextRequest` call steers \
+                       a run only: this send ignores it and `warnings` says so. \
                        The server's cookie jar is held in memory only: it lasts for the server \
                        process and is never loaded from or saved to disk. \
                        Only local hosts and hosts the user trusts are sent to.",

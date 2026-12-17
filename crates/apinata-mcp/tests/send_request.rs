@@ -306,6 +306,8 @@ async fn the_send_request_description_covers_the_memory_jar_and_dropped_credenti
          never loaded from or saved to disk.",
         "`warnings` also reports when credentials in the URL were not sent because the request \
          has path params.",
+        "A script's `skipRequest`, `stopExecution` or `setNextRequest` call steers a run only: \
+         this send ignores it and `warnings` says so.",
     ] {
         assert!(description.contains(phrase), "{phrase}: {description}");
     }
