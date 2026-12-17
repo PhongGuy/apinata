@@ -290,3 +290,98 @@ fn a_draft_is_kept_only_as_the_credentials_flag_it_was_written_with(cx: &mut Tes
     assert!(as_written, "the file matches the draft as it is");
     assert!(!with_literal, "the file lacks the blanked flag");
 }
+
+// Opens a draft through the collection row's `entry` and returns its item and history key.
+fn new_draft_of(
+    cx: &mut TestAppContext,
+    s: &Started,
+    entry: apinata_app::sidebar::menu::MenuEntry,
+) -> (String, ItemPath) {
+    use apinata_app::sidebar::model::NodeKind;
+    choose_menu(cx, s.win, "", NodeKind::Collection, entry);
+    cx.run_until_parked();
+    s.ws.read_with(cx, |w, _| {
+        let e = w.tabs().active().expect("the draft tab");
+        let key = w.tabs().history_key(e.id).cloned().expect("keyed");
+        (e.item().expect("a request").as_str().to_owned(), key)
+    })
+}
+
+#[gpui_kit::test]
+fn a_typed_grpc_mcp_or_socketio_draft_is_written_whole_and_without_its_secret(
+    cx: &mut TestAppContext,
+) {
+    use apinata_app::sidebar::menu::MenuEntry;
+    use apinata_core::{DraftSnapshot, KeyValue};
+    let secret = "env-token-value-1";
+    let col = tree();
+    let store = Arc::new(MemoryStore::new());
+    let c = Collection::open(col.path()).unwrap();
+    store.set(&c.secret_key("dev", "token"), secret).unwrap();
+    let s = started_with_store(cx, &col, store);
+    s.ws.update(cx, |w, cx| {
+        w.select_environment(&s.root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    let row = |name: &str| vec![KeyValue::new(name, secret)];
+    let cases: Vec<(MenuEntry, Vec<Edit>, Vec<&str>)> = vec![
+        (
+            MenuEntry::NewGrpcRequest,
+            vec![
+                Edit::Url("grpc://127.0.0.1:9".into()),
+                Edit::GrpcMethod {
+                    path: "/demo.Demo/Get".into(),
+                    kind: None,
+                },
+                Edit::Headers(row("x-trace")),
+            ],
+            vec![r#""type":"grpc""#, "grpc://127.0.0.1:9", "/demo.Demo/Get"],
+        ),
+        (
+            MenuEntry::NewMcpRequest,
+            vec![
+                Edit::McpCommand("node".into()),
+                Edit::McpArgs(vec!["server.js".into(), format!("--flag={secret}")]),
+                Edit::McpEnv(row("PLAIN_NAME")),
+            ],
+            vec![r#""type":"mcp""#, "node", "server.js", "PLAIN_NAME"],
+        ),
+        (
+            MenuEntry::NewSocketIoRequest,
+            vec![
+                Edit::Url("http://127.0.0.1:9".into()),
+                Edit::SioNamespace("/chat".into()),
+                Edit::SioConnectAuth(Some(format!("{{\"room\": \"{secret}\"}}"))),
+            ],
+            vec![
+                r#""type":"socketio""#,
+                "http://127.0.0.1:9",
+                "/chat",
+                "room",
+            ],
+        ),
+    ];
+    for (entry, edits, kept) in cases {
+        let (item, hk) = new_draft_of(cx, &s, entry);
+        for edit in edits {
+            edit_item(cx, &s, &item, edit);
+        }
+        wait_save(cx);
+        let text = std::fs::read_to_string(draft_path(&s, &hk))
+            .unwrap_or_else(|e| panic!("{entry:?} is not written: {e}"));
+        assert!(!text.contains(secret), "{entry:?} leaked: {text}");
+        let loaded = draft_file::load_dir(&s.files.path().join("drafts"));
+        let file = (loaded.drafts.iter())
+            .find(|d| d.key == hk.as_str())
+            .unwrap_or_else(|| panic!("{entry:?}: {:?}", loaded.skipped));
+        assert!(
+            DraftSnapshot::from_json(&file.request).is_ok(),
+            "{}",
+            file.request
+        );
+        assert!(file.request.contains("[redacted]"), "{}", file.request);
+        for text in kept {
+            assert!(file.request.contains(text), "{text}: {}", file.request);
+        }
+    }
+}

@@ -37,6 +37,10 @@ pub enum SnapshotError {
     Parse(String),
 }
 
+/// Every `info.type` a request file takes, each also the key of its request mapping. One list
+/// for reading a snapshot back and for finding its mapping, so no kind is stored unreadable.
+const REQUEST_KEYS: &[&str] = &["http", "graphql", "websocket", "socketio", "mcp", "grpc"];
+
 impl DraftSnapshot {
     /// The snapshot as JSON; `"null"` (which [`DraftSnapshot::from_json`] refuses) when the
     /// mapping has a key JSON cannot hold.
@@ -45,20 +49,16 @@ impl DraftSnapshot {
     }
 
     /// Read a snapshot written by [`DraftSnapshot::to_json`]; `Parse` unless it is a JSON object
-    /// holding the `http`, `graphql` or `websocket` mapping its `info.type` names (absent means
-    /// `http`).
+    /// holding the request mapping its `info.type` names (absent means `http`): `http`,
+    /// `graphql`, `websocket`, `socketio`, `mcp` or `grpc`.
     pub fn from_json(json: &str) -> Result<DraftSnapshot, SnapshotError> {
         let root: Mapping =
             serde_json::from_str(json).map_err(|e| SnapshotError::Parse(e.to_string()))?;
         let key = match root.get("info").and_then(|i| i.get("type")) {
             None => "http",
-            Some(Value::String(k)) if matches!(k.as_str(), "http" | "graphql" | "websocket") => {
-                k.as_str()
-            }
+            Some(Value::String(k)) if REQUEST_KEYS.contains(&k.as_str()) => k.as_str(),
             Some(_) => {
-                return Err(SnapshotError::Parse(
-                    "not an http, graphql or websocket request".into(),
-                ));
+                return Err(SnapshotError::Parse("not a request of a known type".into()));
             }
         };
         if !root.get(key).is_some_and(Value::is_mapping) {
@@ -90,10 +90,16 @@ impl DraftSnapshot {
     }
 
     /// Rewrites every string value in place, never mapping keys and never the format tokens held
-    /// under a `type` or `method` key (used for secret scrubbing).
+    /// under a `type` or `method` key, a gRPC `method` aside (used for secret scrubbing).
     pub fn map_strings(&mut self, mut f: impl FnMut(&str) -> String) {
         for (_, value) in self.root.iter_mut() {
             visit_strings(value, &mut |s| *s = f(s));
+        }
+        // A gRPC `method` is the typed path of the call, not a format token, so it is rewritten.
+        if let Some(Value::String(method)) =
+            self.root.get_mut("grpc").and_then(|g| g.get_mut("method"))
+        {
+            *method = f(method);
         }
     }
 
@@ -105,20 +111,16 @@ impl DraftSnapshot {
         &mut self.root
     }
 
-    /// The key of the request mapping: `graphql`, `websocket`, `socketio`, `mcp` or `grpc` when
-    /// `info.type` names one and its mapping is present, else `http`, as the request is dispatched.
+    /// The key of the request mapping: the `REQUEST_KEYS` entry `info.type` names when its
+    /// mapping is present, else `http`, as the request is dispatched.
     pub(crate) fn request_key(&self) -> &'static str {
-        let key = match self.root.get("info").and_then(|i| i.get("type")) {
-            Some(Value::String(k)) if k == "graphql" => "graphql",
-            Some(Value::String(k)) if k == "websocket" => "websocket",
-            Some(Value::String(k)) if k == "socketio" => "socketio",
-            Some(Value::String(k)) if k == "mcp" => "mcp",
-            Some(Value::String(k)) if k == "grpc" => "grpc",
-            _ => return "http",
+        let named = match self.root.get("info").and_then(|i| i.get("type")) {
+            Some(Value::String(k)) => REQUEST_KEYS.iter().find(|key| *key == k),
+            _ => None,
         };
-        match self.root.get(key).is_some_and(Value::is_mapping) {
-            true => key,
-            false => "http",
+        match named {
+            Some(key) if self.root.get(*key).is_some_and(Value::is_mapping) => key,
+            _ => "http",
         }
     }
 }

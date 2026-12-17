@@ -107,6 +107,7 @@ mod draft_copy;
 mod draft_get;
 mod draft_save_snapshot;
 mod draft_snapshot;
+mod draft_snapshot_kinds;
 mod draft_unsaved;
 mod drafts;
 mod dynamic_variables;

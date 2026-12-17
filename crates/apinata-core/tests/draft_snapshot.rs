@@ -423,5 +423,5 @@ fn a_websocket_snapshot_reads_back_and_masks_its_credentials() {
 #[test]
 fn from_json_takes_a_websocket_mapping_and_refuses_unknown_types() {
     assert!(DraftSnapshot::from_json(r#"{"info":{"type":"websocket"},"websocket":{}}"#).is_ok());
-    assert!(DraftSnapshot::from_json(r#"{"info":{"type":"grpc"},"grpc":{}}"#).is_err());
+    assert!(DraftSnapshot::from_json(r#"{"info":{"type":"folder"},"folder":{}}"#).is_err());
 }
