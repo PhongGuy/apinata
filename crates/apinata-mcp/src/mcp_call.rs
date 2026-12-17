@@ -1,8 +1,5 @@
 //! `mcp_call`'s pure parts: its arguments, which call they pick and the capped answer.
 
-// The `mcp_call` tool in server.rs wires this module up in the next step.
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 use apinata_core::{McpCallResult, McpContent, McpWhich};
@@ -35,6 +32,10 @@ pub(crate) struct McpCallArgs {
     pub arguments: Option<serde_json::Map<String, Value>>,
     /// Call without running scripts.
     #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "mcp_call runs no scripts until its script gate is wired"
+    )]
     pub skip_scripts: bool,
     /// Cap the item's timeout at this many seconds, 1 to 86400. The lower of the item's own
     /// timeout and this value applies; an item with none gets the cap.

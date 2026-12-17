@@ -556,13 +556,23 @@ pub(crate) fn item(
     run: &PreparedRun,
     exec_error: &dyn Fn(&apinata_core::ExecError, &str) -> String,
 ) -> RunItem {
-    let file = run.files.get(&result.path);
+    item_for(result, run.files.get(&result.path), &run.ctx, exec_error)
+}
+
+/// One result in the tool's shape, for the request `file` resolved against `ctx`; without the
+/// file, resolve errors are told plainly and no assertions are listed.
+pub(crate) fn item_for(
+    result: &RequestResult,
+    file: Option<&RequestFile>,
+    ctx: &VarContext,
+    exec_error: &dyn Fn(&apinata_core::ExecError, &str) -> String,
+) -> RunItem {
     let describe = |e: &RunError| match (e, file) {
-        (RunError::Resolve(e), Some(file)) => send::resolve_message(e, file, &run.ctx),
+        (RunError::Resolve(e), Some(file)) => send::resolve_message(e, file, ctx),
         (RunError::Exec(e), _) => exec_error(e, result.path.as_str()),
         (RunError::OAuth2(OAuth2Error::Exec(e)), _) => exec_error(e, result.path.as_str()),
         (RunError::OAuth2(OAuth2Error::Resolve(e)), Some(file)) => {
-            send::resolve_message(e, file, &run.ctx)
+            send::resolve_message(e, file, ctx)
         }
         (other, _) => other.to_string(),
     };
@@ -586,7 +596,7 @@ pub(crate) fn item(
             Some(file) => result
                 .assertions
                 .iter()
-                .map(|a| send::assertion_doc(a, file, &run.ctx))
+                .map(|a| send::assertion_doc(a, file, ctx))
                 .collect(),
             None => Vec::new(),
         },

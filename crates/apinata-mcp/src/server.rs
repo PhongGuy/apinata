@@ -68,6 +68,7 @@ use crate::import_collection::{
 use crate::imports::{self, ImportRequestArgs, ImportedRequestResult};
 use crate::items::{self, ItemList, ListItemsArgs};
 use crate::load::{self, LoadArgs, LoadResult};
+use crate::mcp_call::{self, McpCallArgs, McpCallDoc};
 use crate::mock::{self, MockHits, MockHitsArgs, MockStartArgs, MockStarted, MockStopped};
 use crate::oauth2::{self, OAuth2TokenArgs, OAuth2TokenDoc, TokenAction};
 use crate::params::Parameters;
@@ -90,8 +91,8 @@ use crate::ws::{self, Collector, WsExchangeArgs, WsExchangeDoc};
 use crate::{McpError, McpOptions};
 use apinata_core::{
     GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, GrpcTarget, KEYCHAIN_TIMEOUT,
-    LazyKeychain, LoadError, McpPlan, McpTarget, REPO_LOCK_WAIT, RequestFile, TimeoutStore,
-    prepare_grpc, repo_lock,
+    LazyKeychain, LoadError, McpOnceCall, McpPlan, McpTarget, McpWhich, REPO_LOCK_WAIT,
+    RequestFile, TimeoutStore, prepare_grpc, repo_lock,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -117,6 +118,7 @@ const NO_FILE_WRITES: &[&str] = &[
     "ws_exchange",
     "grpc_call",
     "grpc_methods",
+    "mcp_call",
     "set_runtime_variable",
     "clear_runtime_variables",
     "git_commit",
@@ -1655,6 +1657,130 @@ impl ApinataServer {
             Vec::new()
         };
         Ok(Json(collector.doc(url, method, end, status, warnings)))
+    }
+
+    #[tool(
+        description = "Call one tool of an HTTP MCP request and return the result row \
+                       run_folder gives it (`item`, with `mcp` only for a saved call), the \
+                       `tool` called, and its `answer` (is_error, content blocks, structured \
+                       result). Give `call`, a saved call's title or its index from 0, or \
+                       `tool` with `arguments`, a JSON object of at most 1 MiB whose \
+                       `{{variables}}` resolve as a saved call's do. The request is resolved \
+                       against an environment and `vars` as send_request would be. Its \
+                       before-connect, after-response, tests and after-close scripts run as in \
+                       run_folder, gated like any script, and its assertions are checked. The \
+                       answer is cut to `max_answer_bytes` (32 KiB by default, 1 MiB at most) \
+                       and reports `total_bytes` and `truncated`; there is no answer when no \
+                       call returned. `timeout_secs` (1 to 86400) caps the call's timeout. Only \
+                       local hosts and hosts the user trusts are reached; others need the \
+                       user's approval in the Apinata app, as for send_request. MCP requests \
+                       that run a local command are refused and never started.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn mcp_call(
+        &self,
+        Parameters(args): Parameters<McpCallArgs>,
+        ct: CancellationToken,
+    ) -> Result<Json<McpCallDoc>, String> {
+        // Misused arguments cost nothing: they are refused before the collection is read.
+        let wanted = mcp_call::wanted(&args)?;
+        let exec = match send::timeout_cap(args.timeout_secs)? {
+            Some(cap) => Arc::new(
+                Executor::new(self.exec_options.clone().timeout_cap(Some(cap)))
+                    .map_err(|e| e.to_string())?,
+            ),
+            None => Arc::clone(&self.exec),
+        };
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
+        let overlay = self.overlay.clone();
+        let (item, max_answer, typed) =
+            (args.path.clone(), args.max_answer_bytes, args.tool.clone());
+        let (ctx, file) = self
+            .with_collection(move |c| {
+                let env = args.environment.as_deref();
+                let ctx = send::context(
+                    c, env, &args.vars, &options, store, runtime, tokens, overlay,
+                )?;
+                Ok((ctx, send::request_file(c, &args.path)?))
+            })
+            .await?;
+        if file.kind() != RequestKind::Mcp {
+            return Err(format!(
+                "`{item}` is not an MCP request; mcp_call calls MCP requests only; nothing was sent"
+            ));
+        }
+        let saved = file.mcp_calls();
+        let titles: Vec<String> = saved.iter().map(|c| c.title.clone()).collect();
+        let which = mcp_call::chosen(wanted, &titles)?;
+        // A typed call names its tool in the arguments; a saved one in the file.
+        let tool = match &which {
+            McpWhich::Saved(i) => saved[*i].tool.clone(),
+            _ => typed.unwrap_or_default(),
+        };
+        self.trust.refresh();
+        // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
+        let mut early = Redactor::default();
+        early.add_values(assertion_sensitive_values(&file, &ctx));
+        self.remember(&early);
+        let path = ItemPath::new(&item).ok_or_else(|| format!("`{item}` is not an item path"))?;
+        // The guards register each resolved request's and session's secrets and refuse a
+        // fronted `Host` or a local command, as in a run.
+        let opts = RunOptions::new()
+            .guard({
+                let seen = Arc::clone(&self.seen);
+                Arc::new(move |req| run::host_guard(req, &seen))
+            })
+            .mcp_guard({
+                let seen = Arc::clone(&self.seen);
+                Arc::new(move |t: &McpTarget| run::mcp_guard(t, &seen))
+            });
+        // A client cancel fires core's handle, which stops a token fetch, a script or the call.
+        let cancel = CancelHandle::new();
+        let watcher = {
+            let (ct, cancel) = (ct.clone(), cancel.clone());
+            tokio::spawn(async move {
+                ct.cancelled().await;
+                cancel.cancel();
+            })
+        };
+        let once = apinata_core::run_mcp_once(
+            McpOnceCall::new(path, which),
+            &file,
+            &ctx,
+            &exec,
+            &opts,
+            &cancel,
+            self.options.root(),
+        )
+        .await;
+        watcher.abort();
+        let result = &once.result;
+        // What the call read is remembered before anything about it is reported.
+        let mut read = Redactor::default();
+        read.add_values(result.script_sensitive_values());
+        read.add_values(result.derived_credentials());
+        read.add_values(result.hidden_values());
+        self.remember(&read);
+        if ct.is_cancelled() || result.outcome == Outcome::Cancelled {
+            return Err("cancelled; the request may not have been sent".to_owned());
+        }
+        let seen = self.seen();
+        let exec_error =
+            |e: &ExecError, item: &str| self.trust.refusal(e, item, self.inbox.as_ref(), &seen);
+        // A host refused to a script's own send is filed for approval, as in a run.
+        for refused in result.script_refusals() {
+            exec_error(refused, result.path.as_str());
+        }
+        Ok(Json(McpCallDoc {
+            item: run::item_for(result, Some(&file), &ctx, &exec_error),
+            tool,
+            answer: (once.answer.as_ref()).map(|a| mcp_call::answer_doc(a, max_answer, &seen)),
+        }))
     }
 
     #[tool(
