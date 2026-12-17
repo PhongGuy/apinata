@@ -183,6 +183,10 @@ impl ServerHandler for Peer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        // The `nolist` stdio mode fails every tools list, for the tests of a session that cannot list.
+        if std::env::var(MODE).as_deref() == Ok("nolist") {
+            return Err(ErrorData::internal_error("tools broke", None));
+        }
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
