@@ -1012,7 +1012,7 @@ and need a system at least that new. The commands below install Linux x86_64;
 the other targets are in [Release files](#release-files).
 
 ```sh
-v=0.4.0 t=x86_64-unknown-linux-gnu
+v=0.5.0 t=x86_64-unknown-linux-gnu
 base=https://github.com/PhongGuy/apinata/releases/download/v$v
 curl -fsSL -O "$base/apinata-$v-$t.tar.gz" -O "$base/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
@@ -1045,7 +1045,7 @@ jobs:
   api:
     runs-on: ubuntu-24.04
     env:
-      APINATA_VERSION: 0.4.0
+      APINATA_VERSION: 0.5.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1084,7 +1084,7 @@ In GitLab CI, with `API_TOKEN` as a masked CI/CD variable:
 api-tests:
   image: ubuntu:24.04
   variables:
-    APINATA_VERSION: "0.4.0"
+    APINATA_VERSION: "0.5.0"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends ca-certificates curl
@@ -2726,7 +2726,7 @@ Windows signing notes are in the [README](README.md#signing-and-checksums) and
 
 Each release also publishes the command-line runner as a container image for
 Linux x86_64 and arm64, `ghcr.io/phongguy/apinata`. It is tagged with the
-version (`0.4.0`), the minor line (`0.4`) and `latest`; a prerelease gets only
+version (`0.5.0`), the minor line (`0.5`) and `latest`; a prerelease gets only
 its own version tag. Mount a collection at `/work`, the image's working
 directory:
 
@@ -2739,7 +2739,7 @@ set and the licence texts under `/usr/share/licenses/apinata`, and nothing
 else. It has no shell and no `git`, so the `apinata git` commands do not work
 in it. Check that this project's release workflow built an image with
 `gh attestation verify oci://ghcr.io/phongguy/apinata:<v> --repo PhongGuy/apinata`.
-Images carry an attestation from the release after 0.4.0 on.
+Images carry an attestation from 0.5.0 on.
 
 - **Secrets:** a container has no keychain. Pass a secret through the
   environment and name it in `--env-var` without a value, so it never appears
