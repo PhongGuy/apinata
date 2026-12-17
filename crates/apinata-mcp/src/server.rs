@@ -1737,10 +1737,10 @@ impl ApinataServer {
         let path = ItemPath::new(&item).ok_or_else(|| format!("`{item}` is not an item path"))?;
         // Scripts run only as approved by exact text, then the Host header is checked, in
         // run_folder's order; either refusal comes before anything connects.
-        let hashes: Vec<String> = script_texts(&file, &ctx)
-            .into_iter()
+        let texts = script_texts(&file, &ctx);
+        let hashes: Vec<String> = (texts.iter())
             .filter(|t| scripts::asks_approval(&t.kind))
-            .map(|t| t.hash)
+            .map(|t| t.hash.clone())
             .collect();
         let scripts = scripts::gate(
             &hashes,
@@ -1752,7 +1752,7 @@ impl ApinataServer {
         )?;
         // A before-connect script may change the target, so that item is judged at connect.
         let scripted = !skip
-            && script_texts(&file, &ctx).iter().any(|t| {
+            && texts.iter().any(|t| {
                 matches!(t.kind, ScriptTextKind::Script { phase, .. } if phase == ScriptPhase::BeforeConnect)
             });
         let (values, refusal) = self
@@ -1786,6 +1786,22 @@ impl ApinataServer {
                 cancel.cancel();
             })
         };
+        // The token is cached before connecting, so a refused token host fails the call as it
+        // stops a run; a before-connect script may change the auth, so that item fetches at setup.
+        if !scripted {
+            let how = AuthorizeOptions::new();
+            if let Err(e) = exec.prepare_auth(&file, &ctx, &how, &cancel).await {
+                watcher.abort();
+                return Err(match e {
+                    OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+                    OAuth2Error::Exec(e) => {
+                        self.trust
+                            .refusal(&e, &item, self.inbox.as_ref(), &self.seen())
+                    }
+                    e => format!("`{item}`: {}", send::oauth2_message(&e, &file, &ctx)),
+                });
+            }
+        }
         let once = apinata_core::run_mcp_once(
             McpOnceCall::new(path, which),
             &file,

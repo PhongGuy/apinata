@@ -164,8 +164,8 @@ pub(crate) fn answer_budget(max: Option<u64>) -> usize {
 }
 
 /// `answer` masked by `seen` and cut to the budget `max` names. Parts are kept in order while
-/// they fit; the first that does not is cut if it is text and left out otherwise, and every
-/// part after it is left out.
+/// they fit, measured after masking; the first that does not is cut if it is text and left out
+/// otherwise, and every part after it is left out.
 pub(crate) fn answer_doc(
     answer: &McpCallResult,
     max: Option<u64>,
@@ -175,11 +175,11 @@ pub(crate) fn answer_doc(
     let (mut content, mut total, mut truncated) = (Vec::new(), 0u64, false);
     for block in &answer.content {
         let json = block.json();
-        let size = match block {
-            McpContent::Text { text } => text.len(),
-            _ => json.len(),
+        let (raw, size) = match block {
+            McpContent::Text { text } => (text.len(), seen.scrub(text).len()),
+            _ => (json.len(), masked_json(&json, seen).to_string().len()),
         };
-        total += size as u64;
+        total += raw as u64;
         if truncated {
             continue;
         }
@@ -190,15 +190,16 @@ pub(crate) fn answer_doc(
         }
         truncated = true;
         if let McpContent::Text { text } = block {
-            let (cut, _) = seen.scrub_cut(text, left, false);
+            let cut = scrub_within(seen, text, left);
             content.push(serde_json::json!({"type": "text", "text": cut}));
         }
     }
     let mut structured = None;
     if let Some(text) = &answer.structured_json {
         total += text.len() as u64;
-        if !truncated && text.len() <= left {
-            structured = Some(masked_json(text, seen));
+        let masked = masked_json(text, seen);
+        if !truncated && masked.to_string().len() <= left {
+            structured = Some(masked);
         } else {
             truncated = true;
         }
@@ -209,6 +210,22 @@ pub(crate) fn answer_doc(
         structured,
         total_bytes: total,
         truncated,
+    }
+}
+
+/// `text` scrubbed and cut to at most `left` bytes. A cut can end in a `<secret>` marker that
+/// overruns its limit, so the limit shrinks by the overrun until the result fits.
+fn scrub_within(seen: &Redactor, text: &str, left: usize) -> String {
+    let mut limit = left;
+    loop {
+        let (cut, _) = seen.scrub_cut(text, limit, false);
+        if cut.len() <= left {
+            return cut;
+        }
+        if limit == 0 {
+            return String::new();
+        }
+        limit = limit.saturating_sub(cut.len() - left);
     }
 }
 
@@ -417,6 +434,41 @@ mod tests {
             [json!({"type": "text", "text": "token <secret>"})]
         );
         assert_eq!(doc.structured, Some(json!({"k": "<secret>"})));
+    }
+
+    /// The bytes `doc` returns, counted as `answer_doc` counts them.
+    fn used(doc: &McpAnswerDoc) -> usize {
+        let blocks: usize = (doc.content.iter())
+            .map(|b| match b["text"].as_str() {
+                Some(text) => text.len(),
+                None => b.to_string().len(),
+            })
+            .sum();
+        blocks + doc.structured.as_ref().map_or(0, |s| s.to_string().len())
+    }
+
+    #[test]
+    fn a_secret_shorter_than_its_mask_never_pushes_the_answer_past_the_budget() {
+        let mut seen = Redactor::default();
+        seen.add_values(["k3y9"]);
+        let short = "k3y9".repeat(3);
+        let long = "ab k3y9 ".repeat(20);
+        let structured = Some(r#"{"k":"k3y9"}"#.to_owned());
+        for (blocks, structured, max) in [
+            (vec![text(&short)], None, 12),
+            (vec![text(&short)], None, 20),
+            (vec![text(&long)], None, 40),
+            (vec![text(&long)], None, 13),
+            (vec![text("hi")], structured.clone(), 14),
+            (vec![text(&short), text(&long)], structured, 30),
+        ] {
+            let answer = McpCallResult::new(false, blocks, structured);
+            let doc = answer_doc(&answer, Some(max), &seen);
+            let shown = serde_json::to_string(&doc.content).expect("json");
+            assert!(used(&doc) <= max as usize, "{max}: {shown}");
+            assert!(!shown.contains("k3y9"), "{shown}");
+            assert!(doc.truncated, "{max}: {shown}");
+        }
     }
 
     #[test]
