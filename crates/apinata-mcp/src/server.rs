@@ -2413,7 +2413,7 @@ impl ApinataServer {
             }
             RequestKind::Mcp => {
                 return Err(format!(
-                    "`{item}` is an MCP request; run its saved calls and checks with run_folder on `{item}`; nothing was sent"
+                    "`{item}` is an MCP request; call one of its tools with mcp_call, or run its saved calls and checks with run_folder on `{item}`; nothing was sent"
                 ));
             }
             RequestKind::Grpc => {
