@@ -13,6 +13,7 @@ use gpui_kit::{
     Anchor, App, Entity, Global, Hsla, Pixels, SharedString, Window, WindowAppearance, font,
 };
 
+use crate::applog::{self, Area};
 use crate::persisted::Persisted;
 use crate::settings::{Settings, ThemeChoice};
 use crate::style::{SPACE_3, STATUS_BAR_HEIGHT, at_zoom};
@@ -120,17 +121,25 @@ fn apply_fonts(settings: &Settings, cx: &mut App) {
 
 /// Registers the bundled fonts and themes, makes the themes the kit's light and dark themes
 /// and reloads the current mode. Safe to call twice. Fonts or a theme that fail to load leave
-/// the system fonts or the kit default and log once to stderr.
+/// the system fonts or the kit default and are reported once.
 pub fn install(cx: &mut App) {
     crate::focus_mode::install(cx);
     // Fonts go first so the theme reload below already resolves "Inter" on the first frame.
     let fonts = FONTS.iter().map(|f| Cow::Borrowed(*f)).collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("apinata: bundled fonts failed to register ({err}); using system fonts");
+        applog::report(
+            log::Level::Warn,
+            Area::Theme,
+            &format!("bundled fonts failed to register ({err}); using system fonts"),
+        );
     }
     for json in [THEME_JSON, HIGH_CONTRAST_JSON] {
         if let Err(err) = ThemeRegistry::global_mut(cx).load_themes_from_str(json) {
-            eprintln!("apinata: a bundled theme failed to load: {err}");
+            applog::report(
+                log::Level::Warn,
+                Area::Theme,
+                &format!("a bundled theme failed to load: {err}"),
+            );
             return;
         }
     }

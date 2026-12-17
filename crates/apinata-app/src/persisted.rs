@@ -7,6 +7,7 @@ use std::time::Duration;
 use gpui_kit::{AppContext, Context, EventEmitter, Task};
 use serde::Serialize;
 
+use crate::applog::{self, Area};
 use crate::persist::save_json;
 
 /// How long a change waits before it is written, so a burst of edits costs one write.
@@ -92,7 +93,11 @@ impl<T: Serialize + Clone + Send + 'static> Persisted<T> {
         if let Err(e) = std::fs::remove_file(&self.path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!("apinata: could not remove {}: {e}", self.path.display());
+            applog::report(
+                log::Level::Warn,
+                Area::Files,
+                &format!("could not remove {}: {e}", self.path.display()),
+            );
         }
         Task::ready(())
     }

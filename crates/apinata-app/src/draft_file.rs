@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use apinata_core::{DraftSnapshot, ItemPath};
+use log::Level;
 use serde::{Deserialize, Serialize};
 
+use crate::applog::{self, Area};
 use crate::scrub::Forms;
 
 /// The largest draft file kept, measured as `save_json` writes it.
@@ -186,7 +188,14 @@ fn load_one(path: &Path) -> Result<DraftFile, String> {
         return Err("over 1 MiB".into());
     }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let file: DraftFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // Only where parsing stopped: the parser's own text can quote a value out of the file.
+    let file: DraftFile = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "not a draft file (line {}, column {})",
+            e.line(),
+            e.column()
+        )
+    })?;
     if file.version != VERSION {
         return Err(format!("unknown version {}", file.version));
     }
@@ -215,7 +224,11 @@ pub fn lock(dir: &Path) -> Option<File> {
     let file = match opened {
         Ok(file) => file,
         Err(e) => {
-            eprintln!("apinata: drafts: could not open the lock: {e}");
+            applog::report(
+                Level::Warn,
+                Area::Drafts,
+                &format!("could not open the lock: {e}"),
+            );
             return None;
         }
     };
@@ -229,7 +242,7 @@ pub fn lock(dir: &Path) -> Option<File> {
             }
             Err(TryLockError::WouldBlock) => return None,
             Err(TryLockError::Error(e)) => {
-                eprintln!("apinata: drafts: could not lock: {e}");
+                applog::report(Level::Warn, Area::Drafts, &format!("could not lock: {e}"));
                 return None;
             }
         }

@@ -11,6 +11,9 @@ use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task, WeakEntity,
 };
 
+use log::Level;
+
+use crate::applog::{self, Area};
 use crate::command::Command;
 use crate::draft_file::{self, BuildError, DraftFile};
 use crate::persisted::{Persisted, SaveFailed};
@@ -150,19 +153,24 @@ impl DraftStore {
         if lock.is_some() {
             let loaded = draft_file::load_dir(&dir);
             for line in &loaded.skipped {
-                eprintln!("apinata: drafts: skipped {line}");
+                applog::report(Level::Warn, Area::Drafts, &format!("skipped {line}"));
             }
             if loaded.unopened > 0 {
-                eprintln!(
-                    "apinata: drafts: {} older drafts left closed",
-                    loaded.unopened
+                applog::report(
+                    Level::Warn,
+                    Area::Drafts,
+                    &format!("{} older drafts left closed", loaded.unopened),
                 );
             }
             for file in loaded.drafts {
                 live.entry(file.root.clone()).or_default().push(file);
             }
         } else {
-            eprintln!("apinata: drafts: another instance keeps the drafts; none are kept here");
+            applog::report(
+                Level::Warn,
+                Area::Drafts,
+                "another instance keeps the drafts; none are kept here",
+            );
         }
         DraftStore {
             dir,
@@ -228,7 +236,11 @@ impl DraftStore {
             if let Err(e) = std::fs::remove_file(&path)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                eprintln!("apinata: drafts: could not remove {}: {e}", path.display());
+                applog::report(
+                    Level::Warn,
+                    Area::Drafts,
+                    &format!("could not remove {}: {e}", path.display()),
+                );
             }
         }
         for id in ids {
@@ -482,9 +494,10 @@ impl DraftStore {
                     state.failed_gen = None;
                 }
                 Err(e) => {
-                    eprintln!(
-                        "apinata: drafts: no secret list for {}: {e}",
-                        root.display()
+                    applog::report(
+                        Level::Warn,
+                        Area::Drafts,
+                        &format!("no secret list for {}: {e}", root.display()),
                     );
                     state.list = None;
                     state.failed_gen = Some(asked);
@@ -571,7 +584,11 @@ impl DraftStore {
             .collect();
         for file in files {
             if let Err(e) = file.update(cx, |p, _| p.flush_now()) {
-                eprintln!("apinata: drafts: could not write a draft: {e}");
+                applog::report(
+                    Level::Error,
+                    Area::Drafts,
+                    &format!("could not write a draft: {e}"),
+                );
                 cx.emit(DraftStoreEvent::SaveFailed(e.to_string()));
             }
         }
@@ -688,16 +705,21 @@ impl DraftStore {
             Err(err) => {
                 let reason = match &err {
                     BuildError::TooLarge => {
-                        eprintln!(
-                            "apinata: drafts: {} is over 1 MiB and is not kept",
-                            stale.key.as_str()
+                        applog::report(
+                            Level::Warn,
+                            Area::Drafts,
+                            &format!("{} is over 1 MiB and is not kept", stale.key.as_str()),
                         );
                         NotKeptReason::TooLarge
                     }
                     BuildError::Unserializable(why) => {
-                        eprintln!(
-                            "apinata: drafts: {} cannot be written and is not kept: {why}",
-                            stale.key.as_str()
+                        applog::report(
+                            Level::Warn,
+                            Area::Drafts,
+                            &format!(
+                                "{} cannot be written and is not kept: {why}",
+                                stale.key.as_str()
+                            ),
                         );
                         NotKeptReason::Unserializable
                     }
@@ -715,10 +737,14 @@ impl DraftStore {
         };
         let has_file = self.tracked.get(&id).is_some_and(|t| t.file.is_some());
         if !has_file && self.kept_count() >= draft_file::MAX_DRAFTS {
-            eprintln!(
-                "apinata: drafts: {} is not kept: {} drafts are kept already",
-                stale.key.as_str(),
-                draft_file::MAX_DRAFTS
+            applog::report(
+                Level::Warn,
+                Area::Drafts,
+                &format!(
+                    "{} is not kept: {} drafts are kept already",
+                    stale.key.as_str(),
+                    draft_file::MAX_DRAFTS
+                ),
             );
             self.not_kept(stale, NotKeptReason::TooMany, cx);
             return Outcome::TooMany;

@@ -23,6 +23,7 @@ use apinata_core::{
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::actor::Faults;
+use crate::applog::{self, Area};
 use crate::busy::{BusyState, BusyTracker};
 use crate::closing::{Unsaved, dirty_targets};
 use crate::command::{Command, Field, Notice, NoticeKind, Target, TreeOp};
@@ -4916,9 +4917,13 @@ impl Workspace {
             stored
         });
         if !stored {
-            eprintln!(
-                "apinata: {} is not UTF-8, so it is not saved in the session",
-                root.display()
+            applog::report(
+                log::Level::Warn,
+                Area::Session,
+                &format!(
+                    "{} is not UTF-8, so it is not saved in the session",
+                    root.display()
+                ),
             );
         }
     }

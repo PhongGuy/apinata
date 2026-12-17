@@ -2173,8 +2173,9 @@ are not offered.
 
 ### Logs and diagnostic info
 
-The app writes warnings, errors and crash notes to a log file. It is not a
-record of what you send. On Linux it is
+The app writes warnings, errors and crash notes to a log file. The app's own
+error messages, such as a draft or the cookie file that could not be saved, are
+in it too. It is not a record of what you send. On Linux it is
 `~/.local/share/apinata/logs/apinata.log`, on macOS
 `~/Library/Application Support/apinata/logs/apinata.log` and on Windows
 `%LOCALAPPDATA%\apinata\logs\apinata.log`. With a profile directory

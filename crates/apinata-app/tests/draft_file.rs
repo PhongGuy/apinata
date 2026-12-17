@@ -132,6 +132,25 @@ fn bad_files_are_skipped_and_left_in_place() {
 }
 
 #[test]
+fn a_skipped_files_message_never_quotes_what_the_file_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    // A string where the version belongs, which a parse error would quote in full.
+    std::fs::write(
+        dir.path().join("odd.json"),
+        r#"{"version": "body-text-5591"}"#,
+    )
+    .unwrap();
+    let loaded = draft_file::load_dir(dir.path());
+    assert_eq!(loaded.skipped.len(), 1, "{:?}", loaded.skipped);
+    let line = &loaded.skipped[0];
+    assert!(
+        line.ends_with("odd.json: not a draft file (line 1, column 28)"),
+        "{line}"
+    );
+    assert!(!line.contains("body-text-5591"), "{line}");
+}
+
+#[test]
 fn the_newest_fifty_open_oldest_first_and_the_rest_stay() {
     let dir = tempfile::tempdir().unwrap();
     let base = 1_760_600_000_000;
