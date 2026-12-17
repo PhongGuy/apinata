@@ -1,6 +1,7 @@
 //! The Apinata desktop app.
 
 use apinata_app::app::{AppState, VolatileSecrets, start_with_trash};
+use apinata_app::applog::{self, Area};
 use apinata_app::launch::{LaunchArgs, parse_args};
 use apinata_app::persist::Paths;
 use apinata_app::updates::Updates;
@@ -27,11 +28,15 @@ fn main() {
     }
     // A profile directory keeps every app file in one place, as the demo does.
     let Some(paths) = Paths::for_profile(std::env::var_os("APINATA_PROFILE_DIR")) else {
-        eprintln!("apinata: no home directory for settings");
+        applog::report(
+            log::Level::Error,
+            Area::Startup,
+            "no home directory for settings",
+        );
         return;
     };
     // Installed before GPUI starts so its startup warnings land in the file too.
-    apinata_app::applog::install(&paths.logs);
+    applog::install(&paths.logs);
     gpui_kit::application()
         .with_assets(apinata_app::icons::AppAssets)
         .run(move |cx| {
@@ -52,7 +57,11 @@ fn main() {
                     Ok(store) => (store, Vec::new()),
                     Err(why) => {
                         if !why.detail.is_empty() {
-                            eprintln!("apinata: keychain unavailable: {}", why.detail);
+                            applog::report(
+                                log::Level::Warn,
+                                Area::Keychain,
+                                &format!("unavailable: {}", why.detail),
+                            );
                         }
                         cx.update(|cx| cx.set_global(VolatileSecrets));
                         (
@@ -119,7 +128,11 @@ fn main() {
                             cx.activate(true);
                         }
                         Err(e) => {
-                            eprintln!("apinata: {e}");
+                            applog::report(
+                                log::Level::Error,
+                                Area::Startup,
+                                &format!("the window could not be opened: {e}"),
+                            );
                             cx.quit();
                         }
                     }

@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use crate::app::AppState;
+use crate::applog::{self, Area};
 use crate::closing::{self, CloseScope};
 use crate::updates::{InstallPhase, Prepared, Stager, Updates};
 use crate::workspace::Workspace;
@@ -149,13 +150,13 @@ pub fn quit(cx: &mut App) {
         }
         Ok(Relaunch::Installer { program, args }) => {
             if let Err(e) = update::start_installer(&program, &args) {
-                eprintln!("apinata: update install: {e}");
+                applog::report(log::Level::Error, Area::Update, &format!("install: {e}"));
             }
             cx.quit();
         }
         Ok(_) => cx.quit(),
         Err(e) => {
-            eprintln!("apinata: update install: {e}");
+            applog::report(log::Level::Error, Area::Update, &format!("install: {e}"));
             cx.quit();
         }
     }

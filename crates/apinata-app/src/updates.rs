@@ -11,6 +11,7 @@ use apinata_core::update::{
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Task, actions};
 use serde::{Deserialize, Serialize};
 
+use crate::applog::{self, Area};
 use crate::persisted::Persisted;
 
 actions!(
@@ -534,7 +535,9 @@ impl Updates {
                     self.set_offer(Some(offer));
                 }
             }
-            (Err(e), false) => eprintln!("apinata: update check: {e}"),
+            (Err(e), false) => {
+                applog::report(log::Level::Warn, Area::Update, &format!("check: {e}"));
+            }
         }
         cx.notify();
     }

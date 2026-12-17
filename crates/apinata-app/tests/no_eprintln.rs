@@ -8,18 +8,8 @@ use std::path::Path;
 // What prints straight to stderr, or is a debugging leftover.
 const MACROS: [&str; 3] = ["eprintln!(", "eprint!(", "dbg!("];
 
-// The files that may still print, with how many times: `report`'s own echo, and the modules
-// not moved onto it yet.
-const ALLOWED: [(&str, usize); 8] = [
-    ("applog.rs", 1),
-    ("executor.rs", 1),
-    ("main.rs", 3),
-    ("persisted.rs", 1),
-    ("theme.rs", 2),
-    ("update_install.rs", 2),
-    ("updates.rs", 1),
-    ("workspace.rs", 1),
-];
+// The files that may still print, with how many times: `report`'s own echo.
+const ALLOWED: [(&str, usize); 1] = [("applog.rs", 1)];
 
 // Counts the printing macros in each file under `dir`, by path relative to `root`; comment
 // lines are skipped so prose may name a macro.

@@ -9,6 +9,7 @@ use apinata_core::{
 };
 use gpui_kit::{App, Entity, Global};
 
+use crate::applog::{self, Area};
 use crate::persisted::Persisted;
 use crate::settings::{HttpVersionPref, ProxyMode, ProxyPrefs, Settings};
 
@@ -393,10 +394,10 @@ fn reinstall(
     }
 }
 
-/// Saves `jar`, printing a failure to stderr; the next save retries it.
+/// Saves `jar`, reporting a failure; the next save retries it.
 pub fn save_cookies(jar: &CookieJar) {
     if let Err(e) = jar.save() {
-        eprintln!("apinata: {e}");
+        applog::report(log::Level::Error, Area::Cookies, &e.to_string());
     }
 }
 
