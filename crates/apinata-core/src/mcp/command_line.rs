@@ -131,6 +131,8 @@ fn refuse_shell_rewrites(
             (Quote::None, '\'') => quote = Quote::Single,
             (Quote::None, '"') => quote = Quote::Double,
             (Quote::None, '~') if word_start => return Err(CommandLineError::HomeDirectory),
+            // The splitter drops a comment; refusing keeps every argument the user pasted.
+            (Quote::None, '#') if word_start => return Err(CommandLineError::ShellSyntax),
             _ => {}
         }
         word_start = false;
@@ -152,6 +154,19 @@ mod tests {
         Assignment, Backslash, Expansion, HomeDirectory, Placeholder, ShellSyntax, UnclosedQuote,
     };
     use super::*;
+
+    #[test]
+    fn a_comment_mark_at_a_word_start_is_refused_not_dropped() {
+        // A shell would drop the rest of the line; losing arguments silently is worse.
+        for is_windows in [false, true] {
+            assert_eq!(split_for("npx server #fff", is_windows), Err(ShellSyntax));
+            assert_eq!(split_for("npx server # note", is_windows), Err(ShellSyntax));
+            assert_eq!(
+                words("npx server '#fff' a#b", is_windows),
+                vec!["npx", "server", "#fff", "a#b"]
+            );
+        }
+    }
 
     fn words(text: &str, is_windows: bool) -> Vec<String> {
         split_for(text, is_windows).unwrap_or_else(|e| panic!("{text}: {e}"))
