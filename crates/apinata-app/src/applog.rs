@@ -170,14 +170,10 @@ fn cut_urls(text: &str) -> String {
         out.push_str(&rest[..at + 3]);
         let token = &tail[..end];
         if is_url {
-            let kept = &token[..token.find(['?', '#']).unwrap_or(token.len())];
-            let (authority, path) = kept.split_at(kept.find('/').unwrap_or(kept.len()));
-            out.push_str(
-                authority
-                    .rsplit_once('@')
-                    .map_or(authority, |(_, host)| host),
-            );
-            out.push_str(path);
+            // A password may hold `?`, `#` or `/`, so the userinfo ends at the token's last `@`;
+            // only then is the query and fragment cut.
+            let located = token.rsplit_once('@').map_or(token, |(_, host)| host);
+            out.push_str(&located[..located.find(['?', '#']).unwrap_or(located.len())]);
         } else {
             out.push_str(token);
         }

@@ -190,6 +190,24 @@ fn urls_lose_their_credentials_query_and_fragment() {
 }
 
 #[test]
+fn a_password_holding_url_delimiters_is_still_cut() {
+    let cases = [
+        ("https://u:p?ss@host/x", "p?ss"),
+        ("https://u:p#ss@host/x", "p#ss"),
+        ("https://u:p/ss@host/x", "p/ss"),
+        ("https://u:p@ss@host/x?q=1", "p@ss"),
+    ];
+    for (input, password) in cases {
+        let out = sanitize(&format!("GET {input} failed"), None);
+        assert_eq!(out, "GET https://host/x failed", "{input}");
+        for part in [password, "ss@", "u:p"] {
+            assert!(!out.contains(part), "{part} left in {out}");
+        }
+        assert!(!out.contains("q=1"), "{out}");
+    }
+}
+
+#[test]
 fn known_secret_values_are_masked_in_their_wire_forms() {
     let secret = "s3cr3t value/42";
     let mask = SecretMask::new(&[secret.to_owned()]);
