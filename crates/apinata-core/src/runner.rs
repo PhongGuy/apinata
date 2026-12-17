@@ -4218,14 +4218,23 @@ fn settle(
             None => result.script_cookies = rows,
         }
     }
-    // Runner control means something only inside a run.
-    if let Some(state) = record
-        .state
-        .take()
-        .filter(|_| opts.mode != ExecutionMode::Standalone)
-    {
+    // Runner control means something only inside a run; a single send drops it and names
+    // each control a script used, once, so the author is not left expecting a skip.
+    if let Some(state) = record.state.take() {
         let control = state.control.lock().unwrap_or_else(PoisonError::into_inner);
-        result.control = control.clone();
+        if opts.mode == ExecutionMode::Standalone {
+            let used = [
+                (control.skip, "skipRequest"),
+                (control.stop, "stopExecution"),
+                (control.next.is_some(), "setNextRequest"),
+            ];
+            let ignored = used.into_iter().filter(|(used, _)| *used);
+            result
+                .warnings
+                .extend(ignored.map(|(_, name)| Warning::RunControlIgnored(name)));
+        } else {
+            result.control = control.clone();
+        }
     }
     result.console = record.console();
     result.tests = record.tests;

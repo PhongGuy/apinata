@@ -182,6 +182,9 @@ pub enum Warning {
     NtlmProxyUnauthorized,
     /// The named `settings` key has a value that is not understood, so its safe default applies.
     SettingIgnored(&'static str),
+    /// A script of a single send called the named run control (`skipRequest`, `stopExecution`
+    /// or `setNextRequest`), which only a run obeys.
+    RunControlIgnored(&'static str),
     /// A gRPC request in a run has its own per-message hooks, which runs do not run.
     GrpcMessageHooksNotRun,
     /// An MCP request in a run has its own before-request script, which runs do not run.
@@ -204,6 +207,9 @@ impl fmt::Display for Warning {
                     f,
                     "settings.{key} has a value that is not understood; {fallback}"
                 );
+            }
+            Warning::RunControlIgnored(name) => {
+                return write!(f, "{name} only takes effect in a run; this send ignored it");
             }
             Warning::ScriptsNotRun => "scripts not executed",
             Warning::ActionsNotRun => "actions other than post-response variables are not executed",
