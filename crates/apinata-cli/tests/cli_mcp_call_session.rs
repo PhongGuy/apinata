@@ -5,7 +5,9 @@ use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::common::mcp_peer::{collection, http_block, http_peer, item, mcp_call, stdio_block};
+use crate::common::mcp_peer::{
+    collection, http_block, http_peer, item, mcp_call, scripts, stdio_block,
+};
 use crate::common::{ROOT, write_tree};
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);
@@ -17,16 +19,6 @@ const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 fn port(url: &str) -> &str {
     url.trim_start_matches("http://127.0.0.1:")
         .trim_end_matches("/mcp")
-}
-
-/// `runtime.scripts` with one entry per (type, one line of code).
-fn scripts(entries: &[(&str, &str)]) -> String {
-    let mut text = String::from("runtime:\n  scripts:\n");
-    for (kind, code) in entries {
-        let code = serde_json::to_string(code).expect("quote");
-        text.push_str(&format!("    - type: {kind}\n      code: {code}\n"));
-    }
-    text
 }
 
 /// A before-connect script that completes `SCRIPTED_URL` for the peer at `url` and logs.
@@ -178,6 +170,41 @@ async fn an_oauth2_item_fetches_its_token() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_token_fetch_exits_2_before_connecting() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(serde_json::json!({"error": "invalid_client"})),
+        )
+        .mount(&provider)
+        .await;
+    let root = format!(
+        "{ROOT}request:\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{}/token\"\n    credentials:\n      clientId: app\n      clientSecret: cs-1\n    scope: read\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n",
+        provider.uri()
+    );
+    let url = http_peer().await;
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("peer.yml", &item(&http_block(&url), &[SUM], "")),
+    ]);
+    let cache = tempfile::tempdir().expect("tempdir");
+    let cache_dir = cache.path().to_string_lossy().into_owned();
+    let env = [
+        ("APINATA_TEST_TOKEN_CACHE", cache_dir.as_str()),
+        ("APINATA_TEST_TOKEN_KEY", KEY),
+    ];
+    for args in [&["peer.yml", "--call", "sum"][..], &["peer.yml"][..]] {
+        let ran = mcp_call(dir.path(), args, &env).await;
+        assert_eq!(ran.code, Some(2), "{args:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains("error: "), "{args:?}: {}", ran.stderr);
+        assert!(!ran.stderr.contains("connected:"), "{args:?} connected");
+        assert_eq!(ran.stdout, "", "{args:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_later_call_reads_a_variable_an_earlier_calls_script_set() {
     let url = http_peer().await;
     let calls = [SUM, ("next", "add", r#"{"a": {{n}}, "b": 1}"#)];
@@ -287,6 +314,45 @@ async fn a_before_connect_skip_connects_nothing_and_exits_0() {
     }
 }
 
+// The script's output is all a skipped run has to show, so it prints once: on the first row
+// in text, and as one `checks` object with `--json`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_before_connect_skip_still_prints_what_the_script_logged() {
+    let url = http_peer().await;
+    let code = "console.log('logged-then-skipped'); bru.runner.skipRequest()";
+    let top = scripts(&[("mcp:before-connect", code)]);
+    let calls = [SUM, ("again", "add", "{}")];
+    let dir = collection(&item(&http_block(&url), &calls, &top));
+    let both = ["peer.yml", "--call", "sum", "--call", "again"];
+    for args in [&both[..], &["peer.yml"][..]] {
+        let ran = mcp_call(dir.path(), args, &[]).await;
+        assert_eq!(ran.code, Some(0), "{args:?}: {}", ran.stderr);
+        assert!(ran.stderr.contains("skipped: "), "{args:?}: {}", ran.stderr);
+        assert!(!ran.stderr.contains("connected:"), "{args:?} connected");
+        assert_eq!(
+            ran.stdout.matches("logged-then-skipped").count(),
+            1,
+            "{args:?}: {}",
+            ran.stdout
+        );
+        assert!(!ran.stdout.contains("# "), "{args:?}: {}", ran.stdout);
+
+        let json: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+        let ran = mcp_call(dir.path(), &json, &[]).await;
+        assert_eq!(ran.code, Some(0), "{json:?}: {}", ran.stderr);
+        let out: Vec<Value> = (ran.stdout.lines())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+            .collect();
+        assert_eq!(out.len(), 1, "{json:?}: {}", ran.stdout);
+        assert_eq!(out[0]["type"], "checks", "{json:?}: {}", ran.stdout);
+        assert!(
+            out[0]["report"].to_string().contains("logged-then-skipped"),
+            "{json:?}: {}",
+            ran.stdout
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_before_connect_script_that_throws_exits_2_and_prints_once() {
     let url = http_peer().await;
@@ -324,6 +390,31 @@ async fn a_before_request_script_is_warned_about_and_never_runs() {
         ran.stdout
     );
     assert!(!ran.stdout.contains("never"), "{}", ran.stdout);
+}
+
+// A bare list has no call row to carry the warning, so the session's own row reports it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_list_with_only_a_before_request_script_still_reports_checks() {
+    let url = http_peer().await;
+    let top = scripts(&[("before-request", "console.log('never')")]);
+    let dir = collection(&item(&http_block(&url), &[SUM], &top));
+    let ran = mcp_call(dir.path(), &["peer.yml"], &[]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .contains("   ! before-request scripts don't run on MCP calls\n"),
+        "{}",
+        ran.stdout
+    );
+    let ran = mcp_call(dir.path(), &["peer.yml", "--json"], &[]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let checks: Vec<Value> = (ran.stdout.lines())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .filter(|o: &Value| o["type"] == "checks")
+        .collect();
+    assert_eq!(checks.len(), 1, "{}", ran.stdout);
+    assert_eq!(checks[0]["title"], Value::Null, "{}", ran.stdout);
+    assert_eq!(checks[0]["tool"], Value::Null, "{}", ran.stdout);
 }
 
 // The tools list is fetched as the session connects, so its failure is a setup error: it sits

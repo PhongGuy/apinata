@@ -2647,13 +2647,13 @@ impl fmt::Debug for McpSessionRun<'_> {
     }
 }
 
-/// What a listing returned, each list on its own so one failure keeps the others. An error is
-/// the session's already masked message.
+/// What a listing returned. Resources and prompts each fail on their own, with the session's
+/// already masked message; a failed tools list ends the session before any listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct McpSessionListing {
     /// The tools the session listed as it connected; empty when the server declares none.
-    pub tools: Result<Vec<McpTool>, String>,
+    pub tools: Vec<McpTool>,
     /// The server's resources.
     pub resources: Result<Vec<McpResource>, String>,
     /// The server's prompts.
@@ -2694,7 +2694,7 @@ impl fmt::Debug for McpSessionEvent {
                 .finish(),
             McpSessionEvent::Listed(listing) => f
                 .debug_struct("Listed")
-                .field("tools", &size(&listing.tools))
+                .field("tools", &listing.tools.len())
                 .field("resources", &size(&listing.resources))
                 .field("prompts", &size(&listing.prompts))
                 .finish(),
@@ -2807,7 +2807,7 @@ async fn list_mcp(live: &McpLive, cancel: &CancelHandle) -> Option<McpSessionLis
     let resources = cancel.run(Box::pin(live.session.list_resources())).await?;
     let prompts = cancel.run(Box::pin(live.session.list_prompts())).await?;
     Some(McpSessionListing {
-        tools: Ok(live.tools.clone()),
+        tools: live.tools.clone(),
         resources: resources.map_err(|e| e.to_string()),
         prompts: prompts.map_err(|e| e.to_string()),
     })

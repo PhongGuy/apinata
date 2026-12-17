@@ -34,6 +34,8 @@ pub const MARKER: &str = "APINATA_TEST_MCP_MARKER";
 pub const HANGING: &str = "APINATA_TEST_MCP_HANGING";
 /// An env row naming a file the `add` tool writes the child's process id to once it is called.
 pub const CALLED: &str = "APINATA_TEST_MCP_CALLED";
+/// An env row naming a file the child writes its process id to once its session has ended.
+pub const CLOSED: &str = "APINATA_TEST_MCP_CLOSED";
 const CHILD: &str = "common::mcp_peer::serve_mcp_peer";
 
 /// The arguments that run this test binary as the stdio peer.
@@ -99,6 +101,16 @@ pub fn item_named(
         }
     }
     text.push_str(top);
+    text
+}
+
+/// `runtime.scripts` with one entry per (type, one line of code).
+pub fn scripts(entries: &[(&str, &str)]) -> String {
+    let mut text = String::from("runtime:\n  scripts:\n");
+    for (kind, code) in entries {
+        let code = serde_json::to_string(code).expect("quote");
+        text.push_str(&format!("    - type: {kind}\n      code: {code}\n"));
+    }
     text
 }
 
@@ -310,6 +322,10 @@ fn serve_mcp_peer() {
         let running = Peer.serve(rmcp::transport::stdio()).await.expect("serves");
         let _ = running.waiting().await;
     });
+    // A test that signals once the session is over waits for this file, not for a fixed time.
+    if let Some(path) = std::env::var_os(CLOSED) {
+        std::fs::write(path, std::process::id().to_string()).expect("closed");
+    }
     // Outlives the end of its input, so only a process group kill ends it.
     if mode == "linger" {
         std::thread::sleep(Duration::from_secs(60));

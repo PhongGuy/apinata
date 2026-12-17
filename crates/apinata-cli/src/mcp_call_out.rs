@@ -19,7 +19,6 @@ use crate::out;
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
-    Tools,
     Resources,
     Prompts,
     Call,
@@ -261,7 +260,6 @@ impl Printer {
             });
         }
         let what = match step {
-            Step::Tools => "listing tools".to_owned(),
             Step::Resources => "listing resources".to_owned(),
             Step::Prompts => "listing prompts".to_owned(),
             Step::Call => title.or(tool).unwrap_or("call").to_owned(),

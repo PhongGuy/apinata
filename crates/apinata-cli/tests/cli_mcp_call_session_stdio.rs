@@ -1,17 +1,7 @@
 //! `apinata mcp-call` on a stdio item with session scripts: the printed command line is the
 //! one that starts, nothing runs without --allow-stdio, and Ctrl+C stops a busy script.
 
-use crate::common::mcp_peer::{MARKER, collection, item, mcp_call, stdio_block};
-
-/// `runtime.scripts` with one entry per (type, one line of code).
-fn scripts(entries: &[(&str, &str)]) -> String {
-    let mut text = String::from("runtime:\n  scripts:\n");
-    for (kind, code) in entries {
-        let code = serde_json::to_string(code).expect("quote");
-        text.push_str(&format!("    - type: {kind}\n      code: {code}\n"));
-    }
-    text
-}
+use crate::common::mcp_peer::{MARKER, collection, item, mcp_call, scripts, stdio_block};
 
 const SETS_MODE: &str = "bru.setVar('peerMode', 'serve')";
 
@@ -108,16 +98,18 @@ fn ctrl_c_during_a_busy_after_close_script_exits_130() {
 
     use crate::cli_mcp_call_stops::{Reaped, pid_in, wait_gone};
     use crate::common::apinata_std;
-    use crate::common::mcp_peer::CALLED;
+    use crate::common::mcp_peer::{CALLED, CLOSED};
 
     let marks = tempfile::tempdir().expect("tempdir");
     let marker = marks.path().join("pid");
     let called = marks.path().join("called");
+    let closed = marks.path().join("closed");
     let block = stdio_block(
         "serve",
         &[
             (MARKER, &marker.to_string_lossy()),
             (CALLED, &called.to_string_lossy()),
+            (CLOSED, &closed.to_string_lossy()),
         ],
     );
     let top = scripts(&[("mcp:after-close", "for (;;) {}")]);
@@ -132,10 +124,11 @@ fn ctrl_c_during_a_busy_after_close_script_exits_130() {
             .spawn()
             .expect("spawns"),
     );
-    // The call has been answered; the session closes and its script then loops.
+    // The call has been answered, and the peer says when the session has closed on it; the
+    // after-close script runs from then on and never ends by itself.
     pid_in(&called);
     let server = pid_in(&marker);
-    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(pid_in(&closed), server);
     let sent = std::process::Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
