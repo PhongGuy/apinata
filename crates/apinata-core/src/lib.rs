@@ -307,6 +307,7 @@ pub use load::{
     LoadMetric, LoadOptions, LoadReport, LoadShape, LoadSnapshot, LoadStop, LoadSummary, MAX_USERS,
     Percentiles, RequestStats, load_hosts, run_load,
 };
+pub use mcp::command_line::{CommandLineError, split_command_line};
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};
 pub use mcp::launch::{LaunchConsent, McpEnvVar, McpLaunch};
 pub use mcp::outgoing::{McpOutgoing, McpPromptCall, mcp_call, mcp_call_text, mcp_prompt};

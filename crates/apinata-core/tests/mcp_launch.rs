@@ -223,3 +223,19 @@ fn a_process_env_value_feeding_a_code_loading_name_hides_code() {
     let row = &t.launch().unwrap().env()[0];
     assert!(row.secret && row.hides_code(), "{row:?}");
 }
+
+#[test]
+fn a_pasted_command_line_splits_through_the_public_api() {
+    assert_eq!(
+        apinata_core::split_command_line("npx -y '@scope/my server'"),
+        Ok(vec![
+            "npx".to_owned(),
+            "-y".to_owned(),
+            "@scope/my server".to_owned()
+        ])
+    );
+    assert_eq!(
+        apinata_core::split_command_line("npx server | tee log"),
+        Err(apinata_core::CommandLineError::ShellSyntax)
+    );
+}
