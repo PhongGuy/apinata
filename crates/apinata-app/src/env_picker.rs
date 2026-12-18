@@ -708,7 +708,7 @@ fn imported_toast(
     root: PathBuf,
     report: &ImportReport,
     text: String,
-) -> Notification {
+) -> crate::ui::Notice {
     let single = match report.environments.as_slice() {
         [one] => Some(one.clone()),
         _ => None,

@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use apinata_core::export::{ExportNote, ExportNoteKind};
 use apinata_core::{Collection, GlobalEnvironments, IgnorePolicy, OpenOptions};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Entity, IntoElement as _, ParentElement as _, PathPromptOptions,
@@ -236,7 +235,7 @@ fn exported_toast(
     message: String,
     details: Option<Report>,
     key: gpui_kit::ElementId,
-) -> Notification {
+) -> crate::ui::Notice {
     let toast = ui::info_toast(message)
         .id1::<ExportToast>(key)
         .autohide(details.is_none());

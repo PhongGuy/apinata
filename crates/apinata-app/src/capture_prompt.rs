@@ -4,7 +4,6 @@
 use crate::ui::PushToast as _;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -164,7 +163,7 @@ fn answer(
     prompt: &CapturePrompt,
     allow: bool,
     cx: &mut App,
-) -> Option<Notification> {
+) -> Option<crate::ui::Notice> {
     let _ = shell.update(cx, |s, _| s.capture_approval_answered());
     approvals.update(cx, |a, cx| {
         let note = if allow {

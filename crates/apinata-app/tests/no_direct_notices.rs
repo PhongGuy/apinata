@@ -1,5 +1,6 @@
 //! A notice may quote a name, a path or an error, so every one is built by a `ui` helper
-//! that marks hidden characters; nothing else constructs the kit's notification directly.
+//! that marks hidden characters and draws the text as a live region a screen reader speaks;
+//! nothing else constructs the kit's notification or holds its builder.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -76,22 +77,111 @@ fn every_notice_is_shown_through_push_toast() {
     );
 }
 
-// The kit keeps a toast's message to itself and draws it as plain text, so no test can read a
-// drawn toast; the helpers are held to marking by their source instead.
+// The kit's message is plain text no screen reader reaches, so no helper sets one: each hands
+// its message to `Notice::new`, the one place that marks it and keeps it for the live text.
 #[test]
-fn each_ui_helper_marks_the_message_it_is_given() {
+fn each_ui_helper_hands_its_message_to_the_notice() {
     let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui.rs");
     let text = fs::read_to_string(ui).unwrap();
-    let built: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
+    let code = || {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+    };
+    let built = code()
         .filter(|line| CONSTRUCTORS.iter().any(|c| line.contains(c)))
-        .collect();
-    assert_eq!(built.len(), 3, "{built:?}");
-    for line in built {
+        .count();
+    let wrapped: Vec<&str> = code().filter(|l| l.contains("Notice::new(")).collect();
+    assert_eq!((built, wrapped.len()), (3, 3), "{wrapped:?}");
+    for line in wrapped {
         assert!(
-            line.trim_end().ends_with("(display_safe_shared(message))"),
-            "a toast built from an unmarked message: {line}"
+            line.contains(", message, "),
+            "a toast without its text: {line}"
         );
     }
+    let marks = "let text = display_safe_shared(message);";
+    assert_eq!(code().filter(|l| l.trim() == marks).count(), 1);
+}
+
+// Calls of a method named `message` that pass something, by file. The ones allowed belong to
+// other types; a toast has no such method, so its text cannot skip the live region.
+const MESSAGE_SETTERS: [(&str, usize); 1] = [("changes_dialog.rs", 3)];
+
+#[test]
+fn no_notice_sets_the_kits_message() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = BTreeMap::new();
+    count(&[".message("], &src, &src, &mut found);
+    let mut getters = BTreeMap::new();
+    count(&[".message()"], &src, &src, &mut getters);
+    for (file, hits) in getters {
+        let left = found[&file] - hits;
+        if left == 0 {
+            found.remove(&file);
+        } else {
+            found.insert(file, left);
+        }
+    }
+    let allowed: BTreeMap<String, usize> = MESSAGE_SETTERS
+        .iter()
+        .map(|(file, hits)| ((*file).to_owned(), *hits))
+        .collect();
+    assert_eq!(
+        found, allowed,
+        "a toast's text goes to a ui toast helper, which draws it as a live region"
+    );
+}
+
+// The ways code outside `ui` may name the kit's notification: as the view an action or content
+// closure is handed, and in the import that names it for those.
+const VIEW_ONLY: [&str; 4] = [
+    "Entity<Notification>",
+    "Context<Notification>",
+    "&mut Notification",
+    "notification::Notification;",
+];
+
+// Holding the kit's builder is what would let code set its content over the live text, so
+// outside `ui` nothing returns, stores or takes one by value.
+#[test]
+fn only_ui_holds_the_kits_notification_builder() {
+    fn walk(dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("src/ui.rs") {
+                for line in fs::read_to_string(&path).unwrap().lines() {
+                    let mut rest = line.to_owned();
+                    for ok in VIEW_ONLY {
+                        rest = rest.replace(ok, "");
+                    }
+                    let held = rest
+                        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':')
+                        .any(|word| {
+                            word == "Notification" || word.ends_with("notification::Notification")
+                        });
+                    if held && !line.trim_start().starts_with("//") {
+                        out.push(format!("{}: {}", path.display(), line.trim()));
+                    }
+                }
+            }
+        }
+    }
+    let mut held = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut held,
+    );
+    assert!(held.is_empty(), "use ui::Notice:\n{}", held.join("\n"));
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui.rs");
+    let leaks: Vec<String> = fs::read_to_string(ui)
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("-> Notification") || l.contains("pub note"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "ui hands out the kit's builder: {leaks:?}"
+    );
 }
