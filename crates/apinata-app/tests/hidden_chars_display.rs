@@ -8,7 +8,7 @@ use apinata_app::mcp_launch::{CANCEL, ONCE};
 use apinata_app::mcp_log::mcp_row;
 use apinata_app::mcp_model::{McpModel, McpPhase};
 use apinata_app::mcp_output_view::McpOutputView;
-use apinata_app::request_editor::RequestEditor;
+use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::tabs::TabId;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::test::TestWindowExt as _;
@@ -227,6 +227,50 @@ fn pasting_an_override_adds_a_token(cx: &mut TestAppContext) {
         [(2..5, "U+202E".to_owned()), (7..10, "U+2066".to_owned())]
     );
     assert_eq!(command(cx, &s), format!("no{RLO}de\u{2066}js"));
+}
+
+#[gpui_kit::test]
+fn the_process_inputs_mark_hidden_characters_and_keep_their_bytes(cx: &mut TestAppContext) {
+    let (_col, s, tab) = disguised(cx, "");
+    let e = editor(cx, &s, tab);
+    e.update(cx, |e, cx| e.show(Section::Process, cx));
+    frame(cx, s.win);
+    let section = cx.read(|app| e.read(app).mcp_process().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        section.update(cx, |p, cx| {
+            p.set_args(vec![format!("--out{RLO}"), "plain".into()], w, cx);
+            p.set_cwd("sub\u{200b}dir", w, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let (first, second, cwd) = cx.read(|app| {
+        let p = section.read(app);
+        (
+            p.arg_input(0).expect("first row").clone(),
+            p.arg_input(1).expect("second row").clone(),
+            p.cwd_input().clone(),
+        )
+    });
+    assert_eq!(tokens(cx, &first), [(5..8, "U+202E".to_owned())]);
+    assert_eq!(tokens(cx, &second), []);
+    assert_eq!(tokens(cx, &cwd), [(3..6, "U+200B".to_owned())]);
+
+    // Typing one into a row marks it there too, and the saved argument is the real bytes.
+    type_at_end(cx, s.win, None, ("mcp-arg", 1usize), "\u{2067}");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(tokens(cx, &second), [(5..8, "U+2067".to_owned())]);
+    let view = ws_snap(cx, &s.ws, &s.root).content.requests[&ip("local.yml")]
+        .mcp
+        .clone()
+        .expect("mcp view");
+    assert_eq!(
+        view.args,
+        [format!("--out{RLO}"), "plain\u{2067}".to_owned()]
+    );
+    assert_eq!(view.cwd.as_deref(), Some("sub\u{200b}dir"));
 }
 
 // One watched input by itself, for what the kit's tokens do to text, undo, copy and layout.
