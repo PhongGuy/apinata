@@ -3,14 +3,17 @@
 
 use crate::support::*;
 
+use apinata_app::hidden_tokens;
 use apinata_app::mcp_launch::{CANCEL, ONCE};
 use apinata_app::mcp_log::mcp_row;
 use apinata_app::mcp_model::{McpModel, McpPhase};
 use apinata_app::mcp_output_view::McpOutputView;
 use apinata_app::request_editor::RequestEditor;
 use apinata_app::tabs::TabId;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px};
+use std::ops::Range;
 use tempfile::TempDir;
 
 const RLO: char = '\u{202e}';
@@ -43,6 +46,14 @@ fn editor(cx: &mut TestAppContext, s: &Started, tab: TabId) -> Entity<RequestEdi
     })
 }
 
+fn command(cx: &mut TestAppContext, s: &Started) -> String {
+    ws_snap(cx, &s.ws, &s.root).content.requests[&ip("local.yml")]
+        .mcp
+        .clone()
+        .expect("mcp view")
+        .command
+}
+
 fn label(
     cx: &mut TestAppContext,
     win: AnyWindowHandle,
@@ -54,6 +65,20 @@ fn label(
         w.try_find(id).and_then(|e| e.label().map(str::to_owned))
     })
     .unwrap()
+}
+
+// Each token of `input` as its byte range and label.
+fn tokens(cx: &mut TestAppContext, input: &Entity<InputState>) -> Vec<(Range<usize>, String)> {
+    cx.run_until_parked();
+    cx.read(|app| {
+        (input.read(app).tokens().iter())
+            .map(|span| (span.range(), span.token().label().to_string()))
+            .collect()
+    })
+}
+
+fn value(cx: &mut TestAppContext, input: &Entity<InputState>) -> String {
+    cx.read(|app| input.read(app).value().to_string())
 }
 
 fn marked(text: &str) -> bool {
@@ -139,4 +164,217 @@ fn a_cut_failure_shows_its_whole_text_marked_on_hover(cx: &mut TestAppContext) {
     let tip = label(cx, s.win, "mcp-badge-tooltip").expect("the badge has a tooltip");
     assert!(marked(&tip), "{tip:?}");
     assert_eq!(tip.chars().count(), reason.chars().count());
+}
+
+#[gpui_kit::test]
+fn the_command_bar_marks_the_override_and_keeps_its_bytes(cx: &mut TestAppContext) {
+    let (_col, s, tab) = disguised(cx, "");
+    let e = editor(cx, &s, tab);
+    let url = cx.read(|app| e.read(app).url_input().clone());
+    let raw = format!("no{RLO}de");
+    assert_eq!(tokens(cx, &url), [(2..5, "U+202E".to_owned())]);
+    assert_eq!(value(cx, &url), raw);
+
+    // An edit is saved with the real bytes, and the echo of it keeps the token.
+    type_at_end(cx, s.win, None, "url", "x");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(command(cx, &s), format!("{raw}x"));
+    assert_eq!(value(cx, &url), format!("{raw}x"));
+    assert_eq!(tokens(cx, &url), [(2..5, "U+202E".to_owned())]);
+}
+
+#[gpui_kit::test]
+fn typing_an_override_adds_a_token_and_undo_keeps_the_text(cx: &mut TestAppContext) {
+    let (_col, s, tab) = disguised(cx, "");
+    let e = editor(cx, &s, tab);
+    let url = cx.read(|app| e.read(app).url_input().clone());
+    type_at_end(cx, s.win, None, "url", "\u{202d}");
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let typed = format!("no{RLO}de\u{202d}");
+    assert_eq!(command(cx, &s), typed);
+    assert_eq!(
+        tokens(cx, &url),
+        [(2..5, "U+202E".to_owned()), (7..10, "U+202D".to_owned())]
+    );
+    cx.update_window(s.win, |_, w, cx| e.update(cx, |e, cx| e.undo_edit(w, cx)))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(command(cx, &s), format!("no{RLO}de"));
+    assert_eq!(value(cx, &url), format!("no{RLO}de"));
+    assert_eq!(tokens(cx, &url), [(2..5, "U+202E".to_owned())]);
+}
+
+#[gpui_kit::test]
+fn pasting_an_override_adds_a_token(cx: &mut TestAppContext) {
+    let (_col, s, tab) = disguised(cx, "");
+    let e = editor(cx, &s, tab);
+    let url = cx.read(|app| e.read(app).url_input().clone());
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("\u{2066}js".to_owned()));
+    cx.update_window(s.win, |_, w, cx| {
+        w.click("url", cx);
+        w.press("end", cx);
+        w.press(&secondary("v"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert_eq!(value(cx, &url), format!("no{RLO}de\u{2066}js"));
+    assert_eq!(
+        tokens(cx, &url),
+        [(2..5, "U+202E".to_owned()), (7..10, "U+2066".to_owned())]
+    );
+    assert_eq!(command(cx, &s), format!("no{RLO}de\u{2066}js"));
+}
+
+// One watched input by itself, for what the kit's tokens do to text, undo, copy and layout.
+struct Host {
+    state: Entity<InputState>,
+    _watch: gpui_kit::Subscription,
+}
+
+impl gpui_kit::Render for Host {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .w(px(600.))
+            .child(hidden_tokens::tinted(Input::new(&self.state)).id("field"))
+    }
+}
+
+fn host(cx: &mut TestAppContext, seed: &'static str) -> (AnyWindowHandle, Entity<InputState>) {
+    init(cx);
+    let (win, host) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
+                let state = cx.new(|cx| InputState::new(w, cx).default_value(seed));
+                let watch = hidden_tokens::watch(&state, cx);
+                cx.new(|_| Host {
+                    state,
+                    _watch: watch,
+                })
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    frame(cx, win);
+    let state = host.read_with(cx, |h, _| h.state.clone());
+    (win, state)
+}
+
+#[gpui_kit::test]
+fn a_watched_input_is_marked_from_its_first_text_and_after_each_set(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "a\u{202e}b");
+    assert_eq!(tokens(cx, &state), [(1..4, "U+202E".to_owned())]);
+    cx.update_window(win, |_, w, cx| {
+        state.update(cx, |s, cx| s.set_value("\u{feff}xy\u{2069}", w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        tokens(cx, &state),
+        [(0..3, "U+FEFF".to_owned()), (5..8, "U+2069".to_owned())]
+    );
+    assert_eq!(value(cx, &state), "\u{feff}xy\u{2069}");
+    cx.update_window(win, |_, w, cx| {
+        state.update(cx, |s, cx| s.set_value("clean", w, cx))
+    })
+    .unwrap();
+    assert_eq!(tokens(cx, &state), []);
+}
+
+#[gpui_kit::test]
+fn a_hidden_character_inside_a_cluster_gets_no_token(cx: &mut TestAppContext) {
+    let (_win, state) = host(cx, "c\u{200d}url \u{1f468}\u{200d}\u{1f469}");
+    assert_eq!(tokens(cx, &state), []);
+    assert_eq!(value(cx, &state), "c\u{200d}url \u{1f468}\u{200d}\u{1f469}");
+}
+
+#[gpui_kit::test]
+fn the_inputs_own_undo_and_redo_keep_the_text_and_its_tokens(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "ab");
+    for text in ["\u{202e}", "cd"] {
+        cx.update_window(win, |_, w, cx| {
+            w.click("field", cx);
+            w.press("end", cx);
+            w.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        frame(cx, win);
+    }
+    let full = format!("ab{RLO}cd");
+    assert_eq!(value(cx, &state), full);
+    assert_eq!(tokens(cx, &state), [(2..5, "U+202E".to_owned())]);
+    let mut undone = Vec::new();
+    for _ in 0..4 {
+        cx.update_window(win, |_, w, cx| w.press(&secondary("z"), cx))
+            .unwrap();
+        cx.run_until_parked();
+        frame(cx, win);
+        let now = value(cx, &state);
+        assert!(
+            full.starts_with(&now),
+            "undo left text never typed: {now:?}"
+        );
+        let want: Vec<_> = now
+            .find(RLO)
+            .map(|at| (at..at + 3, "U+202E".to_owned()))
+            .into_iter()
+            .collect();
+        assert_eq!(tokens(cx, &state), want, "tokens follow the text {now:?}");
+        undone.push(now);
+    }
+    assert_eq!(undone.last().map(String::as_str), Some("ab"), "{undone:?}");
+    // The kit's own redo key, which this bare window has without the app's keymap.
+    let redo = if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-y"
+    };
+    for _ in 0..4 {
+        cx.update_window(win, |_, w, cx| w.press(redo, cx)).unwrap();
+        cx.run_until_parked();
+        frame(cx, win);
+    }
+    assert_eq!(value(cx, &state), full);
+    assert_eq!(tokens(cx, &state), [(2..5, "U+202E".to_owned())]);
+}
+
+#[gpui_kit::test]
+fn copying_a_marked_input_copies_its_real_bytes(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "no\u{202e}de");
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("old".to_owned()));
+    cx.update_window(win, |_, w, cx| {
+        w.click("field", cx);
+        w.press(&secondary("a"), cx);
+        w.press(&secondary("c"), cx);
+    })
+    .unwrap();
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("no\u{202e}de"));
+    assert_eq!(value(cx, &state), "no\u{202e}de");
+}
+
+#[gpui_kit::test]
+fn the_token_takes_its_own_room_between_the_text_around_it(cx: &mut TestAppContext) {
+    let (_win, state) = host(cx, "ab\u{202e}cd");
+    let x = |cx: &mut TestAppContext, range: Range<usize>| {
+        cx.read(|app| state.read(app).range_to_bounds(&range))
+            .expect("laid out")
+    };
+    let (b, c, d) = (x(cx, 1..2), x(cx, 5..6), x(cx, 6..7));
+    assert!(
+        c.left() >= b.right() + px(20.),
+        "the label sits between b and c: {b:?} {c:?}"
+    );
+    assert!(
+        c.left() < d.left(),
+        "the text after the override is not reversed"
+    );
 }
