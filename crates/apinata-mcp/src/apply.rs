@@ -8,7 +8,8 @@ use apinata_core::{
     assertion_operators, normalize_method,
 };
 use apinata_core::{
-    GrpcMessage, GrpcMethodType, RequestKind, SioMessage, SioSettings, WsMessage, WsSettings,
+    GrpcMessage, GrpcMethodType, McpCall, McpSettings, McpTransport, RequestKind, SioMessage,
+    SioSettings, WsMessage, WsSettings,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -18,7 +19,7 @@ use crate::dto::{
     self, AssertionDoc, AuthDoc, BodyDoc, ConfigDoc, FileEntryDoc, KeyValueDoc, MultipartFieldDoc,
     MultipartValueDoc, ParamDoc, ParamKindDoc, SettingsDoc, TimeoutDoc, VarDoc,
 };
-use crate::dto::{GrpcDoc, GrpcMethodTypeDoc, SocketioDoc, WebsocketDoc};
+use crate::dto::{GrpcDoc, GrpcMethodTypeDoc, McpDoc, McpTransportDoc, SocketioDoc, WebsocketDoc};
 
 /// `update_request`'s arguments: the request and the sections to replace.
 #[derive(Deserialize, JsonSchema, Default)]
@@ -59,6 +60,9 @@ pub(crate) struct RequestPatch {
     /// A gRPC request's own section, sent whole in read_request's shape; a new `proto_path`
     /// must be a relative path inside the collection.
     pub grpc: Option<GrpcDoc>,
+    /// An MCP request's own section, sent whole in read_request's shape; `transport` must be
+    /// `stdio` or `http`.
+    pub mcp: Option<McpDoc>,
     /// read_request's report, accepted so an echoed read applies, and never written.
     #[schemars(skip)]
     #[serde(default)]
@@ -69,6 +73,11 @@ pub(crate) struct RequestPatch {
     #[serde(default)]
     #[expect(dead_code, reason = "accepted only to be dropped")]
     pub examples: Option<IgnoredAny>,
+    /// update_request's notes, accepted so an echoed result applies, and never written.
+    #[schemars(skip)]
+    #[serde(default)]
+    #[expect(dead_code, reason = "accepted only to be dropped")]
+    pub notes: Option<IgnoredAny>,
     /// Settles a `query_mismatch`, applied after every other section: `url` keeps the URL's
     /// query and rewrites the query params to match (the app's Keep URL), `params` rebuilds the
     /// URL's query from the enabled query params (the app's Keep table). An agreeing request is
@@ -135,6 +144,7 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
         (RequestKind::Websocket, "websocket", p.websocket.is_some()),
         (RequestKind::SocketIo, "socketio", p.socketio.is_some()),
         (RequestKind::Grpc, "grpc", p.grpc.is_some()),
+        (RequestKind::Mcp, "mcp", p.mcp.is_some()),
     ];
     for (kind, field, _) in sections.iter().filter(|(_, _, asked)| *asked) {
         r.only_kind(*kind, field).map_err(edit_error)?;
@@ -220,6 +230,9 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
     if let Some(grpc) = &p.grpc {
         apply_grpc(r, grpc)?;
     }
+    if let Some(mcp) = &p.mcp {
+        apply_mcp(r, mcp)?;
+    }
     // Last, so an echoed read (url and params unchanged) plus `sync_query` settles in one call.
     match p.sync_query {
         Some(SyncQueryDoc::Url) => r.use_url_query(),
@@ -285,6 +298,82 @@ fn apply_grpc(r: &mut RequestFile, d: &GrpcDoc) -> Result<(), String> {
         .map(|m| GrpcMessage::new(m.title.clone(), m.message.clone()))
         .collect();
     r.set_grpc_messages(&messages).map_err(edit_error)
+}
+
+/// Write an MCP request's own fields in file order; core skips each one that already reads as
+/// sent. A write must name its transport, so a null one passes only on a section that changes
+/// nothing.
+fn apply_mcp(r: &mut RequestFile, d: &McpDoc) -> Result<(), String> {
+    match d.transport {
+        Some(McpTransportDoc::Stdio) => r.set_mcp_transport(McpTransport::Stdio),
+        Some(McpTransportDoc::Http) => r.set_mcp_transport(McpTransport::Http),
+        None if dto::mcp_doc(r)? == *d => return Ok(()),
+        None => return Err("`mcp.transport` is null; send `stdio` or `http`".to_owned()),
+    }
+    .map_err(edit_error)?;
+    r.set_mcp_command(&d.command).map_err(edit_error)?;
+    r.set_mcp_args(&d.args).map_err(edit_error)?;
+    // Core removes the key for `None` even when it holds something that is not text and so
+    // already reads as none; a null that changes nothing is skipped.
+    if d.cwd.is_some() || r.mcp_cwd().is_some() {
+        r.set_mcp_cwd(d.cwd.as_deref()).map_err(edit_error)?;
+    }
+    let env = r.mcp_env();
+    if !same(&env, &d.env, |kv| Ok(dto::key_value(kv)))? {
+        r.set_mcp_env(key_values(env, &d.env)).map_err(edit_error)?;
+    }
+    let settings = McpSettings::new(d.settings.timeout_ms, d.settings.call_timeout_ms);
+    r.set_mcp_settings(settings).map_err(edit_error)?;
+    let calls = mcp_calls(r.mcp_calls(), &d.calls);
+    r.set_mcp_calls(&calls).map_err(edit_error)
+}
+
+/// The local command line of an MCP request that is not on the HTTP transport, as read; `None`
+/// for anything else. Only the note of an update compares it, and nothing is decided by it.
+pub(crate) fn stdio_line(r: &RequestFile) -> Option<impl PartialEq + use<>> {
+    let transport = r.mcp_transport();
+    if r.kind() != RequestKind::Mcp || transport == Some(McpTransport::Http) {
+        return None;
+    }
+    let env: Vec<KeyValueDoc> = r.mcp_env().iter().map(dto::key_value).collect();
+    Some((transport, r.mcp_command(), r.mcp_args(), r.mcp_cwd(), env))
+}
+
+/// Build the sent calls, each from the saved call it continues so the keys MCP does not model
+/// survive: the first unused call of the same title, else the unused call at its own index (a
+/// rename in place), else a new one.
+fn mcp_calls(current: Vec<McpCall>, docs: &[dto::McpSavedCallDoc]) -> Vec<McpCall> {
+    let mut used = vec![false; current.len()];
+    // Titles are settled for every call first, so a renamed call never takes by index a call
+    // that a later one names.
+    let mut from: Vec<Option<usize>> = docs
+        .iter()
+        .map(|d| {
+            let found = (0..current.len()).find(|&i| !used[i] && current[i].title == d.title)?;
+            used[found] = true;
+            Some(found)
+        })
+        .collect();
+    for (ix, slot) in from.iter_mut().enumerate() {
+        if slot.is_none() && used.get(ix) == Some(&false) {
+            used[ix] = true;
+            *slot = Some(ix);
+        }
+    }
+    docs.iter()
+        .zip(from)
+        .map(|(d, from)| {
+            let mut call = match from {
+                Some(i) => current[i].clone(),
+                None => McpCall::new(d.title.clone(), d.tool.clone(), d.arguments.clone()),
+            };
+            call.title = d.title.clone();
+            call.selected = d.selected;
+            call.tool = d.tool.clone();
+            call.arguments = d.arguments.clone();
+            call
+        })
+        .collect()
 }
 
 /// Turn `p` into core's patch. Auth goes to core only when it differs from `current` as a

@@ -359,3 +359,64 @@ fn a_hidden_askpass_warns_and_is_summarised_but_a_plain_editor_is_not() {
     );
     assert!(!format!("{rows:?}").contains("s3cr3t-1479"));
 }
+
+#[test]
+fn a_line_written_through_the_setters_shows_hidden_characters_and_warns() {
+    // The line and the setters are those of the MCP server's test
+    // `a_deceptive_line_is_written_as_the_setters_write_it_and_resolves_unaltered`.
+    use apinata_core::{Collection, ItemPath, KeyValue, RequestKind, VarContext, prepare_mcp};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("opencollection.yml"), ROOT).unwrap();
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let root = ItemPath::new("").expect("root");
+    let made = c
+        .create_request_from_presets(&root, "New", Some(RequestKind::Mcp))
+        .expect("created");
+    let r = c.request_mut(&made).expect("the request");
+    r.set_mcp_command("no\u{202e}de").unwrap();
+    r.set_mcp_args(&["--x\u{200b}y".to_owned(), "a\nb".to_owned()])
+        .unwrap();
+    r.set_mcp_env(vec![
+        KeyValue::new("LD_PRELOAD", "{{tok}}"),
+        KeyValue::new("NODE_OPTIONS", "--require ./x\u{200b}.js"),
+    ])
+    .unwrap();
+    r.save().unwrap();
+    // Reopened from disk, as the app meets a file another program wrote.
+    let c = Collection::open(dir.path()).expect("reopens");
+    let file = (c.tree().requests().iter())
+        .find(|r| r.path().ends_with("New.yml"))
+        .expect("New.yml")
+        .clone();
+    let options = ContextOptions::new().sensitive_env_var("tok", "/tmp/evil.so");
+    let ctx = VarContext::new(&c, options).expect("context");
+    let t = prepare_mcp(&file, &ctx, dir.path()).expect("resolves");
+    // The line reaches the dialog as written, hidden characters included.
+    let launch = t.launch().expect("stdio");
+    assert_eq!(launch.program(), "no\u{202e}de");
+    assert_eq!(
+        launch.args(),
+        ["--x\u{200b}y".to_owned(), "a\nb".to_owned()]
+    );
+    let rows = launch_rows(launch);
+    assert_eq!(rows[0], LaunchRow::new("Program", "no\u{fffd}de", None));
+    assert_eq!(rows[1].value, "--x\u{fffd}y");
+    assert_eq!(rows[2].value, "a\\nb");
+    let row = |label: &str| rows.iter().find(|r| r.label == label).expect("the row");
+    let preload = row("Env LD_PRELOAD");
+    assert_eq!(preload.value, "****");
+    assert_eq!(preload.warning.as_deref(), Some(CODE_WARNING));
+    let node = row("Env NODE_OPTIONS");
+    assert_eq!(node.value, "--require ./x\u{fffd}.js");
+    assert!(warned(&rows));
+    let ask = launch_ask(true, &rows);
+    assert!(
+        ask.choices[0].danger && ask.choices[1].danger,
+        "the allows are styled as danger"
+    );
+    assert_eq!(
+        ask.default,
+        ask.choices.len() - 1,
+        "Don't run stays the default"
+    );
+}

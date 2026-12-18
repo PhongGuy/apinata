@@ -22,7 +22,7 @@ pub(crate) struct CreateRequestArgs {
     /// The HTTP method, for http and graphql only; GET for http and POST for graphql when absent.
     pub method: Option<String>,
     /// The URL; the collection's preset URL when absent, else empty. On http and graphql its
-    /// query becomes params.
+    /// query becomes params. Refused with kind `mcp`.
     pub url: Option<String>,
 }
 
@@ -40,6 +40,8 @@ pub(crate) enum KindDoc {
     Socketio,
     /// A gRPC request.
     Grpc,
+    /// An MCP request, created as a local command with no URL.
+    Mcp,
 }
 
 /// `create_folder`'s arguments.
@@ -133,6 +135,7 @@ pub(crate) fn create_request(
             KindDoc::Websocket => RequestKind::Websocket,
             KindDoc::Socketio => RequestKind::SocketIo,
             KindDoc::Grpc => RequestKind::Grpc,
+            KindDoc::Mcp => RequestKind::Mcp,
         });
     }
     if let Some(method) = &a.method {

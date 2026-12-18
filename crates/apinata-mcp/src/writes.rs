@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use apinata_core::{Collection, EnvError, ItemError, ItemPath, SaveError, item_ops};
 
-use crate::apply::{ConfigPatch, RequestPatch, apply_request, folder_patch};
+use crate::apply::{ConfigPatch, RequestPatch, apply_request, folder_patch, stdio_line};
 use crate::dto::{self, ConfigDoc, RequestDoc};
 use crate::reads;
 
@@ -126,9 +126,17 @@ pub(crate) fn update_request(
             .request_mut(&path)
             .ok_or_else(|| Failure::refused(format!("no request at {}", patch.path)))?;
         let file = r.path().to_owned();
+        let line = stdio_line(r);
         apply_request(r, patch).map_err(|m| Failure::at(&file, format!("{}: {m}", patch.path)))?;
         r.save().map_err(Failure::save)?;
-        dto::request_doc(r).map_err(Failure::refused)
+        let mut doc = dto::request_doc(r).map_err(Failure::refused)?;
+        // A written or changed command line is the user's to approve in the app; say so, so
+        // the caller does not keep trying to have it run here.
+        let after = stdio_line(r);
+        if after.is_some() && after != line {
+            doc.notes.push(dto::STDIO_NOTE.to_owned());
+        }
+        Ok(doc)
     })
 }
 

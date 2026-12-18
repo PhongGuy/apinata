@@ -36,6 +36,11 @@ pub enum ItemError {
         /// The kind the request would have had.
         kind: RequestKind,
     },
+    /// A URL was given for an MCP request, which starts as a local command; nothing was created.
+    #[error(
+        "MCP requests are created without a URL; leave `url` out, then set the transport and the URL"
+    )]
+    McpUrl,
     /// An item of a type this version only carries through cannot be renamed.
     #[error("`{path}` is a {kind} item; it cannot be renamed yet, so move or delete it instead")]
     Opaque {
@@ -294,9 +299,9 @@ pub fn parse_path(raw: &str) -> Result<ItemPath, ItemError> {
 }
 
 /// Create a request named `name` in folder `parent` (`""` for the root) from the presets,
-/// then set `new`'s method and URL through the setters. A bad method, or any method for a
-/// session kind, is refused before any file exists; once the file exists, a failed save is
-/// `NotSet` and leaves no draft behind.
+/// then set `new`'s method and URL through the setters. A bad method, any method for a
+/// session kind, or a URL for an MCP request is refused before any file exists; once the
+/// file exists, a failed save is `NotSet` and leaves no draft behind.
 pub fn create_request(
     c: &mut Collection,
     parent: &str,
@@ -321,6 +326,11 @@ fn create_request_with(
     let kind = new.kind.unwrap_or_else(|| c.file().presets().kind());
     if method.is_some() && kind.is_session() {
         return Err(ItemError::SessionMethod { kind });
+    }
+    // An MCP request is made as a local command, so a URL has nowhere to go until its
+    // transport is changed; refusing here keeps the file from existing half set.
+    if new.url.is_some() && kind == RequestKind::Mcp {
+        return Err(ItemError::McpUrl);
     }
     let created = c.create_request_from_presets(&parent, name, new.kind)?;
     if method.is_some() || new.url.is_some() {
