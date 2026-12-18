@@ -23,7 +23,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Json;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ContentBlock, GetPromptRequestParams,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams,
     GetPromptResponse, Implementation, ListPromptsResult, ListResourcesResult,
     PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
     ReadResourceResponse, ReadResourceResult, ResourceContents, ServerCapabilities, ServerConfig,
@@ -69,6 +69,7 @@ use crate::import_collection::{
 use crate::imports::{self, ImportRequestArgs, ImportedRequestResult};
 use crate::items::{self, ItemList, ListItemsArgs};
 use crate::load::{self, LoadArgs, LoadResult};
+use crate::markers;
 use crate::mcp_call::{self, McpCallArgs, McpCallDoc};
 use crate::mock::{self, MockHits, MockHitsArgs, MockStartArgs, MockStarted, MockStopped};
 use crate::oauth2::{self, OAuth2TokenArgs, OAuth2TokenDoc, TokenAction};
@@ -674,7 +675,11 @@ const INSTRUCTIONS: &str = "Apinata serves one API collection of YAML request fi
     with update_request, and send with send_request or run_folder. Sending to a host that is \
     not local, running a script, and starting a capture with capture_start need the user's \
     approval in the Apinata app; a refusal says so, and the call can be retried once \
-    approved. A JavaScript assertion is reported skipped until the user approves it in the app.";
+    approved. A JavaScript assertion is reported skipped until the user approves it in the app. \
+    A value shown as `<secret>`, `<redacted>` or `[redacted]` was masked and is not the real \
+    value: an entry \
+    sent back to an update tool exactly as read keeps what is stored, and a marker anywhere \
+    else in text to be written is refused, so give such a value as a `{{variable}}`.";
 
 #[tool_router]
 impl ApinataServer {
@@ -1215,7 +1220,8 @@ impl ApinataServer {
     #[tool(
         description = "Read one request file of any kind: method, URL, params, \
                        headers, body, auth, variables, assertions, settings, docs, tags and \
-                       seq. Values are as written, variables unresolved. `query_mismatch` is \
+                       seq. Values are as written, variables unresolved, except that a secret \
+                       value the session knows shows as `<secret>`. `query_mismatch` is \
                        present when the URL's query and the enabled query params disagree, \
                        naming the params; the URL's query is what a send uses. `examples` \
                        lists the saved response examples (name, description, status), when \
@@ -2146,7 +2152,11 @@ impl ApinataServer {
     #[tool(
         description = "Update one request file of any kind. Send `path` and only the \
                        sections to replace, each in read_request's shape; absent sections stay \
-                       as they are. A graphql request takes only a graphql body (a `none` body is \
+                       as they are. A value read masked (`<secret>`) and sent back as read \
+                       keeps what the file holds, also when its entry moved in a list or \
+                       changed another field; a `<secret>`, `<redacted>` or `[redacted]` \
+                       marker in a new or changed value is refused and nothing is written, so give that value \
+                       as a `{{variable}}`. A graphql request takes only a graphql body (a `none` body is \
                        refused): clear it with an empty `query`. A WebSocket, Socket.IO, gRPC \
                        or MCP request takes its own section (`websocket`, `socketio`, `grpc` \
                        or `mcp`), sent whole; another kind's section is refused, and so are a \
@@ -2166,8 +2176,9 @@ impl ApinataServer {
         &self,
         Parameters(patch): Parameters<RequestPatch>,
     ) -> Result<Json<RequestDoc>, String> {
+        let seen = self.seen();
         self.with_collection_write(move |collection| {
-            writes::update_request(collection, &patch).map(Json)
+            writes::update_request(collection, &patch, &seen).map(Json)
         })
         .await
     }
@@ -2176,15 +2187,17 @@ impl ApinataServer {
         description = "Update the headers, auth, variables or docs a folder shares with its \
                        requests. Send `path` (empty for the collection itself) and only the \
                        sections to replace, each in read_folder's shape; absent sections stay \
-                       as they are. Returns the folder's sections as saved.",
+                       as they are. Masked values are kept or refused as update_request does. \
+                       Returns the folder's sections as saved.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn update_folder(
         &self,
         Parameters(patch): Parameters<ConfigPatch>,
     ) -> Result<Json<ConfigDoc>, String> {
+        let seen = self.seen();
         self.with_collection_write(move |collection| {
-            writes::update_folder(collection, &patch).map(Json)
+            writes::update_folder(collection, &patch, &seen).map(Json)
         })
         .await
     }
@@ -2235,7 +2248,9 @@ impl ApinataServer {
     #[tool(
         description = "Import a collection or API description (Postman, OpenAPI or Swagger, \
                        Insomnia, Thunder Client, Hoppscotch, HAR) from `url` (http or https) or from `text`; \
-                       give exactly one. Its requests and folders are added to this collection \
+                       give exactly one. A `text` holding a mask marker (`<secret>`, \
+                       `<redacted>` or `[redacted]`) is refused, so a masked export is not \
+                       imported back. Its requests and folders are added to this collection \
                        as a new folder named after the imported collection, inside `into` \
                        (default `imports`, relative to the root, no `..`, no symlinks). \
                        The imported root's docs, headers, variables, auth and scripts go on \
@@ -3359,15 +3374,18 @@ impl ApinataServer {
                        phase leaves the plain edits saved and the error lists the variables \
                        still plain. `extends` names the environment this one inherits from, \
                        or null to clear it; extending itself, a missing environment or a \
-                       cycle is refused. Returns the environment without secret values.",
+                       cycle is refused. A value sent back as read_environment masked it \
+                       (`<secret>`) keeps the stored value; a mask marker in a new or changed \
+                       name or value is refused. Returns the environment without secret \
+                       values.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn update_environment(
         &self,
         Parameters(args): Parameters<UpdateEnvArgs>,
     ) -> Result<Json<EnvironmentDoc>, String> {
-        let store = Arc::clone(&self.store);
-        self.with_collection_write(move |c| envs::update(c, &args, store.as_ref()).map(Json))
+        let (store, seen) = (Arc::clone(&self.store), self.seen());
+        self.with_collection_write(move |c| envs::update(c, &args, store.as_ref(), &seen).map(Json))
             .await
     }
 
@@ -3441,8 +3459,8 @@ impl ApinataServer {
         &self,
         Parameters(args): Parameters<UpdateEnvArgs>,
     ) -> Result<Json<EnvironmentDoc>, String> {
-        let store = Arc::clone(&self.store);
-        self.with_globals(move |g| envs::update(g, &args, store.as_ref()).map(Json))
+        let (store, seen) = (Arc::clone(&self.store), self.seen());
+        self.with_globals(move |g| envs::update(g, &args, store.as_ref(), &seen).map(Json))
             .await
     }
 }
@@ -3615,6 +3633,11 @@ impl ServerHandler for ApinataServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // A mask marker in text a tool would store is refused here, before the tool runs.
+        if let Some(message) = markers::refused(&request.name, request.arguments.as_ref()) {
+            let refusal = CallToolResult::error(vec![ContentBlock::text(message)]);
+            return Ok(CallToolResponse::Complete(refusal));
+        }
         // A tool that writes collection files may have changed the listing, even when it then
         // failed, so it is compared with what the client last saw.
         let read_only = self
@@ -3803,6 +3826,71 @@ mod tests {
             "list these in NO_FILE_WRITES or WRITES_FILES: {unsorted:?}"
         );
         for listed in NO_FILE_WRITES.iter().chain(WRITES_FILES) {
+            assert!(
+                tools.iter().any(|t| t.name == *listed),
+                "{listed} is not a tool"
+            );
+        }
+    }
+
+    /// A new tool that is not read-only must choose how it treats a mask marker in its
+    /// arguments: refuse it in the text it stores, restore it, or store no caller text.
+    #[test]
+    fn every_writing_tool_is_listed_for_the_marker_policy() {
+        // These send, remove, move or copy, or write only to git; none stores text the caller
+        // typed in a file or in session state.
+        const STORES_NOTHING_TYPED: &[&str] = &[
+            "send_request",
+            "run_folder",
+            "run_load",
+            "mock_start",
+            "mock_stop",
+            "capture_start",
+            "capture_stop",
+            "clear_cookies",
+            "delete_cookie",
+            "oauth2_token",
+            "graphql_schema",
+            "ws_exchange",
+            "grpc_call",
+            "grpc_methods",
+            "mcp_call",
+            "clear_runtime_variables",
+            "delete_environment",
+            "delete_example",
+            "delete_item",
+            "duplicate_environment",
+            "duplicate_global_environment",
+            "git_commit",
+            "git_pull",
+            "git_push",
+            "git_switch_branch",
+            "graphql_format",
+            "move_item",
+            "restore_item",
+            "restore_pruned",
+            "scrub_example_userinfo",
+        ];
+        let dir = collection();
+        let server = open_server(McpOptions::new(dir.path())).expect("opens");
+        let tools = server.tool_router.list_all();
+        let guarded: Vec<&str> = (markers::STORES_NEW_TEXT.iter().map(|(name, _)| *name))
+            .chain(markers::RESTORES.iter().copied())
+            .collect();
+        let mut unsorted = Vec::new();
+        for tool in &tools {
+            let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true);
+            let name = tool.name.as_ref();
+            let listed = guarded.contains(&name) || STORES_NOTHING_TYPED.contains(&name);
+            if !read_only && !listed {
+                unsorted.push(name.to_owned());
+            }
+        }
+        assert!(
+            unsorted.is_empty(),
+            "list these in markers.rs or as storing nothing typed: {unsorted:?}"
+        );
+        for listed in guarded.iter().chain(STORES_NOTHING_TYPED) {
             assert!(
                 tools.iter().any(|t| t.name == *listed),
                 "{listed} is not a tool"
