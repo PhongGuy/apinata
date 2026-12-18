@@ -3260,7 +3260,6 @@ impl Shell {
         let viewport = window.viewport_size().width;
         // With no user collection open the collection-only menu entries have nothing to act on.
         let scratch_only = self.workspace.read(cx).user_collections().is_empty();
-        let session = self.session_active(cx);
         // Below this width even the selects' minimum overflows the bar, so they give way too.
         let cramped = viewport < style::resolve(style::TITLE_BAR_CRAMPED_BELOW, window);
         let narrow = viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window);
@@ -3344,9 +3343,7 @@ impl Shell {
                                     Rc::clone(&self.stand_in),
                                     Rc::clone(&self.app_menu_open),
                                     scratch_only,
-                                    self.branch.is_some(),
                                     self.updates_configured(cx),
-                                    !session,
                                     &self.hinted_recents(cx),
                                     cx,
                                 ),

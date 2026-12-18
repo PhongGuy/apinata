@@ -26,13 +26,9 @@ fn keys(cx: &mut TestAppContext, h: &SidebarHarness, keys: &str) {
 }
 
 fn labels(cx: &mut TestAppContext, h: &SidebarHarness) -> Vec<Option<String>> {
-    cx.update_window(h.win, |_, w, _| {
-        if w.try_find("popup-menu").is_none() {
-            return Vec::new();
-        }
-        menu_labels(w)
-    })
-    .unwrap()
+    // A folder's menu opens on New request, whose submenu shows at once, so read the top menu.
+    cx.update_window(h.win, |_, w, _| top_menu_labels(w))
+        .unwrap()
 }
 
 // The entries the row's right-click menu lists, read before the keyboard is tried.
@@ -96,12 +92,40 @@ fn down_then_enter_runs_the_second_entry(cx: &mut TestAppContext) {
     keys(cx, &h, "menu");
     keys(cx, &h, "down");
     keys(cx, &h, "enter");
+    assert!(labels(cx, &h).is_empty(), "the menu closed");
+    assert!(
+        h.root.join("users/New folder").is_dir(),
+        "the second entry, New folder, ran"
+    );
+}
+
+// The first entry of a folder's menu is the New request submenu: the key towards it enters,
+// Down steps to the second kind and Enter creates it.
+#[gpui_kit::test]
+fn the_keys_reach_a_kind_inside_the_new_request_submenu(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    select(cx, &h, "users");
+    keys(cx, &h, "menu");
+    let left = cx
+        .update_window(h.win, |_, w, _| {
+            let menu = top_menu(w).expect("the menu is open").bounds();
+            w.find("submenu").bounds().center().x < menu.center().x
+        })
+        .unwrap();
+    keys(cx, &h, if left { "left" } else { "right" });
+    keys(cx, &h, "down");
+    keys(cx, &h, "enter");
     let tabs = tab_names(cx, &h.ws);
     let [draft] = tabs.as_slice() else {
         panic!("one draft opened: {tabs:?}")
     };
+    assert_eq!(ip(draft).parent(), Some(ip("users")));
     let view = view_of(cx, &h.ws, &h.root, draft);
-    assert_eq!(view.kind, RequestKind::Graphql, "New GraphQL request ran");
+    assert_eq!(
+        view.kind,
+        RequestKind::Graphql,
+        "GraphQL, the second kind, ran"
+    );
 }
 
 #[gpui_kit::test]

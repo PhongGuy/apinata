@@ -1510,6 +1510,12 @@ pub fn choose_menu(
     })
     .unwrap();
     frame(cx, win);
+    if let Some(kind) = new_request_row(entry) {
+        click_menu(cx, win, apinata_app::app_menu::NEW_REQUEST_MENU);
+        frame(cx, win);
+        click_submenu(cx, win, kind);
+        return;
+    }
     // An export sits in the row's Export submenu; a greyed Export row opens none, so there is
     // nothing to pick.
     if entry.is_export() {
@@ -1538,6 +1544,121 @@ pub fn choose_menu(
     click_menu(cx, win, label);
 }
 
+// Whether `path` runs through a submenu opened below `menu`.
+fn in_submenu(menu: &[gpui_kit::ElementId], path: &[gpui_kit::ElementId]) -> bool {
+    let submenu = gpui_kit::ElementId::Name("submenu".into());
+    path[menu.len()..].contains(&submenu)
+}
+
+/// The open top-level popup menu, or `None` when no menu is open. Unlike `find("popup-menu")`
+/// this also works while a submenu, which is a popup menu itself, is showing.
+pub fn top_menu(w: &gpui_kit::Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
+    let id = gpui_kit::ElementId::Name("popup-menu".into());
+    gpui_kit::base::test_support::find_all(w, &[], &id)
+        .into_iter()
+        .min_by_key(|menu| menu.path().len())
+}
+
+/// Row `ix` of the open top-level popup menu, separators counted; works with a submenu showing.
+pub fn top_menu_row(
+    w: &gpui_kit::Window,
+    ix: usize,
+) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
+    let menu = top_menu(w)?;
+    let id = gpui_kit::ElementId::Integer(ix as u64);
+    gpui_kit::base::test_support::find_all(w, menu.path(), &id)
+        .into_iter()
+        .find(|row| !in_submenu(menu.path(), row.path()))
+}
+
+/// The labels of the open top-level popup menu's entries in order, `None` for each separator
+/// and empty when no menu is open; works with a submenu showing.
+pub fn top_menu_labels(w: &gpui_kit::Window) -> Vec<Option<String>> {
+    let Some(menu) = top_menu(w) else {
+        return Vec::new();
+    };
+    let all = gpui_kit::base::test_support::snapshots(w);
+    (0..64usize)
+        .map_while(|ix| top_menu_row(w, ix))
+        .map(|row| {
+            row.label().map(str::to_owned).or_else(|| {
+                // A drawn entry carries its label on an element inside the row.
+                all.iter()
+                    .filter(|e| e.path().len() > row.path().len())
+                    .filter(|e| e.path().starts_with(row.path()))
+                    .filter(|e| !in_submenu(menu.path(), e.path()))
+                    .find_map(|e| e.label().map(str::to_owned))
+            })
+        })
+        .collect()
+}
+
+/// The label of `entry`'s row inside the New request submenu; `None` for any other entry.
+pub fn new_request_row(entry: apinata_app::sidebar::menu::MenuEntry) -> Option<&'static str> {
+    use apinata_app::app_menu::{NEW_REQUEST_COMMANDS, submenu_row_label};
+    use apinata_app::sidebar::menu::MenuEntry;
+    (NEW_REQUEST_COMMANDS.iter())
+        .find(|id| MenuEntry::new_request(id) == Some(entry))
+        .map(|id| submenu_row_label(id))
+}
+
+/// Clicks the open submenu's entry labelled `label`, then lets it run.
+pub fn click_submenu(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    label: &str,
+) {
+    use gpui_kit::AppContext;
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let ix = submenu_index(w, label).unwrap_or_else(|| panic!("{label:?} is in the submenu"));
+        w.within("submenu").click(ix, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Opens the app menu and chooses the row that dispatches `action`, inside the submenu its
+/// top-level row opens when it sits in one.
+pub fn app_menu_choose(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    action: &dyn gpui_kit::Action,
+) {
+    use gpui_kit::AppContext;
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.within("title-bar").click("app-menu", cx)
+    })
+    .unwrap();
+    frame(cx, win);
+    app_menu_click(cx, win, action);
+}
+
+/// Chooses the open app menu's row that dispatches `action`, as [`app_menu_choose`] does.
+pub fn app_menu_click(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    action: &dyn gpui_kit::Action,
+) {
+    use gpui_kit::AppContext;
+    use gpui_kit::test::TestWindowExt as _;
+    let top = apinata_app::app_menu::app_menu_index(action).expect("in the app menu");
+    cx.update_window(win, |_, w, cx| w.within("popup-menu").click(top, cx))
+        .unwrap();
+    if let Some(sub) = apinata_app::app_menu::app_menu_submenu_index(action) {
+        frame(cx, win);
+        cx.update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            w.within("submenu").click(sub, cx)
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+}
+
 /// The index of the open popup menu's entry labelled `label`; separators count, so this is
 /// the index `within("popup-menu").click` takes. Panics when no entry has the label.
 pub fn menu_index(w: &mut gpui_kit::Window, label: &str) -> usize {
@@ -1564,9 +1685,14 @@ pub fn try_menu_index(w: &mut gpui_kit::Window, label: &str) -> Option<usize> {
 pub fn submenu_index(w: &mut gpui_kit::Window, label: &str) -> Option<usize> {
     use gpui_kit::test::TestWindowExt as _;
     w.try_find("submenu")?;
+    // A greyed row is drawn as an element and carries its label on the element inside.
     (0..32usize).find(|&ix| {
-        let sub = w.within("submenu");
-        sub.try_find(ix).is_some_and(|e| e.label() == Some(label))
+        let mut sub = w.within("submenu");
+        match sub.try_find(ix) {
+            None => false,
+            Some(item) if item.label() == Some(label) => true,
+            Some(_) => sub.within(ix).try_find_by_label(label).is_some(),
+        }
     })
 }
 
@@ -1578,8 +1704,12 @@ pub fn submenu_labels(w: &mut gpui_kit::Window) -> Vec<String> {
     }
     (0..32usize)
         .filter_map(|ix| {
-            let sub = w.within("submenu");
-            sub.try_find(ix).and_then(|e| e.label().map(str::to_owned))
+            let mut sub = w.within("submenu");
+            let item = sub.try_find(ix)?;
+            item.label().map(str::to_owned).or_else(|| {
+                let inner = sub.within(ix).elements();
+                inner.iter().find_map(|e| e.label().map(str::to_owned))
+            })
         })
         .collect()
 }

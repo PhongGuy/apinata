@@ -66,13 +66,14 @@ fn a_tall_window_shows_the_whole_app_menu(cx: &mut TestAppContext) {
 fn a_short_window_scrolls_the_app_menu_to_its_last_row(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    resize(cx, s.win, 500.);
+    // The regrouped menu fits 500 px whole, so only a shorter window still cuts it.
+    resize(cx, s.win, 360.);
     open_app_menu(cx, &s);
     let last = last_row(cx, s.win);
     assert!(!row_visible(cx, s.win, last), "the menu is cut");
     // The menu takes the room down to the window's margin, not the kit's half-window cap.
     let menu = menu_bounds(cx, s.win);
-    let floor = px(500. - MARGIN);
+    let floor = px(360. - MARGIN);
     assert!(
         menu.bottom() <= floor && menu.bottom() > floor - px(8.),
         "{menu:?}"
@@ -80,13 +81,18 @@ fn a_short_window_scrolls_the_app_menu_to_its_last_row(cx: &mut TestAppContext) 
     cx.simulate_keystrokes(s.win, "up");
     cx.run_until_parked();
     frame(cx, s.win);
-    assert!(row_visible(cx, s.win, last), "Up from the top reaches it");
+    // The last row is Help, whose submenu shows once it is selected, so read the top menu.
+    let shows = cx
+        .update_window(s.win, |_, w, _| top_menu_row(w, last).map(|r| r.visible()))
+        .unwrap();
+    assert_eq!(shows, Some(true), "Up from the top reaches it");
 }
 
 #[gpui_kit::test]
 fn a_short_window_scrolls_the_collection_menu_to_its_last_row(cx: &mut TestAppContext) {
     let h = open_sidebar(cx);
-    resize(cx, h.win, 400.);
+    // With the new requests folded into one row, the menu fits 400 px whole.
+    resize(cx, h.win, 300.);
     cx.update_window(h.win, |_, w, cx| w.right_click(row(""), cx))
         .unwrap();
     frame(cx, h.win);
@@ -94,10 +100,10 @@ fn a_short_window_scrolls_the_collection_menu_to_its_last_row(cx: &mut TestAppCo
     assert!(!row_visible(cx, h.win, last), "the menu is cut");
     let menu = menu_bounds(cx, h.win);
     assert!(
-        menu.top() >= px(MARGIN) && menu.bottom() <= px(400. - MARGIN),
+        menu.top() >= px(MARGIN) && menu.bottom() <= px(300. - MARGIN),
         "{menu:?}"
     );
-    assert!(menu.size.height > px(300.), "{menu:?} uses the room");
+    assert!(menu.size.height > px(200.), "{menu:?} uses the room");
     cx.simulate_keystrokes(h.win, "up");
     cx.run_until_parked();
     frame(cx, h.win);

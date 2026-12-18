@@ -13,6 +13,14 @@ fn label(id: &str) -> &'static str {
     registry().into_iter().find(|c| c.id == id).expect(id).label
 }
 
+// The label of the app menu's top-level row for command `id`.
+fn row_label(id: &str) -> &'static str {
+    match id {
+        "collection.open_recent" => apinata_app::app_menu::RECENT_MENU,
+        _ => label(id),
+    }
+}
+
 fn greyed(cx: &mut TestAppContext, s: &Started, tab: TabId) -> Vec<&'static str> {
     s.shell
         .read_with(cx, |sh, cx| sh.tab_area().read(cx).menu_disabled(tab, cx))
@@ -62,27 +70,24 @@ fn the_tab_menu_greys_out_close_choices_with_nothing_to_close(cx: &mut TestAppCo
 #[test]
 fn the_app_menu_greys_out_check_for_updates_without_an_update_source() {
     let check = label("view.check_for_updates");
-    assert!(app_menu_disabled(false, true, false, true).contains(&check));
-    assert!(!app_menu_disabled(false, true, true, true).contains(&check));
+    assert!(app_menu_disabled(false, false, true).contains(&check));
+    assert!(!app_menu_disabled(false, true, true).contains(&check));
 }
 
-// A greyed app-menu entry says on hover why it cannot be used. The test collection is in no
-// git repository and the test build has no update source.
+// A greyed app-menu entry says on hover why it cannot be used. Only the scratch pad is open,
+// and no collection was ever opened; a greyed row inside a submenu is checked with the
+// submenus.
 #[gpui_kit::test]
 fn greyed_app_menu_entries_say_why_on_hover(cx: &mut TestAppContext) {
     use apinata_app::app_menu::APP_MENU_REASON_TIP;
     use gpui_kit::AppContext as _;
     use gpui_kit::test::TestWindowExt as _;
-    let col = two_requests();
-    let s = started(cx, &col);
-    let repo = "Open a collection in a git repository";
+    let s = started_blank(cx, blank_data_dir());
+    let collection = "Open a collection to use this";
     for (id, reason) in [
-        ("collection.switch_branch", repo),
-        ("collection.show_changes", repo),
-        (
-            "view.check_for_updates",
-            "Update checks are not configured for this build",
-        ),
+        ("collection.run", collection),
+        ("collection.close", collection),
+        ("collection.open_recent", "No recent collections"),
     ] {
         cx.update_window(s.win, |_, w, cx| {
             w.within("title-bar").click("app-menu", cx)
@@ -91,7 +96,7 @@ fn greyed_app_menu_entries_say_why_on_hover(cx: &mut TestAppContext) {
         frame(cx, s.win);
         cx.update_window(s.win, |_, w, cx| {
             w.render_frame(cx);
-            w.within("popup-menu").hover(label(id), cx)
+            w.within("popup-menu").hover(row_label(id), cx)
         })
         .unwrap();
         cx.executor()
@@ -111,7 +116,7 @@ fn greyed_app_menu_entries_say_why_on_hover(cx: &mut TestAppContext) {
 }
 
 // A greyed entry's reason opens beside the menu, level with its row, so it never hides the
-// entries below. The test collection is in no git repository.
+// entries below. Only the scratch pad is open.
 #[gpui_kit::test]
 fn greyed_app_menu_tips_open_beside_the_menu(cx: &mut TestAppContext) {
     use apinata_app::app_menu::{APP_MENU_REASON_TIP, app_menu_rows};
@@ -131,9 +136,8 @@ fn greyed_app_menu_tips_open_beside_the_menu(cx: &mut TestAppContext) {
         }
         panic!("{label} is not in the menu")
     };
-    let col = two_requests();
-    let s = started(cx, &col);
-    for id in ["collection.switch_branch", "view.check_for_updates"] {
+    let s = started_blank(cx, blank_data_dir());
+    for id in ["collection.run", "collection.settings"] {
         cx.update_window(s.win, |_, w, cx| {
             w.within("title-bar").click("app-menu", cx)
         })

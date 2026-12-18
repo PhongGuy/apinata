@@ -112,6 +112,7 @@ mod actor_update;
 mod actor_variables;
 mod adaptive_split;
 mod add_to_environment;
+mod app_menu_regroup;
 mod applog_install;
 mod applog_writer;
 mod approval_prompt;

@@ -6,7 +6,7 @@ use crate::support;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use apinata_app::app_menu::{app_menu_index, app_menu_rows};
+use apinata_app::app_menu::{app_menu_index, app_menu_rows, app_menu_submenu_index};
 use apinata_app::diagnostics::{CopyDiagnosticInfo, OpenLogsFolder};
 use apinata_app::open_external::{self, FileOpener};
 use apinata_app::palette::palette_items;
@@ -14,24 +14,20 @@ use gpui_kit::{Action as _, TestAppContext};
 use support::*;
 
 #[test]
-fn both_commands_are_in_the_palette_and_the_menus_last_group() {
+fn both_commands_are_in_the_palette_and_the_menus_help_submenu() {
     let labels: Vec<&str> = palette_items().iter().map(|e| e.label).collect();
     assert!(labels.contains(&"Copy diagnostic info"), "{labels:?}");
     assert!(labels.contains(&"Open logs folder"), "{labels:?}");
     let rows = app_menu_rows();
     assert_eq!(
         rows.last().unwrap(),
-        &vec![
-            "Preferences…",
-            "Check for updates",
-            "Command palette…",
-            "Open logs folder",
-            "Copy diagnostic info",
-            "About Apinata",
-        ]
+        &vec!["Preferences…", "Command palette…", "Help"]
     );
-    assert!(app_menu_index(&CopyDiagnosticInfo).is_some());
-    assert!(app_menu_index(&OpenLogsFolder).is_some());
+    let help = rows.iter().flatten().count() + rows.len() - 2;
+    assert_eq!(app_menu_index(&OpenLogsFolder), Some(help));
+    assert_eq!(app_menu_index(&CopyDiagnosticInfo), Some(help));
+    assert_eq!(app_menu_submenu_index(&OpenLogsFolder), Some(1));
+    assert_eq!(app_menu_submenu_index(&CopyDiagnosticInfo), Some(2));
     assert_eq!(CopyDiagnosticInfo.name(), "apinata::CopyDiagnosticInfo");
 }
 

@@ -675,7 +675,7 @@ fn global_environments_from_the_picker_closed_by_its_x_return_to_the_picker(
 // these collections sit in no repository, tests have no update source, and the only recent is
 // open, so those rows are greyed.
 fn enabled_menu_row(action: &dyn gpui_kit::Action) -> usize {
-    let off = apinata_app::app_menu::app_menu_disabled(false, false, false, false);
+    let off = apinata_app::app_menu::app_menu_disabled(false, false, false);
     let items = apinata_app::app_menu::app_menu_items();
     let (label, _) = (items.iter())
         .find(|(_, a)| a.partial_eq(action))

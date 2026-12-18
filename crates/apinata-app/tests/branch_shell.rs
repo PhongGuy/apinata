@@ -453,40 +453,34 @@ fn the_show_changes_command_explains_when_there_is_no_repository(cx: &mut TestAp
     assert_eq!(toasts(cx, &p), 1);
 }
 
-// A greyed row does nothing, where the enabled command would explain itself with a notice.
+// The repository entries left the app menu for the title bar's git label. Outside a
+// repository that label is not drawn, so there is no control to press for nothing.
 #[gpui_kit::test]
-fn outside_a_repository_the_app_menu_greys_out_the_repository_entries(cx: &mut TestAppContext) {
+fn outside_a_repository_no_control_offers_the_repository_entries(cx: &mut TestAppContext) {
     let plain = collection();
     let p = started(cx, &plain);
     for action in [&SwitchBranch as &dyn gpui_kit::Action, &ShowChanges] {
-        cx.update_window(p.win, |_, w, cx| {
-            w.within("title-bar").click("app-menu", cx)
-        })
-        .unwrap();
-        frame(cx, p.win);
-        let ix = app_menu_index(action).expect("in the app menu");
-        cx.update_window(p.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-            .unwrap();
-        cx.run_until_parked();
-        frame(cx, p.win);
-        assert_eq!(toasts(cx, &p), 0, "{} does nothing", action.name());
-        cx.simulate_keystrokes(p.win, "escape");
-        frame(cx, p.win);
+        assert_eq!(app_menu_index(action), None, "{}", action.name());
     }
+    frame(cx, p.win);
+    cx.update_window(p.win, |_, w, _| {
+        let bar = w.within("title-bar");
+        for id in ["git-branch", "git-branch-chevron", "git-changes"] {
+            assert!(bar.try_find(id).is_none(), "{id} is not drawn");
+        }
+    })
+    .unwrap();
+    assert_eq!(toasts(cx, &p), 0);
 }
 
 #[gpui_kit::test]
-fn in_a_repository_the_app_menu_switches_branch(cx: &mut TestAppContext) {
+fn in_a_repository_the_chevron_switches_branch(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let (_dir, s) = app(cx, &sb, |_| {});
     cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("app-menu", cx)
+        w.within("title-bar").click("git-branch-chevron", cx)
     })
     .unwrap();
-    frame(cx, s.win);
-    let ix = app_menu_index(&SwitchBranch).expect("in the app menu");
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
     frame(cx, s.win);
     assert!(cx.update(|cx| branch_dialog::current(cx)).is_some());
 }
