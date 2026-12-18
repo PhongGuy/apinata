@@ -340,6 +340,20 @@ fn a_hidden_character_inside_a_cluster_gets_no_token(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn joiners_inside_clusters_do_not_keep_a_later_override_unmarked(cx: &mut TestAppContext) {
+    let seed: &'static str = format!("{}{RLO}", "a\u{200d}".repeat(200)).leak();
+    let (_win, state) = host(cx, seed);
+    assert_eq!(tokens(cx, &state), [(800..803, "U+202E".to_owned())]);
+}
+
+#[gpui_kit::test]
+fn an_input_carries_no_more_tokens_than_the_cap(cx: &mut TestAppContext) {
+    let seed: &'static str = "\u{200b}".repeat(hidden_tokens::MAX_TOKENS + 5).leak();
+    let (_win, state) = host(cx, seed);
+    assert_eq!(tokens(cx, &state).len(), hidden_tokens::MAX_TOKENS);
+}
+
+#[gpui_kit::test]
 fn the_inputs_own_undo_and_redo_keep_the_text_and_its_tokens(cx: &mut TestAppContext) {
     let (win, state) = host(cx, "ab");
     for text in ["\u{202e}", "cd"] {

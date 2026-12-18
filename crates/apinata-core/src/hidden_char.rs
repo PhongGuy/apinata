@@ -32,10 +32,9 @@ pub fn is_variation_selector(c: char) -> bool {
 }
 
 /// `text` as a shell may draw it outside an editable field: each [`is_hidden_char`] becomes
-/// U+FFFD, one for one, so nothing vanishes or reorders its neighbours. Line feeds, tabs and
-/// a carriage return before a line feed are kept. A zero-width joiner, non-joiner or
-/// variation selector is kept only after a kept non-ASCII character, where scripts and emoji
-/// need it. Text with nothing to mark comes back borrowed.
+/// U+FFFD, one for one. `\n`, `\t` and `\r\n` are kept, and so is a zero-width joiner,
+/// non-joiner or variation selector after a kept non-ASCII character, where scripts and
+/// emoji need it. Text with nothing to mark comes back borrowed.
 pub fn display_safe(text: &str) -> Cow<'_, str> {
     // Walk once, remembering whether the last character was kept and non-ASCII: only then
     // may a joiner or selector stay. The owned copy starts at the first character marked.
