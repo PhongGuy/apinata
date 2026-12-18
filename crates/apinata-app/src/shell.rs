@@ -3160,7 +3160,8 @@ impl Shell {
                 let lines = crate::mock_server::served_lines(&routes);
                 // The heading names the collection; with nothing saved, a how-to stands where
                 // the routes would be.
-                let heading = format!("Mocking {}", workspace.read(cx).collection_name(&root, cx));
+                let name = workspace.read(cx).collection_name(&root, cx);
+                let heading = ui::display_safe(format!("Mocking {name}"));
                 let how_to = (routes.is_empty())
                     .then(|| note("mock-served-empty", crate::mock_server::EMPTY_HOW_TO, cx));
                 v_flex()

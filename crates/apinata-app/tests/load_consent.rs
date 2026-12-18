@@ -31,6 +31,7 @@ fn the_question_names_every_host_and_defaults_to_cancel() {
     );
     assert_eq!(ask.title.as_ref(), "Send load to 2 remote hosts?");
     let detail = ask.detail.expect("detail");
+    let detail: &str = &detail;
     assert!(detail.contains("api.example.com\n"), "{detail}");
     assert!(detail.contains("auth.example.com"), "{detail}");
     assert!(

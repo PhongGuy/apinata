@@ -60,10 +60,12 @@ pub const WINNER_NOTE: &str = "When a request has several examples, a call gets 
 // The served list stays short enough to read at a glance; the rest is only counted.
 const SERVED_CAP: usize = 8;
 
-/// One line per route, "METHOD path · names", capped at eight with an "and N more" line.
+/// One line per route as it is drawn, "METHOD path · names" with hidden characters marked,
+/// capped at eight with an "and N more" line.
 pub fn served_lines(routes: &[ServedRoute]) -> Vec<String> {
     let mut lines: Vec<String> = (routes.iter().take(SERVED_CAP))
         .map(|r| format!("{} {} · {}", r.method, r.path, r.names.join(", ")))
+        .map(crate::ui::display_safe)
         .collect();
     if routes.len() > SERVED_CAP {
         lines.push(format!("and {} more", routes.len() - SERVED_CAP));
@@ -92,11 +94,12 @@ pub fn hit_time(at: &str) -> String {
 }
 
 /// One received call as "time METHOD path · example", the example being "no match" for a miss.
-/// The time is core's UTC stamp shown in local time.
+/// The time is core's UTC stamp shown in local time. The line is as drawn: a path is the
+/// caller's and a name the file's, so hidden characters are marked.
 pub fn received_line(hit: &mock::MockHit) -> String {
     let time = hit_time(&hit.at);
     let answer = hit.example.as_deref().unwrap_or("no match");
-    format!("{time} {} {} · {answer}", hit.method, hit.path)
+    crate::ui::display_safe(format!("{time} {} {} · {answer}", hit.method, hit.path))
 }
 
 /// The mock command's label in the palette and the collection menu: what choosing it does.

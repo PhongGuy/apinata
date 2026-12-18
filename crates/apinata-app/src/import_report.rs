@@ -215,6 +215,12 @@ pub fn open_report(
     cx: &mut App,
 ) {
     let scroll = ScrollHandle::new();
+    // A report quotes names and paths from the files it read, so every line is marked once.
+    let shown = crate::ui::display_safe;
+    let summary = shown(summary);
+    let groups: Vec<(Option<&'static str>, Vec<String>)> = (groups.into_iter())
+        .map(|(heading, lines)| (heading, lines.into_iter().map(shown).collect()))
+        .collect();
     crate::ui::open_dialog(window, cx, move |d, window, cx| {
         let d = crate::dialog_frame::place(d, window);
         // Note ids count across groups, so each group starts where the previous one ended.

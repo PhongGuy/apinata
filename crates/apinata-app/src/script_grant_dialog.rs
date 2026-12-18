@@ -17,7 +17,7 @@ use gpui_kit::{
 use apinata_core::{GrantReview, ModuleChange, ModuleChangeKind};
 
 use crate::approval_prompt::untrusted_text;
-use crate::confirm::{Ask, Choice};
+use crate::confirm::{Ask, Choice, Quoted};
 use crate::mcp_launch_dialog::Question;
 use crate::script_prompt::{kind_label, untrusted_lines};
 use crate::ui::{SolidRing as _, dialog_footer};
@@ -304,7 +304,6 @@ pub fn open(
 ) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
-    let ask = ask.shown();
     let question = Question::default();
     let this = question.clone();
     // Until the person reveals what a mask hides, the granting choices stay off the footer.
@@ -375,7 +374,7 @@ pub fn open(
                     let tx = tx.clone();
                     Button::new(c.id)
                         .solid_ring(cx)
-                        .label(c.label.clone())
+                        .label(c.label.shown())
                         .when(c.danger, |b| b.danger())
                         .when(!c.danger && ix == ask.default, |b| b.primary())
                         .on_click(move |_, window, cx| {
@@ -408,17 +407,17 @@ pub fn open(
                 )
             });
             dialog
-                .title(ask.title.clone())
+                .title(ask.title.shown())
                 .close_button(false)
                 .on_ok(enter)
                 .on_cancel(cancel)
                 .child(
                     v_flex()
                         .id("script-grant-dialog")
-                        .aria_label(ask.title.clone())
+                        .aria_label(ask.title.shown())
                         .test_support()
                         .gap_2()
-                        .when_some(ask.detail.clone(), |el, detail| {
+                        .when_some(ask.detail.as_ref().map(Quoted::shown), |el, detail| {
                             el.child(
                                 div()
                                     .id("script-grant-detail")

@@ -179,7 +179,8 @@ pub const GRANT_PARAGRAPH: &str = "This collection lets its scripts load package
 /// files, Run without packages and files, Never and Don't run, with Don't run the default and
 /// cancel.
 pub fn grant_question(mut ask: Ask) -> Ask {
-    let detail = ask.detail.take().unwrap_or_default();
+    let detail = ask.detail.take();
+    let detail = detail.as_deref().unwrap_or_default();
     ask.detail = Some(format!("{detail}\n\n{GRANT_PARAGRAPH}").into());
     let never = ask.choices[NEVER].label.clone();
     let choice = |id, label: &str| Choice {

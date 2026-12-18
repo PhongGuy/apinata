@@ -13,13 +13,46 @@ use gpui_kit::{
 use crate::mcp_launch_dialog::Question;
 use crate::ui::dialog_footer;
 
+/// Text a question may quote from a file, a path or a server, as it was written. It is neither
+/// an element nor shared text, so a dialog cannot draw or announce it as it stands: `shown`
+/// marks its hidden characters first. It reads as a `str` for comparing only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quoted(SharedString);
+
+impl Quoted {
+    /// The text as a dialog draws and announces it, each hidden character marked.
+    pub fn shown(&self) -> SharedString {
+        crate::ui::display_safe_shared(self.0.clone())
+    }
+}
+
+impl<T: Into<SharedString>> From<T> for Quoted {
+    fn from(text: T) -> Quoted {
+        Quoted(text.into())
+    }
+}
+
+impl std::ops::Deref for Quoted {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for Quoted {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// One answer button; `danger` paints it destructive.
 #[derive(Clone)]
 pub struct Choice {
     /// Element id of the button.
     pub id: &'static str,
     /// Text shown on the button.
-    pub label: SharedString,
+    pub label: Quoted,
     /// Paints the button destructive.
     pub danger: bool,
 }
@@ -29,29 +62,15 @@ pub struct Choice {
 #[derive(Clone)]
 pub struct Ask {
     /// The question, shown as the dialog title.
-    pub title: SharedString,
+    pub title: Quoted,
     /// Optional explanation shown under the title.
-    pub detail: Option<SharedString>,
+    pub detail: Option<Quoted>,
     /// The buttons, left to right.
     pub choices: Vec<Choice>,
     /// Index into `choices` that Enter answers.
     pub default: usize,
     /// Index into `choices` that Escape answers.
     pub cancel: usize,
-}
-
-impl Ask {
-    /// The question as a dialog draws and announces it: a title or detail may quote a name, a
-    /// path or a URL, so hidden characters are marked. Every dialog that draws an `Ask` takes
-    /// it through here.
-    pub fn shown(mut self) -> Ask {
-        self.title = crate::ui::display_safe_shared(self.title);
-        self.detail = self.detail.map(crate::ui::display_safe_shared);
-        for choice in &mut self.choices {
-            choice.label = crate::ui::display_safe_shared(choice.label.clone());
-        }
-        self
-    }
 }
 
 /// Opens the modal over `window` on the next effect cycle, so a popup menu that restores focus
@@ -69,7 +88,6 @@ pub fn ask_question(
 ) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
-    let spec = spec.shown();
     let question = Question::default();
     let this = question.clone();
     window.defer(cx, move |window, cx| {
@@ -112,7 +130,7 @@ pub fn ask_question(
                     let tx = tx.clone();
                     Button::new(c.id)
                         .solid_ring(cx)
-                        .label(c.label.clone())
+                        .label(c.label.shown())
                         .when(c.danger, |b| b.danger())
                         .when(!c.danger && ix == spec.default, |b| b.primary())
                         .on_click(move |_, window, cx| {
@@ -124,7 +142,7 @@ pub fn ask_question(
             // The last choice sits at the right edge; the footer's padding is the body gap.
             let last = buttons.pop();
             dialog
-                .title(spec.title.clone())
+                .title(spec.title.shown())
                 .close_button(false)
                 .on_ok(enter)
                 .on_cancel(key(spec.cancel))
@@ -132,9 +150,9 @@ pub fn ask_question(
                     v_flex()
                         .id("confirm-dialog")
                         // The question names the dialog for screen readers and the pilot.
-                        .aria_label(spec.title.clone())
+                        .aria_label(spec.title.shown())
                         .test_support()
-                        .when_some(spec.detail.clone(), |el, detail| {
+                        .when_some(spec.detail.as_ref().map(Quoted::shown), |el, detail| {
                             el.child(
                                 div()
                                     .id("confirm-detail")
@@ -156,8 +174,8 @@ pub fn ask_question(
 /// The delete prompt: `[Cancel, Delete]`, Delete the danger-styled default (index 1).
 pub fn delete_ask(title: impl Into<SharedString>, detail: Option<&'static str>) -> Ask {
     Ask {
-        title: title.into(),
-        detail: detail.map(SharedString::from),
+        title: Quoted::from(title),
+        detail: detail.map(Quoted::from),
         choices: vec![
             Choice {
                 id: "confirm-cancel",
@@ -196,7 +214,7 @@ pub fn extended_ask(kind: &str, name: &str, by: &[String]) -> Ask {
 /// The discard prompt: `[Cancel, Discard]`, Discard the danger-styled default (index 1).
 pub fn discard_ask(title: impl Into<SharedString>) -> Ask {
     Ask {
-        title: title.into(),
+        title: Quoted::from(title),
         detail: None,
         choices: vec![
             Choice {
@@ -223,8 +241,8 @@ pub fn save_ask(
     save: &'static str,
 ) -> Ask {
     Ask {
-        title,
-        detail,
+        title: title.into(),
+        detail: detail.map(Quoted::from),
         choices: vec![
             Choice {
                 id: "confirm-cancel",
