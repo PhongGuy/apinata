@@ -96,29 +96,40 @@ fn edit_error(e: EditError) -> String {
 /// Apply every present section of `p` to `r`, in file order: the URL before the params, so params
 /// that equal what the URL derived are left alone. Nothing is saved.
 pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(), String> {
+    // A read of a session kind still carries HTTP-shaped fields. Sent back as read they are
+    // dropped here, so an echoed read applies; any other value is refused below.
+    let session = r.kind().is_session();
+    let method = (p.method.as_ref()).filter(|m| !(session && m.as_str() == r.method()));
+    let params = (p.params.as_ref()).filter(|rows| !(session && rows.is_empty()));
+    let body = match &p.body {
+        Some(body) if session && dto::body(r.body())? == *body => None,
+        other => other.as_ref(),
+    };
+    let assertions =
+        (p.assertions.as_ref()).filter(|rows| r.kind().has_assertions() || !rows.is_empty());
     // Refuse fields the request's kind lacks before any setter runs, so a mixed edit writes nothing.
     let http_only = [
-        ("method", p.method.is_some()),
-        ("params", p.params.is_some() || p.sync_query.is_some()),
-        ("body", p.body.is_some()),
+        ("method", method.is_some()),
+        ("params", params.is_some() || p.sync_query.is_some()),
+        ("body", body.is_some()),
         ("settings", p.settings.is_some()),
     ];
     for (field, _) in http_only.iter().filter(|(_, asked)| *asked) {
         r.http_only(field).map_err(|e| e.to_string())?;
     }
-    if p.assertions.is_some() {
+    if assertions.is_some() {
         r.assertions_allowed().map_err(|e| e.to_string())?;
     }
     if let Some(name) = &p.name {
         r.set_name(name.clone());
     }
-    if let Some(method) = &p.method {
+    if let Some(method) = method {
         r.set_method(normalize_method(method).map_err(|e| e.to_string())?);
     }
     if let Some(url) = &p.url {
         r.set_url(url.clone());
     }
-    if let Some(params) = &p.params {
+    if let Some(params) = params {
         let current = r.shown_params();
         if !same(&current, params, dto::param)? {
             r.set_params(merge(
@@ -140,7 +151,7 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
                 .map_err(edit_error)?;
         }
     }
-    if let Some(body) = &p.body {
+    if let Some(body) = body {
         let current = r.body();
         if dto::body(current.clone())? != *body {
             r.set_body(body_spec(current, body)?);
@@ -158,7 +169,7 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
             r.set_vars(variables(current, vars));
         }
     }
-    if let Some(assertions) = &p.assertions {
+    if let Some(assertions) = assertions {
         let current = r.assertions();
         if !same(&current, assertions, |a| Ok(dto::assertion(a)))? {
             r.set_assertions(assertion_list(current, assertions)?);

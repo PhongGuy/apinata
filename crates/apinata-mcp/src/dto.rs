@@ -598,8 +598,8 @@ pub(crate) fn env_var(v: &EnvVariable) -> Result<EnvVarDoc, String> {
 
 /// Mirror every section of `r`; fails naming the first core variant MCP does not model.
 pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
-    // A session item keeps its query in the URL, has no HTTP settings and never runs
-    // assertions, so those HTTP-shaped sections are left out; WebSocket shows its own instead.
+    // A session item keeps its query in the URL and has no HTTP settings, so those HTTP-shaped
+    // sections are left out; assertions show for every kind that keeps them.
     let session = r.kind().is_session();
     let ws = r.kind() == RequestKind::Websocket;
     Ok(RequestDoc {
@@ -618,9 +618,9 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
         body: body(r.body())?,
         auth: auth(r.auth())?,
         vars: r.vars().iter().map(var).collect::<Result<_, _>>()?,
-        assertions: match session {
-            true => Vec::new(),
-            false => r.assertions().iter().map(assertion).collect(),
+        assertions: match r.kind().has_assertions() {
+            true => r.assertions().iter().map(assertion).collect(),
+            false => Vec::new(),
         },
         settings: match session {
             true => None,

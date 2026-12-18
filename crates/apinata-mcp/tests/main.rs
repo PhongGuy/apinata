@@ -109,6 +109,7 @@ mod send_stream;
 mod send_url_headers;
 mod serde_defaults;
 mod server_info;
+mod session_echo;
 mod socketio_guards;
 mod subscription;
 mod tree_tools;
