@@ -1,12 +1,13 @@
 //! Startup: loading the settings, keymap, session and update state files, opening the main window
 //! over them, and flushing the files on quit.
 
+use crate::ui::PushToast as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{CookieJar, SecretStore, TokenCache};
-use gpui_kit::component::{TitleBar, WindowExt};
+use gpui_kit::component::TitleBar;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels, Task, TitlebarOptions,
     WindowDecorations, WindowOptions,
@@ -292,7 +293,7 @@ pub fn start_with_trash(
             }
             window.update(cx, |_, window, cx| {
                 for note in notes {
-                    window.push_notification(crate::ui::warning_toast(note), cx);
+                    window.push_toast(crate::ui::warning_toast(note), cx);
                 }
             })?;
             Ok((window, shell))
@@ -330,7 +331,7 @@ impl LatePassword {
             Err(e) => crate::executor::password_note(&e),
         };
         let _ = self.window.update(cx, |_, window, cx| {
-            window.push_notification(crate::ui::warning_toast(warning), cx)
+            window.push_toast(crate::ui::warning_toast(warning), cx)
         });
     }
 }

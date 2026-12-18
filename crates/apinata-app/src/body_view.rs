@@ -3,6 +3,7 @@
 //! for images, and an overlay in the body's corner with the format menu, a JSONPath or XPath
 //! filter, copy and save.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -24,9 +25,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Theme, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -2105,7 +2104,7 @@ impl BodyView {
             _ => return,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        window.push_notification(ui::info_toast(self.copy_message()), cx);
+        window.push_toast(ui::info_toast(self.copy_message()), cx);
     }
 
     /// The node menu's entries for the caret at byte `offset` of the editor's text; empty
@@ -2153,7 +2152,7 @@ impl BodyView {
             } else {
                 "No path for this value"
             };
-            window.push_notification(ui::info_toast(why), cx);
+            window.push_toast(ui::info_toast(why), cx);
         }
     }
 
@@ -2165,7 +2164,7 @@ impl BodyView {
         if let Some(entry) = entries.iter().find(|e| e.variable.is_some()) {
             self.activate_node(entry, window, cx);
         } else if self.node_offered() && self.shown == Shown::Editor {
-            window.push_notification(ui::info_toast("No JSON value at the caret"), cx);
+            window.push_toast(ui::info_toast("No JSON value at the caret"), cx);
         }
     }
 
@@ -2178,7 +2177,7 @@ impl BodyView {
         if let Some(entry) = entries.iter().find(|e| e.label == ASSERT_VALUE) {
             self.activate_node(entry, window, cx);
         } else if self.node_offered() && self.shown == Shown::Editor && self.assert_offered {
-            window.push_notification(ui::info_toast("This value cannot be asserted"), cx);
+            window.push_toast(ui::info_toast("This value cannot be asserted"), cx);
         }
     }
 
@@ -2195,7 +2194,7 @@ impl BodyView {
                 let url = url.to_owned();
                 cx.emit(OpenUrl(url));
             }
-            None => window.push_notification(ui::info_toast(NO_URL), cx),
+            None => window.push_toast(ui::info_toast(NO_URL), cx),
         }
     }
 
@@ -2562,8 +2561,7 @@ impl BodyView {
                 }
                 Err(e) => crate::ui::error_toast(format!("Could not save the response body: {e}")),
             };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
     }
@@ -2686,7 +2684,7 @@ impl BodyView {
         let started = model.update(cx, |m, cx| m.start(&root, result.path.clone(), path, cx));
         // A start that fails at once never runs, so it is reported here.
         if let (false, DownloadState::Failed(msg)) = (started, model.read(cx).state().clone()) {
-            window.push_notification(download_failed(&msg), cx);
+            window.push_toast(download_failed(&msg), cx);
         }
     }
 
@@ -2714,7 +2712,7 @@ impl BodyView {
         if ended {
             let path = hook.path.clone().unwrap_or_default();
             match state {
-                DownloadState::Done { status, bytes } => window.push_notification(
+                DownloadState::Done { status, bytes } => window.push_toast(
                     ui::info_toast(format!(
                         "Saved {} ({status}) to {}",
                         format_size(bytes),
@@ -2722,7 +2720,7 @@ impl BodyView {
                     )),
                     cx,
                 ),
-                DownloadState::Failed(msg) => window.push_notification(download_failed(&msg), cx),
+                DownloadState::Failed(msg) => window.push_toast(download_failed(&msg), cx),
                 _ => {}
             }
         }
@@ -2844,8 +2842,7 @@ impl BodyView {
                     None => return,
                 },
             };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
     }

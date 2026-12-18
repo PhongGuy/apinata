@@ -1,12 +1,12 @@
 //! Convert to GraphQL and Convert to HTTP: the collection actor rewrites a saved request as the
 //! other kind, and a toast reports it with an Undo that puts the file back as it was.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use apinata_core::{ConversionPreview, ItemPath, KindConversion, RequestKind};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
@@ -47,10 +47,8 @@ pub fn convert(
             let preview = match answer.recv().await {
                 Ok(Ok(preview)) => preview,
                 Ok(Err(message)) => {
-                    cx.update(|window, cx| {
-                        window.push_notification(crate::ui::error_toast(message), cx)
-                    })
-                    .ok();
+                    cx.update(|window, cx| window.push_toast(crate::ui::error_toast(message), cx))
+                        .ok();
                     return;
                 }
                 Err(_) => return,
@@ -135,7 +133,7 @@ fn run(
                     Ok(done) => converted(workspace, root, item, done),
                     Err(message) => crate::ui::error_toast(message),
                 };
-                window.push_notification(toast, cx);
+                window.push_toast(toast, cx);
             })
             .ok();
         })
@@ -206,10 +204,8 @@ fn undo(
     window
         .spawn(cx, async move |cx| {
             if let Ok(Err(message)) = answer.recv().await {
-                cx.update(|window, cx| {
-                    window.push_notification(crate::ui::error_toast(message), cx)
-                })
-                .ok();
+                cx.update(|window, cx| window.push_toast(crate::ui::error_toast(message), cx))
+                    .ok();
             }
         })
         .detach();

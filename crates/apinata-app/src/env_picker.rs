@@ -1,6 +1,7 @@
 //! The title bar's environment picker: one menu that chooses the current collection's
 //! environment and the global environment independently, and imports environment files.
 
+use crate::ui::PushToast as _;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable as _, Hsla,
@@ -449,7 +450,7 @@ impl EnvPicker {
                     let (variables, secrets) = text_counts;
                     let text = imported_text(&merged.environments, variables, secrets);
                     let toast = imported_toast(this.workspace.clone(), root, &merged, text);
-                    window.push_notification(toast, cx);
+                    window.push_toast(toast, cx);
                 }
                 if let Some(message) = error {
                     failed(message, window, cx);

@@ -1,9 +1,9 @@
 //! Percent-encode and Percent-decode of the focused text field's selection, from the palette
 //! and the field's right-click menu.
 
+use crate::ui::PushToast as _;
 use apinata_core::{percent_decode, percent_encode, widen_to_placeholders};
 use gpui_kit::base::input::InputContextMenuCapabilities;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{
     Copy, Cut, GoToDefinition, InputState, Paste, SelectAll, ToggleCodeActions,
 };
@@ -182,6 +182,6 @@ fn apply(codec: Codec, window: &mut Window, cx: &mut App) {
             s.set_selected_range(range.start..end, cx);
         }),
         Ok(_) => {}
-        Err(message) => window.push_notification(ui::kind_toast(ToastKind::Error, message), cx),
+        Err(message) => window.push_toast(ui::kind_toast(ToastKind::Error, message), cx),
     }
 }

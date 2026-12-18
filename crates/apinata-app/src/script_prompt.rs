@@ -1,6 +1,7 @@
 //! The script approval prompt: a modal listing the script texts an agent asked to run, each
 //! as it is on disk now with secrets masked, for the human to approve or leave unapproved.
 
+use crate::ui::PushToast as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -136,7 +137,7 @@ pub fn open(
                     let note = answer(&shell, &approvals, &prompt, approve, cx);
                     window.close_dialog(cx);
                     if let Some(note) = note {
-                        window.push_notification(note, cx);
+                        window.push_toast(note, cx);
                     }
                 })
         };

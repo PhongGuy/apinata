@@ -2,6 +2,7 @@
 //! and collection scripts, with the hits grouped under their file. Opening a hit opens its
 //! request or settings tab and shows the section that holds the match.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
 use std::ops::Range;
@@ -351,7 +352,7 @@ impl SearchForm {
                     Err(text) => (vec![text], true),
                 };
                 for (ix, note) in notes.into_iter().enumerate() {
-                    window.push_notification(replace_toast(ix, note, failed), cx);
+                    window.push_toast(replace_toast(ix, note, failed), cx);
                 }
                 form.run(cx);
             })

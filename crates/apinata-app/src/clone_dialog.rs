@@ -2,6 +2,7 @@
 //! The form rules live in `clone_form`, the git work in `clone_job`.
 
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -376,7 +377,7 @@ impl CloneView {
                 self.workspace.update(cx, |w, cx| w.open_revealed(root, cx))
             }
             Opened::NoCollection(root) => {
-                window.push_notification(ui::info_toast(clone_form::no_collection_text(&root)), cx)
+                window.push_toast(ui::info_toast(clone_form::no_collection_text(&root)), cx)
             }
         }
     }

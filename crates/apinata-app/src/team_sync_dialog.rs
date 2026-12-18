@@ -3,6 +3,7 @@
 //! secret a pulled rename left behind. It keeps no state of its own; it renders the workspace's
 //! live status and redraws whenever the workspace notifies.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
@@ -46,7 +47,7 @@ pub(crate) fn settle(
     cx: &mut App,
 ) {
     if let Err(e) = workspace.update(cx, |w, cx| w.settle_clash(root, rel, answer, cx)) {
-        window.push_notification(
+        window.push_toast(
             crate::ui::error_toast(format!("Could not settle {rel}: {e}")),
             cx,
         );
@@ -152,7 +153,7 @@ impl SyncView {
             Ok(bytes) => lossy(bytes),
             Err(e) => {
                 let note = format!("Could not read your saved side of {rel}: {e}");
-                return window.push_notification(crate::ui::error_toast(note), cx);
+                return window.push_toast(crate::ui::error_toast(note), cx);
             }
         };
         let (workspace, root) = (self.workspace.clone(), self.root.clone());

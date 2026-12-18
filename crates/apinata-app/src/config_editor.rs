@@ -2,12 +2,12 @@
 //! vars, script, tests and docs, plus the collection's AI access hosts, network settings and
 //! script trust.
 
+use crate::ui::PushToast as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apinata_core::{AuthSpec, ItemPath, KeyValue, PostResponseVar, ScriptPhase, Variable};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::text::TextView;
@@ -730,7 +730,7 @@ impl ConfigEditor {
     /// valid one instead.
     pub fn warn_unsaved(&self, window: &mut Window, cx: &mut App) {
         for warning in self.unsaved(cx) {
-            window.push_notification(crate::ui::warning_toast(warning), cx);
+            window.push_toast(crate::ui::warning_toast(warning), cx);
         }
     }
 

@@ -2,13 +2,13 @@
 //! curl command on the clipboard, asking first when it would carry secret values. The plan and
 //! resolve steps are shared with the Generate Code dialog.
 
+use crate::ui::PushToast as _;
 use std::path::Path;
 
 use apinata_core::{
     AuthorizeOptions, CancelHandle, ItemPath, NamedSecret, RequestFile, ResolveError,
     ResolvedRequest, Target, VarContext, derived_secrets, known_secrets,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncWindowContext, ClipboardItem, Entity, Window};
 
 use crate::command::Command;
@@ -205,10 +205,10 @@ async fn confirm_secrets(
 
 fn copy(text: String, window: &mut Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    window.push_notification(ui::info_toast("Copied as curl"), cx);
+    window.push_toast(ui::info_toast("Copied as curl"), cx);
 }
 
 fn fail(message: String, window: &mut Window, cx: &mut App) {
     let note = crate::ui::error_toast(format!("Could not copy as curl: {message}"));
-    window.push_notification(note, cx);
+    window.push_toast(note, cx);
 }

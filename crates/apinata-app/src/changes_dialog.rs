@@ -1,6 +1,7 @@
 //! The Changes dialog: a collection's changed files beside the selected file's changed sections
 //! and line diff, read off the UI thread.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -135,7 +136,10 @@ fn offer_undo(
                 .spawn(cx, async move |cx| {
                     if let GitWriteDone::Failed(text) = task.await {
                         cx.update(|window, cx| {
-                            window.push_notification(format!("Undo failed: {text}"), cx)
+                            window.push_toast(
+                                crate::ui::info_toast(format!("Undo failed: {text}")),
+                                cx,
+                            )
                         })
                         .ok();
                     }

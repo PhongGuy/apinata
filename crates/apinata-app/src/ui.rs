@@ -1981,6 +1981,19 @@ pub fn info_toast(message: impl Into<SharedString>) -> Notification {
     Notification::new().message(display_safe_shared(message))
 }
 
+/// Shows a toast built by one of the helpers here. The kit's own push also takes bare text and
+/// turns it into a toast unmarked, so the app pushes through this, which takes only a built one.
+pub trait PushToast {
+    /// Shows `toast` in this window.
+    fn push_toast(&mut self, toast: Notification, cx: &mut App);
+}
+
+impl PushToast for Window {
+    fn push_toast(&mut self, toast: Notification, cx: &mut App) {
+        gpui_kit::component::WindowExt::push_notification(self, toast, cx);
+    }
+}
+
 /// A warning toast saying `message`: part of the work was done, or something needs a look.
 pub fn warning_toast(message: impl Into<SharedString>) -> Notification {
     Notification::warning(display_safe_shared(message))

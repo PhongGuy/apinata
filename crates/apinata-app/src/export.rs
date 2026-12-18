@@ -3,6 +3,7 @@
 //! One environment exports the same way, as a Postman environment; every environment of a
 //! collection or of the global set goes to a chosen folder, one file each.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
@@ -206,7 +207,7 @@ fn show_exported(path: &Path, notes: Vec<ExportNote>, window: &mut Window, cx: &
     last.count += 1;
     last.report = report.clone();
     let key = gpui_kit::ElementId::from(last.count as usize);
-    window.push_notification(
+    window.push_toast(
         exported_toast(
             path,
             exported_message(path, &notes),
@@ -271,7 +272,7 @@ fn exported_toast(
                 this.update(cx, |n, cx| n.dismiss(window, cx));
                 if !crate::open_external::open_path(&folder, cx) {
                     let failure = crate::ui::error_toast("Could not open the file manager");
-                    window.push_notification(failure, cx);
+                    window.push_toast(failure, cx);
                 }
             });
         gpui_kit::component::h_flex()
@@ -363,7 +364,7 @@ pub fn export_collection(
                 Err(e) => {
                     let note =
                         crate::ui::error_toast(format!("Could not export the collection: {e}"));
-                    window.push_notification(note, cx);
+                    window.push_toast(note, cx);
                 }
             })
             .ok();
@@ -404,8 +405,7 @@ pub fn export_environment(root: &Path, name: &str, dirty: bool, window: &mut Win
                 Ok(path) => ui::info_toast(environment_exported_message(&path, dirty)),
                 Err(e) => crate::ui::error_toast(format!("Could not export the environment: {e}")),
             };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
 }
@@ -431,7 +431,7 @@ pub fn export_environments(
     cx: &mut App,
 ) {
     if available == 0 {
-        window.push_notification(
+        window.push_toast(
             crate::ui::error_toast("There are no environments to export"),
             cx,
         );
@@ -475,8 +475,7 @@ pub fn export_environments(
                 }
                 Err(e) => crate::ui::error_toast(format!("Could not export the environments: {e}")),
             };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
 }

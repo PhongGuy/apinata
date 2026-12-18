@@ -11,6 +11,7 @@ pub mod terms;
 
 use crate::mock_server::MockState;
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -1341,7 +1342,7 @@ impl Sidebar {
         let hover = self.hover.take();
         cx.notify();
         if dragged.root != target.root {
-            window.push_notification(ui::info_toast(CROSS_COLLECTION_DROP), cx);
+            window.push_toast(ui::info_toast(CROSS_COLLECTION_DROP), cx);
             return;
         }
         let Some((id, zone)) = hover else {
@@ -1518,7 +1519,7 @@ impl Sidebar {
                             };
                             self.discard_fresh(r, cx);
                             let message = format!("{error}, so {outcome}.");
-                            window.push_notification(crate::ui::error_toast(message), cx);
+                            window.push_toast(crate::ui::error_toast(message), cx);
                         }
                         None => self.commit_rename(r, true, cx),
                     }
@@ -1641,7 +1642,7 @@ impl Sidebar {
                     let key = (root.clone(), generation, notice.command);
                     if let Some(PendingRow { rename, notice }) = self.pending.remove(&key) {
                         if let Some(notice) = notice {
-                            window.push_notification(ui::info_toast(notice), cx);
+                            window.push_toast(ui::info_toast(notice), cx);
                         }
                         if let Some(parent) = path.parent() {
                             self.expanded
@@ -1918,14 +1919,14 @@ impl Sidebar {
                     return;
                 };
                 if let Err(message) = crate::terminal::open_in(&dir, cx) {
-                    window.push_notification(crate::ui::error_toast(message), cx);
+                    window.push_toast(crate::ui::error_toast(message), cx);
                 }
             }
             MenuEntry::OpenWithSystemApp => {
                 let file = menu::entry_path(&root, &path);
                 if !crate::open_external::open_path(&file, cx) {
                     let message = "No app opened this file. Try Show in file manager instead.";
-                    window.push_notification(crate::ui::error_toast(message), cx);
+                    window.push_toast(crate::ui::error_toast(message), cx);
                 }
             }
             MenuEntry::CopyPath => {
@@ -2056,16 +2057,16 @@ impl Sidebar {
             .partition(Batch::is_finished);
         self.batches = open;
         for notice in done.iter().filter_map(Batch::unsaved_notice) {
-            window.push_notification(ui::info_toast(notice), cx);
+            window.push_toast(ui::info_toast(notice), cx);
         }
         for notice in done.iter().filter_map(Batch::restored_message) {
-            window.push_notification(ui::info_toast(notice), cx);
+            window.push_toast(ui::info_toast(notice), cx);
         }
         for batch in &done {
             self.note_restored(batch);
         }
         for (kind, summary) in done.iter().filter_map(Batch::summary) {
-            window.push_notification(ui::kind_toast(kind, summary), cx);
+            window.push_toast(ui::kind_toast(kind, summary), cx);
         }
         for batch in done.iter().filter(|b| !b.tickets().is_empty()) {
             let (root, generation) = (batch.root().to_path_buf(), batch.generation());
@@ -4446,7 +4447,7 @@ pub(crate) fn show_unsupported(kind: Unsupported, window: &mut Window, cx: &mut 
                 .aria_label(notice)
                 .into_any_element()
         });
-    window.push_notification(note, cx);
+    window.push_toast(note, cx);
 }
 
 /// The left part of a folder, request or opaque row. Folders lead with a chevron and their

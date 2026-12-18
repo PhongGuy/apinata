@@ -1,10 +1,10 @@
 //! Copy, cut and paste of sidebar items. The clipboard lives in the app; the system clipboard
 //! only gets the items' file paths as text.
 
+use crate::ui::PushToast as _;
 use std::path::{Path, PathBuf};
 
 use apinata_core::{DropTarget, ItemPath, PasteSource, TreeError};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{ClipboardItem, Context, Window};
 
 use super::batch::{Batch, Verb};
@@ -214,7 +214,7 @@ impl Sidebar {
         if let Some(message) = clip.refusal(root, &folder) {
             // The same refusal core gives a copy, so a cut says it too instead of failing
             // one move at a time.
-            window.push_notification(crate::ui::error_toast(message), cx);
+            window.push_toast(crate::ui::error_toast(message), cx);
             return;
         }
         if clip.mode == ClipMode::Cut && clip.root == root {
@@ -358,7 +358,7 @@ impl Sidebar {
                 ToastKind::Warning
             };
             let text = format!("Could not paste: {}", failed.join(", "));
-            window.push_notification(ui::kind_toast(kind, text), cx);
+            window.push_toast(ui::kind_toast(kind, text), cx);
         }
         if let Some((id, _)) = sent.last() {
             let row = super::PendingRow {

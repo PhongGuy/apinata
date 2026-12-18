@@ -1,7 +1,7 @@
 //! Copy value and Copy path for the JSON node under a right-click in the response body.
 
+use crate::ui::PushToast as _;
 use apinata_core::Assertion;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Copy, SelectAll};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{SharedString, actions};
@@ -218,7 +218,7 @@ impl NodeCopy {
     /// Writes the text to the clipboard and confirms with a toast.
     pub fn write(&self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(self.text.clone()));
-        window.push_notification(crate::ui::info_toast(self.toast), cx);
+        window.push_toast(crate::ui::info_toast(self.toast), cx);
     }
 }
 

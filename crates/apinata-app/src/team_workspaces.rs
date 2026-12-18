@@ -4,6 +4,7 @@
 //! can create a seeded workspace there and sees whether the server has a newer release, and
 //! each server has its own sign out.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -275,7 +276,7 @@ pub fn open(
     let accounts = match TeamStore::load(&file) {
         Ok(store) => store.accounts().to_vec(),
         Err(e) => {
-            window.push_notification(ui::kind_toast(ui::ToastKind::Error, error_text(&e)), cx);
+            window.push_toast(ui::kind_toast(ui::ToastKind::Error, error_text(&e)), cx);
             return None;
         }
     };
@@ -673,7 +674,7 @@ impl WorkspacesView {
         window.close_dialog(cx);
         if let Opened::NoCollection(root) = clone_form::classify(&root) {
             let text = clone_form::no_collection_text(&root);
-            return window.push_notification(ui::info_toast(text), cx);
+            return window.push_toast(ui::info_toast(text), cx);
         }
         // The open's first snapshot resumes the bound folder, which starts its loop.
         self.workspace.update(cx, |w, cx| w.open_revealed(root, cx));
@@ -871,7 +872,7 @@ impl WorkspacesView {
                     Ok(()) => {
                         this.sections.remove(index);
                         let text = format!("Signed out of {server}.");
-                        window.push_notification(ui::info_toast(text), cx);
+                        window.push_toast(ui::info_toast(text), cx);
                         cx.notify();
                     }
                     Err(e) => this.set_error(index, Some(error_text(&e)), cx),

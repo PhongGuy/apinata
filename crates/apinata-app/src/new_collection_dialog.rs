@@ -2,6 +2,7 @@
 //! repository too when the box is ticked and the location may hold a new one.
 
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
@@ -241,7 +242,7 @@ impl NewCollectionView {
                     window.close_dialog(cx);
                     this.workspace.update(cx, |w, cx| w.open_revealed(root, cx));
                     if let Some(reason) = failed {
-                        window.push_notification(
+                        window.push_toast(
                             crate::ui::error_toast(crate::git_init::not_created_text(&reason)),
                             cx,
                         );

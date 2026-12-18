@@ -1,12 +1,12 @@
 //! "Export as HAR": ask where to save, then write one sent request and its response as a
 //! HAR 1.2 file off the UI thread, with the request's secrets already replaced.
 
+use crate::ui::PushToast as _;
 use std::future::Future;
 use std::time::SystemTime;
 
 use apinata_core::export::{HarExchange, har, sent_exchange};
 use apinata_core::{NamedSecret, Response};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Window};
 
 use crate::export::write_export;
@@ -42,8 +42,7 @@ pub fn save_sent(
                 ),
             };
             let note = crate::ui::error_toast(failure);
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
 }
@@ -88,8 +87,7 @@ pub fn save(exchange: HarExchange, window: &mut Window, cx: &mut App) {
                 Ok(path) => ui::info_toast(format!("Exported to {}", path.display())),
                 Err(e) => crate::ui::error_toast(format!("Could not export the HAR: {e}")),
             };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
 }
