@@ -14,9 +14,9 @@ use gpui_kit::component::input::{EditorState, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ContentMask, ElementId, Entity, Focusable, MouseMoveEvent, Pixels,
-    SharedString, StyleRefinement, TestSupportExt, WeakEntity, Window, anchored, canvas, deferred,
-    div, fill,
+    AnyElement, App, Bounds, ContentMask, ElementId, Entity, Focusable, IntoElement,
+    MouseMoveEvent, Pixels, SharedString, StyleRefinement, TestSupportExt, WeakEntity, Window,
+    anchored, canvas, deferred, div, fill,
 };
 
 use crate::header_complete::Hint;

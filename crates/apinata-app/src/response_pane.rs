@@ -35,9 +35,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, ClipboardItem, Div, ElementId, Entity, FocusHandle, Focusable,
-    FontFeatures, FontWeight, Global, Hsla, Pixels, Rems, ScrollHandle, ScrollStrategy,
-    SharedString, Subscription, Svg, Task, TestSupportExt, UniformListScrollHandle, WeakEntity,
-    Window, canvas, div, relative, rems, svg, uniform_list,
+    FontFeatures, FontWeight, Global, Hsla, IntoElement, Pixels, Rems, ScrollHandle,
+    ScrollStrategy, SharedString, Subscription, Svg, Task, TestSupportExt, UniformListScrollHandle,
+    WeakEntity, Window, canvas, div, relative, rems, svg, uniform_list,
 };
 
 use crate::app::AppState;
