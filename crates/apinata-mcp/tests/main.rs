@@ -29,6 +29,7 @@ mod body_filter;
 mod capture_tools;
 mod check;
 mod cookies;
+mod create_session_kinds;
 mod default_env;
 mod derived_credentials;
 mod empty_url;

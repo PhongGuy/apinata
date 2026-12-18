@@ -284,3 +284,30 @@ fn an_unknown_or_ambiguous_example_name_changes_nothing() {
         EXAMPLES
     );
 }
+
+#[test]
+fn a_method_for_a_session_kind_is_refused_before_any_file_exists() {
+    use apinata_core::RequestKind;
+    let dir = TempDir::new().expect("tempdir");
+    fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
+    let mut c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let kinds = [
+        RequestKind::Websocket,
+        RequestKind::SocketIo,
+        RequestKind::Grpc,
+        RequestKind::Mcp,
+    ];
+    for kind in kinds {
+        let new = NewRequest::new().kind(kind).method("POST");
+        let err = item_ops::create_request(&mut c, "", "S", &new).unwrap_err();
+        assert!(
+            matches!(err, ItemError::SessionMethod { kind: k } if k == kind),
+            "{err}"
+        );
+        assert!(err.to_string().contains("no HTTP method"), "{err}");
+        assert!(!dir.path().join("S.yml").exists(), "{kind:?}");
+    }
+    let new = NewRequest::new().kind(RequestKind::Grpc).url("127.0.0.1:9");
+    item_ops::create_request(&mut c, "", "S", &new).expect("created");
+    assert!(dir.path().join("S.yml").is_file());
+}

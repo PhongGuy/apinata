@@ -2176,10 +2176,13 @@ impl ApinataServer {
     }
     #[tool(
         description = "Create a request named `name` in the folder `parent` (empty for the \
-                       root), of `kind` `http` or `graphql` (default: the collection's \
-                       request-type preset, else http): a GET, or a POST for graphql. The \
-                       URL is `url`, else the collection's preset URL, else empty. The file \
-                       name follows the name. Returns its path.",
+                       root), of `kind` `http`, `graphql`, `websocket`, `socketio` or `grpc` \
+                       (default: the collection's request-type preset, else http). `method` \
+                       is for http and graphql only (a GET, or a POST for graphql, when \
+                       absent) and is refused with another kind. The URL is `url`, else the \
+                       collection's preset URL, else empty. The file name follows the name. \
+                       Returns its path; fill a WebSocket, Socket.IO or gRPC request's own \
+                       section with update_request.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_request(

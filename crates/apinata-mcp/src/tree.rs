@@ -19,7 +19,7 @@ pub(crate) struct CreateRequestArgs {
     pub name: String,
     /// The request's kind; the collection's request-type preset when absent, else `http`.
     pub kind: Option<KindDoc>,
-    /// The HTTP method; GET for http and POST for graphql when absent.
+    /// The HTTP method, for http and graphql only; GET for http and POST for graphql when absent.
     pub method: Option<String>,
     /// The URL; the collection's preset URL when absent, else empty. Its query becomes params.
     pub url: Option<String>,
@@ -33,6 +33,12 @@ pub(crate) enum KindDoc {
     Http,
     /// A GraphQL request, sent as a JSON POST.
     Graphql,
+    /// A WebSocket request.
+    Websocket,
+    /// A Socket.IO request.
+    Socketio,
+    /// A gRPC request.
+    Grpc,
 }
 
 /// `create_folder`'s arguments.
@@ -123,6 +129,9 @@ pub(crate) fn create_request(
         new = new.kind(match kind {
             KindDoc::Graphql => RequestKind::Graphql,
             KindDoc::Http => RequestKind::Http,
+            KindDoc::Websocket => RequestKind::Websocket,
+            KindDoc::Socketio => RequestKind::SocketIo,
+            KindDoc::Grpc => RequestKind::Grpc,
         });
     }
     if let Some(method) = &a.method {
