@@ -3,6 +3,7 @@
 //! all of them. Each change is saved in the background; nothing is editable until the saved
 //! jar has loaded.
 
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::ui::SolidRing as _;
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
@@ -161,6 +162,8 @@ struct CookieForm {
     opened: FormState,
     // Enter in any field saves, as the Save button does.
     _enter: Vec<Subscription>,
+    // Keeps each field's hidden characters drawn as tokens.
+    _hidden: [Subscription; 5],
 }
 
 // The form's fields, flags and SameSite, compared to tell an edit from a glance.
@@ -343,6 +346,8 @@ impl CookieJarView {
                 })
             })
             .collect();
+        let hidden =
+            [&domain, &path, &name, &value, &expires].map(|field| hidden_tokens::watch(field, cx));
         let mut form = CookieForm {
             opened: Default::default(),
             domain,
@@ -357,6 +362,7 @@ impl CookieJarView {
             field_errors: Vec::new(),
             loose_errors: Vec::new(),
             _enter: enter,
+            _hidden: hidden,
             editing,
         };
         form.opened = form.state(cx);
@@ -936,6 +942,7 @@ impl CookieJarView {
                 .map(|(_, m)| SharedString::from(m.clone()));
             let control = ui::invalid_input(
                 ui::lock_input(Input::new(input), input, lock, window, cx)
+                    .hidden_tokens()
                     .id(id)
                     .w_full()
                     .bg(ui::field_fill(lock, cx)),

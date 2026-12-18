@@ -17,6 +17,7 @@ use gpui_kit::{
 use std::cell::Cell;
 
 use crate::command::Edit;
+use crate::hidden_tokens;
 use crate::kv_grid::{
     self, ActionShow, KvColumn, Reloaded, action_slot, check_slot, kv_head, kv_row,
 };
@@ -340,6 +341,8 @@ struct Row {
     // delete) counts as focus in the row.
     within: FocusHandle,
     _subs: [Subscription; 3],
+    // Keeps each cell's hidden characters drawn as tokens.
+    _hidden: [Subscription; 2],
 }
 
 impl Row {
@@ -587,6 +590,14 @@ impl AssertionsSection {
             .map(|row| &row.expression)
     }
 
+    /// The value input of row `ix`, or of the empty row at `rows.len()`.
+    pub fn value_input(&self, ix: usize) -> Option<&Entity<InputState>> {
+        self.rows
+            .get(ix)
+            .or((ix == self.rows.len()).then_some(&self.blank))
+            .map(|row| &row.value)
+    }
+
     // Each handler finds its row by entity rather than by index, which a delete could stale.
     // Input from the empty row first makes it a real row, keeping its entities and focus.
     fn new_row(
@@ -643,6 +654,7 @@ impl AssertionsSection {
                 },
             ),
         ];
+        let hidden = [&expression, &value].map(|input| hidden_tokens::watch(input, cx));
         Row {
             expression,
             value,
@@ -654,6 +666,7 @@ impl AssertionsSection {
             remove: cx.focus_handle(),
             within: cx.focus_handle(),
             _subs: subs,
+            _hidden: hidden,
         }
     }
 

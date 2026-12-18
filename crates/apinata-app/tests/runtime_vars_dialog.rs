@@ -786,3 +786,24 @@ fn an_empty_dialog_explains_runtime_variables_above_its_empty_note(cx: &mut Test
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_runtime_value_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let vars = RuntimeVars::new();
+    vars.set_text("k", text);
+    let (win, view) = dialog(cx, &vars, &EnvOverlay::new(), &[]);
+    let field = view
+        .read_with(cx, |v, _| v.captured_input(0).cloned())
+        .expect("the row's field");
+    assert_eq!(hidden_tokens(cx, &field), rlo_token());
+    assert_eq!(field.read_with(cx, |i, _| i.value().to_string()), text);
+    assert_eq!(captured(&vars), [pair("k", text)]);
+    // The Add row's name and value are watched as they are typed.
+    for id in ["runtime-vars-add-name", "runtime-vars-add-value"] {
+        replace_input(cx, win, None, id, text);
+    }
+    let (name, value) = view.read_with(cx, |v, _| v.add_inputs());
+    assert_eq!(hidden_tokens(cx, &name), rlo_token());
+    assert_eq!(hidden_tokens(cx, &value), rlo_token());
+}

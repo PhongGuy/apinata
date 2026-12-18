@@ -1259,3 +1259,19 @@ fn opening_the_form_clears_the_deleted_slot(cx: &mut TestAppContext) {
     click(cx, win, "jar-form-cancel");
     assert!(!present(cx, win, "jar-deleted"));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_typed_into_the_cookie_form_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let (win, _exec, view) = dialog(cx, true);
+    click(cx, win, "jar-add");
+    replace_input(cx, win, None, "jar-form-name", text);
+    replace_input(cx, win, None, "jar-form-value", text);
+    for field in [CookieField::Name, CookieField::Value] {
+        let input = view
+            .read_with(cx, |v, _| v.form_input(field))
+            .expect("the form is open");
+        assert_eq!(hidden_tokens(cx, &input), rlo_token(), "{field:?}");
+        assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), text);
+    }
+}

@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 /// Whether `c` is a control, bidi, invisible or filler character that a shell must make
 /// visible before showing untrusted text: `char::is_control`, U+00AD, U+034F, U+061C,
 /// U+115F, U+1160, U+200B-U+200F, U+2028-U+202E, U+2060-U+206F, U+3164, U+FEFF, U+FFA0
@@ -61,9 +63,23 @@ pub fn display_safe(text: &str) -> Cow<'_, str> {
     shown.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
+/// The hidden characters of `text` that stand alone, each with its byte offset: every
+/// [`is_hidden_char`] that is a whole grapheme by itself, except `\t`, `\n` and `\r`. A
+/// joiner or non-joiner bound into a cluster (an emoji sequence, Persian) is never yielded,
+/// and neither is a variation selector.
+pub fn standalone_hidden(text: &str) -> impl Iterator<Item = (usize, char)> {
+    // A cluster of exactly one character is that character standing alone; `\r\n` is one
+    // cluster of two, so it drops out with every joined sequence.
+    text.grapheme_indices(true).filter_map(|(at, cluster)| {
+        let mut chars = cluster.chars();
+        let c = chars.next().filter(|_| chars.next().is_none())?;
+        (is_hidden_char(c) && !matches!(c, '\t' | '\n' | '\r')).then_some((at, c))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::display_safe;
+    use super::{display_safe, standalone_hidden};
     use std::borrow::Cow;
 
     fn borrowed(text: &str) -> bool {
@@ -130,5 +146,54 @@ mod tests {
     fn clean_text_comes_back_borrowed() {
         assert!(borrowed("node server.js --port 8080"));
         assert!(borrowed(""));
+    }
+
+    fn alone(text: &str) -> Vec<(usize, char)> {
+        standalone_hidden(text).collect()
+    }
+
+    #[test]
+    fn a_standalone_override_is_found_at_its_byte_offset() {
+        assert_eq!(alone("a\u{202e}b"), [(1, '\u{202e}')]);
+        assert_eq!(
+            alone("\u{e9}\u{200b}x\u{feff}"),
+            [(2, '\u{200b}'), (6, '\u{feff}')]
+        );
+    }
+
+    #[test]
+    fn a_family_emoji_has_no_standalone_hidden_character() {
+        assert_eq!(alone("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"), []);
+    }
+
+    #[test]
+    fn persian_with_a_zero_width_non_joiner_has_none() {
+        assert_eq!(
+            alone("\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}"),
+            []
+        );
+    }
+
+    #[test]
+    fn a_variation_selector_is_never_standalone() {
+        assert_eq!(alone("\u{2764}\u{fe0f}"), []);
+        assert_eq!(alone("1\u{fe0f}"), []);
+    }
+
+    #[test]
+    fn a_control_is_found_but_not_a_tab_or_a_line_break() {
+        assert_eq!(alone("a\u{1b}[31m"), [(1, '\u{1b}')]);
+        assert_eq!(alone("a\tb\nc\r\nd\re"), []);
+    }
+
+    #[test]
+    fn a_joiner_bound_to_the_letter_before_it_is_not_standalone() {
+        assert_eq!(alone("c\u{200d}url\u{202e}"), [(7, '\u{202e}')]);
+    }
+
+    #[test]
+    fn clean_text_has_no_standalone_hidden_character() {
+        assert_eq!(alone("node server.js"), []);
+        assert_eq!(alone(""), []);
     }
 }

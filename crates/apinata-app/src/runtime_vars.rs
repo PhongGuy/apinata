@@ -5,6 +5,7 @@
 //! the text `{{name}}` interpolates to; a masked row's field stays empty until revealed.
 
 use crate::env_table::{ACTION_SLOT_WIDTH, SECRET_HIDDEN};
+use crate::hidden_tokens;
 use crate::kv_grid;
 use crate::style;
 use crate::ui;
@@ -86,6 +87,8 @@ struct Field {
     // The text this view last put in the field; a field that differs holds the person's edit.
     synced: String,
     _sub: Subscription,
+    // Keeps the field's hidden characters drawn as tokens.
+    _hidden: Subscription,
 }
 
 /// The one rule for which runtime values are hidden, shared by the editable dialog and the
@@ -195,6 +198,8 @@ impl RuntimeVarsView {
                 },
             )
         });
+        let mut subs = Vec::from(subs);
+        subs.extend([&add_name, &add_value].map(|input| hidden_tokens::watch(input, cx)));
         let vars_for_masking = vars.clone();
         RuntimeVarsView {
             vars,
@@ -206,7 +211,7 @@ impl RuntimeVarsView {
             resync: BTreeSet::new(),
             add_name,
             add_value,
-            _add_subs: subs.into(),
+            _add_subs: subs,
         }
     }
 
@@ -224,6 +229,11 @@ impl RuntimeVarsView {
         self.fields
             .get(&(Kind::Captured, 0, name))
             .map(|f| &f.input)
+    }
+
+    /// The Add row's name and value inputs.
+    pub fn add_inputs(&self) -> (Entity<InputState>, Entity<InputState>) {
+        (self.add_name.clone(), self.add_value.clone())
     }
 
     // Every stored row: captured first, then the overlay's, each with its masking.
@@ -463,11 +473,13 @@ impl RuntimeVarsView {
                             }
                         },
                     );
+                    let hidden = hidden_tokens::watch(&input, cx);
                     slot.insert(Field {
                         input,
                         holder,
                         synced: text.clone(),
                         _sub: sub,
+                        _hidden: hidden,
                     })
                 }
             };

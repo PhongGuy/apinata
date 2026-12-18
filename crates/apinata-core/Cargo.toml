@@ -21,6 +21,8 @@ uppsala.workspace = true
 ryu-js.workspace = true
 hdrhistogram.workspace = true
 regress.workspace = true
+# Grapheme clusters, to tell a hidden character standing alone from one inside a sequence.
+unicode-segmentation.workspace = true
 markdown.workspace = true
 notify-debouncer-full.workspace = true
 thiserror.workspace = true

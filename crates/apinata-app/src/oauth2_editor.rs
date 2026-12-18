@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::auth_section::{SecretPlace, checked_field, secret_field};
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::kv_table::set_text;
 use crate::network_secrets::{env_name, is_template};
 use crate::scroll_follow::{FocusFollow, Followed};
@@ -256,6 +257,8 @@ struct ParamRow {
     stage: Choice,
     placement: Choice,
     _subs: [Subscription; 4],
+    // Keeps the name and value's hidden characters drawn as tokens.
+    _hidden: [Subscription; 2],
 }
 
 /// Edits an OAuth 2.0 auth. The loaded spec is the base every edit rebuilds on, so values
@@ -732,12 +735,14 @@ impl OAuth2Editor {
                 },
             ),
         ];
+        let hidden = [&name, &value].map(|input| hidden_tokens::watch(input, cx));
         ParamRow {
             name,
             value,
             stage,
             placement,
             _subs: subs,
+            _hidden: hidden,
         }
     }
 
@@ -1246,6 +1251,7 @@ impl OAuth2Editor {
                 let cell = |state: &Entity<InputState>, id: &'static str| {
                     ui::padded_input(
                         Input::new(state)
+                            .hidden_tokens()
                             .id((id, ix))
                             .flex_1()
                             .min_w(style::SHORT_INPUT_WIDTH)

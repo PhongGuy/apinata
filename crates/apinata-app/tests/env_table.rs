@@ -1776,3 +1776,65 @@ fn held_typing_is_declared_typing_the_table_has_not_released(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(!unsaved.read_with(cx, |t, cx| t.holds_typing(cx)));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_name_or_a_value_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let (_win, host, table) = host(
+        cx,
+        vec![EnvRow {
+            name: text.into(),
+            value: text.into(),
+            enabled: true,
+            secret: false,
+            source: Some(0),
+            unsaved: false,
+        }],
+    );
+    let (name, value) = table.read_with(cx, |t, _| {
+        (
+            t.name_input(0).cloned().expect("row"),
+            t.value_input(0).cloned().expect("row"),
+        )
+    });
+    assert_eq!(hidden_tokens(cx, &name), rlo_token());
+    assert_eq!(hidden_tokens(cx, &value), rlo_token());
+    assert_eq!(value_of(cx, &table, 0), (false, text.to_owned()));
+    let rows = table.read_with(cx, |t, cx| t.rows(cx));
+    assert_eq!(
+        (rows[0].name.as_str(), rows[0].value.as_str()),
+        (text, text)
+    );
+    assert!(
+        events(cx, &host).is_empty(),
+        "marking a cell is not an edit"
+    );
+}
+
+#[gpui_kit::test]
+fn a_secret_value_takes_a_token_only_while_it_is_shown(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let (win, _host, table) = host(cx, rows());
+    let value = table
+        .read_with(cx, |t, _| t.value_input(1).cloned())
+        .expect("the secret row");
+    // Typed while masked, the override is held but not marked.
+    cx.update_window(win, |_, w, cx| {
+        value.update(cx, |i, cx| i.set_value(text, w, cx));
+    })
+    .unwrap();
+    assert_eq!(value_of(cx, &table, 1), (true, text.to_owned()));
+    assert_eq!(hidden_tokens(cx, &value), []);
+    cx.update_window(win, |_, w, cx| {
+        table.update(cx, |t, cx| t.show_secret("token", Some(text.into()), w, cx));
+    })
+    .unwrap();
+    assert_eq!(value_of(cx, &table, 1), (false, text.to_owned()));
+    assert_eq!(hidden_tokens(cx, &value), rlo_token());
+    cx.update_window(win, |_, w, cx| {
+        table.update(cx, |t, cx| t.hide_secret("token", w, cx));
+    })
+    .unwrap();
+    assert_eq!(value_of(cx, &table, 1), (true, String::new()));
+    assert_eq!(hidden_tokens(cx, &value), []);
+}
