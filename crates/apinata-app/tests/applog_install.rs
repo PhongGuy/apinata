@@ -72,7 +72,14 @@ fn learned_secrets_are_masked_in_later_text() {
 fn only_allow_listed_targets_are_kept() {
     for kept in [
         "gpui::window",
-        "gpui_linux::wayland",
+        "gpui::text_system",
+        "gpui_platform_linux::linux::wayland::client",
+        "gpui_platform_macos::window",
+        "gpui_platform_apple::text_system",
+        "gpui_platform_windows::platform",
+        "gpui_renderer_wgpu::wgpu_renderer",
+        "gpui_renderer_wgpu::cosmic_text_system",
+        "gpui_renderer_d3d11::directx_renderer",
         "wgpu_hal::vulkan",
         "naga",
         "apinata_core::capture",
@@ -85,6 +92,9 @@ fn only_allow_listed_targets_are_kept() {
         "reqwest::connect",
         "rustls::conn",
         "gpui_pre_reqwest",
+        "http_client",
+        "gpui_linux::wayland",
+        "gpui_wgpu::wgpu_renderer",
         "zbus::conn",
         "gpuiish",
         "",
@@ -100,6 +110,8 @@ fn targets_that_log_painted_or_response_text_are_dropped() {
         "gpui::fast::text::inner",
         "gpui_base::text::format",
         "gpui_base::text::format::markdown",
+        "gpui_base::text::format::html",
+        "gpui_base::text::node",
     ] {
         assert!(!applog::target_allowed(dropped), "{dropped}");
     }
@@ -109,6 +121,7 @@ fn targets_that_log_painted_or_response_text_are_dropped() {
         "gpui::fast::textual",
         "gpui_base::text",
         "gpui_base::text::formatter",
+        "gpui_base::text::nodes",
     ] {
         assert!(applog::target_allowed(kept), "{kept}");
     }
