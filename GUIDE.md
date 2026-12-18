@@ -2515,8 +2515,8 @@ never written back as values. `update_request`, `update_folder` and the environm
 tools keep the stored value of an entry sent back exactly as it was read, also when the
 entry moved in its list or only another of its fields changed. A marker in a new or changed
 value is refused and nothing is written, and so is one in the text of any other tool that
-stores what it is given (a name, a URL, a replacement, a cookie, a runtime variable or a
-hand-written example): give the value as a `{{variable}}` instead. A marker a file already
+stores what it is given (a name, a URL, a replacement, a cookie, a runtime variable, a
+hand-written example or the text of an import): give the value as a `{{variable}}` instead. A marker a file already
 holds stays as it is, and `replace` can still search for one.
 
 These are all the tools the server offers.

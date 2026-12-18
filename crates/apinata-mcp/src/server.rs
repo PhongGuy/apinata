@@ -2248,7 +2248,9 @@ impl ApinataServer {
     #[tool(
         description = "Import a collection or API description (Postman, OpenAPI or Swagger, \
                        Insomnia, Thunder Client, Hoppscotch, HAR) from `url` (http or https) or from `text`; \
-                       give exactly one. Its requests and folders are added to this collection \
+                       give exactly one. A `text` holding a mask marker (`<secret>`, \
+                       `<redacted>` or `[redacted]`) is refused, so a masked export is not \
+                       imported back. Its requests and folders are added to this collection \
                        as a new folder named after the imported collection, inside `into` \
                        (default `imports`, relative to the root, no `..`, no symlinks). \
                        The imported root's docs, headers, variables, auth and scripts go on \

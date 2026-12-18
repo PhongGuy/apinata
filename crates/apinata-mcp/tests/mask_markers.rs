@@ -18,6 +18,9 @@ fn keyed() -> String {
 /// A request whose file already holds both markers as plain text.
 const MARKED: &str = "info:\n  name: marked\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:9/marked\"\n  headers:\n    - name: X-Note\n      value: \"<secret>\"\n    - name: X-Other\n      value: \"was <redacted> once\"\n";
 
+/// A Postman collection as a masked export would read: a header value is a marker.
+const POSTMAN: &str = r#"{"info":{"name":"p","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[{"name":"r","request":{"method":"GET","url":"http://127.0.0.1:9/a","header":[{"key":"X-Key","value":"<secret>"}]}}]}"#;
+
 async fn start(extra: &[(&str, &str)]) -> TestServer {
     let keyed = keyed();
     let folder = format!(
@@ -397,6 +400,14 @@ async fn tools_that_write_new_text_refuse_a_marker() {
             json!({"text": "{}", "into": "<secret>"}),
         ),
         ("capture_import", json!({"name": "<secret>"})),
+        (
+            "import_collection",
+            json!({"text": "{}", "name": "<secret>"}),
+        ),
+        (
+            "import_collection",
+            json!({"format": "postman", "text": POSTMAN}),
+        ),
     ];
     for (tool, args) in calls {
         refused(&server, tool, args).await;

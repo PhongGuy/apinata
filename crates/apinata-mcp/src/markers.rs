@@ -24,7 +24,7 @@ pub(crate) const STORES_NEW_TEXT: &[(&str, &[&str])] = &[
     ("clone_folder", &["name"]),
     ("rename_item", &["name"]),
     ("import_request", &["name", "text"]),
-    ("import_collection", &["into"]),
+    ("import_collection", &["into", "name", "text"]),
     ("capture_import", &["into", "name"]),
     ("replace", &["replacement"]),
     ("save_example", &["name", "description"]),
@@ -204,15 +204,21 @@ fn same_entry(sent: &Value, held: &Value) -> bool {
     })
 }
 
-/// Restore each masked entry of a list from the stored entry it reads as: the one at its own
-/// place when that fits, else the only fit among the rest, so an entry may move or change
-/// its other fields. Two fits that hold different values are refused, as is no fit.
+/// Restore each masked entry of a list from the stored entry it reads as, so an entry may
+/// move or change its other fields. Fits that hold different values are told apart by place
+/// only when the list is the stored one entry for entry; otherwise they are refused, as is
+/// no fit.
 fn restore_entries(
     items: &mut [Value],
     stored: &[Value],
     seen: &Redactor,
     at: &str,
 ) -> Result<(), String> {
+    let aligned = items.len() == stored.len()
+        && items
+            .iter()
+            .zip(stored)
+            .all(|(item, held)| same_entry(item, held));
     for (i, item) in items.iter_mut().enumerate() {
         if !any_marker(item) {
             continue;
@@ -223,16 +229,11 @@ fn restore_entries(
             (same_entry(item, held) && restore(&mut attempt, Some(held), seen, &at).is_ok())
                 .then_some(attempt)
         };
-        let found = match stored.get(i).and_then(&fit) {
-            Some(own) => Some(own),
-            None => {
-                let mut fits = stored.iter().filter_map(&fit);
-                let first = fits.next();
-                match first {
-                    Some(first) if fits.all(|other| other == first) => Some(first),
-                    _ => None,
-                }
-            }
+        let mut fits = stored.iter().filter_map(&fit);
+        let found = match fits.next() {
+            Some(first) if fits.all(|other| other == first) => Some(first),
+            Some(_) if aligned => stored.get(i).and_then(&fit),
+            _ => None,
         };
         match found {
             Some(found) => *item = found,
@@ -340,6 +341,14 @@ mod tests {
             .expect("restores")
             .expect("rebuilt");
         assert_eq!(back, stored);
+        // One of the two sent alone could be either, so neither value is picked for it.
+        let one = json!({"headers": [{"name": "K", "value": "<secret>"}]});
+        let two = json!({"headers": [
+            {"name": "K", "value": "hunter-22x"},
+            {"name": "K", "value": "HUNTER-22X"},
+        ]});
+        let err = run(one, two).expect_err("refused");
+        assert!(err.contains("`headers[0].value`"), "{err}");
         let stored = json!({"args": ["x", "hunter-22x", "HUNTER-22X"]});
         let err = run(json!({"args": ["<secret>"]}), stored).expect_err("refused");
         assert!(err.contains("`args[0]`"), "{err}");
