@@ -665,6 +665,53 @@ async fn undo_after_a_delete_restores_the_request_file() {
     pilot.assert_bus_untouched();
 }
 
+/// A toast's text is a live region no registered element covers, so `tree` lists it as a
+/// Status row under the toast's Alert: it can be waited for by its text, and waited away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_toast_is_read_as_a_status_row() {
+    let collection = fixture();
+    let pilot = Pilot::start().await;
+    launch_on(&pilot, &collection).await;
+    pilot
+        .ok("click", json!({ "target": { "id": ["0:health.yml"] } }))
+        .await;
+    pilot.ok("key", json!({ "keys": "delete" })).await;
+    let text = "Deleted \"health\"";
+    let status = json!({ "role": "Status", "name": text });
+    pilot.ok("wait", json!({ "target": status })).await;
+
+    let tree = pilot.ok("tree", json!({})).await;
+    let nodes = tree["nodes"].as_array().unwrap();
+    let rows: Vec<&Value> = (nodes.iter())
+        .filter(|n| n["role"] == json!("Status"))
+        .collect();
+    let [row] = rows[..] else {
+        panic!("expected one Status row: {rows:?}")
+    };
+    println!("status row: {row}");
+    assert_eq!(row["name"], json!(text), "{row}");
+    assert_eq!(row["value"], json!(text), "{row}");
+    let alert = node(&tree, "notification");
+    assert_eq!(alert["role"], json!("Alert"), "{alert}");
+    let mut path = alert["path"].as_array().unwrap().clone();
+    assert_eq!(
+        path[path.len() - 2..],
+        [json!("gpui_base::toast::Toast"), json!("notification")],
+        "{alert}"
+    );
+    path.push(json!("a11y-live-1"));
+    assert_eq!(row["path"], Value::Array(path), "{row}");
+
+    pilot
+        .ok("click", json!({ "target": { "id": ["undo-delete"] } }))
+        .await;
+    pilot
+        .ok("wait", json!({ "target": status, "gone": true }))
+        .await;
+    pilot.ok("close", json!({})).await;
+    pilot.assert_bus_untouched();
+}
+
 /// A one-shot-per-connection 127.0.0.1 server: each connection reads the request, waits
 /// `delay`, then writes `reply` (nothing, if it is empty) and closes. Returns its port.
 fn mock_server(delay: std::time::Duration, reply: Vec<u8>) -> u16 {
