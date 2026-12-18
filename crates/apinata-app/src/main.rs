@@ -40,7 +40,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(apinata_app::icons::AppAssets)
         .run(move |cx| {
-            gpui_kit::init(cx);
+            apinata_app::app::init_kit(cx);
             apinata_app::theme::install(cx);
             apinata_app::tokio_bridge::init(cx);
             cx.on_window_closed(|cx, _| {

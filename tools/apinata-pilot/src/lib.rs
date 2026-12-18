@@ -25,7 +25,7 @@ impl PilotApp for Apinata {
     }
 
     fn init(&self, cx: &mut App) {
-        gpui_kit::init(cx);
+        apinata_app::app::init_kit(cx);
         apinata_app::theme::install(cx);
         apinata_app::tokio_bridge::init(cx);
     }
