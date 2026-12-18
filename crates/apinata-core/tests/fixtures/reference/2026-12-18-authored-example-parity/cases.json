@@ -1,0 +1,32 @@
+[
+  {
+    "id": "au-json-compact",
+    "input": "2026-10-09-edit-parity/normalized/cli-docs/request_1.yml",
+    "file": "request_1.yml"
+  },
+  {
+    "id": "au-no-body",
+    "input": "2026-10-09-edit-parity/normalized/cli-docs/request_1.yml",
+    "file": "request_1.yml"
+  },
+  {
+    "id": "au-status-only",
+    "input": "2026-10-09-edit-parity/normalized/cli-docs/request_1.yml",
+    "file": "request_1.yml"
+  },
+  {
+    "id": "au-text-lines",
+    "input": "2026-10-09-edit-parity/normalized/cli-docs/request_1.yml",
+    "file": "request_1.yml"
+  },
+  {
+    "id": "au-xml-after-others",
+    "input": "2026-10-11-examples-parity/normalized/synthetic/users.yml",
+    "file": "users.yml"
+  },
+  {
+    "id": "au-empty-body",
+    "input": "2026-10-09-edit-parity/normalized/cli-docs/request_1.yml",
+    "file": "request_1.yml"
+  }
+]

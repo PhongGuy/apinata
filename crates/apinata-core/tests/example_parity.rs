@@ -441,3 +441,102 @@ fn renaming_an_example_to_its_own_name_writes_nothing() {
     c.rename_example(&item, 0, "one ").unwrap();
     assert_eq!(read(&dir, "a.yml"), edited);
 }
+
+const AUTHORED: &str = "2026-12-18-authored-example-parity";
+
+fn by_hand(
+    status: u16,
+    text: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> ExampleResponse {
+    let headers: Vec<(String, String)> = headers
+        .iter()
+        .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+        .collect();
+    match ExampleResponse::authored(status, text, &headers, body) {
+        Ok(r) => r,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn authored_examples_match_bruno() {
+    let path = research().join(AUTHORED).join("cases.json");
+    let all: Vec<Case> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(all.len(), 6, "every authored case has a test");
+    let mut failures = Vec::new();
+    for case in &all {
+        let input = fs::read_to_string(research().join(&case.input)).unwrap();
+        let (dir, mut c) = open(&[(case.file.as_str(), input.as_str())]);
+        let item = ip(&case.file);
+        let (name, description, r) = match case.id.as_str() {
+            "au-json-compact" => (
+                "ok",
+                "",
+                by_hand(
+                    200,
+                    None,
+                    &[("Content-Type", "application/json")],
+                    Some("{\"id\":1,\"tags\":[\"a\",\"b\"]}"),
+                ),
+            ),
+            "au-no-body" => (
+                "gone",
+                "nothing left",
+                by_hand(
+                    204,
+                    Some("No Content"),
+                    &[("X-Trace", "a: b"), ("X-Count", "10")],
+                    None,
+                ),
+            ),
+            "au-status-only" => ("teapot", "", by_hand(418, None, &[], None)),
+            "au-text-lines" => (
+                "failed",
+                "",
+                by_hand(
+                    500,
+                    Some("Internal Server Error"),
+                    &[("Content-Type", "text/plain; charset=utf-8")],
+                    Some("line one\nkey: value\n  indented\n"),
+                ),
+            ),
+            "au-xml-after-others" => (
+                "as xml",
+                "",
+                by_hand(
+                    200,
+                    Some("OK"),
+                    &[("Content-Type", "application/xml")],
+                    Some("<?xml version=\"1.0\"?>\n<user id=\"7\"/>"),
+                ),
+            ),
+            "au-empty-body" => ("blank", "", by_hand(200, None, &[], Some(""))),
+            other => panic!("no Apinata edit for {other}"),
+        };
+        c.add_example(&item, name, description, &r)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.id));
+        let actual = read(&dir, &case.file);
+        let want = fs::read_to_string(
+            research()
+                .join(AUTHORED)
+                .join("expected")
+                .join(&case.id)
+                .join(&case.file),
+        )
+        .unwrap();
+        if actual != want {
+            failures.push(format!(
+                "{}\n  expected {want:?}\n  actual   {actual:?}",
+                case.id
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of 6 differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
