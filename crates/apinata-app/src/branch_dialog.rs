@@ -365,13 +365,6 @@ impl Render for BranchView {
                 .into_any_element()
         };
         let notice = picker.notice().cloned().map(|n| {
-            let changes = (n == Notice::Dirty).then(|| {
-                Button::new("branch-open-changes")
-                    .solid_ring(cx)
-                    .key_context(ui::DIALOG_FOOTER_CONTEXT)
-                    .label("Open changes")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_changes(window, cx)))
-            });
             let publish = match &n {
                 Notice::Publish { remote, .. } => Some(
                     Button::new("branch-publish")
@@ -417,12 +410,21 @@ impl Render for BranchView {
                         .child(n.text().to_owned()),
                 )
                 .children(restore);
-            v_flex()
-                .gap(SPACE_2)
-                .child(line)
-                .children(changes)
-                .children(publish)
+            v_flex().gap(SPACE_2).child(line).children(publish)
         });
+        // Always offered, in a clean repository too, where the title bar draws no count to
+        // click; under a dirty refusal it sits right below the refusal's text.
+        let changes = h_flex().ring_room(RingSides::ALL).child(
+            Button::new("branch-open-changes")
+                .solid_ring(cx)
+                .key_context(ui::DIALOG_FOOTER_CONTEXT)
+                .label("Open changes")
+                .lock(
+                    matches!(activity, Activity::Switching | Activity::Pulling),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_changes(window, cx))),
+        );
         // Without a remote there is nothing to sync with, and the buttons say so up front.
         let no_remote = picker.lacks_remote();
         let fetching = activity == Activity::Fetching;
@@ -493,6 +495,7 @@ impl Render for BranchView {
             .child(list)
             .child(new_branch)
             .children(notice)
+            .child(changes)
             .child(ui::dialog_footer(
                 Some(fetch),
                 pull.into_iter().chain(push).chain(stop),

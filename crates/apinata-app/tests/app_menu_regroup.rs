@@ -57,11 +57,12 @@ const OLD_MENU: [&str; 36] = [
 ];
 
 // Where a moved-out control is drawn: in the title bar, in the environment picker's open
-// menu, or in the active request's bar.
+// menu, in the branch dialog the title bar's git chevron opens, or in the active request's bar.
 #[derive(Clone, Copy, Debug)]
 enum Place {
     TitleBar,
     EnvPicker,
+    BranchDialog,
     RequestBar,
 }
 
@@ -78,7 +79,11 @@ const MOVED_OUT: [(&str, &str, Place); 5] = [
         "git-branch-chevron",
         Place::TitleBar,
     ),
-    ("collection.show_changes", "git-changes", Place::TitleBar),
+    (
+        "collection.show_changes",
+        "branch-open-changes",
+        Place::BranchDialog,
+    ),
     (
         "request.generate_code",
         "generate-code-button",
@@ -315,6 +320,20 @@ fn each_moved_out_command_keeps_a_control_on_screen(cx: &mut TestAppContext) {
                 w.render_frame(cx);
                 w.try_find(control).is_some()
             }),
+            Place::BranchDialog => {
+                cx.update_window(s.win, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.within("title-bar").click("git-branch-chevron", cx)
+                })
+                .unwrap();
+                frame(cx, s.win);
+                let found = cx.update_window(s.win, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.try_find(control).is_some()
+                });
+                escape(cx, s.win);
+                found
+            }
             Place::EnvPicker => {
                 cx.update_window(s.win, |_, w, cx| {
                     w.render_frame(cx);

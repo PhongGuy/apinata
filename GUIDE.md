@@ -1949,9 +1949,11 @@ app menu folds each family into a submenu so that it fits a short window: New
 request lists HTTP, GraphQL, WebSocket, Socket.IO, gRPC and MCP, Export
 collection lists the exports, and Help holds Check for updates, Open logs
 folder, Copy diagnostic info and About. Manage environments and Manage globals
-are in the environment picker, Switch branch and Show changes on the branch
-label in the title bar, and Generate code on the request bar's code button; all
-of them stay in the command palette. Open recent collection
+are in the environment picker, Switch branch on the chevron beside the branch
+name in the title bar, and Generate code on the request bar's code button. Show
+changes is the changed-file count beside the branch name; with nothing changed
+there is no count, and Open changes in the Switch branch dialog opens the same
+Changes dialog. All of them stay in the command palette. Open recent collection
 (Ctrl+Alt+O, or Cmd+Alt+O on macOS) and the app menu's Open recent submenu reopen
 a collection you used before. A recent entry's remove button, or Shift+Delete in
 the picker, takes it off the list, and Clear recent collections empties the list;
