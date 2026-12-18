@@ -206,8 +206,8 @@ Start `apinata-app`, or pass it a collection folder: `apinata-app ./my-api`,
 or from the command line `apinata ./my-api`.
 From its menu or command palette, choose Open collection for an existing one,
 New collection to create one (with its own git repository if you like), Import
-collection to bring one in from another tool, or Clone repository to fetch one
-from git. To open your
+collection (Import, then Collection, in the menu) to bring one in from another
+tool, or Clone repository to fetch one from git. To open your
 team's workspaces, choose Join team server in the command palette. Pick an
 environment in the title bar, open a request in the sidebar and send it.
 
