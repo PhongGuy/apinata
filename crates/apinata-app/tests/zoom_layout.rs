@@ -155,7 +155,7 @@ fn section_tab_labels_fit_their_strip_at_every_zoom(cx: &mut TestAppContext) {
         }
         heights.push(strip.size.height);
     }
-    // The strip follows the rem, so it grows with every zoom step.
+    // The strip follows the rem up to its cap, so it never shrinks as the zoom goes up.
     assert!(
         heights.windows(2).all(|p| p[0] <= p[1]),
         "strip never shrinks with zoom: {heights:?}"
