@@ -6,6 +6,7 @@ use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
 
 use crate::body_text::{beautify_json, format_size};
 use crate::log_feed::clock_label;
+use crate::ui;
 
 /// Events the tab keeps.
 pub const LOG_EVENTS: usize = 2_000;
@@ -162,7 +163,7 @@ impl WsLog {
         let (generation, event) = self.entry(ix)?;
         let mut row = ws_row(event);
         if matches!(event.kind, WsEventKind::Ack { .. }) {
-            row.label = self.row_label(generation, event);
+            row.label = ui::display_safe(self.row_label(generation, event));
         }
         Some(row)
     }
@@ -216,6 +217,16 @@ pub struct WsRow {
     pub error: bool,
 }
 
+impl WsRow {
+    /// The row with the hidden characters of its label and preview marked. Every pane builds
+    /// its rows through this, since both are untrusted text drawn and announced as they are.
+    pub(crate) fn display_safe(mut self) -> WsRow {
+        self.label = ui::display_safe(self.label);
+        self.preview = ui::display_safe(self.preview);
+        self
+    }
+}
+
 /// The row for `event`: direction marker, clock time, kind label, one-line preview and wire size.
 pub fn ws_row(event: &WsEvent) -> WsRow {
     let marker = match event.direction {
@@ -254,6 +265,7 @@ pub fn ws_row(event: &WsEvent) -> WsRow {
         truncated: event.truncated,
         error,
     }
+    .display_safe()
 }
 
 /// The event's full text as the expanded row shows it: JSON pretty-printed when it parses.

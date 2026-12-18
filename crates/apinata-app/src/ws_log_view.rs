@@ -482,11 +482,12 @@ fn pretty(event: &WsEvent) -> Pretty {
     capped(expanded(event))
 }
 
-/// `full` cut to [`EXPANDED_CAP`] characters, with a note saying so when it was.
+/// `full` cut to [`EXPANDED_CAP`] characters, with a note saying so when it was. The text is
+/// untrusted, so its hidden characters are marked; the note's sizes are of the real bytes.
 pub(crate) fn capped(full: String) -> Pretty {
     match full.char_indices().nth(EXPANDED_CAP) {
         None => Pretty {
-            text: full.into(),
+            text: ui::display_safe(full).into(),
             cap: None,
         },
         Some((end, _)) => Pretty {
@@ -498,7 +499,7 @@ pub(crate) fn capped(full: String) -> Pretty {
                 )
                 .into(),
             ),
-            text: full[..end].to_owned().into(),
+            text: ui::display_safe(full[..end].to_owned()).into(),
         },
     }
 }

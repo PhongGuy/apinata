@@ -53,6 +53,7 @@ use crate::grpc_log_view::GrpcLogView;
 use crate::grpc_messages_section::{GrpcMessagesSection, GrpcSendMessage};
 use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
 use crate::grpc_model::{GrpcModel, SchemaInputs};
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::history_key::history_key;
 use crate::inherited_headers_section::{InheritedHeadersSection, OpenSource};
 use crate::keymap::{SHELL_CONTEXT, SaveActive};
@@ -776,6 +777,8 @@ impl RequestEditor {
         let response_room = response.read(cx).room_cell();
         let restore = Self::restore_kept(&workspace, tab, &send_model, cx);
         let mut subs = vec![
+            // The URL bar also holds a stdio command, so a hidden character in it is named.
+            hidden_tokens::watch(&url, cx),
             // The URL bar swaps Send and Cancel as the model starts and stops sending.
             cx.observe(&send_model, |this, _, cx| {
                 this.clear_notice_after_send(cx);
@@ -4441,6 +4444,7 @@ impl RequestEditor {
             &self.url,
             ui::padded_input(
                 ui::lock_input(Input::new(&self.url), &self.url, url_locked, window, cx)
+                    .hidden_tokens()
                     .id("url")
                     .on_paste(on_paste)
                     .bg(ui::field_fill(url_locked, cx))

@@ -59,6 +59,7 @@ pub fn grpc_row(event: &GrpcEvent) -> WsRow {
         truncated: event.truncated,
         error: false,
     }
+    .display_safe()
 }
 
 /// The full text of `event`: metadata one pair per line, messages pretty-printed when JSON.

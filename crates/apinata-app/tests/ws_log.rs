@@ -220,3 +220,31 @@ fn counters_track_rows_appended_and_evicted_and_rows_index_directly() {
         "Clear counts its rows as evicted"
     );
 }
+
+#[test]
+fn a_row_marks_hidden_characters_in_its_label_and_preview() {
+    let sent = ev(
+        0,
+        WsDirection::Outgoing,
+        WsEventKind::Sent {
+            title: Some("pi\u{202e}ng".to_owned()),
+            message_type: "text".to_owned(),
+        },
+        "a\u{202e}b\u{200b}c",
+    );
+    let row = ws_row(&sent);
+    assert_eq!(row.label, "pi\u{fffd}ng");
+    assert_eq!(row.preview, "a\u{fffd}b\u{fffd}c");
+    assert_eq!(
+        sent.data, "a\u{202e}b\u{200b}c",
+        "the stored event stays raw"
+    );
+    let mut log = WsLog::new();
+    log.absorb(&WsBatch::new(vec![sent], 0));
+    assert_eq!(log.row(0).map(|r| r.label).as_deref(), Some("pi\u{fffd}ng"));
+    assert_eq!(
+        log.find("a\u{202e}b"),
+        [0],
+        "search still reads the raw data"
+    );
+}

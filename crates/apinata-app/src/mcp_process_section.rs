@@ -10,6 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, EventEmitter, Subscription, TestSupportExt as _, Window, div};
 
 use crate::command::Edit;
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::kv_table::{self, KvColumns, KvEvent, KvTable, header_rows, headers_from, set_text};
 use crate::section::SectionEdit;
 use crate::snapshot::McpView;
@@ -40,7 +41,7 @@ impl EventEmitter<SectionEdit> for McpProcessSection {}
 struct ArgRow {
     input: Entity<InputState>,
     fresh: bool,
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 // The typing key of the working directory input; arguments use their row index.
@@ -56,6 +57,7 @@ impl McpProcessSection {
             t
         });
         let subs = vec![
+            hidden_tokens::watch(&cwd_input, cx),
             cx.subscribe(&cwd_input, |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = state.read(cx).value().to_string();
@@ -122,6 +124,16 @@ impl McpProcessSection {
         cx.emit(SectionEdit::new(Edit::McpEnv(env)));
     }
 
+    /// The input of argument row `ix`.
+    pub fn arg_input(&self, ix: usize) -> Option<&Entity<InputState>> {
+        self.arg_inputs.get(ix).map(|row| &row.input)
+    }
+
+    /// The working directory input.
+    pub fn cwd_input(&self) -> &Entity<InputState> {
+        &self.cwd_input
+    }
+
     /// Whether `edit`, which this section sent, was built from args or a cwd a load has since
     /// replaced; the env table answers for its own rows.
     pub fn lags(&self, edit: &Edit) -> bool {
@@ -178,9 +190,9 @@ impl McpProcessSection {
             this.send_args(args, Some((ix, 0)), cx);
         });
         self.arg_inputs.push(ArgRow {
-            input,
             fresh,
-            _sub: sub,
+            _subs: [sub, hidden_tokens::watch(&input, cx)],
+            input,
         });
     }
 
@@ -239,6 +251,7 @@ impl McpProcessSection {
                 .child(
                     div().flex_1().min_w_0().child(ui::padded_input(
                         Input::new(input)
+                            .hidden_tokens()
                             .id(("mcp-arg", ix))
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),
@@ -291,6 +304,7 @@ impl Render for McpProcessSection {
                     .child(ui::form_heading("mcp-cwd-heading", "Working directory"))
                     .child(ui::padded_input(
                         Input::new(&self.cwd_input)
+                            .hidden_tokens()
                             .id("mcp-cwd")
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),

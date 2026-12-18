@@ -48,6 +48,7 @@ pub fn mcp_row(event: &McpEvent) -> WsRow {
         truncated: event.truncated,
         error: false,
     }
+    .display_safe()
 }
 
 /// The full text of `event` for an expanded row: its data, pretty-printed when it is JSON.

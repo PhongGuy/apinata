@@ -582,9 +582,10 @@ impl Render for McpOutputView {
         let phase = badge(m.phase(), m.server());
         // The badge cuts a long error, so hovering it shows the whole one.
         let full_error = match m.phase() {
-            McpPhase::Failed(reason) if *reason != phase => Some(reason.clone()),
+            McpPhase::Failed(reason) => Some(ui::display_safe(reason.clone())),
             _ => None,
-        };
+        }
+        .filter(|full| *full != phase);
         // A note on the last connect, such as an approval that could not be kept, sits as one
         // muted line above the badge row.
         let notice = m.notice().map(|text| {
