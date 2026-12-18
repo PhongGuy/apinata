@@ -62,12 +62,19 @@ pub fn watch(state: &Entity<InputState>, cx: &mut App) -> Subscription {
     })
 }
 
-/// `input` drawing its hidden-character tokens in the danger tone.
-pub fn tinted(input: Input) -> Input {
-    input.token(|token, _, cx| {
-        let danger = cx.theme().danger;
-        InputToken::new(token)
-            .border_color(danger)
-            .text_color(danger)
-    })
+/// The look of a hidden-character token, for an input whose state is [`watch`]ed.
+pub trait HiddenTokens {
+    /// Draws the input's tokens in the danger tone.
+    fn hidden_tokens(self) -> Self;
+}
+
+impl HiddenTokens for Input {
+    fn hidden_tokens(self) -> Self {
+        self.token(|token, _, cx| {
+            let danger = cx.theme().danger;
+            InputToken::new(token)
+                .border_color(danger)
+                .text_color(danger)
+        })
+    }
 }

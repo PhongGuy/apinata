@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, EventEmitter, Subscription, TestSupportExt as _, Window, div};
 
 use crate::command::Edit;
-use crate::hidden_tokens;
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::kv_table::{self, KvColumns, KvEvent, KvTable, header_rows, headers_from, set_text};
 use crate::section::SectionEdit;
 use crate::snapshot::McpView;
@@ -250,7 +250,8 @@ impl McpProcessSection {
                 .items_center()
                 .child(
                     div().flex_1().min_w_0().child(ui::padded_input(
-                        hidden_tokens::tinted(Input::new(input))
+                        Input::new(input)
+                            .hidden_tokens()
                             .id(("mcp-arg", ix))
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),
@@ -302,7 +303,8 @@ impl Render for McpProcessSection {
                     .gap(SPACE_2)
                     .child(ui::form_heading("mcp-cwd-heading", "Working directory"))
                     .child(ui::padded_input(
-                        hidden_tokens::tinted(Input::new(&self.cwd_input))
+                        Input::new(&self.cwd_input)
+                            .hidden_tokens()
                             .id("mcp-cwd")
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),

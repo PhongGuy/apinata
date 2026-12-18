@@ -53,7 +53,7 @@ use crate::grpc_log_view::GrpcLogView;
 use crate::grpc_messages_section::{GrpcMessagesSection, GrpcSendMessage};
 use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
 use crate::grpc_model::{GrpcModel, SchemaInputs};
-use crate::hidden_tokens;
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::history_key::history_key;
 use crate::inherited_headers_section::{InheritedHeadersSection, OpenSource};
 use crate::keymap::{SHELL_CONTEXT, SaveActive};
@@ -4443,18 +4443,13 @@ impl RequestEditor {
             "url-vars",
             &self.url,
             ui::padded_input(
-                ui::lock_input(
-                    hidden_tokens::tinted(Input::new(&self.url)),
-                    &self.url,
-                    url_locked,
-                    window,
-                    cx,
-                )
-                .id("url")
-                .on_paste(on_paste)
-                .bg(ui::field_fill(url_locked, cx))
-                .font_family(cx.theme().mono_font_family.clone())
-                .w_full(),
+                ui::lock_input(Input::new(&self.url), &self.url, url_locked, window, cx)
+                    .hidden_tokens()
+                    .id("url")
+                    .on_paste(on_paste)
+                    .bg(ui::field_fill(url_locked, cx))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .w_full(),
                 &self.url,
             ),
             self.variables.clone().filter(|_| !url_locked),

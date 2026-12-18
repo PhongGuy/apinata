@@ -3,7 +3,7 @@
 
 use crate::support::*;
 
-use apinata_app::hidden_tokens;
+use apinata_app::hidden_tokens::{self, HiddenTokens as _};
 use apinata_app::mcp_launch::{CANCEL, ONCE};
 use apinata_app::mcp_log::mcp_row;
 use apinata_app::mcp_model::{McpModel, McpPhase};
@@ -288,12 +288,12 @@ impl gpui_kit::Render for Host {
         use gpui_kit::{ParentElement as _, Styled as _};
         gpui_kit::div()
             .w(px(600.))
-            .child(hidden_tokens::tinted(Input::new(&self.state)).id("field"))
+            .child(Input::new(&self.state).hidden_tokens().id("field"))
     }
 }
 
 fn host(cx: &mut TestAppContext, seed: &'static str) -> (AnyWindowHandle, Entity<InputState>) {
-    init(cx);
+    crate::support::init(cx);
     let (win, host) = cx
         .update(|cx| {
             gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |w, cx| {
