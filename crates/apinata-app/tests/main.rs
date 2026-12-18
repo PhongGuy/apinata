@@ -505,6 +505,7 @@ mod network_section;
 mod network_settings;
 mod new_collection_and_env_import;
 mod new_collection_dialog;
+mod no_direct_notices;
 mod no_eprintln;
 mod oauth1_editor;
 mod oauth2_editor;
