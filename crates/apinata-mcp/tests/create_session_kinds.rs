@@ -1,4 +1,5 @@
-//! create_request makes WebSocket, Socket.IO and gRPC requests from the template the app uses.
+//! create_request makes WebSocket, Socket.IO, gRPC and MCP requests from the template the app
+//! uses.
 
 use crate::common;
 
@@ -100,7 +101,7 @@ async fn create_requests_description_names_the_session_kinds() {
         .find(|t| t.name == "create_request")
         .expect("listed");
     let text = tool.description.as_deref().unwrap_or_default();
-    for word in ["`websocket`", "`socketio`", "`grpc`", "`method`"] {
+    for word in ["`websocket`", "`socketio`", "`grpc`", "`mcp`", "`method`"] {
         assert!(text.contains(word), "{word}: {text}");
     }
 }

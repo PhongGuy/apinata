@@ -1219,13 +1219,15 @@ impl ApinataServer {
                        present when the URL's query and the enabled query params disagree, \
                        naming the params; the URL's query is what a send uses. `examples` \
                        lists the saved response examples (name, description, status), when \
-                       there are any. A WebSocket, Socket.IO or gRPC request has no params, \
-                       body or settings; it has its own object instead, present only for \
-                       that kind: `websocket` (`settings` in milliseconds and the saved \
+                       there are any. A WebSocket, Socket.IO, gRPC or MCP request has no \
+                       params, body or settings; it has its own object instead, present only \
+                       for that kind: `websocket` (`settings` in milliseconds and the saved \
                        `messages`), `socketio` (`path`, `namespace`, `connect_auth`, \
-                       `settings` and the saved events as `messages`) or `grpc` (`method`, \
+                       `settings` and the saved events as `messages`), `grpc` (`method`, \
                        `method_type`, `proto_path` and the saved `messages`; its metadata is \
-                       `headers`).",
+                       `headers`) or `mcp` (`transport`, the local `command` with its `args`, \
+                       `cwd` and `env`, `settings` and the saved `calls`; an HTTP MCP server \
+                       uses `url`, `headers` and `auth`).",
         annotations(read_only_hint = true)
     )]
     async fn read_request(
@@ -2145,11 +2147,15 @@ impl ApinataServer {
         description = "Update one request file of any kind. Send `path` and only the \
                        sections to replace, each in read_request's shape; absent sections stay \
                        as they are. A graphql request takes only a graphql body (a `none` body is \
-                       refused): clear it with an empty `query`. A WebSocket, Socket.IO or \
-                       gRPC request takes its own section (`websocket`, `socketio` or `grpc`), \
-                       sent whole; another kind's section is refused, and so are a changed \
-                       method, params, body or settings there. A new `proto_path` must be a \
-                       relative path inside the collection. Returns the request as saved, \
+                       refused): clear it with an empty `query`. A WebSocket, Socket.IO, gRPC \
+                       or MCP request takes its own section (`websocket`, `socketio`, `grpc` \
+                       or `mcp`), sent whole; another kind's section is refused, and so are a \
+                       changed method, params, body or settings there. A new `proto_path` \
+                       must be a relative path inside the collection. An `mcp` section's \
+                       `transport` must be `stdio` or `http`. When a local command line is \
+                       written or changed the result carries `notes`: the Apinata app asks \
+                       the user before running the command, and this server never runs it. \
+                       Returns the request as saved, \
                        whose `query_mismatch` reports a URL and params disagreement left in the \
                        file. Settle one with `sync_query`: `url` keeps the URL's query and \
                        rewrites the query params to match, `params` rebuilds the URL's query from \
@@ -2184,13 +2190,15 @@ impl ApinataServer {
     }
     #[tool(
         description = "Create a request named `name` in the folder `parent` (empty for the \
-                       root), of `kind` `http`, `graphql`, `websocket`, `socketio` or `grpc` \
+                       root), of `kind` `http`, `graphql`, `websocket`, `socketio`, `grpc` or `mcp` \
                        (default: the collection's request-type preset, else http). `method` \
                        is for http and graphql only (a GET, or a POST for graphql, when \
                        absent) and is refused with another kind. The URL is `url`, else the \
                        collection's preset URL, else empty. The file name follows the name. \
-                       Returns its path; fill a WebSocket, Socket.IO or gRPC request's own \
-                       section with update_request.",
+                       An `mcp` request starts as a local command with no URL, so `url` is \
+                       refused with it; fill its `mcp` section with update_request. Returns \
+                       its path; fill a WebSocket, Socket.IO or gRPC request's own section \
+                       with update_request.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_request(

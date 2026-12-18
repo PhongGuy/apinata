@@ -22,7 +22,7 @@ pub(crate) struct CreateRequestArgs {
     /// The HTTP method, for http and graphql only; GET for http and POST for graphql when absent.
     pub method: Option<String>,
     /// The URL; the collection's preset URL when absent, else empty. On http and graphql its
-    /// query becomes params.
+    /// query becomes params. Refused with kind `mcp`.
     pub url: Option<String>,
 }
 
