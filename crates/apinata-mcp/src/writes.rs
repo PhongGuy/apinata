@@ -130,7 +130,7 @@ pub(crate) fn update_request(
             .request_mut(&path)
             .ok_or_else(|| Failure::refused(format!("no request at {}", patch.path)))?;
         let file = r.path().to_owned();
-        let line = stdio_line(r);
+        let (line, calls) = (stdio_line(r), r.mcp_calls());
         // Unmasked against the file as loaded for this attempt, so a retry restores from
         // what the other writer saved.
         let unmasked = markers::restored(patch, || dto::request_doc(r), seen, &["path"], "")
@@ -144,6 +144,10 @@ pub(crate) fn update_request(
         let after = stdio_line(r);
         if after.is_some() && after != line {
             doc.notes.push(dto::STDIO_NOTE.to_owned());
+        }
+        // Changed calls go to a program the user may have allowed already, with no new prompt.
+        if after.is_some() && r.mcp_calls() != calls {
+            doc.notes.push(dto::STDIO_CALLS_NOTE.to_owned());
         }
         Ok(doc)
     })
