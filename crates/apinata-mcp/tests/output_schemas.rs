@@ -504,6 +504,28 @@ async fn every_tool_result_matches_its_output_schema() {
         json!({"path": "r.yml", "example": "two"}),
     )
     .await;
+    ex.run(
+        &server,
+        "add_example",
+        json!({"path": "r.yml", "name": "by hand", "status": 200,
+               "headers": [{"name": "Content-Type", "value": "application/json"}],
+               "body": "{"}),
+    )
+    .await;
+    ex.run(
+        &server,
+        "add_example",
+        json!({"path": "r.yml", "name": "bare", "status": 204}),
+    )
+    .await;
+    for example in ["by hand", "bare"] {
+        ex.run(
+            &server,
+            "delete_example",
+            json!({"path": "r.yml", "example": example}),
+        )
+        .await;
+    }
     ex.run(&server, "export_har", json!({"path": "r.yml"}))
         .await;
     ex.run(&server, "export_openapi", json!({})).await;

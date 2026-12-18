@@ -1,0 +1,271 @@
+//! `add_example`: a response example written by hand, masked like a saved one.
+
+use crate::common;
+
+use common::{ROOT, TestServer};
+use serde_json::{Value, json};
+
+const DEV: &str = "name: dev\nvariables:\n  - name: token\n    secret: true\n";
+const TOKEN: &str = "hand-Secret-591";
+const USERS: &str =
+    "info:\n  name: users\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"/users\"\n";
+const KEYED: &str = "info:\n  name: keyed\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"http://api.test/keyed\"\n  headers:\n    - name: X-Token\n      value: \"{{token}}\"\n";
+const QUERY: &str =
+    "info:\n  name: q\n  type: graphql\n  seq: 3\ngraphql:\n  url: \"http://api.test/graphql\"\n";
+
+async fn start() -> TestServer {
+    TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", DEV),
+        ("users.yml", USERS),
+        ("keyed.yml", KEYED),
+        ("q.yml", QUERY),
+    ])
+    .await
+}
+
+fn disk(server: &TestServer, rel: &str) -> String {
+    std::fs::read_to_string(server.root().join(rel)).expect("file")
+}
+
+/// Call `add_example` with `args`, require a refusal that wrote nothing to `rel`.
+async fn refused(server: &TestServer, rel: &str, args: Value) -> String {
+    let before = disk(server, rel);
+    let message = server.err("add_example", args).await;
+    assert_eq!(disk(server, rel), before, "a refusal writes nothing");
+    message
+}
+
+#[tokio::test]
+async fn an_example_is_written_and_listed() {
+    let server = start().await;
+    let added = server
+        .ok(
+            "add_example",
+            json!({
+                "path": "users.yml",
+                "name": "  two users  ",
+                "description": "the happy path",
+                "status": 200,
+                "status_text": "OK",
+                "headers": [{"name": "Content-Type", "value": "application/json"}],
+                "body": "{\"users\":[1,2]}"
+            }),
+        )
+        .await;
+    assert_eq!(
+        added,
+        json!({
+            "path": "users.yml",
+            "name": "two users",
+            "index": 0,
+            "body_kind": "json",
+            "masked": [],
+            "warnings": []
+        })
+    );
+    let text = disk(&server, "users.yml");
+    assert!(text.contains("examples:"), "{text}");
+    assert!(
+        text.contains("{\"users\":[1,2]}"),
+        "kept as written: {text}"
+    );
+    let read = server
+        .ok("read_request", json!({"path": "users.yml"}))
+        .await;
+    assert_eq!(read["examples"][0]["name"], "two users");
+    assert_eq!(read["examples"][0]["status"], 200);
+
+    let second = server
+        .ok(
+            "add_example",
+            json!({"path": "users.yml", "name": "none", "status": 204}),
+        )
+        .await;
+    assert_eq!(second["index"], 1);
+    assert!(second.get("body_kind").is_none(), "{second}");
+}
+
+#[tokio::test]
+async fn json_that_does_not_parse_is_kept_with_a_warning() {
+    let server = start().await;
+    let added = server
+        .ok(
+            "add_example",
+            json!({
+                "path": "users.yml",
+                "name": "broken",
+                "status": 200,
+                "headers": [{"name": "content-type", "value": "application/json"}],
+                "body": "{\"users\": [1,"
+            }),
+        )
+        .await;
+    assert_eq!(added["body_kind"], "json");
+    let warnings = added["warnings"].to_string();
+    assert!(warnings.contains("not valid JSON"), "{warnings}");
+    assert!(disk(&server, "users.yml").contains("[1,"));
+}
+
+#[tokio::test]
+async fn secrets_cookies_and_credentials_are_masked() {
+    let server = start().await;
+    server.set_secret("dev", "token", TOKEN);
+    let added = server
+        .ok(
+            "add_example",
+            json!({
+                "path": "keyed.yml",
+                "name": "leaky",
+                "status": 200,
+                "environment": "dev",
+                "headers": [
+                    {"name": "Content-Type", "value": "text/plain"},
+                    {"name": "Authorization", "value": "Bearer abc.def-123"},
+                    {"name": "Set-Cookie", "value": "sid=cookie-Value-77; Path=/"},
+                    {"name": "X-Echo", "value": TOKEN}
+                ],
+                "body": format!("token is {TOKEN}")
+            }),
+        )
+        .await;
+    assert_eq!(
+        added["masked"],
+        json!(["Authorization", "Set-Cookie", "X-Echo"])
+    );
+    assert!(
+        added["warnings"].to_string().contains("placeholder"),
+        "{added}"
+    );
+    assert!(!added.to_string().contains(TOKEN), "{added}");
+    let text = disk(&server, "keyed.yml");
+    for hidden in [TOKEN, "cookie-Value-77", "abc.def-123"] {
+        assert!(!text.contains(hidden), "{hidden} was written:\n{text}");
+    }
+    assert!(text.contains("token is {{token}}"), "{text}");
+}
+
+#[tokio::test]
+async fn a_dropped_content_length_does_not_shift_the_masked_names() {
+    let server = start().await;
+    server.set_secret("dev", "token", TOKEN);
+    let added = server
+        .ok(
+            "add_example",
+            json!({
+                "path": "keyed.yml",
+                "name": "sized",
+                "status": 200,
+                "environment": "dev",
+                "headers": [
+                    {"name": "X-Plain", "value": "kept"},
+                    {"name": "Content-Length", "value": "24"},
+                    {"name": "X-After", "value": "also kept"},
+                    {"name": "X-Echo", "value": TOKEN}
+                ],
+                "body": format!("token is {TOKEN}")
+            }),
+        )
+        .await;
+    // The body changed, so its recorded length is gone; only X-Echo was masked.
+    assert_eq!(added["masked"], json!(["X-Echo"]));
+    let text = disk(&server, "keyed.yml");
+    assert!(!text.contains("Content-Length"), "{text}");
+    assert!(text.contains("also kept"), "{text}");
+    assert!(!text.contains(TOKEN), "{text}");
+}
+
+#[tokio::test]
+async fn secrets_that_cannot_be_checked_refuse_the_write() {
+    let server = start().await;
+    // `token` has no value, so the request does not resolve and its secrets are unknown.
+    for args in [
+        json!({"path": "keyed.yml", "name": "x", "status": 200, "environment": "dev"}),
+        json!({"path": "keyed.yml", "name": "x", "status": 200}),
+        json!({"path": "keyed.yml", "name": "x", "status": 200, "environment": "missing"}),
+    ] {
+        let message = refused(&server, "keyed.yml", args).await;
+        assert!(
+            message.contains("could not check for secret values"),
+            "{message}"
+        );
+        assert!(message.ends_with("nothing was written"), "{message}");
+        assert!(!message.contains("nothing was sent"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_values_are_refused_and_nothing_is_written() {
+    let server = start().await;
+    let png = json!([{"name": "Content-Type", "value": "image/png"}]);
+    let cases = [
+        (
+            json!({"path": "users.yml", "name": "x", "status": 99}),
+            "between 100 and 599",
+        ),
+        (
+            json!({"path": "users.yml", "name": "x", "status": 200, "status_text": "OK\nX: 1"}),
+            "status text",
+        ),
+        (
+            json!({"path": "users.yml", "name": "x", "status": 200,
+                   "headers": [{"name": "bad name", "value": "v"}]}),
+            "header 1",
+        ),
+        (
+            json!({"path": "users.yml", "name": "x", "status": 200, "headers": png, "body": "x"}),
+            "binary bodies cannot be written by hand",
+        ),
+    ];
+    for (args, expected) in cases {
+        let message = refused(&server, "users.yml", args).await;
+        assert!(message.contains(expected), "{message}");
+        assert!(message.ends_with("nothing was written"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_blank_or_taken_name_and_a_missing_request_are_refused() {
+    let server = start().await;
+    server
+        .ok(
+            "add_example",
+            json!({"path": "users.yml", "name": "one", "status": 200}),
+        )
+        .await;
+    let taken = json!({"path": "users.yml", "name": " one ", "status": 201});
+    let message = refused(&server, "users.yml", taken).await;
+    assert!(message.contains("already"), "{message}");
+    let blank = json!({"path": "users.yml", "name": "  ", "status": 200});
+    let message = refused(&server, "users.yml", blank).await;
+    assert!(message.contains("must not be blank"), "{message}");
+    let missing = server
+        .err(
+            "add_example",
+            json!({"path": "nope.yml", "name": "x", "status": 200}),
+        )
+        .await;
+    assert!(missing.contains("nope.yml"), "{missing}");
+    let graphql = json!({"path": "q.yml", "name": "x", "status": 200});
+    refused(&server, "q.yml", graphql).await;
+}
+
+#[tokio::test]
+async fn the_tool_is_listed_as_a_closed_world_write() {
+    let server = start().await;
+    let tools = server.tools().await;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "add_example")
+        .expect("listed");
+    let a = tool.annotations.as_ref().expect("annotations");
+    assert_ne!(a.read_only_hint, Some(true));
+    assert_eq!(a.open_world_hint, Some(false));
+    assert_eq!(a.destructive_hint, Some(false));
+    assert!(tool.output_schema.is_some());
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(
+        !description.to_lowercase().contains("bruno"),
+        "{description}"
+    );
+}

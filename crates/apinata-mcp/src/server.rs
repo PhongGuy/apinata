@@ -48,8 +48,9 @@ use crate::cookies::{
 use crate::dto::{ConfigDoc, EnvironmentDoc, RequestDoc};
 use crate::envs::{self, DeletedEnv, EnvNameResult, GlobalNames, RenameEnvArgs, UpdateEnvArgs};
 use crate::examples::{
-    self, DeleteExampleArgs, DeletedExample, ExportHarArgs, ExportedHar, LastSend, LastSends,
-    RenameExampleArgs, RenamedExample, SaveExampleArgs, SavedExample, ScrubArgs, ScrubbedUserinfo,
+    self, AddExampleArgs, AddedExample, DeleteExampleArgs, DeletedExample, ExportHarArgs,
+    ExportedHar, LastSend, LastSends, RenameExampleArgs, RenamedExample, SaveExampleArgs,
+    SavedExample, ScrubArgs, ScrubbedUserinfo,
 };
 use crate::export::{self, ExportDoc, ExportOpenapiArgs, ExportPostmanArgs};
 use crate::generate::{self, GenerateArgs, GeneratedCode};
@@ -155,6 +156,7 @@ const WRITES_FILES: &[&str] = &[
     "delete_environment",
     "update_environment",
     "save_example",
+    "add_example",
     "rename_example",
     "delete_example",
     "scrub_example_userinfo",
@@ -2564,6 +2566,37 @@ impl ApinataServer {
                 index,
                 body_withheld: withheld,
             }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Add a response example written by hand to the request at `path`, \
+                       sending nothing: `status` (100 to 599) with optional `status_text`, \
+                       `headers` and `body`. mock_start serves it and read_request lists it. \
+                       The body is saved as written, its kind taken from the Content-Type \
+                       header (JSON, XML, HTML, else text); a binary Content-Type with a body \
+                       is refused. Every secret value the request knows under `environment` \
+                       (the server's default when absent) is replaced by its placeholder and \
+                       cookies and credential headers are masked, so the mock serves the \
+                       masked text; `masked` names the headers that changed. At most 100 \
+                       headers. Errors, writing nothing, when `name` is blank or taken, a \
+                       value is invalid, or the secret values cannot be checked.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn add_example(
+        &self,
+        Parameters(args): Parameters<AddExampleArgs>,
+    ) -> Result<Json<AddedExample>, String> {
+        let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
+        let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
+        let overlay = self.overlay.clone();
+        // One write lock spans the secret lookup and the save, so both see the same request.
+        self.with_collection_write(move |c| {
+            let (env, no_vars) = (args.environment.as_deref(), Default::default());
+            let ctx =
+                send::unsent_context(c, env, &no_vars, &options, store, runtime, tokens, overlay);
+            examples::add(c, args, ctx).map(Json)
         })
         .await
     }
