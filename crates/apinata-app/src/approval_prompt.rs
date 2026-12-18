@@ -3,7 +3,6 @@
 
 use crate::ui::PushToast as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -271,7 +270,7 @@ fn answer(
     prompt: &Prompt,
     decision: Option<Decision>,
     cx: &mut App,
-) -> Option<Notification> {
+) -> Option<crate::ui::Notice> {
     let _ = shell.update(cx, |s, _| s.approval_answered());
     approvals.update(cx, |a, cx| {
         let note = match decision {

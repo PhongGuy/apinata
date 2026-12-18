@@ -20,7 +20,6 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Replace;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
@@ -4238,7 +4237,7 @@ pub fn watch_failed_text(collection: Option<&str>, message: &str) -> String {
 
 /// The notification for a manual update check's report; an available release shows the
 /// notice instead, so it has none.
-pub fn report_notification(report: &Report) -> Option<Notification> {
+pub fn report_notification(report: &Report) -> Option<crate::ui::Notice> {
     let text = report_text(report);
     match report {
         Report::Available(_) => None,
@@ -4506,7 +4505,7 @@ pub fn close_collection_at(
 
 // The offer after a pull outside team mode: which collection, and Review to open its rows.
 // One toast per collection, so a second pull replaces it rather than stacking.
-fn renamed_secrets_toast(workspace: &Entity<Workspace>, root: &Path) -> Notification {
+fn renamed_secrets_toast(workspace: &Entity<Workspace>, root: &Path) -> crate::ui::Notice {
     struct RenamedSecretsToast;
     let text = format!(
         "Secret variables were renamed in {}. Review to move their stored values.",

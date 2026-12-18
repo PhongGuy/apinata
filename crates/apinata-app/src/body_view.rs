@@ -21,7 +21,6 @@ use gpui_kit::base::input::InputEditorStyle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
@@ -4787,7 +4786,7 @@ fn unlisted(download: &[String], shown: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn download_failed(msg: &str) -> Notification {
+fn download_failed(msg: &str) -> crate::ui::Notice {
     crate::ui::error_toast(format!("Could not download the response: {msg}"))
 }
 

@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use apinata_core::{ConversionPreview, ItemPath, KindConversion, RequestKind};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
 
 use crate::command::Command;
@@ -155,7 +154,7 @@ fn converted(
     root: PathBuf,
     item: ItemPath,
     done: KindConversion,
-) -> Notification {
+) -> crate::ui::Notice {
     let message = std::iter::once(format!("Converted to {}.", done.kind().label()))
         .chain(done.dropped().iter().cloned())
         .chain(done.notes().iter().cloned())

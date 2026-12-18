@@ -817,6 +817,7 @@ mod title_bar_menu;
 mod title_bar_setting;
 mod title_count;
 mod title_priority;
+mod toast_announce;
 mod token_panel;
 mod tooltip_dismiss;
 mod trusted_hosts;

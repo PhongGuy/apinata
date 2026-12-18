@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -130,7 +129,7 @@ fn undo_toast(
     tip: bool,
     on_undo: impl Fn(&mut Window, &mut App) + 'static,
     hover: Rc<Hover>,
-) -> Notification {
+) -> crate::ui::Notice {
     let on_undo = Rc::new(on_undo);
     // Setting an action turns the kit's timer off, which `show_undo_toast` replaces.
     crate::ui::info_toast(message)

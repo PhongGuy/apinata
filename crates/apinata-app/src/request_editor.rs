@@ -20,7 +20,6 @@ use gpui_kit::base::{A11yDisabledExt as _, ObservedElement};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem as _, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
@@ -5732,7 +5731,7 @@ fn held_text(undo: bool) -> &'static str {
 
 // A repeat press replaces the toast rather than stacking another. The labelled marker lets
 // tests read the reason, since the kit exposes no toast's text.
-fn held_toast(undo: bool) -> Notification {
+fn held_toast(undo: bool) -> crate::ui::Notice {
     struct HeldUndo;
     let text = held_text(undo);
     ui::info_toast(text)

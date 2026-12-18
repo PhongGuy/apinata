@@ -21,8 +21,9 @@ use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariant, ButtonVa
 use gpui_kit::component::dialog::{AlertDialog, Dialog};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
+use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
@@ -1974,39 +1975,144 @@ pub enum ToastKind {
     Error,
 }
 
+// What draws under a toast's text: a button row, or an empty marker a test finds.
+type NoticeExtra =
+    Rc<dyn Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> AnyElement>;
+
+/// A toast one of the helpers below built. The app draws its text itself, as a live region a
+/// screen reader speaks, since the kit draws a message as plain text no reader can reach.
+pub struct Notice {
+    note: Notification,
+    text: SharedString,
+    kind: Option<ToastKind>,
+    extra: Option<NoticeExtra>,
+}
+
+impl Notice {
+    fn new(note: Notification, message: impl Into<SharedString>, kind: Option<ToastKind>) -> Self {
+        let text = display_safe_shared(message);
+        Self {
+            note,
+            text,
+            kind,
+            extra: None,
+        }
+    }
+
+    /// Pushing another toast of type `T` replaces this one.
+    pub fn id<T: Sized + 'static>(mut self) -> Self {
+        self.note = self.note.id::<T>();
+        self
+    }
+
+    /// As [`Notice::id`], for one toast of type `T` per `key`.
+    pub fn id1<T: Sized + 'static>(mut self, key: impl Into<ElementId>) -> Self {
+        self.note = self.note.id1::<T>(key);
+        self
+    }
+
+    /// The toast's action button; a toast with one stays up until it is closed.
+    pub fn action(
+        mut self,
+        action: impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> Button + 'static,
+    ) -> Self {
+        self.note = self.note.action(action);
+        self
+    }
+
+    /// Whether the toast closes by itself after the kit's timeout.
+    pub fn autohide(mut self, autohide: bool) -> Self {
+        self.note = self.note.autohide(autohide);
+        self
+    }
+
+    /// Called when the toast closes, however it was closed.
+    pub fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.note = self.note.on_close(on_close);
+        self
+    }
+
+    /// Called when the toast is clicked, which also closes it.
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.note = self.note.on_click(on_click);
+        self
+    }
+
+    /// Draws `content` under the toast's text; a second call replaces the first.
+    pub fn content(
+        mut self,
+        content: impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> AnyElement
+        + 'static,
+    ) -> Self {
+        self.extra = Some(Rc::new(content));
+        self
+    }
+}
+
+/// A toast's text as it is drawn and announced: `text` is already marked. An error interrupts
+/// what the reader is saying; anything else waits its turn.
+pub fn notice_text(text: impl Into<SharedString>, kind: Option<ToastKind>) -> LiveRegion {
+    let region = LiveRegion::new("toast-text", text)
+        .text_sm()
+        .line_height(gpui_kit::rems(1.25));
+    match kind {
+        Some(ToastKind::Error) => region.assertive(),
+        Some(ToastKind::Warning) | None => region,
+    }
+}
+
 /// A neutral toast: a message with no type, so the kit draws no icon. A toast may quote a name
 /// or an error, so its hidden characters are marked, here and in every toast helper below;
 /// nothing else in the app constructs the kit's notification.
-pub fn info_toast(message: impl Into<SharedString>) -> Notification {
-    Notification::new().message(display_safe_shared(message))
+pub fn info_toast(message: impl Into<SharedString>) -> Notice {
+    Notice::new(Notification::new(), message, None)
 }
 
 /// Shows a toast built by one of the helpers here. The kit's own push also takes bare text and
 /// turns it into a toast unmarked, so the app pushes through this, which takes only a built one.
 pub trait PushToast {
     /// Shows `toast` in this window.
-    fn push_toast(&mut self, toast: Notification, cx: &mut App);
+    fn push_toast(&mut self, toast: Notice, cx: &mut App);
 }
 
 impl PushToast for Window {
-    fn push_toast(&mut self, toast: Notification, cx: &mut App) {
-        gpui_kit::component::WindowExt::push_notification(self, toast, cx);
+    fn push_toast(&mut self, toast: Notice, cx: &mut App) {
+        let Notice {
+            note,
+            text,
+            kind,
+            extra,
+        } = toast;
+        // The text sits where the kit would draw a message, with the extra right under it.
+        let note = note.content(move |note, window, cx| {
+            let extra = extra.as_ref().map(|draw| draw(note, window, cx));
+            v_flex()
+                .child(notice_text(text.clone(), kind))
+                .children(extra)
+                .into_any_element()
+        });
+        gpui_kit::component::WindowExt::push_notification(self, note, cx);
     }
 }
 
 /// A warning toast saying `message`: part of the work was done, or something needs a look.
-pub fn warning_toast(message: impl Into<SharedString>) -> Notification {
-    Notification::warning(display_safe_shared(message))
+pub fn warning_toast(message: impl Into<SharedString>) -> Notice {
+    let note = Notification::new().with_type(NotificationType::Warning);
+    Notice::new(note, message, Some(ToastKind::Warning))
 }
 
 /// An error toast saying `message`: none of the work was done.
-pub fn error_toast(message: impl Into<SharedString>) -> Notification {
-    Notification::error(display_safe_shared(message))
+pub fn error_toast(message: impl Into<SharedString>) -> Notice {
+    let note = Notification::new().with_type(NotificationType::Error);
+    Notice::new(note, message, Some(ToastKind::Error))
 }
 
 /// A failure toast of `kind` saying `message`. It holds an empty marker, `toast-warning` or
 /// `toast-error`, since the kit offers no way to read a drawn toast's kind.
-pub fn kind_toast(kind: ToastKind, message: impl Into<SharedString>) -> Notification {
+pub fn kind_toast(kind: ToastKind, message: impl Into<SharedString>) -> Notice {
     let (toast, marker) = match kind {
         ToastKind::Warning => (warning_toast(message), "toast-warning"),
         ToastKind::Error => (error_toast(message), "toast-error"),

@@ -14,7 +14,6 @@ use apinata_core::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -141,7 +140,7 @@ pub fn replace_notes(report: &ReplaceReport) -> Vec<String> {
 
 // A replace toast, an error one when the replace could not run. Its text also labels a
 // marker, `search-replace-note` with its place in the replace's toasts, so it can be read back.
-fn replace_toast(ix: usize, note: String, failed: bool) -> Notification {
+fn replace_toast(ix: usize, note: String, failed: bool) -> crate::ui::Notice {
     let label = crate::ui::display_safe_shared(note.clone());
     let toast = if failed {
         crate::ui::error_toast(note)

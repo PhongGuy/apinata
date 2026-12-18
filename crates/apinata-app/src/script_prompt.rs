@@ -3,7 +3,6 @@
 
 use crate::ui::PushToast as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
 use gpui_kit::{
@@ -232,7 +231,7 @@ fn answer(
     prompt: &ScriptPrompt,
     approve: bool,
     cx: &mut App,
-) -> Option<Notification> {
+) -> Option<crate::ui::Notice> {
     let _ = shell.update(cx, |s, _| s.script_approval_answered());
     approvals.update(cx, |a, cx| {
         let note = if approve {
