@@ -113,7 +113,8 @@ fn down_in_the_filter_moves_to_the_first_visible_row(cx: &mut TestAppContext) {
     let h = open_sidebar(cx);
     let tree = h.view.read_with(cx, |s, _| s.tree().clone());
     focus_tree(cx, &h);
-    cx.simulate_keystrokes(h.win, "down");
+    // Down with nothing selected takes the first row, so a second one moves off it.
+    cx.simulate_keystrokes(h.win, "down down");
     cx.run_until_parked();
     assert_ne!(tree.read_with(cx, |t, _| t.selected_index()), Some(0));
     type_filter(cx, &h, "LIST");
