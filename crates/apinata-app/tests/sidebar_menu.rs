@@ -22,6 +22,13 @@ fn choose(
     cx.update_window(h.win, |_, w, cx| w.right_click(row(path), cx))
         .unwrap();
     frame(cx, h.win);
+    // A new request sits in the row's New request submenu, under its kind.
+    if let Some(kind) = new_request_row(entry) {
+        click_menu(cx, h.win, apinata_app::app_menu::NEW_REQUEST_MENU);
+        frame(cx, h.win);
+        click_submenu(cx, h.win, kind);
+        return;
+    }
     cx.update_window(h.win, |_, w, cx| {
         let ix = menu_index(w, entry.label());
         w.within("popup-menu").click(ix, cx)
@@ -51,10 +58,10 @@ fn entries_follow_the_row_kind() {
         [
             E::NewRequest,
             E::NewGraphqlRequest,
-            E::NewMcpRequest,
-            E::NewGrpcRequest,
             E::NewWebsocketRequest,
             E::NewSocketIoRequest,
+            E::NewGrpcRequest,
+            E::NewMcpRequest,
             E::NewFolder,
             E::PasteItem,
             E::SortByName,
@@ -81,10 +88,10 @@ fn entries_follow_the_row_kind() {
         [
             E::NewRequest,
             E::NewGraphqlRequest,
-            E::NewMcpRequest,
-            E::NewGrpcRequest,
             E::NewWebsocketRequest,
             E::NewSocketIoRequest,
+            E::NewGrpcRequest,
+            E::NewMcpRequest,
             E::NewFolder,
             E::CloneItem,
             E::CopyItem,

@@ -36,7 +36,6 @@ fn the_menu_lists_existing_actions_under_unique_names() {
     for want in [
         "apinata::OpenCollection",
         "apinata::NewRequest",
-        "apinata::OpenEnvironments",
         "apinata::SaveActive",
         "apinata::SaveAll",
         "apinata::OpenPreferences",
@@ -50,16 +49,8 @@ fn the_menu_lists_existing_actions_under_unique_names() {
 fn a_menu_entry_reaches_the_shell(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    let ix = app_menu_index(&NewRequest).unwrap();
     let before = s.ws.read_with(cx, |w, _| w.tabs().entries().len());
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("app-menu", cx)
-    })
-    .unwrap();
-    frame(cx, s.win);
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
-    cx.run_until_parked();
+    app_menu_choose(cx, s.win, &NewRequest);
     let after = s.ws.read_with(cx, |w, _| w.tabs().entries().len());
     assert_eq!(after, before + 1);
 }
@@ -80,15 +71,7 @@ fn the_environment_control_is_compact(cx: &mut TestAppContext) {
 }
 
 fn menu_click(cx: &mut TestAppContext, s: &Started, action: &dyn Action) {
-    let ix = app_menu_index(action).expect("in the app menu");
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("app-menu", cx)
-    })
-    .unwrap();
-    frame(cx, s.win);
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
-    cx.run_until_parked();
+    app_menu_choose(cx, s.win, action);
 }
 
 #[test]
@@ -137,12 +120,24 @@ fn cookies_in_the_menu_open_the_cookie_jar(cx: &mut TestAppContext) {
     );
 }
 
-// Global environments are reachable from the menu, not only from the palette.
+// Global environments are reachable by mouse, not only from the palette: Manage globals left
+// the app menu for the environment picker, which is always in the title bar.
 #[gpui_kit::test]
-fn manage_globals_in_the_menu_opens_global_environments(cx: &mut TestAppContext) {
+fn manage_globals_in_the_environment_picker_opens_global_environments(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    menu_click(cx, &s, &OpenGlobalEnvironments);
+    assert_eq!(app_menu_index(&OpenGlobalEnvironments), None);
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("title-bar").click("env-select", cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("popup-menu").click("global-env-manage", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
     assert!(
         present(cx, s.win, "global-env-editor"),
         "the Global environments dialog is open"
@@ -163,7 +158,7 @@ fn import_environment_in_the_menu_prompts_for_files(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn the_menu_is_five_groups_named_by_the_registry() {
+fn the_menu_is_four_groups_named_by_the_registry() {
     let groups: Vec<Vec<&str>> = app_menu_groups()
         .iter()
         .map(|g| g.iter().map(|(l, _)| *l).collect())
@@ -174,41 +169,34 @@ fn the_menu_is_five_groups_named_by_the_registry() {
             vec![
                 "Open collection…",
                 "Open recent collection…",
-                "Close collection",
+                "Clone repository…",
                 "New collection…",
                 "Import collection…",
                 "Import curl…",
+                "Import environment…",
                 "Export collection to Postman, converting scripts…",
                 "Export collection to Postman, keeping scripts as written…",
                 "Export collection to OpenAPI…",
                 "Export collection to HTML documentation…",
                 "Run collection",
                 "Collection settings",
+                "Close collection",
             ],
-            vec!["Clone repository…", "Switch branch…", "Show changes…"],
             vec![
                 "New request",
                 "New GraphQL request",
-                "New MCP request",
-                "New gRPC request",
                 "New WebSocket request",
                 "New Socket.IO request",
+                "New gRPC request",
+                "New MCP request",
                 "Save",
                 "Save all",
-                "Generate code…",
             ],
-            vec![
-                "Manage environments",
-                "Manage globals…",
-                "Import environment…",
-                "Cookies…",
-                "Runtime variables…",
-                "History…",
-            ],
+            vec!["Cookies…", "Runtime variables…", "History…"],
             vec![
                 "Preferences…",
-                "Check for updates",
                 "Command palette…",
+                "Check for updates",
                 "Open logs folder",
                 "Copy diagnostic info",
                 "About Apinata",
@@ -244,10 +232,10 @@ fn separators_split_the_open_menu_into_its_groups(cx: &mut TestAppContext) {
     }
     want.resize(40, None);
     assert_eq!(rows, want);
-    assert_eq!(app_menu_index(&OpenCookies), Some(27));
+    assert_eq!(app_menu_index(&OpenCookies), Some(14));
 }
 
-// The four exports fold into one Export row, at the place the first of them held.
+// The four exports fold into one Export row, after the Import row.
 #[test]
 fn the_app_menu_folds_the_exports_into_one_row() {
     let rows = app_menu_rows();
@@ -256,16 +244,16 @@ fn the_app_menu_folds_the_exports_into_one_row() {
         [
             "Open collection…",
             RECENT_MENU,
-            "Close collection",
+            "Clone repository…",
             "New collection…",
-            "Import collection…",
-            "Import curl…",
+            "Import",
             EXPORT_MENU,
             "Run collection",
             "Collection settings",
+            "Close collection",
         ]
     );
-    assert_eq!(rows.iter().flatten().count(), 33);
+    assert_eq!(rows.iter().flatten().count(), 18);
     let export_row = app_menu_index(&ExportCollection).expect("in the app menu");
     let exports: [&dyn Action; 4] = [
         &ExportCollection,
@@ -281,18 +269,18 @@ fn the_app_menu_folds_the_exports_into_one_row() {
             action.name()
         );
     }
-    assert_eq!(export_row, 6);
+    assert_eq!(export_row, 5);
 }
 
 // With only the scratch pad open the whole Export row greys out, saying why.
 #[test]
 fn the_export_row_greys_out_without_a_collection() {
-    let off = app_menu_disabled_reasons(true, true, true, true, true);
+    let off = app_menu_disabled_reasons(true, true, true);
     assert!(
         off.contains(&(EXPORT_MENU, "Open a collection to use this")),
         "{off:?}"
     );
-    let on = app_menu_disabled_reasons(false, true, true, true, true);
+    let on = app_menu_disabled_reasons(false, true, true);
     assert!(!on.iter().any(|(l, _)| *l == EXPORT_MENU), "{on:?}");
 }
 
@@ -346,9 +334,10 @@ fn the_app_menu_exports_from_its_submenu(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-// The git entries sit together in the drawn menu, set apart by a separator on each side.
+// Clone repository is drawn with the other ways to open a collection. Switch branch and Show
+// changes left the menu for the title bar's git label, which shows inside a repository.
 #[gpui_kit::test]
-fn the_git_entries_form_one_separated_group(cx: &mut TestAppContext) {
+fn clone_repository_sits_with_the_collection_entries(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     cx.update_window(s.win, |_, w, cx| {
@@ -366,16 +355,13 @@ fn the_git_entries_form_one_separated_group(cx: &mut TestAppContext) {
         .position(|l| l == "Clone repository…")
         .expect("Clone repository is drawn");
     assert_eq!(
-        rows[at - 1..at + 4],
-        [
-            "",
-            "Clone repository…",
-            "Switch branch…",
-            "Show changes…",
-            ""
-        ],
+        rows[at - 1..at + 2],
+        ["Open recent", "Clone repository…", "New collection…"],
         "{rows:?}"
     );
+    for gone in ["Switch branch…", "Show changes…"] {
+        assert!(!rows.iter().any(|l| l == gone), "{gone}: {rows:?}");
+    }
 }
 
 // An open menu row's name: its own label, or for a greyed entry, which is drawn as an element
@@ -429,7 +415,6 @@ fn the_app_menu_tooltip_shows_only_while_the_menu_is_closed(cx: &mut TestAppCont
     assert!(!present(cx, s.win, "popup-menu"), "the menu is closed");
     assert!(tip_after_hover(cx, &s), "a hover shows it again");
     // Closed by choosing an entry, the menu gives its tooltip back too.
-    let ix = app_menu_index(&NewRequest).unwrap();
     cx.update_window(s.win, |_, w, cx| {
         w.within("title-bar").click("app-menu", cx)
     })
@@ -439,9 +424,7 @@ fn the_app_menu_tooltip_shows_only_while_the_menu_is_closed(cx: &mut TestAppCont
         !tip_after_hover(cx, &s),
         "no tooltip over the reopened menu"
     );
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
-    cx.run_until_parked();
+    app_menu_click(cx, s.win, &NewRequest);
     assert!(
         !present(cx, s.win, "popup-menu"),
         "the entry closes the menu"

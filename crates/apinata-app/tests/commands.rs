@@ -655,7 +655,7 @@ fn the_palette_and_the_app_menu_come_from_the_registry() {
     expected.insert("request.delete_in_sidebar");
     assert_eq!(hidden, expected);
     let menu = app_menu_items();
-    assert_eq!(menu.len(), 36);
+    assert_eq!(menu.len(), 31);
     for (label, action) in menu {
         let c = cmds.iter().find(|c| c.label == label).expect(label);
         assert!(action.partial_eq(c.targets[0].action.as_ref()), "{label}");
@@ -773,7 +773,7 @@ fn the_layout_command_names_both_layouts() {
 }
 
 #[test]
-fn the_git_commands_are_in_the_app_menu() {
+fn the_git_commands_keep_their_names_and_clone_is_in_the_app_menu() {
     let cmds = registry();
     let label = |id: &str| cmds.iter().find(|c| c.id == id).expect(id).label;
     let menu: Vec<&str> = app_menu_items().iter().map(|(l, _)| *l).collect();
@@ -783,7 +783,8 @@ fn the_git_commands_are_in_the_app_menu() {
         ("collection.show_changes", "Show changes…"),
     ] {
         assert_eq!(label(id), want);
-        assert!(menu.contains(&want), "{want} is in the app menu");
+        // Switch branch and Show changes are on the title bar's git label instead.
+        assert_eq!(menu.contains(&want), id == "collection.clone", "{want}");
     }
 }
 

@@ -89,10 +89,7 @@ fn the_drawn_app_menu_greys_out_collection_entries_for_the_scratch(cx: &mut Test
             action.name()
         );
     }
-    let ix = app_menu_index(&NewRequest).unwrap();
     let before = tabs(cx);
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
-    cx.run_until_parked();
+    app_menu_click(cx, s.win, &NewRequest);
     assert_eq!(tabs(cx), before + 1, "an enabled row still acts");
 }

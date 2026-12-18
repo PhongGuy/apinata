@@ -1943,7 +1943,17 @@ of the `Capture` environment, with no value in the file. Supply it with
 ## Desktop app
 
 Start `apinata-app`, or pass it one or more collection folders to open. From its menu or command palette you can Open collection,
-New collection, Import collection and Import environment. Open recent collection
+New collection, Import collection and Import environment; the menu keeps the
+imports in its Import submenu, as Collection, curl command and Environment. The
+app menu folds each family into a submenu so that it fits a short window: New
+request lists HTTP, GraphQL, WebSocket, Socket.IO, gRPC and MCP, Export
+collection lists the exports, and Help holds Check for updates, Open logs
+folder, Copy diagnostic info and About. Manage environments and Manage globals
+are in the environment picker, Switch branch on the chevron beside the branch
+name in the title bar, and Generate code on the request bar's code button. Show
+changes is the changed-file count beside the branch name; with nothing changed
+there is no count, and Open changes in the Switch branch dialog opens the same
+Changes dialog. All of them stay in the command palette. Open recent collection
 (Ctrl+Alt+O, or Cmd+Alt+O on macOS) and the app menu's Open recent submenu reopen
 a collection you used before. A recent entry's remove button, or Shift+Delete in
 the picker, takes it off the list, and Clear recent collections empties the list;
@@ -2067,8 +2077,9 @@ search field above it. A row expands to the message, pretty-printed when it is
 JSON, and a binary message shows as hex. A badge beside the search shows the
 connection's state, and the status bar repeats it as "WebSocket: <state>". While
 it is open, Ctrl+Enter sends the selected message again; Enter in the URL field does
-not. New WebSocket request in a collection's or folder's menu, the app menu and
-the command palette opens a new one, with one empty JSON message.
+not. New request, then WebSocket, in a collection's or folder's menu or the app
+menu, or New WebSocket request in the command palette, opens a new one, with one
+empty JSON message.
 
 A gRPC request opens in its own tab. Its Method section picks where the schema
 comes from: one of the `.proto` files listed in the Protobuf section of the
@@ -2122,9 +2133,9 @@ JSON array. The log shows each event by name with a preview of its arguments,
 and an ack row names the emit it answers; an ack that times out shows in red
 and leaves the session open. The Settings section holds the path (`/socket.io/`
 when blank), the connect auth as JSON, the connection timeout and the ack
-timeout. The status bar shows the state as "Socket.IO: <state>". New Socket.IO
-request in a collection's or folder's menu, the app menu and the command palette
-opens a new one.
+timeout. The status bar shows the state as "Socket.IO: <state>". New request,
+then Socket.IO, in a collection's or folder's menu or the app menu, or New
+Socket.IO request in the command palette, opens a new one.
 
 An MCP request with no transport the app can use is listed in the sidebar, but
 cannot be sent from the app: opening one says so, and the file is kept as it is.
@@ -2231,7 +2242,7 @@ puts the app version, build commit, UI kit version, operating system, CPU
 architecture, display server, scale factor, GPU and driver, and the log file's
 path on the clipboard, ready to paste into a bug report. GPU and driver read
 "unknown" where the platform does not report them. Both are in the command palette and the app
-menu. For the command-line runner, `apinata --version --verbose` prints the
+menu's Help submenu. For the command-line runner, `apinata --version --verbose` prints the
 same kind of facts.
 
 ### Team workspaces
@@ -2428,7 +2439,8 @@ Scripts are translated to Postman's script API on the way out, each call
 becoming its `pm` counterpart. A call with no Postman translation is kept as
 written and noted. `--keep-scripts` exports every script
 unchanged instead; in the app, "Export collection to Postman, keeping scripts as
-written…" in the app menu or a collection's sidebar menu does the same:
+written…" in the Export collection submenu of the app menu or a collection's
+sidebar menu does the same:
 
 ```sh
 apinata export ./my-api --format postman --keep-scripts --out my-api.postman_collection.json
@@ -2752,7 +2764,8 @@ loaded it says so and still offers the update. `--check --format json` prints
 `current`, `available`, `notes` (the releases, or null), `older_not_listed`
 (true when the list stops short of your version, so older notes are on the
 download page) and `notes_error`.
-In the app, use Check for updates; View notes in the update notice shows the
+In the app, use Check for updates, in the command palette or the app menu's Help
+submenu; View notes in the update notice shows the
 same lists, and installing stays a separate step. The updater replaces a standalone CLI binary, an
 AppImage, a macOS `.app` or the Windows installer's install. It leaves a `.deb`
 install to the package manager and the CLI that ships with the app to the
