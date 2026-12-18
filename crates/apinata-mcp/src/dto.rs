@@ -162,6 +162,7 @@ pub(crate) struct McpDoc {
     pub cwd: Option<String>,
     /// The program's environment variables.
     pub env: Vec<KeyValueDoc>,
+    /// The connect and call timeouts.
     pub settings: McpSettingsDoc,
     /// The saved tool calls, in file order.
     pub calls: Vec<McpSavedCallDoc>,
@@ -803,7 +804,7 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
     })
 }
 
-fn mcp_doc(r: &RequestFile) -> Result<McpDoc, String> {
+pub(crate) fn mcp_doc(r: &RequestFile) -> Result<McpDoc, String> {
     let transport = match r.mcp_transport() {
         None => None,
         Some(McpTransport::Stdio) => Some(McpTransportDoc::Stdio),
