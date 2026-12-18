@@ -919,3 +919,23 @@ fn a_row_without_an_expression_is_marked_before_send(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(note_of(cx, win, 6).as_deref(), Some(note));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_an_expression_or_a_value_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let (_win, host, s) = section(cx, vec![new(text, "eq", Some(text), true)]);
+    let (expression, value) = s.read_with(cx, |s, _| {
+        (
+            s.expression_input(0).cloned().expect("row"),
+            s.value_input(0).cloned().expect("row"),
+        )
+    });
+    assert_eq!(hidden_tokens(cx, &expression), rlo_token());
+    assert_eq!(hidden_tokens(cx, &value), rlo_token());
+    assert_eq!(expression.read_with(cx, |i, _| i.value().to_string()), text);
+    assert_eq!(value.read_with(cx, |i, _| i.value().to_string()), text);
+    assert!(
+        host.read_with(cx, |h, _| h.edits.is_empty()),
+        "marking a cell is not an edit"
+    );
+}

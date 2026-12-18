@@ -594,3 +594,22 @@ fn an_unknown_or_missing_dock_loads_as_closed() {
     let kept: Session = serde_json::from_str(r#"{"dock": "network"}"#).unwrap();
     assert_eq!(kept.dock, Some(DockTab::Network));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_value_edited_in_place_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let col = collection("http://127.0.0.1:9/{{shared}}");
+    let dev = "name: dev\nvariables:\n  - name: shared\n    value: \"a\\u202Eb\"\n";
+    std::fs::write(col.path().join("environments/dev.yml"), dev).unwrap();
+    let s = app(cx, &col, Some("dev"));
+    show_tab(cx, &s);
+    let panel = s.shell.read_with(cx, |sh, cx| {
+        sh.dock().read(cx).variables().cloned().unwrap()
+    });
+    let input = panel
+        .read_with(cx, |p, _| p.field_input("shared").cloned())
+        .expect("the value is edited in place");
+    assert_eq!(hidden_tokens(cx, &input), rlo_token());
+    assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), text);
+    assert_eq!(dev_yml(&col), dev, "marking a cell writes nothing");
+}

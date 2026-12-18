@@ -1,5 +1,6 @@
 //! One editable name and value table for params, headers, vars and form bodies.
 
+use crate::hidden_tokens;
 use crate::ui::SolidRing as _;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -340,6 +341,8 @@ struct Row {
     // of different widths never redraw each other.
     files_room: Rc<Cell<Option<(Pixels, Pixels)>>>,
     _subs: [Subscription; 4],
+    // Keeps each cell's hidden characters drawn as tokens.
+    _hidden: [Subscription; 4],
 }
 
 impl Row {
@@ -898,6 +901,8 @@ impl KvTable {
                 },
             )
         });
+        let hidden = [&name, &value, &content_type, &description]
+            .map(|input| hidden_tokens::watch(input, cx));
         Row {
             name,
             value,
@@ -908,6 +913,7 @@ impl KvTable {
             meta,
             files_room: Rc::default(),
             _subs: subs,
+            _hidden: hidden,
         }
     }
 

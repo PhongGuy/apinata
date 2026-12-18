@@ -2,12 +2,13 @@
 //! point, so it shows and cannot reorder the text around it. The input's value, and so what
 //! it saves and copies, stays the real bytes.
 
-use apinata_core::is_hidden_char;
+use std::cell::Cell;
+
+use apinata_core::standalone_hidden;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InlineToken, Input, InputContent, InputState, InputToken};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, SharedString, Subscription};
-use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The most tokens one input carries; a field with that many is plainly flagged already, and
 /// the cap bounds the work a pasted wall of hidden characters costs on each keystroke.
@@ -15,29 +16,41 @@ pub const MAX_TOKENS: usize = 64;
 
 const TOKEN_ID: &str = "hidden-char";
 
+thread_local! {
+    static SET_TOKENS_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Test seam: how many times [`mark`] has handed tokens to an input on this thread.
+#[doc(hidden)]
+pub fn set_tokens_calls() -> usize {
+    SET_TOKENS_CALLS.get()
+}
+
 /// Derives `state`'s tokens from its text as it is now: one per hidden character that is a
-/// whole grapheme, labelled `U+202E` style. Whether the input took them; it refuses during
-/// an IME composition and when masked.
+/// whole grapheme, labelled `U+202E` style. Whether the input took them or needed none; it
+/// refuses during an IME composition and when masked.
 pub fn mark(state: &Entity<InputState>, cx: &mut App) -> bool {
     state.update(cx, |input, cx| {
         let text = input.value();
+        // The kit takes no token whose text is a control character or a line or paragraph
+        // separator, so those are left.
+        let mut alone = standalone_hidden(&text)
+            .filter(|&(_, c)| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+            .take(MAX_TOKENS)
+            .peekable();
+        // An ordinary field has nothing to mark and nothing to clear, so it is not touched.
+        if alone.peek().is_none() && input.tokens().is_empty() {
+            return true;
+        }
         let mut content = InputContent::new(text.clone());
-        // One pass finds the hidden characters that stand alone. The kit takes no token whose
-        // text is a control character or a line or paragraph separator, so those are left.
-        let alone = text.grapheme_indices(true).filter_map(|(at, cluster)| {
-            let mut chars = cluster.chars();
-            let c = chars.next().filter(|_| chars.next().is_none())?;
-            let token =
-                is_hidden_char(c) && !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
-            token.then_some((at, c))
-        });
-        for (at, c) in alone.take(MAX_TOKENS) {
+        for (at, c) in alone {
             let token = InlineToken::new(TOKEN_ID, c.to_string())
                 .with_label(format!("U+{:04X}", u32::from(c)));
             if let Ok(next) = content.clone().with_token(at..at + c.len_utf8(), token) {
                 content = next;
             }
         }
+        SET_TOKENS_CALLS.set(SET_TOKENS_CALLS.get() + 1);
         input.set_tokens(content, cx).is_ok()
     })
 }

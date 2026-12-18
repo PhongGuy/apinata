@@ -5,6 +5,7 @@
 //! place; a row of any other scope opens that scope's own editor.
 
 use crate::env_table::SECRET_HIDDEN;
+use crate::hidden_tokens;
 use crate::keymap::OpenEnvironments;
 use crate::kv_grid;
 use crate::runtime_vars::Masking;
@@ -106,6 +107,8 @@ struct Field {
     synced: String,
     refused: Option<String>,
     _sub: Subscription,
+    // Keeps the input's hidden characters drawn as tokens.
+    _hidden: Subscription,
 }
 
 // What the shown rows were built from, so an unchanged editor costs no rebuild.
@@ -191,6 +194,13 @@ impl VariablesOverview {
     /// The name the last [`Self::focus_name`] picked, if any.
     pub fn focused(&self) -> Option<&str> {
         self.focused.as_deref()
+    }
+
+    /// The input of the row of `name`, when it is edited in place.
+    pub fn field_input(&self, name: &str) -> Option<&Entity<InputState>> {
+        (self.fields.iter()).find_map(|(key, field)| match key {
+            FieldKey::Defined(_, n) | FieldKey::Undefined(n) => (n == name).then_some(&field.input),
+        })
     }
 
     /// Marks the row of `name` and moves focus to its input when it is edited in place.
@@ -437,6 +447,7 @@ impl VariablesOverview {
                     }
                 },
             );
+            let hidden = hidden_tokens::watch(&input, cx);
             self.fields.insert(
                 key,
                 Field {
@@ -444,6 +455,7 @@ impl VariablesOverview {
                     synced: text,
                     refused: None,
                     _sub: sub,
+                    _hidden: hidden,
                 },
             );
         }

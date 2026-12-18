@@ -1213,3 +1213,26 @@ fn oauth2_placeholders_describe_required_fields_only(cx: &mut TestAppContext) {
         assert_eq!(placeholder(cx, f), want, "{f:?}");
     }
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_an_extra_parameter_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let mut spec = cc();
+    spec.params = vec![OAuth2Param::new(
+        OAuth2Stage::Token,
+        text,
+        text,
+        OAuth2ParamPlacement::Body,
+    )];
+    let (_win, host, s) = section(cx, AuthSpec::OAuth2(spec));
+    let e = editor(cx, &s);
+    for cell in [ParamCell::Name, ParamCell::Value] {
+        let input = e.read_with(cx, |e, _| e.param_input(0, cell).clone());
+        assert_eq!(hidden_tokens(cx, &input), rlo_token());
+        assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), text);
+    }
+    assert!(
+        host.read_with(cx, |h, _| h.edits.is_empty()),
+        "marking a cell is not an edit"
+    );
+}
