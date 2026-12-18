@@ -80,7 +80,7 @@ fn network_detail(cx: &mut TestAppContext, log: &SessionLog) -> AnyWindowHandle 
 
 #[gpui_kit::test]
 fn a_console_line_is_drawn_marked_and_copied_as_logged(cx: &mut TestAppContext) {
-    init(cx);
+    crate::support::init(cx);
     let log = SessionLog::new();
     log.note(
         "scr\u{202e}ipt",
@@ -100,7 +100,7 @@ fn a_console_line_is_drawn_marked_and_copied_as_logged(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn a_network_row_and_its_detail_are_drawn_marked(cx: &mut TestAppContext) {
-    init(cx);
+    crate::support::init(cx);
     http_ready(cx);
     let server = mock_server(
         cx,
@@ -122,7 +122,7 @@ fn a_network_row_and_its_detail_are_drawn_marked(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_custom_method_is_drawn_marked_in_the_network_tab(cx: &mut TestAppContext) {
-    init(cx);
+    crate::support::init(cx);
     http_ready(cx);
     let log = SessionLog::new();
     // The send fails on its method, and the log keeps the method as typed.
@@ -140,7 +140,7 @@ fn a_custom_method_is_drawn_marked_in_the_network_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_dock_draws_real_scripts_and_emoji_as_written(cx: &mut TestAppContext) {
-    init(cx);
+    crate::support::init(cx);
     http_ready(cx);
     let server = mock_server(cx, ResponseTemplate::new(200).set_body_string(PERSIAN));
     let log = SessionLog::new();
