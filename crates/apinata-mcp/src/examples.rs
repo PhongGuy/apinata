@@ -10,11 +10,12 @@ use std::time::SystemTime;
 use apinata_core::export::{har, sent_exchange};
 use apinata_core::{
     Collection, ExampleBodyKind, ExampleResponse, ItemPath, NamedSecret, RequestKind, Response,
-    TreeError, VarContext, item_ops, replace_secrets, request_secrets,
+    TreeError, VarContext, item_ops, mask_response_header, replace_secrets, request_secrets,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::markers;
 use crate::send::{DEFAULT_BODY_BYTES, MAX_BODY_BYTES};
 use crate::writes::{Failure, write_retrying};
 
@@ -182,6 +183,17 @@ pub(crate) fn add(
     let given: Vec<(String, String)> = (args.headers.unwrap_or_default().into_iter())
         .map(|h| (h.name, h.value))
         .collect();
+    // A cookie or credential header is saved masked whatever is sent, so only a marker that
+    // would reach the file as sent is refused.
+    for (i, (name, value)) in given.iter().enumerate() {
+        let kept = |value: &str| mask_response_header(name, value);
+        if markers::has_marker(name) {
+            return Err(markers::refusal(&format!("headers[{i}].name")));
+        }
+        if markers::has_marker(value) && kept(value) != kept(&markers::without_markers(value)) {
+            return Err(markers::refusal(&format!("headers[{i}].value")));
+        }
+    }
     let body = args.body.as_deref();
     let mut example =
         ExampleResponse::authored(args.status, args.status_text.as_deref(), &given, body)

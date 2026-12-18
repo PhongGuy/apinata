@@ -64,6 +64,7 @@ mod import_request;
 mod jwt_auth;
 mod leak;
 mod list_items;
+mod mask_markers;
 mod mcp_call;
 mod mcp_call_guards;
 mod mcp_item_guards;

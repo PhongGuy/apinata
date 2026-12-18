@@ -7,7 +7,9 @@ use apinata_core::{Collection, EnvError, ItemError, ItemPath, SaveError, item_op
 
 use crate::apply::{ConfigPatch, RequestPatch, apply_request, folder_patch, stdio_line};
 use crate::dto::{self, ConfigDoc, RequestDoc};
+use crate::markers;
 use crate::reads;
+use crate::redact::Redactor;
 
 /// Why one write attempt stopped.
 #[derive(Debug)]
@@ -111,10 +113,12 @@ pub(crate) fn write_retrying<T>(
 }
 
 /// Apply `patch` to the request it names in the reloaded `c`, save it and return the document
-/// as saved. Errors name the path; a refused section leaves no draft behind.
+/// as saved. Errors name the path; a refused section leaves no draft behind. An entry sent as
+/// `seen` masks it keeps its stored value, and any other mask marker is refused.
 pub(crate) fn update_request(
     c: &mut Collection,
     patch: &RequestPatch,
+    seen: &Redactor,
 ) -> Result<RequestDoc, String> {
     let path = item_path(&patch.path)?;
     if c.request(&path).is_none() {
@@ -127,6 +131,11 @@ pub(crate) fn update_request(
             .ok_or_else(|| Failure::refused(format!("no request at {}", patch.path)))?;
         let file = r.path().to_owned();
         let line = stdio_line(r);
+        // Unmasked against the file as loaded for this attempt, so a retry restores from
+        // what the other writer saved.
+        let unmasked = markers::restored(patch, || dto::request_doc(r), seen, &["path"], "")
+            .map_err(|m| Failure::refused(format!("{}: {m}", patch.path)))?;
+        let patch = unmasked.as_ref().unwrap_or(patch);
         apply_request(r, patch).map_err(|m| Failure::at(&file, format!("{}: {m}", patch.path)))?;
         r.save().map_err(Failure::save)?;
         let mut doc = dto::request_doc(r).map_err(Failure::refused)?;
@@ -142,20 +151,29 @@ pub(crate) fn update_request(
 
 /// Apply `patch` to the folder it names in the reloaded `c` and save it: `""` edits
 /// opencollection.yml, a folder edits folder.yml, created on first save. Returns the saved
-/// document; a refused section leaves no draft behind.
-pub(crate) fn update_folder(c: &mut Collection, patch: &ConfigPatch) -> Result<ConfigDoc, String> {
+/// document; a refused section leaves no draft behind. Mask markers are treated as in
+/// [`update_request`].
+pub(crate) fn update_folder(
+    c: &mut Collection,
+    patch: &ConfigPatch,
+    seen: &Redactor,
+) -> Result<ConfigDoc, String> {
     // Reading names a bad path, a missing folder or the load error of a broken folder.yml, so
     // it is checked before anything is edited.
     reads::folder(c, &patch.path)?;
     write_retrying(c, |c| {
         let current = reads::folder(c, &patch.path).map_err(Failure::refused)?;
-        let core = folder_patch(&current, patch).map_err(|m| {
+        let named = |m: String| {
             Failure::refused(if patch.path.is_empty() {
                 m
             } else {
                 format!("{}: {m}", patch.path)
             })
-        })?;
+        };
+        let unmasked =
+            markers::restored(patch, || Ok(&current), seen, &["path"], "").map_err(named)?;
+        let patch = unmasked.as_ref().unwrap_or(patch);
+        let core = folder_patch(&current, patch).map_err(named)?;
         item_ops::update_folder(c, &patch.path, &core).map_err(Failure::item)?;
         reads::folder(c, &patch.path).map_err(Failure::refused)
     })

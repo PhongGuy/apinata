@@ -12,8 +12,8 @@ use apinata_core::{
     SioSettings, WsMessage, WsSettings,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 
 use crate::dto::{
     self, AssertionDoc, AuthDoc, BodyDoc, ConfigDoc, FileEntryDoc, KeyValueDoc, MultipartFieldDoc,
@@ -22,7 +22,7 @@ use crate::dto::{
 use crate::dto::{GrpcDoc, GrpcMethodTypeDoc, McpDoc, McpTransportDoc, SocketioDoc, WebsocketDoc};
 
 /// `update_request`'s arguments: the request and the sections to replace.
-#[derive(Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RequestPatch {
     /// Collection-relative path of the request, such as `users/get.yml`.
@@ -65,17 +65,17 @@ pub(crate) struct RequestPatch {
     pub mcp: Option<McpDoc>,
     /// read_request's report, accepted so an echoed read applies, and never written.
     #[schemars(skip)]
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     #[expect(dead_code, reason = "accepted only to be dropped")]
     pub query_mismatch: Option<IgnoredAny>,
     /// read_request's examples, accepted so an echoed read applies, and never written.
     #[schemars(skip)]
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     #[expect(dead_code, reason = "accepted only to be dropped")]
     pub examples: Option<IgnoredAny>,
     /// update_request's notes, accepted so an echoed result applies, and never written.
     #[schemars(skip)]
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     #[expect(dead_code, reason = "accepted only to be dropped")]
     pub notes: Option<IgnoredAny>,
     /// Settles a `query_mismatch`, applied after every other section: `url` keeps the URL's
@@ -86,7 +86,7 @@ pub(crate) struct RequestPatch {
 }
 
 /// Which side wins when `update_request` settles a URL and params query mismatch.
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SyncQueryDoc {
     Url,
@@ -94,7 +94,7 @@ pub(crate) enum SyncQueryDoc {
 }
 
 /// `update_folder`'s arguments: the folder (`""` for the collection) and the sections to replace.
-#[derive(Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConfigPatch {
     /// Collection-relative folder path; empty for the collection itself.

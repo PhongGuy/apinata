@@ -12,6 +12,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{self, EnvironmentDoc};
+use crate::markers;
+use crate::redact::Redactor;
 use crate::writes::{Failure, write_retrying};
 
 /// A set of environments the tools edit: a collection's, whose writes retry after a conflict
@@ -209,7 +211,7 @@ pub(crate) struct RenameEnvArgs {
 
 /// One variable to add or change; absent fields keep their current value, and a new variable
 /// is enabled and plain.
-#[derive(Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VarInput {
     /// The variable's name.
@@ -228,7 +230,7 @@ pub(crate) struct VarInput {
 }
 
 /// `update_environment`'s arguments.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateEnvArgs {
     /// The environment to edit.
@@ -343,13 +345,21 @@ pub(crate) fn delete<E: EnvSet>(
 /// Apply `a` to environment `a.name` in two phases: the plain edits are saved, then each named
 /// plain variable is made secret. Every refusal is decided before the first write; a failure
 /// in the second phase leaves the plain edits saved. Returns the environment without secret
-/// values.
+/// values. A variable sent as `seen` masks it keeps its stored value, and any other mask marker
+/// is refused.
 pub(crate) fn update<E: EnvSet>(
     c: &mut E,
     a: &UpdateEnvArgs,
     store: &dyn SecretStore,
+    seen: &Redactor,
 ) -> Result<EnvironmentDoc, String> {
     let to_secret = c.write(|c| {
+        // Unmasked against the file as loaded for this attempt, like the plan below.
+        let variables = || read(c, &a.name).map(|doc| doc.variables);
+        let unmasked = markers::restored(&a.set, variables, seen, &[], "set")
+            .map_err(Failure::refused)?
+            .map(|set| UpdateEnvArgs { set, ..a.clone() });
+        let a = unmasked.as_ref().unwrap_or(a);
         let not_found = |c: &E| Failure::refused(c.environment_not_found(&a.name).to_string());
         let Some(env) = c.environment(&a.name) else {
             return Err(not_found(c));
@@ -572,7 +582,12 @@ mod tests {
             "set": [{"name": "host", "value": "b"}, {"name": "alpha", "secret": true}],
         }))
         .expect("args");
-        let Err(err) = super::update(&mut c, &args, &Unreadable) else {
+        let Err(err) = super::update(
+            &mut c,
+            &args,
+            &Unreadable,
+            &crate::redact::Redactor::default(),
+        ) else {
             panic!("an unknown answer must refuse");
         };
         assert!(err.contains("alpha"), "{err}");
@@ -600,7 +615,8 @@ mod tests {
                     {"name": "beta", "secret": true}],
         }))
         .expect("args");
-        let Err(err) = super::update(&mut c, &args, &Locked) else {
+        let Err(err) = super::update(&mut c, &args, &Locked, &crate::redact::Redactor::default())
+        else {
             panic!("a locked keychain must fail the call");
         };
         assert!(err.contains("plain edits were saved"), "{err}");
