@@ -550,6 +550,16 @@ struct Reveal {
 
 /// A read-only table `id` of `rows` under `columns`, one cell per column in order.
 pub fn kv_view(id: impl Into<ElementId>, columns: Vec<KvColumn>, rows: Vec<Vec<KvCell>>) -> KvView {
+    // The cells hold a server's or a file's text and are only ever drawn, so their hidden
+    // characters are marked once here; a copy action reads its own source, not the cell.
+    let shown = |cell| match cell {
+        KvCell::Text(text) => KvCell::Text(crate::ui::display_safe_shared(text)),
+        KvCell::Muted(text) => KvCell::Muted(crate::ui::display_safe_shared(text)),
+        flag @ KvCell::Flag(_) => flag,
+    };
+    let rows = (rows.into_iter())
+        .map(|row| row.into_iter().map(shown).collect())
+        .collect();
     KvView {
         id: id.into(),
         columns,

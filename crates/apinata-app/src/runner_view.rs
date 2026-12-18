@@ -555,13 +555,14 @@ pub fn row_label(method: &str, name: &str, call: Option<&RunCall>) -> String {
 /// The Name cell: the item's name, followed by `› title` (or `› #<index>` for a blank title)
 /// on an MCP call's row.
 pub fn row_name(name: &str, call: Option<&RunCall>) -> String {
-    match call {
+    // Both names come from the item's file; the row only draws them.
+    ui::display_safe(match call {
         None => name.to_owned(),
         Some(c) => match c.title.trim() {
             "" => format!("{name} › #{}", c.index),
             title => format!("{name} › {title}"),
         },
-    }
+    })
 }
 
 /// The Status cell: the reply's code, a gRPC call's status name (`no status` without one), or
@@ -839,10 +840,11 @@ pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
         .unwrap_or_else(|| outcome_word(r.outcome).to_owned());
     // A cancel in the pause before a retry hides the failure of the attempt before it.
     let earlier = (r.last_attempt_error.as_ref()).map(|e| error_line(e, r, env));
-    Some(match earlier {
+    // An error quotes names, hosts and server text; the line is only drawn.
+    Some(ui::display_safe(match earlier {
         Some(earlier) => format!("{detail}; last attempt: {earlier}"),
         None => detail,
-    })
+    }))
 }
 
 /// The whole error chain behind a finished row's short reach line, redacted as the reason is;
@@ -851,12 +853,13 @@ pub fn failure_detail(r: &RequestResult) -> Option<String> {
     let full = |e: &RunError| e.reach_failure().map(|_| r.redact(&e.to_string()));
     let now = r.error.as_ref().and_then(full);
     let earlier = r.last_attempt_error.as_ref().and_then(full);
-    match (now, earlier) {
+    let whole = match (now, earlier) {
         (None, None) => None,
         (Some(now), None) => Some(now),
         (None, Some(earlier)) => Some(format!("last attempt: {earlier}")),
         (Some(now), Some(earlier)) => Some(format!("{now}; last attempt: {earlier}")),
-    }
+    };
+    whole.map(ui::display_safe)
 }
 
 // A gRPC call's status as the CLI writes it; core already masked and escaped the message.

@@ -1071,6 +1071,8 @@ fn recent_row(
         hint,
         missing,
     } = entry.clone();
+    // The name is read from the collection's file; the path is the folder's own and stays.
+    let name = crate::ui::display_safe(name);
     let full = root.display().to_string();
     let picker = Rc::downgrade(picker);
     CommandItem::new()
@@ -1178,7 +1180,8 @@ const SWITCH_ROW_IDS: [&str; 2] = ["tab-switch-open", "tab-switch-closed"];
 
 // A switcher row shows the tab's title, with its collection muted on the right.
 fn tab_switch_row(id: &'static str, r: usize, entry: &TabSwitchEntry) -> CommandItem {
-    let (label, collection) = (entry.label.clone(), entry.collection.clone());
+    let label = entry.label.clone();
+    let collection = crate::ui::display_safe(entry.collection.clone());
     CommandItem::new().label(label.clone()).child(move |_, cx| {
         count_row_build();
         h_flex()
@@ -1715,11 +1718,13 @@ fn palette_row(ix: usize, entry: &PaletteEntry, target: Option<SharedString>) ->
 // its folder hint, as its tab and breadcrumb show it. Each name follows its sidebar row's
 // method or kind tag in a fixed column, so every name starts in one column.
 fn request_row(r: usize, entry: &RequestEntry) -> CommandItem {
-    let label = entry.label.clone();
+    // The row draws names from collection files; the entry keeps the real ones to open by.
+    let shown = crate::ui::display_safe;
+    let label = shown(entry.label.clone());
     let (method, unsupported) = (entry.method.clone(), entry.unsupported);
-    let collection = entry.collection.clone();
-    let hint = entry.hint.clone();
-    let folders: String = entry.folders.iter().map(|f| format!(" / {f}")).collect();
+    let collection = shown(entry.collection.clone());
+    let hint = entry.hint.clone().map(shown);
+    let folders: String = shown(entry.folders.iter().map(|f| format!(" / {f}")).collect());
     CommandItem::new().label(label.clone()).child(move |_, cx| {
         count_row_build();
         let muted = cx.theme().muted_foreground;

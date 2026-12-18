@@ -551,7 +551,8 @@ impl Render for EnvPicker {
         // environment's dot and caret say it is a control, and "No environment" reads muted.
         let muted = cx.theme().muted_foreground;
         let (collection, _) = self.checked(cx);
-        let label = self.label(cx);
+        // The names come from environment files; the button draws and announces them marked.
+        let label = crate::ui::display_safe_shared(self.label(cx));
         let none = label.as_ref() == NO_ENVIRONMENT;
         let dot = (collection.as_ref() != NO_ENVIRONMENT)
             .then(|| self.collection_dot(&collection, cx))

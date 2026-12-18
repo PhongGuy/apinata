@@ -2258,7 +2258,10 @@ impl Shell {
         // The trigger follows the open collections alone, as tabs and the sidebar do, so a
         // closed twin in the recents no longer marks the current name.
         let current_hint = (current_root.as_ref())
-            .and_then(|root| self.workspace.read(cx).collection_hints(cx).remove(root));
+            .and_then(|root| self.workspace.read(cx).collection_hints(cx).remove(root))
+            .map(ui::display_safe);
+        // The trigger only draws the name, which comes from the collection's file.
+        let current = current.map(ui::display_safe_shared);
         let muted = cx.theme().muted_foreground;
         let trigger = Button::new("collection-switcher")
             .solid_ring(cx)
@@ -4040,6 +4043,8 @@ fn switcher_row(
     checked: bool,
     cx: &App,
 ) -> Button {
+    // A collection's name is its file's text; the row draws and announces it marked.
+    let (name, hint) = (ui::display_safe_shared(name), hint.map(ui::display_safe));
     let slot = if checked {
         "switch-current"
     } else {
@@ -4269,7 +4274,8 @@ pub fn notice_message(kind: &NoticeKind) -> Option<String> {
         | NoticeKind::ExampleDeleted { .. }
         | NoticeKind::MovedToSecret(_) => None,
     };
-    text.map(|t| ui::plain_quotes(&t))
+    // A notice quotes names, paths and errors from files, so their hidden characters are marked.
+    text.map(|t| ui::display_safe(ui::plain_quotes(&t)))
 }
 
 fn describe(target: &Target) -> String {

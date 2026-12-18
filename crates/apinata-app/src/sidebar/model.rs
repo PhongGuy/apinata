@@ -108,6 +108,16 @@ impl Node {
     pub fn method_tag(&self) -> Option<crate::ui::MethodTag> {
         crate::ui::request_tag(self.method.as_deref(), self.unsupported)
     }
+
+    /// The name as the row draws and announces it; `name` stays what a rename starts from.
+    pub fn shown_name(&self) -> SharedString {
+        crate::ui::display_safe(self.name.clone()).into()
+    }
+
+    /// The hint as the row draws it.
+    pub fn shown_hint(&self) -> Option<SharedString> {
+        (self.hint.clone()).map(|hint| crate::ui::display_safe(hint).into())
+    }
 }
 
 /// The tree id of an item, `"{collection}:{path}"`; the collection row is `"{collection}:"`.
@@ -244,7 +254,7 @@ pub fn to_tree_items(nodes: &[Node]) -> Vec<TreeItem> {
     nodes
         .iter()
         .map(|n| {
-            TreeItem::new(n.id.clone(), SharedString::from(n.name.clone()))
+            TreeItem::new(n.id.clone(), n.shown_name())
                 .expanded(n.expanded)
                 .disabled(matches!(n.kind, NodeKind::Invalid | NodeKind::Empty))
                 .children(to_tree_items(&n.children))

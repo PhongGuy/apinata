@@ -6784,7 +6784,7 @@ fn status_cell(status: u16, reason: &str, probe: &Rc<Cell<Pixels>>) -> AnyElemen
         .test_support()
         .relative()
         .flex_none()
-        .aria_label(words)
+        .aria_label(ui::display_safe(words))
         .child(ui::status_pill(status, reason))
         .child(width_probe(probe))
         .when_some(tip, |cell, tip| {
