@@ -56,7 +56,8 @@ use crate::theme::{self, SelectedStyle, Status, selected_look};
 use crate::zoom;
 
 /// The four-character-or-shorter label for an HTTP method, case-insensitive. Known
-/// methods get their usual abbreviation; anything else keeps its first four characters.
+/// methods get their usual abbreviation; anything else keeps its first four characters, with
+/// hidden characters marked.
 /// A gRPC request's kind label keeps its own casing.
 pub fn short_method(method: &str) -> SharedString {
     if method == "gRPC" {
@@ -69,7 +70,8 @@ pub fn short_method(method: &str) -> SharedString {
         "DELETE" => "DEL".into(),
         "OPTIONS" => "OPT".into(),
         "QUERY" => "QURY".into(),
-        _ => upper.chars().take(4).collect::<String>().into(),
+        // A method of the file's own; the tag only draws and announces it.
+        _ => display_safe(upper.chars().take(4).collect()).into(),
     }
 }
 
@@ -1437,7 +1439,7 @@ pub fn open_dialog(
 /// Opens an alert dialog through the kit, counted as [`open_dialog`] counts a dialog.
 // The kit's alert opener, let through here for the same reason.
 #[allow(clippy::disallowed_methods)]
-pub fn open_alert_dialog(
+fn open_alert_dialog(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
@@ -1451,6 +1453,36 @@ pub fn open_alert_dialog(
         dialog
     });
     host.record(window, cx);
+}
+
+/// Opens an alert titled `title` over `description`, which may quote a path or an error, so
+/// the hidden characters of both are marked.
+pub fn alert(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    alert_then(title, description, |_, _| {}, window, cx);
+}
+
+/// [`alert`], calling `on_close` when the alert closes by any route.
+pub fn alert_then(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (title, description) = (display_safe_shared(title), display_safe_shared(description));
+    let on_close = Rc::new(on_close);
+    open_alert_dialog(window, cx, move |dialog, _, _| {
+        let on_close = on_close.clone();
+        dialog
+            .title(title.clone())
+            .description(description.clone())
+            .on_close(move |_, window, cx| on_close(window, cx))
+    });
 }
 
 /// The focus host of a dialog being opened. After the first frame the kit moves focus from
@@ -1943,18 +1975,28 @@ pub enum ToastKind {
 }
 
 /// A neutral toast: a message with no type, so the kit draws no icon. A toast may quote a name
-/// or an error, so its hidden characters are marked, here and in [`kind_toast`].
+/// or an error, so its hidden characters are marked, here and in every toast helper below;
+/// nothing else in the app constructs the kit's notification.
 pub fn info_toast(message: impl Into<SharedString>) -> Notification {
     Notification::new().message(display_safe_shared(message))
+}
+
+/// A warning toast saying `message`: part of the work was done, or something needs a look.
+pub fn warning_toast(message: impl Into<SharedString>) -> Notification {
+    Notification::warning(display_safe_shared(message))
+}
+
+/// An error toast saying `message`: none of the work was done.
+pub fn error_toast(message: impl Into<SharedString>) -> Notification {
+    Notification::error(display_safe_shared(message))
 }
 
 /// A failure toast of `kind` saying `message`. It holds an empty marker, `toast-warning` or
 /// `toast-error`, since the kit offers no way to read a drawn toast's kind.
 pub fn kind_toast(kind: ToastKind, message: impl Into<SharedString>) -> Notification {
-    let message = display_safe_shared(message);
     let (toast, marker) = match kind {
-        ToastKind::Warning => (Notification::warning(message), "toast-warning"),
-        ToastKind::Error => (Notification::error(message), "toast-error"),
+        ToastKind::Warning => (warning_toast(message), "toast-warning"),
+        ToastKind::Error => (error_toast(message), "toast-error"),
     };
     toast.content(move |_, _, _| div().id(marker).test_support().into_any_element())
 }

@@ -375,6 +375,7 @@ mod header_complete;
 mod header_hints;
 mod hidden_chars_display;
 mod hidden_chars_labels;
+mod hidden_chars_notices;
 mod history_drafts;
 mod history_extras;
 mod history_failures;

@@ -1330,12 +1330,12 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(root) => this.open(root, window, cx),
                 Err(e) => {
-                    let text: SharedString = crate::ui::plain_quotes(&e.to_string()).into();
-                    crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-                        dialog
-                            .title("Could not copy the demo collection")
-                            .description(text.clone())
-                    });
+                    crate::ui::alert(
+                        "Could not copy the demo collection",
+                        crate::ui::plain_quotes(&e.to_string()),
+                        window,
+                        cx,
+                    );
                 }
             });
         })
@@ -1737,12 +1737,12 @@ impl Shell {
                 self.refresh_recent_names(cx);
             }
             WorkspaceEvent::OpenFailed { root, message } => {
-                let text: SharedString = crate::import_report::open_failure(root, message).into();
-                crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-                    dialog
-                        .title("Could not open collection")
-                        .description(text.clone())
-                });
+                crate::ui::alert(
+                    "Could not open collection",
+                    crate::import_report::open_failure(root, message),
+                    window,
+                    cx,
+                );
                 // A recent that failed to open may have lost its folder since the last check.
                 self.check_recent_folders(cx);
                 cx.notify();
@@ -4287,12 +4287,12 @@ fn describe(target: &Target) -> String {
 }
 
 fn import_failed(message: String, window: &mut Window, cx: &mut App) {
-    let text: SharedString = crate::import_report::failure_text(&message).into();
-    crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-        dialog
-            .title("Could not import collection")
-            .description(text.clone())
-    });
+    crate::ui::alert(
+        "Could not import collection",
+        crate::import_report::failure_text(&message),
+        window,
+        cx,
+    );
 }
 
 // Asks where the imported collections go, writes them there off the main thread, and opens

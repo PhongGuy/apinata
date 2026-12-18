@@ -672,12 +672,12 @@ pub(crate) fn parse_all(files: &[PathBuf]) -> Result<Vec<ImportedEnvironment>, S
 }
 
 pub(crate) fn failed(message: String, window: &mut Window, cx: &mut App) {
-    let text: SharedString = crate::import_report::failure_text(&message).into();
-    crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-        dialog
-            .title("Could not import environment")
-            .description(text.clone())
-    });
+    crate::ui::alert(
+        "Could not import environment",
+        crate::import_report::failure_text(&message),
+        window,
+        cx,
+    );
 }
 
 /// The toast after a clean environment import: the one name or how many environments, then

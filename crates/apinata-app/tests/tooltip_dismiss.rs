@@ -163,7 +163,7 @@ fn opening_a_dialog_counts_it(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(opens(cx), before + 1, "a dialog counts");
     cx.update_window(s.win, |_, w, cx| {
-        apinata_app::ui::open_alert_dialog(w, cx, |a, _, _| a.title("Alert"));
+        apinata_app::ui::alert("Alert", "", w, cx);
     })
     .unwrap();
     assert_eq!(opens(cx), before + 2, "an alert counts");

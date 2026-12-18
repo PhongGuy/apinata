@@ -288,7 +288,7 @@ impl Render for WsLogView {
         let phase = badge(model.phase());
         let total = model.log().events().len();
         let dropped = usize::try_from(model.log().dropped()).unwrap_or(usize::MAX);
-        let send_error = model.send_error().map(str::to_owned);
+        let send_error = model.shown_send_error();
         // A Socket.IO tab sends only its saved events, so it has no raw-text composer, connected
         // or not.
         let sio = self.socketio || model.is_sio();
