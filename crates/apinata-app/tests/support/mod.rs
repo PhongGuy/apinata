@@ -2978,3 +2978,21 @@ impl<T: 'static> Opened<T> for gpui_kit::Task<gpui_kit::Result<T>> {
         cx.foreground_executor().block_test(self)
     }
 }
+
+/// Each hidden-character token of `input` as its byte range and label, after the app settles.
+pub fn hidden_tokens(
+    cx: &mut gpui_kit::TestAppContext,
+    input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+) -> Vec<(std::ops::Range<usize>, String)> {
+    cx.run_until_parked();
+    cx.read(|app| {
+        (input.read(app).tokens().iter())
+            .map(|span| (span.range(), span.token().label().to_string()))
+            .collect()
+    })
+}
+
+/// The one token an override at byte 1 gets, as [`hidden_tokens`] reports it.
+pub fn rlo_token() -> Vec<(std::ops::Range<usize>, String)> {
+    vec![(1..4, "U+202E".to_owned())]
+}

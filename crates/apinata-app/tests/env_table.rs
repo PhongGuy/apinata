@@ -1776,3 +1776,33 @@ fn held_typing_is_declared_typing_the_table_has_not_released(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(!unsaved.read_with(cx, |t, cx| t.holds_typing(cx)));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_name_or_a_value_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let (_win, _host, table) = host(
+        cx,
+        vec![EnvRow {
+            name: text.into(),
+            value: text.into(),
+            enabled: true,
+            secret: false,
+            source: Some(0),
+            unsaved: false,
+        }],
+    );
+    let (name, value) = table.read_with(cx, |t, _| {
+        (
+            t.name_input(0).cloned().expect("row"),
+            t.value_input(0).cloned().expect("row"),
+        )
+    });
+    assert_eq!(hidden_tokens(cx, &name), rlo_token());
+    assert_eq!(hidden_tokens(cx, &value), rlo_token());
+    assert_eq!(value_of(cx, &table, 0), (false, text.to_owned()));
+    let rows = table.read_with(cx, |t, cx| t.rows(cx));
+    assert_eq!(
+        (rows[0].name.as_str(), rows[0].value.as_str()),
+        (text, text)
+    );
+}

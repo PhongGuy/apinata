@@ -1,6 +1,7 @@
 //! The collection's Network tab: the proxy choice and its fields, the client certificates,
 //! and the host overrides. The password and passphrases are shared secret fields.
 
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::ui::SolidRing as _;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -424,7 +425,7 @@ impl NetworkSection {
         let host = input("Host", &row.host, window, cx);
         let address = input("Address", &row.address, window, cx);
         // A row is found by its input entity, since removing a row shifts the indices.
-        let subs = [&host, &address]
+        let mut subs: Vec<Subscription> = [&host, &address]
             .into_iter()
             .map(|state| {
                 cx.subscribe_in(
@@ -438,6 +439,8 @@ impl NetworkSection {
                 )
             })
             .collect();
+        // Each cell draws its hidden characters as tokens.
+        subs.extend([&host, &address].map(|state| hidden_tokens::watch(state, cx)));
         HostRow {
             row,
             host,
@@ -579,7 +582,7 @@ impl NetworkSection {
             })
         });
         // A row is found by its input entity, since removing a row shifts the indices.
-        let subs = inputs
+        let mut subs: Vec<Subscription> = inputs
             .iter()
             .enumerate()
             .map(|(i, state)| {
@@ -596,6 +599,9 @@ impl NetworkSection {
                 })
             })
             .collect();
+        // Each cell draws its hidden characters as tokens; the masked passphrase takes none.
+        let shown = inputs.iter().take(CertField::Passphrase as usize);
+        subs.extend(shown.map(|state| hidden_tokens::watch(state, cx)));
         CertRow {
             cert,
             inputs: CertInputs(inputs),
@@ -1116,6 +1122,7 @@ impl NetworkSection {
                         .border_color(gpui_kit::transparent_black());
                     ui::invalid_input(
                         ui::table_input(state, false, window, cx)
+                            .hidden_tokens()
                             .id((id, ix))
                             .flex_1(),
                         frame,
@@ -1352,6 +1359,7 @@ impl NetworkSection {
         let field = |id: &'static str, state: &Entity<InputState>, cx: &App| {
             ui::padded_input(
                 ui::table_input(state, false, window, cx)
+                    .hidden_tokens()
                     .id((id, ix))
                     .flex_1(),
                 state,

@@ -422,3 +422,20 @@ fn an_echo_of_the_saved_rows_keeps_a_draft_in_place(cx: &mut TestAppContext) {
     assert_eq!(text(cx, 2, HostField::Host), None);
     assert!(shown(cx, win, ("host-incomplete", 0)));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_host_override_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let text = "a\u{202e}b";
+    let (_win, host) = section(cx, vec![HostOverride::new(text, text)]);
+    let (name, address) = host.read_with(cx, |h, cx| {
+        let s = h.view.read(cx);
+        (
+            s.host_input(0, HostField::Host).cloned().expect("row"),
+            s.host_input(0, HostField::Address).cloned().expect("row"),
+        )
+    });
+    assert_eq!(hidden_tokens(cx, &name), rlo_token());
+    assert_eq!(hidden_tokens(cx, &address), rlo_token());
+    assert_eq!(name.read_with(cx, |i, _| i.value().to_string()), text);
+    assert_eq!(sent(cx, &host), None, "marking a cell is not an edit");
+}

@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 use std::cell::Cell;
 
+use crate::hidden_tokens;
 use crate::kv_grid::{self, Reloaded};
 use crate::kv_table::set_text;
 use crate::row_move::{
@@ -178,6 +179,8 @@ struct Row {
     // counts as focus in the row.
     within: FocusHandle,
     _subs: [Subscription; 2],
+    // Keeps each cell's hidden characters drawn as tokens; a masked value takes none.
+    _hidden: [Subscription; 2],
 }
 
 impl Row {
@@ -770,6 +773,7 @@ impl EnvVarTable {
                 },
             )
         });
+        let hidden = [&name, &value].map(|input| hidden_tokens::watch(input, cx));
         Row {
             name,
             value,
@@ -783,6 +787,7 @@ impl EnvVarTable {
             remove: cx.focus_handle(),
             within: cx.focus_handle(),
             _subs: subs,
+            _hidden: hidden,
         }
     }
 

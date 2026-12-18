@@ -19,6 +19,7 @@ use gpui_kit::{
     canvas, div, relative, transparent_black,
 };
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::style::{
     KV_ACTION_WIDTH, KV_CHECK_WIDTH, KV_GRIP_WIDTH, KV_HEAD_HEIGHT, KV_VIEW_LINE_HEIGHT,
@@ -493,7 +494,12 @@ fn edged_cell(
     ui::forward_padding_press(div(), state)
         .relative()
         .w_full()
-        .child(field.border_color(transparent_black()).w_full())
+        .child(
+            field
+                .hidden_tokens()
+                .border_color(transparent_black())
+                .w_full(),
+        )
         .child(
             div()
                 .id(edge_id)

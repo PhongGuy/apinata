@@ -454,3 +454,17 @@ fn the_outside_check_runs_once_per_path_not_per_render(cx: &mut TestAppContext) 
     frame(cx, win);
     assert!(shown(cx), "an edited path is checked again");
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_a_certificate_row_is_shown_as_a_token(cx: &mut TestAppContext) {
+    use apinata_app::network_section::CertField;
+    let text = "a\u{202e}b";
+    let (_win, host) = section(cx, vec![ClientCertificate::pem(text, "c.pem", "k.pem")]);
+    let domain = host.read_with(cx, |h, cx| {
+        let s = h.view.read(cx);
+        s.cert_input(0, CertField::Domain).cloned().expect("row")
+    });
+    assert_eq!(hidden_tokens(cx, &domain), rlo_token());
+    assert_eq!(domain.read_with(cx, |i, _| i.value().to_string()), text);
+    assert_eq!(sent(cx, &host), None, "marking a cell is not an edit");
+}
