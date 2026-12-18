@@ -1477,7 +1477,7 @@ pub fn alert_then(
     let (title, description) = (display_safe_shared(title), display_safe_shared(description));
     let on_close = Rc::new(on_close);
     open_alert_dialog(window, cx, move |dialog, _, _| {
-        let on_close = on_close.clone();
+        let on_close = Rc::clone(&on_close);
         dialog
             .title(title.clone())
             .description(description.clone())
