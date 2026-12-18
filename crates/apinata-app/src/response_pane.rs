@@ -28,16 +28,16 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, ClipboardItem, Div, ElementId, Entity, FocusHandle, Focusable,
-    FontFeatures, FontWeight, Global, Hsla, Pixels, Rems, ScrollHandle, ScrollStrategy,
-    SharedString, Subscription, Svg, Task, TestSupportExt, UniformListScrollHandle, WeakEntity,
-    Window, canvas, div, relative, rems, svg, uniform_list,
+    FontFeatures, FontWeight, Global, Hsla, IntoElement, Pixels, Rems, ScrollHandle,
+    ScrollStrategy, SharedString, Subscription, Svg, Task, TestSupportExt, UniformListScrollHandle,
+    WeakEntity, Window, canvas, div, relative, rems, svg, uniform_list,
 };
 
 use crate::app::AppState;
@@ -2007,9 +2007,10 @@ impl ResponsePane {
                     .child(b)
             });
             // The kit's tab list owns keyboard focus, as in the request's section strip.
-            Tab::new().child(
+            ui::strip_tab(cx).child(
                 h_flex()
                     .relative()
+                    .text_size(style::TEXT_CONTROL)
                     .line_height(relative(style::TAB_LINE_HEIGHT))
                     .px(style::SPACE_0)
                     .gap(style::SPACE_1)
@@ -2030,7 +2031,7 @@ impl ResponsePane {
         let picked = Rc::clone(&shown);
         // The strip clips flush with the pane's edge, so a spacer leaves the first tab's ring
         // whole and lines it up with the request column's content.
-        ui::tab_strip("response-tabs", cx)
+        ui::tab_strip("response-tabs")
             .prefix(div().w(style::FOCUS_RING_ROOM).flex_none())
             .track_scroll(&self.tab_scroll)
             .selected_index(selected)

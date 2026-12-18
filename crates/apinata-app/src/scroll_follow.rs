@@ -8,7 +8,8 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, FocusHandle, Pixels, ScrollHandle, Window, canvas, div,
+    AnyElement, App, Bounds, ElementId, FocusHandle, IntoElement, Pixels, ScrollHandle, Window,
+    canvas, div,
 };
 
 /// How many frames a focus change stays armed, so a layout shift after it is still caught.

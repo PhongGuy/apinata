@@ -403,14 +403,14 @@ const ALLOWED: &[&str] = &[
     "gpui_kit_assets",
     "gpui_util",
     "sum_tree",
-    "gpui_linux",
-    "gpui_macos",
-    "gpui_apple",
-    "gpui_ios",
-    "gpui_windows",
-    "gpui_d3d11",
-    "gpui_wgpu",
-    "gpui_web",
+    "gpui_platform_linux",
+    "gpui_platform_macos",
+    "gpui_platform_apple",
+    "gpui_platform_ios",
+    "gpui_platform_windows",
+    "gpui_platform_web",
+    "gpui_renderer_d3d11",
+    "gpui_renderer_wgpu",
     "wgpu_core",
     "wgpu_hal",
     "naga",
@@ -418,8 +418,14 @@ const ALLOWED: &[&str] = &[
     "x11rb",
 ];
 
-// Modules inside allowed crates whose messages quote painted text or parsed response content.
-const DENIED: &[&str] = &["gpui::fast::text", "gpui_base::text::format"];
+// Modules inside allowed crates whose messages quote painted text, parsed response content
+// or, for a failed image load, its address and the reply's body.
+const DENIED: &[&str] = &[
+    "gpui::asset_cache",
+    "gpui::fast::text",
+    "gpui_base::text::format",
+    "gpui_base::text::node",
+];
 
 /// Whether a record with `target` may reach the file: it is not a denied module or inside one,
 /// and its first `::` segment starts with `apinata` or is on the allow-list.

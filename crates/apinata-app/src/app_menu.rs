@@ -225,7 +225,11 @@ pub fn app_menu(
         .icon(IconName::Menu)
         .accessibility_label("Application menu")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-            let mut menu = menu.action_context(shell.clone());
+            // The menu opens under the title bar and may take the rest of the window.
+            let top = crate::style::resolve(crate::style::TITLE_BAR_HEIGHT, window);
+            let mut menu = menu
+                .action_context(shell.clone())
+                .max_h(crate::ui::menu_room(window, top));
             for (i, group) in rows().into_iter().enumerate() {
                 if i > 0 {
                     menu = menu.separator();
