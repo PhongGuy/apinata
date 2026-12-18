@@ -416,7 +416,7 @@ async fn every_refusal_says_nothing_was_written() {
         ),
         (
             json!({"path": "users.yml", "name": "one", "status": 200}),
-            "already",
+            "users.yml already has an example named `one`",
         ),
     ];
     for (args, expected) in cases {
@@ -464,6 +464,10 @@ async fn a_blank_name_is_refused_before_the_secrets_are_resolved() {
     let message = refused(&server, "keyed.yml", args).await;
     assert!(message.contains("must not be blank"), "{message}");
     assert!(!message.contains("secret values"), "{message}");
+    // A byte order mark alone is blank to the save, so it is blank here too.
+    let args = json!({"path": "keyed.yml", "name": "\u{feff}", "status": 200});
+    let message = refused(&server, "keyed.yml", args).await;
+    assert!(message.contains("must not be blank"), "{message}");
 }
 
 #[tokio::test]

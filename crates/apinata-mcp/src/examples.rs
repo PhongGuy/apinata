@@ -109,7 +109,7 @@ fn new_name(c: &Collection, path: &ItemPath, name: &str) -> Result<String, Strin
 }
 
 const BLANK_NAME: &str = "the example name must not be blank";
-/// How every `add_example` refusal ends.
+/// How `add_example` ends a refusal of its own arguments.
 const UNWRITTEN: &str = "nothing was written";
 
 /// `add_example`'s arguments.
@@ -170,9 +170,10 @@ const BODY_MASKED: &str =
 /// transport's line limit, which drops the call without a reply.
 pub(crate) const AUTHORED_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
-/// The longest `name` and `description` `add_example` takes, in bytes: with the body limit they
-/// keep a whole call well under the transport's line limit.
+/// The longest `name` `add_example` takes, in bytes, as for a header name.
 pub(crate) const AUTHORED_NAME_LIMIT: usize = 256;
+/// The longest `description` it takes, in bytes: with the body limit a whole call stays well
+/// under the transport's line limit.
 pub(crate) const AUTHORED_DESCRIPTION_LIMIT: usize = 16 * 1024;
 
 /// Refuse a body at or over `AUTHORED_BODY_LIMIT` and a name or description over its limit,
@@ -206,7 +207,7 @@ pub(crate) fn check_sizes(args: &AddExampleArgs) -> Result<(), String> {
 /// every secret the request knows under `ctx`'s context and of each value in `derived`, and
 /// append it. Values, the path and a blank name are checked before `ctx` runs and read no
 /// secret; a taken name is refused after it, since the name is scrubbed first. No error quotes
-/// a value. The caller checks the sizes first.
+/// a header value, the body or free text as given. The caller checks the sizes first.
 pub(crate) fn add(
     c: &mut Collection,
     args: AddExampleArgs,
@@ -237,7 +238,8 @@ pub(crate) fn add(
     let file = (c.request(&path).cloned())
         .filter(|r| r.kind() == RequestKind::Http)
         .ok_or_else(|| format!("no HTTP request at {path}; {UNWRITTEN}"))?;
-    if args.name.trim().is_empty() {
+    // Core's own check, so what counts as blank here is what the save would refuse.
+    if let Err(TreeError::InvalidName { .. }) = c.new_example_name(&path, &args.name) {
         return Err(format!("{BLANK_NAME}; {UNWRITTEN}"));
     }
     let secrets = ctx(c)
