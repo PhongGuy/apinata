@@ -206,19 +206,20 @@ fn same_entry(sent: &Value, held: &Value) -> bool {
 
 /// Restore each masked entry of a list from the stored entry it reads as, so an entry may
 /// move or change its other fields. Fits that hold different values are told apart by place
-/// only when the list is the stored one entry for entry; otherwise they are refused, as is
-/// no fit.
+/// only when every other entry is the stored one at its place; otherwise they are refused,
+/// as is no fit.
 fn restore_entries(
     items: &mut [Value],
     stored: &[Value],
     seen: &Redactor,
     at: &str,
 ) -> Result<(), String> {
-    let aligned = items.len() == stored.len()
-        && items
-            .iter()
-            .zip(stored)
-            .all(|(item, held)| same_entry(item, held));
+    // The stored list entry for entry: each unmasked entry is the stored one at its place.
+    let in_place = |(item, held): (&Value, &Value)| match any_marker(item) {
+        true => same_entry(item, held),
+        false => item == held,
+    };
+    let aligned = items.len() == stored.len() && items.iter().zip(stored).all(in_place);
     for (i, item) in items.iter_mut().enumerate() {
         if !any_marker(item) {
             continue;
@@ -352,6 +353,29 @@ mod tests {
         let stored = json!({"args": ["x", "hunter-22x", "HUNTER-22X"]});
         let err = run(json!({"args": ["<secret>"]}), stored).expect_err("refused");
         assert!(err.contains("`args[0]`"), "{err}");
+    }
+
+    #[test]
+    fn entries_masked_alike_restore_by_place_only_in_the_list_as_stored() {
+        let stored = json!({"headers": [
+            {"name": "K", "value": "hunter-22x"},
+            {"name": "K", "value": "HUNTER-22X"},
+        ], "args": ["--a", "hunter-22x", "--b", "HUNTER-22X"]});
+        let masked = json!({"name": "K", "value": "<secret>"});
+        let echoed =
+            json!({"headers": [masked, masked], "args": ["--a", "<secret>", "--b", "<secret>"]});
+        let back = run(echoed, stored.clone())
+            .expect("restores")
+            .expect("rebuilt");
+        assert_eq!(back, stored);
+        // A moved or replaced neighbour means the places no longer say which value is which.
+        for sent in [
+            json!({"args": ["--b", "<secret>", "--a", "<secret>"]}),
+            json!({"headers": [masked, {"name": "K", "value": "new"}]}),
+        ] {
+            let err = run(sent, stored.clone()).expect_err("refused");
+            assert!(err.contains("holds a mask marker"), "{err}");
+        }
     }
 
     #[test]
