@@ -152,6 +152,12 @@ async fn an_escaping_proto_path_is_refused_and_nothing_else_is_written() {
             "../secrets.proto",
             "protos/../../x.proto",
             "./../x.proto",
+            "C:\\protos\\a.proto",
+            "C:/protos/a.proto",
+            "\\\\server\\share\\a.proto",
+            "\\protos\\a.proto",
+            "..\\secrets.proto",
+            "protos\\..\\..\\x.proto",
         ] {
             let mut doc = echo_of(&server, rel).await;
             doc["name"] = json!("Renamed");
@@ -203,4 +209,20 @@ async fn a_bad_method_type_or_a_grpc_section_on_another_kind_is_refused() {
         "{err}"
     );
     assert_eq!(stamp(&server, "get.yml"), before);
+}
+
+#[tokio::test]
+async fn an_unknown_key_in_the_section_is_refused_and_writes_nothing() {
+    let server = start().await;
+    let before = stamp(&server, "rpc.yml");
+    let mut in_section = echo_of(&server, "rpc.yml").await;
+    in_section["name"] = json!("Renamed");
+    in_section["grpc"]["deadline_ms"] = json!(5);
+    let mut in_message = echo_of(&server, "rpc.yml").await;
+    in_message["name"] = json!("Renamed");
+    in_message["grpc"]["messages"][0]["selected"] = json!(true);
+    for (what, doc) in [("section", in_section), ("message", in_message)] {
+        assert!(refused(&server, "update_request", doc).await, "{what}");
+    }
+    assert_eq!(stamp(&server, "rpc.yml"), before);
 }

@@ -101,5 +101,14 @@ async fn an_unknown_key_in_the_section_is_refused_and_writes_nothing() {
     let args = json!({"path": "feed.yml", "websocket": {
         "settings": {"timeout_ms": 1, "keep_alive_interval_ms": 1, "retries": 3}, "messages": []}});
     assert!(refused(&server, "update_request", args).await);
+    let mut in_section = echo_of(&server, "feed.yml").await;
+    in_section["websocket"]["subprotocols"] = json!(["v1"]);
+    let mut in_message = echo_of(&server, "feed.yml").await;
+    assert!(in_message["websocket"]["messages"][0].is_object());
+    in_message["websocket"]["messages"][0]["binary"] = json!(true);
+    for (what, mut doc) in [("section", in_section), ("message", in_message)] {
+        doc["name"] = json!("Renamed");
+        assert!(refused(&server, "update_request", doc).await, "{what}");
+    }
     assert_eq!(stamp(&server, "feed.yml"), before);
 }

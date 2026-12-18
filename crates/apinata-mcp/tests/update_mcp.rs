@@ -177,6 +177,8 @@ async fn a_bad_section_is_refused_and_writes_nothing() {
     unknown_key["shell"] = json!(true);
     let mut unknown_call_key = stdio_section();
     unknown_call_key["calls"][0]["note"] = json!("x");
+    let mut unknown_settings_key = stdio_section();
+    unknown_settings_key["settings"]["retries"] = json!(3);
     let mut bad_transport = stdio_section();
     bad_transport["transport"] = json!("sse");
     let mut no_cwd = stdio_section();
@@ -190,6 +192,7 @@ async fn a_bad_section_is_refused_and_writes_nothing() {
     for (what, section) in [
         ("unknown key", unknown_key),
         ("unknown call key", unknown_call_key),
+        ("unknown settings key", unknown_settings_key),
         ("bad transport", bad_transport),
         ("cwd left out", no_cwd),
         ("transport left out", no_transport),
