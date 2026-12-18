@@ -418,8 +418,10 @@ const ALLOWED: &[&str] = &[
     "x11rb",
 ];
 
-// Modules inside allowed crates whose messages quote painted text or parsed response content.
+// Modules inside allowed crates whose messages quote painted text, parsed response content
+// or, for a failed image load, its address and the reply's body.
 const DENIED: &[&str] = &[
+    "gpui::asset_cache",
     "gpui::fast::text",
     "gpui_base::text::format",
     "gpui_base::text::node",

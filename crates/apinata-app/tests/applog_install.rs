@@ -112,6 +112,7 @@ fn targets_that_log_painted_or_response_text_are_dropped() {
         "gpui_base::text::format::markdown",
         "gpui_base::text::format::html",
         "gpui_base::text::node",
+        "gpui::asset_cache",
     ] {
         assert!(!applog::target_allowed(dropped), "{dropped}");
     }
@@ -122,6 +123,8 @@ fn targets_that_log_painted_or_response_text_are_dropped() {
         "gpui_base::text",
         "gpui_base::text::formatter",
         "gpui_base::text::nodes",
+        "gpui::asset_cached",
+        "gpui::elements::img",
     ] {
         assert!(applog::target_allowed(kept), "{kept}");
     }
