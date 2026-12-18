@@ -21,7 +21,8 @@ pub(crate) struct CreateRequestArgs {
     pub kind: Option<KindDoc>,
     /// The HTTP method, for http and graphql only; GET for http and POST for graphql when absent.
     pub method: Option<String>,
-    /// The URL; the collection's preset URL when absent, else empty. Its query becomes params.
+    /// The URL; the collection's preset URL when absent, else empty. On http and graphql its
+    /// query becomes params.
     pub url: Option<String>,
 }
 

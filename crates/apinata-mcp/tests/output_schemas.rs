@@ -720,6 +720,29 @@ async fn every_tool_result_matches_its_output_schema() {
     server.write("ws-read.yml", WS_ITEM);
     ex.run(&server, "read_request", json!({"path": "ws-read.yml"}))
         .await;
+    // The session kinds' own sections, read and written back, validate too.
+    server.write(
+        "sio-read.yml",
+        "info:\n  name: Chat\n  type: socketio\n  seq: 30\n\nsocketio:\n  url: http://127.0.0.1:9/sio\n  connectAuth: '{}'\n  message:\n    - title: hello\n      selected: true\n      event: greet\n      args: '[]'\n      ack: false\n  auth: inherit\n",
+    );
+    server.write(
+        "grpc-read.yml",
+        "info:\n  name: Greeter\n  type: grpc\n  seq: 31\n\ngrpc:\n  url: 127.0.0.1:9\n  method: /pkg.Greeter/Hello\n  methodType: unary\n  protoFilePath: protos/a.proto\n  message:\n    - title: first\n      message: '{}'\n  auth: inherit\n",
+    );
+    for rel in ["ws-read.yml", "sio-read.yml", "grpc-read.yml"] {
+        let mut doc = ex.run(&server, "read_request", json!({"path": rel})).await;
+        doc["path"] = json!(rel);
+        doc["docs"] = json!("checked");
+        ex.run(&server, "update_request", doc).await;
+    }
+    for kind in ["websocket", "socketio", "grpc"] {
+        ex.run(
+            &server,
+            "create_request",
+            json!({"parent": "", "name": format!("new {kind}"), "kind": kind}),
+        )
+        .await;
+    }
     let p = peer(Script::open(Then::Say(vec![
         Frame::Text("hi".into()),
         Frame::Binary(vec![1]),

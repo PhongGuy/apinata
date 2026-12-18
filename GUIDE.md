@@ -2517,14 +2517,14 @@ Reading the collection:
 - `list_items`: the folders and requests as a tree, one folder or one page at a time on a large collection.
 - `search`: find text in requests' names, URLs, headers, bodies, scripts and docs, and in folder and collection scripts, never in secret values.
 - `check_collection`: the `apinata check` report, without sending anything.
-- `read_request`: one request file, with its saved examples; for a WebSocket request, its settings and saved messages.
+- `read_request`: one request file, with its saved examples; for a WebSocket, Socket.IO or gRPC request, its own section with its saved messages.
 - `read_folder`: the headers, auth, variables and docs a folder (or the collection root) shares.
 - `list_trusted_hosts`: the hosts this collection may reach without approval, and the denied ones.
 
 Changing requests and folders:
 
-- `update_request` and `update_folder`: change only the fields sent.
-- `create_request` and `create_folder`: add a new request or folder.
+- `update_request` and `update_folder`: change only the fields sent. A WebSocket, Socket.IO or gRPC request's own section is sent whole, and a gRPC proto file must stay inside the collection.
+- `create_request` and `create_folder`: add a new HTTP, GraphQL, WebSocket, Socket.IO or gRPC request, or a folder.
 - `import_request`: create a request from a curl command, without sending it.
 - `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Thunder Client, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.
 - `clone_request` and `clone_folder`: copy an item beside itself under a new name.

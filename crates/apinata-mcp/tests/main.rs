@@ -111,6 +111,7 @@ mod send_url_headers;
 mod serde_defaults;
 mod server_info;
 mod session_echo;
+mod session_leak;
 mod socketio_guards;
 mod subscription;
 mod tree_tools;

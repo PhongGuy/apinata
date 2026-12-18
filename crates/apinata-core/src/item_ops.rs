@@ -295,7 +295,8 @@ pub fn parse_path(raw: &str) -> Result<ItemPath, ItemError> {
 
 /// Create a request named `name` in folder `parent` (`""` for the root) from the presets,
 /// then set `new`'s method and URL through the setters. A bad method, or any method for a
-/// session kind, is refused before any file exists; once the file exists, a failed save is `NotSet` and leaves no draft behind.
+/// session kind, is refused before any file exists; once the file exists, a failed save is
+/// `NotSet` and leaves no draft behind.
 pub fn create_request(
     c: &mut Collection,
     parent: &str,
