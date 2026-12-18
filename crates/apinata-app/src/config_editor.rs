@@ -11,7 +11,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::tab::Tab;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -1186,7 +1185,7 @@ impl ConfigEditor {
         // Like the request editor's strip, a counted section shows its enabled rows and the
         // others a dot naming what they hold.
         let tabs = sections.iter().enumerate().map(|(ix, &s)| {
-            Tab::new().child(ui::section_tab(
+            ui::strip_tab(cx).child(ui::section_tab(
                 &SECTION_TAB_IDS,
                 ix,
                 s.label(),

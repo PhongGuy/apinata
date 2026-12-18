@@ -22,7 +22,6 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem as _, SelectState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, WindowExt as _,
@@ -5284,7 +5283,7 @@ impl RequestEditor {
             );
             // The kit's tab list owns keyboard focus: one tab stop on the chosen tab, arrows
             // that move focus, and Enter or Space that opens the focused tab as a click does.
-            Tab::new().child(tab)
+            ui::strip_tab(cx).child(tab)
         });
         // The menu shows only while last frame's layout overflowed; the watch redraws once
         // when this frame's layout disagrees.

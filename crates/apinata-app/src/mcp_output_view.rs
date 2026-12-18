@@ -10,7 +10,6 @@ use gpui_kit::component::Size;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -600,7 +599,7 @@ impl Render for McpOutputView {
         });
         let this = cx.entity();
         let tab = |id: &'static str, text: &'static str, badge: Option<AnyElement>| {
-            Tab::new().child(
+            ui::strip_tab(cx).child(
                 h_flex()
                     .gap(SPACE_1)
                     .items_center()

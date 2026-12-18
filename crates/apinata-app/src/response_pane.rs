@@ -28,7 +28,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -2007,7 +2007,7 @@ impl ResponsePane {
                     .child(b)
             });
             // The kit's tab list owns keyboard focus, as in the request's section strip.
-            Tab::new().child(
+            ui::strip_tab(cx).child(
                 h_flex()
                     .relative()
                     .text_size(style::TEXT_CONTROL)

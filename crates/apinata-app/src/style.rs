@@ -32,8 +32,9 @@ pub(crate) fn snap(len: Pixels) -> Pixels {
 /// The kit `Size` of every tab strip. Kit tabs are sized in rems meant for a 16 px rem; at
 /// the app's 13 px rem Large gives the 36 px strip and 26 px label box the app is laid out for.
 pub const TAB_SIZE: Size = Size::Large;
-/// Height of the kit's Large underline tab strip, which follows the zoom like any rem length.
-pub const TAB_STRIP_HEIGHT: Rems = rems(2.75);
+/// The tallest a tab strip grows: its chevron at the largest zoom with its ring. px, so
+/// strips stop growing near 165% and a short zoomed window keeps room for the rows under them.
+pub const STRIP_CAP: Pixels = px(58.5);
 
 /// Line height of tab labels, a little under the kit's 1.25 so a label with a badge beside
 /// it stays inside the tab's clipped inner box.
@@ -449,9 +450,11 @@ pub const DOCK_MIN: Rems = ui(84.);
 /// The space above and below the dock header's tab strip.
 pub const DOCK_HEADER_PADDING: Rems = ui(3.);
 
-/// Height of a tab strip at `zoom`.
+/// Height of a tab strip at `zoom`: the kit's Large strip, 2.75 rem, never under its 2 rem
+/// chevron with a focus ring around it and never over `STRIP_CAP`.
 pub fn tab_strip_height(zoom: f32) -> Pixels {
-    at_zoom(TAB_STRIP_HEIGHT, zoom)
+    let ringed = at_zoom(rems(2.), zoom) + FOCUS_RING_ROOM * 2.;
+    at_zoom(rems(2.75), zoom).max(ringed).min(STRIP_CAP)
 }
 
 /// The dock's header, all a collapsed dock shows: its tab strip and the padding around it.

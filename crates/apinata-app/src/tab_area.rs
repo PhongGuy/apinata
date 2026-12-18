@@ -2913,7 +2913,7 @@ impl TabArea {
         // A click activates through the tab's own element, not `Tab::on_click`: the bar wraps
         // that in its own reveal, which would fight the strip's least-scroll reveal. Choosing
         // the active tab changes nothing the reveal watches, so it is asked for here.
-        let tab = StatefulInteractiveElement::on_click(Tab::new(), move |_, _, cx| {
+        let tab = StatefulInteractiveElement::on_click(ui::strip_tab(cx), move |_, _, cx| {
             reveal.clicked();
             if active {
                 reveal.request();

@@ -13,7 +13,6 @@ use apinata_core::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -797,7 +796,7 @@ impl Render for ConsoleDock {
             .enumerate()
             .map(|(ix, label)| {
                 // The box is as tall as a counted section tab, so both strips line up.
-                Tab::new().child(
+                ui::strip_tab(cx).child(
                     h_flex()
                         .id(("dock-tab", ix))
                         .test_support()

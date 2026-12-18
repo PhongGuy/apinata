@@ -13,7 +13,6 @@ use apinata_core::{
 use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, Enter, InputEvent, Position, Rope};
-use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -816,7 +815,7 @@ impl ScriptSection {
             let has_script = (self.editors.iter())
                 .filter(|e| self.side_of(e.phase) == on)
                 .any(|e| !e.code.read(cx).value().trim().is_empty());
-            Tab::new().child(
+            ui::strip_tab(cx).child(
                 h_flex()
                     .text_size(style::TEXT_CONTROL)
                     .line_height(relative(style::TAB_LINE_HEIGHT))

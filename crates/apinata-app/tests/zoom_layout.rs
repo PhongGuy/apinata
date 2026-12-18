@@ -6,8 +6,8 @@ use apinata_app::app::AppState;
 use apinata_app::settings::Settings;
 use apinata_app::sidebar::marker_id;
 use apinata_app::style::{
-    METHOD_COLUMN, ROW_HEIGHT, SPACE_3, STATUS_BAR_HEIGHT, TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL,
-    at_zoom, tab_strip_height, ui,
+    FOCUS_RING_ROOM, METHOD_COLUMN, ROW_HEIGHT, SPACE_3, STATUS_BAR_HEIGHT, STRIP_CAP,
+    TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, at_zoom, tab_strip_height, ui,
 };
 use gpui_kit::component::Size;
 use gpui_kit::test::TestWindowExt as _;
@@ -184,6 +184,52 @@ fn the_kit_draws_the_strip_at_tab_strip_height_at_every_zoom(cx: &mut TestAppCon
     }
 }
 
+// A strip never gets shorter as the zoom goes up, keeps room for its chevron's ring at the
+// smallest zoom and stops at its cap.
+#[test]
+fn the_strip_height_never_falls_across_the_zoom_steps() {
+    let steps: Vec<f32> = (5..=20).map(|tenth| tenth as f32 / 10.).collect();
+    let heights: Vec<Pixels> = steps.iter().map(|z| tab_strip_height(*z)).collect();
+    assert!(heights.windows(2).all(|p| p[0] <= p[1]), "{heights:?}");
+    for (z, h) in steps.iter().zip(&heights) {
+        let ringed = at_zoom(rems(2.), *z) + FOCUS_RING_ROOM * 2.;
+        assert!(*h >= ringed.min(STRIP_CAP) && *h <= STRIP_CAP, "{z}: {h:?}");
+    }
+    assert_eq!(
+        heights[5],
+        at_zoom(rems(2.75), 1.0),
+        "100% is the kit's strip"
+    );
+    assert_eq!(heights[15], STRIP_CAP);
+}
+
+// The overflow chevron's focus ring is drawn outside its box, so the strip must hold both.
+#[gpui_kit::test]
+fn the_section_chevron_keeps_its_ring_inside_the_strip_at_every_zoom(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, col.path(), "a.yml");
+    for z in ZOOMS {
+        set(cx, |p| p.zoom = z);
+        // Narrow the window until the strip overflows and shows its chevron.
+        let overflows = [700., 600., 500., 400.].into_iter().any(|width: f32| {
+            gpui_kit::VisualTestContext::from_window(s.win, cx)
+                .simulate_resize(gpui_kit::size(px(width * z), px(900.)));
+            frame(cx, s.win);
+            frame(cx, s.win);
+            present(cx, s.win, "section-overflow")
+        });
+        assert!(overflows, "{z}: the strip overflows");
+        let strip = bounds(cx, &s, "section-strip");
+        let chevron = bounds(cx, &s, "section-overflow");
+        assert!(
+            chevron.top() - FOCUS_RING_ROOM >= strip.top() - px(0.5)
+                && chevron.bottom() + FOCUS_RING_ROOM <= strip.bottom() + px(0.5),
+            "{z}: {chevron:?} rings past {strip:?}"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn tab_labels_draw_at_the_control_text_size(cx: &mut TestAppContext) {
     let col = two_requests();
@@ -202,9 +248,6 @@ fn tab_labels_draw_at_the_control_text_size(cx: &mut TestAppContext) {
 #[test]
 fn every_tab_bar_has_one_tab_size_at_every_zoom() {
     assert_eq!(TAB_SIZE, Size::Large);
-    for z in ZOOMS {
-        assert_eq!(tab_strip_height(z), at_zoom(rems(2.75), z));
-    }
 }
 
 #[gpui_kit::test]

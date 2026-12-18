@@ -24,7 +24,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::tab::TabBar;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -50,9 +50,10 @@ use crate::style::{
     FOCUS_RING_ROOM, FORM_LABEL_LINE_HEIGHT, FORM_LABEL_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT,
     METHOD_COLUMN, RADIUS, SELECT_CHEVRON, SELECT_MAX_WIDTH, SPACE_0, SPACE_1, SPACE_2, SPACE_3,
     SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, TEXT_SMALL, TEXT_UI,
-    resolve,
+    resolve, tab_strip_height,
 };
 use crate::theme::{self, SelectedStyle, Status, selected_look};
+use crate::zoom;
 
 /// The four-character-or-shorter label for an HTTP method, case-insensitive. Known
 /// methods get their usual abbreviation; anything else keeps its first four characters.
@@ -2833,6 +2834,13 @@ pub fn segment_edge(selected: bool, cx: &App) -> Option<Hsla> {
     selected.then(|| cx.theme().input)
 }
 
+/// A tab for an app strip, held at `tab_strip_height`: the kit sets a height of its own, which
+/// the minimum and maximum bound.
+pub fn strip_tab(cx: &App) -> Tab {
+    let height = tab_strip_height(zoom::current(cx));
+    Tab::new().min_h(height).max_h(height)
+}
+
 /// The app's underline tab strip: `TabBar::new(id).underline()` at the app's one tab size.
 /// Callers add `Tab` children, the selected index, `on_click`, scroll tracking and suffixes.
 pub fn tab_strip(id: impl Into<ElementId>) -> TabBar {
@@ -3203,14 +3211,11 @@ pub fn primary_key(action: &dyn Action, cx: &App) -> Option<Keystroke> {
         .map(|k| k.as_keystroke().clone())
 }
 
-// A popup menu's border, above and below its rows.
-const MENU_FRAME: Pixels = px(2.);
-
 /// The height a popup menu's rows may take when it opens at `top`: down to the window's
 /// margin. Set as the menu's `max_h`, it replaces the kit's half-window cap, so a long menu
 /// shows whole where the window has room and scrolls only where it has not.
 pub fn menu_room(window: &Window, top: Pixels) -> Pixels {
-    (window.viewport_size().height - top - crate::style::POPUP_MARGIN - MENU_FRAME).max(px(0.))
+    (window.viewport_size().height - top - crate::style::POPUP_MARGIN).max(px(0.))
 }
 
 /// One right-click menu entry: its label, the action whose bound key shows beside it, and
