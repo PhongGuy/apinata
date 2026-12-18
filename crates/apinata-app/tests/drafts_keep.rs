@@ -308,7 +308,7 @@ fn new_draft_of(
 }
 
 #[gpui_kit::test]
-fn a_typed_grpc_mcp_or_socketio_draft_is_written_whole_and_without_its_secret(
+fn a_typed_grpc_mcp_socketio_or_websocket_draft_is_written_whole_and_without_its_secret(
     cx: &mut TestAppContext,
 ) {
     use apinata_app::sidebar::menu::MenuEntry;
@@ -358,6 +358,20 @@ fn a_typed_grpc_mcp_or_socketio_draft_is_written_whole_and_without_its_secret(
                 "http://127.0.0.1:9",
                 "/chat",
                 "room",
+            ],
+        ),
+        (
+            MenuEntry::NewWebsocketRequest,
+            vec![
+                Edit::Url("ws://127.0.0.1:9/ws".into()),
+                Edit::WsMessages(vec![apinata_core::WsMessage::new("hello", "text", "hi")]),
+                Edit::Headers(row("x-trace")),
+            ],
+            vec![
+                r#""type":"websocket""#,
+                "ws://127.0.0.1:9/ws",
+                "hello",
+                "x-trace",
             ],
         ),
     ];

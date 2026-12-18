@@ -2067,7 +2067,8 @@ search field above it. A row expands to the message, pretty-printed when it is
 JSON, and a binary message shows as hex. A badge beside the search shows the
 connection's state, and the status bar repeats it as "WebSocket: <state>". While
 it is open, Ctrl+Enter sends the selected message again; Enter in the URL field does
-not.
+not. New WebSocket request in a collection's or folder's menu, the app menu and
+the command palette opens a new one, with one empty JSON message.
 
 A gRPC request opens in its own tab. Its Method section picks where the schema
 comes from: one of the `.proto` files listed in the Protobuf section of the

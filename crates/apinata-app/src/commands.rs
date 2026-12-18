@@ -22,10 +22,10 @@ use crate::export::ShowLastExportReport;
 use crate::history_palette::OpenHistory;
 use crate::keymap::{
     DIALOG_CONTEXT, DiscardChanges, FocusResponse, FocusUrl, NewGraphqlRequest, NewGrpcRequest,
-    NewMcpRequest, NewRequest, NewSocketIoRequest, NextSection, OpenCollectionSettings,
-    OpenEnvironmentSelector, OpenEnvironments, PreviousSection, RedoActive, ResetZoom,
-    RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleLineNumbers,
-    ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
+    NewMcpRequest, NewRequest, NewSocketIoRequest, NewWebsocketRequest, NextSection,
+    OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments, PreviousSection, RedoActive,
+    ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole,
+    ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::palette::{
     ClearRecentCollections, GoToRequest, OpenCommandPalette, OpenRecent, PaletteGroup, SwitchTab,
@@ -355,6 +355,13 @@ pub fn registry() -> Vec<Command> {
             "New gRPC request",
             Collection,
             shell(NewGrpcRequest),
+            &[],
+        ),
+        command(
+            "collection.new_websocket_request",
+            "New WebSocket request",
+            Collection,
+            shell(NewWebsocketRequest),
             &[],
         ),
         command(

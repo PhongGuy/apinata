@@ -48,7 +48,7 @@ use crate::git_status::{self, GitChange, GitChanges};
 use crate::history_palette::OpenHistory;
 use crate::keymap::{
     NewGraphqlRequest, NewGrpcRequest, NewMcpRequest, NewRequest, NewSocketIoRequest,
-    OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
+    NewWebsocketRequest, OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
 };
 use crate::menu_focus;
 use crate::shell::collection_row;
@@ -1181,6 +1181,16 @@ impl Sidebar {
         self.new_draft_of_kind(RequestKind::Grpc, cx);
     }
 
+    /// `new_request` for a WebSocket draft.
+    pub fn new_websocket_request(
+        &mut self,
+        _: &NewWebsocketRequest,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_draft_of_kind(RequestKind::Websocket, cx);
+    }
+
     /// `new_request` for a Socket.IO draft.
     pub fn new_socketio_request(
         &mut self,
@@ -1805,6 +1815,11 @@ impl Sidebar {
             MenuEntry::NewGrpcRequest => {
                 self.workspace.update(cx, |w, cx| {
                     w.new_draft_of_kind(&root, path, RequestKind::Grpc, cx)
+                });
+            }
+            MenuEntry::NewWebsocketRequest => {
+                self.workspace.update(cx, |w, cx| {
+                    w.new_draft_of_kind(&root, path, RequestKind::Websocket, cx)
                 });
             }
             MenuEntry::NewSocketIoRequest => {
