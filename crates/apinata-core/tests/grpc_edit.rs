@@ -261,6 +261,8 @@ fn a_proto_path_absolute_or_climbing_under_either_platform_is_refused() {
         "protos\\..\\..\\a.proto",
         "protos/..\\../a.proto",
         ".\\..\\a.proto",
+        "x\\y/../../a.proto",
+        "v:1/a.proto",
         "..",
     ];
     for outside in outside {

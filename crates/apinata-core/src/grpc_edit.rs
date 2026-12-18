@@ -214,11 +214,14 @@ fn leaves_collection(path: &str) -> bool {
     // A backslash is a file-name character on Unix and a separator on Windows; read it as one.
     let separator = |c: char| c == '/' || c == '\\';
     let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
-    if drive || path.starts_with(separator) {
-        return true;
-    }
+    // Counted both ways, since `a\b/../..` is one level deep on Unix and two on Windows.
+    drive || path.starts_with(separator) || climbs(path.split(separator)) || climbs(path.split('/'))
+}
+
+/// Whether a `..` among `parts` steps above where the path starts.
+fn climbs<'a>(parts: impl Iterator<Item = &'a str>) -> bool {
     let mut depth = 0usize;
-    for part in path.split(separator) {
+    for part in parts {
         match part {
             "" | "." => {}
             ".." if depth == 0 => return true,
