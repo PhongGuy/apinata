@@ -2616,9 +2616,10 @@ impl ApinataServer {
                        (the server's default when absent) is replaced by its placeholder and \
                        cookies and credential headers are masked, so the mock serves the \
                        masked text; `masked` names the headers that changed. At most 100 \
-                       headers and a body under 2 MiB. Errors, writing nothing, when `name` is \
-                       blank or taken, a value is invalid, or the secret values cannot be \
-                       checked.",
+                       headers, a body under 2 MiB, a `name` of at most 256 bytes and a \
+                       `description` of at most 16 KiB. Errors, writing nothing, when `name` \
+                       is blank or taken, a value is invalid or over its limit, or the secret \
+                       values cannot be checked.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_example(
@@ -2628,8 +2629,8 @@ impl ApinataServer {
         let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
         let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
         let overlay = self.overlay.clone();
-        // The size is checked first, so an oversized body costs no lock and no secret lookup.
-        examples::check_body_size(&args)?;
+        // Sizes are checked first, so an oversized call costs no lock and no secret lookup.
+        examples::check_sizes(&args)?;
         // What the session learned is masked too, even when no variable holds it.
         let derived = self.seen().values().to_vec();
         // One write lock spans the secret lookup and the save, so both see the same request.
