@@ -2,11 +2,9 @@
 //! messages. Metadata is the request's headers and goes through the shared header setters.
 
 use crate::error::EditError;
-use crate::file_access::escapes_root;
 use crate::js;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
-use std::path::Path;
 use yaml_serde::Value;
 
 /// The streaming shape of a gRPC method, as written in `grpc.methodType`.
@@ -123,12 +121,13 @@ impl RequestFile {
     }
 
     /// [`set_grpc_proto_path`](Self::set_grpc_proto_path) for a caller that must stay inside the
-    /// collection: a path that is absolute or climbs above the root is `OutsideCollection` and
-    /// nothing changes, unless it is the path the file already reads.
+    /// collection: a path that is absolute or climbs above the root, under Unix or Windows rules
+    /// whatever the host, is `OutsideCollection` and nothing changes, unless it is the path the
+    /// file already reads.
     pub fn set_grpc_proto_path_inside(&mut self, path: Option<&str>) -> Result<(), EditError> {
         self.require_grpc("proto file")?;
         let changed = path.filter(|p| self.grpc_proto_path().as_deref() != Some(*p));
-        if changed.is_some_and(|p| escapes_root(Path::new(p))) {
+        if changed.is_some_and(leaves_collection) {
             return Err(EditError::OutsideCollection {
                 field: "proto_path".to_owned(),
             });
@@ -207,6 +206,30 @@ impl RequestFile {
             self.document_mut().remove(&["grpc", key]);
         }
     }
+}
+
+/// Whether `path` is absolute or climbs above the root it is joined to on Unix or on Windows.
+/// Read from the text alone, since the file may be opened on either.
+fn leaves_collection(path: &str) -> bool {
+    // A backslash is a file-name character on Unix and a separator on Windows; read it as one.
+    let separator = |c: char| c == '/' || c == '\\';
+    let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    // Counted both ways, since `a\b/../..` is one level deep on Unix and two on Windows.
+    drive || path.starts_with(separator) || climbs(path.split(separator)) || climbs(path.split('/'))
+}
+
+/// Whether a `..` among `parts` steps above where the path starts.
+fn climbs<'a>(parts: impl Iterator<Item = &'a str>) -> bool {
+    let mut depth = 0usize;
+    for part in parts {
+        match part {
+            "" | "." => {}
+            ".." if depth == 0 => return true,
+            ".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    false
 }
 
 /// The messages a `grpc.message` node reads as; see [`RequestFile::grpc_messages`].

@@ -151,3 +151,24 @@ async fn a_socketio_section_on_another_kind_is_refused_and_writes_nothing() {
     );
     assert_eq!(stamp(&server, "get.yml"), before);
 }
+
+#[tokio::test]
+async fn an_unknown_key_in_the_section_is_refused_and_writes_nothing() {
+    let server = start().await;
+    let before = stamp(&server, "chat.yml");
+    let mut in_section = echo_of(&server, "chat.yml").await;
+    in_section["socketio"]["transports"] = json!(["websocket"]);
+    let mut in_settings = echo_of(&server, "chat.yml").await;
+    in_settings["socketio"]["settings"]["retries"] = json!(3);
+    let mut in_message = echo_of(&server, "chat.yml").await;
+    in_message["socketio"]["messages"][0]["binary"] = json!(true);
+    for (what, mut doc) in [
+        ("section", in_section),
+        ("settings", in_settings),
+        ("message", in_message),
+    ] {
+        doc["name"] = json!("Renamed");
+        assert!(refused(&server, "update_request", doc).await, "{what}");
+    }
+    assert_eq!(stamp(&server, "chat.yml"), before);
+}

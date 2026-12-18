@@ -3,8 +3,9 @@
 
 use crate::common;
 
+use crate::update_mcp::MCP_STDIO;
 use apinata_core::{RequestFile, SioSettings, WsSettings};
-use common::{ROOT, TestServer};
+use common::{ROOT, TestServer, request};
 use serde_json::{Value, json};
 use std::fs;
 use std::time::SystemTime;
@@ -145,6 +146,28 @@ async fn a_changed_http_field_on_a_session_request_is_refused_and_writes_nothing
                 err.contains(&format!("`{named}` cannot be set on")),
                 "{rel} {field}: {err}"
             );
+        }
+        assert_eq!(stamp(&server, rel), before, "{rel}");
+    }
+}
+
+#[tokio::test]
+async fn http_settings_on_a_session_request_are_refused_and_write_nothing() {
+    let server = sessions().await;
+    server.write("mcp.yml", MCP_STDIO);
+    // The settings an HTTP read shows, so the refusal is for the kind and not for the shape.
+    server.write("get.yml", &request("Get", 9, "GET", "http://127.0.0.1:9/"));
+    let settings = echo_of(&server, "get.yml").await["settings"].clone();
+    assert!(settings.is_object(), "{settings}");
+    for rel in ["ws.yml", "sio.yml", "rpc.yml", "mcp.yml"] {
+        let before = stamp(&server, rel);
+        let mut echoed = echo_of(&server, rel).await;
+        assert!(echoed.get("settings").is_none(), "{echoed}");
+        echoed["settings"] = settings.clone();
+        let bare = json!({"path": rel, "name": "Renamed", "settings": settings});
+        for args in [bare, echoed] {
+            let err = server.err("update_request", args).await;
+            assert!(err.contains("`settings` cannot be set on"), "{rel}: {err}");
         }
         assert_eq!(stamp(&server, rel), before, "{rel}");
     }

@@ -243,3 +243,56 @@ fn a_proto_path_outside_the_collection_is_refused_unless_it_is_unchanged() {
         })
     ));
 }
+
+#[test]
+fn a_proto_path_absolute_or_climbing_under_either_platform_is_refused() {
+    let base = "info:\n  name: G\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: 127.0.0.1:9\n  method: /p.S/M\n  protoFilePath: 'C:\\protos\\a.proto'\n  auth: inherit\n";
+    let (_dir, path) = staged(base);
+    let mut r = RequestFile::load(&path).expect("loads");
+    let outside = [
+        "/protos/a.proto",
+        "D:\\protos\\a.proto",
+        "C:/protos/a.proto",
+        "c:a.proto",
+        "\\\\server\\share\\a.proto",
+        "//server/share/a.proto",
+        "\\protos\\a.proto",
+        "..\\a.proto",
+        "protos\\..\\..\\a.proto",
+        "protos/..\\../a.proto",
+        ".\\..\\a.proto",
+        "x\\y/../../a.proto",
+        "v:1/a.proto",
+        "..",
+    ];
+    for outside in outside {
+        assert_eq!(
+            r.set_grpc_proto_path_inside(Some(outside)),
+            Err(EditError::OutsideCollection {
+                field: "proto_path".to_owned()
+            }),
+            "{outside}"
+        );
+        assert!(!r.is_dirty(), "{outside}");
+    }
+    let saved = "C:\\protos\\a.proto";
+    assert_eq!(r.set_grpc_proto_path_inside(Some(saved)), Ok(()));
+    assert!(!r.is_dirty(), "an unchanged path writes nothing");
+    let inside = [
+        "a.proto",
+        "./protos/a.proto",
+        "protos\\v1\\a.proto",
+        "protos/v1/../a.proto",
+        "protos\\v1\\..\\a.proto",
+        "protos/a..proto",
+        "..protos/a.proto",
+    ];
+    for inside in inside {
+        assert_eq!(
+            r.set_grpc_proto_path_inside(Some(inside)),
+            Ok(()),
+            "{inside}"
+        );
+        assert_eq!(r.grpc_proto_path().as_deref(), Some(inside));
+    }
+}
