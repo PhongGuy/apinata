@@ -319,13 +319,45 @@ fn apply_mcp(r: &mut RequestFile, d: &McpDoc) -> Result<(), String> {
     }
     let settings = McpSettings::new(d.settings.timeout_ms, d.settings.call_timeout_ms);
     r.set_mcp_settings(settings).map_err(edit_error)?;
-    let call = |c: &dto::McpSavedCallDoc| {
-        let mut out = McpCall::new(c.title.clone(), c.tool.clone(), c.arguments.clone());
-        out.selected = c.selected;
-        out
-    };
-    let calls: Vec<McpCall> = d.calls.iter().map(call).collect();
+    let calls = mcp_calls(r.mcp_calls(), &d.calls);
     r.set_mcp_calls(&calls).map_err(edit_error)
+}
+
+/// Build the sent calls, each from the saved call it continues so the keys MCP does not model
+/// survive: the first unused call of the same title, else the unused call at its own index (a
+/// rename in place), else a new one.
+fn mcp_calls(current: Vec<McpCall>, docs: &[dto::McpSavedCallDoc]) -> Vec<McpCall> {
+    let mut used = vec![false; current.len()];
+    // Titles are settled for every call first, so a renamed call never takes by index a call
+    // that a later one names.
+    let mut from: Vec<Option<usize>> = docs
+        .iter()
+        .map(|d| {
+            let found = (0..current.len()).find(|&i| !used[i] && current[i].title == d.title)?;
+            used[found] = true;
+            Some(found)
+        })
+        .collect();
+    for (ix, slot) in from.iter_mut().enumerate() {
+        if slot.is_none() && used.get(ix) == Some(&false) {
+            used[ix] = true;
+            *slot = Some(ix);
+        }
+    }
+    docs.iter()
+        .zip(from)
+        .map(|(d, from)| {
+            let mut call = match from {
+                Some(i) => current[i].clone(),
+                None => McpCall::new(d.title.clone(), d.tool.clone(), d.arguments.clone()),
+            };
+            call.title = d.title.clone();
+            call.selected = d.selected;
+            call.tool = d.tool.clone();
+            call.arguments = d.arguments.clone();
+            call
+        })
+        .collect()
 }
 
 /// Turn `p` into core's patch. Auth goes to core only when it differs from `current` as a

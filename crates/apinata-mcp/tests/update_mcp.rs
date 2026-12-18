@@ -4,7 +4,7 @@
 use crate::common;
 use crate::session_echo::{echo_of, refused, stamp, via_core};
 
-use apinata_core::{KeyValue, McpSettings, McpTransport};
+use apinata_core::{KeyValue, McpCall, McpSettings, McpTransport};
 use common::{ROOT, TestServer, request};
 use serde_json::json;
 
@@ -239,4 +239,103 @@ async fn the_schema_requires_every_key_of_the_section() {
     keys.sort_unstable();
     assert_eq!(required, keys);
     assert!(required.contains(&"transport") && required.contains(&"cwd"));
+}
+
+#[tokio::test]
+async fn a_changed_call_and_a_new_one_are_written_as_core_writes_them() {
+    let server = start().await;
+    let mut section = stdio_section();
+    let echo = section["calls"][1].clone();
+    section["calls"] = json!([
+        {"title": "sum", "selected": false, "tool": "add2", "arguments": "{\n  \"a\": 2\n}"},
+        echo,
+        {"title": "new", "selected": true, "tool": "ping", "arguments": "{}"}
+    ]);
+    let saved = server
+        .ok(
+            "update_request",
+            json!({"path": "local.yml", "mcp": section}),
+        )
+        .await;
+    assert_eq!(saved["mcp"], section);
+    // The new call sits past the current list, so no entry is at its index and it starts fresh.
+    let expected = via_core(MCP_STDIO, |r| {
+        let current = r.mcp_calls();
+        let mut sum = current[0].clone();
+        sum.selected = false;
+        sum.tool = "add2".to_owned();
+        sum.arguments = "{\n  \"a\": 2\n}".to_owned();
+        let mut new = McpCall::new("new", "ping", "{}");
+        new.selected = true;
+        r.set_mcp_calls(&[sum, current[1].clone(), new])
+            .expect("calls");
+    });
+    assert_eq!(stamp(&server, "local.yml").0, expected);
+    assert!(expected.contains("note: first") && expected.contains("note: second"));
+}
+
+#[tokio::test]
+async fn a_call_with_a_new_title_at_a_current_index_is_read_as_a_rename() {
+    // The known limit of matching: a call replaced in place cannot be told from a renamed one,
+    // so it takes over the entry at its index, unknown keys included.
+    let server = start().await;
+    let mut section = stdio_section();
+    section["calls"][1] =
+        json!({"title": "fresh", "selected": false, "tool": "ping", "arguments": "{\"p\": 1}"});
+    server
+        .ok(
+            "update_request",
+            json!({"path": "local.yml", "mcp": section}),
+        )
+        .await;
+    let expected = via_core(MCP_STDIO, |r| {
+        let mut calls = r.mcp_calls();
+        calls[1].title = "fresh".to_owned();
+        calls[1].tool = "ping".to_owned();
+        calls[1].arguments = "{\"p\": 1}".to_owned();
+        r.set_mcp_calls(&calls).expect("calls");
+    });
+    assert_eq!(stamp(&server, "local.yml").0, expected);
+    assert!(expected.contains("note: second"), "{expected}");
+}
+
+#[tokio::test]
+async fn a_call_keeps_its_unknown_keys_through_an_edit_a_rename_and_a_removal() {
+    let server = start().await;
+    for rel in ["edit.yml", "rename.yml", "remove.yml"] {
+        server.write(rel, MCP_STDIO);
+    }
+    let mut doc = echo_of(&server, "edit.yml").await;
+    doc["mcp"]["calls"][0]["arguments"] = json!("{\"a\": 9}");
+    server.ok("update_request", doc).await;
+    let expected = via_core(MCP_STDIO, |r| {
+        let mut calls = r.mcp_calls();
+        calls[0].arguments = "{\"a\": 9}".to_owned();
+        r.set_mcp_calls(&calls).expect("calls");
+    });
+    assert_eq!(stamp(&server, "edit.yml").0, expected);
+    assert!(expected.contains("note: first"), "{expected}");
+
+    let mut doc = echo_of(&server, "rename.yml").await;
+    doc["mcp"]["calls"][0]["title"] = json!("total");
+    server.ok("update_request", doc).await;
+    let expected = via_core(MCP_STDIO, |r| {
+        let mut calls = r.mcp_calls();
+        calls[0].title = "total".to_owned();
+        r.set_mcp_calls(&calls).expect("calls");
+    });
+    assert_eq!(stamp(&server, "rename.yml").0, expected);
+    assert!(expected.contains("note: first"), "{expected}");
+
+    // With the first call gone, the second keeps its own unknown key, not its neighbour's.
+    let mut doc = echo_of(&server, "remove.yml").await;
+    let kept = doc["mcp"]["calls"][1].clone();
+    doc["mcp"]["calls"] = json!([kept]);
+    server.ok("update_request", doc).await;
+    let expected = via_core(MCP_STDIO, |r| {
+        let calls = r.mcp_calls();
+        r.set_mcp_calls(&[calls[1].clone()]).expect("calls");
+    });
+    assert_eq!(stamp(&server, "remove.yml").0, expected);
+    assert!(expected.contains("note: second") && !expected.contains("note: first"));
 }
