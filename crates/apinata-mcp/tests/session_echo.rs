@@ -186,4 +186,9 @@ async fn a_grpc_read_lists_its_assertions_and_an_echo_keeps_them() {
         .ok("read_request", json!({"path": "ws-asserts.yml"}))
         .await;
     assert_eq!(doc["assertions"], json!([]), "{doc}");
+    // The empty list of that read is not an order to clear the assertions the file keeps.
+    let before = stamp(&server, "ws-asserts.yml");
+    let echo = echo_of(&server, "ws-asserts.yml").await;
+    server.ok("update_request", echo).await;
+    assert_eq!(stamp(&server, "ws-asserts.yml"), before);
 }

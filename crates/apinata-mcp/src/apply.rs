@@ -7,6 +7,9 @@ use apinata_core::{
     MultipartValue, Param, ParamKind, RequestFile, RequestSettings, Timeout, VarValue, Variable,
     assertion_operators, normalize_method,
 };
+use apinata_core::{
+    GrpcMessage, GrpcMethodType, RequestKind, SioMessage, SioSettings, WsMessage, WsSettings,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -15,6 +18,7 @@ use crate::dto::{
     self, AssertionDoc, AuthDoc, BodyDoc, ConfigDoc, FileEntryDoc, KeyValueDoc, MultipartFieldDoc,
     MultipartValueDoc, ParamDoc, ParamKindDoc, SettingsDoc, TimeoutDoc, VarDoc,
 };
+use crate::dto::{GrpcDoc, GrpcMethodTypeDoc, SocketioDoc, WebsocketDoc};
 
 /// `update_request`'s arguments: the request and the sections to replace.
 #[derive(Deserialize, JsonSchema, Default)]
@@ -48,6 +52,13 @@ pub(crate) struct RequestPatch {
     pub tags: Option<Vec<String>>,
     /// Position among the folder's items.
     pub seq: Option<u64>,
+    /// A WebSocket request's settings and messages, sent whole in read_request's shape.
+    pub websocket: Option<WebsocketDoc>,
+    /// A Socket.IO request's own section, sent whole in read_request's shape.
+    pub socketio: Option<SocketioDoc>,
+    /// A gRPC request's own section, sent whole in read_request's shape; a new `proto_path`
+    /// must be a relative path inside the collection.
+    pub grpc: Option<GrpcDoc>,
     /// read_request's report, accepted so an echoed read applies, and never written.
     #[schemars(skip)]
     #[serde(default)]
@@ -119,6 +130,14 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
     }
     if assertions.is_some() {
         r.assertions_allowed().map_err(|e| e.to_string())?;
+    }
+    let sections = [
+        (RequestKind::Websocket, "websocket", p.websocket.is_some()),
+        (RequestKind::SocketIo, "socketio", p.socketio.is_some()),
+        (RequestKind::Grpc, "grpc", p.grpc.is_some()),
+    ];
+    for (kind, field, _) in sections.iter().filter(|(_, _, asked)| *asked) {
+        r.only_kind(*kind, field).map_err(edit_error)?;
     }
     if let Some(name) = &p.name {
         r.set_name(name.clone());
@@ -192,6 +211,15 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
     {
         r.set_seq(seq);
     }
+    if let Some(websocket) = &p.websocket {
+        apply_websocket(r, websocket)?;
+    }
+    if let Some(socketio) = &p.socketio {
+        apply_socketio(r, socketio)?;
+    }
+    if let Some(grpc) = &p.grpc {
+        apply_grpc(r, grpc)?;
+    }
     // Last, so an echoed read (url and params unchanged) plus `sync_query` settles in one call.
     match p.sync_query {
         Some(SyncQueryDoc::Url) => r.use_url_query(),
@@ -199,6 +227,64 @@ pub(crate) fn apply_request(r: &mut RequestFile, p: &RequestPatch) -> Result<(),
         None => {}
     }
     Ok(())
+}
+
+/// Write a WebSocket request's settings and messages; core skips each part that already reads
+/// as sent, so an echoed section writes nothing.
+fn apply_websocket(r: &mut RequestFile, d: &WebsocketDoc) -> Result<(), String> {
+    let settings = WsSettings::new(d.settings.timeout_ms, d.settings.keep_alive_interval_ms);
+    r.set_ws_settings(settings).map_err(edit_error)?;
+    let message = |m: &dto::WsMessageDoc| {
+        let mut out = WsMessage::new(m.title.clone(), m.message_type.clone(), m.data.clone());
+        out.selected = m.selected;
+        out
+    };
+    let messages: Vec<WsMessage> = d.messages.iter().map(message).collect();
+    r.set_ws_messages(&messages).map_err(edit_error)
+}
+
+/// Write a Socket.IO request's own fields in file order; core skips each one that already reads
+/// as sent.
+fn apply_socketio(r: &mut RequestFile, d: &SocketioDoc) -> Result<(), String> {
+    r.set_sio_path(&d.path).map_err(edit_error)?;
+    r.set_sio_namespace(&d.namespace).map_err(edit_error)?;
+    r.set_sio_connect_auth(d.connect_auth.as_deref())
+        .map_err(edit_error)?;
+    let settings = SioSettings::new(d.settings.timeout_ms, d.settings.ack_timeout_ms);
+    r.set_sio_settings(settings).map_err(edit_error)?;
+    let message = |m: &dto::SioMessageDoc| {
+        let mut out = SioMessage::new(m.title.clone(), m.event.clone(), m.args.clone());
+        out.selected = m.selected;
+        out.ack = m.ack;
+        out
+    };
+    let messages: Vec<SioMessage> = d.messages.iter().map(message).collect();
+    r.set_sio_messages(&messages).map_err(edit_error)
+}
+
+/// Write a gRPC request's own fields. The messages are left as sent whatever the method type,
+/// and a proto path may not leave the collection unless it is the one the file already holds.
+fn apply_grpc(r: &mut RequestFile, d: &GrpcDoc) -> Result<(), String> {
+    r.set_grpc_method(&d.method).map_err(edit_error)?;
+    // Core removes a key for `None` even when it already reads as none (an unknown type name, a
+    // blank path), which would rewrite an echoed file; so a null that changes nothing is skipped.
+    if d.method_type.is_some() || r.grpc_method_type().is_some() {
+        let kind = d.method_type.map(|kind| match kind {
+            GrpcMethodTypeDoc::Unary => GrpcMethodType::Unary,
+            GrpcMethodTypeDoc::ClientStreaming => GrpcMethodType::ClientStreaming,
+            GrpcMethodTypeDoc::ServerStreaming => GrpcMethodType::ServerStreaming,
+            GrpcMethodTypeDoc::BidiStreaming => GrpcMethodType::BidiStreaming,
+        });
+        r.set_grpc_method_type(kind).map_err(edit_error)?;
+    }
+    if d.proto_path.is_some() || r.grpc_proto_path().is_some() {
+        r.set_grpc_proto_path_inside(d.proto_path.as_deref())
+            .map_err(edit_error)?;
+    }
+    let messages: Vec<GrpcMessage> = (d.messages.iter())
+        .map(|m| GrpcMessage::new(m.title.clone(), m.message.clone()))
+        .collect();
+    r.set_grpc_messages(&messages).map_err(edit_error)
 }
 
 /// Turn `p` into core's patch. Auth goes to core only when it differs from `current` as a
