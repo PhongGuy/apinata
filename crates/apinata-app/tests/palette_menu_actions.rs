@@ -84,6 +84,25 @@ fn new_grpc_request_opens_a_grpc_draft_at_the_root(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn new_websocket_request_opens_a_websocket_draft_at_the_root(cx: &mut TestAppContext) {
+    let col = support::two_requests();
+    let s = support::started(cx, &col);
+    run(
+        cx,
+        s.win,
+        "collection.new_websocket_request",
+        PaletteGroup::Collection,
+    );
+    let tabs = support::tab_names(cx, &s.ws);
+    let [draft] = tabs.as_slice() else {
+        panic!("{tabs:?}")
+    };
+    assert!(support::ip(draft).is_draft(), "{draft}");
+    let view = support::view_of(cx, &s.ws, &s.root, draft);
+    assert_eq!(view.kind, apinata_core::RequestKind::Websocket);
+}
+
+#[gpui_kit::test]
 fn new_socketio_request_opens_a_socketio_draft_at_the_root(cx: &mut TestAppContext) {
     let col = support::two_requests();
     let s = support::started(cx, &col);
@@ -196,6 +215,10 @@ fn menus_take_the_registry_names() {
     assert_eq!(
         MenuEntry::NewGrpcRequest.label(),
         named("collection.new_grpc_request")
+    );
+    assert_eq!(
+        MenuEntry::NewWebsocketRequest.label(),
+        named("collection.new_websocket_request")
     );
     assert_eq!(
         MenuEntry::NewSocketIoRequest.label(),

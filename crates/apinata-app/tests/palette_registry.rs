@@ -105,7 +105,7 @@ const NOT_LISTED: &[&str] = &[
 const TREE_ONLY: &[&str] = &["sidebar::DeleteSelected", "sidebar::RunSelected"];
 
 // App actions with no key binding, which the bindings cannot reveal.
-const UNBOUND: [&str; 40] = [
+const UNBOUND: [&str; 41] = [
     "apinata::ClearRecentCollections",
     "apinata::CaptureTraffic",
     "apinata::SwitchTab",
@@ -127,6 +127,7 @@ const UNBOUND: [&str; 40] = [
     "apinata::NewGraphqlRequest",
     "apinata::NewMcpRequest",
     "apinata::NewGrpcRequest",
+    "apinata::NewWebsocketRequest",
     "apinata::NewSocketIoRequest",
     "apinata::CloseOtherTabs",
     "apinata::CloseTabsToTheLeft",

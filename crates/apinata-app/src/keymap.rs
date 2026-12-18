@@ -54,6 +54,8 @@ actions!(
         NewMcpRequest,
         /// Opens a draft gRPC request in the current collection.
         NewGrpcRequest,
+        /// Opens a draft WebSocket request in the current collection.
+        NewWebsocketRequest,
         /// Opens a draft Socket.IO request in the current collection.
         NewSocketIoRequest,
         /// Hides or shows the sidebar.

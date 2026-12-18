@@ -856,6 +856,7 @@ mod window_identity;
 mod workspace;
 mod workspace_tabs;
 mod ws_connect;
+mod ws_draft_save;
 mod ws_log;
 mod ws_log_view;
 mod ws_messages;
