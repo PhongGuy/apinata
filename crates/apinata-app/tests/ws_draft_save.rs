@@ -1,5 +1,5 @@
-//! A WebSocket draft made from New WebSocket request: the editor it opens in, and how the
-//! collection reads it back once edited and saved.
+//! A WebSocket draft made from New WebSocket request: the editor it opens in, the bytes it
+//! writes once edited and saved, and how the collection reads them back.
 
 use crate::support::*;
 
@@ -9,6 +9,24 @@ use apinata_app::sidebar::menu::MenuEntry;
 use apinata_app::sidebar::model::NodeKind;
 use apinata_core::{ItemPath, RequestFile, RequestKind, WsMessage};
 use gpui_kit::TestAppContext;
+
+// The file the edits below save to: the one message sits between the URL and auth, and `seq`
+// counts the two requests beside it plus one.
+const SAVED: &str = "info:
+  name: Echo
+  type: websocket
+  seq: 3
+
+websocket:
+  url: ws://127.0.0.1:9/ws
+  message:
+    - title: hello
+      selected: true
+      message:
+        type: text
+        data: hi
+  auth: inherit
+";
 
 fn hello() -> WsMessage {
     let mut m = WsMessage::new("hello", "text", "hi");
@@ -64,6 +82,16 @@ fn a_new_websocket_draft_opens_in_the_websocket_editor(cx: &mut TestAppContext) 
         assert!(present(cx, s.win, id), "{id}");
     }
     assert!(!present(cx, s.win, "sio-connect"));
+}
+
+#[gpui_kit::test]
+fn a_saved_websocket_draft_writes_the_fixed_key_order(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let draft = new_ws_draft(cx, &s);
+    edit_and_save(cx, &s, &draft);
+    let text = std::fs::read_to_string(col.path().join("Echo.yml")).expect("saved");
+    assert_eq!(text, SAVED);
 }
 
 #[gpui_kit::test]
