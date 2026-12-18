@@ -28,6 +28,7 @@ use crate::response_pane::sentence_case;
 use crate::script_gate::{self, Gated, Prepared};
 use crate::settings;
 use crate::tokio_bridge;
+use crate::ui;
 use crate::workspace::Workspace;
 use crate::ws_model::cut_reason;
 
@@ -1002,9 +1003,10 @@ pub(crate) fn same_root(a: &Path, b: &Path) -> bool {
 /// "Couldn't reach host:port: cause" line, with the whole error in the log.
 const FAILURE_BADGE_CHARS: usize = 64;
 
-/// The badge text of a phase, naming the server once connected.
+/// The badge text of a phase, naming the server once connected. A failure and a server's name
+/// are untrusted, so their hidden characters are marked; the phase itself stays as it was.
 pub fn badge(phase: &McpPhase, server: Option<&McpServerInfo>) -> String {
-    match phase {
+    let text = match phase {
         McpPhase::Idle => "Not connected".into(),
         McpPhase::Approving => "Waiting for approval".into(),
         McpPhase::Connecting => "Connecting…".into(),
@@ -1015,7 +1017,8 @@ pub fn badge(phase: &McpPhase, server: Option<&McpServerInfo>) -> String {
         McpPhase::Closing => "Closing…".into(),
         McpPhase::Closed => "Closed".into(),
         McpPhase::Failed(reason) => cut_reason(reason, FAILURE_BADGE_CHARS),
-    }
+    };
+    ui::display_safe(text)
 }
 
 /// Resolves the item's current draft, asks before a local command runs, then on the tokio

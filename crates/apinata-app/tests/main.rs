@@ -373,6 +373,7 @@ mod har_export;
 mod harness;
 mod header_complete;
 mod header_hints;
+mod hidden_chars_display;
 mod history_drafts;
 mod history_extras;
 mod history_failures;
