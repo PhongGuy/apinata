@@ -154,10 +154,8 @@ fn a_dirty_tree_shows_the_refusal_and_a_button_to_the_changes_dialog(cx: &mut Te
     open_dialog(cx, &r);
     let ix = row_of(cx, "feature");
     click(cx, &r, ("branch-row", ix));
-    wait_for(cx, "the refusal", |cx| {
-        present(cx, r.win, "branch-open-changes")
-    });
-    assert!(present(cx, r.win, "branch-notice"));
+    wait_for(cx, "the refusal", |cx| present(cx, r.win, "branch-notice"));
+    assert_eq!(changes_buttons(cx, &r), 1);
     click(cx, &r, "branch-open-changes");
     assert!(cx.update(|cx| changes_dialog::current(cx).is_some()));
     assert_eq!(
@@ -382,27 +380,49 @@ fn enter_after_clicking_fetch_keeps_the_dialog(cx: &mut TestAppContext) {
     assert!(!dialog_open(cx, &r), "Escape closes");
 }
 
+// How many Open changes buttons the window draws.
+fn changes_buttons(cx: &mut TestAppContext, r: &Rig) -> usize {
+    frame(cx, r.win);
+    cx.update_window(r.win, |_, w, _| {
+        let id = gpui_kit::ElementId::Name("branch-open-changes".into());
+        gpui_kit::base::test_support::find_all(w, &[], &id).len()
+    })
+    .unwrap()
+}
+
+// The button is the dialog's own, so a dirty refusal adds no second one beside its text.
 #[gpui_kit::test]
-fn the_changes_button_waits_for_a_dirty_refusal(cx: &mut TestAppContext) {
+fn a_dirty_tree_has_one_changes_button_before_and_after_the_refusal(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let r = rig(cx, &sb, |_| {});
     dirty(cx, &r);
     open_dialog(cx, &r);
-    assert!(!present(cx, r.win, "branch-open-changes"), "no refusal yet");
+    assert_eq!(changes_buttons(cx, &r), 1, "before any refusal");
+    assert_eq!(label_of(cx, &r, "branch-open-changes"), "Open changes");
     let ix = row_of(cx, "feature");
     click(cx, &r, ("branch-row", ix));
-    wait_for(cx, "the refusal", |cx| {
-        present(cx, r.win, "branch-open-changes")
-    });
-    assert_eq!(label_of(cx, &r, "branch-open-changes"), "Open changes");
+    wait_for(cx, "the refusal", |cx| present(cx, r.win, "branch-notice"));
+    let picker = cx.update(|cx| branch_dialog::current(cx)).expect("open");
+    assert_eq!(
+        picker.read_with(cx, |p, _| p.notice().cloned()),
+        Some(Notice::Dirty)
+    );
+    assert_eq!(changes_buttons(cx, &r), 1, "beside the refusal");
 }
 
+// Show changes has no title bar control in a clean repository, so the dialog offers it there.
 #[gpui_kit::test]
-fn a_clean_tree_offers_no_changes_button(cx: &mut TestAppContext) {
+fn a_clean_tree_opens_the_changes_dialog_on_no_changes(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let r = rig(cx, &sb, |_| {});
     open_dialog(cx, &r);
-    assert!(!present(cx, r.win, "branch-open-changes"));
+    assert_eq!(changes_buttons(cx, &r), 1);
+    click(cx, &r, "branch-open-changes");
+    assert!(cx.update(|cx| changes_dialog::current(cx).is_some()));
+    assert_eq!(
+        label_of(cx, &r, "changes-empty"),
+        "No changes since the last commit"
+    );
 }
 
 fn locked(cx: &mut TestAppContext, r: &Rig, id: impl Into<gpui_kit::ElementId>) -> bool {
@@ -602,7 +622,11 @@ fn an_unsaved_edit_shows_its_refusal_in_the_dialog_and_keeps_the_branch(cx: &mut
         picker.read_with(cx, |p, _| p.notice().cloned()),
         Some(Notice::Unsaved)
     );
-    assert!(!present(cx, r.win, "branch-open-changes"));
+    assert_eq!(
+        changes_buttons(cx, &r),
+        1,
+        "the refusal adds none of its own"
+    );
     assert!(dialog_open(cx, &r));
     assert_eq!(
         sb.git(r.dir.path(), &["branch", "--show-current"]).trim(),

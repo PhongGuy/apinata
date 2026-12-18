@@ -234,6 +234,9 @@ pub struct Shell {
     drop_hover: bool,
     requested_title_bar: LinuxTitleBar,
     branch: Option<SharedString>,
+    // Whether the current collection sits in a git repository, even one whose head names no
+    // branch, so the git dialogs stay reachable there.
+    in_repo: bool,
     branch_root: Option<PathBuf>,
     // Finished git runs of `branch_root` when HEAD was last read.
     branch_runs: u64,
@@ -617,6 +620,7 @@ impl Shell {
             last_import: None,
             drop_hover: false,
             branch: None,
+            in_repo: false,
             branch_root: None,
             branch_runs: 0,
             home: dirs::home_dir(),
@@ -679,16 +683,19 @@ impl Shell {
         if !force && root == self.branch_root {
             return;
         }
-        let branch = root
+        let git_dir = root.as_deref().and_then(crate::git_head::git_dir_for);
+        let in_repo = git_dir.is_some();
+        let branch = git_dir
             .as_deref()
-            .and_then(crate::git_head::branch_label)
+            .and_then(crate::git_head::head_label)
             .map(SharedString::from);
         self.branch_runs = root
             .as_deref()
             .map_or(0, |r| self.workspace.read(cx).git_runs(r));
         self.branch_root = root;
-        if branch != self.branch {
+        if branch != self.branch || in_repo != self.in_repo {
             self.branch = branch;
+            self.in_repo = in_repo;
             cx.notify();
         }
     }
@@ -1166,7 +1173,7 @@ impl Shell {
             window.push_toast(ui::info_toast("Open a collection first"), cx);
             return None;
         };
-        if self.branch().is_none() {
+        if !self.in_repo {
             window.push_toast(
                 ui::info_toast("This collection is not in a git repository"),
                 cx,
@@ -2524,11 +2531,23 @@ impl Shell {
 
     // The muted branch label in the title bar's left group; it shrinks and clips first. The
     // branch name opens the branch dialog and the changed-file count, if any, the Changes dialog.
-    fn branch_label(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn branch_label(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let workspace = self.workspace.read(cx);
         let root = workspace.current_root();
         let changes = root.as_deref().and_then(|r| workspace.git_changes(r));
-        let text = SharedString::from(branch_text(self.branch.as_deref(), changes.as_deref())?);
+        let Some(text) = branch_text(self.branch.as_deref(), changes.as_deref()) else {
+            // A clean repository whose head names no branch has no label to draw; the chevron
+            // alone keeps the branch dialog, and Changes through it, a click away.
+            return self.in_repo.then(|| {
+                h_flex()
+                    .id("git-group")
+                    .test_support()
+                    .flex_none()
+                    .child(self.branch_chevron(cx))
+                    .into_any_element()
+            });
+        };
+        let text = SharedString::from(text);
         let count = changes.as_deref().and_then(GitChanges::count_label);
         let muted = cx.theme().muted_foreground;
         let icon = || Icon::new(IconName::GitBranch).small().flex_none();
@@ -2777,16 +2796,7 @@ impl Shell {
             .children(changed);
         // The chevron opens the branch picker; the wrapper carries the shrink so narrowing is
         // unchanged.
-        let chevron = Button::new("git-branch-chevron")
-            .solid_ring(cx)
-            .ghost()
-            .small()
-            .icon(IconName::ChevronDown)
-            .accessibility_label(commands::label("collection.switch_branch"))
-            .tooltip(commands::label("collection.switch_branch"))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_branch_picker(window, cx);
-            }));
+        let chevron = self.branch_chevron(cx);
         Some(
             h_flex()
                 .id("git-group")
@@ -2799,8 +2809,23 @@ impl Shell {
                 .child(label)
                 // The probes follow the chevron, so a hidden part leaves no gap before it.
                 .child(div().flex_none().child(chevron))
-                .children(probes.into_iter().flatten()),
+                .children(probes.into_iter().flatten())
+                .into_any_element(),
         )
+    }
+
+    // The chevron that opens the branch dialog, the one git control every repository keeps.
+    fn branch_chevron(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("git-branch-chevron")
+            .solid_ring(cx)
+            .ghost()
+            .small()
+            .icon(IconName::ChevronDown)
+            .accessibility_label(commands::label("collection.switch_branch"))
+            .tooltip(commands::label("collection.switch_branch"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_branch_picker(window, cx);
+            }))
     }
 
     fn too_narrow_for_side_by_side(&self, window: &Window, cx: &App) -> bool {
@@ -2941,18 +2966,6 @@ impl Shell {
         self.status.view()
     }
 
-    // Whether the active tab is a WebSocket or MCP request, which has no code to generate.
-    fn session_active(&self, cx: &App) -> bool {
-        let workspace = self.workspace.read(cx);
-        let Some(entry) = workspace.tabs().active() else {
-            return false;
-        };
-        let view = entry
-            .item()
-            .and_then(|item| workspace.request(&entry.root, item, cx));
-        view.is_some_and(|v| v.kind.is_session())
-    }
-
     // Everything the title bar reads that does not notify it. The env selects are views of
     // their own that notify; theme, focus, key bindings and resizes refresh the window.
     fn title_inputs(&self, window: &Window, cx: &App) -> TitleInputs {
@@ -2970,13 +2983,13 @@ impl Shell {
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
             scratch_only: workspace.user_collections().is_empty(),
-            session: self.session_active(cx),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
                 .map(|root| (workspace.collection_name(&root, cx), root))
                 .collect(),
             recent: self.named_recents(cx),
             branch: branch_text(self.branch.as_deref(), changes.as_deref()),
+            in_repo: self.in_repo,
             changes_root: root.filter(|_| counted),
             clipped: (self.branch_clipped.get(), self.changes_clipped.get()),
             window: (
@@ -3261,7 +3274,6 @@ impl Shell {
         let viewport = window.viewport_size().width;
         // With no user collection open the collection-only menu entries have nothing to act on.
         let scratch_only = self.workspace.read(cx).user_collections().is_empty();
-        let session = self.session_active(cx);
         // Below this width even the selects' minimum overflows the bar, so they give way too.
         let cramped = viewport < style::resolve(style::TITLE_BAR_CRAMPED_BELOW, window);
         let narrow = viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window);
@@ -3345,9 +3357,7 @@ impl Shell {
                                     Rc::clone(&self.stand_in),
                                     Rc::clone(&self.app_menu_open),
                                     scratch_only,
-                                    self.branch.is_some(),
                                     self.updates_configured(cx),
-                                    !session,
                                     &self.hinted_recents(cx),
                                     cx,
                                 ),
@@ -3390,11 +3400,11 @@ struct TitleInputs {
     // global select.
     widths: (bool, bool, bool),
     scratch_only: bool,
-    session: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
     recent: Vec<(PathBuf, SharedString)>,
     branch: Option<String>,
+    in_repo: bool,
     // The collection whose changes the branch label opens, while it counts any.
     changes_root: Option<PathBuf>,
     clipped: (bool, bool),

@@ -42,15 +42,11 @@ fn click(cx: &mut TestAppContext, s: &Started, id: &'static str) {
 fn the_menu_entry_opens_the_about_dialog(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    let ix = app_menu_index(&OpenAbout).expect("About is in the app menu");
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("app-menu", cx)
-    })
-    .unwrap();
-    frame(cx, s.win);
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
-    cx.run_until_parked();
+    assert!(
+        app_menu_index(&OpenAbout).is_some(),
+        "About is in the app menu"
+    );
+    app_menu_choose(cx, s.win, &OpenAbout);
     assert!(dialog_open(cx, &s));
     assert!(present(cx, s.win, "about-dialog"));
 }

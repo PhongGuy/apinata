@@ -116,7 +116,7 @@ fn pasting_curl_into_a_draft_clears_the_previous_response(cx: &mut TestAppContex
 
 #[test]
 fn the_scratch_menu_greys_out_collection_only_entries() {
-    let off = app_menu_disabled(true, false, true, true);
+    let off = app_menu_disabled(true, true, true);
     for want in [
         "Export collection to Postman, converting scripts…",
         "Export collection to Postman, keeping scripts as written…",
@@ -125,17 +125,20 @@ fn the_scratch_menu_greys_out_collection_only_entries() {
         "Collection settings",
         "Run collection",
         "Close collection",
+        "Export collection",
     ] {
         assert!(off.contains(&want), "{want} is disabled: {off:?}");
     }
     assert!(!off.contains(&"Open collection"));
-    assert!(app_menu_disabled(false, true, true, true).is_empty());
+    assert!(app_menu_disabled(false, true, true).is_empty());
 }
 
+// The repository entries left the menu for the title bar's git label, which is drawn only
+// inside a repository, so the menu has nothing of theirs to grey out.
 #[test]
-fn outside_a_repository_the_menu_greys_out_the_repository_entries() {
-    assert_eq!(
-        app_menu_disabled(false, false, true, true),
-        ["Switch branch…", "Show changes…"]
-    );
+fn the_menu_holds_no_repository_entries_to_grey_out() {
+    use apinata_app::app_menu::app_menu_index;
+    use apinata_app::shell::{ShowChanges, SwitchBranch};
+    assert_eq!(app_menu_index(&SwitchBranch), None);
+    assert_eq!(app_menu_index(&ShowChanges), None);
 }

@@ -160,6 +160,26 @@ impl MenuEntry {
         )
     }
 
+    /// Whether the entry creates a request, which the menu folds into its New request submenu.
+    pub fn is_new_request(self) -> bool {
+        crate::app_menu::NEW_REQUEST_COMMANDS
+            .iter()
+            .any(|id| Self::new_request(id) == Some(self))
+    }
+
+    /// The entry that creates the request command `id` creates; `None` for any other command.
+    pub fn new_request(id: &str) -> Option<Self> {
+        Some(match id {
+            "collection.new_request" => MenuEntry::NewRequest,
+            "collection.new_graphql_request" => MenuEntry::NewGraphqlRequest,
+            "collection.new_websocket_request" => MenuEntry::NewWebsocketRequest,
+            "collection.new_socketio_request" => MenuEntry::NewSocketIoRequest,
+            "collection.new_grpc_request" => MenuEntry::NewGrpcRequest,
+            "collection.new_mcp_request" => MenuEntry::NewMcpRequest,
+            _ => return None,
+        })
+    }
+
     /// Whether the entry destroys what it acts on, so the menu draws it in the danger colour.
     pub fn is_destructive(self) -> bool {
         self == MenuEntry::Delete
@@ -244,17 +264,18 @@ pub fn scratch_blocked(entry: MenuEntry) -> bool {
     )
 }
 
-/// The entries a row of this kind offers, in menu order; the Unsaved group offers none.
+/// The entries a row of this kind offers, in menu order, the new requests and the exports each
+/// as the rows of their submenu; the Unsaved group offers none.
 pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
     use MenuEntry as E;
     match kind {
         NodeKind::Collection => &[
             E::NewRequest,
             E::NewGraphqlRequest,
-            E::NewMcpRequest,
-            E::NewGrpcRequest,
             E::NewWebsocketRequest,
             E::NewSocketIoRequest,
+            E::NewGrpcRequest,
+            E::NewMcpRequest,
             E::NewFolder,
             E::PasteItem,
             E::SortByName,
@@ -278,10 +299,10 @@ pub fn menu_entries(kind: NodeKind) -> &'static [MenuEntry] {
         NodeKind::Folder => &[
             E::NewRequest,
             E::NewGraphqlRequest,
-            E::NewMcpRequest,
-            E::NewGrpcRequest,
             E::NewWebsocketRequest,
             E::NewSocketIoRequest,
+            E::NewGrpcRequest,
+            E::NewMcpRequest,
             E::NewFolder,
             E::CloneItem,
             E::CopyItem,

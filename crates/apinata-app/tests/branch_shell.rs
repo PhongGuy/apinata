@@ -119,6 +119,77 @@ fn the_chevron_sits_beside_the_label_in_a_repository(cx: &mut TestAppContext) {
     assert_eq!(label(cx, &s).as_deref(), Some("main"));
 }
 
+// Whether the Changes dialog is up on its no-changes text.
+fn changes_say_nothing_changed(cx: &mut TestAppContext, s: &Started) -> bool {
+    frame(cx, s.win);
+    let text = cx
+        .update_window(s.win, |_, w, _| {
+            (w.try_find("changes-empty")).and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    cx.update(|cx| changes_dialog::current(cx)).is_some()
+        && text.as_deref() == Some("No changes since the last commit")
+}
+
+// Clicks the chevron, then the branch dialog's Open changes button.
+fn chevron_then_open_changes(cx: &mut TestAppContext, s: &Started) {
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("title-bar").click("git-branch-chevron", cx)
+    })
+    .unwrap();
+    wait_for(cx, "the branch dialog", |cx| {
+        present(cx, s.win, "branch-open-changes")
+    });
+    cx.update_window(s.win, |_, w, cx| w.click("branch-open-changes", cx))
+        .unwrap();
+    frame(cx, s.win);
+}
+
+// A clean repository draws no changed-file count, so Show changes goes through the chevron.
+#[gpui_kit::test]
+fn in_a_clean_repository_the_chevron_leads_to_the_changes(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_dir, s) = app(cx, &sb, |_| {});
+    assert_eq!(label(cx, &s).as_deref(), Some("main"), "nothing changed");
+    chevron_then_open_changes(cx, &s);
+    assert!(cx.update(|cx| branch_dialog::current(cx)).is_none());
+    assert!(changes_say_nothing_changed(cx, &s));
+}
+
+// A reftable repository's HEAD names no branch, so a clean one has no label text at all; the
+// chevron is still drawn and still leads to both git dialogs.
+#[gpui_kit::test]
+fn a_clean_repository_with_no_head_label_keeps_the_chevron(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let sb = Sandbox::new();
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://127.0.0.1:9/a")),
+    ]);
+    sb.git(
+        col.path(),
+        &["init", "-q", "-b", "main", "--ref-format=reftable"],
+    );
+    sb.commit_all(col.path(), "init");
+    let s = started(cx, &col);
+    let options = sb.options();
+    s.ws.update(cx, |w, cx| w.set_git(Some(options), cx));
+    let root = s.root.clone();
+    wait_for(cx, "the first git status", |cx| {
+        s.ws.read_with(cx, |w, _| w.git_changes(&root).is_some())
+    });
+    assert_eq!(
+        apinata_app::git_head::branch_label(&s.root),
+        None,
+        "the head names no branch"
+    );
+    assert_eq!(label(cx, &s), None, "no label text");
+    assert!(chevron(cx, &s), "the chevron is drawn");
+    chevron_then_open_changes(cx, &s);
+    assert!(changes_say_nothing_changed(cx, &s));
+    assert_eq!(toasts(cx, &s), 0);
+}
+
 #[gpui_kit::test]
 fn a_collection_outside_a_repository_has_no_chevron(cx: &mut TestAppContext) {
     let plain = collection();
@@ -453,40 +524,34 @@ fn the_show_changes_command_explains_when_there_is_no_repository(cx: &mut TestAp
     assert_eq!(toasts(cx, &p), 1);
 }
 
-// A greyed row does nothing, where the enabled command would explain itself with a notice.
+// The repository entries left the app menu for the title bar's git label. Outside a
+// repository that label is not drawn, so there is no control to press for nothing.
 #[gpui_kit::test]
-fn outside_a_repository_the_app_menu_greys_out_the_repository_entries(cx: &mut TestAppContext) {
+fn outside_a_repository_no_control_offers_the_repository_entries(cx: &mut TestAppContext) {
     let plain = collection();
     let p = started(cx, &plain);
     for action in [&SwitchBranch as &dyn gpui_kit::Action, &ShowChanges] {
-        cx.update_window(p.win, |_, w, cx| {
-            w.within("title-bar").click("app-menu", cx)
-        })
-        .unwrap();
-        frame(cx, p.win);
-        let ix = app_menu_index(action).expect("in the app menu");
-        cx.update_window(p.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-            .unwrap();
-        cx.run_until_parked();
-        frame(cx, p.win);
-        assert_eq!(toasts(cx, &p), 0, "{} does nothing", action.name());
-        cx.simulate_keystrokes(p.win, "escape");
-        frame(cx, p.win);
+        assert_eq!(app_menu_index(action), None, "{}", action.name());
     }
+    frame(cx, p.win);
+    cx.update_window(p.win, |_, w, _| {
+        let bar = w.within("title-bar");
+        for id in ["git-branch", "git-branch-chevron", "git-changes"] {
+            assert!(bar.try_find(id).is_none(), "{id} is not drawn");
+        }
+    })
+    .unwrap();
+    assert_eq!(toasts(cx, &p), 0);
 }
 
 #[gpui_kit::test]
-fn in_a_repository_the_app_menu_switches_branch(cx: &mut TestAppContext) {
+fn in_a_repository_the_chevron_switches_branch(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let (_dir, s) = app(cx, &sb, |_| {});
     cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("app-menu", cx)
+        w.within("title-bar").click("git-branch-chevron", cx)
     })
     .unwrap();
-    frame(cx, s.win);
-    let ix = app_menu_index(&SwitchBranch).expect("in the app menu");
-    cx.update_window(s.win, |_, w, cx| w.within("popup-menu").click(ix, cx))
-        .unwrap();
     frame(cx, s.win);
     assert!(cx.update(|cx| branch_dialog::current(cx)).is_some());
 }

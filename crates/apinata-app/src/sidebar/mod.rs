@@ -4038,6 +4038,18 @@ fn fill_row_menu(
         // itself; the scratch's row greys out what needs collection files.
         let blocked = (choice == MenuEntry::PasteItem && paste_blocked)
             || (scratch.as_deref() == Some(node.root.as_path()) && menu::scratch_blocked(choice));
+        // The new requests share one New request row, whose submenu lists the kinds.
+        if choice.is_new_request() {
+            if prev.is_some_and(|p: MenuEntry| p.is_new_request()) {
+                continue;
+            }
+            if prev.is_some_and(|p: MenuEntry| p.group() != choice.group()) {
+                menu = menu.separator();
+            }
+            prev = Some(choice);
+            menu = menu.item(new_request_submenu(view, &node, window, cx));
+            continue;
+        }
         // The exports share one Export row, drawn at the first of them, whose submenu holds all.
         if choice.is_export() {
             if prev.is_some_and(|p: MenuEntry| p.is_export()) {
@@ -4089,6 +4101,39 @@ fn fill_row_menu(
         );
     }
     menu
+}
+
+// The New request row for `node`: a submenu of the kinds its row offers, each created inside it.
+fn new_request_submenu(
+    view: &WeakEntity<Sidebar>,
+    node: &Node,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenuItem {
+    use crate::app_menu::{NEW_REQUEST_COMMANDS, NEW_REQUEST_MENU, command_submenu};
+    let (view, node) = (view.clone(), node.clone());
+    let add = move |sub: PopupMenu, id: &'static str, label: &'static str, cx: &mut App| {
+        let offered = |e: &MenuEntry| menu_entries(node.kind).contains(e);
+        let Some(choice) = MenuEntry::new_request(id).filter(offered) else {
+            return sub;
+        };
+        let line = ui::MenuLine::new(label);
+        let line = match choice.action() {
+            Some(action) => line.action(action),
+            None => line,
+        };
+        let (view, node) = (view.clone(), node.clone());
+        line.add_to(
+            sub,
+            ui::SIDEBAR_ROW_KEYS,
+            move |_, window, cx| {
+                view.update(cx, |s, cx| s.choose(&node, choice, window, cx))
+                    .ok();
+            },
+            cx,
+        )
+    };
+    command_submenu(NEW_REQUEST_MENU, &NEW_REQUEST_COMMANDS, window, cx, add)
 }
 
 // The Export row's submenu for `node`'s collection: each export, run on that collection.
