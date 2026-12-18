@@ -228,7 +228,7 @@ fn unanswered(cx: &mut TestAppContext, url: &str) -> (Vec<String>, String) {
         .unwrap();
     cx.run_until_parked();
     view.update(cx, |p, cx| p.set_tab(ResponseTab::Timeline, cx));
-    (seen(cx, win), sent.unwrap_or_default())
+    (seen(cx, win), sent.expect("the request left unanswered"))
 }
 
 #[gpui_kit::test]
@@ -236,8 +236,8 @@ fn an_unanswered_request_line_draws_no_hidden_character(cx: &mut TestAppContext)
     let (all, sent) = unanswered(cx, "http://127.0.0.1:1/a\\u202Eb?q=c\\u200Bd");
     assert_marked(&all, &["No response"]);
     assert!(
-        !sent.contains(MARK),
-        "what was sent keeps its bytes: {sent}"
+        sent.contains("/a%E2%80%AEb?q=c%E2%80%8Bd"),
+        "what was sent keeps its bytes, encoded: {sent}"
     );
 }
 
