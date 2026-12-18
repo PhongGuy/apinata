@@ -176,6 +176,10 @@ fn request_block(request: &ExampleRequest, cx: &App) -> Div {
         .iter()
         .map(|h| (h.name.clone(), h.value.clone()))
         .collect();
+    // The file's own words, drawn and announced with their hidden characters marked.
+    let shown = crate::ui::display_safe;
+    let (method, url) = (shown(request.method.clone()), shown(request.url.clone()));
+    let text = shown(body_text(&request.body));
     let line = h_flex()
         .gap(style::SPACE_2)
         .font_family(mono.clone())
@@ -183,21 +187,24 @@ fn request_block(request: &ExampleRequest, cx: &App) -> Div {
             div()
                 .id("example-method")
                 .test_support()
-                .child(request.method.clone()),
+                .aria_label(method.clone())
+                .child(method),
         )
         .child(
             div()
                 .id("example-url")
                 .test_support()
+                .aria_label(url.clone())
                 .min_w_0()
-                .child(request.url.clone()),
+                .child(url),
         );
     let body = div()
         .id("example-body")
         .test_support()
+        .aria_label(text.clone())
         .font_family(mono)
         .whitespace_normal()
-        .child(body_text(&request.body));
+        .child(text);
     v_flex()
         .gap(style::SPACE_2)
         .child(line)
@@ -240,19 +247,26 @@ impl Render for ExampleView {
         };
         let muted = cx.theme().muted_foreground;
         let example: &Example = &view.examples[index];
+        let name = crate::ui::display_safe(example.name.clone());
+        let description = example.description.clone().map(crate::ui::display_safe);
         let header = v_flex()
             .gap(style::SPACE_1)
             .child(
                 div()
+                    .id("example-name")
+                    .test_support()
+                    .aria_label(name.clone())
                     .text_size(style::TEXT_TITLE)
-                    .child(example.name.clone()),
+                    .child(name),
             )
-            .children(
-                example
-                    .description
-                    .clone()
-                    .map(|d| div().text_color(muted).child(d)),
-            );
+            .children(description.map(|d| {
+                div()
+                    .id("example-description")
+                    .test_support()
+                    .aria_label(d.clone())
+                    .text_color(muted)
+                    .child(d)
+            }));
         let request = match &example.request {
             Some(request) => request_block(request, cx),
             None => div().text_color(muted).child("No request saved"),

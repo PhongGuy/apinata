@@ -4233,7 +4233,7 @@ fn unverified_mark(cx: &App) -> AnyElement {
 /// One History dropdown row's texts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLine {
-    /// `KeptSend::target`.
+    /// `KeptSend::target` as it is drawn, hidden characters marked.
     pub target: String,
     /// "{status} · {time} · {size} · {age}".
     pub summary: String,
@@ -4256,7 +4256,8 @@ pub fn history_row(send: &KeptSend, now: SystemTime) -> HistoryLine {
         format_size(send.size),
         last_response::age_of(send.saved_at, now)
     );
-    let target = send.target();
+    // The row and its tooltip draw the address; reopening a send reads the kept one.
+    let target = ui::display_safe(send.target());
     let time = last_response::local_labels(send.saved_at, now).1;
     let mut tip = match target.is_empty() {
         true => time,

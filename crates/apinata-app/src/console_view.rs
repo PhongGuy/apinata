@@ -290,7 +290,8 @@ pub fn view<T: ConsoleItem + 'static>(
             h_flex()
                 .id((ids.row, ix))
                 .test_support()
-                .aria_label(console_line(*item))
+                // Copy takes the line as logged; the row draws and announces it marked.
+                .aria_label(ui::display_safe(console_line(*item)))
                 .items_start()
                 .gap(style::SPACE_2)
                 .children(item.at().map(|at| {
@@ -301,7 +302,7 @@ pub fn view<T: ConsoleItem + 'static>(
                 }))
                 .children(
                     item.request()
-                        .map(|r| div().flex_none().child(r.to_owned())),
+                        .map(|r| div().flex_none().child(ui::display_safe(r.to_owned()))),
                 )
                 .child(
                     div()
@@ -363,7 +364,11 @@ pub fn console_body(
     cx: &App,
 ) -> Div {
     v_flex()
-        .children(lines.into_iter().map(|line| div().child(line)))
+        .children(
+            lines
+                .into_iter()
+                .map(|line| div().child(ui::display_safe(line))),
+        )
         .children(more.map(|note| {
             div()
                 .id((more_id, ix))
