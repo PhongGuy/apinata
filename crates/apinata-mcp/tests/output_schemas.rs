@@ -729,13 +729,30 @@ async fn every_tool_result_matches_its_output_schema() {
         "grpc-read.yml",
         "info:\n  name: Greeter\n  type: grpc\n  seq: 31\n\ngrpc:\n  url: 127.0.0.1:9\n  method: /pkg.Greeter/Hello\n  methodType: unary\n  protoFilePath: protos/a.proto\n  message:\n    - title: first\n      message: '{}'\n  auth: inherit\n",
     );
-    for rel in ["ws-read.yml", "sio-read.yml", "grpc-read.yml"] {
+    server.write(
+        "mcp-read.yml",
+        "info:\n  name: Local\n  type: mcp\n  seq: 32\n\nmcp:\n  transport: stdio\n  command: node\n  args:\n    - server.js\n  env:\n    - name: A\n      value: \"1\"\n  calls:\n    - title: first\n      selected: true\n      tool: add\n      arguments: '{}'\n",
+    );
+    for rel in [
+        "ws-read.yml",
+        "sio-read.yml",
+        "grpc-read.yml",
+        "mcp-read.yml",
+    ] {
         let mut doc = ex.run(&server, "read_request", json!({"path": rel})).await;
         doc["path"] = json!(rel);
         doc["docs"] = json!("checked");
         ex.run(&server, "update_request", doc).await;
     }
-    for kind in ["websocket", "socketio", "grpc"] {
+    // A changed command line adds `notes`, which the output schema must allow.
+    let mut doc = ex
+        .run(&server, "read_request", json!({"path": "mcp-read.yml"}))
+        .await;
+    doc["path"] = json!("mcp-read.yml");
+    doc["mcp"]["command"] = json!("deno");
+    let noted = ex.run(&server, "update_request", doc).await;
+    assert!(noted.get("notes").is_some(), "{noted}");
+    for kind in ["websocket", "socketio", "grpc", "mcp"] {
         ex.run(
             &server,
             "create_request",
