@@ -401,17 +401,12 @@ pub(crate) const COLLECTION_ONLY: [&str; 7] = [
     "collection.settings",
 ];
 
-/// Command ids of the entries outside [`COLLECTION_ONLY`] that also need a real collection.
-const ALSO_COLLECTION_ONLY: [&str; 1] = ["environment.import"];
-
 // The menu's commands that are off, by id, each with the reason its tooltip gives.
 fn disabled_commands(scratch_only: bool, updates: bool) -> Vec<(&'static str, &'static str)> {
     (rows().iter().flatten())
         .flat_map(Row::entries)
         .filter_map(|e| {
-            let collection =
-                COLLECTION_ONLY.contains(&e.id) || ALSO_COLLECTION_ONLY.contains(&e.id);
-            let reason = if scratch_only && collection {
+            let reason = if scratch_only && COLLECTION_ONLY.contains(&e.id) {
                 "Open a collection to use this"
             } else if !updates && e.id == "view.check_for_updates" {
                 crate::updates::NOT_CONFIGURED

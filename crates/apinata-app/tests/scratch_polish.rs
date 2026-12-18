@@ -125,7 +125,6 @@ fn the_scratch_menu_greys_out_collection_only_entries() {
         "Collection settings",
         "Run collection",
         "Close collection",
-        "Import environment…",
         "Export collection",
     ] {
         assert!(off.contains(&want), "{want} is disabled: {off:?}");

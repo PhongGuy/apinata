@@ -488,14 +488,20 @@ fn a_greyed_help_row_says_why_on_hover(cx: &mut TestAppContext) {
     );
 }
 
+// Import environment acts on the scratch pad too, so its row is never greyed: with a scratch
+// request open it asks for files.
 #[gpui_kit::test]
-fn import_environment_is_greyed_with_a_reason_without_a_collection(cx: &mut TestAppContext) {
+fn import_environment_in_the_submenu_acts_on_the_scratch(cx: &mut TestAppContext) {
     let s = started_blank(cx, blank_data_dir());
-    assert_eq!(
-        sub_row_reason(cx, s.win, IMPORT, "Environment…").as_deref(),
-        Some("Open a collection to use this")
-    );
-    assert!(!cx.did_prompt_for_paths());
+    s.ws.update(cx, |w, cx| w.new_scratch_request(cx));
+    cx.run_until_parked();
+    frame(cx, s.win);
+    open_app_menu(cx, s.win);
+    assert!(open_sub(cx, s.win, IMPORT).contains(&"Environment…".to_owned()));
+    click_sub(cx, s.win, "Environment…");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
