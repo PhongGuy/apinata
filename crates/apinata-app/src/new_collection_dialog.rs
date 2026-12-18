@@ -2,12 +2,12 @@
 //! repository too when the box is ticked and the location may hold a new one.
 
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -242,8 +242,8 @@ impl NewCollectionView {
                     window.close_dialog(cx);
                     this.workspace.update(cx, |w, cx| w.open_revealed(root, cx));
                     if let Some(reason) = failed {
-                        window.push_notification(
-                            Notification::error(crate::git_init::not_created_text(&reason)),
+                        window.push_toast(
+                            crate::ui::error_toast(crate::git_init::not_created_text(&reason)),
                             cx,
                         );
                     }

@@ -1,8 +1,7 @@
 //! The hidden scratch collection that holds drafts before any collection is open.
 
+use crate::ui::PushToast as _;
 use apinata_core::Collection;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
 use std::path::Path;
 
@@ -43,6 +42,6 @@ pub fn refuse(
     if !workspace.read(cx).is_scratch(root) {
         return false;
     }
-    window.push_notification(Notification::warning(NOT_A_COLLECTION), cx);
+    window.push_toast(crate::ui::warning_toast(NOT_A_COLLECTION), cx);
     true
 }

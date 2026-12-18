@@ -2,6 +2,7 @@
 //! sign-on in the browser; a kept session out. The password goes to the server once and is
 //! never stored; the token lands in the keychain.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::sync::Arc;
 
@@ -465,7 +466,7 @@ fn signed_in(
                 window.close_dialog(cx);
             }
             let text = format!("Signed in to {shown} as {}.", account.username);
-            window.push_notification(ui::info_toast(text), cx);
+            window.push_toast(ui::info_toast(text), cx);
             crate::team_mode::resume_server(workspace, resumed, cx);
             if !cancelled {
                 crate::team_workspaces::open(workspace, window, cx);

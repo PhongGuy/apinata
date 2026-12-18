@@ -1,13 +1,12 @@
 //! Renaming the request from the breadcrumb: a double-click, Enter or the sidebar's rename key
 //! on the focused name swaps the name for a field; the rename itself goes through the sidebar's.
 
+use crate::ui::PushToast as _;
 use std::path::Path;
 
 use apinata_core::ItemPath;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -99,7 +98,7 @@ impl RequestEditor {
                     match self.title_clash(&r, cx) {
                         Some(error) => {
                             let message = format!("{error}, so the name was not changed.");
-                            window.push_notification(Notification::error(message), cx);
+                            window.push_toast(crate::ui::error_toast(message), cx);
                         }
                         None => self.commit_title(r, cx),
                     }

@@ -13,13 +13,14 @@ use crate::shell::OpenGlobalEnvironments;
 use crate::style;
 use crate::tab_area::TabArea;
 use crate::tabs::{TabId, TabKind};
+use crate::ui::PushToast as _;
 use crate::ui::{self, ToastKind};
 use crate::workspace::Workspace;
 use apinata_core::{ItemPath, ScopedVariable, VarScope, VarValue, VariableSet};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -518,7 +519,7 @@ impl VariablesOverview {
                     field.refused = Some(value);
                 }
                 if !again {
-                    window.push_notification(ui::kind_toast(ToastKind::Error, message), cx);
+                    window.push_toast(ui::kind_toast(ToastKind::Error, message), cx);
                 }
                 false
             }

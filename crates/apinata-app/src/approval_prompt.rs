@@ -1,6 +1,7 @@
 //! The approval prompt: a modal asking the human to trust or deny one requested host, and
 //! the helpers that make agent-supplied text safe to show in it.
 
+use crate::ui::PushToast as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
@@ -168,7 +169,7 @@ pub fn open(
                     let outcome = answer(&shell, &approvals, &prompt, Some(decision), cx);
                     window.close_dialog(cx);
                     if let Some(note) = outcome {
-                        window.push_notification(note, cx);
+                        window.push_toast(note, cx);
                     }
                 })
         };
@@ -286,7 +287,7 @@ fn answer(
                 Ok(Outcome::AlreadyDecided(Decision::Deny)) => {
                     Some(ui::info_toast("Already decided: denied"))
                 }
-                Err(e) => Some(Notification::error(format!(
+                Err(e) => Some(crate::ui::error_toast(format!(
                     "Could not save the trusted hosts: {e}"
                 ))),
             },

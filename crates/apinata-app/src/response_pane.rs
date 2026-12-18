@@ -4,6 +4,7 @@
 use crate::theme::SelectedStyle;
 use crate::ui::ChooseButton as _;
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -22,7 +23,6 @@ use apinata_core::{
     Verdict, header_description, is_credential_header, is_credential_name, mask_response_header,
 };
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -1063,12 +1063,12 @@ impl ResponsePane {
         let (Some(root), Some(result), Some([first, .., last] | [first @ last])) =
             (root, result.as_ref(), hops)
         else {
-            window.push_notification(ui::info_toast("This response has no request to follow"), cx);
+            window.push_toast(ui::info_toast("This response has no request to follow"), cx);
             return;
         };
         let url = match follow_target(raw, &last.url) {
             Ok(url) => url,
-            Err(why) => return window.push_notification(ui::info_toast(why), cx),
+            Err(why) => return window.push_toast(ui::info_toast(why), cx),
         };
         workspace.update(cx, |w, cx| {
             w.new_draft_from_url(&root, &result.path, &url, &first.url, cx)
@@ -1091,7 +1091,7 @@ impl ResponsePane {
                     cx,
                 );
             }
-            None => window.push_notification(
+            None => window.push_toast(
                 ui::info_toast("This response has no collection to set a variable in"),
                 cx,
             ),
@@ -4561,7 +4561,7 @@ pub(crate) fn copy_with_toast(
     cx: &mut App,
 ) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    window.push_notification(ui::info_toast(toast), cx);
+    window.push_toast(ui::info_toast(toast), cx);
 }
 
 /// A read-only name/value table: a fixed, truncated name column that shows a cut name in a

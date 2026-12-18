@@ -304,6 +304,7 @@ pub fn open(
 ) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
+    let ask = ask.shown();
     let question = Question::default();
     let this = question.clone();
     // Until the person reveals what a mask hides, the granting choices stay off the footer.

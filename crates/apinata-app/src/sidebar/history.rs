@@ -1,11 +1,11 @@
 //! The tree's undo and redo: deletes into the trash, moves and renames, newest first. A move
 //! or rename is put back exactly, file names and seqs alike, so an undo leaves no diff.
 
+use crate::ui::PushToast as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use apinata_core::ItemPath;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Window, actions};
 
 use super::batch::{Batch, Verb};
@@ -366,7 +366,7 @@ impl Sidebar {
         if let Some(why) = blocked {
             let verb = if step == Step::Undo { "undo" } else { "redo" };
             let text = format!("Could not {verb}: {why}.");
-            window.push_notification(ui::kind_toast(ToastKind::Error, text), cx);
+            window.push_toast(ui::kind_toast(ToastKind::Error, text), cx);
             return;
         }
         let ops: Vec<(ItemPath, TreeOp)> = (items.into_iter().rev())

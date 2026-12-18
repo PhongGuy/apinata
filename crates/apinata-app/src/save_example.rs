@@ -2,6 +2,7 @@
 //! check that swaps the request's secret values for placeholders before they reach the file.
 
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use apinata_core::{
     ExampleBodyKind, ExampleResponse, ItemPath, NamedSecret, RequestKind, Response,
@@ -644,7 +645,7 @@ pub fn save_as_example(
             };
             let sent = workspace.update(cx, |w, cx| w.send(&root, Command::Tree(op), cx));
             if let Some(toast) = toast {
-                cx.update(|window, cx| window.push_notification(ui::info_toast(toast), cx))
+                cx.update(|window, cx| window.push_toast(ui::info_toast(toast), cx))
                     .ok();
             }
             if let Some(id) = sent {

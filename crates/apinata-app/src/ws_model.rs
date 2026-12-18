@@ -347,6 +347,11 @@ impl WsModel {
         self.send_error.as_deref()
     }
 
+    /// [`Self::send_error`] as the pane draws and announces it.
+    pub fn shown_send_error(&self) -> Option<String> {
+        self.send_error.clone().map(crate::ui::display_safe)
+    }
+
     // A Socket.IO session only emits saved events and a WebSocket one only sends frames, so a
     // job of the other kind is refused before it reaches the queue.
     fn enqueue(&mut self, job: SendJob, cx: &mut Context<Self>) {

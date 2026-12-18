@@ -1,6 +1,7 @@
 //! The capture approval prompt: a modal asking the human to let an agent start one
 //! host-limited capture, showing the hosts, the time limit and any upstream proxy it asked for.
 
+use crate::ui::PushToast as _;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -73,7 +74,7 @@ pub fn open(
                     let note = answer(&shell, &approvals, &prompt, allow, cx);
                     window.close_dialog(cx);
                     if let Some(note) = note {
-                        window.push_notification(note, cx);
+                        window.push_toast(note, cx);
                     }
                 })
         };
@@ -169,7 +170,7 @@ fn answer(
         let note = if allow {
             a.allow_capture(prompt, cx)
                 .err()
-                .map(|e| Notification::error(format!("Could not allow the capture: {e}")))
+                .map(|e| crate::ui::error_toast(format!("Could not allow the capture: {e}")))
         } else {
             a.dismiss_capture(prompt, cx);
             None

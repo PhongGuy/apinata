@@ -2,14 +2,14 @@
 //! in a chosen target, highlighted and read-only, with a Copy button. Secrets show masked until
 //! "Show secrets" is ticked, and Copy copies what is shown.
 
+use crate::ui::PushToast as _;
 use std::path::Path;
 
 use apinata_core::{ItemPath, NamedSecret, ResolvedRequest, Target, generate_masked};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClipboardItem, Entity, Global, Rems, Subscription, TestSupportExt, WeakEntity, Window, div,
@@ -87,9 +87,9 @@ pub fn open_generate_code(
             let Resolved { request, secrets } = match planned.recv().await {
                 Ok(Ok(r)) => r,
                 Ok(Err(message)) => {
-                    let note = Notification::error(format!("Could not generate code: {message}"));
-                    cx.update(|window, cx| window.push_notification(note, cx))
-                        .ok();
+                    let note =
+                        crate::ui::error_toast(format!("Could not generate code: {message}"));
+                    cx.update(|window, cx| window.push_toast(note, cx)).ok();
                     return;
                 }
                 Err(_) => return,
@@ -227,7 +227,7 @@ impl GenerateCodeView {
 
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
-        window.push_notification(ui::info_toast("Copied code"), cx);
+        window.push_toast(ui::info_toast("Copied code"), cx);
     }
 }
 

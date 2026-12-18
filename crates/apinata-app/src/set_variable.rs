@@ -3,6 +3,7 @@
 //! collection's own edit and save path; the runtime target only fills the in-memory store.
 
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
@@ -353,11 +354,11 @@ pub fn open_value(
                                 vars.mark_sensitive(&answer.name);
                             }
                             let message = format!("Set {}", answer.name);
-                            window.push_notification(ui::info_toast(message), cx);
+                            window.push_toast(ui::info_toast(message), cx);
                             true
                         }
                         Err(why) => {
-                            window.push_notification(ui::info_toast(why), cx);
+                            window.push_toast(ui::info_toast(why), cx);
                             false
                         }
                     }

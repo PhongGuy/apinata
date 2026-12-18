@@ -2,6 +2,7 @@
 //! and collection scripts, with the hits grouped under their file. Opening a hit opens its
 //! request or settings tab and shows the section that holds the match.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
 use std::ops::Range;
@@ -141,9 +142,9 @@ pub fn replace_notes(report: &ReplaceReport) -> Vec<String> {
 // A replace toast, an error one when the replace could not run. Its text also labels a
 // marker, `search-replace-note` with its place in the replace's toasts, so it can be read back.
 fn replace_toast(ix: usize, note: String, failed: bool) -> Notification {
-    let label = SharedString::from(note.clone());
+    let label = crate::ui::display_safe_shared(note.clone());
     let toast = if failed {
-        Notification::error(note)
+        crate::ui::error_toast(note)
     } else {
         crate::ui::info_toast(note)
     };
@@ -351,7 +352,7 @@ impl SearchForm {
                     Err(text) => (vec![text], true),
                 };
                 for (ix, note) in notes.into_iter().enumerate() {
-                    window.push_notification(replace_toast(ix, note, failed), cx);
+                    window.push_toast(replace_toast(ix, note, failed), cx);
                 }
                 form.run(cx);
             })

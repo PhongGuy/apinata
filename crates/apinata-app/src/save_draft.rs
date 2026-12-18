@@ -2,6 +2,7 @@
 //! written as a file.
 
 use crate::ui::LockButton as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use apinata_core::ItemPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -274,7 +275,7 @@ impl SaveDraftForm {
                 Err(e) => {
                     // A silent return would leave the user wondering why nothing opened.
                     let _ = this.update_in(cx, |_, window, cx| {
-                        window.push_notification(ui::info_toast(e), cx);
+                        window.push_toast(ui::info_toast(e), cx);
                     });
                     return;
                 }

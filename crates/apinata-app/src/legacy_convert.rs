@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use apinata_core::legacy::{ConversionPlan, ConvertError, ConvertTarget, convert, plan_conversion};
 use gpui_kit::{
-    AppContext as _, AsyncWindowContext, Context, Entity, PathPromptOptions, SharedString, Window,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, PathPromptOptions, Window,
 };
 
 use crate::confirm::{self, Ask, Choice};
@@ -99,16 +99,10 @@ fn show(workspace: Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &m
 async fn alert(text: String, cx: &mut AsyncWindowContext) {
     let (closed, wait) = async_channel::bounded::<()>(1);
     let shown = cx.update(|window, cx| {
-        let text: SharedString = text.into();
-        crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-            let closed = closed.clone();
-            dialog
-                .title("Could not convert collection")
-                .description(text.clone())
-                .on_close(move |_, _, _| {
-                    let _ = closed.try_send(());
-                })
-        });
+        let on_close = move |_: &mut Window, _: &mut App| {
+            let _ = closed.try_send(());
+        };
+        crate::ui::alert_then("Could not convert collection", text, on_close, window, cx);
     });
     if shown.is_ok() {
         let _ = wait.recv().await;

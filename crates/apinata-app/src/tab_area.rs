@@ -1,5 +1,6 @@
 //! The tab bar over the open request and settings tabs and the editor of the active one.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1515,7 +1516,7 @@ impl TabArea {
         };
         // Where examples are not offered, say why instead of doing nothing.
         if let Some(reason) = save_example::blocked(&view) {
-            window.push_notification(ui::info_toast(reason), cx);
+            window.push_toast(ui::info_toast(reason), cx);
             return;
         }
         let result = match editor.read(cx).send_model().read(cx).state() {
@@ -1562,7 +1563,7 @@ impl TabArea {
             return;
         };
         if response.timeline().is_empty() {
-            window.push_notification(ui::info_toast(har_export::NO_REQUEST), cx);
+            window.push_toast(ui::info_toast(har_export::NO_REQUEST), cx);
             return;
         }
         let (response, ended) = (response.clone(), send.ended_at());
@@ -1630,7 +1631,7 @@ impl TabArea {
             .find(|c| c.disabled.is_none());
         match choice {
             Some(choice) => pane.update(cx, |p, cx| p.compare_with(choice.source, cx)),
-            None => window.push_notification(ui::info_toast(NOTHING_TO_COMPARE), cx),
+            None => window.push_toast(ui::info_toast(NOTHING_TO_COMPARE), cx),
         }
     }
 
@@ -1651,7 +1652,7 @@ impl TabArea {
         let pane = editor.read(cx).response().clone();
         let refused = editor.read(cx).send_model().read(cx).recheck_refusal();
         match refused {
-            Some(why) => window.push_notification(ui::info_toast(why.to_string()), cx),
+            Some(why) => window.push_toast(ui::info_toast(why.to_string()), cx),
             None => pane.update(cx, |p, cx| p.recheck(cx)),
         }
     }

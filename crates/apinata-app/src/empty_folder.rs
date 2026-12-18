@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{AppContext as _, Context, SharedString, Window};
+use gpui_kit::{AppContext as _, Context, Window};
 
 use crate::confirm::{self, Ask, Choice};
 use crate::shell::Shell;
@@ -40,12 +40,7 @@ pub fn offer(root: PathBuf, window: &mut Window, cx: &mut Context<Shell>) {
         let _ = shell.update_in(cx, |shell, window, cx| match result {
             Ok(root) => shell.open(root, window, cx),
             Err(message) => {
-                let text: SharedString = message.into();
-                crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-                    dialog
-                        .title("Could not create collection")
-                        .description(text.clone())
-                });
+                crate::ui::alert("Could not create collection", message, window, cx);
             }
         });
     })
