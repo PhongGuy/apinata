@@ -2541,6 +2541,7 @@ Sending, examples and exports:
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.
 - `save_example`, `rename_example` and `delete_example`: keep the last response as a saved example, or rename or remove one.
+- `add_example`: write a response example by hand, sending nothing, for `mock_start` to serve.
 - `scrub_example_userinfo`: remove usernames and passwords from the URLs saved examples recorded, previewing until `write` is true.
 - `export_har`: the last exchange of a request as HAR, with secrets and credentials replaced by `[redacted]`.
 - `export_openapi` and `export_postman`: the whole collection as OpenAPI 3.1 or Postman v2.1 text, without secret values.
@@ -2653,6 +2654,17 @@ saved example, with every secret value the request knew replaced by its
 placeholder, and `read_request` lists a request's examples. `rename_example` and
 `delete_example` rename or remove a saved example by name, refusing as `apinata item
 rename-example` and `rm-example` do.
+
+`add_example` writes a response example by hand without sending anything: a
+`status` from 100 to 599 with an optional status text, at most 100 headers and a
+body under 2 MiB. The body is saved as written, its kind (JSON, XML, HTML or
+text) taken from the Content-Type header, and a binary Content-Type with a body
+is refused. Secret values, cookies and credential headers are masked as for
+`save_example`: each secret value the request knows under the chosen environment
+becomes its placeholder, in the name, description and status text too, so
+`mock_start` serves the masked text, and `masked` names the headers that
+changed. A request whose variables do not resolve under that environment is
+refused, since its secret values cannot be checked, and nothing is written.
 
 `update_environment` and `update_global_environment` take an `extends` field: a
 name sets the environment's parent, `null` clears it, and leaving it out keeps it.
