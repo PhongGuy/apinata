@@ -139,7 +139,8 @@ async fn never_started(server: &TestServer, rel: &str) {
         let e = server.err("mcp_call", args).await;
         assert_eq!(e, format!("`{rel}` {REFUSED}"));
     }
-    server.err("send_request", json!({"path": rel})).await;
+    let e = server.err("send_request", json!({"path": rel})).await;
+    assert_eq!(e, format!("`{rel}` {REFUSED}"));
     let r = server.ok("run_folder", json!({"path": ""})).await;
     let ran: Vec<&str> = (r["results"].as_array().expect("results").iter())
         .filter_map(|row| row["path"].as_str())
@@ -155,6 +156,9 @@ async fn never_started(server: &TestServer, rel: &str) {
     );
     // Run as the one file asked for, it may be refused or skipped; either way nothing starts.
     let _ = server.try_call("run_folder", json!({"path": rel})).await;
+    // A parallel run plans the same way; whatever it answers, nothing starts.
+    let parallel = json!({"path": "", "parallel": 2});
+    let _ = server.try_call("run_folder", parallel).await;
 }
 
 #[tokio::test]
@@ -210,6 +214,7 @@ async fn an_http_request_switched_to_stdio_through_the_server_is_never_started()
         &[("sum", "add", r#"{"a": 1, "b": 2}"#)],
         "",
     );
+    // A second request keeps the folder run from having nothing to run once `m` is skipped.
     let other = mcp_item(
         "other",
         2,

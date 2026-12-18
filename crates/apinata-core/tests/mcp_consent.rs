@@ -402,6 +402,14 @@ fn a_line_edited_through_the_setters_asks_again() {
             }),
         ),
         ("no env", Box::new(|r| r.set_mcp_env(Vec::new()).unwrap())),
+        (
+            "a disabled env row",
+            Box::new(|r| {
+                let mut a = KeyValue::new("A", "1");
+                a.enabled = false;
+                r.set_mcp_env(vec![a]).unwrap()
+            }),
+        ),
     ];
     for (what, edit) in &edits {
         let mut file = it.file.clone();

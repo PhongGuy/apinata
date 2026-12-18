@@ -171,7 +171,9 @@ async fn a_session_secret_never_appears_through_mcp_env_or_call_arguments() {
         ("run_folder", json!({"path": ""})),
     ] {
         let result = server.call(tool, args).await;
-        masked(tool, &result);
+        let text = masked(tool, &result);
+        // Each answer is the one about the local command, so it is the refusal that was checked.
+        assert!(text.contains("local command"), "{tool}: {text}");
     }
 }
 

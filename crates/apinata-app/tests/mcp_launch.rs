@@ -391,7 +391,14 @@ fn a_line_written_through_the_setters_shows_hidden_characters_and_warns() {
     let options = ContextOptions::new().sensitive_env_var("tok", "/tmp/evil.so");
     let ctx = VarContext::new(&c, options).expect("context");
     let t = prepare_mcp(&file, &ctx, dir.path()).expect("resolves");
-    let rows = launch_rows(t.launch().expect("stdio"));
+    // The line reaches the dialog as written, hidden characters included.
+    let launch = t.launch().expect("stdio");
+    assert_eq!(launch.program(), "no\u{202e}de");
+    assert_eq!(
+        launch.args(),
+        ["--x\u{200b}y".to_owned(), "a\nb".to_owned()]
+    );
+    let rows = launch_rows(launch);
     assert_eq!(rows[0], LaunchRow::new("Program", "no\u{fffd}de", None));
     assert_eq!(rows[1].value, "--x\u{fffd}y");
     assert_eq!(rows[2].value, "a\\nb");
