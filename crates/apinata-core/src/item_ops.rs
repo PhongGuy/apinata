@@ -30,6 +30,12 @@ pub enum ItemError {
     /// The method asked for is not an HTTP token; nothing was created.
     #[error(transparent)]
     Method(#[from] InvalidMethod),
+    /// A method was given for a kind that has none; nothing was created.
+    #[error("{} requests have no HTTP method; leave `method` out", kind.label())]
+    SessionMethod {
+        /// The kind the request would have had.
+        kind: RequestKind,
+    },
     /// An item of a type this version only carries through cannot be renamed.
     #[error("`{path}` is a {kind} item; it cannot be renamed yet, so move or delete it instead")]
     Opaque {
@@ -288,8 +294,9 @@ pub fn parse_path(raw: &str) -> Result<ItemPath, ItemError> {
 }
 
 /// Create a request named `name` in folder `parent` (`""` for the root) from the presets,
-/// then set `new`'s method and URL through the setters. A bad method is refused before any
-/// file exists; once the file exists, a failed save is `NotSet` and leaves no draft behind.
+/// then set `new`'s method and URL through the setters. A bad method, or any method for a
+/// session kind, is refused before any file exists; once the file exists, a failed save is
+/// `NotSet` and leaves no draft behind.
 pub fn create_request(
     c: &mut Collection,
     parent: &str,
@@ -310,6 +317,11 @@ fn create_request_with(
 ) -> Result<ItemPath, ItemError> {
     let parent = parse_path(parent)?;
     let method = new.method.as_deref().map(normalize_method).transpose()?;
+    // The kind the create below resolves to; a session kind has no method to set afterwards.
+    let kind = new.kind.unwrap_or_else(|| c.file().presets().kind());
+    if method.is_some() && kind.is_session() {
+        return Err(ItemError::SessionMethod { kind });
+    }
     let created = c.create_request_from_presets(&parent, name, new.kind)?;
     if method.is_some() || new.url.is_some() {
         set_method_and_url(

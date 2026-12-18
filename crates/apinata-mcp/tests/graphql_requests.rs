@@ -108,11 +108,11 @@ async fn create_request_takes_a_kind() {
     let err = server
         .err(
             "create_request",
-            json!({"parent": "", "name": "X", "kind": "grpc"}),
+            json!({"parent": "", "name": "X", "kind": "soap"}),
         )
         .await;
     assert!(err.contains("`kind`: unknown variant"), "{err}");
-    assert!(!err.contains("grpc"), "{err}");
+    assert!(!err.contains("soap"), "{err}");
 }
 
 #[tokio::test]

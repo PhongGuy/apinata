@@ -2,9 +2,11 @@
 //! messages. Metadata is the request's headers and goes through the shared header setters.
 
 use crate::error::EditError;
+use crate::file_access::escapes_root;
 use crate::js;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
+use std::path::Path;
 use yaml_serde::Value;
 
 /// The streaming shape of a gRPC method, as written in `grpc.methodType`.
@@ -118,6 +120,20 @@ impl RequestFile {
             None => self.remove_grpc_key("protoFilePath"),
         }
         Ok(())
+    }
+
+    /// [`set_grpc_proto_path`](Self::set_grpc_proto_path) for a caller that must stay inside the
+    /// collection: a path that is absolute or climbs above the root is `OutsideCollection` and
+    /// nothing changes, unless it is the path the file already reads.
+    pub fn set_grpc_proto_path_inside(&mut self, path: Option<&str>) -> Result<(), EditError> {
+        self.require_grpc("proto file")?;
+        let changed = path.filter(|p| self.grpc_proto_path().as_deref() != Some(*p));
+        if changed.is_some_and(|p| escapes_root(Path::new(p))) {
+            return Err(EditError::OutsideCollection {
+                field: "proto_path".to_owned(),
+            });
+        }
+        self.set_grpc_proto_path(path)
     }
 
     /// The messages under `grpc.message`: a non-empty string is one message titled `message 1`,

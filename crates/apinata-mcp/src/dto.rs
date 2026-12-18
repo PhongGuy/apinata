@@ -7,6 +7,7 @@ use apinata_core::{
     OAuth2Stage, Param, ParamKind, RequestFile, RequestKind, RequestSettings, Timeout,
     TokenPlacement, TokenSource, VarValue, Variable, WsMessage, WsSettings,
 };
+use apinata_core::{GrpcMethodType, SioMessage};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,7 @@ pub(crate) struct RequestDoc {
     /// Request variables, set before the request is sent.
     pub vars: Vec<VarDoc>,
     pub assertions: Vec<AssertionDoc>,
-    /// The HTTP settings; absent on a WebSocket request, whose settings are in `websocket`.
+    /// The HTTP settings; absent on a WebSocket, Socket.IO, gRPC or MCP request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsDoc>,
     pub docs: String,
@@ -40,12 +41,107 @@ pub(crate) struct RequestDoc {
     /// The saved response examples, in file order; read only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<ExampleDoc>,
-    /// A WebSocket request's settings and saved messages; absent on other kinds; read only.
+    /// A WebSocket request's settings and saved messages; absent on other kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub websocket: Option<WebsocketDoc>,
+    /// A Socket.IO request's connection fields and saved events; absent on other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socketio: Option<SocketioDoc>,
+    /// A gRPC request's method, proto file and saved messages; absent on other kinds. Its
+    /// metadata is `headers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<GrpcDoc>,
 }
 
-/// A WebSocket request's own sections as `read_request` shows them.
+/// Reads a nullable field that must still be sent: a kind section is replaced whole, so a key
+/// left out is refused instead of read as an order to clear it.
+fn sent<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
+
+/// A Socket.IO request's own sections, as `read_request` shows them and `update_request`
+/// takes them, whole.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["path", "namespace", "connect_auth", "settings", "messages"]))]
+pub(crate) struct SocketioDoc {
+    /// The engine path; `/socket.io/` when the file leaves it out.
+    pub path: String,
+    /// The namespace; `/` when the file leaves it out.
+    pub namespace: String,
+    /// The connect payload, JSON kept as text; null when the file has none.
+    #[serde(deserialize_with = "sent")]
+    pub connect_auth: Option<String>,
+    pub settings: SioSettingsDoc,
+    /// The saved events, in file order.
+    pub messages: Vec<SioMessageDoc>,
+}
+
+/// A Socket.IO request's settings in milliseconds; a key the file leaves out reads as its
+/// default, 0 for the timeout and 10000 for the ack timeout.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SioSettingsDoc {
+    pub timeout_ms: u64,
+    pub ack_timeout_ms: u64,
+}
+
+/// One saved Socket.IO event.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SioMessageDoc {
+    pub title: String,
+    pub selected: bool,
+    pub event: String,
+    /// The event's arguments, JSON kept as text.
+    pub args: String,
+    /// Whether the emit waits for an acknowledgement.
+    pub ack: bool,
+}
+
+/// A gRPC request's own sections, as `read_request` shows them and `update_request` takes
+/// them, whole.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["method", "method_type", "proto_path", "messages"]))]
+pub(crate) struct GrpcDoc {
+    /// The RPC path, such as `/pkg.Service/Method`.
+    pub method: String,
+    /// Null when the file names none, or a name outside the four.
+    #[serde(deserialize_with = "sent")]
+    pub method_type: Option<GrpcMethodTypeDoc>,
+    /// The proto file, relative to the collection root; null for server reflection.
+    #[serde(deserialize_with = "sent")]
+    pub proto_path: Option<String>,
+    /// The saved messages, in file order.
+    pub messages: Vec<GrpcMessageDoc>,
+}
+
+/// The streaming shape of a gRPC method.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum GrpcMethodTypeDoc {
+    Unary,
+    ClientStreaming,
+    ServerStreaming,
+    BidiStreaming,
+}
+
+/// One saved gRPC message.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrpcMessageDoc {
+    pub title: String,
+    /// The message body, JSON kept as text.
+    pub message: String,
+}
+
+/// A WebSocket request's own sections, as `read_request` shows them and `update_request` takes
+/// them, whole.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WebsocketDoc {
@@ -598,8 +694,8 @@ pub(crate) fn env_var(v: &EnvVariable) -> Result<EnvVarDoc, String> {
 
 /// Mirror every section of `r`; fails naming the first core variant MCP does not model.
 pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
-    // A session item keeps its query in the URL, has no HTTP settings and never runs
-    // assertions, so those HTTP-shaped sections are left out; WebSocket shows its own instead.
+    // A session item keeps its query in the URL and has no HTTP settings, so those HTTP-shaped
+    // sections are left out; assertions show for every kind that keeps them.
     let session = r.kind().is_session();
     let ws = r.kind() == RequestKind::Websocket;
     Ok(RequestDoc {
@@ -618,9 +714,9 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
         body: body(r.body())?,
         auth: auth(r.auth())?,
         vars: r.vars().iter().map(var).collect::<Result<_, _>>()?,
-        assertions: match session {
-            true => Vec::new(),
-            false => r.assertions().iter().map(assertion).collect(),
+        assertions: match r.kind().has_assertions() {
+            true => r.assertions().iter().map(assertion).collect(),
+            false => Vec::new(),
         },
         settings: match session {
             true => None,
@@ -640,6 +736,53 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
             })
             .collect(),
         websocket: ws.then(|| websocket_doc(r.ws_settings(), r.ws_messages())),
+        socketio: (r.kind() == RequestKind::SocketIo).then(|| socketio_doc(r)),
+        grpc: match r.kind() {
+            RequestKind::Grpc => Some(grpc_doc(r)?),
+            _ => None,
+        },
+    })
+}
+
+fn socketio_doc(r: &RequestFile) -> SocketioDoc {
+    let settings = r.sio_settings();
+    let message = |m: SioMessage| SioMessageDoc {
+        title: m.title,
+        selected: m.selected,
+        event: m.event,
+        args: m.args,
+        ack: m.ack,
+    };
+    SocketioDoc {
+        path: r.sio_path(),
+        namespace: r.sio_namespace(),
+        connect_auth: r.sio_connect_auth(),
+        settings: SioSettingsDoc {
+            timeout_ms: settings.timeout,
+            ack_timeout_ms: settings.ack_timeout,
+        },
+        messages: r.sio_messages().into_iter().map(message).collect(),
+    }
+}
+
+fn grpc_doc(r: &RequestFile) -> Result<GrpcDoc, String> {
+    let method_type = match r.grpc_method_type() {
+        None => None,
+        Some(GrpcMethodType::Unary) => Some(GrpcMethodTypeDoc::Unary),
+        Some(GrpcMethodType::ClientStreaming) => Some(GrpcMethodTypeDoc::ClientStreaming),
+        Some(GrpcMethodType::ServerStreaming) => Some(GrpcMethodTypeDoc::ServerStreaming),
+        Some(GrpcMethodType::BidiStreaming) => Some(GrpcMethodTypeDoc::BidiStreaming),
+        Some(_) => return Err(unsupported("gRPC method type")),
+    };
+    let messages = r.grpc_messages().into_iter().map(|m| GrpcMessageDoc {
+        title: m.title,
+        message: m.message,
+    });
+    Ok(GrpcDoc {
+        method: r.grpc_method(),
+        method_type,
+        proto_path: r.grpc_proto_path(),
+        messages: messages.collect(),
     })
 }
 

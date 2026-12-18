@@ -1213,15 +1213,19 @@ impl ApinataServer {
     }
 
     #[tool(
-        description = "Read one HTTP, GraphQL or WebSocket request file: method, URL, params, \
+        description = "Read one request file of any kind: method, URL, params, \
                        headers, body, auth, variables, assertions, settings, docs, tags and \
                        seq. Values are as written, variables unresolved. `query_mismatch` is \
                        present when the URL's query and the enabled query params disagree, \
                        naming the params; the URL's query is what a send uses. `examples` \
                        lists the saved response examples (name, description, status), when \
-                       there are any. A WebSocket request has no params, body, assertions or \
-                       settings; its `websocket` object holds `settings` (milliseconds) and \
-                       the saved `messages`.",
+                       there are any. A WebSocket, Socket.IO or gRPC request has no params, \
+                       body or settings; it has its own object instead, present only for \
+                       that kind: `websocket` (`settings` in milliseconds and the saved \
+                       `messages`), `socketio` (`path`, `namespace`, `connect_auth`, \
+                       `settings` and the saved events as `messages`) or `grpc` (`method`, \
+                       `method_type`, `proto_path` and the saved `messages`; its metadata is \
+                       `headers`).",
         annotations(read_only_hint = true)
     )]
     async fn read_request(
@@ -2138,10 +2142,14 @@ impl ApinataServer {
     }
 
     #[tool(
-        description = "Update one HTTP or GraphQL request file. Send `path` and only the \
+        description = "Update one request file of any kind. Send `path` and only the \
                        sections to replace, each in read_request's shape; absent sections stay \
                        as they are. A graphql request takes only a graphql body (a `none` body is \
-                       refused): clear it with an empty `query`. Returns the request as saved, \
+                       refused): clear it with an empty `query`. A WebSocket, Socket.IO or \
+                       gRPC request takes its own section (`websocket`, `socketio` or `grpc`), \
+                       sent whole; another kind's section is refused, and so are a changed \
+                       method, params, body or settings there. A new `proto_path` must be a \
+                       relative path inside the collection. Returns the request as saved, \
                        whose `query_mismatch` reports a URL and params disagreement left in the \
                        file. Settle one with `sync_query`: `url` keeps the URL's query and \
                        rewrites the query params to match, `params` rebuilds the URL's query from \
@@ -2176,10 +2184,13 @@ impl ApinataServer {
     }
     #[tool(
         description = "Create a request named `name` in the folder `parent` (empty for the \
-                       root), of `kind` `http` or `graphql` (default: the collection's \
-                       request-type preset, else http): a GET, or a POST for graphql. The \
-                       URL is `url`, else the collection's preset URL, else empty. The file \
-                       name follows the name. Returns its path.",
+                       root), of `kind` `http`, `graphql`, `websocket`, `socketio` or `grpc` \
+                       (default: the collection's request-type preset, else http). `method` \
+                       is for http and graphql only (a GET, or a POST for graphql, when \
+                       absent) and is refused with another kind. The URL is `url`, else the \
+                       collection's preset URL, else empty. The file name follows the name. \
+                       Returns its path; fill a WebSocket, Socket.IO or gRPC request's own \
+                       section with update_request.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_request(

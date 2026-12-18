@@ -487,6 +487,19 @@ impl RequestFile {
         Ok(())
     }
 
+    /// `Ok` when the request is of `kind`; `WrongKind` naming `field` otherwise. The early check a
+    /// shell makes before editing a kind's own section; it records nothing.
+    pub fn only_kind(&self, kind: RequestKind, field: &str) -> Result<(), EditError> {
+        let own = self.kind();
+        if own != kind {
+            return Err(EditError::WrongKind {
+                field: field.to_owned(),
+                kind: own,
+            });
+        }
+        Ok(())
+    }
+
     /// `Ok` when the request's kind keeps assertions; `WrongKind` naming `assertions` otherwise.
     /// The early check a shell makes before an assertion edit; it records nothing.
     pub fn assertions_allowed(&self) -> Result<(), EditError> {
