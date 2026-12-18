@@ -47,6 +47,7 @@ async fn the_server_lists_the_read_and_write_tools_of_the_spec() {
     assert_eq!(
         names,
         [
+            "add_example",
             "capture_import",
             "capture_read",
             "capture_start",
@@ -149,4 +150,35 @@ async fn send_and_run_are_open_world_and_the_listings_read_only() {
     assert_eq!(hints("clear_cookies"), (None, Some(false)));
     assert_eq!(hints("set_cookie"), (None, Some(false)));
     assert_eq!(hints("delete_cookie"), (None, Some(false)));
+}
+
+#[tokio::test]
+async fn the_guide_names_every_tool() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../GUIDE.md");
+    let guide = std::fs::read_to_string(path).expect("GUIDE.md");
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let missing: Vec<String> = server
+        .tools()
+        .await
+        .iter()
+        .map(|t| t.name.to_string())
+        .filter(|name| !guide.contains(&format!("`{name}`")))
+        .collect();
+    assert!(missing.is_empty(), "GUIDE.md does not name: {missing:?}");
+}
+
+#[test]
+fn the_guide_states_add_example_limits() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../GUIDE.md");
+    let guide = std::fs::read_to_string(path).expect("GUIDE.md");
+    let at = guide
+        .find("`add_example` writes")
+        .expect("the add_example paragraph");
+    let paragraph = guide[at..].split("\n\n").next().unwrap_or_default();
+    for fact in ["100 headers", "under 2 MiB", "binary", "placeholder"] {
+        assert!(
+            paragraph.contains(fact),
+            "{fact} missing from:\n{paragraph}"
+        );
+    }
 }

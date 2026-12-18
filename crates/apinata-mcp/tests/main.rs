@@ -20,6 +20,7 @@ mod network_support;
 #[path = "../../apinata-core/tests/ntlm_support/mod.rs"]
 mod ntlm_support;
 
+mod add_example;
 mod argument_errors;
 mod asap_auth;
 mod assertion_checks;

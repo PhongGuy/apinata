@@ -136,6 +136,7 @@ mod environment_inherited;
 mod environment_ops;
 mod environment_rollback;
 mod environment_secrets;
+mod example_authored;
 mod example_parity;
 mod example_scrub;
 mod example_userinfo;

@@ -231,8 +231,8 @@ pub use error::{
     ResolveError, SaveError, TreeError, UndefinedHint,
 };
 pub use example::{
-    Example, ExampleBody, ExampleBodyKind, ExampleRequest, ExampleResponse, ScrubReport, Scrubbed,
-    ScrubbedExample, scrub_example_userinfo,
+    AuthoredError, Example, ExampleBody, ExampleBodyKind, ExampleRequest, ExampleResponse,
+    ScrubReport, Scrubbed, ScrubbedExample, scrub_example_userinfo,
 };
 pub use execute::{ConnectCause, CutBody, ExecError, ExecOptions, Executor, NtlmCause};
 pub use git::{

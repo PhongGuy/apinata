@@ -80,6 +80,11 @@ impl Redactor {
         }
     }
 
+    /// The raw values held, each once, in the order they were added.
+    pub(crate) fn values(&self) -> &[String] {
+        &self.values
+    }
+
     /// Register every value in `values`, as `add_value` does.
     pub(crate) fn add_values<S: AsRef<str>>(&mut self, values: impl IntoIterator<Item = S>) {
         for value in values {
@@ -1196,5 +1201,12 @@ mod tests {
         let (out, cut) = r.scrub_cut("abc zq7w", 1024, true);
         assert_eq!(out, "abc <secret>");
         assert!(cut);
+    }
+
+    #[test]
+    fn values_lists_each_raw_value_once() {
+        let mut r = Redactor::default();
+        r.add_values(["first-Value-1", "first-Value-1", "second-Value-2", "abc"]);
+        assert_eq!(r.values(), ["first-Value-1", "second-Value-2"]);
     }
 }

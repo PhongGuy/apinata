@@ -270,6 +270,32 @@ pub(crate) fn context(
     tokens: TokenCache,
     overlay: EnvOverlay,
 ) -> Result<VarContext, String> {
+    unsent_context(
+        c,
+        environment,
+        vars,
+        options,
+        store,
+        runtime,
+        tokens,
+        overlay,
+    )
+    .map_err(|e| format!("{e}; nothing was sent"))
+}
+
+/// [`context`] for a tool that sends nothing: the same context, its error left as the bare
+/// reason for the caller to finish.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn unsent_context(
+    c: &Collection,
+    environment: Option<&str>,
+    vars: &BTreeMap<String, String>,
+    options: &McpOptions,
+    store: Arc<dyn SecretStore>,
+    runtime: RuntimeVars,
+    tokens: TokenCache,
+    overlay: EnvOverlay,
+) -> Result<VarContext, String> {
     // The agent writes the collection's files, so it never names one outside the root.
     let mut opts = ContextOptions::new()
         .file_access(FileAccess::Collection)
@@ -297,7 +323,7 @@ pub(crate) fn context(
     for (name, value) in vars {
         opts = opts.env_var(name, value);
     }
-    VarContext::new(c, opts).map_err(|e| format!("{e}; nothing was sent"))
+    VarContext::new(c, opts).map_err(|e| e.to_string())
 }
 
 /// A copy of the request at `item`.

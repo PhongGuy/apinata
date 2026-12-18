@@ -1,6 +1,7 @@
 //! `save_example`: the last response `send_request` got for a request, scrubbed of every
-//! secret known at send time, appended to the request file's examples; `rename_example` and
-//! `delete_example` edit saved ones by name.
+//! secret known at send time, appended to the request file's examples. `add_example` appends
+//! one written by hand, scrubbed the same way; `rename_example` and `delete_example` edit
+//! saved ones by name.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,8 @@ use std::time::SystemTime;
 
 use apinata_core::export::{har, sent_exchange};
 use apinata_core::{
-    Collection, ExampleResponse, ItemPath, NamedSecret, Response, TreeError, item_ops,
+    Collection, ExampleBodyKind, ExampleResponse, ItemPath, NamedSecret, RequestKind, Response,
+    TreeError, VarContext, item_ops, replace_secrets, request_secrets,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -98,6 +100,146 @@ pub(crate) fn save(
         .add_example(path, &name, description, example)
         .map_err(|e| e.to_string())?;
     Ok((index, name))
+}
+
+/// `add_example`'s arguments.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddExampleArgs {
+    /// Collection-relative path of the request, such as `users/get.yml`.
+    pub path: String,
+    /// The example's name; it must not be blank or taken by another example of the request.
+    pub name: String,
+    /// An optional description.
+    pub description: Option<String>,
+    /// The HTTP status code, 100 to 599.
+    pub status: u16,
+    /// The status text, such as `OK`; one line, left out when absent or blank.
+    pub status_text: Option<String>,
+    /// The response headers in order, 100 at most.
+    pub headers: Option<Vec<ExampleHeader>>,
+    /// The body as text, under 2 MiB, saved as written; absent means no body.
+    pub body: Option<String>,
+    /// The environment whose secret values are looked for; the server's default when absent.
+    pub environment: Option<String>,
+}
+
+/// One header of a hand-written example.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExampleHeader {
+    /// The header's name, 256 bytes at most.
+    pub name: String,
+    /// The header's value, 4096 bytes at most.
+    pub value: String,
+}
+
+/// What `add_example` reports.
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct AddedExample {
+    pub path: String,
+    /// The name as saved, trimmed.
+    pub name: String,
+    /// The example's position in the request's `examples`.
+    pub index: usize,
+    /// How the body was saved: `json`, `xml`, `html` or `text`; absent without a body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_kind: Option<String>,
+    /// The names, as given, of the headers whose value was masked or held a secret value.
+    pub masked: Vec<String>,
+    /// What the caller should know about the saved body.
+    pub warnings: Vec<String>,
+}
+
+const NOT_JSON: &str = "the body is not valid JSON; it was saved as written";
+const BODY_MASKED: &str =
+    "a secret value in the body was replaced by its placeholder, which is what the mock serves";
+
+/// The body size `add_example` refuses from: escaped as JSON, a larger body could pass the
+/// transport's line limit, which drops the call without a reply.
+pub(crate) const AUTHORED_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Refuse a body at or over `AUTHORED_BODY_LIMIT`, naming its size and never its text.
+pub(crate) fn check_body_size(args: &AddExampleArgs) -> Result<(), String> {
+    match args.body.as_deref().map(str::len) {
+        Some(n) if n >= AUTHORED_BODY_LIMIT => Err(format!(
+            "the body is {n} bytes; add_example takes a body under 2 MiB; nothing was written"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Build the example `args` describes, scrub it and its name, description and status text of
+/// every secret the request knows under `ctx`'s context and of each value in `derived`, and
+/// append it. Values are checked before `ctx` runs, so a refused call never reads the secret
+/// store; no error quotes a value. The caller checks the body's size first.
+pub(crate) fn add(
+    c: &mut Collection,
+    args: AddExampleArgs,
+    derived: &[String],
+    ctx: impl FnOnce(&Collection) -> Result<VarContext, String>,
+) -> Result<AddedExample, String> {
+    let given: Vec<(String, String)> = (args.headers.unwrap_or_default().into_iter())
+        .map(|h| (h.name, h.value))
+        .collect();
+    let body = args.body.as_deref();
+    let mut example =
+        ExampleResponse::authored(args.status, args.status_text.as_deref(), &given, body)
+            .map_err(|e| format!("{e}; nothing was written"))?;
+    let path =
+        ItemPath::new(&args.path).ok_or_else(|| format!("invalid item path: {}", args.path))?;
+    // Only an HTTP request holds examples, so any other kind is refused before its secrets.
+    let file = (c.request(&path).cloned())
+        .filter(|r| r.kind() == RequestKind::Http)
+        .ok_or_else(|| format!("no HTTP request at {path}"))?;
+    let secrets = ctx(c)
+        .and_then(|ctx| request_secrets(&file, &ctx, derived).map_err(|e| e.to_string()))
+        .map_err(|reason| {
+            format!("could not check for secret values: {reason}; nothing was written")
+        })?;
+
+    let kind = example.body.as_ref().map(|b| b.kind);
+    let scrubbed = example.scrub(Some(&secrets));
+    // The scrub covers header values and the body; the other free text is committed too.
+    example.status_text = (example.status_text.as_deref()).map(|t| replace_secrets(t, &secrets));
+    let name = replace_secrets(&args.name, &secrets);
+    let description = replace_secrets(args.description.as_deref().unwrap_or("").trim(), &secrets);
+    let description = scrubbed.description(&description);
+
+    let mut warnings = Vec::new();
+    let unparsed = |text: &str| serde_json::from_str::<serde::de::IgnoredAny>(text).is_err();
+    if kind == Some(ExampleBodyKind::Json) && body.is_some_and(unparsed) {
+        warnings.push(NOT_JSON.to_owned());
+    }
+    if example.body.as_ref().map(|b| b.data.as_str()) != body {
+        warnings.push(BODY_MASKED.to_owned());
+    }
+    let masked = masked_names(&given, &example.headers);
+
+    let (index, name) = save(c, &path, &name, &description, &example)?;
+    Ok(AddedExample {
+        path: args.path,
+        name,
+        index,
+        body_kind: kind.map(|k| k.as_str().to_owned()),
+        masked,
+        warnings,
+    })
+}
+
+// The scrub keeps the headers in order but drops Content-Length when it changed the body, so
+// the two lists are walked together by name: a given header that is gone was dropped, not masked.
+fn masked_names(given: &[(String, String)], saved: &[(String, String)]) -> Vec<String> {
+    let mut saved = saved.iter().peekable();
+    let mut masked = Vec::new();
+    for (name, value) in given {
+        if let Some((_, kept)) = saved.next_if(|(kept_name, _)| kept_name == name)
+            && kept != value
+        {
+            masked.push(name.clone());
+        }
+    }
+    masked
 }
 
 /// `rename_example`'s arguments.
