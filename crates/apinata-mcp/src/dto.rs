@@ -55,7 +55,13 @@ pub(crate) struct RequestDoc {
     /// `http` transport's address, headers and auth are `url`, `headers` and `auth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpDoc>,
+    /// Notes on what an update did; absent when there are none, and never on a read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
+
+/// What `update_request` says after it wrote or changed a local command line.
+pub(crate) const STDIO_NOTE: &str = "This request starts a local command. The Apinata app shows the user the command line and asks before running it; this server never runs it, so mcp_call and run_folder leave it unstarted.";
 
 /// Reads a nullable field that must still be sent: a kind section is replaced whole, so a key
 /// left out is refused instead of read as an order to clear it.
@@ -801,6 +807,7 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
             RequestKind::Mcp => Some(mcp_doc(r)?),
             _ => None,
         },
+        notes: Vec::new(),
     })
 }
 

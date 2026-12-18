@@ -73,6 +73,11 @@ pub(crate) struct RequestPatch {
     #[serde(default)]
     #[expect(dead_code, reason = "accepted only to be dropped")]
     pub examples: Option<IgnoredAny>,
+    /// update_request's notes, accepted so an echoed result applies, and never written.
+    #[schemars(skip)]
+    #[serde(default)]
+    #[expect(dead_code, reason = "accepted only to be dropped")]
+    pub notes: Option<IgnoredAny>,
     /// Settles a `query_mismatch`, applied after every other section: `url` keeps the URL's
     /// query and rewrites the query params to match (the app's Keep URL), `params` rebuilds the
     /// URL's query from the enabled query params (the app's Keep table). An agreeing request is
@@ -321,6 +326,17 @@ fn apply_mcp(r: &mut RequestFile, d: &McpDoc) -> Result<(), String> {
     r.set_mcp_settings(settings).map_err(edit_error)?;
     let calls = mcp_calls(r.mcp_calls(), &d.calls);
     r.set_mcp_calls(&calls).map_err(edit_error)
+}
+
+/// The local command line of an MCP request that is not on the HTTP transport, as read; `None`
+/// for anything else. Only the note of an update compares it, and nothing is decided by it.
+pub(crate) fn stdio_line(r: &RequestFile) -> Option<impl PartialEq + use<>> {
+    let transport = r.mcp_transport();
+    if r.kind() != RequestKind::Mcp || transport == Some(McpTransport::Http) {
+        return None;
+    }
+    let env: Vec<KeyValueDoc> = r.mcp_env().iter().map(dto::key_value).collect();
+    Some((transport, r.mcp_command(), r.mcp_args(), r.mcp_cwd(), env))
 }
 
 /// Build the sent calls, each from the saved call it continues so the keys MCP does not model
