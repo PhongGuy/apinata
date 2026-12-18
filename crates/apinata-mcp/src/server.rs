@@ -2593,9 +2593,11 @@ impl ApinataServer {
         let overlay = self.overlay.clone();
         // One write lock spans the secret lookup and the save, so both see the same request.
         self.with_collection_write(move |c| {
-            let (env, no_vars) = (args.environment.as_deref(), Default::default());
-            let ctx =
-                send::unsent_context(c, env, &no_vars, &options, store, runtime, tokens, overlay);
+            let environment = args.environment.clone();
+            let ctx = move |c: &Collection| {
+                let (env, no_vars) = (environment.as_deref(), Default::default());
+                send::unsent_context(c, env, &no_vars, &options, store, runtime, tokens, overlay)
+            };
             examples::add(c, args, ctx).map(Json)
         })
         .await

@@ -9,13 +9,13 @@ use std::time::SystemTime;
 
 use apinata_core::export::{har, sent_exchange};
 use apinata_core::{
-    Collection, ExampleBodyKind, ExampleResponse, ItemPath, NamedSecret, Response, TreeError,
-    VarContext, item_ops, request_secrets,
+    Collection, ExampleBodyKind, ExampleResponse, ItemPath, NamedSecret, RequestKind, Response,
+    TreeError, VarContext, item_ops, replace_secrets, request_secrets,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::send::{self, DEFAULT_BODY_BYTES, MAX_BODY_BYTES};
+use crate::send::{DEFAULT_BODY_BYTES, MAX_BODY_BYTES};
 use crate::writes::{Failure, write_retrying};
 
 /// What one completed send left to save: the response as received and the secrets the request
@@ -155,13 +155,13 @@ const NOT_JSON: &str = "the body is not valid JSON; it was saved as written";
 const BODY_MASKED: &str =
     "a secret value in the body was replaced by its placeholder, which is what the mock serves";
 
-/// Build the example `args` describes, scrub it of every secret the request knows under `ctx`
-/// and append it. A value core refuses, a context that failed (`ctx`'s error) or secrets that
-/// do not resolve write nothing, and no error quotes a header or the body.
+/// Build the example `args` describes, scrub it and its name, description and status text of
+/// every secret the request knows under `ctx`'s context, and append it. Values are checked
+/// before `ctx` runs, so a refused call never reads the secret store; no error quotes a value.
 pub(crate) fn add(
     c: &mut Collection,
     args: AddExampleArgs,
-    ctx: Result<VarContext, String>,
+    ctx: impl FnOnce(&Collection) -> Result<VarContext, String>,
 ) -> Result<AddedExample, String> {
     let given: Vec<(String, String)> = (args.headers.unwrap_or_default().into_iter())
         .map(|h| (h.name, h.value))
@@ -172,8 +172,11 @@ pub(crate) fn add(
             .map_err(|e| format!("{e}; nothing was written"))?;
     let path =
         ItemPath::new(&args.path).ok_or_else(|| format!("invalid item path: {}", args.path))?;
-    let file = send::request_file(c, &args.path)?;
-    let secrets = ctx
+    // Only an HTTP request holds examples, so any other kind is refused before its secrets.
+    let file = (c.request(&path).cloned())
+        .filter(|r| r.kind() == RequestKind::Http)
+        .ok_or_else(|| format!("no HTTP request at {path}"))?;
+    let secrets = ctx(c)
         .and_then(|ctx| request_secrets(&file, &ctx, &[]).map_err(|e| e.to_string()))
         .map_err(|reason| {
             format!("could not check for secret values: {reason}; nothing was written")
@@ -181,6 +184,12 @@ pub(crate) fn add(
 
     let kind = example.body.as_ref().map(|b| b.kind);
     let scrubbed = example.scrub(Some(&secrets));
+    // The scrub covers header values and the body; the other free text is committed too.
+    example.status_text = (example.status_text.as_deref()).map(|t| replace_secrets(t, &secrets));
+    let name = replace_secrets(&args.name, &secrets);
+    let description = replace_secrets(args.description.as_deref().unwrap_or("").trim(), &secrets);
+    let description = scrubbed.description(&description);
+
     let mut warnings = Vec::new();
     let unparsed = |text: &str| serde_json::from_str::<serde::de::IgnoredAny>(text).is_err();
     if kind == Some(ExampleBodyKind::Json) && body.is_some_and(unparsed) {
@@ -191,8 +200,7 @@ pub(crate) fn add(
     }
     let masked = masked_names(&given, &example.headers);
 
-    let description = scrubbed.description(args.description.as_deref().unwrap_or("").trim());
-    let (index, name) = save(c, &path, &args.name, &description, &example)?;
+    let (index, name) = save(c, &path, &name, &description, &example)?;
     Ok(AddedExample {
         path: args.path,
         name,

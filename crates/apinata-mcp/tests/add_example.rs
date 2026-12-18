@@ -251,6 +251,40 @@ async fn a_blank_or_taken_name_and_a_missing_request_are_refused() {
 }
 
 #[tokio::test]
+async fn a_secret_in_the_name_description_or_status_text_is_replaced() {
+    let server = start().await;
+    server.set_secret("dev", "token", TOKEN);
+    let added = server
+        .ok(
+            "add_example",
+            json!({
+                "path": "keyed.yml",
+                "name": format!("for {TOKEN}"),
+                "description": format!("uses {TOKEN}"),
+                "status": 200,
+                "status_text": format!("OK {TOKEN}"),
+                "environment": "dev"
+            }),
+        )
+        .await;
+    assert_eq!(added["name"], "for {{token}}");
+    assert!(!added.to_string().contains(TOKEN), "{added}");
+    let text = disk(&server, "keyed.yml");
+    assert!(!text.contains(TOKEN), "{text}");
+    for kept in ["for {{token}}", "uses {{token}}", "OK {{token}}"] {
+        assert!(text.contains(kept), "{kept} missing:\n{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_is_not_http_is_named_as_such() {
+    let server = start().await;
+    let args = json!({"path": "q.yml", "name": "x", "status": 200});
+    let message = refused(&server, "q.yml", args).await;
+    assert!(message.contains("no HTTP request at"), "{message}");
+}
+
+#[tokio::test]
 async fn the_tool_is_listed_as_a_closed_world_write() {
     let server = start().await;
     let tools = server.tools().await;
