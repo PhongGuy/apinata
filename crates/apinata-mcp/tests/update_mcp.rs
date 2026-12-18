@@ -149,6 +149,8 @@ async fn a_null_transport_is_refused_on_a_real_write_and_a_null_cwd_clears_one()
     let before = stamp(&server, "local.yml");
     let mut doc = echo_of(&server, "local.yml").await;
     doc["mcp"]["transport"] = json!(null);
+    // An accepted part rides along, so the refusal must also drop the draft it started.
+    doc["name"] = json!("Renamed");
     let err = server.err("update_request", doc).await;
     assert!(err.contains("`mcp.transport` is null"), "{err}");
     assert_eq!(stamp(&server, "local.yml"), before);
