@@ -62,6 +62,13 @@ async fn a_session_secret_never_appears_in_a_kind_sections_result() {
         assert_ne!(read.is_error, Some(true), "{rel}");
         let text = serde_json::to_string(&read).expect("json");
         assert!(!text.contains(SECRET), "{rel} read: {text}");
+        // The file holds the secret, so a result without a mask would mean it was not read.
+        let disk = std::fs::read_to_string(server.root().join(rel)).expect("read");
+        assert!(disk.contains(SECRET), "{rel}");
+        assert!(
+            text.contains("<secret>") || text.contains("<redacted>"),
+            "{rel} read: {text}"
+        );
         let update = server
             .call("update_request", json!({"path": rel, "docs": "note"}))
             .await;

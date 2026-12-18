@@ -29,7 +29,7 @@ pub(crate) struct RequestDoc {
     /// Request variables, set before the request is sent.
     pub vars: Vec<VarDoc>,
     pub assertions: Vec<AssertionDoc>,
-    /// The HTTP settings; absent on a WebSocket request, whose settings are in `websocket`.
+    /// The HTTP settings; absent on a WebSocket, Socket.IO, gRPC or MCP request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsDoc>,
     pub docs: String,

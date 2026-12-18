@@ -105,14 +105,18 @@ async fn a_section_without_connect_auth_is_refused_and_writes_nothing() {
         .iter()
         .find(|t| t.name == "update_request")
         .expect("listed");
-    let required = &tool.input_schema["$defs"]["SocketioDoc"]["required"];
-    assert!(
-        required
-            .as_array()
-            .expect("required")
-            .contains(&json!("connect_auth")),
-        "{required}"
-    );
+    // The schema's required list is written by hand; hold it to every key of the section.
+    let doc = &tool.input_schema["$defs"]["SocketioDoc"];
+    let mut required: Vec<&str> = (doc["required"].as_array().expect("required").iter())
+        .filter_map(|name| name.as_str())
+        .collect();
+    required.sort_unstable();
+    let mut keys: Vec<&str> = (doc["properties"].as_object().expect("properties").keys())
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(required, keys);
+    assert!(required.contains(&"connect_auth"), "{required:?}");
 }
 
 #[tokio::test]

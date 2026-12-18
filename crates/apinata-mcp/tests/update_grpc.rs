@@ -113,10 +113,18 @@ async fn a_section_without_a_nullable_key_is_refused_and_writes_nothing() {
         .iter()
         .find(|t| t.name == "update_request")
         .expect("listed");
-    let required = &tool.input_schema["$defs"]["GrpcDoc"]["required"];
-    let required = required.as_array().expect("required");
-    assert!(required.contains(&json!("method_type")), "{required:?}");
-    assert!(required.contains(&json!("proto_path")), "{required:?}");
+    // The schema's required list is written by hand; hold it to every key of the section.
+    let doc = &tool.input_schema["$defs"]["GrpcDoc"];
+    let mut required: Vec<&str> = (doc["required"].as_array().expect("required").iter())
+        .filter_map(|name| name.as_str())
+        .collect();
+    required.sort_unstable();
+    let mut keys: Vec<&str> = (doc["properties"].as_object().expect("properties").keys())
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(required, keys);
+    assert!(required.contains(&"method_type") && required.contains(&"proto_path"));
 }
 
 #[tokio::test]
