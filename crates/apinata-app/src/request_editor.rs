@@ -5730,7 +5730,7 @@ fn held_text(undo: bool) -> &'static str {
 }
 
 // A repeat press replaces the toast rather than stacking another. The labelled marker lets
-// tests read the reason, since the kit exposes no toast's text.
+// tests find the toast and read its reason by id.
 fn held_toast(undo: bool) -> crate::ui::Notice {
     struct HeldUndo;
     let text = held_text(undo);

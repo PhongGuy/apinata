@@ -1137,7 +1137,7 @@ impl Shell {
                         .update(cx, |w, cx| w.reopen_draft(&root, path, seq, snap, cx));
                     if masked && opened.is_some() {
                         let text = crate::history_palette::DRAFT_MASKED;
-                        // An empty marker carries the text, since the kit cannot read a toast's.
+                        // An empty marker carries the text, so a test finds this toast by id.
                         let toast = crate::ui::warning_toast(text).content(move |_, _, _| {
                             div()
                                 .id("toast-draft-masked")
