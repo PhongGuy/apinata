@@ -4,7 +4,8 @@
 use crate::common::ROOT;
 use crate::common::mcp::mcp_item;
 use apinata_core::{
-    ContextOptions, McpTarget, ScriptDecision, ScriptTrust, prepare_mcp, script_hash,
+    ContextOptions, KeyValue, McpTarget, RequestFile, ScriptDecision, ScriptTrust, prepare_mcp,
+    script_hash,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -346,4 +347,75 @@ fn the_mcp_server_crate_never_names_launch_approval() {
         offenders.is_empty(),
         "the MCP server names it: {offenders:?}"
     );
+}
+
+/// One edit to a loaded request.
+type Edit = Box<dyn Fn(&mut RequestFile)>;
+
+#[test]
+fn a_line_edited_through_the_setters_asks_again() {
+    let f = fixture();
+    let under = format!(
+        "  command: node\n  args: [server.js]\n  cwd: {}\n  env:\n    - name: A\n      value: \"1\"\n",
+        quote(&f.work.path().to_string_lossy())
+    );
+    let it = mcp_item(ROOT, "stdio", &under, "", ContextOptions::new());
+    let original = prepare_mcp(&it.file, &it.ctx, it.dir.path()).expect("resolves");
+    let mut trust = ScriptTrust::empty(f.trust_path());
+    trust.approve_launch(f.root.path(), &original).unwrap();
+    assert!(trust.launch_consent(f.root.path(), &original).is_some());
+    let elsewhere = f.elsewhere.path().to_string_lossy().into_owned();
+    // Each edit is one the MCP server makes through these setters for an `mcp` section.
+    let edits: Vec<(&str, Edit)> = vec![
+        (
+            "the command",
+            Box::new(|r| r.set_mcp_command("deno").unwrap()),
+        ),
+        (
+            "an arg",
+            Box::new(|r| r.set_mcp_args(&["evil.js".to_owned()]).unwrap()),
+        ),
+        (
+            "an added arg",
+            Box::new(|r| {
+                r.set_mcp_args(&["server.js".to_owned(), "--inspect".to_owned()])
+                    .unwrap()
+            }),
+        ),
+        (
+            "the cwd",
+            Box::new(move |r| r.set_mcp_cwd(Some(&elsewhere)).unwrap()),
+        ),
+        ("no cwd", Box::new(|r| r.set_mcp_cwd(None).unwrap())),
+        (
+            "an env value",
+            Box::new(|r| r.set_mcp_env(vec![KeyValue::new("A", "2")]).unwrap()),
+        ),
+        (
+            "an added env row",
+            Box::new(|r| {
+                r.set_mcp_env(vec![
+                    KeyValue::new("A", "1"),
+                    KeyValue::new("NODE_OPTIONS", "--require ./x.js"),
+                ])
+                .unwrap()
+            }),
+        ),
+        ("no env", Box::new(|r| r.set_mcp_env(Vec::new()).unwrap())),
+    ];
+    for (what, edit) in &edits {
+        let mut file = it.file.clone();
+        edit(&mut file);
+        let edited = prepare_mcp(&file, &it.ctx, it.dir.path()).expect("resolves");
+        assert!(
+            trust.launch_consent(f.root.path(), &edited).is_none(),
+            "{what}"
+        );
+    }
+    // An edit that leaves the line alone keeps the approval, so the check above is not vacuous.
+    let mut file = it.file.clone();
+    file.set_mcp_calls(&[apinata_core::McpCall::new("t", "add", "{}")])
+        .unwrap();
+    let same = prepare_mcp(&file, &it.ctx, it.dir.path()).expect("resolves");
+    assert!(trust.launch_consent(f.root.path(), &same).is_some());
 }
