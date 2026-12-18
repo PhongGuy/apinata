@@ -82,9 +82,17 @@ pub fn window_decorations(choice: LinuxTitleBar) -> Option<WindowDecorations> {
     })
 }
 
+/// Initializes gpui-kit for the app. Every launch path calls this, never `gpui_kit::init`.
+pub fn init_kit(cx: &mut App) {
+    // The kit would mirror its components for a right-to-left system language, but the app's
+    // text is English and its own layout does not mirror, so the direction is pinned first.
+    gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
+    gpui_kit::init(cx);
+}
+
 /// Loads the files at `paths`, opens the main window and reopens the session's
 /// collections. Each of `notes`, and any file recovery message, is shown as a warning.
-/// The caller has run `gpui_kit::init`; this binds every key. The window opens on a later
+/// The caller has run [`init_kit`]; this binds every key. The window opens on a later
 /// tick: the task resolves to it and its shell once restored, or to the open's error.
 pub fn start(
     paths: &Paths,

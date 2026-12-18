@@ -10,7 +10,7 @@ use tempfile::TempDir;
 /// animations run on wall-clock time, so under load a click would land mid-slide.
 pub fn init(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
-        gpui_kit::init(cx);
+        apinata_app::app::init_kit(cx);
         apinata_app::theme::install(cx);
         cx.set_reduce_motion(true);
     });
