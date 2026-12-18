@@ -122,6 +122,7 @@ mod unix_socket;
 mod update_environment;
 mod update_folder;
 mod update_grpc;
+mod update_mcp;
 mod update_request;
 mod update_socketio;
 mod update_websocket;

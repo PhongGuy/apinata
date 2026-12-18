@@ -7,7 +7,7 @@ use apinata_core::{
     OAuth2Stage, Param, ParamKind, RequestFile, RequestKind, RequestSettings, Timeout,
     TokenPlacement, TokenSource, VarValue, Variable, WsMessage, WsSettings,
 };
-use apinata_core::{GrpcMethodType, SioMessage};
+use apinata_core::{GrpcMethodType, McpCall, McpTransport, SioMessage};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,10 @@ pub(crate) struct RequestDoc {
     /// metadata is `headers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcDoc>,
+    /// An MCP request's transport, command line and saved calls; absent on other kinds. An
+    /// `http` transport's address, headers and auth are `url`, `headers` and `auth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpDoc>,
 }
 
 /// Reads a nullable field that must still be sent: a kind section is replaced whole, so a key
@@ -138,6 +142,57 @@ pub(crate) struct GrpcMessageDoc {
     pub title: String,
     /// The message body, JSON kept as text.
     pub message: String,
+}
+
+/// An MCP request's own sections, as `read_request` shows them and `update_request` takes
+/// them, whole.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["transport", "command", "args", "cwd", "env", "settings", "calls"]))]
+pub(crate) struct McpDoc {
+    /// Null when the file names none, or a name outside the two.
+    #[serde(deserialize_with = "sent")]
+    pub transport: Option<McpTransportDoc>,
+    /// The program a `stdio` transport starts; empty when the file has none.
+    pub command: String,
+    /// The program's arguments, in order.
+    pub args: Vec<String>,
+    /// The directory the program starts in; null when the file names none.
+    #[serde(deserialize_with = "sent")]
+    pub cwd: Option<String>,
+    /// The program's environment variables.
+    pub env: Vec<KeyValueDoc>,
+    pub settings: McpSettingsDoc,
+    /// The saved tool calls, in file order.
+    pub calls: Vec<McpSavedCallDoc>,
+}
+
+/// How an MCP request reaches its server: a local program or streamable HTTP.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum McpTransportDoc {
+    Stdio,
+    Http,
+}
+
+/// An MCP request's settings in milliseconds; a key the file leaves out reads as its default,
+/// 10000 for connecting and 30000 for one tool call.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpSettingsDoc {
+    pub timeout_ms: u64,
+    pub call_timeout_ms: u64,
+}
+
+/// One saved MCP tool call.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpSavedCallDoc {
+    pub title: String,
+    pub selected: bool,
+    pub tool: String,
+    /// The call's arguments, JSON kept as text.
+    pub arguments: String,
 }
 
 /// A WebSocket request's own sections, as `read_request` shows them and `update_request` takes
@@ -741,6 +796,38 @@ pub(crate) fn request_doc(r: &RequestFile) -> Result<RequestDoc, String> {
             RequestKind::Grpc => Some(grpc_doc(r)?),
             _ => None,
         },
+        mcp: match r.kind() {
+            RequestKind::Mcp => Some(mcp_doc(r)?),
+            _ => None,
+        },
+    })
+}
+
+fn mcp_doc(r: &RequestFile) -> Result<McpDoc, String> {
+    let transport = match r.mcp_transport() {
+        None => None,
+        Some(McpTransport::Stdio) => Some(McpTransportDoc::Stdio),
+        Some(McpTransport::Http) => Some(McpTransportDoc::Http),
+        Some(_) => return Err(unsupported("MCP transport")),
+    };
+    let settings = r.mcp_settings();
+    let call = |c: McpCall| McpSavedCallDoc {
+        title: c.title,
+        selected: c.selected,
+        tool: c.tool,
+        arguments: c.arguments,
+    };
+    Ok(McpDoc {
+        transport,
+        command: r.mcp_command(),
+        args: r.mcp_args(),
+        cwd: r.mcp_cwd(),
+        env: r.mcp_env().iter().map(key_value).collect(),
+        settings: McpSettingsDoc {
+            timeout_ms: settings.timeout,
+            call_timeout_ms: settings.call_timeout,
+        },
+        calls: r.mcp_calls().into_iter().map(call).collect(),
     })
 }
 
