@@ -365,3 +365,21 @@ fn reverting_clears_the_refusal() {
     r.save().expect("a reverted request saves");
     assert_eq!(fs::read_to_string(&path).unwrap(), SEQ_WS);
 }
+
+#[test]
+fn only_kind_names_the_field_and_the_requests_own_kind() {
+    use apinata_core::{EditError, RequestFile, RequestKind};
+    let http =
+        "info:\n  name: r\n  type: http\n  seq: 1\n\nhttp:\n  method: GET\n  url: http://x.test/\n";
+    let (_dir, path) = crate::websocket_corpus::staged(http);
+    let r = RequestFile::load(&path).expect("loads");
+    assert_eq!(r.only_kind(RequestKind::Http, "x"), Ok(()));
+    assert_eq!(
+        r.only_kind(RequestKind::Websocket, "websocket"),
+        Err(EditError::WrongKind {
+            field: "websocket".to_owned(),
+            kind: RequestKind::Http,
+        })
+    );
+    assert!(!r.is_dirty());
+}
