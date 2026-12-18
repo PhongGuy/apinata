@@ -31,7 +31,6 @@ gpui_kit::assets::icon_assets!(
         GripVertical,
         FileOutput,
         Regex,
-        WholeWord,
         FileDiff,
         CornerDownRight,
         Braces,
@@ -43,7 +42,7 @@ gpui_kit::assets::icon_assets!(
 );
 
 /// The icons `AppAssets` adds to the kit's default set, in `ExtraIcons` order.
-pub const EXTRA: [IconName; 30] = [
+pub const EXTRA: [IconName; 29] = [
     IconName::FilePlus,
     IconName::FolderPlus,
     IconName::GitBranch,
@@ -66,7 +65,6 @@ pub const EXTRA: [IconName; 30] = [
     IconName::GripVertical,
     IconName::FileOutput,
     IconName::Regex,
-    IconName::WholeWord,
     IconName::FileDiff,
     IconName::CornerDownRight,
     IconName::Braces,
