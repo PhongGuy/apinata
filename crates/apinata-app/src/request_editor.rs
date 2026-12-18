@@ -346,7 +346,11 @@ pub fn method_items(current: &str) -> Vec<SharedString> {
 pub fn method_rows(current: &str) -> Vec<IdItem> {
     method_items(current)
         .into_iter()
-        .map(|m| IdItem::new("method", &m, m.clone()).tinted(ui::method_class(&m)))
+        // A method of the file's own is drawn marked; picking the row still yields it as typed.
+        .map(|m| {
+            let shown = ui::display_safe_shared(m.clone());
+            IdItem::valued("method", &m, shown, m.clone()).tinted(ui::method_class(&m))
+        })
         .collect()
 }
 

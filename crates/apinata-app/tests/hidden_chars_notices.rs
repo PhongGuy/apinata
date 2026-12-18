@@ -1,16 +1,23 @@
-//! Confirm dialogs, alerts, the method tag and the WebSocket send error are drawn and announced with hidden and direction-changing characters marked. What the action
-//! behind them works on keeps its real bytes.
+//! Confirm dialogs, alerts, the method tag and the WebSocket send error are drawn and
+//! announced with hidden and direction-changing characters marked. What the action behind
+//! them works on keeps its real bytes.
 
 use crate::hidden_chars_labels::{assert_marked, seen};
+use crate::support::Opened as _;
 use crate::support::ws_script::Then;
 use crate::support::*;
 use crate::ws_connect::{connect, live, wait_phase};
 
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::confirm::{Ask, Choice, ask};
+use apinata_app::request_editor::method_rows;
+use apinata_app::script_grant_dialog::GrantView;
 use apinata_app::sidebar::batch::single_delete_ask;
 use apinata_app::ui;
+use apinata_app::ws_log_view::WsLogView;
 use apinata_app::ws_model::WsPhase;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::select::SelectItem as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 const MARK: char = '\u{fffd}';
@@ -43,7 +50,7 @@ fn question(title: &str, detail: &str) -> Ask {
         detail: Some(detail.to_owned().into()),
         choices: vec![Choice {
             id: "confirm-cancel",
-            label: "Cancel".into(),
+            label: format!("Keep {title}").into(),
             danger: false,
         }],
         default: 0,
@@ -61,7 +68,46 @@ fn a_confirm_dialog_marks_its_title_and_detail(cx: &mut TestAppContext) {
         .unwrap();
     let win = confirm_window(cx).expect("the dialog opened");
     let all = seen(cx, win);
-    assert_marked(&all, &["Delete \"in\u{fffd}voice\"?", "From sh\u{fffd}op."]);
+    assert_marked(
+        &all,
+        &[
+            "Delete \"in\u{fffd}voice\"?",
+            "From sh\u{fffd}op.",
+            "Keep Delete \"in\u{fffd}voice\"?",
+        ],
+    );
+}
+
+// The launch and script dialogs draw an `Ask` over their own lists.
+#[gpui_kit::test]
+fn the_launch_and_grant_dialogs_mark_their_question(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let spec = question("Start \"in\u{202e}voice\"?", "From sh\u{200b}op.");
+    let _launch = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::mcp_launch_dialog::open(spec, Vec::new(), w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let all = seen(cx, s.win);
+    assert_marked(&all, &["Start \"in\u{fffd}voice\"?", "From sh\u{fffd}op."]);
+    cx.update_window(s.win, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+    frame(cx, s.win);
+    let spec = question("Run \"in\u{202e}voice\"?", "From sh\u{200b}op.");
+    let view = GrantView {
+        scripts: Vec::new(),
+        modules: Vec::new(),
+    };
+    let _grant = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::script_grant_dialog::open(spec, view, w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let all = seen(cx, s.win);
+    assert_marked(&all, &["Run \"in\u{fffd}voice\"?", "From sh\u{fffd}op."]);
 }
 
 #[gpui_kit::test]
@@ -145,6 +191,14 @@ fn a_custom_method_is_abbreviated_with_its_hidden_characters_marked() {
     assert_eq!(ui::short_method("PURGE").as_ref(), "PURG");
 }
 
+#[test]
+fn the_method_select_shows_a_custom_method_marked_and_picks_the_real_one() {
+    let rows = method_rows("PU\u{202e}RGE");
+    let custom = rows.last().expect("the custom row");
+    assert_eq!(custom.title().as_ref(), "PU\u{fffd}RGE");
+    assert_eq!(custom.value().as_ref(), "PU\u{202e}RGE");
+}
+
 #[gpui_kit::test]
 fn a_sidebar_row_marks_a_custom_method_from_its_file(cx: &mut TestAppContext) {
     let custom = "info:\n  name: Odd\n  type: http\n  seq: 1\nhttp:\n  method: \
@@ -201,4 +255,17 @@ fn a_websocket_send_error_is_shown_marked_and_kept_as_written(cx: &mut TestAppCo
         .expect("an error is shown");
     assert!(shown.contains("mis\u{fffd}sing"), "{shown:?}");
     assert!(!shown.contains('\u{202e}'), "{shown:?}");
+    // The line under the log draws and announces the marked text.
+    crate::support::init(cx);
+    let model = l.model.clone();
+    let (win, _view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| WsLogView::new(model, w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let all = seen(cx, win);
+    assert_marked(&all, &["mis\u{fffd}sing"]);
 }

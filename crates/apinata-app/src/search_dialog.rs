@@ -142,7 +142,7 @@ pub fn replace_notes(report: &ReplaceReport) -> Vec<String> {
 // A replace toast, an error one when the replace could not run. Its text also labels a
 // marker, `search-replace-note` with its place in the replace's toasts, so it can be read back.
 fn replace_toast(ix: usize, note: String, failed: bool) -> Notification {
-    let label = SharedString::from(note.clone());
+    let label = crate::ui::display_safe_shared(note.clone());
     let toast = if failed {
         crate::ui::error_toast(note)
     } else {
