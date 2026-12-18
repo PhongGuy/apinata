@@ -53,16 +53,28 @@ pub(crate) struct RequestDoc {
     pub grpc: Option<GrpcDoc>,
 }
 
+/// Reads a nullable field that must still be sent: a kind section is replaced whole, so a key
+/// left out is refused instead of read as an order to clear it.
+fn sent<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
+
 /// A Socket.IO request's own sections, as `read_request` shows them and `update_request`
 /// takes them, whole.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["path", "namespace", "connect_auth", "settings", "messages"]))]
 pub(crate) struct SocketioDoc {
     /// The engine path; `/socket.io/` when the file leaves it out.
     pub path: String,
     /// The namespace; `/` when the file leaves it out.
     pub namespace: String,
     /// The connect payload, JSON kept as text; null when the file has none.
+    #[serde(deserialize_with = "sent")]
     pub connect_auth: Option<String>,
     pub settings: SioSettingsDoc,
     /// The saved events, in file order.
@@ -95,12 +107,15 @@ pub(crate) struct SioMessageDoc {
 /// them, whole.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("required" = ["method", "method_type", "proto_path", "messages"]))]
 pub(crate) struct GrpcDoc {
     /// The RPC path, such as `/pkg.Service/Method`.
     pub method: String,
     /// Null when the file names none, or a name outside the four.
+    #[serde(deserialize_with = "sent")]
     pub method_type: Option<GrpcMethodTypeDoc>,
     /// The proto file, relative to the collection root; null for server reflection.
+    #[serde(deserialize_with = "sent")]
     pub proto_path: Option<String>,
     /// The saved messages, in file order.
     pub messages: Vec<GrpcMessageDoc>,

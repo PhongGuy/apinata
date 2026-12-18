@@ -98,9 +98,34 @@ async fn a_method_type_change_leaves_the_messages_alone_and_null_clears_what_is_
 }
 
 #[tokio::test]
+async fn a_section_without_a_nullable_key_is_refused_and_writes_nothing() {
+    let server = start().await;
+    let before = stamp(&server, "rpc.yml");
+    for key in ["method_type", "proto_path"] {
+        let mut doc = echo_of(&server, "rpc.yml").await;
+        let section = doc["grpc"].as_object_mut().expect("a section");
+        section.remove(key);
+        assert!(refused(&server, "update_request", doc).await, "{key}");
+    }
+    assert_eq!(stamp(&server, "rpc.yml"), before);
+    let tools = server.tools().await;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "update_request")
+        .expect("listed");
+    let required = &tool.input_schema["$defs"]["GrpcDoc"]["required"];
+    let required = required.as_array().expect("required");
+    assert!(required.contains(&json!("method_type")), "{required:?}");
+    assert!(required.contains(&json!("proto_path")), "{required:?}");
+}
+
+#[tokio::test]
 async fn an_echoed_grpc_read_writes_nothing() {
     let server = start().await;
-    for rel in ["rpc.yml", "odd.yml", "abs.yml"] {
+    // A plain string is one saved message, as older files write it.
+    let text = "info:\n  name: Text\n  type: grpc\n  seq: 5\n\ngrpc:\n  url: 127.0.0.1:9\n  method: /pkg.Greeter/Hello\n  message: '{\"a\": 1}'\n  auth: inherit\n";
+    server.write("text.yml", text);
+    for rel in ["rpc.yml", "odd.yml", "abs.yml", "text.yml"] {
         let before = stamp(&server, rel);
         let doc = echo_of(&server, rel).await;
         assert!(doc["grpc"].is_object(), "{doc}");
@@ -114,7 +139,12 @@ async fn an_escaping_proto_path_is_refused_and_nothing_else_is_written() {
     let server = start().await;
     for rel in ["rpc.yml", "abs.yml"] {
         let before = stamp(&server, rel);
-        for outside in ["/etc/passwd", "../secrets.proto", "protos/../../x.proto"] {
+        for outside in [
+            "/etc/passwd",
+            "../secrets.proto",
+            "protos/../../x.proto",
+            "./../x.proto",
+        ] {
             let mut doc = echo_of(&server, rel).await;
             doc["name"] = json!("Renamed");
             doc["grpc"]["method"] = json!("/pkg.Other/Call");

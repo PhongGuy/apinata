@@ -64,7 +64,10 @@ async fn messages_are_written_as_core_writes_them() {
 #[tokio::test]
 async fn an_echoed_websocket_read_writes_nothing() {
     let server = start().await;
-    for rel in ["feed.yml", "bare.yml"] {
+    // A lone mapping is one untitled message, as older files write it.
+    let flat = "info:\n  name: Flat\n  type: websocket\n  seq: 5\n\nwebsocket:\n  url: ws://127.0.0.1:9/\n  message:\n    type: text\n    data: hello\n";
+    server.write("flat.yml", flat);
+    for rel in ["feed.yml", "bare.yml", "flat.yml"] {
         let before = stamp(&server, rel);
         let doc = echo_of(&server, rel).await;
         assert!(doc["websocket"].is_object(), "{doc}");

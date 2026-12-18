@@ -2,7 +2,7 @@
 //! app's editors do.
 
 use crate::common;
-use crate::session_echo::{SIO_BARE, echo_of, stamp, via_core};
+use crate::session_echo::{SIO_BARE, echo_of, refused, stamp, via_core};
 
 use apinata_core::{SioMessage, SioSettings};
 use common::{ROOT, TestServer, request};
@@ -92,9 +92,36 @@ async fn a_null_connect_auth_removes_it() {
 }
 
 #[tokio::test]
+async fn a_section_without_connect_auth_is_refused_and_writes_nothing() {
+    let server = start().await;
+    let before = stamp(&server, "chat.yml");
+    let mut doc = echo_of(&server, "chat.yml").await;
+    let section = doc["socketio"].as_object_mut().expect("a section");
+    section.remove("connect_auth");
+    assert!(refused(&server, "update_request", doc).await);
+    assert_eq!(stamp(&server, "chat.yml"), before);
+    let tools = server.tools().await;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "update_request")
+        .expect("listed");
+    let required = &tool.input_schema["$defs"]["SocketioDoc"]["required"];
+    assert!(
+        required
+            .as_array()
+            .expect("required")
+            .contains(&json!("connect_auth")),
+        "{required}"
+    );
+}
+
+#[tokio::test]
 async fn an_echoed_socketio_read_writes_nothing() {
     let server = start().await;
-    for rel in ["chat.yml", "bare.yml"] {
+    // A lone mapping is one saved event, as older files write it.
+    let lone = "info:\n  name: Lone\n  type: socketio\n  seq: 5\n\nsocketio:\n  url: http://127.0.0.1:9/sio\n  message:\n    title: one\n    event: greet\n    args: '[]'\n  auth: inherit\n";
+    server.write("lone.yml", lone);
+    for rel in ["chat.yml", "bare.yml", "lone.yml"] {
         let before = stamp(&server, rel);
         let doc = echo_of(&server, rel).await;
         assert!(doc["socketio"].is_object(), "{doc}");
