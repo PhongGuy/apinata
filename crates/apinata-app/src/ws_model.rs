@@ -476,9 +476,10 @@ impl WsModel {
     }
 }
 
-/// The badge text of a phase.
+/// The badge text of a phase. A close or failure reason is the peer's text, so its hidden
+/// characters are marked; the phase keeps it as it came.
 pub fn badge(phase: &WsPhase) -> String {
-    match phase {
+    let text = match phase {
         WsPhase::Idle => "Not connected".into(),
         WsPhase::Connecting => "Connecting".into(),
         WsPhase::Open => "Open".into(),
@@ -502,7 +503,8 @@ pub fn badge(phase: &WsPhase) -> String {
         WsPhase::Disconnected(SioDisconnect::ServerDisconnect) => "Disconnected by server".into(),
         WsPhase::Disconnected(SioDisconnect::ClientDisconnect) => "Disconnected".into(),
         WsPhase::Disconnected(reason) => format!("Disconnected: {}", reason.as_str()),
-    }
+    };
+    crate::ui::display_safe(text)
 }
 
 // A reason cut to `BADGE_REASON_CHARS` with an ellipsis, so the badge never squeezes the search.

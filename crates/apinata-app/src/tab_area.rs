@@ -2298,7 +2298,8 @@ impl TabArea {
     pub fn tab_label(&self, entry: &TabEntry, cx: &App) -> String {
         let snapshot = self.workspace.read(cx).snapshot(&entry.root, cx);
         let content = snapshot.as_ref().map(|s| &s.content);
-        match &entry.kind {
+        // Every name here comes from a collection file, and a tab title is only ever shown.
+        ui::display_safe(match &entry.kind {
             TabKind::Request(item) => content
                 .and_then(|c| c.requests.get(item))
                 .map(|v| v.name.clone())
@@ -2348,7 +2349,7 @@ impl TabArea {
                 .unwrap_or_else(|| "Example".into()),
             // A file that does not parse has no name inside it, so the tab shows its file name.
             TabKind::Broken(item) => item.file_name().to_owned(),
-        }
+        })
     }
 
     // Each kind of tab gets its own editor, made on first show.

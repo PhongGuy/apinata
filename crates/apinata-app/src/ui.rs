@@ -109,6 +109,15 @@ pub fn display_safe(text: String) -> String {
     }
 }
 
+/// As [`display_safe`] for text that is already shared; unmarked text keeps its allocation.
+pub fn display_safe_shared(text: impl Into<SharedString>) -> SharedString {
+    let text: SharedString = text.into();
+    match apinata_core::display_safe(&text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(shown) => shown.into(),
+    }
+}
+
 /// Shows the model's `text` in `input`, replacing its value only when they differ. An open IME
 /// composition is typing in progress, so it is kept while the text around it is `text`.
 pub fn sync_input_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
@@ -1333,9 +1342,10 @@ pub fn status_pill(status: u16, reason: &str) -> StatusPill {
     } else {
         format!("{status} {reason}")
     };
+    // The reason phrase is the server's own words.
     StatusPill {
         class: status_class(status),
-        text: text.into(),
+        text: display_safe(text).into(),
     }
 }
 
@@ -1528,7 +1538,7 @@ pub fn text_tooltip(
     id: impl Into<SharedString>,
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
-    let (id, text): (SharedString, SharedString) = (id.into(), text.into());
+    let (id, text): (SharedString, SharedString) = (id.into(), display_safe_shared(text));
     self::tooltip(move |window, cx| {
         let (id, text) = (id.clone(), text.clone());
         Tooltip::element(move |_, _| {
@@ -1548,7 +1558,7 @@ pub fn wrapped_text_tooltip(
     id: impl Into<SharedString>,
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
-    let (id, text): (SharedString, SharedString) = (id.into(), text.into());
+    let (id, text): (SharedString, SharedString) = (id.into(), display_safe_shared(text));
     self::tooltip(move |window, cx| {
         let (id, text) = (id.clone(), text.clone());
         Tooltip::element(move |_, _| {
@@ -1932,14 +1942,16 @@ pub enum ToastKind {
     Error,
 }
 
-/// A neutral toast: a message with no type, so the kit draws no icon.
+/// A neutral toast: a message with no type, so the kit draws no icon. A toast may quote a name
+/// or an error, so its hidden characters are marked, here and in [`kind_toast`].
 pub fn info_toast(message: impl Into<SharedString>) -> Notification {
-    Notification::new().message(message)
+    Notification::new().message(display_safe_shared(message))
 }
 
 /// A failure toast of `kind` saying `message`. It holds an empty marker, `toast-warning` or
 /// `toast-error`, since the kit offers no way to read a drawn toast's kind.
 pub fn kind_toast(kind: ToastKind, message: impl Into<SharedString>) -> Notification {
+    let message = display_safe_shared(message);
     let (toast, marker) = match kind {
         ToastKind::Warning => (Notification::warning(message), "toast-warning"),
         ToastKind::Error => (Notification::error(message), "toast-error"),

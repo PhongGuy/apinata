@@ -4257,6 +4257,8 @@ impl RequestEditor {
             .map(|v| v.name.clone())
             .unwrap_or_default();
         let (mut folders, title) = crumbs(&item, &name);
+        // The line only draws these names, so each is marked; a rename reads the real one.
+        let shown = ui::display_safe;
         // The scratch pad holds nothing but drafts, so its name already says unsaved.
         let unsaved = item.is_draft() && !workspace.is_scratch(&root);
         if item.is_draft() {
@@ -4279,14 +4281,16 @@ impl RequestEditor {
             renames: title_rename::renames(workspace, &root, &item),
             editing: (self.title_rename.as_ref()).map(|r| r.error().map(str::to_owned)),
             read_only: workspace.is_team_read_only(&root),
-            collection: workspace.collection_name(&root, cx),
-            hint: workspace.collection_hints(cx).remove(&root),
-            tooltip: crumb_tooltip(&item, &name),
+            collection: ui::display_safe_shared(workspace.collection_name(&root, cx)),
+            hint: workspace.collection_hints(cx).remove(&root).map(shown),
+            tooltip: crumb_tooltip(&item, &name).map(shown),
             root,
             item,
-            folders,
+            folders: (folders.into_iter())
+                .map(|(segment, path)| (shown(segment), path))
+                .collect(),
             unsaved,
-            title,
+            title: shown(title),
         })
     }
 

@@ -537,7 +537,7 @@ impl Sidebar {
     /// The name of the one selected row, as the tree shows it.
     pub fn selected_name(&self, cx: &App) -> Option<SharedString> {
         let node = self.selected_node(cx).filter(|_| !self.multi.is_active())?;
-        Some(node.name.clone().into())
+        Some(node.shown_name())
     }
 
     /// The name of the one selected row when its menu offers `entry`: the row a command
@@ -3478,14 +3478,14 @@ impl Render for Sidebar {
                                                     .child(chevron_slot(n))
                                                     .child(collection_row(
                                                         n.collection,
-                                                        n.name.clone().into(),
+                                                        n.shown_name(),
                                                         busy.get(n.collection)
                                                             .copied()
                                                             .unwrap_or(false),
                                                     ))
                                                     // Two same-named collections show where they
                                                     // differ; the name gives way before the hint.
-                                                    .children(n.hint.clone().map(|hint| {
+                                                    .children(n.shown_hint().map(|hint| {
                                                         marker("hint", n)
                                                             .min_w_0()
                                                             .flex_shrink(HINT_SHRINK)
@@ -3670,11 +3670,11 @@ impl Render for Sidebar {
                                     );
                                     // A draft made in a folder says where Save puts it, on hover
                                     // and in its accessible name, since the suffix may be cut.
-                                    let item = match n.hint.as_ref() {
+                                    let item = match n.shown_hint() {
                                         Some(folder) => item
                                             .accessibility_label(format!(
                                                 "{}, saves into {folder}",
-                                                n.name
+                                                n.shown_name()
                                             ))
                                             .child(
                                                 content
@@ -4192,7 +4192,7 @@ fn drag_and_drop(
             if ends_set {
                 owner.update(cx, |s, cx| s.clear_multi(cx)).ok();
             }
-            cx.new(|_| DragPreview(d.name.clone()))
+            cx.new(|_| DragPreview(ui::display_safe_shared(d.name.clone())))
         })
     } else {
         item
@@ -4411,7 +4411,7 @@ fn example_row(n: &Node) -> gpui_kit::Div {
         .gap(style::SPACE_1)
         .min_w_0()
         .child(example_lead(n))
-        .child(div().truncate().child(n.name.clone()))
+        .child(div().truncate().child(n.shown_name()))
 }
 
 /// An example row's blank chevron slot and its icon, which stand before its name.
@@ -4467,11 +4467,11 @@ fn item_row(
             marker("name", n)
                 .flex_shrink(1.)
                 .min_w_0()
-                .child(div().truncate().child(n.name.clone())),
+                .child(div().truncate().child(n.shown_name())),
         )
         // The file name tells apart two sibling requests that share a name; a draft's folder is
         // cut with an ellipsis, as a collection's hint is, but gives way first.
-        .children(n.hint.clone().map(|hint| {
+        .children(n.shown_hint().map(|hint| {
             match n.kind {
                 NodeKind::Draft => marker("draft-folder", n)
                     .min_w_0()

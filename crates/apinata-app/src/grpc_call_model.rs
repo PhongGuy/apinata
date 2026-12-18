@@ -392,7 +392,8 @@ impl GrpcCallModel {
 /// "Not sent", "Starting", "Open", "Waiting for the reply" (HalfClosed), the status name with
 /// ": message" when there is one, or "Failed: " plus the reason cut as `ws_model::badge_reason` cuts.
 pub fn call_badge(phase: &GrpcCallPhase) -> String {
-    match phase {
+    // The status message and a failure are the server's text.
+    let text = match phase {
         GrpcCallPhase::Idle => "Not sent".to_owned(),
         GrpcCallPhase::Starting => "Starting".to_owned(),
         GrpcCallPhase::Open => "Open".to_owned(),
@@ -404,7 +405,8 @@ pub fn call_badge(phase: &GrpcCallPhase) -> String {
             format!("{}: {message}", grpc_status_name(*status))
         }
         GrpcCallPhase::Failed(reason) => format!("Failed: {}", badge_reason(reason)),
-    }
+    };
+    crate::ui::display_safe(text)
 }
 
 /// The call's deadline: `request_timeout` for a unary call, none for the streaming kinds.

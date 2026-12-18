@@ -92,6 +92,6 @@ pub fn picker_row(
                 .test_support()
                 .min_w_0()
                 .truncate()
-                .child(name),
+                .child(crate::ui::display_safe_shared(name)),
         )
 }
