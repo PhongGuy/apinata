@@ -716,6 +716,12 @@ pub enum EditError {
         /// The request's kind.
         kind: RequestKind,
     },
+    /// The path is absolute or climbs above the collection root.
+    #[error("`{field}` must be a relative path inside the collection")]
+    OutsideCollection {
+        /// The field asked for.
+        field: String,
+    },
     /// No WebSocket message sits at this index.
     #[error("there is no message at index {index}")]
     NoMessage {

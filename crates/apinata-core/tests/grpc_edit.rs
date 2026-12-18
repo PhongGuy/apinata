@@ -208,3 +208,38 @@ fn undoing_an_added_message_keeps_a_blank_string_message() {
     );
     add_then_undo(&text);
 }
+
+#[test]
+fn a_proto_path_outside_the_collection_is_refused_unless_it_is_unchanged() {
+    let base = "info:\n  name: G\n  type: grpc\n  seq: 1\n\ngrpc:\n  url: 127.0.0.1:9\n  method: /p.S/M\n  protoFilePath: /abs/a.proto\n  auth: inherit\n";
+    let (_dir, path) = staged(base);
+    let mut r = RequestFile::load(&path).expect("loads");
+    for outside in ["/etc/passwd", "../a.proto", "protos/../../a.proto"] {
+        assert_eq!(
+            r.set_grpc_proto_path_inside(Some(outside)),
+            Err(EditError::OutsideCollection {
+                field: "proto_path".to_owned()
+            }),
+            "{outside}"
+        );
+        assert!(!r.is_dirty(), "{outside}");
+    }
+    assert_eq!(r.set_grpc_proto_path_inside(Some("/abs/a.proto")), Ok(()));
+    assert!(!r.is_dirty(), "an unchanged path writes nothing");
+    assert_eq!(r.set_grpc_proto_path_inside(Some("protos/a.proto")), Ok(()));
+    assert_eq!(r.grpc_proto_path().as_deref(), Some("protos/a.proto"));
+    assert_eq!(r.set_grpc_proto_path_inside(None), Ok(()));
+    assert_eq!(r.grpc_proto_path(), None);
+
+    let http =
+        "info:\n  name: r\n  type: http\n  seq: 1\n\nhttp:\n  method: GET\n  url: http://x.test/\n";
+    let (_dir, path) = staged(http);
+    let mut r = RequestFile::load(&path).expect("loads");
+    assert!(matches!(
+        r.set_grpc_proto_path_inside(Some("a.proto")),
+        Err(EditError::WrongKind {
+            kind: RequestKind::Http,
+            ..
+        })
+    ));
+}
