@@ -1204,3 +1204,16 @@ fn a_pointer_anywhere_on_the_toast_keeps_it(cx: &mut TestAppContext) {
         "kept while the pointer is on the toast"
     );
 }
+
+// The toast of a real delete, with its own hover layer and Undo button, still says its text.
+#[gpui_kit::test]
+fn a_deletes_undo_toast_says_its_text_to_a_screen_reader(cx: &mut TestAppContext) {
+    let (h, _bin) = with_trash(cx);
+    gpui_kit::VisualTestContext::from_window(h.win, cx).simulate_accessibility_activation();
+    select_and_delete(cx, &h, "a.yml");
+    frame(cx, h.win);
+    let found = crate::toast_announce::in_alerts(&crate::toast_announce::tree(cx, h.win));
+    let said: Vec<_> = found.iter().filter(|n| n.starts_with("Status ")).collect();
+    assert_eq!(said, [r#"Status Deleted "a""#], "{found:#?}");
+    assert!(found.contains(&"Button Undo".to_owned()), "{found:#?}");
+}

@@ -36,7 +36,7 @@ fn show(cx: &mut TestAppContext, win: AnyWindowHandle, push: impl FnOnce(&mut Wi
 }
 
 // The last tree sent to assistive technology.
-fn tree(cx: &mut TestAppContext, win: AnyWindowHandle) -> serde_json::Value {
+pub(crate) fn tree(cx: &mut TestAppContext, win: AnyWindowHandle) -> serde_json::Value {
     let json = cx
         .update_window(win, |_, w, cx| {
             w.refresh();
@@ -49,7 +49,7 @@ fn tree(cx: &mut TestAppContext, win: AnyWindowHandle) -> serde_json::Value {
 }
 
 // Every node under an Alert node, as "role label", in tree order per toast.
-fn in_alerts(tree: &serde_json::Value) -> Vec<String> {
+pub(crate) fn in_alerts(tree: &serde_json::Value) -> Vec<String> {
     fn walk(nodes: &serde_json::Value, key: &str, out: &mut Vec<String>) {
         let Some(kids) = nodes[key]["children"].as_array() else {
             return;
