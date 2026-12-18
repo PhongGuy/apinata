@@ -92,16 +92,25 @@ pub(crate) fn save(
     description: &str,
     example: &ExampleResponse,
 ) -> Result<(usize, String), String> {
-    let name = c.new_example_name(path, name).map_err(|e| match e {
-        TreeError::NotFound { .. } => format!("no HTTP request at {path}"),
-        TreeError::InvalidName { .. } => "the example name must not be blank".to_owned(),
-        other => other.to_string(),
-    })?;
+    let name = new_name(c, path, name)?;
     let index = c
         .add_example(path, &name, description, example)
         .map_err(|e| e.to_string())?;
     Ok((index, name))
 }
+
+/// The name a new example of the request at `path` gets, trimmed, or why it cannot have it.
+fn new_name(c: &Collection, path: &ItemPath, name: &str) -> Result<String, String> {
+    c.new_example_name(path, name).map_err(|e| match e {
+        TreeError::NotFound { .. } => format!("no HTTP request at {path}"),
+        TreeError::InvalidName { .. } => BLANK_NAME.to_owned(),
+        other => other.to_string(),
+    })
+}
+
+const BLANK_NAME: &str = "the example name must not be blank";
+/// How `add_example` ends a refusal of its own arguments.
+const UNWRITTEN: &str = "nothing was written";
 
 /// `add_example`'s arguments.
 #[derive(Deserialize, JsonSchema)]
@@ -109,9 +118,10 @@ pub(crate) fn save(
 pub(crate) struct AddExampleArgs {
     /// Collection-relative path of the request, such as `users/get.yml`.
     pub path: String,
-    /// The example's name; it must not be blank or taken by another example of the request.
+    /// The example's name, 256 bytes at most; it must not be blank or taken by another
+    /// example of the request.
     pub name: String,
-    /// An optional description.
+    /// An optional description, 16 KiB at most.
     pub description: Option<String>,
     /// The HTTP status code, 100 to 599.
     pub status: u16,
@@ -160,20 +170,44 @@ const BODY_MASKED: &str =
 /// transport's line limit, which drops the call without a reply.
 pub(crate) const AUTHORED_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
-/// Refuse a body at or over `AUTHORED_BODY_LIMIT`, naming its size and never its text.
-pub(crate) fn check_body_size(args: &AddExampleArgs) -> Result<(), String> {
-    match args.body.as_deref().map(str::len) {
-        Some(n) if n >= AUTHORED_BODY_LIMIT => Err(format!(
+/// The longest `name` `add_example` takes, in bytes, as for a header name.
+pub(crate) const AUTHORED_NAME_LIMIT: usize = 256;
+/// The longest `description` it takes, in bytes: with the body limit a whole call stays well
+/// under the transport's line limit.
+pub(crate) const AUTHORED_DESCRIPTION_LIMIT: usize = 16 * 1024;
+
+/// Refuse a body at or over `AUTHORED_BODY_LIMIT` and a name or description over its limit,
+/// naming the size and never the text.
+pub(crate) fn check_sizes(args: &AddExampleArgs) -> Result<(), String> {
+    if let Some(n) = args.body.as_deref().map(str::len)
+        && n >= AUTHORED_BODY_LIMIT
+    {
+        return Err(format!(
             "the body is {n} bytes; add_example takes a body under 2 MiB; nothing was written"
-        )),
-        _ => Ok(()),
+        ));
     }
+    let name = args.name.len();
+    if name > AUTHORED_NAME_LIMIT {
+        return Err(format!(
+            "the name is {name} bytes; add_example takes a name of at most 256 bytes; nothing \
+             was written"
+        ));
+    }
+    let description = args.description.as_deref().map_or(0, str::len);
+    if description > AUTHORED_DESCRIPTION_LIMIT {
+        return Err(format!(
+            "the description is {description} bytes; add_example takes a description of at \
+             most 16 KiB; nothing was written"
+        ));
+    }
+    Ok(())
 }
 
 /// Build the example `args` describes, scrub it and its name, description and status text of
 /// every secret the request knows under `ctx`'s context and of each value in `derived`, and
-/// append it. Values are checked before `ctx` runs, so a refused call never reads the secret
-/// store; no error quotes a value. The caller checks the body's size first.
+/// append it. Values, the path and a blank name are checked before `ctx` runs and read no
+/// secret; a taken name is refused after it, since the name is scrubbed first. No error quotes
+/// a header value, the body or free text as given. The caller checks the sizes first.
 pub(crate) fn add(
     c: &mut Collection,
     args: AddExampleArgs,
@@ -198,12 +232,16 @@ pub(crate) fn add(
     let mut example =
         ExampleResponse::authored(args.status, args.status_text.as_deref(), &given, body)
             .map_err(|e| format!("{e}; nothing was written"))?;
-    let path =
-        ItemPath::new(&args.path).ok_or_else(|| format!("invalid item path: {}", args.path))?;
+    let path = ItemPath::new(&args.path)
+        .ok_or_else(|| format!("invalid item path: {}; {UNWRITTEN}", args.path))?;
     // Only an HTTP request holds examples, so any other kind is refused before its secrets.
     let file = (c.request(&path).cloned())
         .filter(|r| r.kind() == RequestKind::Http)
-        .ok_or_else(|| format!("no HTTP request at {path}"))?;
+        .ok_or_else(|| format!("no HTTP request at {path}; {UNWRITTEN}"))?;
+    // Core's own check, so what counts as blank here is what the save would refuse.
+    if let Err(TreeError::InvalidName { .. }) = c.new_example_name(&path, &args.name) {
+        return Err(format!("{BLANK_NAME}; {UNWRITTEN}"));
+    }
     let secrets = ctx(c)
         .and_then(|ctx| request_secrets(&file, &ctx, derived).map_err(|e| e.to_string()))
         .map_err(|reason| {
@@ -228,7 +266,11 @@ pub(crate) fn add(
     }
     let masked = masked_names(&given, &example.headers);
 
-    let (index, name) = save(c, &path, &name, &description, &example)?;
+    // The scrubbed name is the one saved, so it is the one that must be free.
+    let name = new_name(c, &path, &name).map_err(|e| format!("{e}; {UNWRITTEN}"))?;
+    let index = c
+        .add_example(&path, &name, &description, &example)
+        .map_err(|e| e.to_string())?;
     Ok(AddedExample {
         path: args.path,
         name,

@@ -2672,14 +2672,16 @@ rename-example` and `rm-example` do.
 
 `add_example` writes a response example by hand without sending anything: a
 `status` from 100 to 599 with an optional status text, at most 100 headers and a
-body under 2 MiB. The body is saved as written, its kind (JSON, XML, HTML or
+body under 2 MiB. The name takes at most 256 bytes and the description at most
+16 KiB. The body is saved as written, its kind (JSON, XML, HTML or
 text) taken from the Content-Type header, and a binary Content-Type with a body
 is refused. Secret values, cookies and credential headers are masked as for
 `save_example`: each secret value the request knows under the chosen environment
 becomes its placeholder, in the name, description and status text too, so
 `mock_start` serves the masked text, and `masked` names the headers that
 changed. A request whose variables do not resolve under that environment is
-refused, since its secret values cannot be checked, and nothing is written.
+refused, since its secret values cannot be checked. A call refused for its
+path, name or values says that nothing was written.
 
 `update_environment` and `update_global_environment` take an `extends` field: a
 name sets the environment's parent, `null` clears it, and leaving it out keeps it.

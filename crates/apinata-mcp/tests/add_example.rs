@@ -387,3 +387,99 @@ async fn a_request_that_is_not_http_is_refused_before_its_secrets_are_resolved()
     assert!(message.contains("no HTTP request at"), "{message}");
     assert!(!message.contains("secret values"), "{message}");
 }
+
+#[tokio::test]
+async fn every_refusal_says_nothing_was_written() {
+    let server = start().await;
+    server
+        .ok(
+            "add_example",
+            json!({"path": "users.yml", "name": "one", "status": 200}),
+        )
+        .await;
+    let cases = [
+        (
+            json!({"path": "../users.yml", "name": "x", "status": 200}),
+            "invalid item path",
+        ),
+        (
+            json!({"path": "nope.yml", "name": "x", "status": 200}),
+            "no HTTP request at",
+        ),
+        (
+            json!({"path": "q.yml", "name": "x", "status": 200}),
+            "no HTTP request at",
+        ),
+        (
+            json!({"path": "users.yml", "name": " ", "status": 200}),
+            "must not be blank",
+        ),
+        (
+            json!({"path": "users.yml", "name": "one", "status": 200}),
+            "users.yml already has an example named `one`",
+        ),
+    ];
+    for (args, expected) in cases {
+        let message = refused(&server, "users.yml", args).await;
+        assert!(message.contains(expected), "{message}");
+        assert!(message.ends_with("; nothing was written"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_over_256_bytes_is_refused_and_one_of_256_is_saved() {
+    let server = start().await;
+    let args = |name: String| json!({"path": "users.yml", "name": name, "status": 200});
+    let message = refused(&server, "users.yml", args("n".repeat(257))).await;
+    assert_eq!(
+        message,
+        "the name is 257 bytes; add_example takes a name of at most 256 bytes; nothing was written"
+    );
+    let added = server.ok("add_example", args("n".repeat(256))).await;
+    assert_eq!(added["name"], "n".repeat(256));
+}
+
+#[tokio::test]
+async fn a_description_over_16_kib_is_refused_and_one_of_16_kib_is_saved() {
+    let server = start().await;
+    let limit = 16 * 1024;
+    let args = |name: &str, description: String| json!({"path": "users.yml", "name": name, "description": description, "status": 200});
+    let message = refused(&server, "users.yml", args("long", "d".repeat(limit + 1))).await;
+    assert_eq!(
+        message,
+        "the description is 16385 bytes; add_example takes a description of at most 16 KiB; \
+         nothing was written"
+    );
+    server
+        .ok("add_example", args("fits", "d".repeat(limit)))
+        .await;
+    assert!(disk(&server, "users.yml").contains(&"d".repeat(limit)));
+}
+
+#[tokio::test]
+async fn a_blank_name_is_refused_before_the_secrets_are_resolved() {
+    let server = start().await;
+    // `token` has no value, so resolving this request's secrets would fail.
+    let args = json!({"path": "keyed.yml", "name": "  ", "status": 200, "environment": "dev"});
+    let message = refused(&server, "keyed.yml", args).await;
+    assert!(message.contains("must not be blank"), "{message}");
+    assert!(!message.contains("secret values"), "{message}");
+    // A byte order mark alone is blank to the save, so it is blank here too.
+    let args = json!({"path": "keyed.yml", "name": "\u{feff}", "status": 200});
+    let message = refused(&server, "keyed.yml", args).await;
+    assert!(message.contains("must not be blank"), "{message}");
+}
+
+#[tokio::test]
+async fn the_tool_and_its_parameters_name_the_name_and_description_limits() {
+    let server = start().await;
+    let tools = server.tools().await;
+    let tool = (tools.iter().find(|t| t.name == "add_example")).expect("listed");
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(description.contains("256 bytes"), "{description}");
+    assert!(description.contains("16 KiB"), "{description}");
+    let schema = serde_json::to_value(&tool.input_schema).expect("schema");
+    let doc = |field: &str| schema["properties"][field]["description"].to_string();
+    assert!(doc("name").contains("256 bytes at most"), "{schema}");
+    assert!(doc("description").contains("16 KiB at most"), "{schema}");
+}
