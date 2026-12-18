@@ -48,7 +48,7 @@ pub fn convert(
                 Ok(Ok(preview)) => preview,
                 Ok(Err(message)) => {
                     cx.update(|window, cx| {
-                        window.push_notification(Notification::error(message), cx)
+                        window.push_notification(crate::ui::error_toast(message), cx)
                     })
                     .ok();
                     return;
@@ -133,7 +133,7 @@ fn run(
             cx.update(|window, cx| {
                 let toast = match result {
                     Ok(done) => converted(workspace, root, item, done),
-                    Err(message) => Notification::error(message),
+                    Err(message) => crate::ui::error_toast(message),
                 };
                 window.push_notification(toast, cx);
             })
@@ -166,9 +166,8 @@ fn converted(
     let undo = Rc::new(move |window: &mut Window, cx: &mut App| {
         undo(&workspace, &root, item.clone(), done.clone(), window, cx)
     });
-    Notification::new()
+    crate::ui::info_toast(message)
         .id::<ConvertToast>()
-        .message(message)
         .action(move |_, _, cx| {
             let (undo, this) = (Rc::clone(&undo), cx.entity());
             Button::new("undo-convert")
@@ -207,8 +206,10 @@ fn undo(
     window
         .spawn(cx, async move |cx| {
             if let Ok(Err(message)) = answer.recv().await {
-                cx.update(|window, cx| window.push_notification(Notification::error(message), cx))
-                    .ok();
+                cx.update(|window, cx| {
+                    window.push_notification(crate::ui::error_toast(message), cx)
+                })
+                .ok();
             }
         })
         .detach();

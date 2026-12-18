@@ -720,7 +720,7 @@ fn imported_toast(
             });
         })
     };
-    let toast = Notification::new().id::<ImportedToast>().message(text);
+    let toast = crate::ui::info_toast(text).id::<ImportedToast>();
     let open_button = move |open: Rc<dyn Fn(&mut App)>, this: Entity<Notification>, cx: &App| {
         Button::new("env-import-open")
             .solid_ring(cx)

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use crate::applog::{self, LogStatus};
 use crate::{open_external, path_display, ui};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, ClipboardItem, Global, Window, actions};
 
 actions!(
@@ -120,12 +119,12 @@ pub fn copy(window: &mut Window, cx: &mut App) {
 /// with no `LogFolder` set, an error toast "No log folder".
 pub fn open_logs_folder(window: &mut Window, cx: &mut App) {
     let Some(dir) = cx.try_global::<LogFolder>().map(|f| f.0.clone()) else {
-        window.push_notification(Notification::error("No log folder"), cx);
+        window.push_notification(crate::ui::error_toast("No log folder"), cx);
         return;
     };
     // The log may not have been written yet, and a file manager cannot show a missing folder.
     if let Err(err) = applog::create_private_dir(&dir) {
-        let note = Notification::error(format!("Could not create the log folder: {err}"));
+        let note = crate::ui::error_toast(format!("Could not create the log folder: {err}"));
         window.push_notification(note, cx);
         return;
     }

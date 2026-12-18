@@ -286,7 +286,7 @@ fn answer(
                 Ok(Outcome::AlreadyDecided(Decision::Deny)) => {
                     Some(ui::info_toast("Already decided: denied"))
                 }
-                Err(e) => Some(Notification::error(format!(
+                Err(e) => Some(crate::ui::error_toast(format!(
                     "Could not save the trusted hosts: {e}"
                 ))),
             },

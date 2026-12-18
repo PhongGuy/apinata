@@ -7,7 +7,6 @@ use std::path::Path;
 use apinata_core::{ItemPath, NamedSecret, ResolvedRequest, Target, generate_masked};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -87,7 +86,8 @@ pub fn open_generate_code(
             let Resolved { request, secrets } = match planned.recv().await {
                 Ok(Ok(r)) => r,
                 Ok(Err(message)) => {
-                    let note = Notification::error(format!("Could not generate code: {message}"));
+                    let note =
+                        crate::ui::error_toast(format!("Could not generate code: {message}"));
                     cx.update(|window, cx| window.push_notification(note, cx))
                         .ok();
                     return;

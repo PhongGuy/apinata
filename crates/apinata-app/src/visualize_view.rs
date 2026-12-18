@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use apinata_core::RequestResult;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -107,7 +106,7 @@ impl VisualizeView {
         );
         cx.spawn_in(window, async move |_, cx| {
             let note = match open.await {
-                Err(e) => Notification::error(format!("Could not open the visualization: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not open the visualization: {e}")),
                 Ok(()) => match opened_note(true) {
                     Some(note) => ui::info_toast(note),
                     None => return,

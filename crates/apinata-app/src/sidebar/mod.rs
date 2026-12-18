@@ -28,7 +28,6 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{TreeEvent, TreeState, tree};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
@@ -1519,7 +1518,7 @@ impl Sidebar {
                             };
                             self.discard_fresh(r, cx);
                             let message = format!("{error}, so {outcome}.");
-                            window.push_notification(Notification::error(message), cx);
+                            window.push_notification(crate::ui::error_toast(message), cx);
                         }
                         None => self.commit_rename(r, true, cx),
                     }
@@ -1919,14 +1918,14 @@ impl Sidebar {
                     return;
                 };
                 if let Err(message) = crate::terminal::open_in(&dir, cx) {
-                    window.push_notification(Notification::error(message), cx);
+                    window.push_notification(crate::ui::error_toast(message), cx);
                 }
             }
             MenuEntry::OpenWithSystemApp => {
                 let file = menu::entry_path(&root, &path);
                 if !crate::open_external::open_path(&file, cx) {
                     let message = "No app opened this file. Try Show in file manager instead.";
-                    window.push_notification(Notification::error(message), cx);
+                    window.push_notification(crate::ui::error_toast(message), cx);
                 }
             }
             MenuEntry::CopyPath => {

@@ -401,7 +401,7 @@ impl Shell {
             cx.subscribe(&tab_area, |_, _, _: &WsPhaseChanged, cx| cx.notify()),
             cx.subscribe_in(&session, window, |_, _, e: &SaveFailed, window, cx| {
                 let text = format!("Could not save the session: {}", e.0);
-                window.push_notification(Notification::error(text), cx);
+                window.push_notification(crate::ui::error_toast(text), cx);
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 let bounds = Some(SavedBounds::from_window(window.window_bounds()));
@@ -453,7 +453,7 @@ impl Shell {
                 window,
                 |_, _, e: &SaveFailed, window, cx| {
                     let text = format!("Could not save the settings: {}", e.0);
-                    window.push_notification(Notification::error(text), cx);
+                    window.push_notification(crate::ui::error_toast(text), cx);
                 },
             ));
         }
@@ -465,7 +465,7 @@ impl Shell {
                     match e {
                         DraftStoreEvent::SaveFailed(error) => {
                             let text = format!("Could not keep a draft for after restart: {error}");
-                            window.push_notification(Notification::error(text), cx);
+                            window.push_notification(crate::ui::error_toast(text), cx);
                         }
                         DraftStoreEvent::NotKept { name, reason } => {
                             let text = match reason {
@@ -479,14 +479,14 @@ impl Shell {
                                     "\"{name}\" will not be kept after restart: {MAX_DRAFTS} drafts are kept already."
                                 ),
                             };
-                            window.push_notification(Notification::warning(text), cx);
+                            window.push_notification(crate::ui::warning_toast(text), cx);
                         }
                         DraftStoreEvent::Reopened {
                             names,
                             credentials_blanked: true,
                         } => {
                             let text = reopened_blanked_message(names);
-                            window.push_notification(Notification::warning(text), cx);
+                            window.push_notification(crate::ui::warning_toast(text), cx);
                         }
                         DraftStoreEvent::Reopened { names, .. } => {
                             let text = reopened_message(names);
@@ -502,7 +502,7 @@ impl Shell {
                 window,
                 |_, _, e: &SaveFailed, window, cx| {
                     let text = format!("Could not save the shortcuts: {}", e.0);
-                    window.push_notification(Notification::error(text), cx);
+                    window.push_notification(crate::ui::error_toast(text), cx);
                 },
             ));
         }
@@ -523,7 +523,7 @@ impl Shell {
                     ApprovalsEvent::WatchFailed(message) => {
                         let text =
                             format!("Approval requests will not appear until restart: {message}");
-                        window.push_notification(Notification::warning(text), cx);
+                        window.push_notification(crate::ui::warning_toast(text), cx);
                     }
                     // Each tab's MCP model closes its own sessions.
                     ApprovalsEvent::LaunchesForgotten(_) => {}
@@ -1138,7 +1138,7 @@ impl Shell {
                     if masked && opened.is_some() {
                         let text = crate::history_palette::DRAFT_MASKED;
                         // An empty marker carries the text, since the kit cannot read a toast's.
-                        let toast = Notification::warning(text).content(move |_, _, _| {
+                        let toast = crate::ui::warning_toast(text).content(move |_, _, _| {
                             div()
                                 .id("toast-draft-masked")
                                 .test_support()
@@ -1149,7 +1149,7 @@ impl Shell {
                     }
                 }
                 None => window.push_notification(
-                    Notification::warning(crate::history_palette::DRAFT_GONE),
+                    crate::ui::warning_toast(crate::history_palette::DRAFT_GONE),
                     cx,
                 ),
             });
@@ -1257,7 +1257,7 @@ impl Shell {
         self.refresh_branch(true, cx);
         match event {
             PickerEvent::CollectionClosed { message, .. } => {
-                window.push_notification(Notification::warning(message.clone()), cx);
+                window.push_notification(crate::ui::warning_toast(message.clone()), cx);
             }
             // The dialog closes on landing, so a note about the branch's upstream becomes a toast.
             PickerEvent::Switched { .. } => {
@@ -1404,7 +1404,7 @@ impl Shell {
                     }
                     Dropped::Refused(message) => {
                         let _ = this.update_in(cx, |_, window, cx| {
-                            window.push_notification(Notification::error(message), cx)
+                            window.push_notification(crate::ui::error_toast(message), cx)
                         });
                     }
                 }
@@ -1514,7 +1514,7 @@ impl Shell {
             return;
         };
         let Some(name) = ws.selected_environment(&root, cx) else {
-            let note = Notification::error("Select an environment to export");
+            let note = crate::ui::error_toast("Select an environment to export");
             window.push_notification(note, cx);
             return;
         };
@@ -1766,11 +1766,11 @@ impl Shell {
                         continue;
                     };
                     let note = match notice.kind {
-                        NoticeKind::Warnings(_) => Notification::warning(text),
+                        NoticeKind::Warnings(_) => crate::ui::warning_toast(text),
                         NoticeKind::ExampleAdded { .. } | NoticeKind::Restored(_) => {
                             ui::info_toast(text)
                         }
-                        _ => Notification::error(text),
+                        _ => crate::ui::error_toast(text),
                     };
                     window.push_notification(note, cx);
                 }
@@ -1790,7 +1790,7 @@ impl Shell {
                 let status = self.workspace.read(cx).team_status(root);
                 if let Some(TeamState::Blocked(block)) = status.map(|s| s.state) {
                     let text = team_text::problem_toast(&display_name(root), &block);
-                    window.push_notification(Notification::warning(text), cx);
+                    window.push_notification(crate::ui::warning_toast(text), cx);
                 }
             }
             WorkspaceEvent::SecretRenames { root } => {
@@ -1825,7 +1825,7 @@ impl Shell {
                 window.push_notification(ui::kind_toast(ui::ToastKind::Warning, text), cx);
             }
             WorkspaceEvent::FolderNotice(text) => {
-                window.push_notification(Notification::warning(text.clone()), cx);
+                window.push_notification(crate::ui::warning_toast(text.clone()), cx);
             }
             WorkspaceEvent::MockFailed { root, message } => {
                 let name = display_name(root);
@@ -1845,12 +1845,12 @@ impl Shell {
                 if self.workspace.read(cx).global_dir() == Some(root.as_path()) =>
             {
                 let text = watch_failed_text(None, message);
-                window.push_notification(Notification::warning(text), cx);
+                window.push_notification(crate::ui::warning_toast(text), cx);
                 cx.notify();
             }
             WorkspaceEvent::WatchFailed { root, message } => {
                 let text = watch_failed_text(Some(&display_name(root)), message);
-                window.push_notification(Notification::warning(text), cx);
+                window.push_notification(crate::ui::warning_toast(text), cx);
                 cx.notify();
             }
         }
@@ -3794,7 +3794,7 @@ impl Render for Shell {
                 let tab = (this.workspace)
                     .update(cx, |w, cx| w.open_item(&a.root, a.path.clone(), false, cx));
                 if tab.is_none() && a.path.is_draft() {
-                    let gone = Notification::warning(crate::history_palette::DRAFT_GONE);
+                    let gone = crate::ui::warning_toast(crate::history_palette::DRAFT_GONE);
                     window.push_notification(gone, cx);
                 }
             }))
@@ -4240,7 +4240,7 @@ pub fn report_notification(report: &Report) -> Option<Notification> {
     let text = report_text(report);
     match report {
         Report::Available(_) => None,
-        Report::Failed(_) => Some(Notification::error(text)),
+        Report::Failed(_) => Some(crate::ui::error_toast(text)),
         Report::UpToDate | Report::Disabled => Some(ui::info_toast(text)),
     }
 }
@@ -4511,9 +4511,8 @@ fn renamed_secrets_toast(workspace: &Entity<Workspace>, root: &Path) -> Notifica
         display_name(root)
     );
     let (workspace, root) = (workspace.clone(), root.to_path_buf());
-    Notification::new()
+    crate::ui::info_toast(text)
         .id1::<RenamedSecretsToast>(SharedString::from(root.to_string_lossy().into_owned()))
-        .message(text)
         .action(move |_, _, cx| {
             let (workspace, root) = (workspace.clone(), root.clone());
             let this = cx.entity();

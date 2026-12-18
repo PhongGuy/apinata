@@ -2560,7 +2560,7 @@ impl BodyView {
                 Ok(path) => {
                     ui::info_toast(format!("Saved the response body to {}", path.display()))
                 }
-                Err(e) => Notification::error(format!("Could not save the response body: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not save the response body: {e}")),
             };
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();
@@ -2838,7 +2838,7 @@ impl BodyView {
         cx.spawn_in(window, async move |_, cx| {
             // Nothing visible may open on some desktops, so a page handed over says so.
             let note = match open.await {
-                Err(e) => Notification::error(format!("Could not open the body: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not open the body: {e}")),
                 Ok(()) => match opened_note(page) {
                     Some(note) => ui::info_toast(note),
                     None => return,
@@ -4791,7 +4791,7 @@ fn unlisted(download: &[String], shown: &[String]) -> Vec<String> {
 }
 
 fn download_failed(msg: &str) -> Notification {
-    Notification::error(format!("Could not download the response: {msg}"))
+    crate::ui::error_toast(format!("Could not download the response: {msg}"))
 }
 
 // The save prompt's default name: the URL's last path segment, percent-decoded. An unsafe decode falls back to the raw segment, then to `response.bin`.

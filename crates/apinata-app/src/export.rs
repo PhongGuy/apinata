@@ -270,7 +270,7 @@ fn exported_toast(
             .on_click(move |_, window, cx| {
                 this.update(cx, |n, cx| n.dismiss(window, cx));
                 if !crate::open_external::open_path(&folder, cx) {
-                    let failure = Notification::error("Could not open the file manager");
+                    let failure = crate::ui::error_toast("Could not open the file manager");
                     window.push_notification(failure, cx);
                 }
             });
@@ -361,7 +361,8 @@ pub fn export_collection(
             cx.update(|window, cx| match outcome {
                 Ok((path, notes)) => show_exported(&path, notes, window, cx),
                 Err(e) => {
-                    let note = Notification::error(format!("Could not export the collection: {e}"));
+                    let note =
+                        crate::ui::error_toast(format!("Could not export the collection: {e}"));
                     window.push_notification(note, cx);
                 }
             })
@@ -401,7 +402,7 @@ pub fn export_environment(root: &Path, name: &str, dirty: bool, window: &mut Win
             });
             let note = match job.await {
                 Ok(path) => ui::info_toast(environment_exported_message(&path, dirty)),
-                Err(e) => Notification::error(format!("Could not export the environment: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not export the environment: {e}")),
             };
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();
@@ -431,7 +432,7 @@ pub fn export_environments(
 ) {
     if available == 0 {
         window.push_notification(
-            Notification::error("There are no environments to export"),
+            crate::ui::error_toast("There are no environments to export"),
             cx,
         );
         return;
@@ -472,7 +473,7 @@ pub fn export_environments(
                 Ok((dir, count)) => {
                     ui::info_toast(environments_exported_message(&dir, count, dirty))
                 }
-                Err(e) => Notification::error(format!("Could not export the environments: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not export the environments: {e}")),
             };
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();

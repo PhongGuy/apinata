@@ -7,7 +7,6 @@ use std::time::SystemTime;
 use apinata_core::export::{HarExchange, har, sent_exchange};
 use apinata_core::{NamedSecret, Response};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, Window};
 
 use crate::export::write_export;
@@ -42,7 +41,7 @@ pub fn save_sent(
                     "Could not check the request for secrets, so nothing was exported: {reason}"
                 ),
             };
-            let note = Notification::error(failure);
+            let note = crate::ui::error_toast(failure);
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();
         })
@@ -87,7 +86,7 @@ pub fn save(exchange: HarExchange, window: &mut Window, cx: &mut App) {
             });
             let note = match job.await {
                 Ok(path) => ui::info_toast(format!("Exported to {}", path.display())),
-                Err(e) => Notification::error(format!("Could not export the HAR: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not export the HAR: {e}")),
             };
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();

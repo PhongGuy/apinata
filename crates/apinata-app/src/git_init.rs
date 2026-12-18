@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
 
 use crate::ui;
@@ -27,7 +26,7 @@ pub fn init_repository(
             let done = task.await;
             cx.update(|window, cx| match done {
                 GitWriteDone::Failed(text) => {
-                    window.push_notification(Notification::error(not_created_text(&text)), cx)
+                    window.push_notification(crate::ui::error_toast(not_created_text(&text)), cx)
                 }
                 _ => window.push_notification(ui::info_toast("Initialised a git repository"), cx),
             })

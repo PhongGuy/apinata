@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use apinata_core::{CookieJar, SecretStore, TokenCache};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{TitleBar, WindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels, Task, TitlebarOptions,
@@ -293,7 +292,7 @@ pub fn start_with_trash(
             }
             window.update(cx, |_, window, cx| {
                 for note in notes {
-                    window.push_notification(Notification::warning(note), cx);
+                    window.push_notification(crate::ui::warning_toast(note), cx);
                 }
             })?;
             Ok((window, shell))
@@ -331,7 +330,7 @@ impl LatePassword {
             Err(e) => crate::executor::password_note(&e),
         };
         let _ = self.window.update(cx, |_, window, cx| {
-            window.push_notification(Notification::warning(warning), cx)
+            window.push_notification(crate::ui::warning_toast(warning), cx)
         });
     }
 }

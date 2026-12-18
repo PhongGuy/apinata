@@ -235,9 +235,9 @@ fn answer(
     let _ = shell.update(cx, |s, _| s.script_approval_answered());
     approvals.update(cx, |a, cx| {
         let note = if approve {
-            a.approve_scripts(prompt, cx)
-                .err()
-                .map(|e| Notification::error(format!("Could not save the script approvals: {e}")))
+            a.approve_scripts(prompt, cx).err().map(|e| {
+                crate::ui::error_toast(format!("Could not save the script approvals: {e}"))
+            })
         } else {
             a.dismiss_scripts(prompt, cx);
             None

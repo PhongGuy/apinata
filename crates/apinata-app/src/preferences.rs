@@ -9,7 +9,6 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
@@ -1979,7 +1978,7 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
                 move |_, window, cx| {
                     view.update(cx, |v, cx| v.commit_all(window, cx));
                     for warning in view.read(cx).unsaved() {
-                        window.push_notification(Notification::warning(warning), cx);
+                        window.push_notification(crate::ui::warning_toast(warning), cx);
                     }
                 }
             })

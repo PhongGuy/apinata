@@ -169,7 +169,7 @@ fn answer(
         let note = if allow {
             a.allow_capture(prompt, cx)
                 .err()
-                .map(|e| Notification::error(format!("Could not allow the capture: {e}")))
+                .map(|e| crate::ui::error_toast(format!("Could not allow the capture: {e}")))
         } else {
             a.dismiss_capture(prompt, cx);
             None

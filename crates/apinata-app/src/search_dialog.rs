@@ -143,7 +143,7 @@ pub fn replace_notes(report: &ReplaceReport) -> Vec<String> {
 fn replace_toast(ix: usize, note: String, failed: bool) -> Notification {
     let label = SharedString::from(note.clone());
     let toast = if failed {
-        Notification::error(note)
+        crate::ui::error_toast(note)
     } else {
         crate::ui::info_toast(note)
     };

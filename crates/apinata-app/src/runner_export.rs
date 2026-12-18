@@ -5,7 +5,6 @@ use std::path::Path;
 
 use apinata_core::ResultsReport;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, Entity, Window};
 
 use crate::export::write_export;
@@ -130,7 +129,7 @@ pub(crate) fn save_export(
             });
             let note = match job.await {
                 Ok(path) => ui::info_toast(format!("Exported to {}", path.display())),
-                Err(e) => Notification::error(format!("{}: {e}", what.failure)),
+                Err(e) => crate::ui::error_toast(format!("{}: {e}", what.failure)),
             };
             cx.update(|window, cx| window.push_notification(note, cx))
                 .ok();

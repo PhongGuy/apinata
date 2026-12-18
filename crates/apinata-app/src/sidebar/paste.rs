@@ -214,10 +214,7 @@ impl Sidebar {
         if let Some(message) = clip.refusal(root, &folder) {
             // The same refusal core gives a copy, so a cut says it too instead of failing
             // one move at a time.
-            window.push_notification(
-                gpui_kit::component::notification::Notification::error(message),
-                cx,
-            );
+            window.push_notification(crate::ui::error_toast(message), cx);
             return;
         }
         if clip.mode == ClipMode::Cut && clip.root == root {

@@ -7,7 +7,6 @@ use apinata_core::ItemPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -182,7 +181,7 @@ impl BrokenView {
             && !crate::open_external::open_path(&file, cx)
         {
             let message = "No app opened this file. Try Show in file manager instead.";
-            window.push_notification(Notification::error(message), cx);
+            window.push_notification(crate::ui::error_toast(message), cx);
         }
     }
 
@@ -192,7 +191,7 @@ impl BrokenView {
             && !crate::open_external::open_path(&dir, cx)
         {
             let message = "Could not open the file manager";
-            window.push_notification(Notification::error(message), cx);
+            window.push_notification(crate::ui::error_toast(message), cx);
         }
     }
 

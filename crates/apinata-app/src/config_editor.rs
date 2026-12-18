@@ -10,7 +10,6 @@ use apinata_core::{AuthSpec, ItemPath, KeyValue, PostResponseVar, ScriptPhase, V
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -731,7 +730,7 @@ impl ConfigEditor {
     /// valid one instead.
     pub fn warn_unsaved(&self, window: &mut Window, cx: &mut App) {
         for warning in self.unsaved(cx) {
-            window.push_notification(Notification::warning(warning), cx);
+            window.push_notification(crate::ui::warning_toast(warning), cx);
         }
     }
 

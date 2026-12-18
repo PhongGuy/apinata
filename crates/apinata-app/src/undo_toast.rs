@@ -132,9 +132,8 @@ fn undo_toast(
 ) -> Notification {
     let on_undo = Rc::new(on_undo);
     // Setting an action turns the kit's timer off, which `show_undo_toast` replaces.
-    Notification::new()
+    crate::ui::info_toast(message)
         .id1::<UndoToast>(key)
-        .message(message)
         // The message column and the Undo button each carry a watch layer: the kit's button
         // spends its own hover listener on its tooltip.
         .content({
