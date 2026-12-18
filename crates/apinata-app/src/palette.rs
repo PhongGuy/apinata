@@ -1718,7 +1718,8 @@ fn palette_row(ix: usize, entry: &PaletteEntry, target: Option<SharedString>) ->
 // its folder hint, as its tab and breadcrumb show it. Each name follows its sidebar row's
 // method or kind tag in a fixed column, so every name starts in one column.
 fn request_row(r: usize, entry: &RequestEntry) -> CommandItem {
-    // The row draws names from collection files; the entry keeps the real ones to open by.
+    // The row draws and announces names from collection files, and the kit searches what it
+    // announces; the entry keeps the real ones to open by.
     let shown = crate::ui::display_safe;
     let label = shown(entry.label.clone());
     let (method, unsupported) = (entry.method.clone(), entry.unsupported);

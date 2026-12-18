@@ -549,7 +549,11 @@ fn passed_grpc_status(r: &RequestResult) -> Option<&'static str> {
 /// A row's name as the table and accessible names read it: `METHOD name`, or `MCP name › title`
 /// for an MCP call, whose blank title reads as `#<index>`.
 pub fn row_label(method: &str, name: &str, call: Option<&RunCall>) -> String {
-    format!("{} {}", method.to_ascii_uppercase(), row_name(name, call))
+    ui::display_safe(format!(
+        "{} {}",
+        method.to_ascii_uppercase(),
+        row_name(name, call)
+    ))
 }
 
 /// The Name cell: the item's name, followed by `› title` (or `› #<index>` for a blank title)

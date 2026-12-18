@@ -201,7 +201,7 @@ fn a_rename_in_the_sidebar_starts_from_the_real_name(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_palette_marks_a_request_and_still_matches_its_real_name(cx: &mut TestAppContext) {
+fn the_palette_marks_a_request_and_keeps_its_real_name_to_open_by(cx: &mut TestAppContext) {
     let col = disguised();
     let s = started(cx, &col);
     cx.simulate_keystrokes(s.win, &key("shift-p"));
@@ -341,6 +341,7 @@ fn a_runner_row_marks_the_name_it_shows() {
         row_label("get", "re\u{200b}fund", None),
         "GET re\u{fffd}fund"
     );
+    assert_eq!(row_label("ge\u{202e}t", "a", None), "GE\u{fffd}T a");
     assert_eq!(row_name(PERSIAN, None), PERSIAN);
 }
 
