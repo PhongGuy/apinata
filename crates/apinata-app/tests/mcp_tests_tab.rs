@@ -219,3 +219,29 @@ fn an_unchecked_call_shows_no_tests_and_a_read_needs_a_tool_call(cx: &mut TestAp
         Some("Tests run on tool calls only.")
     );
 }
+
+const SKIPS: &str = "\nruntime:\n  scripts:\n    - type: after-response\n      code: \"bru.runner.skipRequest();\"\n";
+
+#[gpui_kit::test]
+fn an_ignored_run_control_shows_under_the_result_status(cx: &mut TestAppContext) {
+    let t = stdio_tab(cx, SKIPS, true);
+    saved(cx, &t, "add");
+    done(cx, &t.model);
+    assert_eq!(
+        label(cx, t.s.win, "mcp-result-status").as_deref(),
+        Some("OK")
+    );
+    assert_eq!(
+        label(cx, t.s.win, ("mcp-result-warning", 0usize)).as_deref(),
+        Some("skipRequest only takes effect in a run; this send ignored it")
+    );
+    assert_eq!(label(cx, t.s.win, ("mcp-result-warning", 1usize)), None);
+}
+
+#[gpui_kit::test]
+fn a_call_without_warnings_shows_no_warning_row(cx: &mut TestAppContext) {
+    let t = stdio_tab(cx, &checks(), true);
+    saved(cx, &t, "add");
+    done(cx, &t.model);
+    assert_eq!(label(cx, t.s.win, ("mcp-result-warning", 0usize)), None);
+}

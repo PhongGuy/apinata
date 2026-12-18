@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::log_feed::omitted_label;
 use crate::mcp_log::{mcp_expanded, mcp_row};
 use crate::mcp_model::{McpCallOutcome, McpModel, McpPhase, McpSubject, badge};
-use crate::response_pane::TestFilter;
+use crate::response_pane::{TestFilter, warning_lines, warning_rows};
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::tests_view::{tests_badge, tests_badge_text, tests_tone, tests_view};
 use crate::ui;
@@ -369,6 +369,13 @@ impl McpOutputView {
             McpCallOutcome::Failed { message, .. } => ("Failed", Some(message.clone()), true),
             McpCallOutcome::Cancelled { .. } => ("Cancelled", None, false),
         };
+        // Only an answered tool call was checked, and its warnings read as HTTP's do.
+        let warnings = match outcome {
+            McpCallOutcome::Done { .. } => (self.model.read(cx).last_checks())
+                .map(|checks| warning_lines(&checks.result))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let max = style::EDITOR_HEIGHT.to_pixels(window.rem_size());
         let blocks = self.blocks.iter().enumerate().map(|(ix, (label, state))| {
             v_flex()
@@ -407,6 +414,7 @@ impl McpOutputView {
                     .aria_label(status)
                     .child(status),
             )
+            .children(warning_rows("mcp-result-warning", warnings, cx))
             .child(
                 // Each block keeps a readable height, so many blocks scroll instead of clipping.
                 div()
