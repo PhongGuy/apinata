@@ -29,18 +29,14 @@ pub(crate) fn snap(len: Pixels) -> Pixels {
     px((f32::from(len) * 64.).round() / 64.)
 }
 
-/// The kit `Size` for tab strips at `zoom`. Kit tab heights are fixed px per `Size`, so
-/// the strip steps around the default (Medium at 100%) to keep its rem-sized labels inside.
-pub fn kit_size(zoom: f32) -> Size {
-    match zoom {
-        z if z < 0.75 => Size::XSmall,
-        z if z < 1.25 => Size::Medium,
-        _ => Size::Large,
-    }
-}
+/// The kit `Size` of every tab strip. Kit tabs are sized in rems meant for a 16 px rem; at
+/// the app's 13 px rem Large gives the 36 px strip and 26 px label box the app is laid out for.
+pub const TAB_SIZE: Size = Size::Large;
+/// Height of the kit's Large underline tab strip, which follows the zoom like any rem length.
+pub const TAB_STRIP_HEIGHT: Rems = rems(2.75);
 
-/// Line height of tab labels, a little under the kit's 1.25 so a Large tab's text_base line
-/// fits its 32 px clipped inner box at 200%.
+/// Line height of tab labels, a little under the kit's 1.25 so a label with a badge beside
+/// it stays inside the tab's clipped inner box.
 pub const TAB_LINE_HEIGHT: f32 = 1.2;
 /// Tightest padding: the vertical inset of a compact label such as the drag preview.
 pub const SPACE_0: Rems = ui(2.);
@@ -274,6 +270,8 @@ pub const RESPONSE_COMPACT_BELOW: Rems = ui(600.);
 pub const RESPONSE_ADDRESS_MAX: Rems = ui(160.);
 /// The width of the collapsed response column shown side by side before a tab first sends.
 pub const RESPONSE_STRIP_WIDTH: Rems = ui(160.);
+/// The space the kit keeps between a popup and the window's edge. px, as the kit's is.
+pub const POPUP_MARGIN: Pixels = px(8.);
 /// The smallest height (or width) the request or the response panel can be dragged to.
 pub const PANE_MIN: Pixels = px(120.);
 /// The ratio an untouched request/response split starts at.
@@ -451,14 +449,9 @@ pub const DOCK_MIN: Rems = ui(84.);
 /// The space above and below the dock header's tab strip.
 pub const DOCK_HEADER_PADDING: Rems = ui(3.);
 
-/// Height of the kit's underline tab strip, which steps with the kit size rather than scaling.
+/// Height of a tab strip at `zoom`.
 pub fn tab_strip_height(zoom: f32) -> Pixels {
-    match kit_size(zoom) {
-        Size::XSmall => px(26.),
-        Size::Small => px(30.),
-        Size::Large => px(44.),
-        _ => px(36.),
-    }
+    at_zoom(TAB_STRIP_HEIGHT, zoom)
 }
 
 /// The dock's header, all a collapsed dock shows: its tab strip and the padding around it.

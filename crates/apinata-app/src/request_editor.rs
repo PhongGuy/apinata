@@ -5290,7 +5290,7 @@ impl RequestEditor {
         // when this frame's layout disagrees.
         let overflows = ui::strip_overflows(&self.section_scroll);
         let editor = this.clone();
-        let bar = ui::tab_strip("sections", cx)
+        let bar = ui::tab_strip("sections")
             .track_scroll(&self.section_scroll)
             .selected_index(selected)
             .children(tabs)

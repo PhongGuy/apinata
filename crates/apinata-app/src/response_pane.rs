@@ -2010,6 +2010,7 @@ impl ResponsePane {
             Tab::new().child(
                 h_flex()
                     .relative()
+                    .text_size(style::TEXT_CONTROL)
                     .line_height(relative(style::TAB_LINE_HEIGHT))
                     .px(style::SPACE_0)
                     .gap(style::SPACE_1)
@@ -2030,7 +2031,7 @@ impl ResponsePane {
         let picked = Rc::clone(&shown);
         // The strip clips flush with the pane's edge, so a spacer leaves the first tab's ring
         // whole and lines it up with the request column's content.
-        ui::tab_strip("response-tabs", cx)
+        ui::tab_strip("response-tabs")
             .prefix(div().w(style::FOCUS_RING_ROOM).flex_none())
             .track_scroll(&self.tab_scroll)
             .selected_index(selected)

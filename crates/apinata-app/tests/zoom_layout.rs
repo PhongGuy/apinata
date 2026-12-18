@@ -6,7 +6,8 @@ use apinata_app::app::AppState;
 use apinata_app::settings::Settings;
 use apinata_app::sidebar::marker_id;
 use apinata_app::style::{
-    METHOD_COLUMN, ROW_HEIGHT, SPACE_3, STATUS_BAR_HEIGHT, at_zoom, kit_size, ui,
+    METHOD_COLUMN, ROW_HEIGHT, SPACE_3, STATUS_BAR_HEIGHT, TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL,
+    at_zoom, tab_strip_height, ui,
 };
 use gpui_kit::component::Size;
 use gpui_kit::test::TestWindowExt as _;
@@ -126,15 +127,9 @@ fn the_toast_margin_clears_the_zoomed_status_bar(cx: &mut TestAppContext) {
     );
 }
 
-// The kit clips a tab's content to an inner box of fixed px per Size; these are the
-// underline variant's heights (gpui-component-0.9.0/src/tab/tab.rs, `inner_height`).
-fn underline_inner_height(size: Size) -> Pixels {
-    match size {
-        Size::XSmall => px(20.),
-        Size::Small => px(22.),
-        Size::Large => px(32.),
-        _ => px(26.),
-    }
+// The kit clips a tab's content to an inner box; a Large underline tab's is 2 rem.
+fn underline_inner_height(zoom: f32) -> Pixels {
+    at_zoom(rems(2.), zoom)
 }
 
 #[gpui_kit::test]
@@ -152,7 +147,7 @@ fn section_tab_labels_fit_their_strip_at_every_zoom(cx: &mut TestAppContext) {
                 label.top() >= strip.top() && label.bottom() <= strip.bottom(),
                 "{z}: label {ix} {label:?} outside {strip:?}"
             );
-            let inner = underline_inner_height(kit_size(z));
+            let inner = underline_inner_height(z);
             assert!(
                 label.size.height <= inner,
                 "{z}: label {ix} {label:?} taller than the clipped inner box {inner:?}"
@@ -160,18 +155,56 @@ fn section_tab_labels_fit_their_strip_at_every_zoom(cx: &mut TestAppContext) {
         }
         heights.push(strip.size.height);
     }
-    // Four zooms share three kit sizes, so the strip only steps; 100% keeps the default look.
+    // The strip follows the rem, so it grows with every zoom step.
     assert!(
         heights.windows(2).all(|p| p[0] <= p[1]),
         "strip never shrinks with zoom: {heights:?}"
     );
     assert!(heights[3] > heights[1], "strip grows by 200%: {heights:?}");
-    assert_eq!(heights[1], px(36.), "100% keeps the default strip");
+    assert!(
+        near(heights[1], tab_strip_height(1.0)),
+        "100% keeps the default strip: {heights:?}"
+    );
+}
+
+// The app's own strip height, which the dock header and room sums use, is what the kit draws.
+#[gpui_kit::test]
+fn the_kit_draws_the_strip_at_tab_strip_height_at_every_zoom(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, col.path(), "a.yml");
+    for z in ZOOMS {
+        set(cx, |p| p.zoom = z);
+        let strip = bounds(cx, &s, "section-strip");
+        assert!(
+            near(strip.size.height, tab_strip_height(z)),
+            "{z}: {strip:?} against {:?}",
+            tab_strip_height(z)
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn tab_labels_draw_at_the_control_text_size(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, col.path(), "a.yml");
+    let line = at_zoom(TEXT_CONTROL, 1.0) * TAB_LINE_HEIGHT;
+    for ix in 0..3usize {
+        let label = bounds(cx, &s, ("section", ix));
+        assert!(
+            near(label.size.height, line),
+            "{ix}: {label:?} against {line:?}"
+        );
+    }
 }
 
 #[test]
-fn every_tab_bar_keeps_the_default_kit_size_at_100_percent() {
-    assert_eq!(kit_size(1.0), Size::default());
+fn every_tab_bar_has_one_tab_size_at_every_zoom() {
+    assert_eq!(TAB_SIZE, Size::Large);
+    for z in ZOOMS {
+        assert_eq!(tab_strip_height(z), at_zoom(rems(2.75), z));
+    }
 }
 
 #[gpui_kit::test]

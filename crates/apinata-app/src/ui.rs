@@ -49,11 +49,10 @@ use crate::style::{
     CHECKBOX_SIZE, DIALOG_CLOSE_INSET, DIALOG_FOOTER_GAP, DIALOG_PADDING, DISABLED_OPACITY, DOT,
     FOCUS_RING_ROOM, FORM_LABEL_LINE_HEIGHT, FORM_LABEL_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT,
     METHOD_COLUMN, RADIUS, SELECT_CHEVRON, SELECT_MAX_WIDTH, SPACE_0, SPACE_1, SPACE_2, SPACE_3,
-    SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TEXT_CONTROL, TEXT_SMALL, TEXT_UI, kit_size,
+    SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, TEXT_SMALL, TEXT_UI,
     resolve,
 };
 use crate::theme::{self, SelectedStyle, Status, selected_look};
-use crate::zoom;
 
 /// The four-character-or-shorter label for an HTTP method, case-insensitive. Known
 /// methods get their usual abbreviation; anything else keeps its first four characters.
@@ -1672,6 +1671,7 @@ pub fn section_tab(
         .test_support()
         .relative()
         .when_some(mark, |d, words| d.tooltip(text_tooltip(ids.tooltip, words)))
+        .text_size(TEXT_CONTROL)
         .line_height(relative(TAB_LINE_HEIGHT))
         .px(SPACE_0)
         .gap(SPACE_1)
@@ -2833,12 +2833,12 @@ pub fn segment_edge(selected: bool, cx: &App) -> Option<Hsla> {
     selected.then(|| cx.theme().input)
 }
 
-/// The app's underline tab strip: `TabBar::new(id).underline()` sized for the current zoom.
+/// The app's underline tab strip: `TabBar::new(id).underline()` at the app's one tab size.
 /// Callers add `Tab` children, the selected index, `on_click`, scroll tracking and suffixes.
-pub fn tab_strip(id: impl Into<ElementId>, cx: &App) -> TabBar {
+pub fn tab_strip(id: impl Into<ElementId>) -> TabBar {
     TabBar::new(id)
         .underline()
-        .with_size(kit_size(zoom::current(cx)))
+        .with_size(TAB_SIZE)
         // The kit's own trailing space may shrink away in an overflowing strip; a fixed one
         // keeps the room past the last tab that scrolling to the end relies on.
         .last_empty_space(div().flex_none().w_3())
@@ -3201,6 +3201,16 @@ pub fn primary_key(action: &dyn Action, cx: &App) -> Option<Keystroke> {
         .keystrokes()
         .first()
         .map(|k| k.as_keystroke().clone())
+}
+
+// A popup menu's border, above and below its rows.
+const MENU_FRAME: Pixels = px(2.);
+
+/// The height a popup menu's rows may take when it opens at `top`: down to the window's
+/// margin. Set as the menu's `max_h`, it replaces the kit's half-window cap, so a long menu
+/// shows whole where the window has room and scrolls only where it has not.
+pub fn menu_room(window: &Window, top: Pixels) -> Pixels {
+    (window.viewport_size().height - top - crate::style::POPUP_MARGIN - MENU_FRAME).max(px(0.))
 }
 
 /// One right-click menu entry: its label, the action whose bound key shows beside it, and

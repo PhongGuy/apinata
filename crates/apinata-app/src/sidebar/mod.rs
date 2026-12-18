@@ -3929,6 +3929,8 @@ fn fill_row_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
+    // A row menu opens at the pointer and is moved into the window, so it may take all of it.
+    menu = menu.max_h(ui::menu_room(window, style::POPUP_MARGIN));
     let Some(sidebar) = view.upgrade() else {
         return menu;
     };

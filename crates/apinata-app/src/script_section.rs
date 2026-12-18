@@ -818,6 +818,7 @@ impl ScriptSection {
                 .any(|e| !e.code.read(cx).value().trim().is_empty());
             Tab::new().child(
                 h_flex()
+                    .text_size(style::TEXT_CONTROL)
                     .line_height(relative(style::TAB_LINE_HEIGHT))
                     .gap(SPACE_1)
                     .items_center()
@@ -833,7 +834,7 @@ impl ScriptSection {
             )
         });
         div().id("script-phase").test_support().w_full().child(
-            ui::tab_strip("script-phase-tabs", cx)
+            ui::tab_strip("script-phase-tabs")
                 .selected_index(selected.unwrap_or(0))
                 .children(tabs)
                 .on_click(move |ix, _, cx| {

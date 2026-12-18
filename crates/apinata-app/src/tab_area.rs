@@ -2977,6 +2977,7 @@ impl TabArea {
             })
             .child(
                 h_flex()
+                    .text_size(style::TEXT_CONTROL)
                     .line_height(relative(style::TAB_LINE_HEIGHT))
                     .gap(SPACE_1)
                     .child(label)
@@ -3243,7 +3244,7 @@ impl TabArea {
         // tab while the underline still spans the whole strip, where every tab's content starts.
         let bar = TabBar::new("tabs")
             .underline()
-            .with_size(style::kit_size(zoom::current(cx)))
+            .with_size(style::TAB_SIZE)
             .prefix(
                 div()
                     .id("tab-inset")

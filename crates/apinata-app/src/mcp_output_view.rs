@@ -604,6 +604,7 @@ impl Render for McpOutputView {
                 h_flex()
                     .gap(SPACE_1)
                     .items_center()
+                    .text_size(style::TEXT_CONTROL)
                     .line_height(relative(style::TAB_LINE_HEIGHT))
                     .child(div().id(id).test_support().aria_label(text).child(text))
                     .children(badge),
@@ -617,7 +618,7 @@ impl Render for McpOutputView {
             .px_2()
             .child(
                 div().flex_1().min_w_0().child(
-                    ui::tab_strip("mcp-output-tabs", cx)
+                    ui::tab_strip("mcp-output-tabs")
                         .selected_index(self.tab as usize)
                         .child(tab("mcp-tab-result", "Result", None))
                         .child(tab("mcp-tab-tests", "Tests", tests_badge))
