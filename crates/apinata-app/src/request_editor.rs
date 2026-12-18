@@ -1,5 +1,6 @@
 //! The editor of one request tab: breadcrumb, method, URL and the section tables.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -24,8 +25,8 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem as _, SelectSt
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, WindowExt as _,
-    h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, h_flex, h_resizable,
+    resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -345,7 +346,11 @@ pub fn method_items(current: &str) -> Vec<SharedString> {
 pub fn method_rows(current: &str) -> Vec<IdItem> {
     method_items(current)
         .into_iter()
-        .map(|m| IdItem::new("method", &m, m.clone()).tinted(ui::method_class(&m)))
+        // A method of the file's own is drawn marked; picking the row still yields it as typed.
+        .map(|m| {
+            let shown = ui::display_safe_shared(m.clone());
+            IdItem::valued("method", &m, shown, m.clone()).tinted(ui::method_class(&m))
+        })
         .collect()
 }
 
@@ -2194,7 +2199,7 @@ impl RequestEditor {
         // a toast says so, since the step also blocks every earlier one behind it.
         if field == Field::McpTransport && !self.transport_switchable(cx) {
             if self.mcp_model.read(cx).is_live() {
-                window.push_notification(held_toast(undo), cx);
+                window.push_toast(held_toast(undo), cx);
             }
             return;
         }

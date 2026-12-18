@@ -1,10 +1,9 @@
 //! Making a collection outside any repository a new git repository, shared by the collection
 //! row's menu and the palette command.
 
+use crate::ui::PushToast as _;
 use std::path::PathBuf;
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Entity, Window};
 
 use crate::ui;
@@ -27,9 +26,9 @@ pub fn init_repository(
             let done = task.await;
             cx.update(|window, cx| match done {
                 GitWriteDone::Failed(text) => {
-                    window.push_notification(Notification::error(not_created_text(&text)), cx)
+                    window.push_toast(crate::ui::error_toast(not_created_text(&text)), cx)
                 }
-                _ => window.push_notification(ui::info_toast("Initialised a git repository"), cx),
+                _ => window.push_toast(ui::info_toast("Initialised a git repository"), cx),
             })
             .ok();
         })

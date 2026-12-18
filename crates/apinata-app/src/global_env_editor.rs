@@ -4,6 +4,7 @@
 //! Every change is a [`GlobalOp`] the workspace applies off the main thread; the dialog only
 //! reads the workspace's published snapshot and its last error.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
@@ -13,8 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -966,8 +966,8 @@ impl GlobalEnvEditor {
                 }
                 let text = imported_text(&merged, counts.0, counts.1);
                 e.last_import = Some(text.clone());
-                let toast = Notification::new().message(text).autohide(true);
-                window.push_notification(toast, cx);
+                let toast = crate::ui::info_toast(text).autohide(true);
+                window.push_toast(toast, cx);
             });
         })
         .detach();

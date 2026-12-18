@@ -2,14 +2,13 @@
 //! the response font size apply at once; the network settings apply from the next send. The
 //! global proxy password goes to the secret store, never to the settings file.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
@@ -1583,7 +1582,7 @@ impl PreferencesView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         const CLEARED: &str = "Saved responses cleared";
                         crate::last_response::clear_all(cx);
-                        window.push_notification(ui::info_toast(CLEARED), cx);
+                        window.push_toast(ui::info_toast(CLEARED), cx);
                         this.status = Some(CLEARED.into());
                         cx.notify();
                     })),
@@ -1979,7 +1978,7 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
                 move |_, window, cx| {
                     view.update(cx, |v, cx| v.commit_all(window, cx));
                     for warning in view.read(cx).unsaved() {
-                        window.push_notification(Notification::warning(warning), cx);
+                        window.push_toast(crate::ui::warning_toast(warning), cx);
                     }
                 }
             })

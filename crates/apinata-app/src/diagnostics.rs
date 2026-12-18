@@ -1,11 +1,10 @@
 //! The plain-text facts a bug report needs: versions, platform, display and the log's place.
 
+use crate::ui::PushToast as _;
 use std::path::PathBuf;
 
 use crate::applog::{self, LogStatus};
 use crate::{open_external, path_display, ui};
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, ClipboardItem, Global, Window, actions};
 
 actions!(
@@ -113,20 +112,20 @@ pub fn gather(window: &Window, cx: &App) -> Facts {
 pub fn copy(window: &mut Window, cx: &mut App) {
     let text = render(&gather(window, cx));
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    window.push_notification(ui::info_toast("Copied diagnostic info"), cx);
+    window.push_toast(ui::info_toast("Copied diagnostic info"), cx);
 }
 
 /// Creates the folder (0700 on Unix) when missing and hands it to `open_external::show_in_file_manager`;
 /// with no `LogFolder` set, an error toast "No log folder".
 pub fn open_logs_folder(window: &mut Window, cx: &mut App) {
     let Some(dir) = cx.try_global::<LogFolder>().map(|f| f.0.clone()) else {
-        window.push_notification(Notification::error("No log folder"), cx);
+        window.push_toast(crate::ui::error_toast("No log folder"), cx);
         return;
     };
     // The log may not have been written yet, and a file manager cannot show a missing folder.
     if let Err(err) = applog::create_private_dir(&dir) {
-        let note = Notification::error(format!("Could not create the log folder: {err}"));
-        window.push_notification(note, cx);
+        let note = crate::ui::error_toast(format!("Could not create the log folder: {err}"));
+        window.push_toast(note, cx);
         return;
     }
     open_external::show_in_file_manager(&dir, window, cx);

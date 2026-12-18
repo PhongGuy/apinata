@@ -4,12 +4,11 @@
 //! as a data: image in such a page. Only `main.rs` installs the real opener, so tests never
 //! launch anything.
 
+use crate::ui::PushToast as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, Global, Task, Window};
 
 /// Opens a file in its default app; only `main.rs` installs `App::open_with_system`.
@@ -200,8 +199,8 @@ pub fn open_path(path: &Path, cx: &mut App) -> bool {
 /// Shows `dir` in the system file manager, with an error toast when no opener is installed.
 pub fn show_in_file_manager(dir: &Path, window: &mut Window, cx: &mut App) {
     if !open_path(dir, cx) {
-        let failure = Notification::error("Could not open the file manager");
-        window.push_notification(failure, cx);
+        let failure = crate::ui::error_toast("Could not open the file manager");
+        window.push_toast(failure, cx);
     }
 }
 

@@ -1,6 +1,7 @@
 //! The toast that follows a delete into the trash: an Undo button for as long as it shows.
 
 use crate::ui::KeyTooltip as _;
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -98,7 +99,7 @@ fn show(
 ) {
     let hover = Rc::new(Hover::default());
     let watch = Rc::downgrade(&hover);
-    window.push_notification(undo_toast(message, key.clone(), tip, on_undo, hover), cx);
+    window.push_toast(undo_toast(message, key.clone(), tip, on_undo, hover), cx);
     // The kit's own timeout is fixed at five seconds, so the toast stays up and this timer
     // closes it. A pointer on the toast holds it open, and one that came by restarts the
     // countdown; the toast only holds `hover`, so once it is gone the timer stops.
@@ -132,9 +133,8 @@ fn undo_toast(
 ) -> Notification {
     let on_undo = Rc::new(on_undo);
     // Setting an action turns the kit's timer off, which `show_undo_toast` replaces.
-    Notification::new()
+    crate::ui::info_toast(message)
         .id1::<UndoToast>(key)
-        .message(message)
         // The message column and the Undo button each carry a watch layer: the kit's button
         // spends its own hover listener on its tooltip.
         .content({

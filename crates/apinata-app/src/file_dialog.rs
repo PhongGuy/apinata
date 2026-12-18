@@ -1,9 +1,9 @@
 //! Awaiting a platform file dialog: a cancelled dialog is silent, a failed one says so.
 
+use crate::ui::PushToast as _;
 use std::fmt::Display;
 use std::future::Future;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncWindowContext, Window};
 
 use crate::ui::{self, ToastKind};
@@ -28,7 +28,7 @@ pub fn answer<T, F: Display, E: Display>(
         Err(e) => format!("{e:#}"),
     };
     let toast = ui::kind_toast(ToastKind::Error, failed_text(action, error));
-    window.push_notification(toast, cx);
+    window.push_toast(toast, cx);
     None
 }
 

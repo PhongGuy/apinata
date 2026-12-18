@@ -3,12 +3,12 @@
 //! secret a pulled rename left behind. It keeps no state of its own; it renders the workspace's
 //! live status and redraws whenever the workspace notifies.
 
+use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
 use apinata_core::team::{Block, ConflictCopies, TeamState, TeamStore, TeamSync};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -47,8 +47,8 @@ pub(crate) fn settle(
     cx: &mut App,
 ) {
     if let Err(e) = workspace.update(cx, |w, cx| w.settle_clash(root, rel, answer, cx)) {
-        window.push_notification(
-            Notification::error(format!("Could not settle {rel}: {e}")),
+        window.push_toast(
+            crate::ui::error_toast(format!("Could not settle {rel}: {e}")),
             cx,
         );
     }
@@ -153,7 +153,7 @@ impl SyncView {
             Ok(bytes) => lossy(bytes),
             Err(e) => {
                 let note = format!("Could not read your saved side of {rel}: {e}");
-                return window.push_notification(Notification::error(note), cx);
+                return window.push_toast(crate::ui::error_toast(note), cx);
             }
         };
         let (workspace, root) = (self.workspace.clone(), self.root.clone());

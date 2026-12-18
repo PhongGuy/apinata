@@ -40,6 +40,20 @@ pub struct Ask {
     pub cancel: usize,
 }
 
+impl Ask {
+    /// The question as a dialog draws and announces it: a title or detail may quote a name, a
+    /// path or a URL, so hidden characters are marked. Every dialog that draws an `Ask` takes
+    /// it through here.
+    pub fn shown(mut self) -> Ask {
+        self.title = crate::ui::display_safe_shared(self.title);
+        self.detail = self.detail.map(crate::ui::display_safe_shared);
+        for choice in &mut self.choices {
+            choice.label = crate::ui::display_safe_shared(choice.label.clone());
+        }
+        self
+    }
+}
+
 /// Opens the modal over `window` on the next effect cycle, so a popup menu that restores focus
 /// after its click handler cannot pull focus out of it. The receiver yields the chosen index
 /// once; it errs when the dialog goes away unanswered (window closed).
@@ -55,6 +69,7 @@ pub fn ask_question(
 ) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
+    let spec = spec.shown();
     let question = Question::default();
     let this = question.clone();
     window.defer(cx, move |window, cx| {

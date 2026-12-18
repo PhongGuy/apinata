@@ -1,12 +1,12 @@
 //! The Visualize tab's page: the HTML a script handed `bru.visualize`, laid out by the HTML
 //! preview from a redacted copy, as the body's Preview is.
 
+use crate::ui::PushToast as _;
 use std::sync::Arc;
 
 use apinata_core::RequestResult;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{ClickEvent, Context, SharedString, Task, TestSupportExt, Window, div};
@@ -107,14 +107,13 @@ impl VisualizeView {
         );
         cx.spawn_in(window, async move |_, cx| {
             let note = match open.await {
-                Err(e) => Notification::error(format!("Could not open the visualization: {e}")),
+                Err(e) => crate::ui::error_toast(format!("Could not open the visualization: {e}")),
                 Ok(()) => match opened_note(true) {
                     Some(note) => ui::info_toast(note),
                     None => return,
                 },
             };
-            cx.update(|window, cx| window.push_notification(note, cx))
-                .ok();
+            cx.update(|window, cx| window.push_toast(note, cx)).ok();
         })
         .detach();
     }

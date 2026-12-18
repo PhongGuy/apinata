@@ -1,6 +1,7 @@
 //! The title bar's environment picker: one menu that chooses the current collection's
 //! environment and the global environment independently, and imports environment files.
 
+use crate::ui::PushToast as _;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable as _, Hsla,
@@ -449,7 +450,7 @@ impl EnvPicker {
                     let (variables, secrets) = text_counts;
                     let text = imported_text(&merged.environments, variables, secrets);
                     let toast = imported_toast(this.workspace.clone(), root, &merged, text);
-                    window.push_notification(toast, cx);
+                    window.push_toast(toast, cx);
                 }
                 if let Some(message) = error {
                     failed(message, window, cx);
@@ -672,12 +673,12 @@ pub(crate) fn parse_all(files: &[PathBuf]) -> Result<Vec<ImportedEnvironment>, S
 }
 
 pub(crate) fn failed(message: String, window: &mut Window, cx: &mut App) {
-    let text: SharedString = crate::import_report::failure_text(&message).into();
-    crate::ui::open_alert_dialog(window, cx, move |dialog, _, _| {
-        dialog
-            .title("Could not import environment")
-            .description(text.clone())
-    });
+    crate::ui::alert(
+        "Could not import environment",
+        crate::import_report::failure_text(&message),
+        window,
+        cx,
+    );
 }
 
 /// The toast after a clean environment import: the one name or how many environments, then
@@ -720,7 +721,7 @@ fn imported_toast(
             });
         })
     };
-    let toast = Notification::new().id::<ImportedToast>().message(text);
+    let toast = crate::ui::info_toast(text).id::<ImportedToast>();
     let open_button = move |open: Rc<dyn Fn(&mut App)>, this: Entity<Notification>, cx: &App| {
         Button::new("env-import-open")
             .solid_ring(cx)

@@ -1,6 +1,7 @@
 //! Whether a send or run may execute its collection's scripts: decided once per collection,
 //! by asking the user in the shell window before the first send that needs scripts.
 
+use crate::ui::PushToast as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,7 +12,6 @@ use apinata_core::{
     accepted_record, grant_review, is_hidden_char, is_variation_selector, plan_script_texts,
     script_texts_for,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
 
 use crate::app::AppState;
@@ -744,7 +744,7 @@ impl TrustQuestion {
                 let text = format!("Could not save your script choice: {e}");
                 let _ = window.update(cx, |_, window, cx| {
                     let toast = crate::ui::kind_toast(crate::ui::ToastKind::Error, text);
-                    window.push_notification(toast, cx);
+                    window.push_toast(toast, cx);
                 });
             }
         }

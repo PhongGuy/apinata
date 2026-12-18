@@ -1031,6 +1031,27 @@ fn the_skipped_names_reach_the_toast(cx: &mut TestAppContext) {
     );
 }
 
+// The toast quotes a request's name from its file, so it is drawn and announced marked.
+#[gpui_kit::test]
+fn a_skipped_name_with_a_hidden_character_reaches_the_toast_marked(cx: &mut TestAppContext) {
+    let mut owned = files();
+    owned[1].1 = request("\"in\\u202Evoice\"", "http://x/needle");
+    let refs: Vec<(&str, &str)> = owned.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let col = write_tree(&refs);
+    let s = started(cx, &col);
+    s.ws.update(cx, |ws, cx| {
+        ws.send(&s.root, edit_url("a.yml", "http://x/needle-edited"), cx)
+    });
+    cx.run_until_parked();
+    ready(cx, &s, "needle", "pin");
+    click_id(cx, &s, "search-replace-all");
+    wait_real(cx, |cx| note(cx, &s, 1).is_some());
+    assert_eq!(
+        note(cx, &s, 1).as_deref(),
+        Some("Skipped, unsaved edits: in\u{fffd}voice")
+    );
+}
+
 #[gpui_kit::test]
 fn an_invalid_regex_replace_toasts_the_actors_error(cx: &mut TestAppContext) {
     let col = collection();

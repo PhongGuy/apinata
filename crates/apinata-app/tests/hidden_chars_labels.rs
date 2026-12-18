@@ -57,7 +57,7 @@ fn disguised() -> tempfile::TempDir {
 }
 
 // Every accessible label and description, and every observed text, of the last frame.
-fn seen(cx: &mut TestAppContext, win: AnyWindowHandle) -> Vec<String> {
+pub(crate) fn seen(cx: &mut TestAppContext, win: AnyWindowHandle) -> Vec<String> {
     use gpui_kit::base::test_support::{snapshots, texts};
     frame(cx, win);
     cx.update_window(win, |_, w, _| {
@@ -73,7 +73,7 @@ fn seen(cx: &mut TestAppContext, win: AnyWindowHandle) -> Vec<String> {
 }
 
 #[track_caller]
-fn assert_marked(seen: &[String], wants: &[&str]) {
+pub(crate) fn assert_marked(seen: &[String], wants: &[&str]) {
     let leaked: Vec<&String> = seen.iter().filter(|t| raw(t)).collect();
     assert!(leaked.is_empty(), "drawn as written: {leaked:?}");
     for want in wants {

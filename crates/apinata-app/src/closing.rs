@@ -1,13 +1,13 @@
 //! What counts as unsaved work, and the prompt that guards a window close or a collection
 //! close: save everything in scope, discard it, or cancel.
 
+use crate::ui::PushToast as _;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use apinata_core::ItemPath;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncWindowContext, Entity, Global, WeakEntity, Window, WindowId};
 
 use crate::command::{Command, NoticeKind, Target};
@@ -422,7 +422,7 @@ fn ask_to_close(
     if unsaved.is_empty() {
         // Nothing is lost, but a closing collection still says its drafts come back with it.
         if let (CloseScope::Collection(_), Some(note)) = (&scope, note) {
-            window.push_notification(ui::info_toast(note), cx);
+            window.push_toast(ui::info_toast(note), cx);
         }
         proceed(&workspace, &scope, window, cx, &kept);
         return;
