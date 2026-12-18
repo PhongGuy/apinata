@@ -25,6 +25,9 @@ async fn start() -> TestServer {
     .await
 }
 
+/// One edit to an echoed read.
+type Change = fn(&mut Value);
+
 /// The update result after `change` is made to an echo of `rel`'s read.
 async fn updated(server: &TestServer, rel: &str, change: impl FnOnce(&mut Value)) -> Value {
     let mut doc = echo_of(server, rel).await;
@@ -34,7 +37,7 @@ async fn updated(server: &TestServer, rel: &str, change: impl FnOnce(&mut Value)
 
 #[tokio::test]
 async fn each_change_to_the_command_line_is_noted() {
-    let changes: [(&str, fn(&mut Value)); 5] = [
+    let changes: [(&str, Change); 5] = [
         ("command", |d| d["mcp"]["command"] = json!("deno")),
         ("args", |d| d["mcp"]["args"] = json!(["other.js"])),
         ("cwd", |d| d["mcp"]["cwd"] = json!(null)),
@@ -54,7 +57,7 @@ async fn each_change_to_the_command_line_is_noted() {
 #[tokio::test]
 async fn an_edit_that_leaves_the_command_line_alone_has_no_note() {
     let server = start().await;
-    let quiet: [(&str, fn(&mut Value)); 4] = [
+    let quiet: [(&str, Change); 4] = [
         ("nothing", |_| {}),
         ("docs", |d| d["docs"] = json!("about")),
         ("calls", |d| d["mcp"]["calls"] = json!([])),
