@@ -311,3 +311,23 @@ fn a_method_for_a_session_kind_is_refused_before_any_file_exists() {
     item_ops::create_request(&mut c, "", "S", &new).expect("created");
     assert!(dir.path().join("S.yml").is_file());
 }
+
+#[test]
+fn a_url_for_an_mcp_request_is_refused_before_any_file_exists() {
+    use apinata_core::RequestKind;
+    let dir = TempDir::new().expect("tempdir");
+    fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
+    let mut c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let new = NewRequest::new()
+        .kind(RequestKind::Mcp)
+        .url("http://127.0.0.1:9/mcp");
+    let err = item_ops::create_request(&mut c, "", "M", &new).unwrap_err();
+    assert!(matches!(err, ItemError::McpUrl), "{err}");
+    assert!(err.to_string().contains("without a URL"), "{err}");
+    assert!(!dir.path().join("M.yml").exists());
+    // Without a URL the same request is made, as the stdio template.
+    let new = NewRequest::new().kind(RequestKind::Mcp);
+    item_ops::create_request(&mut c, "", "M", &new).expect("created");
+    let text = fs::read_to_string(dir.path().join("M.yml")).expect("read");
+    assert!(text.contains("transport: stdio"), "{text}");
+}
