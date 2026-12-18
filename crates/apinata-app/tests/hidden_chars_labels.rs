@@ -324,7 +324,7 @@ impl Render for Table {
 
 #[gpui_kit::test]
 fn a_read_only_table_marks_names_and_values(cx: &mut TestAppContext) {
-    init(cx);
+    crate::support::init(cx);
     let (win, _) = cx
         .update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Table)))
         .opened(cx)
