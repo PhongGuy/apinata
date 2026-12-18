@@ -146,3 +146,10 @@ fn a_multi_line_preview_is_marked_as_cut() {
     let row = grpc_row(&ev(2, GrpcEventKind::Received, "{\n  \"a\": 1\n}"));
     assert_eq!(row.preview, "{\u{2026}");
 }
+
+#[test]
+fn a_row_marks_hidden_characters_in_its_preview() {
+    let event = ev(0, GrpcEventKind::Error, "a\u{202e}b");
+    assert_eq!(grpc_row(&event).preview, "a\u{fffd}b");
+    assert_eq!(event.data, "a\u{202e}b", "the stored event stays raw");
+}

@@ -100,6 +100,15 @@ pub fn end_editor_run(editor: &Entity<EditorState>, window: &mut Window, cx: &mu
     });
 }
 
+/// `text` as it is drawn and announced outside an editable field, with each hidden or
+/// direction-changing character marked; text with none comes back as it was.
+pub fn display_safe(text: String) -> String {
+    match apinata_core::display_safe(&text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(shown) => shown,
+    }
+}
+
 /// Shows the model's `text` in `input`, replacing its value only when they differ. An open IME
 /// composition is typing in progress, so it is kept while the text around it is `text`.
 pub fn sync_input_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {

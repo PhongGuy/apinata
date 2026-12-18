@@ -176,3 +176,15 @@ fn result_blocks_mask_echoed_secrets() {
     let blocks = result_blocks(&result, &derived_secrets(&["s3cret-value".to_owned()]));
     assert_eq!(blocks[0].body, "token [redacted] rejected");
 }
+
+#[test]
+fn a_row_marks_hidden_characters_in_its_label_and_preview() {
+    let kind = McpEventKind::Notification {
+        method: "no\u{202e}te".to_owned(),
+    };
+    let event = ev(0, McpDirection::Incoming, kind, "x\u{2066}y");
+    let row = mcp_row(&event);
+    assert_eq!(row.label, "no\u{fffd}te");
+    assert_eq!(row.preview, "x\u{fffd}y");
+    assert_eq!(event.data, "x\u{2066}y", "the stored event stays raw");
+}
