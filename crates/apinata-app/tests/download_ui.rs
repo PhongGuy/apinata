@@ -39,11 +39,16 @@ fn ready_capped(cx: &mut TestAppContext) {
 }
 
 fn rig(cx: &mut TestAppContext, method: &str, reply: Reply) -> Rig {
+    rig_with(cx, method, reply, "")
+}
+
+// The rig over a request file that ends with `extra`.
+fn rig_with(cx: &mut TestAppContext, method: &str, reply: Reply, extra: &str) -> Rig {
     ready_capped(cx);
     let server = bodies(cx, vec![("/ok", reply)]);
     let url = server.url("/ok");
     let a = format!(
-        "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: {method}\n  url: \"{url}\"\n"
+        "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: {method}\n  url: \"{url}\"\n{extra}"
     );
     let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a)]);
     let (state, ws, root) = open_dir(cx, &col);
@@ -92,7 +97,12 @@ fn click(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) {
     cx.run_until_parked();
 }
 
-fn label(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) -> Option<String> {
+fn label(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) -> Option<String> {
+    let id = id.into();
     cx.update_window(win, |_, w, cx| {
         w.render_frame(cx);
         w.try_find(id).and_then(|e| e.label().map(str::to_owned))
@@ -441,4 +451,52 @@ fn save_body_on_a_whole_body_is_unlocked_and_prompts(cx: &mut TestAppContext) {
     assert_eq!(save_lock(cx, &r), None);
     click(cx, r.win, "body-save");
     assert!(cx.did_prompt_for_new_path());
+}
+
+const BAD_VERIFY: &str = "settings:\n  verifySsl: maybe\n";
+const VERIFY_LINE: &str =
+    "settings.verifySsl has a value that is not understood; certificates are verified";
+
+// Downloads the rig's request to a scratch file and waits for the end.
+fn download(cx: &mut TestAppContext, r: &Rig) -> tempfile::TempDir {
+    let out = tempfile::tempdir().unwrap();
+    click(cx, r.win, "body-download-full");
+    choose(cx, out.path().join("full.bin"));
+    wait_real(cx, |cx| !running(cx, r));
+    r.dl.read_with(cx, |m, _| {
+        assert!(
+            matches!(m.state(), DownloadState::Done { .. }),
+            "{}",
+            m.describe()
+        )
+    });
+    out
+}
+
+#[gpui_kit::test]
+fn a_warning_only_the_download_produced_shows_under_its_controls(cx: &mut TestAppContext) {
+    let r = rig_with(cx, "GET", Reply::plain(big()), BAD_VERIFY);
+    // The shown response stands in for one sent before the setting went bad.
+    let mut quiet = (*r.result).clone();
+    quiet.warnings.clear();
+    cx.update_window(r.win, |_, w, cx| {
+        r.view
+            .update(cx, |v, cx| v.show(Some(Arc::new(quiet)), w, cx))
+    })
+    .unwrap();
+    assert_eq!(label(cx, r.win, ("body-download-warning", 0usize)), None);
+    let _out = download(cx, &r);
+    assert_eq!(
+        label(cx, r.win, ("body-download-warning", 0usize)).as_deref(),
+        Some(VERIFY_LINE)
+    );
+    assert_eq!(label(cx, r.win, ("body-download-warning", 1usize)), None);
+}
+
+#[gpui_kit::test]
+fn a_warning_the_shown_response_already_lists_is_not_repeated(cx: &mut TestAppContext) {
+    let r = rig_with(cx, "GET", Reply::plain(big()), BAD_VERIFY);
+    let _out = download(cx, &r);
+    r.dl.read_with(cx, |m, _| assert_eq!(m.warnings(), [VERIFY_LINE]));
+    assert_eq!(label(cx, r.win, ("body-download-warning", 0usize)), None);
 }

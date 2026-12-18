@@ -59,6 +59,7 @@ use crate::follow_url::{NO_URL, OPEN_URL, OpenUrl, OpenUrlAsRequest, url_at};
 use crate::image_guard;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::menu_focus;
+use crate::response_pane::{warning_lines, warning_rows};
 use crate::ui::{ChooseButton as _, LockButton as _};
 use crate::zoom::{self, ZoomStep, ZoomTarget::Response};
 use crate::{confirm, html_preview, open_external, style, ui};
@@ -2781,6 +2782,20 @@ impl BodyView {
         Some(controls.into_any_element())
     }
 
+    // The last download's warnings the shown response lacks, as rows under the controls.
+    fn download_warnings(&self, cx: &App) -> Vec<AnyElement> {
+        let Some(hook) = self.download.as_ref().filter(|_| self.download_offered()) else {
+            return Vec::new();
+        };
+        let shown = (self.result.as_deref())
+            .map(warning_lines)
+            .unwrap_or_default();
+        let lines = unlisted(hook.model.read(cx).warnings(), &shown);
+        warning_rows("body-download-warning", lines, cx)
+            .map(IntoElement::into_any_element)
+            .collect()
+    }
+
     /// Hands the whole binary body to the system's default app through `open_external`, or an
     /// HTML or SVG body to the browser as a redacted inert copy, and toasts a write failure.
     /// Does nothing for a truncated body or without a response.
@@ -4366,6 +4381,11 @@ impl Render for BodyView {
         let controls = (!in_binary_note)
             .then(|| self.download_controls(cx))
             .flatten();
+        let banner_warnings = if in_binary_note {
+            Vec::new()
+        } else {
+            self.download_warnings(cx)
+        };
         let banner = (note.is_some() || controls.is_some()).then(|| {
             h_flex()
                 .id("body-banner")
@@ -4463,6 +4483,7 @@ impl Render for BodyView {
                     .gap(style::SPACE_1)
                     .children(capped)
                     .children(cut)
+                    .children(self.download_warnings(cx))
                     .child(self.rows_list(false, window, cx))
                     .into_any_element()
             }
@@ -4628,6 +4649,7 @@ impl Render for BodyView {
             .on_action(|_: &ZoomOut, _, cx| zoom::apply_step(Response, ZoomStep::Out, cx))
             .on_action(|_: &ResetZoom, _, cx| zoom::apply_step(Response, ZoomStep::Reset, cx))
             .children(banner)
+            .children(banner_warnings)
             .children(svg_note)
             .children(json_note)
             .children(filter_bar)
@@ -4757,6 +4779,15 @@ struct DownloadHook {
     path: Option<PathBuf>,
     was_running: bool,
     _watch: Subscription,
+}
+
+// The download's warning lines the shown response does not already list, in order: the
+// download sends the same request again, so most of its warnings are on screen already.
+fn unlisted(download: &[String], shown: &[String]) -> Vec<String> {
+    (download.iter())
+        .filter(|line| !shown.contains(line))
+        .cloned()
+        .collect()
 }
 
 fn download_failed(msg: &str) -> Notification {
@@ -5022,6 +5053,27 @@ struct ResultBody(Arc<RequestResult>);
 impl AsRef<[u8]> for ResultBody {
     fn as_ref(&self) -> &[u8] {
         self.0.response.as_ref().map_or(&[][..], |r| r.body())
+    }
+}
+
+#[cfg(test)]
+mod unlisted_tests {
+    use super::unlisted;
+
+    fn lines(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn only_lines_the_shown_response_lacks_remain_in_order() {
+        let got = unlisted(&lines(&["a", "b", "c"]), &lines(&["b"]));
+        assert_eq!(got, ["a", "c"]);
+    }
+
+    #[test]
+    fn nothing_remains_when_every_line_is_listed_and_all_when_none_is() {
+        assert!(unlisted(&lines(&["a"]), &lines(&["a", "z"])).is_empty());
+        assert_eq!(unlisted(&lines(&["a", "b"]), &[]), ["a", "b"]);
     }
 }
 

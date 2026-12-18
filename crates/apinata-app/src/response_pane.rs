@@ -1810,14 +1810,7 @@ impl ResponsePane {
     /// sentence case, with core's backticks as plain quotes; the CLI and MCP keep core's text.
     pub fn warnings(&self, cx: &App) -> Vec<String> {
         done(self.send.read(cx))
-            .map(|r| {
-                let skipped = (r.post_response_vars.iter())
-                    .filter(|o| matches!(o.result(), apinata_core::VarResult::Skipped { .. }));
-                (r.warnings.iter().map(ToString::to_string))
-                    .chain(skipped.map(|o| ui::plain_quotes(&o.to_string())))
-                    .map(|w| sentence_case(&w))
-                    .collect()
-            })
+            .map(|r| warning_lines(&r))
             .unwrap_or_default()
     }
 
@@ -6020,15 +6013,7 @@ impl Render for ResponsePane {
                     .ring_room(RingSides::LEFT)
                     .children(self.stream_error_row(cx))
                     .children(self.sent_json_note(cx))
-                    .children(self.warnings(cx).into_iter().enumerate().map(|(ix, w)| {
-                        div()
-                            .id(("response-warning", ix))
-                            .test_support()
-                            .aria_label(w.clone())
-                            .text_size(style::TEXT_SMALL)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(w)
-                    }))
+                    .children(warning_rows("response-warning", self.warnings(cx), cx))
                     .children(self.capability_block(cx))
                     .children(self.ask_again_button(&result, cx))
                     .child(self.tab_body(&result, error, window, cx));
@@ -6216,6 +6201,36 @@ pub fn test_summary(tests: &[TestOutcome]) -> Option<String> {
         count("fail"),
         count("skipped")
     ))
+}
+
+/// A result's warnings, then each skipped post-response variable, as every pane displays
+/// them: in sentence case, with core's backticks as plain quotes.
+pub(crate) fn warning_lines(result: &RequestResult) -> Vec<String> {
+    let skipped = (result.post_response_vars.iter())
+        .filter(|o| matches!(o.result(), apinata_core::VarResult::Skipped { .. }));
+    (result.warnings.iter().map(ToString::to_string))
+        .chain(skipped.map(|o| ui::plain_quotes(&o.to_string())))
+        .map(|w| sentence_case(&w))
+        .collect()
+}
+
+/// One muted small row per warning line, with id `(prefix, index)` and the line as its label,
+/// so the warnings look the same wherever a result is shown.
+pub(crate) fn warning_rows(
+    prefix: &'static str,
+    lines: Vec<String>,
+    cx: &App,
+) -> impl Iterator<Item = impl IntoElement> {
+    let muted = cx.theme().muted_foreground;
+    lines.into_iter().enumerate().map(move |(ix, line)| {
+        div()
+            .id((prefix, ix))
+            .test_support()
+            .aria_label(line.clone())
+            .text_size(style::TEXT_SMALL)
+            .text_color(muted)
+            .child(line)
+    })
 }
 
 // `text` with its first letter upper-cased, unless it starts with a camelCase file key such

@@ -240,3 +240,36 @@ fn the_cancel_button_at_the_prompt_ends_cancelled(cx: &mut TestAppContext) {
     assert!(names(out.path()).is_empty());
     assert!(served(cx, &server).is_empty());
 }
+
+#[gpui_kit::test]
+fn a_download_keeps_the_warnings_its_run_produced(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = bodies(cx, vec![("/ok", Reply::plain(pattern(1024)))]);
+    let col = collection_for(
+        server.url("").trim_end_matches('/'),
+        "settings:\n  verifySsl: maybe\n",
+    );
+    let (_state, ws, root) = open_dir(cx, &col);
+    let out = tempfile::tempdir().unwrap();
+    let dl = model(cx, &ws);
+    assert!(dl.read_with(cx, |m, _| m.warnings().is_empty()));
+    assert!(dl.update(cx, |m, cx| {
+        m.start(&root, ip("a.yml"), out.path().join("x.bin"), cx)
+    }));
+    wait_real(cx, |cx| !running(cx, &dl));
+    let line = "settings.verifySsl has a value that is not understood; certificates are verified";
+    dl.read_with(cx, |m, _| {
+        assert!(
+            matches!(m.state(), DownloadState::Done { .. }),
+            "{}",
+            m.describe()
+        );
+        assert_eq!(m.warnings(), [line]);
+    });
+    // The next download starts with none of the last one's warnings.
+    assert!(dl.update(cx, |m, cx| {
+        m.start(&root, ip("a.yml"), out.path().join("y.bin"), cx)
+    }));
+    assert!(dl.read_with(cx, |m, _| m.warnings().is_empty()));
+    wait_real(cx, |cx| !running(cx, &dl));
+}

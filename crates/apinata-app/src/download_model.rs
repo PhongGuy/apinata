@@ -13,6 +13,7 @@ use gpui_kit::{Context, Entity, Task};
 use crate::command::Command;
 use crate::executor;
 use crate::prompt_vars::prompt_answers;
+use crate::response_pane::warning_lines;
 use crate::script_gate::{Gated, Prepared, prepare};
 use crate::send_model::await_plan;
 use crate::settings;
@@ -74,6 +75,8 @@ pub struct DownloadModel {
     in_flight: bool,
     // The save target and whether a file was already there when the download started.
     target: Option<(PathBuf, bool)>,
+    // What the last finished run warned about, as the response pane words it.
+    warnings: Vec<String>,
 }
 
 impl DownloadModel {
@@ -86,12 +89,18 @@ impl DownloadModel {
             task: None,
             in_flight: false,
             target: None,
+            warnings: Vec::new(),
         }
     }
 
     /// The current state.
     pub fn state(&self) -> &DownloadState {
         &self.state
+    }
+
+    /// The last finished download's warnings as displayed; none while one runs.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Whether a download is under way.
@@ -139,6 +148,7 @@ impl DownloadModel {
         self.cancel = Some(cancel.clone());
         self.in_flight = false;
         self.target = Some((path.clone(), path.exists()));
+        self.warnings.clear();
         self.state = DownloadState::Running {
             received: 0,
             total: None,
@@ -254,6 +264,7 @@ impl DownloadModel {
                     (_, _, Some(e)) => DownloadState::Failed(e.to_string()),
                     _ => DownloadState::Failed("the response was not saved".into()),
                 };
+                self.warnings = warning_lines(&result);
                 self.end(state, cx);
             }
             _ => {}
