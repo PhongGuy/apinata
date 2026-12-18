@@ -92,6 +92,7 @@ mod cli_jwt_auth;
 mod cli_load;
 mod cli_ls;
 mod cli_mcp;
+mod cli_mcp_add_example;
 mod cli_mcp_call;
 mod cli_mcp_call_checks;
 mod cli_mcp_call_json;

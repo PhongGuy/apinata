@@ -303,3 +303,87 @@ async fn the_tool_is_listed_as_a_closed_world_write() {
         "{description}"
     );
 }
+
+/// A raw HTTP/1.1 GET to the mock on 127.0.0.1:`port`; the whole reply, head and body.
+async fn raw_get(port: u16, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+#[tokio::test]
+async fn the_mock_serves_a_hand_written_example() {
+    let server = start().await;
+    // Before any example the mock has no route for the request.
+    let empty = server.ok("mock_start", json!({})).await;
+    assert_eq!(empty["routes"], json!([]));
+    server.ok("mock_stop", json!({})).await;
+
+    server
+        .ok(
+            "add_example",
+            json!({
+                "path": "users.yml",
+                "name": "teapot",
+                "status": 418,
+                "headers": [
+                    {"name": "Content-Type", "value": "application/json"},
+                    {"name": "X-Mock", "value": "by-hand"}
+                ],
+                "body": "{\"users\":[]}"
+            }),
+        )
+        .await;
+    let started = server.ok("mock_start", json!({})).await;
+    let port = common::port_of(started["url"].as_str().expect("url"));
+    let reply = raw_get(port, "/users").await;
+    assert!(reply.starts_with("HTTP/1.1 418"), "{reply}");
+    assert!(
+        reply.to_ascii_lowercase().contains("x-mock: by-hand"),
+        "{reply}"
+    );
+    assert!(reply.contains("{\"users\":[]}"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_body_of_2_mib_is_refused_and_one_byte_less_is_saved() {
+    let server = start().await;
+    let limit = 2 * 1024 * 1024;
+    let message = refused(
+        &server,
+        "users.yml",
+        json!({"path": "users.yml", "name": "big", "status": 200, "body": "a".repeat(limit)}),
+    )
+    .await;
+    assert!(message.contains("under 2 MiB"), "{message}");
+    assert!(message.ends_with("nothing was written"), "{message}");
+    assert!(message.len() < 200, "the body is not echoed");
+    server
+        .ok(
+            "add_example",
+            json!({"path": "users.yml", "name": "big", "status": 200, "body": "a".repeat(limit - 1)}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_request_that_is_not_http_is_refused_before_its_secrets_are_resolved() {
+    // The URL holds a variable nothing defines, so resolving this request's secrets fails.
+    let query =
+        "info:\n  name: g\n  type: graphql\n  seq: 4\ngraphql:\n  url: \"{{nowhere}}/graphql\"\n";
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("g.yml", query)]).await;
+    let message = server
+        .err(
+            "add_example",
+            json!({"path": "g.yml", "name": "x", "status": 200}),
+        )
+        .await;
+    assert!(message.contains("no HTTP request at"), "{message}");
+    assert!(!message.contains("secret values"), "{message}");
+}

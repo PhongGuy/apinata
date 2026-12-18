@@ -2580,8 +2580,9 @@ impl ApinataServer {
                        (the server's default when absent) is replaced by its placeholder and \
                        cookies and credential headers are masked, so the mock serves the \
                        masked text; `masked` names the headers that changed. At most 100 \
-                       headers. Errors, writing nothing, when `name` is blank or taken, a \
-                       value is invalid, or the secret values cannot be checked.",
+                       headers and a body under 2 MiB. Errors, writing nothing, when `name` is \
+                       blank or taken, a value is invalid, or the secret values cannot be \
+                       checked.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_example(
@@ -2591,6 +2592,10 @@ impl ApinataServer {
         let (options, store) = (Arc::clone(&self.options), Arc::clone(&self.store));
         let (runtime, tokens) = (self.runtime.clone(), self.tokens.clone());
         let overlay = self.overlay.clone();
+        // The size is checked first, so an oversized body costs no lock and no secret lookup.
+        examples::check_body_size(&args)?;
+        // What the session learned is masked too, even when no variable holds it.
+        let derived = self.seen().values().to_vec();
         // One write lock spans the secret lookup and the save, so both see the same request.
         self.with_collection_write(move |c| {
             let environment = args.environment.clone();
@@ -2598,7 +2603,7 @@ impl ApinataServer {
                 let (env, no_vars) = (environment.as_deref(), Default::default());
                 send::unsent_context(c, env, &no_vars, &options, store, runtime, tokens, overlay)
             };
-            examples::add(c, args, ctx).map(Json)
+            examples::add(c, args, &derived, ctx).map(Json)
         })
         .await
     }
@@ -3966,5 +3971,29 @@ mod tests {
         .await
         .expect("the call waited for the collection");
         assert_eq!(ended.err().as_deref(), Some("cancelled; nothing was sent"));
+    }
+
+    #[tokio::test]
+    async fn add_example_masks_a_value_only_the_session_learned() {
+        let dir = collection();
+        let request = "info:\n  name: r\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://127.0.0.1:9/ping\n";
+        fs::write(dir.path().join("r.yml"), request).expect("write");
+        let server = open_server(McpOptions::new(dir.path())).expect("opens");
+        server.learn(vec!["session-Learned-42".to_owned()]);
+        let args: examples::AddExampleArgs = serde_json::from_value(serde_json::json!({
+            "path": "r.yml",
+            "name": "leaky",
+            "status": 200,
+            "headers": [{"name": "X-Echo", "value": "session-Learned-42"}],
+            "body": "token=session-Learned-42"
+        }))
+        .expect("arguments");
+        let added = match server.add_example(Parameters(args)).await {
+            Ok(json) => json.0,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(added.masked, ["X-Echo"]);
+        let disk = fs::read_to_string(dir.path().join("r.yml")).expect("read");
+        assert!(!disk.contains("session-Learned-42"), "{disk}");
     }
 }

@@ -118,7 +118,7 @@ pub(crate) struct AddExampleArgs {
     pub status_text: Option<String>,
     /// The response headers in order, 100 at most.
     pub headers: Option<Vec<ExampleHeader>>,
-    /// The body as text, saved as written; absent means no body.
+    /// The body as text, under 2 MiB, saved as written; absent means no body.
     pub body: Option<String>,
     /// The environment whose secret values are looked for; the server's default when absent.
     pub environment: Option<String>,
@@ -155,12 +155,28 @@ const NOT_JSON: &str = "the body is not valid JSON; it was saved as written";
 const BODY_MASKED: &str =
     "a secret value in the body was replaced by its placeholder, which is what the mock serves";
 
+/// The body size `add_example` refuses from: escaped as JSON, a larger body could pass the
+/// transport's line limit, which drops the call without a reply.
+pub(crate) const AUTHORED_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Refuse a body at or over `AUTHORED_BODY_LIMIT`, naming its size and never its text.
+pub(crate) fn check_body_size(args: &AddExampleArgs) -> Result<(), String> {
+    match args.body.as_deref().map(str::len) {
+        Some(n) if n >= AUTHORED_BODY_LIMIT => Err(format!(
+            "the body is {n} bytes; add_example takes a body under 2 MiB; nothing was written"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Build the example `args` describes, scrub it and its name, description and status text of
-/// every secret the request knows under `ctx`'s context, and append it. Values are checked
-/// before `ctx` runs, so a refused call never reads the secret store; no error quotes a value.
+/// every secret the request knows under `ctx`'s context and of each value in `derived`, and
+/// append it. Values are checked before `ctx` runs, so a refused call never reads the secret
+/// store; no error quotes a value. The caller checks the body's size first.
 pub(crate) fn add(
     c: &mut Collection,
     args: AddExampleArgs,
+    derived: &[String],
     ctx: impl FnOnce(&Collection) -> Result<VarContext, String>,
 ) -> Result<AddedExample, String> {
     let given: Vec<(String, String)> = (args.headers.unwrap_or_default().into_iter())
@@ -177,7 +193,7 @@ pub(crate) fn add(
         .filter(|r| r.kind() == RequestKind::Http)
         .ok_or_else(|| format!("no HTTP request at {path}"))?;
     let secrets = ctx(c)
-        .and_then(|ctx| request_secrets(&file, &ctx, &[]).map_err(|e| e.to_string()))
+        .and_then(|ctx| request_secrets(&file, &ctx, derived).map_err(|e| e.to_string()))
         .map_err(|reason| {
             format!("could not check for secret values: {reason}; nothing was written")
         })?;
