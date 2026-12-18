@@ -7,14 +7,15 @@ use common::{ROOT, TestServer};
 use serde_json::json;
 use std::fs;
 
-const KINDS: [(&str, RequestKind); 3] = [
+const KINDS: [(&str, RequestKind); 4] = [
     ("websocket", RequestKind::Websocket),
     ("socketio", RequestKind::SocketIo),
     ("grpc", RequestKind::Grpc),
+    ("mcp", RequestKind::Mcp),
 ];
 
 /// The file core's own create writes for `kind` in an empty collection.
-fn template(kind: RequestKind) -> String {
+pub fn template(kind: RequestKind) -> String {
     let dir = tempfile::TempDir::new().expect("tempdir");
     fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
     let mut c = Collection::open(dir.path()).expect("opens");
@@ -75,6 +76,19 @@ async fn a_method_with_a_session_kind_is_refused_and_no_file_is_made() {
         assert!(err.contains("no HTTP method"), "{kind}: {err}");
         assert!(!server.root().join("Bad.yml").exists(), "{kind}");
     }
+}
+
+#[tokio::test]
+async fn a_url_with_kind_mcp_is_refused_and_no_file_is_made() {
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let err = server
+        .err(
+            "create_request",
+            json!({"parent": "", "name": "Bad", "kind": "mcp", "url": "http://127.0.0.1:9/mcp"}),
+        )
+        .await;
+    assert!(err.contains("without a URL"), "{err}");
+    assert!(!server.root().join("Bad.yml").exists());
 }
 
 #[tokio::test]

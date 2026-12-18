@@ -40,6 +40,8 @@ pub(crate) enum KindDoc {
     Socketio,
     /// A gRPC request.
     Grpc,
+    /// An MCP request, created as a local command with no URL.
+    Mcp,
 }
 
 /// `create_folder`'s arguments.
@@ -133,6 +135,7 @@ pub(crate) fn create_request(
             KindDoc::Websocket => RequestKind::Websocket,
             KindDoc::Socketio => RequestKind::SocketIo,
             KindDoc::Grpc => RequestKind::Grpc,
+            KindDoc::Mcp => RequestKind::Mcp,
         });
     }
     if let Some(method) = &a.method {
