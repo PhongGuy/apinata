@@ -555,6 +555,31 @@ fn a_warning_that_starts_with_a_file_key_keeps_its_case(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn an_ignored_run_control_shows_with_its_name_as_written(cx: &mut TestAppContext) {
+    let s = send_once(cx, ResponseTemplate::new(200), "");
+    let mut r = (*s.result).clone();
+    r.warnings = vec![apinata_core::Warning::RunControlIgnored("skipRequest")];
+    s.model
+        .update(cx, |m, cx| m.show(std::sync::Arc::new(r), cx));
+    support::init(cx);
+    let model = s.model.clone();
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(model, w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |p, cx| p.warnings(cx)),
+        ["skipRequest only takes effect in a run; this send ignored it"]
+    );
+    assert!(present(cx, win, ("response-warning", 0usize)));
+}
+
+#[gpui_kit::test]
 fn dropped_url_credentials_read_as_a_sentence(cx: &mut TestAppContext) {
     let s = send_once(cx, ResponseTemplate::new(200), "");
     let mut r = (*s.result).clone();

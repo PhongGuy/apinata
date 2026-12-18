@@ -79,6 +79,22 @@ async fn a_tests_script_error_names_the_tests() {
     );
 }
 
+// A single send has no run to steer, so it sends anyway and says which call it ignored.
+#[tokio::test]
+async fn send_request_says_when_it_ignores_a_run_control() {
+    const SKIP: &str = "bru.runner.skipRequest()";
+    let s = mock(1).await;
+    let r = req("r", 1, &format!("{}/r", s.uri()), "before-request", SKIP);
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("r.yml", &r)]).await;
+    server.approve_scripts(&[SKIP]);
+    let result = server.ok("send_request", json!({"path": "r.yml"})).await;
+    assert_eq!(result["status"], 200, "{result}");
+    assert_eq!(
+        result["warnings"],
+        json!(["skipRequest only takes effect in a run; this send ignored it"])
+    );
+}
+
 #[tokio::test]
 async fn skip_scripts_runs_without_them() {
     let s = mock(2).await;

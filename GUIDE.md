@@ -992,6 +992,11 @@ text report reads `(skipped by --bail)`, `(skipped: a script stopped the run)`,
 says "Request skipped due to bail" only for a bail skip, and "Request Skipped"
 for the others.
 
+`skipRequest`, `stopExecution` and `setNextRequest` steer a run, so a single
+send from a request's tab or the MCP server's `send_request` ignores them and
+lists a warning for each one a script called, such as "skipRequest only takes
+effect in a run; this send ignored it".
+
 A reply such as 404 or 500 passes a request that has no assertions. To fail
 on the status alone, add `--fail-on-status`: a final reply of 400 or above
 counts as a failed request, so the exit code is 1 and the summary names the

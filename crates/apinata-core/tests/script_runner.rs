@@ -175,7 +175,55 @@ async fn runner_control_is_ignored_in_a_standalone_send() {
     )
     .await;
     assert_eq!(result.outcome, Outcome::Passed, "{:?}", result.error);
-    assert!(result.warnings.is_empty());
+    assert_eq!(
+        result.warnings,
+        [
+            Warning::RunControlIgnored("skipRequest"),
+            Warning::RunControlIgnored("stopExecution"),
+            Warning::RunControlIgnored("setNextRequest"),
+        ]
+    );
+}
+
+/// One scripted request sent alone in `mode`, and the run controls its result says were ignored.
+async fn ignored_controls(code: &str, mode: ExecutionMode) -> Vec<Warning> {
+    let s = ok_server().await;
+    let scripts = script("before-request", code);
+    let text = req("R", 1, &format!("{}/r", s.uri()), &scripts);
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &text)]);
+    let result = send(dir.path(), "r.yml", on().execution_mode(mode)).await;
+    let ignored = |w: &Warning| matches!(w, Warning::RunControlIgnored(_));
+    result.warnings.into_iter().filter(ignored).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standalone_send_without_a_control_call_has_no_warning() {
+    let got = ignored_controls("console.log('hi');", ExecutionMode::Standalone).await;
+    assert_eq!(got, []);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standalone_send_warns_once_per_control_used() {
+    let code = "bru.setNextRequest(null); bru.setNextRequest(null);";
+    let got = ignored_controls(code, ExecutionMode::Standalone).await;
+    assert_eq!(got, [Warning::RunControlIgnored("setNextRequest")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_obeys_the_controls_and_does_not_call_them_ignored() {
+    let code = "bru.runner.stopExecution(); bru.setNextRequest('Z');";
+    let got = ignored_controls(code, ExecutionMode::Runner).await;
+    assert_eq!(got, []);
+}
+
+#[test]
+fn an_ignored_run_control_names_itself() {
+    for name in ["skipRequest", "stopExecution", "setNextRequest"] {
+        assert_eq!(
+            Warning::RunControlIgnored(name).to_string(),
+            format!("{name} only takes effect in a run; this send ignored it")
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
