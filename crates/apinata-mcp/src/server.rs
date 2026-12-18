@@ -2165,6 +2165,9 @@ impl ApinataServer {
                        `transport` must be `stdio` or `http`. When a local command line is \
                        written or changed the result carries `notes`: the Apinata app asks \
                        the user before running the command, and this server never runs it. \
+                       When the saved calls of a request that runs a local command change, \
+                       `notes` says the app sends them to a command the user may already \
+                       have allowed, without asking again. \
                        Returns the request as saved, \
                        whose `query_mismatch` reports a URL and params disagreement left in the \
                        file. Settle one with `sync_query`: `url` keeps the URL's query and \

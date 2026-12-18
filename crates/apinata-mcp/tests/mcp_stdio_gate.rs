@@ -57,10 +57,9 @@ async fn each_change_to_the_command_line_is_noted() {
 #[tokio::test]
 async fn an_edit_that_leaves_the_command_line_alone_has_no_note() {
     let server = start().await;
-    let quiet: [(&str, Change); 4] = [
+    let quiet: [(&str, Change); 3] = [
         ("nothing", |_| {}),
         ("docs", |d| d["docs"] = json!("about")),
-        ("calls", |d| d["mcp"]["calls"] = json!([])),
         ("settings", |d| {
             d["mcp"]["settings"]["timeout_ms"] = json!(5)
         }),
@@ -114,6 +113,73 @@ async fn a_new_request_given_a_command_is_noted_and_its_result_echoes() {
     let again = server.ok("update_request", saved).await;
     assert!(again.get("notes").is_none(), "{again}");
     assert_eq!(stamp(&server, "Fresh.yml"), before);
+}
+
+pub const CALLS_NOTE: &str = "This request's saved calls changed. It runs a local command the user may already have allowed, and the Apinata app sends these calls to it without asking again.";
+
+#[tokio::test]
+async fn each_change_to_the_saved_calls_alone_carries_the_calls_note() {
+    let changes: [(&str, Change); 5] = [
+        ("emptied", |d| d["mcp"]["calls"] = json!([])),
+        ("arguments", |d| {
+            d["mcp"]["calls"][0]["arguments"] = json!("{\"a\": 2}")
+        }),
+        ("tool", |d| d["mcp"]["calls"][1]["tool"] = json!("other")),
+        ("selected", |d| {
+            d["mcp"]["calls"][1]["selected"] = json!(true)
+        }),
+        ("added", |d| {
+            let new = json!({"title": "new", "selected": false, "tool": "ping", "arguments": "{}"});
+            d["mcp"]["calls"].as_array_mut().expect("calls").push(new);
+        }),
+    ];
+    for (what, change) in changes {
+        let server = start().await;
+        let saved = updated(&server, "local.yml", change).await;
+        assert_eq!(saved["notes"], json!([CALLS_NOTE]), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_command_line_and_changed_calls_carry_both_notes() {
+    let server = start().await;
+    let saved = updated(&server, "local.yml", |d| {
+        d["mcp"]["command"] = json!("deno");
+        d["mcp"]["calls"] = json!([]);
+    })
+    .await;
+    assert_eq!(saved["notes"], json!([NOTE, CALLS_NOTE]));
+}
+
+#[tokio::test]
+async fn changed_calls_of_an_http_transport_request_have_no_note() {
+    let server = start().await;
+    let call = json!([{"title": "new", "selected": true, "tool": "ping", "arguments": "{}"}]);
+    let saved = updated(&server, "tools.yml", |d| d["mcp"]["calls"] = call.clone()).await;
+    assert_eq!(saved["mcp"]["calls"], call);
+    assert!(saved.get("notes").is_none(), "{saved}");
+    // A request moved to the HTTP transport no longer runs a local program either.
+    let saved = updated(&server, "local.yml", |d| {
+        d["mcp"]["transport"] = json!("http");
+        d["mcp"]["calls"] = json!([]);
+    })
+    .await;
+    assert!(saved.get("notes").is_none(), "{saved}");
+}
+
+#[tokio::test]
+async fn an_echo_of_a_calls_edit_changes_nothing_and_has_no_note() {
+    let server = start().await;
+    let mut saved = updated(&server, "local.yml", |d| d["mcp"]["calls"] = json!([])).await;
+    assert_eq!(saved["notes"], json!([CALLS_NOTE]));
+    // The result, note included, is accepted back and changes nothing.
+    let before = stamp(&server, "local.yml");
+    saved["path"] = json!("local.yml");
+    let again = server.ok("update_request", saved).await;
+    assert!(again.get("notes").is_none(), "{again}");
+    assert_eq!(stamp(&server, "local.yml"), before);
+    let quiet = updated(&server, "local.yml", |_| {}).await;
+    assert!(quiet.get("notes").is_none(), "{quiet}");
 }
 
 const REFUSED: &str =
@@ -187,7 +253,8 @@ async fn a_stdio_line_written_and_then_edited_through_the_server_is_never_starte
             json!({"path": "Local.yml", "mcp": touching(&first)}),
         )
         .await;
-    assert_eq!(saved["notes"], json!([NOTE]));
+    // The first write gives the new request its command line and its first call at once.
+    assert_eq!(saved["notes"], json!([NOTE, CALLS_NOTE]));
     never_started(&server, "Local.yml").await;
     // The edited line is refused exactly as the written one was.
     let saved = server

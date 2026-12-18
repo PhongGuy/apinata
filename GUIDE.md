@@ -2533,7 +2533,7 @@ Reading the collection:
 
 Changing requests and folders:
 
-- `update_request` and `update_folder`: change only the fields sent. A WebSocket, Socket.IO, gRPC or MCP request's own section is sent whole, and a gRPC proto file must stay inside the collection. An MCP request's local command is written here but never run by the server: the app asks before running it.
+- `update_request` and `update_folder`: change only the fields sent. A WebSocket, Socket.IO, gRPC or MCP request's own section is sent whole, and a gRPC proto file must stay inside the collection. An MCP request's local command is written here but never run by the server: the app asks before running it, and the result's `notes` say so when the command line was written or changed. When the saved calls of such a request change, `notes` say that the app sends them to a command you may already have allowed, without asking again; a request over HTTP gets neither note.
 - `create_request` and `create_folder`: add a new HTTP, GraphQL, WebSocket, Socket.IO, gRPC or MCP request, or a folder. A new MCP request starts as a local command with no URL.
 - `import_request`: create a request from a curl command, without sending it.
 - `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Thunder Client, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.

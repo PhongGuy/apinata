@@ -63,6 +63,9 @@ pub(crate) struct RequestDoc {
 /// What `update_request` says after it wrote or changed a local command line.
 pub(crate) const STDIO_NOTE: &str = "This request starts a local command. The Apinata app shows the user the command line and asks before running it; this server never runs it, so mcp_call and run_folder leave it unstarted.";
 
+/// What `update_request` says after it changed the saved calls of a local command's request.
+pub(crate) const STDIO_CALLS_NOTE: &str = "This request's saved calls changed. It runs a local command the user may already have allowed, and the Apinata app sends these calls to it without asking again.";
+
 /// Reads a nullable field that must still be sent: a kind section is replaced whole, so a key
 /// left out is refused instead of read as an order to clear it.
 fn sent<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
