@@ -268,6 +268,50 @@ impl std::fmt::Debug for ExampleBody {
     }
 }
 
+/// Why a hand-written response was refused. It never carries a header's name or value, so
+/// showing it cannot quote a secret.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AuthoredError {
+    /// The status is not an HTTP status code.
+    #[error("status {status} is not between 100 and 599")]
+    Status {
+        /// The status given.
+        status: u16,
+    },
+    /// The status text cannot be a reason phrase.
+    #[error("the status text {reason}")]
+    StatusText {
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// More headers than [`ExampleResponse::AUTHORED_HEADER_LIMIT`].
+    #[error("{count} headers given; at most 100 are allowed")]
+    TooManyHeaders {
+        /// How many were given.
+        count: usize,
+    },
+    /// A header's name or value is too long or not valid HTTP.
+    #[error("header {position} {reason}")]
+    Header {
+        /// Which header, counted from 1.
+        position: usize,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// The body is at or above [`ExampleResponse::BODY_LIMIT`].
+    #[error("the body is {bytes} bytes; it must be under {limit}")]
+    BodyTooLarge {
+        /// The body's length in bytes.
+        bytes: u64,
+        /// The limit it must stay under.
+        limit: u64,
+    },
+    /// The Content-Type names a binary body, which text cannot hold.
+    #[error("binary bodies cannot be written by hand")]
+    BinaryBody,
+}
+
 /// The response half of a saved example.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
@@ -362,6 +406,83 @@ impl ExampleResponse {
     /// Whether `response` can become an example: not truncated and under [`Self::BODY_LIMIT`].
     pub fn savable(response: &Response) -> bool {
         !response.truncated() && (response.body().len() as u64) < Self::BODY_LIMIT
+    }
+
+    /// The most headers a hand-written example may have.
+    pub const AUTHORED_HEADER_LIMIT: usize = 100;
+
+    /// A response written by hand. Body kind follows the first Content-Type header
+    /// (none is text); the text is kept as given.
+    pub fn authored(
+        status: u16,
+        status_text: Option<&str>,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<ExampleResponse, AuthoredError> {
+        if !(100..=599).contains(&status) {
+            return Err(AuthoredError::Status { status });
+        }
+        let status_text = status_text.unwrap_or_default();
+        if status_text.contains(['\r', '\n']) {
+            return Err(AuthoredError::StatusText {
+                reason: "must not contain a line break",
+            });
+        }
+        if status_text.chars().count() > 256 {
+            return Err(AuthoredError::StatusText {
+                reason: "must be at most 256 characters",
+            });
+        }
+        if headers.len() > Self::AUTHORED_HEADER_LIMIT {
+            return Err(AuthoredError::TooManyHeaders {
+                count: headers.len(),
+            });
+        }
+        // Validity is the mock server's own check, so what is accepted here is served as written.
+        for (index, (name, value)) in headers.iter().enumerate() {
+            let reason = if name.len() > 256 {
+                "has a name over 256 bytes"
+            } else if http::HeaderName::from_bytes(name.as_bytes()).is_err() {
+                "has a name that is not a valid HTTP header name"
+            } else if value.len() > 4096 {
+                "has a value over 4096 bytes"
+            } else if http::HeaderValue::from_str(value).is_err() {
+                "has a value that is not a valid HTTP header value"
+            } else {
+                continue;
+            };
+            return Err(AuthoredError::Header {
+                position: index + 1,
+                reason,
+            });
+        }
+        let body = match body {
+            Some(text) => {
+                let bytes = text.len() as u64;
+                if bytes >= Self::BODY_LIMIT {
+                    return Err(AuthoredError::BodyTooLarge {
+                        bytes,
+                        limit: Self::BODY_LIMIT,
+                    });
+                }
+                let content_type = headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                    .map_or("", |(_, value)| value.as_str());
+                let kind = ExampleBodyKind::from_content_type(content_type);
+                if kind == ExampleBodyKind::Binary {
+                    return Err(AuthoredError::BinaryBody);
+                }
+                Some(ExampleBody::new(kind, text))
+            }
+            None => None,
+        };
+        Ok(ExampleResponse {
+            status: Some(status),
+            status_text: (!js_trim(status_text).is_empty()).then(|| status_text.to_owned()),
+            headers: headers.to_vec(),
+            body,
+        })
     }
 
     /// Make this example safe to commit. Set-Cookie and credential headers are always masked;
