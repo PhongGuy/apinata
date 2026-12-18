@@ -2509,6 +2509,16 @@ diff since the last commit, and commit collection changes locally with
 requests and folder and collection scripts with `replace`, which only previews the hits until `dry_run` is set
 to false.
 
+Every result is scrubbed of the secret values the session knows, which show as `<secret>`;
+credential headers and cookie values show as `<redacted>` or `[redacted]`. Those markers are
+never written back as values. `update_request`, `update_folder` and the environment update
+tools keep the stored value of an entry sent back exactly as it was read, also when the
+entry moved in its list or only another of its fields changed. A marker in a new or changed
+value is refused and nothing is written, and so is one in the text of any other tool that
+stores what it is given (a name, a URL, a replacement, a cookie, a runtime variable or a
+hand-written example): give the value as a `{{variable}}` instead. A marker a file already
+holds stays as it is, and `replace` can still search for one.
+
 These are all the tools the server offers.
 
 Reading the collection:
