@@ -33,7 +33,9 @@ use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{ResolvedRequest, Warning, prepare, resolve_prepared};
+use crate::resolve::{
+    ResolvedRequest, Warning, hidden_of_unsent, hidden_of_unsent_file, prepare, resolve_prepared,
+};
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
 use crate::script::expr::Expressions;
@@ -2366,7 +2368,7 @@ struct McpSlot {
     last: usize,
     skipped: bool,
     hidden: Vec<String>,
-    /// The target's send-time warnings, which every row of the item carries.
+    /// The target's send-time warnings, taken by the first row that uses the session.
     warnings: Vec<Warning>,
     setup: Result<McpLive, RunError>,
     facts: Option<(McpServerInfo, Vec<String>)>,
@@ -3043,7 +3045,8 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
         };
         open.last = saved.unwrap_or(0);
         extra.extend_from_slice(&open.hidden);
-        result.warnings.extend(open.warnings.iter().cloned());
+        // The session's warnings are said once, on the first row that uses it.
+        result.warnings.append(&mut open.warnings);
         if open.skipped {
             result.outcome = Outcome::Skipped;
             result.skipped_by = Some(SkipCause::ScriptSkip);
@@ -3527,7 +3530,9 @@ async fn setup_mcp(
                 }
                 e => RunError::OAuth2(e),
             };
-            return McpSetup::Ready(read, Vec::new(), Err(error));
+            // No target resolves without the token, so its hidden characters are looked for apart.
+            let warnings = hidden_of_unsent_file(request, ctx, &read);
+            return McpSetup::Ready(read, warnings, Err(error));
         }
     }
     let mut target = match prepare_mcp_seeded(request, ctx, root, seed) {
@@ -3855,6 +3860,11 @@ async fn start_grpc(
         if cancel.is_cancelled() {
             return Err(None);
         }
+        // No target resolves without the token, so its hidden characters are looked for apart.
+        *warned = match &edited {
+            Some(prepared) => hidden_of_unsent(prepared.clone(), ctx, &read),
+            None => hidden_of_unsent_file(request, ctx, &read),
+        };
         return Err(Some(match e {
             OAuth2Error::Resolve(e) => hinted(e),
             e => RunError::OAuth2(e),
@@ -4404,6 +4414,9 @@ async fn exchange(
                 }
                 other => other,
             };
+            // The request never resolves here, so its hidden characters are looked for apart.
+            let read = state.as_deref().map(lock_sensitive).unwrap_or_default();
+            result.warnings = hidden_of_unsent(prepared, ctx, &read);
             result.error = Some(RunError::OAuth2(e));
             return;
         }

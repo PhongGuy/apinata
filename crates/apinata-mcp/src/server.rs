@@ -95,7 +95,7 @@ use crate::{McpError, McpOptions};
 use apinata_core::{
     GlobalEnvironments, GrpcError, GrpcOptions, GrpcState, GrpcTarget, KEYCHAIN_TIMEOUT,
     LazyKeychain, LoadError, McpOnceCall, McpPlan, McpTarget, McpWhich, REPO_LOCK_WAIT,
-    RequestFile, TimeoutStore, prepare_grpc, repo_lock,
+    RequestFile, ResolveError, TimeoutStore, prepare_grpc, repo_lock, unsent_hidden_warnings,
 };
 
 /// What a client sees when a tool panics; the payload may quote a secret, so it is fixed.
@@ -1475,13 +1475,24 @@ impl ApinataServer {
         let stops = ws::stops(&args.until).map_err(fail)?;
         let chosen = ws::chosen(&file, args.messages.as_ref()).map_err(fail)?;
         self.trust.refresh();
-        let target =
-            prepare_ws(&file, &ctx).map_err(|e| fail(send::resolve_message(&e, &file, &ctx)))?;
+        let target = prepare_ws(&file, &ctx).map_err(|e| {
+            // Without a token nothing resolves, so the hidden characters are looked for apart.
+            let unsent = match &e {
+                ResolveError::OAuth2NoToken { .. } => unsent_hidden_warnings(&file, &ctx),
+                _ => Vec::new(),
+            };
+            let error = fail(send::resolve_message(&e, &file, &ctx));
+            with_warnings(error, &unsent, &self.seen())
+        })?;
         // Auth secrets and placed tokens join the session before connecting, so a later
         // call's text that echoes them is scrubbed even where its own request hid nothing.
         self.learn(target.hidden_values());
         if let Some(refused) = run::host_guard(target.request(), &self.seen) {
-            return Err(fail(refused));
+            return Err(with_warnings(
+                fail(refused),
+                &target.warnings(),
+                &self.seen(),
+            ));
         }
         let session = self
             .exec
@@ -1596,7 +1607,9 @@ impl ApinataServer {
         let chosen = grpc::chosen(&file, &args, &rpc, kind).map_err(fail)?;
         let call_target = prepare_grpc(&file, &ctx).map_err(resolve_failed)?;
         self.learn(call_target.hidden_values());
-        grpc::unfronted(&call_target).map_err(fail)?;
+        // Every refusal from here on has the target at hand, so it names what the target warns of.
+        let warned = |error: String| with_warnings(error, &call_target.warnings(), &self.seen());
+        grpc::unfronted(&call_target).map_err(|e| warned(fail(e)))?;
         let grpc_options = GrpcOptions::new(schema)
             .authorize(AuthorizeOptions::new())
             .deadline(Some(deadline))
@@ -1606,16 +1619,12 @@ impl ApinataServer {
             .call_grpc(&call_target, grpc_options)
             .await
             .map_err(|e| {
-                fail(match e {
+                warned(fail(match e {
                     GrpcError::Resolve(e) => send::resolve_message(&e, &file, &ctx),
                     GrpcError::OAuth2(OAuth2Error::Exec(e)) => grpc::refused(self, &e, &args.path),
                     GrpcError::OAuth2(e) => send::oauth2_message(&e, &file, &ctx),
-                    e => with_warnings(
-                        format!("{e}; the call was not made"),
-                        &call_target.warnings(),
-                        &self.seen(),
-                    ),
-                })
+                    e => format!("{e}; the call was not made"),
+                }))
             })?;
 
         let seen = self.seen();
@@ -1819,14 +1828,17 @@ impl ApinataServer {
             let how = AuthorizeOptions::new();
             if let Err(e) = exec.prepare_auth(&file, &ctx, &how, &cancel).await {
                 watcher.abort();
-                return Err(match e {
-                    OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+                let error = match e {
+                    OAuth2Error::Cancelled => return Err("cancelled; nothing was sent".to_owned()),
                     OAuth2Error::Exec(e) => {
                         self.trust
                             .refusal(&e, &item, self.inbox.as_ref(), &self.seen())
                     }
                     e => format!("`{item}`: {}", send::oauth2_message(&e, &file, &ctx)),
-                });
+                };
+                // No target resolves without the token, so its hidden characters are found apart.
+                let unsent = unsent_hidden_warnings(&file, &ctx);
+                return Err(with_warnings(error, &unsent, &self.seen()));
             }
         }
         let once = apinata_core::run_mcp_once(
@@ -2592,6 +2604,8 @@ impl ApinataServer {
             Some(other) => format!("{other}; nothing was sent"),
             None => "the request was not sent".to_owned(),
         };
+        // An error has no `warnings` list, so the row's warnings follow its message.
+        let message = with_warnings(message, &result.warnings, &seen);
         Err(std::iter::once(message)
             .chain(cookies)
             .chain(asked)
@@ -2931,7 +2945,10 @@ impl ApinataServer {
         for (item, file) in requests.iter().filter(|(item, _)| !scripted.contains(item)) {
             let refused = match exec.prepare_auth(file, &ctx, &how, &cancel).await {
                 Ok(()) => continue,
-                Err(OAuth2Error::Cancelled) => "cancelled; nothing was sent".to_owned(),
+                Err(OAuth2Error::Cancelled) => {
+                    watcher.abort();
+                    return Err("cancelled; nothing was sent".to_owned());
+                }
                 Err(OAuth2Error::Exec(e)) => {
                     self.trust
                         .refusal(&e, item.as_str(), self.inbox.as_ref(), &self.seen())
@@ -2943,7 +2960,9 @@ impl ApinataServer {
                 ),
             };
             watcher.abort();
-            return Err(refused);
+            // The item never resolves here, so its hidden characters are looked for apart.
+            let unsent = unsent_hidden_warnings(file, &ctx);
+            return Err(with_warnings(refused, &unsent, &self.seen()));
         }
 
         let (redactor, prepared) = self
