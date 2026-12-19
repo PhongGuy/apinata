@@ -12,6 +12,8 @@ use gpui_kit::component::input::{InlineToken, Input, InputContent, InputState, I
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, SharedString, Subscription};
 
+use crate::hidden_inlays::is_direction_control;
+
 /// The most tokens one input carries; a field with that many is plainly flagged already, and
 /// the cap bounds the work a pasted wall of hidden characters costs on each keystroke.
 pub const MAX_TOKENS: usize = 64;
@@ -92,14 +94,6 @@ fn clusters(text: &str) -> impl Iterator<Item = (Range<usize>, bool)> {
         }
         Some((first.cluster, bidi))
     })
-}
-
-/// Whether `c` can reorder the text drawn around it.
-fn is_direction_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-    )
 }
 
 /// The label for one `cluster`: what stays visible of it, then the code point of each hidden

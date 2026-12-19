@@ -1,6 +1,6 @@
 //! Marks each stand-alone hidden character of a code editor with an inlay hint named by its
-//! code point, and counts them for the note under the editor. A hint is drawn after the
-//! character and is no text: the buffer, a copy, undo and a save keep the real bytes.
+//! code point inside a danger-toned frame, and counts them for the editor's note. Hint and
+//! frame are drawn only: the buffer, a copy, undo and a save keep the real bytes.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,7 +8,10 @@ use std::rc::Rc;
 use apinata_core::{HiddenChar, standalone_hidden};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{EditorState, InlayHintProvider};
+use gpui_kit::component::input::{
+    EditorState, InlayHintProvider, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle,
+};
 use gpui_kit::component::{Rope, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -30,6 +33,8 @@ pub const LONG_LINE: usize = 2047;
 /// One hint the scan asks for: where it goes and the character it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
+    /// The byte offset where the character's grapheme cluster starts.
+    pub start: usize,
     /// The byte offset just past the character's grapheme cluster.
     pub end: usize,
     /// The zero-based line of the character.
@@ -65,35 +70,49 @@ fn suspect(line: &str) -> bool {
         .any(|b| b >= 0x7f || (b < 0x20 && b != b'\t' && b != b'\r'))
 }
 
-// Where the hint of `hidden` goes, as a byte offset in its line: the end of its grapheme
-// cluster, since a hint inside a cluster would split how it is shaped.
-fn hint_end(hidden: &HiddenChar) -> usize {
-    hidden.cluster.end
+/// Whether `c` can reorder the text drawn around it.
+pub(crate) fn is_direction_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Finds the stand-alone hidden characters of `text`, line by line. Control characters
-/// other than tab, newline and carriage return count too.
+/// other than tab, newline and carriage return count too. A cluster holding a direction
+/// control is marked first: past the cap it takes the hint of the newest cluster without one.
 pub fn scan(text: &str) -> Found {
     let mut found = Found::default();
+    // The marks a direction control may take over, oldest first.
+    let mut spare: Vec<usize> = Vec::new();
     let mut start = 0;
     for (line_no, line) in text.split('\n').enumerate() {
         if suspect(line) {
             let long = line.len() > LONG_LINE;
             // The column is counted on from the last mark, so a line is walked once.
             let (mut from, mut column) = (0, 0);
-            for hidden in standalone_hidden(line) {
-                let c = hidden.c;
+            let mut hidden = standalone_hidden(line).peekable();
+            // One hint per cluster, at its end: a hint inside would split how it is shaped.
+            while let Some(first) = hidden.next() {
+                let mut bidi = is_direction_control(first.c);
                 found.count += 1;
-                found.first.get_or_insert((c, line_no + 1));
-                let end = hint_end(&hidden);
-                // One hint per cluster: a second hidden character ending there is only counted.
-                if long || found.marks.len() == MAX_INLAYS || end == from {
+                found.first.get_or_insert((first.c, line_no + 1));
+                while let Some(more) = hidden.next_if(|more| more.cluster == first.cluster) {
+                    bidi |= is_direction_control(more.c);
+                    found.count += 1;
+                }
+                if long || !room(&mut found.marks, &mut spare, bidi) {
                     continue;
                 }
-                column += line[from..end].chars().count();
-                from = end;
+                let HiddenChar { c, cluster, .. } = first;
+                column += line[from..cluster.end].chars().count();
+                from = cluster.end;
+                if !bidi {
+                    spare.push(found.marks.len());
+                }
                 found.marks.push(Mark {
-                    end: start + end,
+                    start: start + cluster.start,
+                    end: start + cluster.end,
                     line: u32::try_from(line_no).unwrap_or(u32::MAX),
                     column: u32::try_from(column).unwrap_or(u32::MAX),
                     c,
@@ -105,6 +124,18 @@ pub fn scan(text: &str) -> Found {
     found
 }
 
+// Whether one more mark fits. At the cap a direction control frees the newest spare mark,
+// which is the last of them in text order, so the marks before it keep their places.
+fn room(marks: &mut Vec<Mark>, spare: &mut Vec<usize>, bidi: bool) -> bool {
+    if marks.len() < MAX_INLAYS {
+        return true;
+    }
+    if !bidi {
+        return false;
+    }
+    spare.pop().map(|ix| marks.remove(ix)).is_some()
+}
+
 /// `c` named by its code point, as a hint and the note show it.
 pub fn code_point(c: char) -> String {
     format!("U+{:04X}", u32::from(c))
@@ -114,6 +145,7 @@ pub fn code_point(c: char) -> String {
 pub struct HiddenScan {
     editor: Entity<EditorState>,
     found: Found,
+    frames: RangeDecorationCollection,
 }
 
 struct Hints {
@@ -144,12 +176,14 @@ impl InlayHintProvider for Hints {
                     kind: Some(InlayHintKind::PARAMETER),
                     text_edits: None,
                     tooltip: None,
-                    padding_left: None,
-                    padding_right: None,
+                    // The room keeps the frame around the label off its neighbours.
+                    padding_left: Some(true),
+                    padding_right: Some(true),
                     data: None,
                 })
                 .collect();
             scan.update(cx, |scan, cx| {
+                scan.frame(&found.marks, cx);
                 if scan.found != found {
                     scan.found = found;
                     cx.notify();
@@ -164,9 +198,13 @@ impl InlayHintProvider for Hints {
 /// Marks `editor`'s hidden characters from now on: the kit asks again after every change.
 /// The returned scan feeds [`hidden_note`]; observe it to redraw when the count changes.
 pub fn install(editor: &Entity<EditorState>, cx: &mut App) -> Entity<HiddenScan> {
+    let frames = editor.update(cx, |state, cx| {
+        state.create_range_decorations_collection(Vec::new(), cx)
+    });
     let scan = cx.new(|_| HiddenScan {
         editor: editor.clone(),
         found: Found::default(),
+        frames,
     });
     let provider = Rc::new(Hints {
         scan: scan.downgrade(),
@@ -209,6 +247,32 @@ impl HiddenScan {
     /// What the last scan found.
     pub fn found(&self) -> &Found {
         &self.found
+    }
+
+    /// The byte ranges drawn with a frame, a fill and then an outline for each marked cluster.
+    pub fn framed(&self, cx: &App) -> Vec<Range<usize>> {
+        self.frames.get_ranges(cx)
+    }
+
+    // Draws a danger-toned fill and outline over each marked cluster. The outline's right
+    // edge is past the hint, so the label reads as part of the mark, like a token in a cell.
+    fn frame(&self, marks: &[Mark], cx: &mut App) {
+        let danger = cx.theme().danger;
+        let over = |mark: &Mark, style, colour| {
+            RangeDecoration::new(mark.start..mark.end)
+                .with_style(style)
+                .with_color(colour)
+        };
+        let frames = marks
+            .iter()
+            .flat_map(|mark| {
+                [
+                    over(mark, RangeDecorationStyle::Fill, danger.opacity(0.12)),
+                    over(mark, RangeDecorationStyle::Frame, danger),
+                ]
+            })
+            .collect();
+        self.frames.set(frames, cx);
     }
 
     /// The note's words, or `None` while the editor holds no hidden character.

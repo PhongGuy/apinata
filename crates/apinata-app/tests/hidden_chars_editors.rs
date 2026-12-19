@@ -99,6 +99,10 @@ fn hint_ends(cx: &mut TestAppContext, o: &Opened) -> Vec<usize> {
         .read_with(cx, |s, _| s.found().marks.iter().map(|m| m.end).collect())
 }
 
+fn framed(cx: &mut TestAppContext, o: &Opened) -> Vec<Range<usize>> {
+    cx.read(|cx| o.scan.read(cx).framed(cx))
+}
+
 fn selection(cx: &mut TestAppContext, o: &Opened) -> Range<usize> {
     o.editor.read_with(cx, |s, _| s.selected_range())
 }
@@ -157,6 +161,88 @@ fn deleting_the_selected_character_removes_the_hint_and_the_note(cx: &mut TestAp
     assert_eq!(value(cx, &o), "abc");
     assert_eq!(hint_ends(cx, &o), [] as [usize; 0]);
     assert_eq!(note(cx, &o), None);
+}
+
+#[gpui_kit::test]
+fn a_marked_cluster_is_filled_and_framed_around_its_hint(cx: &mut TestAppContext) {
+    let o = opened(cx, "a\u{202e}bc\nx\u{200d}y", false);
+    assert_eq!(
+        framed(cx, &o),
+        [1..4, 1..4, 7..11, 7..11],
+        "a fill and a frame over each whole cluster"
+    );
+    let around = (o.editor).read_with(cx, |s, _| s.range_to_bounds(&(1..4)).expect("laid out"));
+    assert!(
+        around.size.width >= px(20.),
+        "the label is inside: {around:?}"
+    );
+    show_next(cx, &o);
+    cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    hinted(cx, o.win);
+    assert_eq!(value(cx, &o), "abc\nx\u{200d}y");
+    assert_eq!(framed(cx, &o), [4..8, 4..8]);
+}
+
+#[gpui_kit::test]
+fn a_clean_editor_has_no_frame(cx: &mut TestAppContext) {
+    let o = opened(cx, "abc", false);
+    assert_eq!(framed(cx, &o), [] as [Range<usize>; 0]);
+}
+
+// An override behind more harmless hidden characters than the cap still gets its hint: it
+// takes the newest one a harmless character holds.
+#[test]
+fn a_direction_control_past_the_cap_takes_a_hint_from_a_harmless_character() {
+    let text = format!("{}a\u{202e}b\u{200b}", "x\u{200b}\n".repeat(300));
+    let found = hidden_inlays::scan(&text);
+    assert_eq!(found.count, 302);
+    assert_eq!(found.marks.len(), MAX_INLAYS);
+    let last = found.marks.last().expect("marks");
+    assert_eq!((last.c, last.line, last.column), ('\u{202e}', 300, 2));
+    assert_eq!((last.start, last.end), (300 * 5 + 1, 300 * 5 + 4));
+    assert_eq!(
+        found.marks[MAX_INLAYS - 2].line,
+        254,
+        "line 255 gave its hint up"
+    );
+    assert!(
+        found.marks.is_sorted_by_key(|m| m.end),
+        "text order is kept"
+    );
+}
+
+#[test]
+fn direction_controls_past_the_cap_are_counted_and_not_marked() {
+    let text = "\u{202e}x\n".repeat(MAX_INLAYS + 4);
+    let found = hidden_inlays::scan(&text);
+    assert_eq!((found.marks.len(), found.unmarked()), (MAX_INLAYS, 4));
+    assert_eq!(found.marks.last().map(|m| m.line), Some(255));
+}
+
+#[test]
+fn a_direction_control_evicts_no_other_direction_control() {
+    // One harmless character, then a full cap of overrides, then one more harmless one.
+    let text = format!("\u{200b}\n{}\u{200b}", "\u{202e}x\n".repeat(MAX_INLAYS));
+    let found = hidden_inlays::scan(&text);
+    assert_eq!(found.marks.len(), MAX_INLAYS);
+    assert!(
+        found.marks.iter().all(|m| m.c == '\u{202e}'),
+        "only overrides"
+    );
+    assert_eq!(found.unmarked(), 2);
+}
+
+#[gpui_kit::test]
+fn the_note_counts_what_the_cap_left_unmarked_behind_an_override(cx: &mut TestAppContext) {
+    let text = format!("{}a\u{202e}b", "x\u{200b}\n".repeat(300));
+    let o = opened(cx, &text, false);
+    assert_eq!(hint_ends(cx, &o).last(), Some(&(300 * 5 + 4)));
+    assert_eq!(
+        note(cx, &o).as_deref(),
+        Some("301 hidden characters, 45 not marked")
+    );
+    assert_eq!(framed(cx, &o).len(), MAX_INLAYS * 2);
 }
 
 #[gpui_kit::test]
@@ -283,14 +369,14 @@ fn a_hidden_character_inside_a_cluster_is_hinted_at_the_clusters_end() {
     let found = hidden_inlays::scan(text);
     let rope = Rope::from(text);
     let marks: Vec<_> = (found.marks.iter())
-        .map(|m| (m.c, m.end, m.line, m.column))
+        .map(|m| (m.c, m.start..m.end, m.line, m.column))
         .collect();
     assert_eq!(
         marks,
         [
-            ('\u{34f}', 8, 1, 3),
-            ('\u{200d}', 13, 1, 6),
-            ('\u{e0062}', 24, 1, 11)
+            ('\u{34f}', 2..8, 1, 3),
+            ('\u{200d}', 9..13, 1, 6),
+            ('\u{e0062}', 15..24, 1, 11)
         ]
     );
     assert_eq!(
