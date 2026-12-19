@@ -1141,6 +1141,41 @@ fn a_revealed_passphrase_is_masked_again_after_a_reload(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_value_loaded_over_a_shown_passphrase_is_never_marked(cx: &mut TestAppContext) {
+    use apinata_app::hidden_tokens::set_tokens_calls;
+    let cert = |pass: &str| {
+        let mut cert = apinata_core::ClientCertificate::pem("a.test", "c.pem", "k.pem");
+        cert.passphrase = pass.into();
+        let mut network = CollectionNetwork::default();
+        network.certificates = vec![cert];
+        network
+    };
+    let (win, host) = section(cx, cert("pp1"));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let pass = passphrase_input(cx, &host, 0);
+    cx.update_window(win, |_, w, cx| {
+        pass.update(cx, |i, cx| i.set_masked(false, w, cx))
+    })
+    .unwrap();
+    frame(cx, win);
+    // The new value lands in a field the user had shown; it was never shown itself.
+    let calls = set_tokens_calls();
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&cert("x\u{202e}y\u{1b}"), w, cx))
+    })
+    .unwrap();
+    assert!(
+        pass.read_with(cx, |i, _| i.presentation().is_masked()),
+        "masked before any frame"
+    );
+    assert_eq!(hidden_tokens(cx, &pass), []);
+    frame(cx, win);
+    assert_eq!(hidden_tokens(cx, &pass), []);
+    assert_eq!(set_tokens_calls(), calls, "the loaded value was marked");
+    assert_eq!(unmarked_badges(cx, win), [] as [&str; 0]);
+}
+
+#[gpui_kit::test]
 fn a_certificate_passphrase_marks_hidden_characters_only_while_shown(cx: &mut TestAppContext) {
     let mut cert = apinata_core::ClientCertificate::pem("a.test", "c.pem", "k.pem");
     cert.passphrase = "pp".into();

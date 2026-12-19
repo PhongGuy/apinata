@@ -3209,8 +3209,12 @@ fn assert_frame_describes_no_secret(
     use gpui_kit::AppContext as _;
     use gpui_kit::base::test_support::{snapshots, texts};
     use gpui_kit::test::TestWindowExt as _;
+    // A name or a count of a hidden character, or any piece of text that holds one raw.
     let telling = |s: &str| {
-        s.contains("U+") || s.contains("hidden") || s.contains("not marked") || s == SECRET_TEXT
+        s.contains("U+")
+            || s.contains("hidden")
+            || s.contains("not marked")
+            || s.contains(['\u{202e}', '\u{1b}'])
     };
     let (token, value, told, drawn) = cx
         .update_window(win, |_, w, _| {
