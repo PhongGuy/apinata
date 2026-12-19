@@ -2026,6 +2026,15 @@ app's response pane, in `apinata run` output and reports, and in the MCP server'
 exit code does not change. Bodies are not checked, and a joiner inside an emoji
 or a script's spelling is not reported.
 
+A request that was never sent is checked too. When the host is refused or the
+connect fails, the failed row keeps its warnings. When an OAuth 2.0 token cannot
+be fetched, the request is checked without the token and only its
+hidden-character warnings are listed, since nothing else was decided about a
+request that did not go out. The app shows them under the error, `apinata run`
+and `apinata send` under the failed row, and the MCP server's `send_request`,
+`run_folder`, `mcp_call` and `grpc_call` after the error text, each as
+`; warning: ...`.
+
 WebSocket, Socket.IO, gRPC and MCP requests get the same check, and the other
 send-time warnings of an HTTP send, when they connect or call. The app lists them
 above the tab's log (for MCP, above its status row). `apinata ws`, `socketio` and
@@ -2034,8 +2043,10 @@ one `{"warnings": [...]}` line first on stdout (`grpc --list` keeps them on
 stderr). `apinata mcp-call` and `apinata
 run` print them under the call's row, and the MCP server's `ws_exchange`,
 `grpc_call` and `mcp_call` results list them in `warnings`, and a failed connect
-or call names them after its error. Scripts and actions are not part of this:
-each of these kinds says what it runs in its own notes.
+or call names them after its error. An MCP request with several saved calls
+connects once, so a run lists them once, on the first call's row. Scripts and
+actions are not part of this: each of these kinds says what it runs in its own
+notes.
 
 New collection opens a dialog with a Name and a Location (type it or use
 Browse…). The collection goes into a new folder named after it inside the
