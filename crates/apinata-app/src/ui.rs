@@ -154,11 +154,11 @@ impl MarkedText {
 
     /// As [`MarkedText::new`] for text that follows `lead` in its source, so a joiner at its
     /// start is judged as it is after `lead`: kept after a letter of a script that needs it.
-    pub fn after(lead: char, raw: &str) -> MarkedText {
-        let cut = lead.len_utf8();
+    pub fn after(lead: &str, raw: &str) -> MarkedText {
+        let cut = lead.len();
         let whole = MarkedText::new(format!("{lead}{raw}"));
-        // The lead's mark, if it got one, goes with it; every other offset moves back by it.
-        let lead_shown = whole.text.chars().next().map_or(0, char::len_utf8);
+        // The lead goes again with any marks it got; every other offset moves back by it.
+        let lead_shown = whole.at(cut);
         MarkedText {
             text: whole.text[lead_shown..].to_owned().into(),
             shifts: (whole.shifts.iter())

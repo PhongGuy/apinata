@@ -1978,7 +1978,7 @@ name right after the character and keep the text after it in its own order. A
 response body too large for the editor is shown as plain rows, which draw each
 such character as a replacement character (`U+FFFD`) instead, as the console,
 the compare and changes dialogs and the History palette do. A line under the editor counts the hidden characters, and
-its Show next button selects each in turn, so Delete removes it. The marks are
+its Show next button selects each in turn, so Delete removes it where the text can be edited. The marks are
 only drawn: the text, a copy, undo and the saved file keep the exact characters.
 A joiner inside an emoji or a script's spelling is left alone. An editor marks at
 most 256 characters and none on a line of 2048 bytes or more; the line under the

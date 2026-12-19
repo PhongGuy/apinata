@@ -430,6 +430,10 @@ fn a_joiner_cut_to_a_row_start_is_judged_by_the_row_above() {
     let rows = chunk_lines("ab\u{200c}cd", 2);
     assert!(rows.rows[1].starts_with('\u{200c}'), "{:?}", rows.rows);
     assert!(rows.shown_row(1).text().starts_with('\u{fffd}'));
+    // A joiner the row above kept carries the next one, as it does in unbroken text.
+    let rows = chunk_lines("\u{645}\u{200c}\u{200c}x", 5);
+    assert_eq!(rows.rows[1].as_ref(), "\u{200c}x");
+    assert_eq!(rows.shown_row(1).text(), &rows.rows[1]);
     // A new line starts afresh, whatever the line above ended with.
     let rows = chunk_lines("\u{645}\n\u{200c}x", 1_000);
     assert_eq!(rows.shown_row(1).text().as_ref(), "\u{fffd}x");
@@ -582,6 +586,18 @@ fn an_mcp_result_block_notes_its_hidden_characters(cx: &mut TestAppContext) {
     );
     let texts = out.read_with(cx, |o, cx| [o.block_text(0, cx), o.block_text(1, cx)]);
     assert_eq!(texts, [Some(PERSIAN.to_owned()), Some(RLO.to_owned())]);
+    // A call the server refuses quotes the tool's name back in its error.
+    assert!(m.update(cx, |m, cx| {
+        m.run_saved(&root, ip("tools.yml"), RLO, "{}", None, cx)
+    }));
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| m.last_call().is_some() && !m.is_calling())
+    });
+    let message = label(cx, s.win, "mcp-result-message").expect("the failure's message");
+    assert!(
+        message.ends_with(&format!("no tool {RLO_SHOWN}")),
+        "{message:?}"
+    );
 }
 
 #[gpui_kit::test]

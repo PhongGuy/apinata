@@ -377,7 +377,9 @@ impl McpOutputView {
             McpCallOutcome::Done { is_error, .. } => {
                 (if *is_error { "Tool error" } else { "OK" }, None, *is_error)
             }
-            McpCallOutcome::Failed { message, .. } => ("Failed", Some(message.clone()), true),
+            McpCallOutcome::Failed { message, .. } => {
+                ("Failed", Some(ui::display_safe(message.clone())), true)
+            }
             McpCallOutcome::Cancelled { .. } => ("Cancelled", None, false),
         };
         // Only an answered tool call was checked, and its warnings read as HTTP's do.

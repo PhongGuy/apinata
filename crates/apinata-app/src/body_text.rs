@@ -868,6 +868,9 @@ fn for_chunks(line: &str, width: usize, mut emit: impl FnMut(&str)) {
     emit(rest);
 }
 
+// How many characters of the row above a row's first joiner is judged with.
+const LEAD_CHARS: usize = 8;
+
 /// A text cut into display rows, each tagged with its source line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Chunked {
@@ -895,16 +898,23 @@ pub fn chunk_lines(text: &str, width: usize) -> Chunked {
 
 impl Chunked {
     /// Row `ix` as it is drawn, hidden characters marked. A joiner or variation selector that
-    /// a cut left at a row's start is judged with the character before the cut.
+    /// a cut left at a row's start is judged with the characters before the cut.
     pub fn shown_row(&self, ix: usize) -> crate::ui::MarkedText {
         let row = &self.rows[ix];
-        let rides = (row.chars().next()).is_some_and(|c| {
+        let rides = |c: char| {
             matches!(c, '\u{200c}' | '\u{200d}') || apinata_core::is_variation_selector(c)
-        });
+        };
         let continued = ix > 0 && self.line_nos.get(ix) == Some(&0);
-        let lead = (rides && continued)
-            .then(|| self.rows[ix - 1].chars().next_back())
-            .flatten();
+        // The lead is the row above from its last character that is no joiner, so a run of
+        // joiners over the cut is judged whole; a few characters back is as far as it looks.
+        let lead = (continued && row.chars().next().is_some_and(rides)).then(|| {
+            let above = &self.rows[ix - 1];
+            let mut tail = above.char_indices().rev().take(LEAD_CHARS);
+            let from = tail
+                .find(|(_, c)| !rides(*c))
+                .map_or(above.len(), |(at, _)| at);
+            &above[from..]
+        });
         match lead {
             Some(lead) => crate::ui::MarkedText::after(lead, row),
             None => crate::ui::MarkedText::new(row.clone()),
