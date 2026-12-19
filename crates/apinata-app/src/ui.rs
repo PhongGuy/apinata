@@ -246,6 +246,18 @@ pub fn lock_input(
     window: &Window,
     cx: &App,
 ) -> Input {
+    lock_input_trailed(input, state, locked, None, window, cx)
+}
+
+/// [`lock_input`] with `trailing` in the input's one suffix slot, ahead of the lock icon.
+pub fn lock_input_trailed(
+    input: Input,
+    state: &Entity<InputState>,
+    locked: bool,
+    trailing: Option<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> Input {
     // A selection exists only while focused, so a focused input draws the full foreground
     // and muted text is never painted on the selection.
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
@@ -257,7 +269,14 @@ pub fn lock_input(
     let input = input
         .readonly(locked)
         .when_some(text, |input, color| input.text_color(color));
-    with_lock_hint(with_input_menu(input, state), state, locked, window, cx)
+    with_lock_hint(
+        with_input_menu(input, state),
+        state,
+        locked,
+        trailing,
+        window,
+        cx,
+    )
 }
 
 /// `input` with its right-click menu built at open time: the kit's editing entries plus
@@ -462,18 +481,31 @@ pub fn readonly_input(
     window: &Window,
     cx: &App,
 ) -> Input {
-    with_lock_hint(input.readonly(locked), state, locked, window, cx)
+    with_lock_hint(input.readonly(locked), state, locked, None, window, cx)
 }
 
 fn with_lock_hint(
     input: Input,
     state: &Entity<InputState>,
     locked: bool,
+    trailing: Option<AnyElement>,
     window: &Window,
     cx: &App,
 ) -> Input {
     let focused = locked && state.read(cx).focus_handle(cx).is_focused(window);
-    input.when(focused, |input| input.suffix(lock_hint(state, cx)))
+    match trailing {
+        None => input.when(focused, |input| input.suffix(lock_hint(state, cx))),
+        Some(trailing) => input.suffix(suffix_row(
+            [Some(trailing), focused.then(|| lock_hint(state, cx))]
+                .into_iter()
+                .flatten(),
+        )),
+    }
+}
+
+/// Several trailing elements as the one a kit input's suffix slot takes.
+pub(crate) fn suffix_row(parts: impl IntoIterator<Item = AnyElement>) -> impl IntoElement {
+    h_flex().flex_none().items_center().gap_1().children(parts)
 }
 
 thread_local! {
@@ -556,7 +588,7 @@ pub fn locked_text_color(locked: bool, cx: &App) -> Option<Hsla> {
 
 /// The lock icon a focused locked input shows; tests find it by `("lock-hint", state id)`.
 /// It also hides the input's caret, as it is drawn exactly while the field is focused and locked.
-fn lock_hint(state: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn lock_hint(state: &Entity<InputState>, cx: &App) -> AnyElement {
     let state = state.clone();
     div()
         .id(("lock-hint", state.entity_id()))
@@ -579,6 +611,7 @@ fn lock_hint(state: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
             .absolute()
             .size_0(),
         )
+        .into_any_element()
 }
 
 /// A table cell's input: small, monospace, on the [`field_fill`], so every key-value, assertion
