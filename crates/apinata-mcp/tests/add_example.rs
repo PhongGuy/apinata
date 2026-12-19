@@ -457,6 +457,70 @@ async fn a_description_over_16_kib_is_refused_and_one_of_16_kib_is_saved() {
 }
 
 #[tokio::test]
+async fn a_path_over_4096_bytes_is_refused_and_one_of_4096_passes_the_size_check() {
+    let server = start().await;
+    let args = |path: String| json!({"path": path, "name": "x", "status": 200});
+    let message = refused(&server, "users.yml", args("p".repeat(4097))).await;
+    assert_eq!(
+        message,
+        "the path is 4097 bytes; add_example takes a path of at most 4096 bytes; nothing was \
+         written"
+    );
+    // No file name is this long, so the path is looked up and not found.
+    let message = refused(&server, "users.yml", args("p".repeat(4096))).await;
+    assert!(message.starts_with("no HTTP request at "), "{message}");
+    assert!(message.ends_with("; nothing was written"), "{message}");
+}
+
+#[tokio::test]
+async fn an_environment_over_256_bytes_is_refused_and_one_of_256_passes_the_size_check() {
+    let server = start().await;
+    let args = |environment: String| json!({"path": "users.yml", "name": "x", "status": 200, "environment": environment});
+    let message = refused(&server, "users.yml", args("e".repeat(257))).await;
+    assert_eq!(
+        message,
+        "the environment is 257 bytes; add_example takes an environment name of at most 256 \
+         bytes; nothing was written"
+    );
+    // No environment has this name, so the call gets as far as looking it up.
+    let message = refused(&server, "users.yml", args("e".repeat(256))).await;
+    assert!(
+        message.starts_with("could not check for secret values: "),
+        "{message}"
+    );
+    assert!(message.ends_with("; nothing was written"), "{message}");
+}
+
+// A directory that takes no new file fails the save before the request file is replaced.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_write_says_the_request_file_was_not_changed() {
+    let server =
+        TestServer::start(&[("opencollection.yml", ROOT), ("locked/users.yml", USERS)]).await;
+    let folder = server.root().join("locked");
+    let guard = common::ModeGuard::set(&folder, 0o555);
+    // Permissions are not enforced for root, so the failure cannot be staged there.
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        return;
+    }
+    let before = disk(&server, "locked/users.yml");
+    let args = json!({"path": "locked/users.yml", "name": "x", "status": 200});
+    let message = server.err("add_example", args).await;
+    let after = disk(&server, "locked/users.yml");
+    let left: Vec<_> = (std::fs::read_dir(&folder).expect("folder"))
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    guard.restore();
+    assert!(
+        message.ends_with("; the request file was not changed"),
+        "{message}"
+    );
+    assert!(message.contains("users.yml"), "{message}");
+    assert_eq!(after, before);
+    assert_eq!(left, ["users.yml"], "no temporary file is left");
+}
+
+#[tokio::test]
 async fn a_blank_name_is_refused_before_the_secrets_are_resolved() {
     let server = start().await;
     // `token` has no value, so resolving this request's secrets would fail.
@@ -482,4 +546,8 @@ async fn the_tool_and_its_parameters_name_the_name_and_description_limits() {
     let doc = |field: &str| schema["properties"][field]["description"].to_string();
     assert!(doc("name").contains("256 bytes at most"), "{schema}");
     assert!(doc("description").contains("16 KiB at most"), "{schema}");
+    assert!(description.contains("4096 bytes"), "{description}");
+    assert!(doc("path").contains("4096 bytes at most"), "{schema}");
+    assert!(doc("environment").contains("256 bytes at most"), "{schema}");
+    assert!(description.contains("was not changed"), "{description}");
 }
