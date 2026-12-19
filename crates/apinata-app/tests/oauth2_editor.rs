@@ -1297,3 +1297,40 @@ fn a_masked_oauth_secret_holding_a_control_character_shows_no_badge(cx: &mut Tes
     assert!(shown(cx, win, OAuth2Field::Password.id()));
     assert_eq!(unmarked_badges(cx, win), [] as [&str; 0]);
 }
+
+// The badge of a field drawn with the blank-field cue is named after that cue's ring.
+fn ring(field: OAuth2Field) -> gpui_kit::SharedString {
+    format!("{}-danger-ring", field.id()).into()
+}
+
+#[gpui_kit::test]
+fn the_plain_fields_mark_hidden_characters(cx: &mut TestAppContext) {
+    use OAuth2Field as F;
+    let (win, _host, _s) = section(cx, AuthSpec::OAuth2(OAuth2Spec::new(OAuth2Flow::Password)));
+    for f in [F::AccessTokenUrl, F::ClientId, F::Username, F::Scope] {
+        reveal_in_section(cx, win, f.id());
+        assert_marks_hidden_as(cx, win, f.id(), ring(f));
+    }
+    let code = OAuth2Spec::new(OAuth2Flow::AuthorizationCode);
+    let (win, _host, _s) = section(cx, AuthSpec::OAuth2(code));
+    for f in [F::AuthorizationUrl, F::CallbackUrl, F::State] {
+        reveal_in_section(cx, win, f.id());
+        assert_marks_hidden_as(cx, win, f.id(), ring(f));
+    }
+}
+
+#[gpui_kit::test]
+fn a_secret_field_marks_nothing_masked_or_revealed(cx: &mut TestAppContext) {
+    let (win, _host, s) = section(cx, AuthSpec::OAuth2(OAuth2Spec::new(OAuth2Flow::Password)));
+    let e = editor(cx, &s);
+    for f in [OAuth2Field::ClientSecret, OAuth2Field::Password] {
+        reveal_in_section(cx, win, f.id());
+        assert_masked_shows_no_marks(cx, win, f.id());
+        // Shown by its eye, the secret is still not described by a token or a count.
+        on(cx, win, &e, |e, w, cx| {
+            let input = e.input(f).clone();
+            input.update(cx, |i, cx| i.set_masked(false, w, cx));
+        });
+        assert_masked_shows_no_marks(cx, win, f.id());
+    }
+}

@@ -99,3 +99,12 @@ fn numbers_send_both_settings_and_refuse_other_text(cx: &mut TestAppContext) {
     assert!(present(cx, win, "sio-settings-error"));
     assert_eq!(edits(cx, &host).len(), before, "invalid text sends nothing");
 }
+
+#[gpui_kit::test]
+fn the_path_and_the_timeouts_mark_hidden_characters(cx: &mut TestAppContext) {
+    let (win, _host) = section(cx);
+    assert_marks_hidden(cx, win, "sio-path");
+    for id in ["sio-timeout", "sio-ack-timeout"] {
+        assert_marks_hidden_ringed(cx, win, id);
+    }
+}

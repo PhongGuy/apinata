@@ -233,3 +233,9 @@ fn the_preset_draft_op_answers_created(cx: &mut TestAppContext) {
     let s = snap(cx, &model);
     assert_eq!(s.content.requests[path].kind, RequestKind::Graphql);
 }
+
+#[gpui_kit::test]
+fn the_url_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (win, _host) = section(cx, CollectionPresets::new("graphql", "https://g.test"));
+    assert_marks_hidden(cx, win, "presets-url");
+}

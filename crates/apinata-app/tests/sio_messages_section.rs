@@ -191,3 +191,11 @@ fn emit_all_hides_while_there_are_no_events(cx: &mut TestAppContext) {
     frame(cx, win);
     assert!(present(cx, win, "sio-emit-all"), "an event to emit");
 }
+
+#[gpui_kit::test]
+fn a_card_title_and_event_mark_hidden_characters(cx: &mut TestAppContext) {
+    let (win, _host) = section(cx, two());
+    for id in ["sio-message-title", "sio-message-event"] {
+        assert_marks_hidden(cx, win, (id, 0usize));
+    }
+}

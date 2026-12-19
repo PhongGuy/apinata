@@ -423,3 +423,21 @@ fn the_intercept_controls_lock_while_running(cx: &mut TestAppContext) {
         "a locked toggle does not change the setting"
     );
 }
+
+#[gpui_kit::test]
+fn the_capture_options_mark_hidden_characters(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    capture_tab(cx, &s);
+    for id in [
+        "capture-bind",
+        "capture-port",
+        "capture-upstream",
+        "capture-body-bytes",
+        "capture-max-entries",
+        "capture-max-bytes",
+    ] {
+        assert_marks_hidden(cx, s.win, id);
+    }
+}

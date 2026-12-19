@@ -205,3 +205,12 @@ fn a_failed_save_says_so_plainly_and_writes_no_name(cx: &mut TestAppContext) {
     assert!(!read(&col.path().join(".git/config")).contains("[user]"));
     assert_eq!(commits(&sb, col.path()), "1");
 }
+
+#[gpui_kit::test]
+fn the_identity_fields_mark_hidden_characters(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (s, _col) = asked(cx, &sb);
+    for id in ["changes-identity-name", "changes-identity-email"] {
+        assert_marks_hidden(cx, s.win, id);
+    }
+}

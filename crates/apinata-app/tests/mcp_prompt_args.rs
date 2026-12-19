@@ -201,3 +201,9 @@ fn a_draft_with_a_line_break_keeps_it_until_edited(cx: &mut TestAppContext) {
         "twolines!x"
     );
 }
+
+#[gpui_kit::test]
+fn an_argument_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab, _m) = on_prompts(cx);
+    assert_marks_hidden(cx, s.win, ("mcp-prompt-arg", 0usize));
+}

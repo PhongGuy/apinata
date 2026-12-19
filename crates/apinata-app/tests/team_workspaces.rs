@@ -737,3 +737,19 @@ fn the_palette_offers_the_team_workspaces() {
         "Team workspaces…"
     );
 }
+
+#[gpui_kit::test]
+fn the_new_workspace_fields_mark_hidden_characters(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = potluck_server(cx);
+    answer_me(cx, &server, me(true, listed(&server)));
+    let (_col, s, _secrets) = team_app(cx, |paths, secrets| {
+        signed_in(paths, secrets, &server, true)
+    });
+    let view = open_list(cx, &s);
+    settle(cx, &view);
+    frame(cx, s.win);
+    for id in ["team-new-team", "team-new-slug", "team-new-name"] {
+        assert_marks_hidden(cx, s.win, (id, 0usize));
+    }
+}

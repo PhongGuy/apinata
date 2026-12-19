@@ -535,3 +535,11 @@ fn one_undo_after_a_rename_commit_keeps_the_committed_name(cx: &mut TestAppConte
         .unwrap();
     assert_eq!(name_field(cx, t.win), Some(("stage".to_owned(), true)));
 }
+
+#[gpui_kit::test]
+fn the_name_field_marks_hidden_characters(cx: &mut TestAppContext) {
+    let e = envs(cx);
+    env_menu(cx, e.win, ENV_MENU_RENAME);
+    frame(cx, e.win);
+    assert_focused_marks_hidden_as(cx, e.win, NAME, "env-name-danger-ring");
+}

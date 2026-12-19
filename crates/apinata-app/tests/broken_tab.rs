@@ -201,3 +201,14 @@ fn the_sidebar_renames_a_broken_request_and_its_tab_follows(cx: &mut TestAppCont
         h.ws.read_with(cx, |w, _| w.tabs().get(tab).unwrap().kind.clone());
     assert_eq!(kind, TabKind::Broken(ip("fixed.yml")));
 }
+
+#[gpui_kit::test]
+fn the_rename_field_marks_hidden_characters(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT), ("bad.yml", BROKEN)]);
+    let a = open_area_of(cx, col);
+    open_broken(cx, &a, "bad.yml").expect("a broken tab");
+    cx.update_window(a.win, |_, w, cx| w.click("broken-rename", cx))
+        .unwrap();
+    frame(cx, a.win);
+    assert_focused_marks_hidden_as(cx, a.win, "broken-rename-field", "broken-rename-field");
+}

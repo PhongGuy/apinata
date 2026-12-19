@@ -376,6 +376,7 @@ mod header_complete;
 mod header_hints;
 mod hidden_chars_display;
 mod hidden_chars_editors;
+mod hidden_chars_inputs;
 mod hidden_chars_labels;
 mod hidden_chars_notices;
 mod hidden_chars_panels;

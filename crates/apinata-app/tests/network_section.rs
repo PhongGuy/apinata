@@ -1139,3 +1139,16 @@ fn a_revealed_passphrase_is_masked_again_after_a_reload(cx: &mut TestAppContext)
     frame(cx, win);
     assert!(pass.read_with(cx, |i, _| i.presentation().is_masked()));
 }
+
+#[gpui_kit::test]
+fn the_proxy_fields_mark_hidden_characters_and_the_password_never_does(cx: &mut TestAppContext) {
+    let (win, _host) = section(
+        cx,
+        with_proxy(custom("http", "proxy.local", Some(("u", "")))),
+    );
+    for id in ["proxy-host", "proxy-username", "proxy-bypass"] {
+        assert_marks_hidden(cx, win, id);
+    }
+    assert_marks_hidden_as(cx, win, "proxy-port", "proxy-port-danger-ring");
+    assert_masked_shows_no_marks(cx, win, "proxy-password");
+}

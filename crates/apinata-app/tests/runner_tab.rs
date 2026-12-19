@@ -966,3 +966,17 @@ fn a_grpc_row_shows_its_status_time_counts_and_warning(cx: &mut TestAppContext) 
     assert_eq!(label(cx, &s, ("run-warning", ix)), None);
     assert_eq!(label(cx, &s, ("run-outcome", ix)).as_deref(), Some("OK"));
 }
+
+#[gpui_kit::test]
+fn the_run_options_mark_hidden_characters(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    s.ws.update(cx, |w, cx| w.open_runner(&s.root, ItemPath::root(), cx))
+        .unwrap();
+    frame(cx, s.win);
+    // The number fields beside them drop every character that is not a digit as it is typed.
+    for id in ["run-tags", "run-exclude-tags"] {
+        assert_marks_hidden(cx, s.win, id);
+    }
+}

@@ -439,3 +439,19 @@ fn closing_a_sign_in_that_send_opened_focuses_the_send_slot(cx: &mut TestAppCont
     });
     assert_eq!(slot.unwrap(), (Some(true), Some(false)));
 }
+
+#[gpui_kit::test]
+fn the_pasted_address_marks_hidden_characters(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = provider(cx);
+    let col = collection(
+        &server.uri(),
+        "    callbackUrl: https://app.example.test/cb\n",
+    );
+    let s = started(cx, &col);
+    let _opened = opener(cx, false);
+    let _model = start_send(cx, &s);
+    wait_real(cx, |cx| showing(cx).is_some());
+    frame(cx, s.win);
+    assert_marks_hidden(cx, s.win, "oauth2-signin-paste");
+}
