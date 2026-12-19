@@ -1045,6 +1045,7 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --lib git::run::",
             "cargo test -p apinata-core --locked --test integration git_commit::windows_stop::",
             "cargo test -p apinata-core --locked --lib script::fs_scope::",
+            "cargo test -p apinata-core --locked --lib script::engine::tests::a_thread_too_small_for_the_engine_gets_a_segment",
             "cargo test -p apinata-core --locked --test integration script_fs::",
             "cargo test -p apinata-core --locked --test integration script_fs_rules::",
             "cargo test -p apinata-core --locked --test integration script_trust::",
