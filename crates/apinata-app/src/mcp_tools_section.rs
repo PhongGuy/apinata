@@ -157,9 +157,9 @@ impl McpToolsSection {
                     .min_h_0()
                     .child(editor)
             })
-            .children(match keyed {
-                true => self.hidden.note("mcp-args-hidden", cx),
-                false => self.schema_hidden.note("mcp-schema-hidden", cx),
+            .child(match keyed {
+                true => self.hidden.reserved("mcp-args-hidden", cx),
+                false => self.schema_hidden.reserved("mcp-schema-hidden", cx),
             })
     }
 }

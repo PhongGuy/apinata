@@ -1981,15 +1981,30 @@ included; a masked value shows no badge. The code editors
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
 curl box and a response body, and the read-only views of generated code, a file
 that could not be loaded, an MCP result and an MCP tool's input schema) draw the
-name right after the character and keep the text after it in its own order. A
+name right after the character, inside a red outline around both, and keep the
+text after it in its own order. A
 response body too large for the editor is shown as plain rows, which draw each
 such character as a replacement character (`U+FFFD`) instead, as the console,
-the compare and changes dialogs and the History palette do. A line under the editor counts the hidden characters, and
-its Show next button selects each in turn, so Delete removes it where the text can be edited. The marks are
-only drawn: the text, a copy, undo and the saved file keep the exact characters.
-A joiner inside an emoji or a script's spelling is left alone. An editor marks at
-most 256 characters and none on a line of 2048 bytes or more; the line under the
-editor still counts those and says how many are not marked.
+the compare and changes dialogs and the History palette do. A note counts the
+hidden characters, and its Show next button selects each in turn, so Delete
+removes it where the text can be edited. The note comes and goes without moving
+the editor you type in, except in a script pane too narrow to hold it beside the
+snippet buttons, where it takes one row of its own. It sits in the editor's own
+toolbar where there is one
+(request body, scripts, GraphQL, a WebSocket message, a table's bulk editor and
+the response body's corner controls), and in a row kept free under the editor
+where there is none (Socket.IO and gRPC messages, Socket.IO auth, MCP tool
+arguments and schema, docs and the Import curl box). Where there is no room for the whole note its end is cut short, and
+pointing at it shows all of it. A read-only view (generated
+code, a file that could not be loaded, an MCP result) shows it as a line of its
+own only when there is something to count. The marks
+are only drawn: the text, a copy, undo and the saved file keep the exact
+characters. A joiner inside an emoji or a script's spelling is left alone. An
+editor names at most 256 characters, direction-changing ones first. On a line of
+2048 bytes or more a character gets a thin red bar and no name, and the text
+after a direction-changing one may then show out of order. The note still counts
+every character, says how many are not marked, and says so when such a line may
+show out of order.
 
 Such a character can also arrive where no editor shows it: through a variable, a
 `.env` file, a secret or a script. So a send of an HTTP or GraphQL request checks

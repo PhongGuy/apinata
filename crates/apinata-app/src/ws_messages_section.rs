@@ -515,6 +515,7 @@ impl Render for WsMessagesSection {
                 "ws-message-type-row",
                 "Type",
                 h_flex()
+                    .w_full()
                     .gap(SPACE_2)
                     .child(
                         div()
@@ -526,6 +527,9 @@ impl Render for WsMessagesSection {
                         "ws-message-vim-mode",
                         &self.keys,
                         cx,
+                    ))
+                    .child(crate::hidden_inlays::chip_slot(
+                        self.hidden.chip("ws-message-hidden", cx),
                     )),
             ))
             // The error row shares the editor's floor, as the body's does, so the editor
@@ -547,7 +551,6 @@ impl Render for WsMessagesSection {
                                 &self.data,
                             )),
                     )
-                    .children(self.hidden.note("ws-message-hidden", cx))
                     .children(self.beautify_error.clone().map(|message| {
                         div()
                             .id("ws-message-beautify-error")

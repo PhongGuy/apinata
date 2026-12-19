@@ -4012,9 +4012,9 @@ impl Render for BodyView {
         let mut actions = h_flex()
             .id("body-actions")
             .test_support()
-            .absolute()
-            .top(style::SPACE_1)
-            .right(style::SCROLLBAR_GUTTER)
+            .min_w_0()
+            .max_w_full()
+            .justify_end()
             .items_center()
             .gap(style::SPACE_1)
             .p(style::SPACE_1)
@@ -4024,6 +4024,12 @@ impl Render for BodyView {
             .bg(cx.theme().background)
             .shadow_sm()
             .occlude()
+            // The hidden character note leads the overlay, so its coming moves no button.
+            .children(
+                (self.shown == Shown::Editor && self.preview_markdown().is_none())
+                    .then(|| self.hidden.chip("body-editor-hidden", cx))
+                    .flatten(),
+            )
             .children(self.format_menu(cx));
         let size = Rc::clone(&self.actions_size);
         actions = actions.child(
@@ -4209,6 +4215,18 @@ impl Render for BodyView {
         let actions = (self.shown != Shown::Empty
             && self.kind.is_some_and(|k| k != BodyKind::Empty))
         .then_some(actions);
+        // The strip the overlay sits in is the room left of the scrollbar: an overlay too
+        // wide for it shortens its note, and past that its buttons run off to the left,
+        // never over the scrollbar.
+        let actions = actions.map(|actions| {
+            h_flex()
+                .absolute()
+                .top(style::SPACE_1)
+                .left_0()
+                .right(style::SCROLLBAR_GUTTER)
+                .justify_end()
+                .child(actions)
+        });
         if actions.is_none() {
             self.actions_size.set(None);
         }
@@ -4504,7 +4522,6 @@ impl Render for BodyView {
                         .size_full()
                 })
                 .into_any_element(),
-            // The hidden character note sits under the editor and takes only its own height.
             Shown::Editor => v_flex()
                 .flex_1()
                 .min_h_0()
@@ -4586,7 +4603,6 @@ impl Render for BodyView {
                                 .map(|top| self.value_button(top, window.rem_size(), cx)),
                         ),
                 )
-                .children(self.hidden.note("body-editor-hidden", cx))
                 .into_any_element(),
             Shown::Lines(_) => self.rows_list(true, window, cx),
         };

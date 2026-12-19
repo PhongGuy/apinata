@@ -169,3 +169,142 @@ fn a_hint_after_an_override_cuts_the_row_and_leaves_the_buffer(cx: &mut TestAppC
     dispatch(cx, win, Undo);
     assert_eq!(value(cx, &editor), TEXT);
 }
+
+// A script as its editor holds it: an override inside a string, and a line that throws.
+const SCRIPT: &str = "let a = '\u{202e}bc';\nthrow new Error('stop');";
+const CLUSTER: std::ops::Range<usize> = 9..12;
+
+fn script_editor(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<EditorState>) {
+    use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
+    use gpui_kit::component::input::Position;
+    support::init(cx);
+    let (win, host) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                cx.new(|cx| {
+                    let editor = cx.new(|cx| {
+                        EditorState::new(w, cx)
+                            .language("javascript")
+                            .soft_wrap(false)
+                    });
+                    editor.update(cx, |s, cx| {
+                        s.lsp_mut().inlay_hint_provider = Some(Rc::new(EndHints));
+                        s.set_value(SCRIPT, w, cx);
+                        let text = s.text().clone();
+                        let range = Position::new(1, 0)..Position::new(1, 23);
+                        let error = Diagnostic::new(range, "Error: stop".to_string())
+                            .with_severity(DiagnosticSeverity::Error);
+                        let set = s.diagnostics_mut().expect("a code editor has diagnostics");
+                        set.reset(&text);
+                        set.extend([error]);
+                    });
+                    Host { editor }
+                })
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let editor = host.read_with(cx, |h, _| h.editor.clone());
+    cx.update_window(win, |_, w, cx| {
+        let handle = editor.read(cx).focus_handle(cx);
+        w.focus(&handle, cx);
+    })
+    .unwrap();
+    frame(cx, win);
+    cx.executor().advance_clock(HINT_DELAY * 2);
+    frame(cx, win);
+    frame(cx, win);
+    (win, editor)
+}
+
+// Everything a frame around the cluster must leave alone, read in one go.
+#[derive(Debug, PartialEq)]
+struct Untouched {
+    value: String,
+    selection: std::ops::Range<usize>,
+    errors: usize,
+    // Where the row's characters and the second line start, so a moved glyph shows.
+    places: Vec<Option<Bounds<Pixels>>>,
+}
+
+fn untouched(cx: &mut TestAppContext, editor: &Entity<EditorState>) -> Untouched {
+    editor.read_with(cx, |s, _| Untouched {
+        value: s.value().to_string(),
+        selection: s.selected_range(),
+        errors: s.diagnostics().map_or(0, |d| d.len()),
+        places: [0..1, 8..9, 9..12, 12..13, 14..15, 17..22]
+            .iter()
+            .map(|r| s.range_to_bounds(r))
+            .collect(),
+    })
+}
+
+#[gpui_kit::test]
+fn a_frame_and_fill_over_the_cluster_enclose_its_hint_and_change_nothing(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
+    let (win, editor) = script_editor(cx);
+    editor.update(cx, |s, cx| s.set_selected_range(3..5, cx));
+    frame(cx, win);
+    let before = untouched(cx, &editor);
+    assert_eq!(before.errors, 1, "the script error is underlined");
+
+    let red = gpui_kit::hsla(0., 1., 0.5, 1.);
+    let marks = cx
+        .update_window(win, |_, _, cx| {
+            editor.update(cx, |s, cx| {
+                s.create_range_decorations_collection(
+                    vec![
+                        RangeDecoration::new(CLUSTER)
+                            .with_style(RangeDecorationStyle::Fill)
+                            .with_color(red.opacity(0.12)),
+                        RangeDecoration::new(CLUSTER)
+                            .with_style(RangeDecorationStyle::Frame)
+                            .with_color(red),
+                    ],
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    frame(cx, win);
+    frame(cx, win);
+    assert_eq!(
+        untouched(cx, &editor),
+        before,
+        "text, selection, underline and layout"
+    );
+    assert_eq!(cx.read(|cx| marks.get_ranges(cx)), [CLUSTER, CLUSTER]);
+
+    // The frame's edges are the cluster's: the test font gives the character one cell, and
+    // the right edge is past the six-cell label after it.
+    let (cell, framed) = editor.read_with(cx, |s, _| {
+        let cell = s.range_to_bounds(&(0..1)).expect("laid out").size.width;
+        (cell, s.range_to_bounds(&CLUSTER).expect("laid out"))
+    });
+    assert!(cell > px(0.));
+    assert!(
+        (framed.size.width - cell * 7.).abs() < px(0.01),
+        "the character and its label: {framed:?}, cell {cell:?}"
+    );
+
+    cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("old".into())));
+    editor.update(cx, |s, cx| s.set_selected_range(0..SCRIPT.len(), cx));
+    dispatch(cx, win, Copy);
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some(SCRIPT));
+    dispatch(cx, win, Undo);
+    assert_eq!(
+        value(cx, &editor),
+        SCRIPT,
+        "a decoration is nothing to undo"
+    );
+
+    // Typing before the cluster moves the frame with it, and undo puts both back.
+    editor.update(cx, |s, cx| s.set_selected_range(0..0, cx));
+    cx.update_window(win, |_, w, cx| w.press("x", cx)).unwrap();
+    frame(cx, win);
+    assert_eq!(cx.read(|cx| marks.get_ranges(cx)), [10..13, 10..13]);
+    dispatch(cx, win, Undo);
+    assert_eq!(value(cx, &editor), SCRIPT);
+    assert_eq!(cx.read(|cx| marks.get_ranges(cx)), [CLUSTER, CLUSTER]);
+}
