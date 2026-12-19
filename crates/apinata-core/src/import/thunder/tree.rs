@@ -270,6 +270,20 @@ fn scripts(
 /// Where an entry sits: under the collection or under the folder at this index.
 type Parent = Option<usize>;
 
+/// A folder whose own settings are read and whose children are not yet, with the tests its
+/// children inherit.
+struct OpenFolder {
+    folder: ImportedFolder,
+    below: tests::Converted,
+}
+
+/// Adds the folder `open` to `items` with `below` as its items.
+fn close_folder(open: Box<OpenFolder>, below: Vec<ImportedItem>, items: &mut Vec<ImportedItem>) {
+    let mut folder = open.folder;
+    folder.items = below;
+    items.push(ImportedItem::Folder(folder));
+}
+
 /// The flat lists, indexed by parent, each entry taken once as the tree is built.
 struct Tree {
     folders: Vec<Option<(Folder, Vec<ImportNote>)>>,
@@ -460,7 +474,8 @@ impl Tree {
     }
 
     /// The folders, then the requests, placed under `parent`; `seq` counts only those
-    /// written. The recursion is bounded by `MAX_DEPTH`.
+    /// written. This and `folder` are the two frames a nesting level costs, so neither holds
+    /// an item by value. The recursion is bounded by `MAX_DEPTH`.
     fn children(
         &mut self,
         parent: Parent,
@@ -472,17 +487,22 @@ impl Tree {
         let (folders, requests) = self.children.remove(&parent).unwrap_or_default();
         let mut items = Vec::new();
         for i in folders {
-            let Some((f, notes)) = self.folders[i].take() else {
-                continue;
-            };
-            budget.entry()?;
-            let seq = items.len() as u64 + 1;
-            let name = name(f.name.as_ref());
-            trail.push(name.clone());
-            let built = self.folder(f, i, notes, seq, name, trail, inherited, unwritten, budget);
-            trail.pop();
-            items.push(ImportedItem::Folder(built?));
+            self.folder(i, &mut items, trail, inherited, unwritten, budget)?;
         }
+        self.add_requests(requests, &mut items, trail, inherited, unwritten, budget)?;
+        Ok(items)
+    }
+
+    /// Adds the requests of one level to `items`, in their sorted order.
+    fn add_requests(
+        &mut self,
+        requests: Vec<usize>,
+        items: &mut Vec<ImportedItem>,
+        trail: &mut Vec<String>,
+        inherited: &tests::Converted,
+        unwritten: &mut Vec<ImportNote>,
+        budget: &mut Budget,
+    ) -> Result<(), DocumentError> {
         for i in requests {
             let Some((value, notes)) = self.requests[i].take() else {
                 continue;
@@ -492,39 +512,63 @@ impl Tree {
                 items.push(ImportedItem::Request(r));
             }
         }
-        Ok(items)
+        Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Adds the folder `index` and everything below it to `items`, unless it was placed before.
     fn folder(
         &mut self,
-        f: Folder,
         index: usize,
-        mut notes: Vec<ImportNote>,
-        seq: u64,
-        name: String,
+        items: &mut Vec<ImportedItem>,
         trail: &mut Vec<String>,
         inherited: &tests::Converted,
         unwritten: &mut Vec<ImportNote>,
         budget: &mut Budget,
-    ) -> Result<ImportedFolder, DocumentError> {
+    ) -> Result<(), DocumentError> {
+        let seq = items.len() as u64 + 1;
+        let Some(open) = self.open_folder(index, seq, trail, inherited, budget)? else {
+            return Ok(());
+        };
+        let below = self.children(Some(index), trail, &open.below, unwritten, budget);
+        trail.pop();
+        close_folder(open, below?, items);
+        Ok(())
+    }
+
+    /// Reads the folder's own settings and pushes its name on `trail`; `None` when the folder
+    /// was placed before.
+    fn open_folder(
+        &mut self,
+        index: usize,
+        seq: u64,
+        trail: &mut Vec<String>,
+        inherited: &tests::Converted,
+        budget: &mut Budget,
+    ) -> Result<Option<Box<OpenFolder>>, DocumentError> {
+        let Some((f, mut notes)) = self.folders[index].take() else {
+            return Ok(None);
+        };
+        budget.entry()?;
+        let name = name(f.name.as_ref());
+        trail.push(name.clone());
         let mut scope = Scope::new(budget, trail);
         scope.rest(f.rest, String::new)?;
         let level = level(f.settings.unwrap_or_default(), &mut scope)?;
         notes.extend(scope.notes);
-        let below = inherited.and(&level.tests);
-        let items = self.children(Some(index), trail, &below, unwritten, budget)?;
-        Ok(ImportedFolder {
-            scripts: Default::default(),
-            name,
-            seq,
-            docs: level.docs,
-            auth: level.auth,
-            headers: level.headers,
-            vars: Vec::new(),
-            items,
-            notes,
-        })
+        Ok(Some(Box::new(OpenFolder {
+            below: inherited.and(&level.tests),
+            folder: ImportedFolder {
+                scripts: Default::default(),
+                name,
+                seq,
+                docs: level.docs,
+                auth: level.auth,
+                headers: level.headers,
+                vars: Vec::new(),
+                items: Vec::new(),
+                notes,
+            },
+        })))
     }
 
     /// A request, or `None` with an unwritten note when it is of another kind or its members

@@ -574,12 +574,43 @@ fn is_item_file(name: &str) -> bool {
     name.ends_with(".yml") && name != ROOT_FILE && name != FOLDER_FILE
 }
 
-/// Walk one directory under `ignore`'s root, skipping what it ignores. Only the root's read
-/// failure is fatal; deeper ones become load errors.
-fn walk(dir: &Path, ignore: &Ignore, errors: &mut Vec<FileError>) -> Result<Folder, OpenError> {
+/// A directory being read: its folder so far and the entries not yet looked at.
+struct OpenDir {
+    folder: Folder,
+    rel: String,
+    entries: Option<fs::ReadDir>,
+}
+
+/// Walk the directory tree under `ignore`'s root, skipping what it ignores. Only the root's
+/// read failure is fatal; deeper ones become load errors.
+fn walk(root: &Path, ignore: &Ignore, errors: &mut Vec<FileError>) -> Result<Folder, OpenError> {
+    // Directories nest as deep as the file system allows, so the walk keeps its own stack of
+    // open directories instead of recursing once per level.
+    let mut top = open_dir(root, ignore, errors)?;
+    let mut parents = Vec::new();
+    loop {
+        if let Some(sub) = next_sub_dir(&mut top, ignore, errors) {
+            parents.push(std::mem::replace(&mut top, open_dir(&sub, ignore, errors)?));
+            continue;
+        }
+        let mut folder = top.folder;
+        sort_lists(&mut folder);
+        let Some(parent) = parents.pop() else {
+            return Ok(folder);
+        };
+        top = parent;
+        top.folder.folders.push(folder);
+    }
+}
+
+/// Start on `dir`: its `folder.yml`, and its entries unless they are skipped or unreadable.
+fn open_dir(
+    dir: &Path,
+    ignore: &Ignore,
+    errors: &mut Vec<FileError>,
+) -> Result<OpenDir, OpenError> {
     let rel = ignore.rel(dir).unwrap_or_default();
     let is_root = rel.is_empty();
-    let dir_name = dir_name_of(dir);
     let mut file = None;
     let mut file_broken = false;
     if !is_root && !ignore.hides(&format!("{rel}/{FOLDER_FILE}")) {
@@ -594,10 +625,6 @@ fn walk(dir: &Path, ignore: &Ignore, errors: &mut Vec<FileError>) -> Result<Fold
             }
         }
     }
-
-    let mut folders = Vec::new();
-    let mut requests = Vec::new();
-    let mut opaque = Vec::new();
     // bruno-cli reads this directory's folder.yml, then loads nothing else inside it.
     let entries = match fs::read_dir(dir) {
         _ if ignore.skips_children_of(&rel) => None,
@@ -610,24 +637,45 @@ fn walk(dir: &Path, ignore: &Ignore, errors: &mut Vec<FileError>) -> Result<Fold
         }
         Err(e) => {
             errors.push(FileError::new(dir, e.to_string()));
-            return Ok(Folder {
-                path: dir.to_path_buf(),
-                dir_name,
-                is_root,
-                file,
-                file_broken,
-                folders,
-                requests,
-                opaque,
-                removed: false,
-            });
+            None
         }
     };
-    for entry in entries.into_iter().flatten() {
+    let folder = Folder {
+        path: dir.to_path_buf(),
+        dir_name: dir_name_of(dir),
+        is_root,
+        file,
+        file_broken,
+        folders: Vec::new(),
+        requests: Vec::new(),
+        opaque: Vec::new(),
+        removed: false,
+    };
+    Ok(OpenDir {
+        folder,
+        rel,
+        entries,
+    })
+}
+
+/// Read on through `open`'s entries, loading each item file into its folder, up to the next
+/// sub-directory to walk; `None` once the entries are spent.
+fn next_sub_dir(
+    open: &mut OpenDir,
+    ignore: &Ignore,
+    errors: &mut Vec<FileError>,
+) -> Option<PathBuf> {
+    let OpenDir {
+        folder,
+        rel,
+        entries,
+    } = open;
+    let is_root = folder.is_root;
+    for entry in entries.as_mut()? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                errors.push(FileError::new(dir, e.to_string()));
+                errors.push(FileError::new(&folder.path, e.to_string()));
                 continue;
             }
         };
@@ -648,37 +696,24 @@ fn walk(dir: &Path, ignore: &Ignore, errors: &mut Vec<FileError>) -> Result<Fold
         if meta.is_dir() {
             // The root's `environments` holds environments, not a folder; that is not an ignore.
             if !(is_root && file_name == ENVIRONMENTS_DIR) {
-                folders.push(walk(&path, ignore, errors)?);
+                return Some(path);
             }
         } else if meta.is_file()
             && is_item_file(&file_name)
             && !(is_root && file_name == WORKSPACE_FILE)
         {
             match RequestFile::load(&path) {
-                Ok(request) => requests.push(request),
+                Ok(request) => folder.requests.push(request),
                 // A rejected file stays a load error; one of another request type also joins
                 // the folder's items so it keeps its place in the ordering.
                 Err(e) => {
                     errors.push(e);
-                    opaque.extend(OpaqueItem::load(&path));
+                    folder.opaque.extend(OpaqueItem::load(&path));
                 }
             }
         }
     }
-
-    let mut folder = Folder {
-        path: dir.to_path_buf(),
-        dir_name,
-        is_root,
-        file,
-        file_broken,
-        folders,
-        requests,
-        opaque,
-        removed: false,
-    };
-    sort_lists(&mut folder);
-    Ok(folder)
+    None
 }
 
 /// Put one folder's three lists in display order; rerun after any change to them.

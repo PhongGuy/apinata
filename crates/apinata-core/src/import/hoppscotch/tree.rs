@@ -41,6 +41,8 @@ pub(super) fn root(value: Value, budget: &mut Budget) -> Result<ImportedCollecti
 }
 
 /// Folders first, then requests, each in input order; `seq` counts only the written ones.
+/// This and `folder` are the two frames a nesting level costs, so neither holds an item by
+/// value. The recursion is bounded by the loader's nesting limit.
 fn children(
     folders: Option<Vec<Value>>,
     requests: Option<Vec<Value>>,
@@ -50,15 +52,20 @@ fn children(
 ) -> Result<Vec<ImportedItem>, DocumentError> {
     let mut items = Vec::new();
     for (i, value) in folders.unwrap_or_default().into_iter().enumerate() {
-        let seq = items.len() as u64 + 1;
-        if !value.is_object() {
-            let at = format!("folders[{i}]");
-            let detail = "not a folder object; not imported";
-            unwritten.push(budget.member(trail, &at, NoteKind::Dropped, detail)?);
-        } else if let Some(f) = folder(value, seq, trail, unwritten, budget)? {
-            items.push(ImportedItem::Folder(f));
-        }
+        folder(i, value, &mut items, trail, unwritten, budget)?;
     }
+    add_requests(requests, &mut items, trail, unwritten, budget)?;
+    Ok(items)
+}
+
+/// Adds the requests of one level to `items`, in input order.
+fn add_requests(
+    requests: Option<Vec<Value>>,
+    items: &mut Vec<ImportedItem>,
+    trail: &mut Vec<String>,
+    unwritten: &mut Vec<ImportNote>,
+    budget: &mut Budget,
+) -> Result<(), DocumentError> {
     for (i, value) in requests.unwrap_or_default().into_iter().enumerate() {
         let seq = items.len() as u64 + 1;
         if !value.is_object() {
@@ -69,18 +76,58 @@ fn children(
             items.push(ImportedItem::Request(r));
         }
     }
-    Ok(items)
+    Ok(())
 }
 
-/// A folder, or `None` with an unwritten note when its members have the wrong types. The
-/// recursion is bounded by the loader's nesting limit.
+/// A folder whose own members are read and whose children are not yet.
+struct OpenFolder {
+    folder: ImportedFolder,
+    folders: Option<Vec<Value>>,
+    requests: Option<Vec<Value>>,
+}
+
+/// Adds the folder at `folders[i]` and everything below it to `items`, or leaves an unwritten
+/// note when it is not an object or its members have the wrong types.
 fn folder(
+    i: usize,
+    value: Value,
+    items: &mut Vec<ImportedItem>,
+    trail: &mut Vec<String>,
+    unwritten: &mut Vec<ImportNote>,
+    budget: &mut Budget,
+) -> Result<(), DocumentError> {
+    let seq = items.len() as u64 + 1;
+    let Some(mut open) = open_folder(i, value, seq, trail, unwritten, budget)? else {
+        return Ok(());
+    };
+    let below = children(
+        open.folders.take(),
+        open.requests.take(),
+        trail,
+        unwritten,
+        budget,
+    );
+    trail.pop();
+    close_folder(open, below?, items);
+    Ok(())
+}
+
+/// Reads a folder's own members and pushes its name on `trail`; `None` with an unwritten note
+/// when the folder cannot be read.
+fn open_folder(
+    i: usize,
     value: Value,
     seq: u64,
     trail: &mut Vec<String>,
     unwritten: &mut Vec<ImportNote>,
     budget: &mut Budget,
-) -> Result<Option<ImportedFolder>, DocumentError> {
+) -> Result<Option<Box<OpenFolder>>, DocumentError> {
+    if !value.is_object() {
+        let at = format!("folders[{i}]");
+        let detail = "not a folder object; not imported";
+        unwritten.push(budget.member(trail, &at, NoteKind::Dropped, detail)?);
+        return Ok(None);
+    }
     let own = raw_name(&value);
     let version = collection_version_note(value.get("v"));
     let mut c: Collection = match serde_json::from_value(value) {
@@ -94,9 +141,9 @@ fn folder(
     budget.entry()?;
     let (folders, requests, name) = (c.folders.take(), c.requests.take(), name(c.name.take()));
     trail.push(name.clone());
-    let folder = own_members(c, version, trail, budget).and_then(|(own, notes)| {
-        let items = children(folders, requests, trail, unwritten, budget)?;
-        Ok(ImportedFolder {
+    let (own, notes) = own_members(c, version, trail, budget)?;
+    Ok(Some(Box::new(OpenFolder {
+        folder: ImportedFolder {
             scripts: Default::default(),
             name,
             seq,
@@ -104,12 +151,19 @@ fn folder(
             auth: own.auth,
             headers: own.headers,
             vars: own.vars,
-            items,
+            items: Vec::new(),
             notes,
-        })
-    });
-    trail.pop();
-    folder.map(Some)
+        },
+        folders,
+        requests,
+    })))
+}
+
+/// Adds the folder `open` to `items` with `below` as its items.
+fn close_folder(open: Box<OpenFolder>, below: Vec<ImportedItem>, items: &mut Vec<ImportedItem>) {
+    let mut folder = open.folder;
+    folder.items = below;
+    items.push(ImportedItem::Folder(folder));
 }
 
 /// A collection's or folder's own members and notes, its version note first.
