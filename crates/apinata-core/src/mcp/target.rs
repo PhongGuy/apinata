@@ -12,7 +12,10 @@ use crate::error::ResolveError;
 use crate::interpolate::{interpolate_tracked, placeholders};
 use crate::mcp_edit::McpTransport;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{ResolvedRequest, SendAuth, prepare_unchecked, redact_url, resolve_prepared};
+use crate::resolve::{
+    ResolvedRequest, SendAuth, Warning, prepare_unchecked, redact_url, resolve_prepared,
+    session_warnings,
+};
 use crate::session_log::Redactor;
 use crate::ws::target::hidden_values;
 
@@ -71,6 +74,15 @@ impl McpTarget {
         match &self.endpoint {
             Endpoint::Http { request, .. } => Some(request),
             Endpoint::Stdio(_) => None,
+        }
+    }
+
+    /// What the resolved endpoint request does not honour or should be looked at, as an HTTP
+    /// send reports it; never that scripts did not run. Empty for stdio.
+    pub fn warnings(&self) -> Vec<Warning> {
+        match &self.endpoint {
+            Endpoint::Http { request, .. } => session_warnings(request, &self.hidden_values()),
+            Endpoint::Stdio(_) => Vec::new(),
         }
     }
 

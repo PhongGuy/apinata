@@ -9,7 +9,9 @@ use url::Url;
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{ResolvedRequest, expand_text, prepare_unchecked, resolve_prepared};
+use crate::resolve::{
+    ResolvedRequest, Warning, expand_text, prepare_unchecked, resolve_prepared, session_warnings,
+};
 use crate::ws::target::{hidden_values, ws_shown};
 
 /// The handshake timeout when neither the item nor the context names one.
@@ -85,6 +87,12 @@ impl SioTarget {
         let mut hidden = hidden_values(&self.request);
         hidden.extend(self.extra_hidden.iter().cloned());
         hidden
+    }
+
+    /// What the resolved handshake request does not honour or should be looked at, as an
+    /// HTTP send reports it; never that scripts did not run, which the session kind decides.
+    pub fn warnings(&self) -> Vec<Warning> {
+        session_warnings(&self.request, &self.hidden_values())
     }
 
     /// The item this target was resolved from.

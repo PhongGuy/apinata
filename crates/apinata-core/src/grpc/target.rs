@@ -13,8 +13,8 @@ use crate::grpc_edit::GrpcMethodType;
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
-    AuthPlacement, PreparedRequest, ResolvedRequest, expand_text, prepare_unchecked,
-    resolve_prepared,
+    AuthPlacement, PreparedRequest, ResolvedRequest, Warning, expand_text, prepare_unchecked,
+    resolve_prepared, session_warnings,
 };
 use crate::secret_names::MIN_CHARS;
 use crate::session_log::Redactor;
@@ -116,6 +116,12 @@ impl GrpcTarget {
             .collect();
         hidden.extend(unpadded);
         hidden
+    }
+
+    /// What the resolved call's request does not honour or should be looked at, as an
+    /// HTTP send reports it; never that scripts did not run, which the session kind decides.
+    pub fn warnings(&self) -> Vec<Warning> {
+        session_warnings(&self.request, &self.hidden_values())
     }
 
     /// Joins `values` (what scripts read) to the values the call hides, and shows the URL
