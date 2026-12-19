@@ -1667,7 +1667,8 @@ pub async fn run(
             row = ctx.for_iteration(None, 0, rows);
             row
         };
-        walk.pass(
+        // Boxed, so whoever holds or spawns a run carries a pointer and not the whole walk.
+        Box::pin(walk.pass(
             &plan,
             &names,
             &ctx,
@@ -1676,7 +1677,7 @@ pub async fn run(
             &opts,
             &cancel,
             &mut *on_event,
-        )
+        ))
         .await;
     } else {
         // A bail, a cancel or a script stop in one iteration ends every later one too, yet each
@@ -1694,7 +1695,7 @@ pub async fn run(
                 total: rows,
             });
             let ctx = ctx.for_iteration(opts.iterations.as_ref(), iteration, rows);
-            walk.pass(
+            Box::pin(walk.pass(
                 &plan,
                 &names,
                 &ctx,
@@ -1703,7 +1704,7 @@ pub async fn run(
                 &opts,
                 &cancel,
                 &mut *on_event,
-            )
+            ))
             .await;
         }
     }
@@ -1847,7 +1848,7 @@ impl Walk {
                     ))
                     .await
                 } else if opts.stream.is_some() {
-                    send_streaming_one(
+                    Box::pin(send_streaming_one(
                         index,
                         path.clone(),
                         request,
@@ -1856,10 +1857,10 @@ impl Walk {
                         opts,
                         cancel,
                         on_event,
-                    )
+                    ))
                     .await
                 } else {
-                    send_retrying_one(
+                    Box::pin(send_retrying_one(
                         index,
                         path.clone(),
                         request,
@@ -1868,7 +1869,7 @@ impl Walk {
                         opts,
                         cancel,
                         on_event,
-                    )
+                    ))
                     .await
                 };
                 self.stop = stop_after(&result, opts);

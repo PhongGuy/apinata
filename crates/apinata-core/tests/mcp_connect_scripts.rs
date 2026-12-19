@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Collection, ContextOptions, ExecError, ExecOptions, LaunchConsent, McpPlan,
-    McpTarget, PlanOptions, RequestResult, ResultsReport, RunError, RunOptions, RunReport,
-    RuntimeVars, ScriptPhase, VarContext, prepare_mcp, run,
+    AuthorizeOptions, CancelHandle, Collection, ContextOptions, ExecError, ExecOptions,
+    LaunchConsent, McpPlan, McpTarget, PlanOptions, RequestResult, ResultsReport, RunError,
+    RunOptions, RunReport, RuntimeVars, ScriptPhase, VarContext, prepare_mcp, run,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -439,4 +439,80 @@ async fn a_send_before_connect_refused_is_reported_on_the_first_row() {
         "{refusals:?}"
     );
     assert!(report.results[1].script_refusals().is_empty());
+}
+
+/// Half a default thread's stack, and a Windows main thread's: a future that grows on the
+/// fetch-then-connect path overflows here long before it can on a real thread.
+const SMALL_STACK: usize = 1024 * 1024;
+
+/// Runs the whole fetch-then-connect item on a thread with [`SMALL_STACK`] and its own runtime.
+#[test]
+#[ignore = "run by the parent test, so an overflow ends only the child process"]
+fn child_fetches_the_token_and_connects_on_a_small_stack() {
+    let small = std::thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async {
+                let provider = MockServer::start().await;
+                let body = json!({"access_token": TOKEN, "token_type": "Bearer"});
+                Mock::given(method("POST"))
+                    .and(path("/token"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&provider)
+                    .await;
+                run_whoami(&oauth_root(&format!("{}/token", provider.uri()))).await
+            })
+        })
+        .expect("spawns");
+    let report = small.join().expect("joins");
+    assert_eq!(rows(&report), ["m#0:Passed", "m#1:Passed"]);
+}
+
+#[test]
+fn the_token_fetch_and_connect_fit_a_small_stack() {
+    let out = std::process::Command::new(std::env::current_exe().expect("exe"))
+        .args([
+            "mcp_connect_scripts::child_fetches_the_token_and_connects_on_a_small_stack",
+            "--exact",
+            "--ignored",
+        ])
+        .output()
+        .expect("child");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A run and a token fetch stay small enough to hold by value, since every future that awaits
+/// one inline carries its size, and an unoptimised build spends several times that in stack.
+#[test]
+fn the_run_and_token_fetch_futures_stay_small() {
+    let m = mcp_yaml("m", 1, &http_block("http://127.0.0.1:9/mcp"), &[SUM], "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("m.yml", &m)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let exec = Arc::new(mcp_exec());
+    let (how, cancel) = (AuthorizeOptions::new(), CancelHandle::new());
+    let fetch =
+        std::mem::size_of_val(&exec.prepare_auth(request(&c, "m.yml"), &ctx, &how, &cancel));
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let plan = c.plan_with(dir.path(), &plan).expect("plans");
+    let whole = run(
+        plan,
+        ctx,
+        Arc::clone(&exec),
+        RunOptions::new(),
+        CancelHandle::new(),
+        Box::new(|_| {}),
+    );
+    let whole = std::mem::size_of_val(&whole);
+    let limit = 16 * 1024;
+    assert!(fetch < limit && whole < limit, "fetch {fetch}, run {whole}");
 }

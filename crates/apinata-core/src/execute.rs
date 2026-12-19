@@ -1296,8 +1296,9 @@ impl Executor {
         let started = Instant::now();
         // Dropping the exchange aborts the hop in flight and ends its borrows of `buf` and `pac`,
         // so the hops and PAC warnings before a cancel stay readable; the jar holds their cookies.
+        // Boxed, so the exchange's state is not carried inline by every future that sends.
         let result = cancel
-            .run(self.exchange(
+            .run(Box::pin(self.exchange(
                 req,
                 &mut buf,
                 &mut pac,
@@ -1305,7 +1306,7 @@ impl Executor {
                 preloaded.as_ref(),
                 tag.upgrade.as_deref(),
                 tag.grpc.as_deref(),
-            ))
+            )))
             .await
             .unwrap_or(Err(ExecError::Cancelled));
         let waited = started.elapsed();
