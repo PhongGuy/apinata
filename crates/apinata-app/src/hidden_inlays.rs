@@ -15,8 +15,8 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{Rope, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Hsla, Result, SharedString, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div,
+    AnyElement, App, Context, Div, Entity, Hsla, Pixels, Result, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Position};
 
@@ -25,6 +25,9 @@ use crate::ui::SolidRing as _;
 /// The most hints one document carries, and the most bars; past it the note still counts
 /// every character.
 pub const MAX_INLAYS: usize = 256;
+
+/// The height of the note as a row, so a reserved row and a shown note match.
+pub const NOTE_HEIGHT: Pixels = px(24.);
 
 /// A line longer than this many bytes gets no hint, only a bar at each hidden character,
 /// which is still counted: a hint makes the kit measure the whole line's wrapping the slow
@@ -51,8 +54,8 @@ pub struct Mark {
 pub struct Found {
     /// The hints to draw, in text order; at most [`MAX_INLAYS`].
     pub marks: Vec<Mark>,
-    /// The clusters on lines past [`LONG_LINE`], which get a bar and no hint, in text order;
-    /// at most [`MAX_INLAYS`].
+    /// The characters on lines past [`LONG_LINE`], which get a bar each and no hint, in text
+    /// order; at most [`MAX_INLAYS`].
     pub bars: Vec<Range<usize>>,
     /// Every stand-alone hidden character, marked or not.
     pub count: usize,
@@ -101,20 +104,20 @@ pub fn scan(text: &str) -> Found {
                 let mut bidi = is_direction_control(first.c);
                 found.count += 1;
                 found.first.get_or_insert((first.c, line_no + 1));
+                if long {
+                    bar(&mut found.bars, &mut spare_bars, start, &first);
+                }
                 while let Some(more) = hidden.next_if(|more| more.cluster == first.cluster) {
                     bidi |= is_direction_control(more.c);
                     found.count += 1;
-                }
-                let HiddenChar { c, cluster, .. } = first;
-                if long {
-                    if room(&mut found.bars, &mut spare_bars, bidi) {
-                        if !bidi {
-                            spare_bars.push(found.bars.len());
-                        }
-                        found.bars.push(start + cluster.start..start + cluster.end);
+                    if long {
+                        bar(&mut found.bars, &mut spare_bars, start, &more);
                     }
+                }
+                if long {
                     continue;
                 }
+                let HiddenChar { c, cluster, .. } = first;
                 if !room(&mut found.marks, &mut spare, bidi) {
                     continue;
                 }
@@ -135,6 +138,19 @@ pub fn scan(text: &str) -> Found {
         start += line.len() + 1;
     }
     found
+}
+
+// Gives one hidden character of a long line, which starts at byte `start`, its bar.
+fn bar(bars: &mut Vec<Range<usize>>, spare: &mut Vec<usize>, start: usize, hidden: &HiddenChar) {
+    let bidi = is_direction_control(hidden.c);
+    if !room(bars, spare, bidi) {
+        return;
+    }
+    if !bidi {
+        spare.push(bars.len());
+    }
+    let at = start + hidden.at;
+    bars.push(at..at + hidden.c.len_utf8());
 }
 
 // Whether one more mark fits. At the cap a direction control frees the newest spare mark,
@@ -253,14 +269,19 @@ impl Watched {
         &self.scan
     }
 
-    /// The [`hidden_note`] of this editor, for the slot right under one sized to its text.
+    /// The [`hidden_note`] of this editor, for the slot right under a read-only view.
     pub fn note(&self, id: impl Into<SharedString>, cx: &App) -> Option<AnyElement> {
         hidden_note(id, &self.scan, cx)
     }
 
-    /// The [`hidden_overlay`] of this editor, for the end of its `relative` wrapper.
-    pub fn overlay(&self, id: impl Into<SharedString>, cx: &App) -> Option<AnyElement> {
-        hidden_overlay(id, &self.scan, cx)
+    /// The [`hidden_chip`] of this editor, for its toolbar.
+    pub fn chip(&self, id: impl Into<SharedString>, cx: &App) -> Option<AnyElement> {
+        hidden_chip(id, &self.scan, cx)
+    }
+
+    /// The [`hidden_reserved`] row of this editor, for the slot right under it.
+    pub fn reserved(&self, id: impl Into<SharedString>, cx: &App) -> AnyElement {
+        hidden_reserved(id, &self.scan, cx)
     }
 }
 
@@ -278,7 +299,7 @@ impl HiddenScan {
 
     // Draws a danger-toned fill and outline over each marked cluster. The outline's right
     // edge is past the hint, so the label reads as part of the mark, like a token in a cell.
-    // A cluster without a hint, on a long line, gets the outline alone: around a character
+    // A character without a hint, on a long line, gets the outline alone: around a character
     // of no width that is a thin bar.
     fn frame(&mut self, found: &Found, cx: &mut App) {
         let danger = cx.theme().danger;
@@ -359,53 +380,52 @@ impl HiddenScan {
 
 /// The line under a code editor that says how many hidden characters it holds, with a
 /// button that steps through them; `None` when there is none, so it takes no room. It suits
-/// an editor sized to its text, which cannot scroll its last line clear of an overlay.
+/// a read-only view, whose count changes only when a document loads.
 pub fn hidden_note(
     id: impl Into<SharedString>,
     scan: &Entity<HiddenScan>,
     cx: &App,
 ) -> Option<AnyElement> {
-    note(h_flex().w_full().flex_none(), id.into(), scan, cx)
+    let row = h_flex().w_full().h(NOTE_HEIGHT).flex_none();
+    note(row, id.into(), scan, cx)
 }
 
-/// The same note as a pill floating over the editor's bottom-right corner, clear of both
-/// scrollbars, so nothing moves when it comes or goes. It goes last in the editor's
-/// `relative` wrapper: drawn over the text, and next after the editor in Tab order.
-pub fn hidden_overlay(
+/// The same note sized to its words, for the toolbar of an editor that has one.
+pub fn hidden_chip(
     id: impl Into<SharedString>,
     scan: &Entity<HiddenScan>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let pill = h_flex()
-        .max_w_full()
-        .px(crate::style::SPACE_2)
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().popover)
-        // A press on the pill must not place the editor's caret under it; the wheel still
-        // scrolls the text out from under it.
-        .block_mouse_except_scroll();
-    let pill = note(pill, id.into(), scan, cx)?;
-    // The wrapper takes no pointer: it holds the pill a gap in from the scrollbars, and its
-    // width lets a long note wrap in a narrow editor.
-    let gutter = crate::style::SCROLLBAR_GUTTER;
-    Some(
-        h_flex()
-            .absolute()
-            .left_0()
-            .bottom(gutter)
-            .right(gutter)
-            .pl(crate::style::SPACE_2)
-            .pb(crate::style::SPACE_2)
-            .pr(crate::style::SPACE_2)
-            .justify_end()
-            .child(pill)
-            .into_any_element(),
-    )
+    note(h_flex().flex_none(), id.into(), scan, cx)
 }
 
-// The note's words and its "Show next" button in `row`, which is the plain line or the pill.
+/// A row of [`NOTE_HEIGHT`] that is always there and holds the note only while there is
+/// one, so an editor typed into, with no toolbar, never moves when the note comes or goes.
+pub fn hidden_reserved(
+    id: impl Into<SharedString>,
+    scan: &Entity<HiddenScan>,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .w_full()
+        .h(NOTE_HEIGHT)
+        .flex_none()
+        .children(hidden_note(id, scan, cx))
+        .into_any_element()
+}
+
+/// Where a toolbar row holds its chip: the room the row's own controls leave at its end.
+/// A chip wider than that room is cut from its start, so it never pushes a control away.
+pub fn chip_slot(chip: AnyElement) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .justify_end()
+        .child(chip)
+}
+
+// The note's words and its "Show next" button in `row`, which is the line or the chip.
 fn note(row: Div, id: SharedString, scan: &Entity<HiddenScan>, cx: &App) -> Option<AnyElement> {
     let state = scan.read(cx);
     let (text, label) = (state.text()?, state.label()?);
@@ -418,7 +438,8 @@ fn note(row: Div, id: SharedString, scan: &Entity<HiddenScan>, cx: &App) -> Opti
             .items_center()
             .child(
                 div()
-                    .min_w_0()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_size(crate::style::TEXT_SMALL)
                     .text_color(cx.theme().warning)
                     .child(text),

@@ -1983,11 +1983,16 @@ name right after the character, inside a red outline around both, and keep the
 text after it in its own order. A
 response body too large for the editor is shown as plain rows, which draw each
 such character as a replacement character (`U+FFFD`) instead, as the console,
-the compare and changes dialogs and the History palette do. A small note over the
-editor's bottom-right corner counts the hidden characters, and its Show next
-button selects each in turn, so Delete removes it where the text can be edited. The note floats over the text, so nothing moves
-when it appears or goes; scroll past the end to read what is under it. Under an
-MCP result, which is as tall as its text, it is a line below instead. The marks
+the compare and changes dialogs and the History palette do. A note counts the
+hidden characters, and its Show next button selects each in turn, so Delete
+removes it where the text can be edited. The note comes and goes without moving
+the editor you type in: it sits in the editor's own toolbar where there is one
+(request body, scripts, GraphQL, a WebSocket message, a table's bulk editor and
+the response body's corner controls), and in a row kept free under the editor
+where there is none (Socket.IO and gRPC messages, Socket.IO auth, MCP tool
+arguments and schema, docs and the Import curl box). A read-only view (generated
+code, a file that could not be loaded, an MCP result) shows it as a line of its
+own only when there is something to count. The marks
 are only drawn: the text, a copy, undo and the saved file keep the exact
 characters. A joiner inside an emoji or a script's spelling is left alone. An
 editor names at most 256 characters, direction-changing ones first. On a line of

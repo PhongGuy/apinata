@@ -906,7 +906,18 @@ impl Render for ScriptSection {
                                     .children(
                                         snippets_for(e.phase, self.flavor)
                                             .map(|s| snippet_button(s, e.phase, this.clone(), cx)),
-                                    ),
+                                    )
+                                    // The note ends the buttons' last row, or wraps to its
+                                    // own as a button would, so it pushes none out of view.
+                                    .children((e.hidden.chip(format!("{}-hidden", e.id), cx)).map(
+                                        |chip| {
+                                            div()
+                                                .ml_auto()
+                                                .max_w_full()
+                                                .overflow_hidden()
+                                                .child(chip)
+                                        },
+                                    )),
                             )
                             .children(crate::editor_keys::mode_label(
                                 "script-vim-mode",
@@ -930,12 +941,10 @@ impl Render for ScriptSection {
                     .child(
                         crate::editor_keys::scope(div().id(e.id.clone()), &e.keys, cx)
                             .test_support()
-                            .relative()
                             .w_full()
                             .flex_1()
                             .min_h(style::SCRIPT_EDITOR_MIN_HEIGHT)
                             .child(ui::ringed_editor(Editor::new(&e.code).h_full(), &e.code))
-                            .children(e.hidden.overlay(format!("{}-hidden", e.id), cx))
                             // Accepting a completion lets Enter bubble on, and an unhandled
                             // Enter is then typed as a newline; stop it at the accepted word.
                             .on_action(|_: &Enter, _, cx| cx.stop_propagation()),

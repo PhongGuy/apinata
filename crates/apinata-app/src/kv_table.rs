@@ -1763,18 +1763,21 @@ impl Render for KvTable {
                         .justify_end()
                         .gap_2()
                         .items_center()
+                        .children(
+                            hidden
+                                .chip("kv-bulk-hidden", cx)
+                                .map(crate::hidden_inlays::chip_slot),
+                        )
                         .children(editor_keys::mode_label("kv-bulk-vim-mode", &keys, cx))
                         .children(self.bulk_toggle(cx)),
                 )
                 .child(
                     editor_keys::scope(div().id("kv-bulk-text"), &keys, cx)
                         .test_support()
-                        .relative()
                         .w_full()
                         .min_h(style::EDITOR_MIN_HEIGHT)
                         .h(style::EDITOR_HEIGHT)
-                        .child(ui::ringed_editor(Editor::new(&editor).h_full(), &editor))
-                        .children(hidden.overlay("kv-bulk-hidden", cx)),
+                        .child(ui::ringed_editor(Editor::new(&editor).h_full(), &editor)),
                 )
                 .children(error);
         }

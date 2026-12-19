@@ -515,6 +515,7 @@ impl Render for WsMessagesSection {
                 "ws-message-type-row",
                 "Type",
                 h_flex()
+                    .w_full()
                     .gap(SPACE_2)
                     .child(
                         div()
@@ -526,7 +527,12 @@ impl Render for WsMessagesSection {
                         "ws-message-vim-mode",
                         &self.keys,
                         cx,
-                    )),
+                    ))
+                    .children(
+                        self.hidden
+                            .chip("ws-message-hidden", cx)
+                            .map(crate::hidden_inlays::chip_slot),
+                    ),
             ))
             // The error row shares the editor's floor, as the body's does, so the editor
             // grows into the pane yet a short pane keeps the error in view.
@@ -539,15 +545,13 @@ impl Render for WsMessagesSection {
                     .child(
                         crate::editor_keys::scope(div().id("ws-message-data"), &self.keys, cx)
                             .test_support()
-                            .relative()
                             .w_full()
                             .flex_1()
                             .min_h_0()
                             .child(ui::ringed_editor(
                                 Editor::new(&self.data).h_full(),
                                 &self.data,
-                            ))
-                            .children(self.hidden.overlay("ws-message-hidden", cx)),
+                            )),
                     )
                     .children(self.beautify_error.clone().map(|message| {
                         div()

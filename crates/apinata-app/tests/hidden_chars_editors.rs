@@ -1,11 +1,13 @@
 //! Hidden and direction-changing characters in a code editor: each gets a hint named by its
-//! code point inside a frame, the note over the editor's corner counts them, and "Show next"
-//! steps through them.
+//! code point inside a frame, the note in the row kept under the editor counts them, and
+//! "Show next" steps through them.
 
 use crate::support;
 use crate::support::Opened as _;
 
-use apinata_app::hidden_inlays::{self, HiddenScan, LONG_LINE, MAX_INLAYS, hidden_overlay};
+use apinata_app::hidden_inlays::{
+    self, HiddenScan, LONG_LINE, MAX_INLAYS, NOTE_HEIGHT, hidden_chip, hidden_reserved,
+};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::v_flex;
 use gpui_kit::test::TestWindowExt as _;
@@ -21,7 +23,6 @@ use support::*;
 const RLO: &str = "a\u{202e}bc";
 
 struct Host {
-    height: Pixels,
     editor: Entity<EditorState>,
     scan: Entity<HiddenScan>,
     _sub: Subscription,
@@ -29,17 +30,24 @@ struct Host {
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().w(px(600.)).h(self.height).child(
-            div()
-                .id("code")
-                .test_support()
-                .relative()
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .child(Editor::new(&self.editor).h_full())
-                .children(hidden_overlay("note", &self.scan, cx)),
-        )
+        v_flex()
+            .w(px(600.))
+            .h(px(300.))
+            .child(
+                div()
+                    .id("code")
+                    .test_support()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(&self.editor).h_full()),
+            )
+            .child(
+                div()
+                    .id("row")
+                    .test_support()
+                    .child(hidden_reserved("note", &self.scan, cx)),
+            )
     }
 }
 
@@ -58,10 +66,6 @@ fn hinted(cx: &mut TestAppContext, win: AnyWindowHandle) {
 }
 
 fn opened(cx: &mut TestAppContext, text: &str, wrap: bool) -> Opened {
-    opened_tall(cx, text, wrap, px(300.))
-}
-
-fn opened_tall(cx: &mut TestAppContext, text: &str, wrap: bool, height: Pixels) -> Opened {
     support::init(cx);
     let text = text.to_owned();
     let (win, host) = cx
@@ -73,7 +77,6 @@ fn opened_tall(cx: &mut TestAppContext, text: &str, wrap: bool, height: Pixels) 
                     editor.update(cx, |s, cx| s.set_value(text, w, cx));
                     let sub = cx.observe(&scan, |_, _, cx| cx.notify());
                     Host {
-                        height,
                         editor,
                         scan,
                         _sub: sub,
@@ -339,48 +342,66 @@ fn show_next_brings_a_character_far_down_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_note_floats_over_the_editors_corner_and_moves_nothing(cx: &mut TestAppContext) {
+fn the_reserved_row_keeps_the_editor_still_as_the_note_comes_and_goes(cx: &mut TestAppContext) {
     let o = opened(cx, "abc", false);
-    let before = bounds(cx, o.win, "code");
+    let (code, row) = (bounds(cx, o.win, "code"), bounds(cx, o.win, "row"));
+    assert_eq!(row.size.height, NOTE_HEIGHT, "kept while there is no note");
+    assert!(!shown(cx, o.win, "note"));
     cx.update_window(o.win, |_, w, cx| w.input("\u{202e}", cx))
         .unwrap();
     hinted(cx, o.win);
     assert!(shown(cx, o.win, "note"));
-    assert_eq!(
-        bounds(cx, o.win, "code"),
-        before,
-        "the editor keeps its room"
-    );
+    assert_eq!(bounds(cx, o.win, "code"), code, "the editor keeps its room");
+    assert_eq!(bounds(cx, o.win, "row"), row);
     let note = bounds(cx, o.win, "note");
-    let gutter = apinata_app::style::SCROLLBAR_GUTTER;
-    assert!(note.size.height > px(0.) && note.size.width > px(0.));
+    assert_eq!(note.size.height, NOTE_HEIGHT);
     assert!(
-        note.left() >= before.left() && note.top() >= before.top(),
-        "{note:?} in {before:?}"
-    );
-    assert!(
-        note.right() <= before.right() - gutter && note.bottom() <= before.bottom() - gutter,
-        "clear of both scrollbars: {note:?} in {before:?}"
+        note.top() >= code.bottom(),
+        "under the editor: {note:?} {code:?}"
     );
     cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
         .unwrap();
     hinted(cx, o.win);
     assert!(!shown(cx, o.win, "note"));
-    assert_eq!(bounds(cx, o.win, "code"), before);
+    assert_eq!(bounds(cx, o.win, "code"), code);
 }
 
+// The chip is the same note sized to its words, for a toolbar.
 #[gpui_kit::test]
-fn the_note_stays_inside_a_short_editor(cx: &mut TestAppContext) {
-    let o = opened_tall(cx, RLO, false, px(120.));
-    let (code, note) = (bounds(cx, o.win, "code"), bounds(cx, o.win, "note"));
-    assert!(
-        note.top() >= code.top() && note.bottom() <= code.bottom(),
-        "{note:?} in {code:?}"
+fn the_chip_is_the_note_with_its_ids_and_no_wider_than_its_words(cx: &mut TestAppContext) {
+    struct Bar(Entity<HiddenScan>);
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(600.))
+                .flex()
+                .children(hidden_chip("chip", &self.0, cx))
+        }
+    }
+    let o = opened(cx, RLO, false);
+    let scan = o.scan.clone();
+    let (win, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
+                cx.new(|_| Bar(scan))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    frame(cx, win);
+    let (chip, label) = cx
+        .update_window(win, |_, w, _| {
+            let chip = w.find("chip");
+            (chip.bounds(), chip.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert!(chip.size.width < px(300.), "sized to its words: {chip:?}");
+    assert!(chip.size.height <= NOTE_HEIGHT, "{chip:?}");
+    assert_eq!(
+        label.as_deref(),
+        Some("1 hidden character. First: U+202E on line 1")
     );
-    assert!(
-        note.top() - code.top() >= px(40.),
-        "the first two rows stay clear: {note:?} in {code:?}"
-    );
+    assert!(shown(cx, win, "chip-next"));
 }
 
 #[gpui_kit::test]
@@ -397,36 +418,6 @@ fn show_next_is_the_tab_stop_after_the_editor_and_enter_presses_it(cx: &mut Test
         .unwrap();
     frame(cx, o.win);
     assert_eq!(selection(cx, &o), 1..4);
-}
-
-#[gpui_kit::test]
-fn a_click_on_the_note_does_not_reach_the_editor(cx: &mut TestAppContext) {
-    let o = opened(cx, RLO, false);
-    o.editor.update(cx, |s, cx| s.set_selected_range(0..1, cx));
-    frame(cx, o.win);
-    cx.update_window(o.win, |_, w, cx| {
-        w.click_at("note", gpui_kit::point(px(6.), px(6.)), cx)
-    })
-    .unwrap();
-    frame(cx, o.win);
-    assert_eq!(selection(cx, &o), 0..1);
-}
-
-#[gpui_kit::test]
-fn the_wheel_over_the_note_still_scrolls_the_editor(cx: &mut TestAppContext) {
-    let text = format!("a\u{202e}b\n{}", "line\n".repeat(500));
-    let o = opened(cx, &text, false);
-    let top = |cx: &mut TestAppContext| {
-        (o.editor).read_with(cx, |s, _| s.visible_row_range().map(|rows| rows.start))
-    };
-    assert_eq!(top(cx), Some(0));
-    cx.update_window(o.win, |_, w, cx| {
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.)));
-        w.scroll("note", down, cx)
-    })
-    .unwrap();
-    frame(cx, o.win);
-    assert!(top(cx).is_some_and(|row| row > 0), "{:?}", top(cx));
 }
 
 // A hint fetch that finds what is already drawn must not redraw the editor.

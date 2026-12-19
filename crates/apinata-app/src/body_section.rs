@@ -817,6 +817,9 @@ impl Render for BodySection {
                 .child(self.render_file_add(cx))
                 .into_any_element(),
         });
+        // The note belongs to the code editor, so the other views of a body show none.
+        let code_shown = file_view.is_none()
+            && (self.mode).is_some_and(|m| m != BodyMode::None && !m.is_table());
         let content = match (file_view, self.mode, &self.unsupported) {
             (Some(view), _, _) => view,
             (None, None, kind) => div()
@@ -848,7 +851,6 @@ impl Render for BodySection {
                 .child(
                     crate::editor_keys::scope(div().id("body-code"), &self.keys, cx)
                         .test_support()
-                        .relative()
                         .w_full()
                         .flex_1()
                         .min_h_0()
@@ -863,8 +865,7 @@ impl Render for BodySection {
                                 self.vars.clone(),
                             )
                             .size_full(),
-                        )
-                        .children(self.hidden.overlay("body-hidden", cx)),
+                        ),
                 )
                 .children(self.json_error().map(|message| {
                     div()
@@ -935,7 +936,13 @@ impl Render for BodySection {
                         "body-vim-mode",
                         &self.keys,
                         cx,
-                    )),
+                    ))
+                    .children(
+                        code_shown
+                            .then(|| self.hidden.chip("body-hidden", cx))
+                            .flatten()
+                            .map(crate::hidden_inlays::chip_slot),
+                    ),
             )
             .child(content)
     }

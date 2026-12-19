@@ -219,14 +219,12 @@ impl Render for SioSettingsSection {
         );
         let editor = editor_keys::scope(div().id("sio-connect-auth"), &self.auth_keys, cx)
             .test_support()
-            .relative()
             .w_full()
             .h(style::EDITOR_MIN_HEIGHT)
             .child(ui::ringed_editor(
                 Editor::new(&self.auth_editor).h_full(),
                 &self.auth_editor,
-            ))
-            .children(self.auth_hidden.overlay("sio-connect-auth-hidden", cx));
+            ));
         let auth = v_flex()
             .w_full()
             .gap(SPACE_1)
@@ -235,7 +233,8 @@ impl Render for SioSettingsSection {
                 &self.auth_keys,
                 cx,
             ))
-            .child(editor);
+            .child(editor)
+            .child(self.auth_hidden.reserved("sio-connect-auth-hidden", cx));
         v_flex()
             .gap(SPACE_2)
             .child(

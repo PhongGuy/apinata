@@ -331,3 +331,181 @@ fn the_response_body_editor_shows_the_note(cx: &mut TestAppContext) {
     hinted(cx, win);
     assert!(shown(cx, win, "body-editor-hidden"));
 }
+
+fn bounds_of(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    frame(cx, win);
+    let id = id.into();
+    cx.update_window(win, |_, w, _| w.find(id).bounds())
+        .unwrap()
+}
+
+fn label_of(cx: &mut TestAppContext, win: AnyWindowHandle, id: &str) -> Option<String> {
+    frame(cx, win);
+    let id = ElementId::from(gpui_kit::SharedString::from(id.to_owned()));
+    cx.update_window(win, |_, w, _| {
+        w.try_find(id).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+// Types an override into `editor` and deletes it again: the note `note` comes and goes, and
+// the editor's bounds are the same before, with and after it.
+fn the_editor_stays_put(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    editor: impl Into<ElementId>,
+    note: &str,
+) {
+    let editor = editor.into();
+    let before = bounds_of(cx, win, editor.clone());
+    assert_eq!(label_of(cx, win, note), None);
+    type_override(cx, win, editor.clone());
+    assert_eq!(
+        label_of(cx, win, note).as_deref(),
+        Some("1 hidden character. First: U+202E on line 1")
+    );
+    assert_eq!(bounds_of(cx, win, editor.clone()), before, "with the note");
+    cx.update_window(win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    hinted(cx, win);
+    assert_eq!(label_of(cx, win, note), None);
+    assert_eq!(bounds_of(cx, win, editor), before, "after the note");
+}
+
+#[gpui_kit::test]
+fn the_note_in_the_body_toolbar_moves_no_editor(cx: &mut TestAppContext) {
+    use apinata_app::body_section::BodySection;
+    let (win, host) = host_section(cx, |w, cx| BodySection::new(PathBuf::from("/c"), w, cx));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    // XML has no row under the editor that an odd character could bring up.
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&BodySpec::Xml("<a/>".into()), w, cx))
+    })
+    .unwrap();
+    hinted(cx, win);
+    let bar = ["body-mode", "body-wrap-toggle"].map(|id| bounds_of(cx, win, id));
+    the_editor_stays_put(cx, win, "body-code", "body-hidden");
+    // With the note back in the toolbar, its own controls are where they were.
+    type_override(cx, win, "body-code");
+    let with = ["body-mode", "body-wrap-toggle"].map(|id| bounds_of(cx, win, id));
+    assert_eq!(with, bar);
+    let (chip, code) = (
+        bounds_of(cx, win, "body-hidden"),
+        bounds_of(cx, win, "body-code"),
+    );
+    assert!(
+        chip.bottom() <= code.top(),
+        "above the editor: {chip:?} {code:?}"
+    );
+    assert!(
+        chip.left() >= bar[1].right(),
+        "after Wrap: {chip:?} {bar:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_note_in_a_script_toolbar_moves_no_editor(cx: &mut TestAppContext) {
+    let (win, host) = host_section(cx, |w, cx| {
+        ScriptSection::new(&[PreRequest, PostResponse], w, cx)
+    });
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let code = apinata_app::snapshot::ScriptCode {
+        pre_request: "let a = 1;".into(),
+        ..Default::default()
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
+        .unwrap();
+    hinted(cx, win);
+    let editor = gpui_kit::SharedString::from(format!("script-{}-code", PreRequest.as_str()));
+    let note = format!("{editor}-hidden");
+    let wrap = bounds_of(cx, win, "script-wrap-toggle");
+    the_editor_stays_put(cx, win, editor.clone(), &note);
+    type_override(cx, win, editor);
+    assert_eq!(bounds_of(cx, win, "script-wrap-toggle"), wrap);
+}
+
+#[gpui_kit::test]
+fn the_reserved_row_under_the_socket_io_auth_editor_moves_nothing(cx: &mut TestAppContext) {
+    use apinata_app::sio_settings_section::SioSettingsSection;
+    let (win, host) = host_section(cx, SioSettingsSection::new);
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let view = apinata_app::snapshot::SioView {
+        namespace: "/chat".into(),
+        path: "/socket.io/".into(),
+        connect_auth: Some("{\"t\": 1}".into()),
+        settings: apinata_core::SioSettings::new(0, 10000),
+        messages: Vec::new(),
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&view, w, cx)))
+        .unwrap();
+    hinted(cx, win);
+    the_editor_stays_put(cx, win, "sio-connect-auth", "sio-connect-auth-hidden");
+}
+
+#[gpui_kit::test]
+fn show_next_in_the_body_toolbar_works_from_the_keyboard(cx: &mut TestAppContext) {
+    use apinata_app::body_section::BodySection;
+    let (win, host) = host_section(cx, |w, cx| BodySection::new(PathBuf::from("/c"), w, cx));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&BodySpec::Json(RLO.into()), w, cx))
+    })
+    .unwrap();
+    hinted(cx, win);
+    tab_to(cx, win, "body-hidden-next");
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    frame(cx, win);
+    let picked = s.read_with(cx, |s, cx| s.code().read(cx).selected_range());
+    assert_eq!(picked, 1..4);
+}
+
+#[gpui_kit::test]
+fn the_response_bodys_note_and_its_value_button_do_not_overlap(cx: &mut TestAppContext) {
+    use apinata_app::body_view::{BodyView, VALUE_ACTIONS};
+    let sent = send_once(
+        cx,
+        wiremock::ResponseTemplate::new(200)
+            .set_body_raw("{\"a\":\"x\u{202e}y\"}", "application/json"),
+        "",
+    );
+    support::init(cx);
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| BodyView::new(w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let result = sent.result.clone();
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.show(Some(result), w, cx))
+    })
+    .unwrap();
+    hinted(cx, win);
+    // Every row of the short body in turn: the first ones lie beside the corner controls.
+    let editor = view.read_with(cx, |v, _| v.editor().clone());
+    let text = editor.read_with(cx, |e, _| e.value().to_string());
+    let mut seen = 0;
+    for (at, _) in text.match_indices('"') {
+        editor.update(cx, |e, cx| e.set_selected_range(at..at, cx));
+        hinted(cx, win);
+        let chip = bounds_of(cx, win, "body-editor-hidden");
+        let actions = bounds_of(cx, win, "body-actions");
+        assert!(actions.contains(&chip.origin), "{chip:?} in {actions:?}");
+        let button = cx
+            .update_window(win, |_, w, _| w.try_find(VALUE_ACTIONS).map(|b| b.bounds()))
+            .unwrap();
+        if let Some(button) = button {
+            seen += 1;
+            assert!(!button.intersects(&chip), "{button:?} over {chip:?}");
+            assert!(!button.intersects(&actions), "{button:?} over {actions:?}");
+        }
+    }
+    assert!(seen > 0, "the value button showed on some row of {text:?}");
+}

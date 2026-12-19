@@ -4024,6 +4024,12 @@ impl Render for BodyView {
             .bg(cx.theme().background)
             .shadow_sm()
             .occlude()
+            // The hidden character note leads the overlay, so its coming moves no button.
+            .children(
+                (self.shown == Shown::Editor && self.preview_markdown().is_none())
+                    .then(|| self.hidden.chip("body-editor-hidden", cx))
+                    .flatten(),
+            )
             .children(self.format_menu(cx));
         let size = Rc::clone(&self.actions_size);
         actions = actions.child(
@@ -4504,7 +4510,6 @@ impl Render for BodyView {
                         .size_full()
                 })
                 .into_any_element(),
-            // The hidden character note floats over the editor's corner and takes no room.
             Shown::Editor => v_flex()
                 .flex_1()
                 .min_h_0()
@@ -4584,8 +4589,7 @@ impl Render for BodyView {
                                 .then(|| self.editor_button_top(window.rem_size(), cx))
                                 .flatten()
                                 .map(|top| self.value_button(top, window.rem_size(), cx)),
-                        )
-                        .children(self.hidden.overlay("body-editor-hidden", cx)),
+                        ),
                 )
                 .into_any_element(),
             Shown::Lines(_) => self.rows_list(true, window, cx),

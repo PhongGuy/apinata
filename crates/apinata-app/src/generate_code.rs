@@ -287,13 +287,13 @@ impl Render for GenerateCodeView {
         let preview = div()
             .id("generate-code-preview")
             .test_support()
-            .relative()
             .min_w_0()
             .child(ui::ringed_editor(
                 Editor::new(&self.editor).readonly(true).h_full(),
                 &self.editor,
-            ))
-            .children(self.hidden.overlay("generate-code-hidden", cx));
+            ));
+        // The note takes its own line, so the code keeps its height.
+        let hidden = self.hidden.note("generate-code-hidden", cx);
         // Copy sits outside the code, which the kit editor's paddings cannot make room for:
         // right of the target when stacked, under it when side by side, so the code keeps the
         // short layout's whole height. The kit body clips flush with the view, so the padding
@@ -311,7 +311,8 @@ impl Render for GenerateCodeView {
                         .flex_none()
                         .gap_2()
                         .child(target)
-                        .child(h_flex().gap_2().justify_end().children(reveal).child(copy)),
+                        .child(h_flex().gap_2().justify_end().children(reveal).child(copy))
+                        .children(hidden),
                 )
                 .child(preview.h(preview_h).flex_1())
         } else {
@@ -328,6 +329,7 @@ impl Render for GenerateCodeView {
                         .child(div().flex_none().child(copy)),
                 )
                 .child(preview.h(preview_h))
+                .children(hidden)
         }
     }
 }

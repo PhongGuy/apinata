@@ -302,18 +302,24 @@ impl GrpcMessagesSection {
                     }
                 })),
             );
-        v_flex().w_full().gap(SPACE_1).child(header).child(
-            editor_keys::scope(div().id(("grpc-message-body", ix)), &card.keys, cx)
-                .test_support()
-                .relative()
-                .w_full()
-                .h(style::EDITOR_MIN_HEIGHT)
-                .child(ui::ringed_editor(
-                    Editor::new(&card.body).h_full(),
-                    &card.body,
-                ))
-                .children(card.hidden.overlay(format!("grpc-message-hidden-{ix}"), cx)),
-        )
+        v_flex()
+            .w_full()
+            .gap(SPACE_1)
+            .child(header)
+            .child(
+                editor_keys::scope(div().id(("grpc-message-body", ix)), &card.keys, cx)
+                    .test_support()
+                    .w_full()
+                    .h(style::EDITOR_MIN_HEIGHT)
+                    .child(ui::ringed_editor(
+                        Editor::new(&card.body).h_full(),
+                        &card.body,
+                    )),
+            )
+            .child(
+                card.hidden
+                    .reserved(format!("grpc-message-hidden-{ix}"), cx),
+            )
     }
 }
 
