@@ -65,6 +65,13 @@ fn suspect(line: &str) -> bool {
         .any(|b| b >= 0x7f || (b < 0x20 && b != b'\t' && b != b'\r'))
 }
 
+// Where the hint of the hidden character at `at` goes, as a byte offset in its line: the end
+// of its grapheme cluster, since a hint inside a cluster would split how it is shaped. Each
+// one found today is a whole cluster.
+fn hint_end(at: usize, c: char) -> usize {
+    at + c.len_utf8()
+}
+
 /// Finds the stand-alone hidden characters of `text`, line by line. Control characters
 /// other than tab, newline and carriage return count too.
 pub fn scan(text: &str) -> Found {
@@ -78,10 +85,11 @@ pub fn scan(text: &str) -> Found {
             for (at, c) in standalone_hidden(line) {
                 found.count += 1;
                 found.first.get_or_insert((c, line_no + 1));
-                if long || found.marks.len() == MAX_INLAYS {
+                let end = hint_end(at, c);
+                // One hint per cluster: a second hidden character ending there is only counted.
+                if long || found.marks.len() == MAX_INLAYS || end == from {
                     continue;
                 }
-                let end = at + c.len_utf8();
                 column += line[from..end].chars().count();
                 from = end;
                 found.marks.push(Mark {
