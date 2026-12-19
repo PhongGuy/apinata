@@ -4453,6 +4453,11 @@ impl RequestEditor {
             ui::padded_input(
                 ui::lock_input(Input::new(&self.url), &self.url, url_locked, window, cx)
                     .hidden_tokens()
+                    .map(|input| {
+                        let badge =
+                            hidden_tokens::unmarked_badge("url-hidden-unmarked", &self.url, cx);
+                        ui::with_trailing(input, &self.url, url_locked, badge, window, cx)
+                    })
                     .id("url")
                     .on_paste(on_paste)
                     .bg(ui::field_fill(url_locked, cx))

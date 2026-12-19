@@ -19,7 +19,7 @@ use gpui_kit::{
     canvas, div, relative, transparent_black,
 };
 
-use crate::hidden_tokens::HiddenTokens as _;
+use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::style::{
     KV_ACTION_WIDTH, KV_CHECK_WIDTH, KV_GRIP_WIDTH, KV_HEAD_HEIGHT, KV_VIEW_LINE_HEIGHT,
@@ -481,14 +481,23 @@ fn edged_cell(
     } else {
         cx.theme().input
     };
-    let field = match &marked {
-        Some((_, icon, Some(reason))) => field.suffix(ui::explained_invalid_icon(
-            icon.clone(),
-            cx.theme().danger,
-            reason.clone(),
-        )),
-        Some((_, icon, None)) => field.suffix(ui::invalid_icon(icon.clone(), cx.theme().danger)),
-        None => field,
+    let icon = marked.as_ref().map(|(_, icon, reason)| match reason {
+        Some(reason) => ui::explained_invalid_icon(icon.clone(), cx.theme().danger, reason.clone())
+            .into_any_element(),
+        None => ui::invalid_icon(icon.clone(), cx.theme().danger).into_any_element(),
+    });
+    let badge_id = ElementId::from((edge_id.clone(), SharedString::from("hidden-unmarked")));
+    let field = match (hidden_tokens::unmarked_badge(badge_id, state, cx), icon) {
+        (None, None) => field,
+        (None, Some(icon)) => field.suffix(icon),
+        // The badge takes the slot a locked cell's lock icon was in, so that is put back.
+        (Some(badge), icon) => {
+            let locked = focused && state.read(cx).presentation().is_readonly();
+            let lock = locked.then(|| ui::lock_hint(state, cx));
+            field.suffix(ui::suffix_row(
+                [Some(badge), icon, lock].into_iter().flatten(),
+            ))
+        }
     };
     // The kit sets the field's border first, so this refinement wins over it.
     ui::forward_padding_press(div(), state)
