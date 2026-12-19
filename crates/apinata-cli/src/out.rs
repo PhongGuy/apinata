@@ -58,6 +58,25 @@ macro_rules! outln {
     ($($arg:tt)*) => { $crate::out::write(format_args!("{}\n", format_args!($($arg)*))) };
 }
 
+/// Prints a session request's send-time warnings before it connects: one `! <warning>` line
+/// each on stderr, or with `json` one `{"warnings":[...]}` line on stdout; nothing for none.
+pub fn session_warnings(warnings: &[apinata_core::Warning], json: bool) -> std::io::Result<()> {
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    if json {
+        return try_write(format_args!(
+            "{}\n",
+            serde_json::json!({ "warnings": lines })
+        ));
+    }
+    for line in lines {
+        eprintln!("! {line}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::exit_code_for;
