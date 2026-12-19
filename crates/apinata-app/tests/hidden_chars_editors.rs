@@ -272,3 +272,33 @@ fn every_mark_resolves_to_the_end_of_its_character() {
         assert!(text[..mark.end].ends_with(mark.c), "{mark:?}");
     }
 }
+
+// A hidden character inside a cluster is hinted once, at the cluster's end, where the kit
+// resolves the mark's line and column to.
+#[test]
+fn a_hidden_character_inside_a_cluster_is_hinted_at_the_clusters_end() {
+    use gpui_kit::component::{Rope, RopeExt as _};
+    use lsp_types::Position;
+    let text = "x\n\u{5d0}\u{34f}\u{5b8} a\u{200d}b a\u{e0062}\u{e0063}";
+    let found = hidden_inlays::scan(text);
+    let rope = Rope::from(text);
+    let marks: Vec<_> = (found.marks.iter())
+        .map(|m| (m.c, m.end, m.line, m.column))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ('\u{34f}', 8, 1, 3),
+            ('\u{200d}', 13, 1, 6),
+            ('\u{e0062}', 24, 1, 11)
+        ]
+    );
+    assert_eq!(
+        found.count, 4,
+        "the second tag is counted and shares the hint"
+    );
+    for mark in &found.marks {
+        let at = rope.position_to_offset(&Position::new(mark.line, mark.column));
+        assert_eq!(at, mark.end, "{mark:?}");
+    }
+}
