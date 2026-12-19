@@ -63,18 +63,70 @@ pub fn display_safe(text: &str) -> Cow<'_, str> {
     shown.map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
-/// The hidden characters of `text` that stand alone, each with its byte offset: every
-/// [`is_hidden_char`] that is a whole grapheme by itself, except `\t`, `\n` and `\r`. A
-/// joiner or non-joiner bound into a cluster (an emoji sequence, Persian) is never yielded,
-/// and neither is a variation selector.
+/// The hidden characters of `text` that a shell must mark in place, each with its byte
+/// offset: every [`is_hidden_char`] that is a whole grapheme by itself, except `\t`, `\n`
+/// and `\r`, and three that ride on a cluster: a joiner or non-joiner after an ASCII
+/// character or at a cluster's start, U+034F, and a tag character outside a flag sequence.
+/// A joiner after a non-ASCII character (an emoji sequence, Persian, a conjunct) is never
+/// yielded, and neither is a variation selector or a subdivision flag's tags.
 pub fn standalone_hidden(text: &str) -> impl Iterator<Item = (usize, char)> {
-    // A cluster of exactly one character is that character standing alone; `\r\n` is one
-    // cluster of two, so it drops out with every joined sequence.
-    text.grapheme_indices(true).filter_map(|(at, cluster)| {
-        let mut chars = cluster.chars();
-        let c = chars.next().filter(|_| chars.next().is_none())?;
-        (is_hidden_char(c) && !matches!(c, '\t' | '\n' | '\r')).then_some((at, c))
+    // Text with no candidate is the common case, so it is swapped for the empty string and
+    // never segmented.
+    let scanned = if may_hold_hidden(text) { text } else { "" };
+    scanned.grapheme_indices(true).flat_map(|(at, cluster)| {
+        // Inside a cluster the walk is `display_safe`'s: a joiner or selector stays only
+        // after a kept non-ASCII character. `flag_end` is where the current flag's tags stop.
+        let single = cluster.chars().nth(1).is_none();
+        let mut carrier = false;
+        let mut flag_end = 0;
+        cluster.char_indices().filter_map(move |(offset, c)| {
+            if c == FLAG_BASE {
+                let tags = offset + c.len_utf8();
+                flag_end = tags + flag_tags_len(&cluster[tags..]);
+            }
+            let rides = !carrier && (is_joiner(c) || is_variation_selector(c));
+            let found = match c {
+                _ if is_joiner(c) => rides,
+                '\u{034f}' => true,
+                '\u{e0020}'..='\u{e007f}' => offset >= flag_end,
+                '\t' | '\n' | '\r' => false,
+                _ => single && is_hidden_char(c),
+            };
+            carrier = !found && !rides && !c.is_ascii();
+            found.then_some((at + offset, c))
+        })
     })
+}
+
+/// Whether `text` holds any character [`standalone_hidden`] could yield or must track.
+fn may_hold_hidden(text: &str) -> bool {
+    text.chars().any(|c| {
+        !matches!(c, '\t' | '\n' | '\r') && (is_hidden_char(c) || is_variation_selector(c))
+    })
+}
+
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// The black flag that subdivision flags (England, Scotland, Wales) are built on.
+const FLAG_BASE: char = '\u{1f3f4}';
+
+/// The byte length of the subdivision flag tags at the start of `rest`, the text after a
+/// [`FLAG_BASE`]: three to seven tag letters or digits, then the cancel tag. Zero when
+/// `rest` does not start with such a run.
+fn flag_tags_len(rest: &str) -> usize {
+    let code = rest
+        .chars()
+        .take_while(|c| matches!(c, '\u{e0030}'..='\u{e0039}' | '\u{e0061}'..='\u{e007a}'))
+        .count();
+    // Every tag character is four bytes in UTF-8.
+    let closed = rest[code * 4..].starts_with('\u{e007f}');
+    if (3..=7).contains(&code) && closed {
+        (code + 1) * 4
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -187,8 +239,128 @@ mod tests {
     }
 
     #[test]
-    fn a_joiner_bound_to_the_letter_before_it_is_not_standalone() {
-        assert_eq!(alone("c\u{200d}url\u{202e}"), [(7, '\u{202e}')]);
+    fn a_hidden_character_riding_on_a_cluster_is_found_at_its_byte_offset() {
+        let cases: &[(&str, &[(usize, char)])] = &[
+            // A joiner or non-joiner after a plain letter joins nothing.
+            ("a\u{200d}b", &[(1, '\u{200d}')]),
+            ("c\u{200d}url\u{202e}", &[(1, '\u{200d}'), (7, '\u{202e}')]),
+            ("c\u{200c}url", &[(1, '\u{200c}')]),
+            ("\u{200d}\u{301}x", &[(0, '\u{200d}')]),
+            ("1\u{fe0f}\u{200d}", &[(4, '\u{200d}')]),
+            // The combining grapheme joiner, after ASCII and after a letter of another script.
+            ("a\u{34f}b", &[(1, '\u{34f}')]),
+            ("\u{5d0}\u{34f}\u{5b8}", &[(2, '\u{34f}')]),
+            ("\u{34f}", &[(0, '\u{34f}')]),
+            // Tag characters outside a flag sequence: lone, after a letter, the language tag.
+            ("\u{e0041}", &[(0, '\u{e0041}')]),
+            ("a\u{e0062}\u{e0063}", &[(1, '\u{e0062}'), (5, '\u{e0063}')]),
+            ("\u{e0001}", &[(0, '\u{e0001}')]),
+            ("x\u{e007f}", &[(1, '\u{e007f}')]),
+            // A black flag whose tag run never reaches the cancel tag.
+            (
+                "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}",
+                &[
+                    (4, '\u{e0067}'),
+                    (8, '\u{e0062}'),
+                    (12, '\u{e0073}'),
+                    (16, '\u{e0063}'),
+                    (20, '\u{e0074}'),
+                ],
+            ),
+            // A tag run that is no subdivision code: upper case, too short, empty, too long.
+            (
+                "\u{1f3f4}\u{e0047}\u{e0062}\u{e0073}\u{e007f}",
+                &[
+                    (4, '\u{e0047}'),
+                    (8, '\u{e0062}'),
+                    (12, '\u{e0073}'),
+                    (16, '\u{e007f}'),
+                ],
+            ),
+            (
+                "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}",
+                &[(4, '\u{e0067}'), (8, '\u{e0062}'), (12, '\u{e007f}')],
+            ),
+            ("\u{1f3f4}\u{e007f}", &[(4, '\u{e007f}')]),
+            // Tags left over after a whole flag.
+            (
+                "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}\u{e0061}",
+                &[(28, '\u{e0061}')],
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(alone(text), *want, "{text:?}");
+        }
+        let long = format!("\u{1f3f4}{}\u{e007f}", "\u{e0061}".repeat(8));
+        assert_eq!(alone(&long).len(), 9, "an eight letter tag run is no flag");
+    }
+
+    #[test]
+    fn joiners_and_tags_that_scripts_and_emoji_need_are_not_found() {
+        let cases = [
+            // Family, profession (woman technologist), rainbow flag, pirate flag.
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+            "\u{1f3f4}\u{200d}\u{2620}\u{fe0f}",
+            // Scotland, England, Wales, and a subdivision outside the common three (Texas).
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+            "\u{1f3f4}\u{e0075}\u{e0073}\u{e0074}\u{e0078}\u{e007f}",
+            "a\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}b",
+            // Persian with a non-joiner, an Arabic joined form, Devanagari and Sinhala
+            // conjuncts with a joiner, Malayalam with a non-joiner after the virama.
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            "\u{647}\u{200d}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+            "\u{d15}\u{d4d}\u{200c}\u{d15}",
+            // Variation selectors: text heart with VS16, a keycap, an ideographic selector.
+            "\u{2764}\u{fe0f}",
+            "1\u{fe0f}\u{20e3}",
+            "\u{845b}\u{e0100}",
+            // Hangul fillers bound into a syllable keep their old treatment.
+            "\u{115f}\u{1161}",
+        ];
+        for text in cases {
+            assert_eq!(alone(text), [], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_text_of_any_length_has_no_standalone_hidden_character() {
+        assert_eq!(
+            alone("GET /users?page=2 HTTP/1.1\r\n\tHost: example.test\n"),
+            []
+        );
+        assert_eq!(alone(&"a".repeat(1 << 20)), []);
+    }
+
+    #[test]
+    fn text_with_no_candidate_is_never_segmented() {
+        assert!(!super::may_hold_hidden(
+            "plain \u{e9}\u{4e2d}\u{1f600}\ttext\r\n"
+        ));
+        assert!(!super::may_hold_hidden(&"a".repeat(1 << 20)));
+        for held in [
+            "a\u{200d}",
+            "\u{34f}",
+            "\u{e0041}",
+            "\u{202e}",
+            "\u{1b}",
+            "\u{fe0f}",
+        ] {
+            assert!(super::may_hold_hidden(held), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn display_safe_marks_the_same_riders() {
+        assert_eq!(display_safe("a\u{34f}b"), "a\u{fffd}b");
+        assert_eq!(display_safe("\u{5d0}\u{34f}"), "\u{5d0}\u{fffd}");
+        assert_eq!(display_safe("a\u{e0062}"), "a\u{fffd}");
+        assert_eq!(display_safe("\u{e0001}"), "\u{fffd}");
     }
 
     #[test]
