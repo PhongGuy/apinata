@@ -4451,20 +4451,18 @@ impl RequestEditor {
             "url-vars",
             &self.url,
             ui::padded_input(
-                ui::lock_input_trailed(
-                    Input::new(&self.url),
-                    &self.url,
-                    url_locked,
-                    hidden_tokens::unmarked_badge("url-hidden-unmarked", &self.url, cx),
-                    window,
-                    cx,
-                )
-                .hidden_tokens()
-                .id("url")
-                .on_paste(on_paste)
-                .bg(ui::field_fill(url_locked, cx))
-                .font_family(cx.theme().mono_font_family.clone())
-                .w_full(),
+                ui::lock_input(Input::new(&self.url), &self.url, url_locked, window, cx)
+                    .hidden_tokens()
+                    .map(|input| {
+                        let badge =
+                            hidden_tokens::unmarked_badge("url-hidden-unmarked", &self.url, cx);
+                        ui::with_trailing(input, &self.url, url_locked, badge, window, cx)
+                    })
+                    .id("url")
+                    .on_paste(on_paste)
+                    .bg(ui::field_fill(url_locked, cx))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .w_full(),
                 &self.url,
             ),
             self.variables.clone().filter(|_| !url_locked),
