@@ -5,13 +5,16 @@ use crate::support;
 use crate::support::Opened as _;
 
 use apinata_app::hidden_tokens;
+use apinata_app::kv_grid;
 use apinata_app::kv_table::{KvRow, KvTable};
 use apinata_app::request_editor::{RequestEditor, Section};
+use apinata_app::ui;
 use gpui_kit::component::input::InputState;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, TestAppContext, Window, WindowOptions, div,
+    AnyWindowHandle, AppContext as _, Bounds, Context, ElementId, Entity, Focusable as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription,
+    TestAppContext, Window, WindowOptions, div, px,
 };
 use support::*;
 
@@ -279,4 +282,194 @@ fn a_thousand_clean_rows_set_no_tokens(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(hidden_tokens(cx, &value), rlo_token());
     assert_eq!(hidden_tokens::set_tokens_calls(), calls + 1);
+}
+
+// One watched table cell by itself, as every key-value table draws it.
+struct CellHost {
+    state: Entity<InputState>,
+    _watch: Subscription,
+    refused: bool,
+    locked: bool,
+}
+
+impl Render for CellHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = ui::table_input(&self.state, self.locked, window, cx).id("cell");
+        let focused = self.state.focus_handle(cx).contains_focused(window, cx);
+        let cell = if self.refused {
+            let ids = ("cell-edge".into(), "cell-icon".into());
+            kv_grid::kv_cell_marked(ids, field, &self.state, focused, cx)
+        } else {
+            kv_grid::kv_cell("cell-edge", field, &self.state, focused, cx)
+        };
+        div().w(px(240.)).child(cell)
+    }
+}
+
+fn cell_host(
+    cx: &mut TestAppContext,
+    seed: &'static str,
+    (refused, locked, masked): (bool, bool, bool),
+) -> (AnyWindowHandle, Entity<InputState>) {
+    support::init(cx);
+    let (win, host) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                let state = cx.new(|cx| InputState::new(w, cx).default_value(seed));
+                state.update(cx, |input, cx| input.set_masked(masked, w, cx));
+                let watch = hidden_tokens::watch(&state, cx);
+                cx.new(|_| CellHost {
+                    state,
+                    _watch: watch,
+                    refused,
+                    locked,
+                })
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    frame(cx, win);
+    let state = host.read_with(cx, |h, _| h.state.clone());
+    (win, state)
+}
+
+const PLAIN: (bool, bool, bool) = (false, false, false);
+
+// The badge of the cell whose edge is `edge`.
+fn badge_id(edge: impl Into<ElementId>) -> ElementId {
+    ElementId::from((edge.into(), SharedString::from("hidden-unmarked")))
+}
+
+fn badge(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    edge: impl Into<ElementId>,
+) -> Option<String> {
+    frame(cx, win);
+    let id = badge_id(edge);
+    cx.update_window(win, |_, w, _| {
+        w.try_find(id).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+fn bounds(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<ElementId>,
+) -> Bounds<Pixels> {
+    frame(cx, win);
+    let id = id.into();
+    cx.update_window(win, |_, w, _| w.find(id).bounds())
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_cell_counts_the_hidden_characters_it_could_not_mark(cx: &mut TestAppContext) {
+    let (win, state) = cell_host(cx, "a\u{1b}b", PLAIN);
+    assert_eq!(hidden_tokens(cx, &state), []);
+    assert_eq!(
+        badge(cx, win, "cell-edge").as_deref(),
+        Some("+1 hidden: 1 hidden character not marked")
+    );
+    assert_eq!(text(cx, &state), "a\u{1b}b");
+    let (clean, _state) = cell_host(cx, "ab", PLAIN);
+    assert_eq!(badge(cx, clean, "cell-edge"), None);
+    let (marked, state) = cell_host(cx, RLO_TEXT, PLAIN);
+    assert_eq!(hidden_tokens(cx, &state), rlo_token());
+    assert_eq!(badge(cx, marked, "cell-edge"), None);
+}
+
+#[gpui_kit::test]
+fn a_cell_past_the_cap_counts_the_rest(cx: &mut TestAppContext) {
+    let seed: &'static str = "x\u{202e}".repeat(70).leak();
+    let (win, state) = cell_host(cx, seed, PLAIN);
+    assert_eq!(hidden_tokens(cx, &state).len(), hidden_tokens::MAX_TOKENS);
+    assert_eq!(
+        badge(cx, win, "cell-edge").as_deref(),
+        Some("+6 hidden: 6 hidden characters not marked")
+    );
+}
+
+#[gpui_kit::test]
+fn a_masked_cell_shows_no_badge(cx: &mut TestAppContext) {
+    let (win, state) = cell_host(cx, "a\u{1b}b\u{202e}", (false, false, true));
+    assert_eq!(hidden_tokens(cx, &state), []);
+    assert_eq!(badge(cx, win, "cell-edge"), None);
+    // Shown, the same value is counted like any other.
+    cx.update_window(win, |_, w, cx| {
+        state.update(cx, |input, cx| input.set_masked(false, w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        badge(cx, win, "cell-edge").as_deref(),
+        Some("+1 hidden: 1 hidden character not marked")
+    );
+    cx.update_window(win, |_, w, cx| {
+        state.update(cx, |input, cx| input.set_masked(true, w, cx))
+    })
+    .unwrap();
+    assert_eq!(badge(cx, win, "cell-edge"), None);
+}
+
+#[gpui_kit::test]
+fn a_refused_cell_shows_its_icon_and_its_badge(cx: &mut TestAppContext) {
+    let (win, _state) = cell_host(cx, "a\u{1b}b", (true, false, false));
+    assert!(badge(cx, win, "cell-edge").is_some());
+    assert!(present(cx, win, "cell-icon"));
+    let (badge, icon) = (
+        bounds(cx, win, badge_id("cell-edge")),
+        bounds(cx, win, "cell-icon"),
+    );
+    assert!(badge.right() <= icon.left(), "{badge:?} {icon:?}");
+}
+
+#[gpui_kit::test]
+fn a_locked_focused_cell_keeps_its_lock_icon_beside_the_badge(cx: &mut TestAppContext) {
+    let (win, state) = cell_host(cx, "a\u{1b}b", (false, true, false));
+    cx.update_window(win, |_, w, cx| w.click("cell", cx))
+        .unwrap();
+    frame(cx, win);
+    assert!(badge(cx, win, "cell-edge").is_some());
+    assert!(present(cx, win, ("lock-hint", state.entity_id())));
+}
+
+#[gpui_kit::test]
+fn the_badge_fits_inside_the_cell_without_resizing_it(cx: &mut TestAppContext) {
+    let (clean, _state) = cell_host(cx, "ab", PLAIN);
+    let (counted, _state) = cell_host(cx, "a\u{1b}b", PLAIN);
+    let plain = bounds(cx, clean, "cell-edge");
+    let cell = bounds(cx, counted, "cell-edge");
+    assert_eq!(
+        cell, plain,
+        "the badge changes neither the row's height nor the cell's width"
+    );
+    let badge = bounds(cx, counted, badge_id("cell-edge"));
+    assert!(
+        cell.contains(&badge.origin) && cell.contains(&badge.bottom_right()),
+        "{badge:?} in {cell:?}"
+    );
+    // A long value gives the badge its room and keeps the rest for the text.
+    let long: &'static str = format!("{}\u{1b}", "wide value ".repeat(20)).leak();
+    let (long, _state) = cell_host(cx, long, PLAIN);
+    assert_eq!(bounds(cx, long, "cell-edge"), plain);
+    let badge = bounds(cx, long, badge_id("cell-edge"));
+    assert!(
+        cell.contains(&badge.origin) && cell.contains(&badge.bottom_right()),
+        "{badge:?} in {cell:?}"
+    );
+    assert!(badge.size.width < cell.size.width / 2., "{badge:?}");
+}
+
+#[gpui_kit::test]
+fn a_table_row_shows_the_badge_in_the_cell_that_holds_the_character(cx: &mut TestAppContext) {
+    let (win, table) = kv_host(cx, vec![row("Accept", "a\u{1b}b")]);
+    let (_, value) = cells(cx, &table, 0);
+    assert_eq!(hidden_tokens(cx, &value), []);
+    assert_eq!(
+        badge(cx, win, ("kv-value-edge", 0usize)).as_deref(),
+        Some("+1 hidden: 1 hidden character not marked")
+    );
+    assert_eq!(badge(cx, win, ("kv-name-edge", 0usize)), None);
+    assert_eq!(table.read_with(cx, |t, cx| t.rows(cx))[0].value, "a\u{1b}b");
 }

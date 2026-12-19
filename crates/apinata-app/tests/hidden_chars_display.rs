@@ -21,9 +21,14 @@ const MARK: char = '\u{fffd}';
 
 // A stdio item whose program holds an override and does not exist, so starting it fails.
 fn disguised(cx: &mut TestAppContext, tail: &str) -> (TempDir, Started, TabId) {
+    stdio(cx, &format!("no\\u202Ede{tail}"))
+}
+
+// A stdio item open in a tab; `command` is the inside of a double-quoted YAML scalar.
+fn stdio(cx: &mut TestAppContext, command: &str) -> (TempDir, Started, TabId) {
     http_ready(cx);
     let item = format!(
-        "info:\n  name: Local\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: stdio\n  command: \"no\\u202Ede{tail}\"\n"
+        "info:\n  name: Local\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: stdio\n  command: \"{command}\"\n"
     );
     let col = write_tree(&[("opencollection.yml", ROOT), ("local.yml", &item)]);
     let s = started(cx, &col);
@@ -75,6 +80,19 @@ fn tokens(cx: &mut TestAppContext, input: &Entity<InputState>) -> Vec<(Range<usi
             .map(|span| (span.range(), span.token().label().to_string()))
             .collect()
     })
+}
+
+fn unmarked(cx: &mut TestAppContext, input: &Entity<InputState>) -> usize {
+    cx.run_until_parked();
+    cx.read(|app| hidden_tokens::unmarked(input, app))
+}
+
+fn set(cx: &mut TestAppContext, win: AnyWindowHandle, input: &Entity<InputState>, text: &str) {
+    let text = text.to_owned();
+    cx.update_window(win, |_, w, cx| {
+        input.update(cx, |input, cx| input.set_value(text, w, cx))
+    })
+    .unwrap();
 }
 
 fn value(cx: &mut TestAppContext, input: &Entity<InputState>) -> String {
@@ -357,11 +375,74 @@ fn a_hidden_character_between_a_letter_and_its_mark_gets_one_token(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn a_token_names_at_most_eight_characters_and_counts_the_rest(cx: &mut TestAppContext) {
+fn a_token_names_at_most_two_characters_and_counts_the_rest(cx: &mut TestAppContext) {
+    let seed: &'static str = format!("a{}", "\u{200d}".repeat(8)).leak();
+    let (_win, state) = host(cx, seed);
+    assert_eq!(
+        tokens(cx, &state),
+        [(0..25, "a U+200D U+200D +6".to_owned())]
+    );
+    assert_eq!(value(cx, &state), seed);
     let seed: &'static str = format!("a{}", "\u{e0062}".repeat(10)).leak();
     let (_win, state) = host(cx, seed);
-    let names = ["U+E0062"; 8].join(" ");
-    assert_eq!(tokens(cx, &state), [(0..41, format!("a {names} +2"))]);
+    assert_eq!(
+        tokens(cx, &state),
+        [(0..41, "a U+E0062 U+E0062 +8".to_owned())]
+    );
+    // Two fit, so nothing is counted.
+    let (_win, state) = host(cx, "a\u{200d}\u{200d}");
+    assert_eq!(tokens(cx, &state), [(0..7, "a U+200D U+200D".to_owned())]);
+}
+
+// The tooltip shown after resting the pointer on the token that starts at byte `start`.
+fn token_tip(cx: &mut TestAppContext, win: AnyWindowHandle, start: usize) -> Option<String> {
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.hover(("hidden-token", start), cx))
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    label(cx, win, "hidden-token-tooltip")
+}
+
+#[gpui_kit::test]
+fn hovering_a_shortened_token_lists_every_hidden_character(cx: &mut TestAppContext) {
+    let seed: &'static str = format!("x\u{1f3f4}{}", "\u{e0067}\u{e0062}".repeat(4)).leak();
+    let (win, state) = host(cx, seed);
+    assert_eq!(
+        tokens(cx, &state),
+        [(1..37, "\u{1f3f4} U+E0067 U+E0062 +6".to_owned())]
+    );
+    let names = ["U+E0067 U+E0062"; 4].join(" ");
+    assert_eq!(
+        token_tip(cx, win, 1),
+        Some(format!("8 hidden characters: {names}"))
+    );
+    assert_eq!(value(cx, &state), seed);
+}
+
+#[gpui_kit::test]
+fn a_token_whose_label_names_everything_has_no_tooltip(cx: &mut TestAppContext) {
+    let (win, _state) = host(cx, "a\u{202e}b");
+    assert_eq!(token_tip(cx, win, 1), None);
+}
+
+#[test]
+fn a_tooltip_names_a_bounded_number_of_characters_and_counts_the_rest() {
+    let cluster = format!("a{}", "\u{200d}".repeat(hidden_tokens::MAX_TIP_NAMES + 5));
+    let tip = hidden_tokens::token_tip(&cluster).expect("more than the label names");
+    let names = vec!["U+200D"; hidden_tokens::MAX_TIP_NAMES].join(" ");
+    assert_eq!(
+        tip,
+        format!(
+            "{} hidden characters: {names} +5 more",
+            hidden_tokens::MAX_TIP_NAMES + 5
+        )
+    );
+    assert_eq!(
+        hidden_tokens::token_tip("a\u{200d}\u{200d}").as_deref(),
+        Some("2 hidden characters: U+200D U+200D")
+    );
+    assert_eq!(hidden_tokens::token_tip("a\u{200d}"), None);
 }
 
 #[gpui_kit::test]
@@ -609,4 +690,164 @@ fn the_token_takes_its_own_room_between_the_text_around_it(cx: &mut TestAppConte
         c.left() < d.left(),
         "the text after the override is not reversed"
     );
+}
+
+const BADGE: &str = "url-hidden-unmarked";
+
+#[gpui_kit::test]
+fn the_command_bar_counts_the_overrides_past_the_cap(cx: &mut TestAppContext) {
+    let (_col, s, tab) = stdio(cx, &"x\\u202E".repeat(70));
+    let e = editor(cx, &s, tab);
+    let url = cx.read(|app| e.read(app).url_input().clone());
+    let raw = format!("x{RLO}").repeat(70);
+    assert_eq!(tokens(cx, &url).len(), hidden_tokens::MAX_TOKENS);
+    assert_eq!(
+        label(cx, s.win, BADGE).as_deref(),
+        Some("+6 hidden: 6 hidden characters not marked")
+    );
+    cx.update_window(s.win, |_, w, cx| w.hover(BADGE, cx))
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    assert_eq!(
+        label(cx, s.win, "hidden-unmarked-tooltip").as_deref(),
+        Some("6 more hidden characters are not marked here")
+    );
+    // The badge is drawn beside the value and is no part of it.
+    assert_eq!(value(cx, &url), raw);
+    assert_eq!(command(cx, &s), raw);
+}
+
+#[gpui_kit::test]
+fn the_command_bar_has_no_badge_while_every_hidden_character_is_marked(cx: &mut TestAppContext) {
+    let (_col, s, tab) = disguised(cx, "");
+    let e = editor(cx, &s, tab);
+    let url = cx.read(|app| e.read(app).url_input().clone());
+    assert_eq!(tokens(cx, &url).len(), 1);
+    assert_eq!(label(cx, s.win, BADGE), None);
+    // A control character takes no token, so typing one is counted, and deleting it is too.
+    type_at_end(cx, s.win, None, "url", "\u{1b}");
+    assert_eq!(
+        label(cx, s.win, BADGE).as_deref(),
+        Some("+1 hidden: 1 hidden character not marked")
+    );
+    assert_eq!(command(cx, &s), format!("no{RLO}de\u{1b}"));
+    cx.update_window(s.win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    assert_eq!(label(cx, s.win, BADGE), None);
+    assert_eq!(command(cx, &s), format!("no{RLO}de"));
+}
+
+#[gpui_kit::test]
+fn the_count_covers_what_the_cap_and_the_kit_left_out(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "clean");
+    assert_eq!(unmarked(cx, &state), 0);
+    // Marked in full.
+    set(cx, win, &state, "a\u{202e}b\u{200b}");
+    assert_eq!(unmarked(cx, &state), 0);
+    // Controls and the line separators take no token.
+    set(cx, win, &state, "a\u{1b}b\u{2028}c\u{202e}");
+    assert_eq!(tokens(cx, &state).len(), 1);
+    assert_eq!(unmarked(cx, &state), 2);
+    // Characters, not clusters, past the cap.
+    let seed = format!(
+        "{}a\u{200d}\u{200d}",
+        "\u{200b}".repeat(hidden_tokens::MAX_TOKENS)
+    );
+    set(cx, win, &state, &seed);
+    assert_eq!(unmarked(cx, &state), 2);
+    set(cx, win, &state, "clean");
+    assert_eq!(unmarked(cx, &state), 0);
+}
+
+#[gpui_kit::test]
+fn a_masked_input_reports_no_unmarked_characters(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "a\u{1b}b");
+    assert_eq!(unmarked(cx, &state), 1);
+    cx.update_window(win, |_, w, cx| {
+        state.update(cx, |input, cx| input.set_masked(true, w, cx))
+    })
+    .unwrap();
+    assert_eq!(unmarked(cx, &state), 0);
+    set(cx, win, &state, "a\u{1b}b\u{1b}\u{202e}");
+    assert_eq!(unmarked(cx, &state), 0);
+}
+
+#[gpui_kit::test]
+fn an_input_that_is_released_or_no_longer_watched_keeps_no_count(cx: &mut TestAppContext) {
+    let (win, _state) = host(cx, "clean");
+    let entries = hidden_tokens::unmarked_entries();
+    let watched = |cx: &mut TestAppContext| {
+        cx.update_window(win, |_, w, cx| {
+            let state = cx.new(|cx| InputState::new(w, cx).default_value("a\u{1b}b"));
+            let watch = hidden_tokens::watch(&state, cx);
+            (state, watch)
+        })
+        .unwrap()
+    };
+    let (state, watch) = watched(cx);
+    assert_eq!(unmarked(cx, &state), 1);
+    assert_eq!(hidden_tokens::unmarked_entries(), entries + 1);
+    drop(state);
+    cx.update(|_| {});
+    assert_eq!(hidden_tokens::unmarked_entries(), entries);
+    drop(watch);
+
+    let (state, watch) = watched(cx);
+    assert_eq!(unmarked(cx, &state), 1);
+    drop(watch);
+    assert_eq!(unmarked(cx, &state), 0);
+    assert_eq!(hidden_tokens::unmarked_entries(), entries);
+
+    // A second watch of the same input keeps the count when the first one ends.
+    let (state, first) = watched(cx);
+    let second = cx.update(|cx| hidden_tokens::watch(&state, cx));
+    drop(first);
+    assert_eq!(unmarked(cx, &state), 1);
+    drop(second);
+    assert_eq!(unmarked(cx, &state), 0);
+}
+
+#[gpui_kit::test]
+fn a_long_value_is_marked_after_the_change_and_not_during_it(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "short");
+    let long = format!("{}{RLO}b{RLO}", "x".repeat(1_000_000));
+    let calls = hidden_tokens::set_tokens_calls();
+    set(cx, win, &state, &long);
+    // The change only hands the text to a plan made off the UI thread.
+    assert_eq!(cx.read(|app| state.read(app).tokens().len()), 0);
+    assert_eq!(hidden_tokens::set_tokens_calls(), calls);
+    assert_eq!(
+        tokens(cx, &state),
+        [(1_000_000..1_000_003, "U+202E".to_owned())]
+    );
+    assert_eq!(hidden_tokens::set_tokens_calls(), calls + 1);
+    assert_eq!(unmarked(cx, &state), 1);
+    assert_eq!(value(cx, &state), long);
+    // A caret move afterwards plans nothing more.
+    cx.update_window(win, |_, w, cx| {
+        w.click("field", cx);
+        w.press("home", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(hidden_tokens::set_tokens_calls(), calls + 1);
+}
+
+#[gpui_kit::test]
+fn a_change_during_a_pending_plan_ends_with_the_final_texts_tokens(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "short");
+    let first = format!("{RLO}{RLO}{}", "x".repeat(200_000));
+    let last = format!("{}{RLO}", "x".repeat(200_000));
+    let calls = hidden_tokens::set_tokens_calls();
+    set(cx, win, &state, &first);
+    set(cx, win, &state, &last);
+    assert_eq!(
+        tokens(cx, &state),
+        [(200_000..200_003, "U+202E".to_owned())]
+    );
+    // The first text's plan was dropped: neither its tokens nor its count were applied.
+    assert_eq!(hidden_tokens::set_tokens_calls(), calls + 1);
+    assert_eq!(unmarked(cx, &state), 0);
+    assert_eq!(value(cx, &state), last);
 }
