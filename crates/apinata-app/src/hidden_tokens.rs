@@ -1,6 +1,6 @@
-//! Marks each stand-alone hidden character of an input with an inline token named by its code
-//! point, so it shows and cannot reorder the text around it. The input's value, and so what
-//! it saves and copies, stays the real bytes.
+//! Marks each hidden character of an input with an inline token named by its code point, one
+//! token per grapheme cluster, so it shows and cannot reorder the text around it. The input's
+//! value, and so what it saves and copies, stays the real bytes.
 
 use std::cell::Cell;
 use std::fmt::Write as _;

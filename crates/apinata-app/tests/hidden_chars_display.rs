@@ -490,6 +490,25 @@ fn a_long_value_carries_fewer_tokens_and_still_marks_a_late_override(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_mid_length_value_gives_its_tokens_to_overrides_first(cx: &mut TestAppContext) {
+    let seed: &'static str = format!(
+        "{}{}{RLO}{RLO}{RLO}",
+        "x".repeat(10_000),
+        "a\u{200d}".repeat(20)
+    )
+    .leak();
+    let cap = hidden_tokens::token_cap(seed.len());
+    assert_eq!(cap, 9);
+    let (_win, state) = host(cx, seed);
+    let tokens = tokens(cx, &state);
+    let labels: Vec<&str> = tokens.iter().map(|(_, label)| label.as_str()).collect();
+    assert_eq!(labels[..6], ["a U+200D"; 6]);
+    assert_eq!(labels[6..], ["U+202E"; 3]);
+    assert_eq!(tokens[0].0, 10_000..10_004);
+    assert_eq!(tokens[8].0, 10_086..10_089);
+}
+
+#[gpui_kit::test]
 fn marking_a_long_value_at_its_cap_stays_quick(cx: &mut TestAppContext) {
     let (_win, state) = host(cx, long_value_with_a_late_override());
     // The fastest of a few runs, so a busy machine cannot fail it; unscaled, one run is

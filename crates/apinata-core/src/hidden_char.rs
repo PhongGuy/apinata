@@ -96,8 +96,8 @@ pub fn standalone_hidden(text: &str) -> impl Iterator<Item = HiddenChar> {
     // never segmented.
     let scanned = if may_hold_hidden(text) { text } else { "" };
     scanned.grapheme_indices(true).flat_map(|(at, cluster)| {
-        // Inside a cluster the walk is `display_safe`'s: a joiner or selector stays only
-        // after a kept non-ASCII character. `flag_end` is where the current flag's tags stop.
+        // Inside a cluster a joiner follows `display_safe`'s rule: it stays only after a kept
+        // non-ASCII character. `flag_end` is where the current flag's tags stop.
         let single = cluster.chars().nth(1).is_none();
         let span = at..at + cluster.len();
         let mut carrier = false;
