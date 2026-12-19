@@ -673,8 +673,12 @@ fn a_narrow_script_toolbar_cuts_the_notes_end_not_its_start(cx: &mut TestAppCont
     };
     cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
         .unwrap();
-    sized(cx, win, 220.);
     let id = format!("script-{}-code-hidden", PreRequest.as_str());
+    hinted(cx, win);
+    let whole = bounds_of(cx, win, gpui_kit::SharedString::from(format!("{id}-text")));
+    sized(cx, win, 220.);
+    let cut = bounds_of(cx, win, gpui_kit::SharedString::from(format!("{id}-text")));
+    assert!(cut.size.width < whole.size.width, "{cut:?} of {whole:?}");
     the_note_keeps_its_start(cx, win, &id, 220., None);
 }
 
@@ -692,7 +696,11 @@ fn a_narrow_reserved_row_cuts_the_notes_end_not_its_start(cx: &mut TestAppContex
     };
     cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&view, w, cx)))
         .unwrap();
+    hinted(cx, win);
+    let whole = bounds_of(cx, win, "sio-connect-auth-hidden-text");
     sized(cx, win, 150.);
+    let cut = bounds_of(cx, win, "sio-connect-auth-hidden-text");
+    assert!(cut.size.width < whole.size.width, "{cut:?} of {whole:?}");
     the_note_keeps_its_start(cx, win, "sio-connect-auth-hidden", 150., None);
 }
 
@@ -720,11 +728,20 @@ fn a_narrow_response_body_cuts_the_notes_end_not_its_start(cx: &mut TestAppConte
     .unwrap();
     hinted(cx, win);
     let whole = bounds_of(cx, win, "body-editor-hidden-text");
-    // A window that leaves the corner controls 60 px less than they take with room.
+    // A window that leaves the corner controls 60 px less than they take with room, the
+    // scrollbar's 16 px counted.
     let width = f32::from(bounds_of(cx, win, "body-actions").size.width) - 44.;
     sized(cx, win, width);
     let actions = bounds_of(cx, win, "body-actions");
     assert!(actions.left() >= gpui_kit::px(0.), "{actions:?}");
     assert!(bounds_of(cx, win, "body-editor-hidden-text").size.width < whole.size.width);
     the_note_keeps_its_start(cx, win, "body-editor-hidden", width, None);
+    // Narrower than the buttons alone, they run off to the left and none over the scrollbar.
+    sized(cx, win, 120.);
+    let (actions, next) = (
+        bounds_of(cx, win, "body-actions"),
+        bounds_of(cx, win, "body-editor-hidden-next"),
+    );
+    assert!(next.right() <= actions.right(), "{next:?} in {actions:?}");
+    assert!(actions.right() <= gpui_kit::px(120.), "{actions:?}");
 }
