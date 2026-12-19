@@ -493,6 +493,7 @@ pub struct BodyView {
     _editor_changes: Subscription,
     // The editor's key map; Vim's Normal mode only moves while the body is in View.
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     _key_changes: Subscription,
     _editor_edits: Subscription,
     _theme_changes: Subscription,
@@ -608,6 +609,7 @@ impl BodyView {
             });
         let editor_changes = cx.observe(&editor, |_, _, cx| cx.notify());
         let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
+        let hidden = crate::hidden_inlays::watch(&editor, cx);
         let key_changes = cx.observe(&keys, |_, _, cx| cx.notify());
         // A theme switch repaints the hits, whose colours come from the theme.
         let theme_changes = cx.observe_global::<Theme>(|this, cx| {
@@ -729,6 +731,7 @@ impl BodyView {
             value_menu_open: Rc::default(),
             _editor_changes: editor_changes,
             keys,
+            hidden,
             _key_changes: key_changes,
             _editor_edits: editor_edits,
             _theme_changes: theme_changes,
@@ -4496,79 +4499,89 @@ impl Render for BodyView {
                         .size_full()
                 })
                 .into_any_element(),
-            Shown::Editor => crate::editor_keys::scope(div().id("body-editor"), &self.keys, cx)
-                .test_support()
-                .relative()
+            // The hidden character note sits under the editor and takes only its own height.
+            Shown::Editor => v_flex()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(ui::ringed_editor(
-                    // The kit re-applies `readonly` every render, so the switch is set here.
-                    Editor::new(&self.editor)
-                        .readonly(!self.edit_on())
-                        .h_full()
-                        .text_size(Self::font_size(cx))
-                        // A read-only body offers its node entries on JSON, else the kit's
-                        // own entries, then the URL entry.
-                        .when(!self.edit_on(), |editor| {
-                            let pending = Rc::clone(&self.node_pending);
-                            let url = Rc::clone(&self.url_pending);
-                            let (node, state) = (self.node_offered(), self.editor.downgrade());
-                            editor.context_menu(move |menu, _, cx| {
-                                let (entries, selected) = &*pending.borrow();
-                                let off = !url.get();
-                                let menu = match state.upgrade().filter(|_| !node) {
-                                    Some(state) => {
-                                        let caps = state.read(cx).context_menu_capabilities();
-                                        crate::percent_codec::edit_entries(menu, &caps, cx)
-                                            .separator()
-                                    }
-                                    None => node_menu(menu, entries, *selected, cx),
-                                };
-                                menu.menu_with_disabled(
-                                    ui::native_menu_label(OPEN_URL, off, cx),
-                                    off,
-                                    Box::new(OpenUrlAsRequest),
-                                )
-                            })
-                        }),
-                    &self.editor,
-                ))
-                // The editor's own press handler has placed the caret by the time this bubbles
-                // up, so the node is resolved here; its menu builder cannot read the editor.
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        let state = this.editor.read(cx);
-                        let selected = state.selected_text().chars().next().is_some();
-                        let entries = this.node_copies(state.cursor(), cx);
-                        let url = url_at(&state.value(), state.cursor()).is_some();
-                        *this.node_pending.borrow_mut() = (entries, selected);
-                        this.url_pending.set(url);
-                    }),
+                .child(
+                    crate::editor_keys::scope(div().id("body-editor"), &self.keys, cx)
+                        .test_support()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(ui::ringed_editor(
+                            // The kit re-applies `readonly` every render, so the switch is set here.
+                            Editor::new(&self.editor)
+                                .readonly(!self.edit_on())
+                                .h_full()
+                                .text_size(Self::font_size(cx))
+                                // A read-only body offers its node entries on JSON, else the kit's
+                                // own entries, then the URL entry.
+                                .when(!self.edit_on(), |editor| {
+                                    let pending = Rc::clone(&self.node_pending);
+                                    let url = Rc::clone(&self.url_pending);
+                                    let (node, state) =
+                                        (self.node_offered(), self.editor.downgrade());
+                                    editor.context_menu(move |menu, _, cx| {
+                                        let (entries, selected) = &*pending.borrow();
+                                        let off = !url.get();
+                                        let menu = match state.upgrade().filter(|_| !node) {
+                                            Some(state) => {
+                                                let caps =
+                                                    state.read(cx).context_menu_capabilities();
+                                                crate::percent_codec::edit_entries(menu, &caps, cx)
+                                                    .separator()
+                                            }
+                                            None => node_menu(menu, entries, *selected, cx),
+                                        };
+                                        menu.menu_with_disabled(
+                                            ui::native_menu_label(OPEN_URL, off, cx),
+                                            off,
+                                            Box::new(OpenUrlAsRequest),
+                                        )
+                                    })
+                                }),
+                            &self.editor,
+                        ))
+                        // The editor's own press handler has placed the caret by the time this bubbles
+                        // up, so the node is resolved here; its menu builder cannot read the editor.
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                let state = this.editor.read(cx);
+                                let selected = state.selected_text().chars().next().is_some();
+                                let entries = this.node_copies(state.cursor(), cx);
+                                let url = url_at(&state.value(), state.cursor()).is_some();
+                                *this.node_pending.borrow_mut() = (entries, selected);
+                                this.url_pending.set(url);
+                            }),
+                        )
+                        .on_action(cx.listener(|this, _: &OpenUrlAsRequest, window, cx| {
+                            this.open_url_at_caret(window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &CopyJsonValue, window, cx| {
+                            this.copy_pending_node("Copy value", window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &CopyJsonPath, window, cx| {
+                            this.copy_pending_node("Copy path", window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &SetJsonVariable, window, cx| {
+                            this.copy_pending_node(SET_VARIABLE, window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &AssertJsonValue, window, cx| {
+                            this.copy_pending_node(ASSERT_VALUE, window, cx)
+                        }))
+                        .child(self.find_colour_marker())
+                        .children(
+                            self.node_offered()
+                                .then(|| self.editor_button_top(window.rem_size(), cx))
+                                .flatten()
+                                .map(|top| self.value_button(top, window.rem_size(), cx)),
+                        ),
                 )
-                .on_action(cx.listener(|this, _: &OpenUrlAsRequest, window, cx| {
-                    this.open_url_at_caret(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &CopyJsonValue, window, cx| {
-                    this.copy_pending_node("Copy value", window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &CopyJsonPath, window, cx| {
-                    this.copy_pending_node("Copy path", window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &SetJsonVariable, window, cx| {
-                    this.copy_pending_node(SET_VARIABLE, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &AssertJsonValue, window, cx| {
-                    this.copy_pending_node(ASSERT_VALUE, window, cx)
-                }))
-                .child(self.find_colour_marker())
-                .children(
-                    self.node_offered()
-                        .then(|| self.editor_button_top(window.rem_size(), cx))
-                        .flatten()
-                        .map(|top| self.value_button(top, window.rem_size(), cx)),
-                )
+                .children(self.hidden.note("body-editor-hidden", cx))
                 .into_any_element(),
             Shown::Lines(_) => self.rows_list(true, window, cx),
         };

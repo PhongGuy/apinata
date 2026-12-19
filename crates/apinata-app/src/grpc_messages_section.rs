@@ -38,6 +38,7 @@ struct Card {
     body: Entity<EditorState>,
     // The body's key map, so Vim and Emacs keys reach every card as they do other editors.
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     _subs: [Subscription; 3],
     _line_numbers: Option<Subscription>,
 }
@@ -152,6 +153,7 @@ impl GrpcMessagesSection {
                 .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&body, cx));
+        let hidden = crate::hidden_inlays::watch(&body, cx);
         let line_numbers = ui::follow_line_numbers(&body, window, cx);
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus, never per keystroke.
@@ -183,6 +185,7 @@ impl GrpcMessagesSection {
             title_shown: String::new(),
             body,
             keys,
+            hidden,
             _subs: subs,
             _line_numbers: line_numbers,
         }
@@ -299,16 +302,21 @@ impl GrpcMessagesSection {
                     }
                 })),
             );
-        v_flex().w_full().gap(SPACE_1).child(header).child(
-            editor_keys::scope(div().id(("grpc-message-body", ix)), &card.keys, cx)
-                .test_support()
-                .w_full()
-                .h(style::EDITOR_MIN_HEIGHT)
-                .child(ui::ringed_editor(
-                    Editor::new(&card.body).h_full(),
-                    &card.body,
-                )),
-        )
+        v_flex()
+            .w_full()
+            .gap(SPACE_1)
+            .child(header)
+            .child(
+                editor_keys::scope(div().id(("grpc-message-body", ix)), &card.keys, cx)
+                    .test_support()
+                    .w_full()
+                    .h(style::EDITOR_MIN_HEIGHT)
+                    .child(ui::ringed_editor(
+                        Editor::new(&card.body).h_full(),
+                        &card.body,
+                    )),
+            )
+            .children(card.hidden.note(format!("grpc-message-hidden-{ix}"), cx))
     }
 }
 

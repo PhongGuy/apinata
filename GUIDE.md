@@ -1966,6 +1966,21 @@ Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
 it runs. Enter in the URL field sends it too, but leaves a running request alone;
 when the variable list is open, Enter picks the variable instead.
 
+A hidden or direction-changing character in what you edit, such as a zero-width
+space or a right-to-left override, is shown where it sits and named by its code
+point (`U+202E`), so a pasted value cannot read differently from what is sent.
+The URL bar and the cells of the tables draw it as a small tag. The code editors
+(body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
+messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
+curl box and a response body) draw the name right after the character and keep
+the text after it in its own order. A response body too large for the editor is
+shown as plain rows, without these marks. A line under the editor counts the hidden characters, and
+its Show next button selects each in turn, so Delete removes it. The marks are
+only drawn: the text, a copy, undo and the saved file keep the exact characters.
+A joiner inside an emoji or a script's spelling is left alone. An editor marks at
+most 256 characters and none on a line of 2048 bytes or more; the line under the
+editor still counts those and says how many are not marked.
+
 New collection opens a dialog with a Name and a Location (type it or use
 Browse…). The collection goes into a new folder named after it inside the
 location; a folder of that name that already exists is refused in the dialog.

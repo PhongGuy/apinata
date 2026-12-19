@@ -36,6 +36,7 @@ pub struct WsMessagesSection {
     // the list's shape has yet to come back, so stray keystrokes never land in another message.
     data_shown: Option<usize>,
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     // Why the last Beautify refused the data; cleared by the next data edit or by a load
     // that shows another message or other data.
     beautify_error: Option<String>,
@@ -72,6 +73,7 @@ impl WsMessagesSection {
                 .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&data, cx));
+        let hidden = crate::hidden_inlays::watch(&data, cx);
         let mut subs = Vec::new();
         subs.extend(ui::follow_line_numbers(&data, window, cx));
         if let Some(app) = cx.try_global::<crate::app::AppState>() {
@@ -119,6 +121,7 @@ impl WsMessagesSection {
             wrap,
             data_shown: None,
             keys,
+            hidden,
             beautify_error: None,
             open: false,
             _subs: subs,
@@ -544,6 +547,7 @@ impl Render for WsMessagesSection {
                                 &self.data,
                             )),
                     )
+                    .children(self.hidden.note("ws-message-hidden", cx))
                     .children(self.beautify_error.clone().map(|message| {
                         div()
                             .id("ws-message-beautify-error")

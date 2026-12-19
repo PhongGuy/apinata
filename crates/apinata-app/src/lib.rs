@@ -100,6 +100,7 @@ pub mod grpc_method_section;
 pub mod grpc_model;
 pub mod har_export;
 pub mod header_complete;
+pub mod hidden_inlays;
 pub mod hidden_tokens;
 pub mod history_key;
 pub mod history_palette;

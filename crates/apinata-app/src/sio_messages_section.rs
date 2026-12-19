@@ -38,6 +38,7 @@ struct Card {
     args: Entity<EditorState>,
     // The args' key map, so Vim and Emacs keys reach every card as they do other editors.
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     _subs: [Subscription; 4],
     _line_numbers: Option<Subscription>,
 }
@@ -137,6 +138,7 @@ impl SioMessagesSection {
                 .soft_wrap(wrap)
         });
         let keys = cx.new(|cx| EditorKeys::new(&args, cx));
+        let hidden = crate::hidden_inlays::watch(&args, cx);
         let line_numbers = ui::follow_line_numbers(&args, window, cx);
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus. The event name and args go out per keystroke.
@@ -178,6 +180,7 @@ impl SioMessagesSection {
             event,
             args,
             keys,
+            hidden,
             _subs: subs,
             _line_numbers: line_numbers,
         }
@@ -273,16 +276,21 @@ impl SioMessagesSection {
                     }
                 })),
             );
-        v_flex().w_full().gap(SPACE_1).child(header).child(
-            editor_keys::scope(div().id(("sio-message-args", ix)), &card.keys, cx)
-                .test_support()
-                .w_full()
-                .h(style::EDITOR_MIN_HEIGHT)
-                .child(ui::ringed_editor(
-                    Editor::new(&card.args).h_full(),
-                    &card.args,
-                )),
-        )
+        v_flex()
+            .w_full()
+            .gap(SPACE_1)
+            .child(header)
+            .child(
+                editor_keys::scope(div().id(("sio-message-args", ix)), &card.keys, cx)
+                    .test_support()
+                    .w_full()
+                    .h(style::EDITOR_MIN_HEIGHT)
+                    .child(ui::ringed_editor(
+                        Editor::new(&card.args).h_full(),
+                        &card.args,
+                    )),
+            )
+            .children(card.hidden.note(format!("sio-message-hidden-{ix}"), cx))
     }
 }
 
