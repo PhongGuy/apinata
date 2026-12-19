@@ -22,9 +22,10 @@ use crate::ui::SolidRing as _;
 /// The most hints one document carries; past it the note still counts every character.
 pub const MAX_INLAYS: usize = 256;
 
-/// A line longer than this many bytes gets no hint, so the editor keeps drawing only the
-/// part of it in view; its characters are still counted.
-pub const LONG_LINE: usize = 4096;
+/// A line longer than this many bytes gets no hint; its characters are still counted. It is
+/// one byte under where the kit starts drawing only the part of a line in view, which a
+/// hint on the line would switch off.
+pub const LONG_LINE: usize = 2047;
 
 /// One hint the scan asks for: where it goes and the character it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
