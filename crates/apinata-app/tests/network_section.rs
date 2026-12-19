@@ -1141,7 +1141,19 @@ fn a_revealed_passphrase_is_masked_again_after_a_reload(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_proxy_fields_mark_hidden_characters_and_the_password_never_does(cx: &mut TestAppContext) {
+fn a_certificate_passphrase_marks_hidden_characters_only_while_shown(cx: &mut TestAppContext) {
+    let mut cert = apinata_core::ClientCertificate::pem("a.test", "c.pem", "k.pem");
+    cert.passphrase = "pp".into();
+    let mut network = CollectionNetwork::default();
+    network.certificates = vec![cert];
+    let (win, _host) = section(cx, network);
+    assert_secret_marks_only_while_shown(cx, win, ("cert-passphrase", 0usize));
+}
+
+#[gpui_kit::test]
+fn the_proxy_fields_mark_hidden_characters_and_the_password_only_while_shown(
+    cx: &mut TestAppContext,
+) {
     let (win, _host) = section(
         cx,
         with_proxy(custom("http", "proxy.local", Some(("u", "")))),
@@ -1150,5 +1162,5 @@ fn the_proxy_fields_mark_hidden_characters_and_the_password_never_does(cx: &mut 
         assert_marks_hidden(cx, win, id);
     }
     assert_marks_hidden_as(cx, win, "proxy-port", "proxy-port-danger-ring");
-    assert_masked_shows_no_marks(cx, win, "proxy-password");
+    assert_secret_marks_only_while_shown(cx, win, "proxy-password");
 }

@@ -353,7 +353,8 @@ fn seen(state: &Entity<InputState>, cx: &App) -> (SharedString, usize) {
 /// Marks `state` now and again whenever it changes, for as long as the subscription lives.
 /// Typing, a paste, an undo and the app setting the text all notify, and setting the text
 /// drops the tokens, so each is followed by a fresh marking. A long value is planned off the
-/// UI thread and marked once the plan is back, unless the text changed meanwhile.
+/// UI thread and marked once the plan is back, unless the text changed meanwhile. A masked
+/// input is left alone until it is shown.
 pub fn watch(state: &Entity<InputState>, cx: &mut App) -> Subscription {
     let id = state.entity_id();
     WATCHES.with(|watches| *watches.borrow_mut().entry(id).or_default() += 1);
@@ -372,8 +373,8 @@ pub fn watch(state: &Entity<InputState>, cx: &mut App) -> Subscription {
 }
 
 /// A new single-line input, [`watch`]ed for as long as it lives; `build` gives it its
-/// placeholder and first text. Every input that is neither masked nor a search box is made
-/// here, so none shows a hidden character unmarked.
+/// placeholder and first text. Every input that is not a search box is made here, so none
+/// shows a hidden character unmarked.
 pub fn input(
     window: &mut Window,
     cx: &mut App,
@@ -385,24 +386,28 @@ pub fn input(
     state
 }
 
-/// Like [`input`], for a field that may hold a secret: a `secret` one is masked and never
-/// watched, so neither a token nor a count ever describes it, shown or not.
+/// Like [`input`], for a field that may hold a secret: a `secret` one starts masked. It is
+/// marked only while it is shown; masked, neither a token nor a count describes it.
 pub fn input_or_secret(
     secret: bool,
     window: &mut Window,
     cx: &mut App,
     build: impl FnOnce(InputState) -> InputState,
 ) -> Entity<InputState> {
-    if secret {
-        cx.new(|cx| build(InputState::new(window, cx).masked(true)))
-    } else {
-        input(window, cx, build)
-    }
+    input(window, cx, |state| build(state.masked(secret)))
 }
 
 // Most notifies are a caret move, so the text and token count last left behind are kept and
 // nothing is derived while they still hold. A refused mark is tried again each time.
 fn refresh(state: &Entity<InputState>, watch: &Rc<RefCell<Watch>>, cx: &mut App) {
+    // A masked field is not looked at: nothing is planned or asked of it, a plan under way is
+    // dropped and its count is forgotten. The notify that shows it marks it afresh.
+    if state.read(cx).presentation().is_masked() {
+        let mut watch = watch.borrow_mut();
+        (watch.marked, watch.pending) = (false, None);
+        record(watch.id, 0);
+        return;
+    }
     let now = seen(state, cx);
     {
         let watch = watch.borrow();

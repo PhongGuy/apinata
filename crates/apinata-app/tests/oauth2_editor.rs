@@ -1320,17 +1320,10 @@ fn the_plain_fields_mark_hidden_characters(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_secret_field_marks_nothing_masked_or_revealed(cx: &mut TestAppContext) {
-    let (win, _host, s) = section(cx, AuthSpec::OAuth2(OAuth2Spec::new(OAuth2Flow::Password)));
-    let e = editor(cx, &s);
+fn a_secret_field_marks_hidden_characters_only_while_shown(cx: &mut TestAppContext) {
+    let (win, _host, _s) = section(cx, AuthSpec::OAuth2(OAuth2Spec::new(OAuth2Flow::Password)));
     for f in [OAuth2Field::ClientSecret, OAuth2Field::Password] {
         reveal_in_section(cx, win, f.id());
-        assert_masked_shows_no_marks(cx, win, f.id());
-        // Shown by its eye, the secret is still not described by a token or a count.
-        on(cx, win, &e, |e, w, cx| {
-            let input = e.input(f).clone();
-            input.update(cx, |i, cx| i.set_masked(false, w, cx));
-        });
-        assert_masked_shows_no_marks(cx, win, f.id());
+        assert_secret_marks_only_while_shown(cx, win, f.id());
     }
 }

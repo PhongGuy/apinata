@@ -599,9 +599,8 @@ impl NetworkSection {
                 })
             })
             .collect();
-        // Each cell draws its hidden characters as tokens; the masked passphrase takes none.
-        let shown = inputs.iter().take(CertField::Passphrase as usize);
-        subs.extend(shown.map(|state| hidden_tokens::watch(state, cx)));
+        // Each cell draws its hidden characters as tokens, the passphrase only while shown.
+        subs.extend(inputs.iter().map(|state| hidden_tokens::watch(state, cx)));
         CertRow {
             cert,
             inputs: CertInputs(inputs),
@@ -1363,9 +1362,14 @@ impl NetworkSection {
     ) -> impl IntoElement + use<> {
         let [domain, file, key, passphrase] = &row.inputs.0;
         let pem = is_pem(&row.cert);
+        let passphrase_state = passphrase.entity_id();
         let field = |id: &'static str, state: &Entity<InputState>, cx: &App| {
             ui::padded_input(
                 ui::table_input(state, false, window, cx)
+                    // The passphrase has the eye that shows it, like every secret field.
+                    .when(state.entity_id() == passphrase_state, |input| {
+                        input.mask_toggle()
+                    })
                     .hidden_tokens()
                     .unmarked_badge((id, ix), state, cx)
                     .id((id, ix))

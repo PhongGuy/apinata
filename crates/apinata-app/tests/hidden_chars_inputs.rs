@@ -1,6 +1,7 @@
-//! Every single-line input marks hidden characters unless it is a secret or a search box:
-//! a source check that no input is made unwatched without a reason, and the fields of the
-//! forms that have no test file of their own for it.
+//! Every single-line input marks hidden characters unless it is a search box or a password
+//! that can never be shown: a source check that no input is made unwatched without a reason,
+//! and the fields of the forms that have no test file of their own for it. A secret field
+//! with an eye is watched, and marks only while it is shown.
 
 use crate::support;
 use crate::support::Opened as _;
@@ -14,7 +15,7 @@ use support::*;
 enum Why {
     /// The file watches the input where it makes it and keeps the subscription.
     Watched,
-    /// Masked for good: neither a token nor a count may describe a secret.
+    /// Masked for good, with no eye to show it: nothing may describe what it holds.
     Secret,
     /// A search or filter box: its text is never stored, sent or used to name anything.
     Search,
@@ -22,8 +23,8 @@ enum Why {
 
 // Each file that calls `InputState::new`, how many times, and why those inputs are not made
 // by `hidden_tokens::input`. A file with two kinds has two rows. The certificate fields of
-// network_section.rs count as watched: their one maker masks the passphrase and the file
-// watches the rest.
+// network_section.rs count as watched: the file watches all four, the masked passphrase
+// included.
 const MADE_BY_HAND: &[(&str, usize, Why)] = &[
     ("assertions_section.rs", 1, Why::Watched),
     ("cookie_jar.rs", 1, Why::Watched),
@@ -153,14 +154,49 @@ fn an_input_made_watched_stays_watched_until_it_is_dropped(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| hidden_tokens::unmarked(&plain, cx)), 2);
 
-    // A secret is never watched, so showing it later marks and counts nothing.
+    // A secret is watched too. Masked, it is never asked for tokens, holds none and has no
+    // count, through typing as well.
+    let calls = hidden_tokens::set_tokens_calls();
     let secret = made(cx, true);
-    cx.update_window(win, |_, w, cx| {
-        secret.update(cx, |input, cx| input.set_masked(false, w, cx))
-    })
-    .unwrap();
+    let mask = |cx: &mut TestAppContext, on: bool| {
+        cx.update_window(win, |_, w, cx| {
+            secret.update(cx, |input, cx| input.set_masked(on, w, cx))
+        })
+        .unwrap();
+    };
+    let retype = |cx: &mut TestAppContext, text: &'static str| {
+        cx.update_window(win, |_, w, cx| {
+            secret.update(cx, |input, cx| input.set_value(text, w, cx))
+        })
+        .unwrap();
+    };
+    assert_eq!(hidden_tokens(cx, &secret), []);
+    retype(cx, "c\u{202e}d\u{1b}\u{1b}");
     assert_eq!(hidden_tokens(cx, &secret), []);
     assert_eq!(cx.read(|cx| hidden_tokens::unmarked(&secret, cx)), 0);
+    assert_eq!(hidden_tokens::set_tokens_calls(), calls, "masked");
+
+    // Shown, it is marked and counted like the plain one.
+    mask(cx, false);
+    assert_eq!(hidden_tokens(cx, &secret), rlo_token());
+    assert_eq!(cx.read(|cx| hidden_tokens::unmarked(&secret, cx)), 2);
+    let shown = hidden_tokens::set_tokens_calls();
+    assert_eq!(shown, calls + 1, "one marking for the reveal");
+
+    // Masked again, the count is gone at once and typing asks for nothing.
+    let counted = hidden_tokens::unmarked_entries();
+    mask(cx, true);
+    assert_eq!(cx.read(|cx| hidden_tokens::unmarked(&secret, cx)), 0);
+    cx.run_until_parked();
+    assert_eq!(hidden_tokens::unmarked_entries(), counted - 1, "kept");
+    retype(cx, "e\u{202e}f\u{1b}");
+    assert_eq!(cx.read(|cx| hidden_tokens::unmarked(&secret, cx)), 0);
+    assert_eq!(hidden_tokens::set_tokens_calls(), shown, "masked again");
+    mask(cx, false);
+    assert_eq!(hidden_tokens(cx, &secret), rlo_token());
+    assert_eq!(cx.read(|cx| hidden_tokens::unmarked(&secret, cx)), 1);
+    drop(secret);
+    cx.update(|_| {});
 
     let before = hidden_tokens::unmarked_entries();
     drop(plain);
@@ -179,7 +215,8 @@ fn auth(cx: &mut TestAppContext, mode: AuthMode) -> AnyWindowHandle {
     win
 }
 
-// The fields of one auth mode: those that mark hidden characters, then its secrets.
+// The fields of one auth mode: those that always mark hidden characters, then its secrets,
+// which mark them only while shown.
 fn assert_auth_marks(
     cx: &mut TestAppContext,
     mode: AuthMode,
@@ -193,7 +230,7 @@ fn assert_auth_marks(
     }
     for id in secret {
         reveal_in_section(cx, win, *id);
-        assert_masked_shows_no_marks(cx, win, *id);
+        assert_secret_marks_only_while_shown(cx, win, *id);
     }
 }
 
@@ -224,7 +261,7 @@ fn the_signing_fields_mark_hidden_characters(cx: &mut TestAppContext) {
             "auth-aws-service",
             "auth-aws-region",
         ],
-        &["auth-aws-secret-access-key"],
+        &["auth-aws-secret-access-key", "auth-aws-session-token"],
     );
     assert_auth_marks(
         cx,
@@ -258,7 +295,7 @@ fn the_jwt_and_oauth1_fields_mark_hidden_characters(cx: &mut TestAppContext) {
         cx,
         AuthMode::OAuth1,
         &["oauth1-consumer-key", "oauth1-realm"],
-        &["oauth1-consumer-secret"],
+        &["oauth1-consumer-secret", "oauth1-token-secret"],
     );
 }
 
