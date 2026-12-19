@@ -917,8 +917,9 @@ impl Render for ScriptSection {
                                     // own as a button would, so it pushes none out of view.
                                     .children((e.hidden.chip(format!("{}-hidden", e.id), cx)).map(
                                         |chip| {
-                                            div()
+                                            h_flex()
                                                 .ml_auto()
+                                                .min_w_0()
                                                 .max_w_full()
                                                 .overflow_hidden()
                                                 .child(chip)

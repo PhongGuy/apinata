@@ -4012,9 +4012,8 @@ impl Render for BodyView {
         let mut actions = h_flex()
             .id("body-actions")
             .test_support()
-            .absolute()
-            .top(style::SPACE_1)
-            .right(style::SCROLLBAR_GUTTER)
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .gap(style::SPACE_1)
             .p(style::SPACE_1)
@@ -4215,6 +4214,17 @@ impl Render for BodyView {
         let actions = (self.shown != Shown::Empty
             && self.kind.is_some_and(|k| k != BodyKind::Empty))
         .then_some(actions);
+        // The strip the overlay sits in is the room left of the scrollbar, so an overlay
+        // too wide for it shortens its note and never runs off the body's left edge.
+        let actions = actions.map(|actions| {
+            h_flex()
+                .absolute()
+                .top(style::SPACE_1)
+                .left_0()
+                .right(style::SCROLLBAR_GUTTER)
+                .justify_end()
+                .child(actions)
+        });
         if actions.is_none() {
             self.actions_size.set(None);
         }

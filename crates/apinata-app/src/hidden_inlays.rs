@@ -397,7 +397,7 @@ pub fn hidden_chip(
     scan: &Entity<HiddenScan>,
     cx: &App,
 ) -> Option<AnyElement> {
-    note(h_flex().flex_none(), id.into(), scan, cx)
+    note(h_flex().min_w_0(), id.into(), scan, cx)
 }
 
 /// A row of [`NOTE_HEIGHT`] that is always there and holds the note only while there is
@@ -416,7 +416,7 @@ pub fn hidden_reserved(
 }
 
 /// Where a toolbar row holds its chip: the room the row's own controls leave at its end.
-/// A chip wider than that room is cut from its start, so it never pushes a control away.
+/// A chip wider than that room shortens its words, so it never pushes a control away.
 /// The slot stays in the row while empty, so the row's gaps are the same with the chip.
 pub fn chip_slot(chip: Option<AnyElement>) -> Div {
     h_flex()
@@ -431,6 +431,7 @@ pub fn chip_slot(chip: Option<AnyElement>) -> Div {
 fn note(row: Div, id: SharedString, scan: &Entity<HiddenScan>, cx: &App) -> Option<AnyElement> {
     let state = scan.read(cx);
     let (text, label) = (state.text()?, state.label()?);
+    let tip = crate::ui::text_tooltip(format!("{id}-tip"), label.clone());
     let scan = scan.clone();
     Some(
         row.id(id.clone())
@@ -439,12 +440,17 @@ fn note(row: Div, id: SharedString, scan: &Entity<HiddenScan>, cx: &App) -> Opti
             .gap(crate::style::SPACE_2)
             .items_center()
             .child(
+                // With too little room the words keep their start, where the count is, and
+                // lose their end; the tooltip says all of it.
                 div()
-                    .flex_none()
-                    .whitespace_nowrap()
+                    .id(SharedString::from(format!("{id}-text")))
+                    .test_support()
+                    .min_w_0()
+                    .truncate()
                     .text_size(crate::style::TEXT_SMALL)
                     .text_color(cx.theme().warning)
-                    .child(text),
+                    .child(text)
+                    .tooltip(tip),
             )
             .child(
                 div().flex_none().child(

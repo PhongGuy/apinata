@@ -596,3 +596,133 @@ fn the_note_in_a_script_toolbar_with_no_snippets_moves_no_editor(cx: &mut TestAp
     let note = format!("{editor}-hidden");
     the_editor_stays_put(cx, win, editor, &note);
 }
+
+const NOTE: &str = "1 hidden character. First: U+202E on line 1";
+
+// In a window `width` wide the note `id` has no room for its words: they keep their start,
+// right of `after`, and lose their end before a whole "Show next"; hovering them says it all.
+fn the_note_keeps_its_start(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: &str,
+    width: f32,
+    after: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+) {
+    let part = |part: &str| gpui_kit::SharedString::from(format!("{id}-{part}"));
+    let (text, next) = (
+        bounds_of(cx, win, part("text")),
+        bounds_of(cx, win, part("next")),
+    );
+    let left = after.map_or(gpui_kit::px(0.), |a| a.right());
+    assert!(
+        text.left() >= left,
+        "start in view: {text:?} after {left:?}"
+    );
+    assert!(text.size.width > gpui_kit::px(20.), "{text:?}");
+    assert!(text.right() <= next.left(), "{text:?} before {next:?}");
+    assert!(
+        next.right() <= gpui_kit::px(width),
+        "Show next in view: {next:?}"
+    );
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.hover(part("text"), cx)
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(800));
+    frame(cx, win);
+    assert_eq!(label_of(cx, win, &part("tip")).as_deref(), Some(NOTE));
+}
+
+fn sized(cx: &mut TestAppContext, win: AnyWindowHandle, width: f32) {
+    cx.simulate_window_resize(win, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(600.)));
+    hinted(cx, win);
+}
+
+#[gpui_kit::test]
+fn a_narrow_body_toolbar_cuts_the_notes_end_not_its_start(cx: &mut TestAppContext) {
+    use apinata_app::body_section::BodySection;
+    let (win, host) = host_section(cx, |w, cx| BodySection::new(PathBuf::from("/c"), w, cx));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&BodySpec::Xml(RLO.into()), w, cx))
+    })
+    .unwrap();
+    hinted(cx, win);
+    // With room, the words are whole and end at the button.
+    let whole = bounds_of(cx, win, "body-hidden-text");
+    sized(cx, win, 440.);
+    let wrap = bounds_of(cx, win, "body-wrap-toggle");
+    assert!(bounds_of(cx, win, "body-hidden-text").size.width < whole.size.width);
+    the_note_keeps_its_start(cx, win, "body-hidden", 440., Some(wrap));
+    sized(cx, win, 1536.);
+    assert_eq!(bounds_of(cx, win, "body-hidden-text"), whole);
+}
+
+#[gpui_kit::test]
+fn a_narrow_script_toolbar_cuts_the_notes_end_not_its_start(cx: &mut TestAppContext) {
+    let (win, host) = host_section(cx, |w, cx| {
+        ScriptSection::new(&[PreRequest, PostResponse], w, cx)
+    });
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let code = apinata_app::snapshot::ScriptCode {
+        pre_request: RLO.into(),
+        ..Default::default()
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
+        .unwrap();
+    sized(cx, win, 220.);
+    let id = format!("script-{}-code-hidden", PreRequest.as_str());
+    the_note_keeps_its_start(cx, win, &id, 220., None);
+}
+
+#[gpui_kit::test]
+fn a_narrow_reserved_row_cuts_the_notes_end_not_its_start(cx: &mut TestAppContext) {
+    use apinata_app::sio_settings_section::SioSettingsSection;
+    let (win, host) = host_section(cx, SioSettingsSection::new);
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let view = apinata_app::snapshot::SioView {
+        namespace: "/chat".into(),
+        path: "/socket.io/".into(),
+        connect_auth: Some(RLO.into()),
+        settings: apinata_core::SioSettings::new(0, 10000),
+        messages: Vec::new(),
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&view, w, cx)))
+        .unwrap();
+    sized(cx, win, 150.);
+    the_note_keeps_its_start(cx, win, "sio-connect-auth-hidden", 150., None);
+}
+
+#[gpui_kit::test]
+fn a_narrow_response_body_cuts_the_notes_end_not_its_start(cx: &mut TestAppContext) {
+    use apinata_app::body_view::BodyView;
+    let sent = send_once(
+        cx,
+        wiremock::ResponseTemplate::new(200).set_body_raw("a\u{202e}bc", "text/plain"),
+        "",
+    );
+    support::init(cx);
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| BodyView::new(w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let result = sent.result.clone();
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.show(Some(result), w, cx))
+    })
+    .unwrap();
+    hinted(cx, win);
+    let whole = bounds_of(cx, win, "body-editor-hidden-text");
+    // A window that leaves the corner controls 60 px less than they take with room.
+    let width = f32::from(bounds_of(cx, win, "body-actions").size.width) - 44.;
+    sized(cx, win, width);
+    let actions = bounds_of(cx, win, "body-actions");
+    assert!(actions.left() >= gpui_kit::px(0.), "{actions:?}");
+    assert!(bounds_of(cx, win, "body-editor-hidden-text").size.width < whole.size.width);
+    the_note_keeps_its_start(cx, win, "body-editor-hidden", width, None);
+}

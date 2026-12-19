@@ -1992,7 +1992,8 @@ toolbar where there is one
 (request body, scripts, GraphQL, a WebSocket message, a table's bulk editor and
 the response body's corner controls), and in a row kept free under the editor
 where there is none (Socket.IO and gRPC messages, Socket.IO auth, MCP tool
-arguments and schema, docs and the Import curl box). A read-only view (generated
+arguments and schema, docs and the Import curl box). Where there is no room for the whole note its end is cut short, and
+pointing at it shows all of it. A read-only view (generated
 code, a file that could not be loaded, an MCP result) shows it as a line of its
 own only when there is something to count. The marks
 are only drawn: the text, a copy, undo and the saved file keep the exact
