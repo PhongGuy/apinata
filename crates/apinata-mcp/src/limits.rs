@@ -29,7 +29,7 @@ pub(crate) const TEXT_LIMIT: usize = 2 * 1024 * 1024;
 pub(crate) const CALL_LIMIT: usize = 8 * 1024 * 1024;
 
 /// What a limited string holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     /// A path, or a list of them.
     Path,
@@ -365,8 +365,9 @@ pub(crate) fn refused(
 }
 
 /// Refuse a patch `sent` to `tool` that brings in a string over its limit or more text than
-/// one call takes. A string the `stored` document holds is neither limited nor counted, as
-/// often as it is held, so what was read can be sent back.
+/// one call takes. A string the `stored` document holds in a place of the same kind is
+/// neither limited nor counted, as often as it is held, so what was read can be sent back.
+/// `stored` has the shape of the patch.
 pub(crate) fn checked(
     tool: &str,
     sent: &Value,
@@ -381,7 +382,7 @@ pub(crate) fn checked(
     }
     let stored = stored()?;
     let mut held = HashMap::new();
-    hold(&stored, &mut held);
+    hold(tool, &stored, "", &mut held);
     match Scan::new(tool, Some(held)).run(sent) {
         Some(message) => Err(ended(message, true)),
         None => Ok(()),
@@ -393,12 +394,31 @@ fn ended(message: String, writes: bool) -> String {
     format!("{message}{tail}")
 }
 
-/// Count each string `stored` holds.
-fn hold<'a>(stored: &'a Value, held: &mut HashMap<&'a str, usize>) {
+/// The strings a patch may send back, each with the kind of its place and how often held.
+type Held<'a> = HashMap<Kind, HashMap<&'a str, usize>>;
+
+/// Count each string of `stored` that sits at a limited leaf of `tool`, under its kind.
+fn hold<'a>(tool: &str, stored: &'a Value, leaf: &str, held: &mut Held<'a>) {
     match stored {
-        Value::String(text) => *held.entry(text).or_default() += 1,
-        Value::Array(items) => items.iter().for_each(|item| hold(item, held)),
-        Value::Object(map) => map.values().for_each(|item| hold(item, held)),
+        Value::String(text) => {
+            if let Some(Limited(kind)) = class(tool, leaf) {
+                *held.entry(kind).or_default().entry(text).or_default() += 1;
+            }
+        }
+        Value::Array(items) => {
+            let leaf = format!("{leaf}[]");
+            items.iter().for_each(|item| hold(tool, item, &leaf, held));
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                let leaf = if leaf.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{leaf}.{key}")
+                };
+                hold(tool, item, &leaf, held);
+            }
+        }
         _ => {}
     }
 }
@@ -406,15 +426,15 @@ fn hold<'a>(stored: &'a Value, held: &mut HashMap<&'a str, usize>) {
 /// One pass over a call's arguments: the first string over its limit and the bytes of all.
 struct Scan<'a> {
     tool: &'a str,
-    /// The strings of the stored document that may still be sent back, with how often.
-    held: Option<HashMap<&'a str, usize>>,
+    /// What of the stored document may still be sent back.
+    held: Option<Held<'a>>,
     total: usize,
     /// The first string over its limit: what to call it, its size and its kind.
     over: Option<(String, usize, Kind)>,
 }
 
 impl<'a> Scan<'a> {
-    fn new(tool: &'a str, held: Option<HashMap<&'a str, usize>>) -> Self {
+    fn new(tool: &'a str, held: Option<Held<'a>>) -> Self {
         Scan {
             tool,
             held,
@@ -490,9 +510,13 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// Measure a string value, unless the stored document still holds it.
+    /// Measure a string value, unless the stored document still holds it under its kind.
     fn string(&mut self, text: &str, leaf: &str, subject: impl FnOnce() -> String) {
-        if let Some(left) = self.held.as_mut().and_then(|held| held.get_mut(text))
+        if let Some(held) = self.held.as_mut()
+            && let Some(Limited(kind)) = class(self.tool, leaf)
+            && let Some(left) = held
+                .get_mut(&kind)
+                .and_then(|of_kind| of_kind.get_mut::<str>(text))
             && *left > 0
         {
             *left -= 1;
@@ -802,6 +826,22 @@ mod tests {
             "`tags[1]` is 1025 bytes; update_request takes a name of at most 1024 bytes; \
              nothing was written"
         );
+    }
+
+    #[test]
+    fn a_stored_string_is_not_carried_to_a_place_of_another_kind() {
+        let long = "s".repeat(NAME_LIMIT + 1);
+        let sent = json!({"path": "r.yml", "tags": [long]});
+        // Neither a text the request holds nor a name in a section no patch writes is a tag.
+        let held = || Ok(json!({"docs": long, "examples": [{"name": long}]}));
+        assert_eq!(
+            checked("update_request", &sent, held).unwrap_err(),
+            "`tags[0]` is 1025 bytes; update_request takes a name of at most 1024 bytes; \
+             nothing was written"
+        );
+        let moved = json!({"path": "r.yml", "name": long});
+        let held = || Ok(json!({"tags": [long]}));
+        assert_eq!(checked("update_request", &moved, held), Ok(()));
     }
 
     #[test]

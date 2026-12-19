@@ -363,10 +363,8 @@ pub(crate) fn update<E: EnvSet>(
         let a = unmasked.as_ref().unwrap_or(a);
         // Sizes are judged after unmasking; a value the environment holds may be sent back.
         let sent = serde_json::json!({"set": a.set, "remove": a.remove});
-        let stored = || {
-            let doc = read(c, &a.name)?;
-            serde_json::to_value(doc).map_err(|e| e.to_string())
-        };
+        // The stored variables are given the patch's shape, so each is compared in its place.
+        let stored = || Ok(serde_json::json!({"set": read(c, &a.name)?.variables}));
         crate::limits::checked(tool, &sent, stored).map_err(Failure::refused)?;
         let not_found = |c: &E| Failure::refused(c.environment_not_found(&a.name).to_string());
         let Some(env) = c.environment(&a.name) else {

@@ -681,7 +681,8 @@ const INSTRUCTIONS: &str = "Apinata serves one API collection of YAML request fi
     value: an entry \
     sent back to an update tool exactly as read keeps what is stored, and a marker anywhere \
     else in text to be written is refused, so give such a value as a `{{variable}}`. \
-    Arguments are size limited: a path takes at most 4096 bytes, a name 1024 bytes, a URL or a \
+    Arguments are size limited: a path takes at most 4096 bytes, an \
+    environment name 256 bytes, any other name 1024 bytes, a URL or a \
     short text such as a description 64 KiB, any other text 2 MiB, and one call 8 MiB of text \
     in all; a refusal names the argument and its limit. A longer value a file already holds \
     can be read and sent back unchanged.";

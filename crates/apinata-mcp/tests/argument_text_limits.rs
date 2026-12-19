@@ -265,3 +265,24 @@ async fn a_selector_and_an_import_text_have_no_limit_of_their_own() {
     let message = reply(&server, "import_request", json!({"text": curl})).await;
     assert!(!message.contains(" bytes; "), "{message}");
 }
+
+#[tokio::test]
+async fn a_variable_with_a_longer_name_can_still_be_changed_by_that_name() {
+    let long = "v".repeat(2000);
+    let file = format!("name: dev\nvariables:\n  - name: {long}\n    value: old\n");
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", &file),
+    ])
+    .await;
+    let args = json!({"name": "dev", "set": [{"name": long, "value": "new"}]});
+    let doc = server.ok("update_environment", args).await;
+    assert_eq!(doc["variables"][0]["value"], "new");
+    // The stored name is no licence for a value of that length elsewhere.
+    let args = json!({"name": "dev", "set": [{"name": "w".repeat(2000), "value": "x"}]});
+    assert_eq!(
+        server.err("update_environment", args).await,
+        "`set[0].name` is 2000 bytes; update_environment takes a name of at most 1024 bytes; \
+         nothing was written"
+    );
+}
