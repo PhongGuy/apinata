@@ -37,38 +37,43 @@ pub fn is_variation_selector(c: char) -> bool {
 }
 
 /// `text` as a shell may draw it outside an editable field: each [`is_hidden_char`] becomes
-/// U+FFFD, one for one. `\n`, `\t` and `\r\n` are kept, and so are a zero-width joiner,
-/// non-joiner or variation selector after a kept non-ASCII character, where scripts and
-/// emoji need it, and the tags of the England, Scotland and Wales flags. Text with nothing
-/// to mark comes back borrowed.
+/// U+FFFD, one for one. `\n`, `\t` and `\r\n` are kept, and so are a joiner or non-joiner
+/// that [`standalone_hidden`] leaves unmarked, a variation selector after a kept non-ASCII
+/// character, and the tags of the England, Scotland and Wales flags. Text with nothing to
+/// mark comes back borrowed.
 pub fn display_safe(text: &str) -> Cow<'_, str> {
-    // Walk once, remembering whether the last character was kept and non-ASCII: only then
-    // may a joiner or selector stay. `flag_end` is where the current flag's tags stop. The
-    // owned copy starts at the first character marked.
+    if !may_need_marks(text) {
+        return Cow::Borrowed(text);
+    }
+    // Walk cluster by cluster, since a joiner is judged inside its own. `carrier` says the
+    // last character was kept and non-ASCII, which lets a selector stay; `flag_end` is where
+    // the current flag's tags stop. The owned copy starts at the first character marked.
     let mut shown: Option<String> = None;
     let mut carrier = false;
     let mut flag_end = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        if c == FLAG_BASE {
-            let tags = at + c.len_utf8();
-            flag_end = tags + rgi_flag_tags_len(&text[tags..]);
-        }
-        let joins = is_joiner(c) || is_variation_selector(c);
-        let mark = match c {
-            '\n' | '\t' => false,
-            '\r' => !matches!(chars.peek(), Some((_, '\n'))),
-            _ if joins => !carrier,
-            '\u{e0020}'..='\u{e007f}' => at >= flag_end,
-            _ => is_hidden_char(c),
-        };
-        carrier = !mark && !c.is_ascii();
-        if mark {
-            shown
-                .get_or_insert_with(|| text[..at].to_owned())
-                .push('\u{fffd}');
-        } else if let Some(shown) = shown.as_mut() {
-            shown.push(c);
+    for (start, cluster) in text.grapheme_indices(true) {
+        for (offset, c) in cluster.char_indices() {
+            let at = start + offset;
+            let after = at + c.len_utf8();
+            if c == FLAG_BASE {
+                flag_end = after + rgi_flag_tags_len(&text[after..]);
+            }
+            let mark = match c {
+                '\n' | '\t' => false,
+                '\r' => !text[after..].starts_with('\n'),
+                _ if is_joiner(c) => !joiner_joins(cluster, offset),
+                _ if is_variation_selector(c) => !carrier,
+                '\u{e0020}'..='\u{e007f}' => at >= flag_end,
+                _ => is_hidden_char(c),
+            };
+            carrier = !mark && !c.is_ascii();
+            if mark {
+                shown
+                    .get_or_insert_with(|| text[..at].to_owned())
+                    .push('\u{fffd}');
+            } else if let Some(shown) = shown.as_mut() {
+                shown.push(c);
+            }
         }
     }
     shown.map_or(Cow::Borrowed(text), Cow::Owned)
@@ -132,6 +137,11 @@ fn may_hold_hidden(text: &str) -> bool {
     text.chars().any(|c| {
         !matches!(c, '\t' | '\n' | '\r') && (is_hidden_char(c) || is_variation_selector(c))
     })
+}
+
+/// Whether `text` holds any character [`display_safe`] could replace.
+fn may_need_marks(text: &str) -> bool {
+    text.contains('\r') || may_hold_hidden(text)
 }
 
 fn is_joiner(c: char) -> bool {
@@ -642,6 +652,63 @@ mod tests {
                 .flat_map(|(at, cluster)| standalone_hidden(cluster).map(move |h| (at + h.at, h.c)))
                 .collect();
             assert_eq!(apart, alone(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn display_safe_replaces_a_joiner_that_does_no_job() {
+        assert_eq!(display_safe("\u{e9}\u{200d}b"), "\u{e9}\u{fffd}b");
+        assert_eq!(display_safe("e\u{301}\u{200c}b"), "e\u{301}\u{fffd}b");
+        assert_eq!(
+            display_safe("\u{5d0}\u{200d}\u{5d1}"),
+            "\u{5d0}\u{fffd}\u{5d1}"
+        );
+        assert_eq!(
+            display_safe("\u{1f468}\u{200d}\u{1f3fd}"),
+            "\u{1f468}\u{fffd}\u{1f3fd}"
+        );
+        assert_eq!(
+            display_safe("\u{915}\u{200d}\u{200d}"),
+            "\u{915}\u{200d}\u{fffd}"
+        );
+        // A hidden letter of a joining script is replaced and lends the joiner nothing.
+        assert_eq!(
+            display_safe("\u{61c}\u{200d}\u{628}"),
+            "\u{fffd}\u{fffd}\u{628}"
+        );
+    }
+
+    #[test]
+    fn display_safe_keeps_a_joiner_that_does_its_job() {
+        for text in HONEST.iter().filter(|text| text.contains([ZWJ, ZWNJ])) {
+            assert!(borrowed(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn display_safe_replaces_exactly_the_joiners_that_are_found() {
+        for text in corpus() {
+            let shown = display_safe(text);
+            let replaced: Vec<usize> = (text.char_indices().zip(shown.chars()))
+                .filter(|((_, c), s)| super::is_joiner(*c) && *s == '\u{fffd}')
+                .map(|((at, _), _)| at)
+                .collect();
+            let found: Vec<usize> = standalone_hidden(text)
+                .filter(|h| super::is_joiner(h.c))
+                .map(|h| h.at)
+                .collect();
+            assert_eq!(replaced, found, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn display_safe_segments_no_text_without_a_candidate() {
+        assert!(!super::may_need_marks(
+            "plain \u{e9}\u{4e2d}\u{1f600}\ttext\n"
+        ));
+        assert!(!super::may_need_marks(&"a".repeat(1 << 20)));
+        for held in ["a\u{200d}", "\u{202e}", "a\rb", "\u{fe0f}", "\u{e0041}"] {
+            assert!(super::may_need_marks(held), "{held:?}");
         }
     }
 
