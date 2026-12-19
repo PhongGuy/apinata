@@ -9,7 +9,7 @@ use crate::support::*;
 use crate::ws_connect::{connect, live, wait_phase};
 
 use apinata_app::command::{Command, Edit, Target};
-use apinata_app::confirm::{Ask, Choice, ask};
+use apinata_app::confirm::{Ask, Choice, Quoted, ask};
 use apinata_app::request_editor::method_rows;
 use apinata_app::script_grant_dialog::GrantView;
 use apinata_app::sidebar::batch::single_delete_ask;
@@ -268,4 +268,26 @@ fn a_websocket_send_error_is_shown_marked_and_kept_as_written(cx: &mut TestAppCo
         .unwrap();
     let all = seen(cx, win);
     assert_marked(&all, &["mis\u{fffd}sing"]);
+}
+
+// Resolves only while `T` is neither an element nor shared text: were it either, both impls
+// below would apply and the call in the test would not compile.
+trait NotDrawable<Marker> {
+    fn holds() {}
+}
+impl<T> NotDrawable<()> for T {}
+impl<T: gpui_kit::IntoElement> NotDrawable<u8> for T {}
+impl<T: Into<gpui_kit::SharedString>> NotDrawable<u16> for T {}
+
+#[test]
+fn a_questions_text_cannot_be_drawn_before_it_is_marked() {
+    <Quoted as NotDrawable<_>>::holds();
+    let title = Quoted::from("Delete \"in\u{202e}voice\"?");
+    assert_eq!(title.shown().as_ref(), "Delete \"in\u{fffd}voice\"?");
+    assert_eq!(
+        &*title, "Delete \"in\u{202e}voice\"?",
+        "what it compares by"
+    );
+    assert_eq!(Quoted::from(FAMILY).shown().as_ref(), FAMILY);
+    assert_eq!(Quoted::from(PERSIAN).shown().as_ref(), PERSIAN);
 }

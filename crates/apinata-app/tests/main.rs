@@ -378,6 +378,7 @@ mod hidden_chars_display;
 mod hidden_chars_editors;
 mod hidden_chars_labels;
 mod hidden_chars_notices;
+mod hidden_chars_panels;
 mod hidden_chars_spike;
 mod hidden_chars_tables;
 mod history_drafts;

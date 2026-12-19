@@ -13,7 +13,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, TestSupportExt, Window, div, relative,
 };
 
-use crate::confirm::Ask;
+use crate::confirm::{Ask, Quoted};
 use crate::mcp_launch::{LaunchRow, warning_summary};
 use crate::ui::{SolidRing as _, dialog_footer};
 
@@ -156,7 +156,6 @@ fn build(
 ) -> (async_channel::Receiver<usize>, Question) {
     // A one-slot channel and try_send: whichever answer lands first wins, later ones drop.
     let (tx, rx) = async_channel::bounded(1);
-    let ask = ask.shown();
     let question = Question::default();
     let this = question.clone();
     let scroll = ScrollHandle::new();
@@ -210,7 +209,7 @@ fn build(
                     let tx = tx.clone();
                     Button::new(c.id)
                         .solid_ring(cx)
-                        .label(c.label.clone())
+                        .label(c.label.shown())
                         .when(c.danger, |b| b.danger())
                         .when(!c.danger && ix == ask.default, |b| b.primary())
                         .on_click(move |_, window, cx| {
@@ -316,17 +315,17 @@ fn build(
                         .child(rows)
                 }));
             dialog
-                .title(ask.title.clone())
+                .title(ask.title.shown())
                 .close_button(false)
                 .on_ok(enter)
                 .on_cancel(cancel)
                 .child(
                     v_flex()
                         .id("mcp-launch-dialog")
-                        .aria_label(ask.title.clone())
+                        .aria_label(ask.title.shown())
                         .test_support()
                         .gap_2()
-                        .when_some(ask.detail.clone(), |el, detail| {
+                        .when_some(ask.detail.as_ref().map(Quoted::shown), |el, detail| {
                             el.child(
                                 div()
                                     .id("mcp-launch-detail")

@@ -1043,3 +1043,64 @@ fn the_received_list_shows_the_newest_rows_and_counts_the_older_ones() {
         Some("and 3 older")
     );
 }
+
+// A collection named around `example`, whose one route answers `/users` with that example.
+fn disguised_mock(example: &str) -> tempfile::TempDir {
+    let users = format!(
+        "{}examples:\n  - name: \"{example}\"\n    response:\n      status: 200\n",
+        request("users", "http://api.test/users")
+    );
+    let root = format!("opencollection: 1.0.0\ninfo:\n  name: \"sh{example}op\"\n");
+    write_tree(&[("opencollection.yml", &root), ("users.yml", &users)])
+}
+
+// Everything the open served and received lists draw and announce, after one call to `call`.
+fn mock_lists_seen(cx: &mut TestAppContext, col: &tempfile::TempDir, call: &str) -> Vec<String> {
+    let (s, addr) = serving_mock(cx, col);
+    open_received(cx, &s);
+    get(addr, call);
+    wait_real(cx, |cx| core_hits(cx, &s) == 1);
+    crate::hidden_chars_labels::seen(cx, s.win)
+}
+
+#[gpui_kit::test]
+fn the_mock_lists_mark_a_direction_override(cx: &mut TestAppContext) {
+    let col = disguised_mock("o\\u202Ek");
+    let all = mock_lists_seen(cx, &col, "/users");
+    crate::hidden_chars_labels::assert_marked(
+        &all,
+        &[
+            "GET /users · o\u{fffd}k",
+            " GET /users · o\u{fffd}k",
+            "Mocking sho\u{fffd}kop",
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn the_mock_lists_mark_a_zero_width_space(cx: &mut TestAppContext) {
+    let col = disguised_mock("o\\u200Bk");
+    let all = mock_lists_seen(cx, &col, "/users");
+    crate::hidden_chars_labels::assert_marked(
+        &all,
+        &[
+            "GET /users · o\u{fffd}k",
+            " GET /users · o\u{fffd}k",
+            "Mocking sho\u{fffd}kop",
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn the_mock_lists_draw_real_scripts_and_emoji_as_written(cx: &mut TestAppContext) {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+    let col = disguised_mock(&format!("{family} {persian}"));
+    let all = mock_lists_seen(cx, &col, "/users");
+    assert!(
+        all.iter()
+            .any(|t| t.contains(family) && t.contains(persian)),
+        "{all:?}"
+    );
+    assert!(all.iter().all(|t| !t.contains('\u{fffd}')), "{all:?}");
+}

@@ -73,7 +73,7 @@ fn the_scratch_trust_question_does_not_say_collection() {
     let q = trust_question_for(true);
     let text = format!(
         "{} {} {}",
-        q.title,
+        &*q.title,
         q.detail.as_deref().unwrap_or(""),
         q.choices
             .iter()

@@ -407,12 +407,14 @@ impl ConsoleDock {
             let time = body_text::format_time(e.duration);
             let seq = e.seq;
             let on = self.selected == Some(seq);
+            let method = ui::display_safe(e.method.clone());
+            let url = ui::display_safe(e.url.clone());
             h_flex()
                 .when(on, |row| row.bg(active))
                 .id(("dock-network", ix))
                 .test_support()
                 .role(Role::ListBoxOption)
-                .aria_label(format!("{source} {} {} {status} {time}", e.method, e.url))
+                .aria_label(format!("{source} {method} {url} {status} {time}"))
                 .aria_selected(on)
                 .gap(style::SPACE_2)
                 .cursor_pointer()
@@ -422,8 +424,8 @@ impl ConsoleDock {
                     d.select(Some(seq), cx)
                 }))
                 .child(div().flex_none().text_color(muted).child(source))
-                .child(div().flex_none().child(e.method.clone()))
-                .child(div().flex_1().min_w_0().truncate().child(e.url.clone()))
+                .child(div().flex_none().child(method))
+                .child(div().flex_1().min_w_0().truncate().child(url))
                 .child(div().flex_none().child(status))
                 .child(div().flex_none().text_color(muted).child(time))
         });
@@ -577,6 +579,8 @@ fn hops_omitted_label(n: usize) -> String {
 fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let mono = cx.theme().mono_font_family.clone();
+    // A custom method and the bodies are drawn as marked text; a logged URL is percent-encoded.
+    let shown = ui::display_safe;
     let heading = |text: &'static str| {
         div()
             .pt(style::SPACE_1)
@@ -588,7 +592,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
     // can hide the log's truncation marker (the text's last line), so a cut body repeats it.
     let body = |[id, more_id, cut_id]: [&'static str; 3], b: &LoggedBody| {
         let cut = b.truncated.then(|| {
-            let marker = b.text.lines().last().unwrap_or_default().to_string();
+            let marker = shown(b.text.lines().last().unwrap_or_default().to_string());
             div()
                 .id((cut_id, 0usize))
                 .test_support()
@@ -603,7 +607,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
                     div()
                         .id(id)
                         .test_support()
-                        .aria_label(b.text.clone())
+                        .aria_label(shown(b.text.clone()))
                         .font_family(mono.clone())
                         .child(console_view::console_body(
                             more_id,
@@ -717,7 +721,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
     div()
         .id("dock-detail")
         .test_support()
-        .aria_label(detail_text(e))
+        .aria_label(shown(detail_text(e)))
         .flex()
         .flex_col()
         .flex_1()
@@ -729,12 +733,12 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
             v_flex()
                 .gap_1()
                 .children(export)
-                .child(format!(
+                .child(shown(format!(
                     "{} {} {}",
                     e.method,
                     e.url,
                     log_feed::status_label(e.status)
-                ))
+                )))
                 .children(attempt)
                 .children(error)
                 .child(heading("Request headers"))
