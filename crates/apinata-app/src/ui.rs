@@ -260,6 +260,24 @@ pub fn lock_input(
     with_lock_hint(with_input_menu(input, state), state, locked, window, cx)
 }
 
+/// A [`lock_input`] with `trailing` in its one suffix slot, ahead of the lock icon that slot
+/// holds while the input is locked and focused.
+pub fn with_trailing(
+    input: Input,
+    state: &Entity<InputState>,
+    locked: bool,
+    trailing: Option<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> Input {
+    let Some(trailing) = trailing else {
+        return input;
+    };
+    let focused = locked && state.read(cx).focus_handle(cx).is_focused(window);
+    let lock = focused.then(|| lock_hint(state, cx));
+    input.suffix(suffix_row([Some(trailing), lock].into_iter().flatten()))
+}
+
 /// `input` with its right-click menu built at open time: the kit's editing entries plus
 /// Percent-encode and Percent-decode where the field allows them.
 pub fn with_input_menu(input: Input, state: &Entity<InputState>) -> Input {
@@ -476,6 +494,11 @@ fn with_lock_hint(
     input.when(focused, |input| input.suffix(lock_hint(state, cx)))
 }
 
+/// Several trailing elements as the one a kit input's suffix slot takes.
+pub(crate) fn suffix_row(parts: impl IntoIterator<Item = AnyElement>) -> impl IntoElement {
+    h_flex().flex_none().items_center().gap_1().children(parts)
+}
+
 thread_local! {
     /// How many times each field's caret has been hidden, by the field state's entity id.
     static HIDDEN_CARETS: RefCell<HashMap<gpui_kit::EntityId, usize>> = RefCell::default();
@@ -556,7 +579,7 @@ pub fn locked_text_color(locked: bool, cx: &App) -> Option<Hsla> {
 
 /// The lock icon a focused locked input shows; tests find it by `("lock-hint", state id)`.
 /// It also hides the input's caret, as it is drawn exactly while the field is focused and locked.
-fn lock_hint(state: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn lock_hint(state: &Entity<InputState>, cx: &App) -> AnyElement {
     let state = state.clone();
     div()
         .id(("lock-hint", state.entity_id()))
@@ -579,6 +602,7 @@ fn lock_hint(state: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
             .absolute()
             .size_0(),
         )
+        .into_any_element()
 }
 
 /// A table cell's input: small, monospace, on the [`field_fill`], so every key-value, assertion

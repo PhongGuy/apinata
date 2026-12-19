@@ -1969,7 +1969,12 @@ when the variable list is open, Enter picks the variable instead.
 A hidden or direction-changing character in what you edit, such as a zero-width
 space or a right-to-left override, is shown where it sits and named by its code
 point (`U+202E`), so a pasted value cannot read differently from what is sent.
-The URL bar and the cells of the tables draw it as a small tag. The code editors
+The URL bar and the cells of the tables draw it as a small tag. A tag names at
+most two code points of one character and counts the rest (`a U+200D U+200D +6`);
+rest the pointer on it for the full list. A field marks at most 64 characters,
+fewer in a very long value. In the URL bar and a table cell, a `+N hidden` badge
+at the end of the field says how many it left unmarked, control characters
+included; a masked value shows no badge. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
 curl box and a response body, and the read-only views of generated code, a file
