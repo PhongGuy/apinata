@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 
 const PATH_LIMIT: usize = 4096;
 const ENVIRONMENT_LIMIT: usize = 256;
+/// Tools whose `path` is a cookie's path, which a server sets and no file system bounds.
+const COOKIE_TOOLS: [&str; 2] = ["set_cookie", "delete_cookie"];
 
 async fn start() -> TestServer {
     TestServer::start(&[
@@ -18,6 +20,11 @@ async fn start() -> TestServer {
         ),
     ])
     .await
+}
+
+/// The start of a message that may repeat a very long value.
+fn cut(message: &str) -> String {
+    message.chars().take(120).collect()
 }
 
 /// What a call answers, whether a tool error or a protocol error.
@@ -50,7 +57,8 @@ async fn every_tool_with_a_path_or_environment_refuses_one_over_its_limit() {
                 "an environment name of at most 256 bytes",
             ),
         ] {
-            if !props.contains_key(name) {
+            if !props.contains_key(name) || (name == "path" && COOKIE_TOOLS.contains(&&*tool.name))
+            {
                 continue;
             }
             tried += 1;
@@ -187,5 +195,42 @@ async fn an_unknown_tool_is_still_reported_as_unknown() {
     assert_eq!(
         reply(&server, "no_such_tool", long).await,
         reply(&server, "no_such_tool", short).await
+    );
+}
+
+#[tokio::test]
+async fn the_path_is_reported_before_the_environment_whatever_the_key_order() {
+    let server = start().await;
+    let mut args = Map::new();
+    args.insert("environment".to_owned(), json!("e".repeat(257)));
+    args.insert("path".to_owned(), json!("p".repeat(4097)));
+    let message = server.err("send_request", Value::Object(args)).await;
+    assert!(message.starts_with("the path is 4097 bytes; "), "{message}");
+}
+
+#[tokio::test]
+async fn a_cookie_path_is_not_a_collection_path_and_keeps_its_own_rules() {
+    let server = start().await;
+    let long = format!("/{}", "c".repeat(PATH_LIMIT));
+    let args = json!({"domain": "127.0.0.1", "path": long, "name": "sid"});
+    let message = reply(&server, "delete_cookie", args).await;
+    assert!(!message.contains(" bytes; "), "{}", cut(&message));
+    let args = json!({"url": "http://127.0.0.1:9/", "name": "sid", "value": "1", "path": long});
+    let message = reply(&server, "set_cookie", args).await;
+    assert!(!message.contains(" bytes; "), "{}", cut(&message));
+}
+
+#[tokio::test]
+async fn a_take_spec_entry_is_measured_without_its_field_list() {
+    let server = start().await;
+    let call = |entry: String| json!({"text": "{}", "update": true, "take_spec": [entry]});
+    let at = format!("{}:headers,body", "p".repeat(PATH_LIMIT));
+    let message = reply(&server, "import_collection", call(at)).await;
+    assert!(!message.contains(" bytes; "), "{}", cut(&message));
+    let over = format!("{}:headers", "p".repeat(PATH_LIMIT + 1));
+    assert_eq!(
+        server.err("import_collection", call(over)).await,
+        "a `take_spec` entry is 4097 bytes; import_collection takes a path of at most 4096 \
+         bytes; nothing was written"
     );
 }

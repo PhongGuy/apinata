@@ -50,8 +50,14 @@ const ENVIRONMENT_TOOLS: &[(&str, &[&str])] = &[
     ("update_global_environment", &["name"]),
 ];
 
+/// Tools whose `path` is a cookie's path, which a server sets and no file system bounds.
+const COOKIE_TOOLS: &[&str] = &["set_cookie", "delete_cookie"];
+
 /// What `tool`'s argument `name` is limited as, if it is.
 pub(crate) fn kind(tool: &str, name: &str) -> Option<Kind> {
+    if name == "path" && COOKIE_TOOLS.contains(&tool) {
+        return None;
+    }
     if let Some((_, kind)) = LIMITED.iter().find(|(limited, _)| *limited == name) {
         return Some(*kind);
     }
@@ -61,6 +67,15 @@ pub(crate) fn kind(tool: &str, name: &str) -> Option<Kind> {
         .then_some(Kind::Environment)
 }
 
+/// The bytes of `text` that count against the limit of the argument `name`: all of it, but a
+/// `take_spec` entry without the field list after its last colon.
+fn measured(name: &str, text: &str) -> usize {
+    match text.rsplit_once(':') {
+        Some((path, _)) if name == "take_spec" => path.len(),
+        _ => text.len(),
+    }
+}
+
 /// Why a call of `tool` with `args` is refused: a path or environment name over its limit.
 /// `writes` says the tool writes collection files, so the refusal adds that nothing was written.
 pub(crate) fn refused(
@@ -68,34 +83,44 @@ pub(crate) fn refused(
     writes: bool,
     args: Option<&Map<String, Value>>,
 ) -> Option<String> {
-    args?.iter().find_map(|(name, value)| {
-        let kind = kind(tool, name)?;
-        let (limit, noun) = match kind {
-            Kind::Path => (PATH_LIMIT, "a path of at most 4096 bytes"),
-            Kind::Environment => (
-                ENVIRONMENT_LIMIT,
-                "an environment name of at most 256 bytes",
-            ),
-        };
-        // A value of another type is left for the tool's own argument error.
-        let (subject, size) = match value {
-            Value::String(text) if matches!(name.as_str(), "path" | "environment") => {
-                (format!("the {name}"), text.len())
-            }
-            Value::String(text) => (format!("`{name}`"), text.len()),
-            Value::Array(entries) => (
-                format!("a `{name}` entry"),
-                entries
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::len)
-                    .max()?,
-            ),
-            _ => return None,
-        };
-        let tail = if writes { "; nothing was written" } else { "" };
-        (size > limit).then(|| format!("{subject} is {size} bytes; {tool} takes {noun}{tail}"))
-    })
+    let args = args?;
+    // Paths are checked before environment names, so the answer does not follow the key order.
+    [Kind::Path, Kind::Environment]
+        .into_iter()
+        .find_map(|wanted| {
+            args.iter()
+                .filter(|(name, _)| kind(tool, name) == Some(wanted))
+                .find_map(|(name, value)| over(tool, writes, wanted, name, value))
+        })
+}
+
+/// The refusal for one limited argument, if its value is over the limit of its kind.
+fn over(tool: &str, writes: bool, kind: Kind, name: &str, value: &Value) -> Option<String> {
+    let (limit, noun) = match kind {
+        Kind::Path => (PATH_LIMIT, "a path of at most 4096 bytes"),
+        Kind::Environment => (
+            ENVIRONMENT_LIMIT,
+            "an environment name of at most 256 bytes",
+        ),
+    };
+    // A value of another type is left for the tool's own argument error.
+    let (subject, size) = match value {
+        Value::String(text) if matches!(name, "path" | "environment") => {
+            (format!("the {name}"), text.len())
+        }
+        Value::String(text) => (format!("`{name}`"), text.len()),
+        Value::Array(entries) => (
+            format!("a `{name}` entry"),
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|entry| measured(name, entry))
+                .max()?,
+        ),
+        _ => return None,
+    };
+    let tail = if writes { "; nothing was written" } else { "" };
+    (size > limit).then(|| format!("{subject} is {size} bytes; {tool} takes {noun}{tail}"))
 }
 
 /// Every argument limited by tool and not by name alone.
@@ -111,12 +136,14 @@ pub(crate) fn per_tool() -> impl Iterator<Item = (&'static str, &'static str)> {
 #[cfg(test)]
 pub(crate) const NOT_LIMITED: &[(&str, &str)] = &[
     ("capture_import", "name"),
+    ("delete_cookie", "path"),
     ("import_collection", "name"),
     ("grpc_methods", "method"),
     ("import_collection", "group_by"),
     ("run_folder", "tags"),
     ("run_load", "tags"),
     ("send_request", "body_filter"),
+    ("set_cookie", "path"),
 ];
 
 /// Whether an argument's name or description suggests a path or an environment name.
