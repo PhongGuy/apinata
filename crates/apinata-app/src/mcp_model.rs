@@ -200,6 +200,7 @@ pub struct McpModel {
     /// The window holding the open consent question, closed when the attempt is dropped.
     asking: Option<(AnyWindowHandle, Question)>,
     notice: Option<String>,
+    warnings: Vec<String>,
     released: Option<Subscription>,
     /// The collection of the last connect, and whether its target started a local command.
     root: Option<PathBuf>,
@@ -236,6 +237,7 @@ impl McpModel {
             last_checks: None,
             asking: None,
             notice: None,
+            warnings: Vec::new(),
             released: None,
             root: None,
             stdio: false,
@@ -660,6 +662,7 @@ impl McpModel {
         self.prompts = McpListing::Unlisted;
         self.hidden.clear();
         self.notice = None;
+        self.warnings.clear();
         self.last_call = None;
         self.last_checks = None;
         self.log.restart();
@@ -778,6 +781,25 @@ impl McpModel {
     fn mark_stdio(&mut self, attempt: u64) {
         if attempt == self.attempt {
             self.stdio = true;
+        }
+    }
+
+    /// The send-time warnings of the request this attempt resolved, as displayed; empty
+    /// until it resolves and for a clean request.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Keeps `warnings` as those of attempt `attempt`, unless it has been replaced.
+    fn keep_warnings(
+        &mut self,
+        attempt: u64,
+        warnings: &[apinata_core::Warning],
+        cx: &mut Context<Self>,
+    ) {
+        if attempt == self.attempt {
+            self.warnings = crate::response_pane::warning_texts(warnings);
+            cx.notify();
         }
     }
 
@@ -1049,6 +1071,8 @@ async fn open_session(
         }
         Err(e) => return Some(Err(failed(e.to_string()))),
     };
+    this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
+        .ok()?;
     let mut options = McpOptions::new();
     if target.launch().is_some() {
         this.update(cx, |m, _| m.mark_stdio(attempt)).ok()?;

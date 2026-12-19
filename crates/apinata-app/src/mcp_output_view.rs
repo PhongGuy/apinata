@@ -598,6 +598,13 @@ impl Render for McpOutputView {
                 .aria_label(text.to_owned())
                 .child(text.to_owned())
         });
+        // The connect's send-time warnings read as HTTP's do, under any notice.
+        let warnings = h_flex().px_2().child(v_flex().children(warning_rows(
+            "mcp-warning",
+            m.warnings().to_vec(),
+            cx,
+        )));
+        let warned = !m.warnings().is_empty();
         let this = cx.entity();
         let tab = |id: &'static str, text: &'static str, badge: Option<AnyElement>| {
             ui::strip_tab(cx).child(
@@ -657,6 +664,7 @@ impl Render for McpOutputView {
             .size_full()
             .min_h_0()
             .children(notice)
+            .when(warned, |v| v.child(warnings))
             .child(header)
             .child(div().flex_1().min_h_0().w_full().child(body))
     }

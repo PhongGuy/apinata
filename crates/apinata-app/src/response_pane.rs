@@ -6216,6 +6216,13 @@ pub(crate) fn warning_lines(result: &RequestResult) -> Vec<String> {
         .collect()
 }
 
+/// Core's warnings as every pane displays them: in sentence case, one line each.
+pub(crate) fn warning_texts(warnings: &[apinata_core::Warning]) -> Vec<String> {
+    (warnings.iter())
+        .map(|w| sentence_case(&w.to_string()))
+        .collect()
+}
+
 /// One muted small row per warning line, with id `(prefix, index)` and the line as its label,
 /// so the warnings look the same wherever a result is shown.
 pub(crate) fn warning_rows(

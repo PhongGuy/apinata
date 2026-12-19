@@ -17,6 +17,7 @@ use gpui_kit::{
 
 use crate::body_text::format_size;
 use crate::log_feed::omitted_label;
+use crate::response_pane::warning_rows;
 use crate::style;
 use crate::ui;
 use crate::ui::SolidRing as _;
@@ -289,6 +290,7 @@ impl Render for WsLogView {
         let total = model.log().events().len();
         let dropped = usize::try_from(model.log().dropped()).unwrap_or(usize::MAX);
         let send_error = model.shown_send_error();
+        let warnings = model.warnings().to_vec();
         // A Socket.IO tab sends only its saved events, so it has no raw-text composer, connected
         // or not.
         let sio = self.socketio || model.is_sio();
@@ -404,6 +406,7 @@ impl Render for WsLogView {
             .gap_1()
             .p_2()
             .child(header)
+            .children(warning_rows("ws-warning", warnings, cx))
             .when(dropped > 0, |v| {
                 let label = omitted_label(dropped, "event");
                 v.child(
