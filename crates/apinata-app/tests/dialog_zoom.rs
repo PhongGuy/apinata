@@ -415,3 +415,16 @@ fn no_dialog_turns_its_keyboard_handling_off() {
         "dialogs without the dialog key context: {bad:?}"
     );
 }
+
+#[gpui_kit::test]
+fn the_set_variable_name_marks_hidden_characters(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let (ws, root) = (s.ws.clone(), s.root.clone());
+    cx.update_window(s.win, |_, w, cx| {
+        apinata_app::set_variable::open(&ws, &root, "name", "ann", w, cx);
+    })
+    .unwrap();
+    frame(cx, s.win);
+    assert_marks_hidden(cx, s.win, "set-variable-name");
+}

@@ -571,3 +571,15 @@ fn a_late_refusal_leaves_a_reopened_field_with_the_same_text(cx: &mut TestAppCon
     assert!(!present(cx, g.win, "global-env-name-invalid-icon"));
     assert!(!present(cx, g.win, "global-env-name-danger-ring"));
 }
+
+#[gpui_kit::test]
+fn the_name_field_marks_hidden_characters(cx: &mut TestAppContext) {
+    let g = globals(cx, &["Alpha", "Beta"], "Alpha", "Alpha");
+    cx.update_window(g.win, |_, w, cx| {
+        w.render_frame(cx);
+        global_rename_in(w, cx);
+    })
+    .unwrap();
+    frame(cx, g.win);
+    assert_focused_marks_hidden_as(cx, g.win, NAME, "global-env-name-danger-ring");
+}

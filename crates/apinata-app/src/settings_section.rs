@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::app::AppState;
 use crate::command::Edit;
 use crate::editor_keys::EditorKeys;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::kv_table::set_text;
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::section::SectionEdit;
@@ -336,9 +337,10 @@ impl SettingsSection {
     /// A section showing Bruno's default settings.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let base = RequestSettings::new();
-        let max_redirects =
-            cx.new(|cx| InputState::new(window, cx).default_value(base.max_redirects.to_string()));
-        let timeout = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+        let max_redirects = crate::hidden_tokens::input(window, cx, |s| {
+            s.default_value(base.max_redirects.to_string())
+        });
+        let timeout = crate::hidden_tokens::input(window, cx, |s| s.default_value("0"));
         let default_timeout = crate::settings::request_timeout(cx);
         let labels = TimeoutMode::rows(default_timeout);
         let timeout_select =
@@ -648,6 +650,7 @@ impl SettingsSection {
         let id = field.id();
         ui::invalid_input(
             Input::new(self.number_state(field))
+                .hidden_tokens()
                 .id(id)
                 .w(FORM_INPUT_WIDTH)
                 .disabled(disabled)

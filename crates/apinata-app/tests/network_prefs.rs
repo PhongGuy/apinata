@@ -534,3 +534,54 @@ fn the_pac_placeholder_fits_its_field(cx: &mut TestAppContext) {
         "{PAC_PLACEHOLDER:?} is {text:?} wide in {room:?}"
     );
 }
+
+#[gpui_kit::test]
+fn the_number_and_file_fields_mark_hidden_characters(cx: &mut TestAppContext) {
+    for id in [
+        "zoom",
+        "editor-font-size",
+        "response-font-size",
+        "body-cap",
+        "history-limit",
+        "script-timeout",
+        "request-timeout",
+        "ca-file",
+    ] {
+        // One window per field: a refused value's message would push later rows around.
+        let col = two_requests();
+        let s = started(cx, &col);
+        open_prefs(cx, &s);
+        reveal(cx, &s, id);
+        assert_marks_hidden_ringed(cx, s.win, id);
+    }
+}
+
+#[gpui_kit::test]
+fn the_proxy_fields_mark_hidden_characters_and_the_password_never_does(cx: &mut TestAppContext) {
+    for id in [
+        "global-proxy-host",
+        "global-proxy-port",
+        "global-proxy-username",
+        "global-proxy-bypass",
+    ] {
+        let col = two_requests();
+        let s = started(cx, &col);
+        open_prefs(cx, &s);
+        choose(cx, &s, "global-proxy-mode", 2);
+        reveal(cx, &s, id);
+        assert_marks_hidden_ringed(cx, s.win, id);
+    }
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    choose(cx, &s, "global-proxy-mode", 2);
+    reveal(cx, &s, "global-proxy-password");
+    assert_masked_shows_no_marks(cx, s.win, "global-proxy-password");
+
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    choose(cx, &s, "global-proxy-mode", 3);
+    reveal(cx, &s, "global-proxy-pac");
+    assert_marks_hidden_ringed(cx, s.win, "global-proxy-pac");
+}

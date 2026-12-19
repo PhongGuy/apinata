@@ -857,3 +857,11 @@ fn a_deep_create_in_path_keeps_its_last_folder_whole(cx: &mut TestAppContext) {
     assert!(shown.contains('…'), "{shown}");
     assert!(fits, "{shown}");
 }
+
+#[gpui_kit::test]
+fn the_link_field_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (_files, win, _view) = shell(cx);
+    open_with(cx, win, "");
+    frame(cx, win);
+    assert_marks_hidden(cx, win, "import-link");
+}

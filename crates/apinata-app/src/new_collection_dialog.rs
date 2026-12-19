@@ -1,6 +1,7 @@
 //! The New collection dialog: a name and a location in, a new open collection out, made a git
 //! repository too when the box is ticked and the location may hold a new one.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
@@ -53,8 +54,8 @@ pub fn open(
     cx: &mut App,
 ) -> Entity<NewCollectionView> {
     let view = cx.new(|cx| {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Collection name"));
-        let location = cx.new(|cx| InputState::new(window, cx).placeholder("Folder"));
+        let name = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Collection name"));
+        let location = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Folder"));
         // Enter in either field creates, as the button does; a typed location is checked again.
         let typed = |this: &mut NewCollectionView,
                      input: &Entity<InputState>,
@@ -295,6 +296,8 @@ impl Render for NewCollectionView {
         let field = |id: &'static str, input: &Entity<InputState>| {
             ui::padded_input(
                 Input::new(input)
+                    .hidden_tokens()
+                    .unmarked_badge(id, input, cx)
                     .id(id)
                     .w_full()
                     .bg(ui::field_fill(false, cx)),

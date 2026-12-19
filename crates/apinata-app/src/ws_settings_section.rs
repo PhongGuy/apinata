@@ -9,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, EventEmitter, SharedString, Subscription, Window, div};
 
 use crate::command::Edit;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::kv_table::set_text;
 use crate::section::SectionEdit;
 use crate::settings_section::{DIGITS_NOTE, digits};
@@ -47,8 +48,8 @@ impl EventEmitter<SectionEdit> for WsSettingsSection {}
 impl WsSettingsSection {
     /// A section showing zero for both values; `load` fills it.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let timeout = cx.new(|cx| InputState::new(window, cx).default_value("0"));
-        let keep_alive = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+        let timeout = crate::hidden_tokens::input(window, cx, |s| s.default_value("0"));
+        let keep_alive = crate::hidden_tokens::input(window, cx, |s| s.default_value("0"));
         let watch = |field: WsField, input: &Entity<InputState>, cx: &mut Context<Self>| {
             cx.subscribe(input, move |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -119,6 +120,7 @@ impl WsSettingsSection {
         let refused = self.invalid == Some(field);
         let input = ui::invalid_input(
             Input::new(state)
+                .hidden_tokens()
                 .id(id)
                 .w(FORM_INPUT_WIDTH)
                 .bg(ui::field_fill(false, cx)),

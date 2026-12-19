@@ -2,6 +2,7 @@
 //! node's value shown read-only. Environment and collection targets are written through the
 //! collection's own edit and save path; the runtime target only fills the in-memory store.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
@@ -82,7 +83,7 @@ impl SetVariableForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let labels = ui::id_items("set-variable-target", targets.iter().map(VarTarget::label));
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
+        let name = crate::hidden_tokens::input(window, cx, |s| s.default_value(name.to_owned()));
         let target = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
         // The Set button follows the name, so each keystroke re-renders.
         let changes = cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify());
@@ -142,6 +143,8 @@ impl Render for SetVariableForm {
                     "Name",
                     ui::padded_input(
                         Input::new(&self.name)
+                            .hidden_tokens()
+                            .unmarked_badge("set-variable-name", &self.name, cx)
                             .id("set-variable-name")
                             .w_full()
                             .bg(ui::field_fill(false, cx)),

@@ -633,3 +633,11 @@ fn a_trimmed_title_shows_as_saved(cx: &mut TestAppContext) {
     assert_eq!(messages(cx, &ws, &root)[0].0, "hey");
     assert_eq!(drawn_text(cx, win, "ws-message-title"), "hey");
 }
+
+#[gpui_kit::test]
+fn the_message_title_marks_hidden_characters(cx: &mut TestAppContext) {
+    let col = echo_tree("");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, _editor) = editor_for(cx, &ws, &root, "echo.yml", false);
+    assert_marks_hidden(cx, win, "ws-message-title");
+}

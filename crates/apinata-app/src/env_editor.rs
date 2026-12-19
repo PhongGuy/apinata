@@ -4,6 +4,7 @@
 //! Every change goes through the workspace to the actor. Secret values leave as
 //! `SetSecretValue` and come back only on a reveal's reply channel, never in a snapshot.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::SolidRing as _;
 use std::collections::HashMap;
@@ -263,7 +264,8 @@ impl EnvEditor {
             table
         });
         let extends = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Environment name"));
+        let name_input =
+            crate::hidden_tokens::input(window, cx, |s| s.placeholder("Environment name"));
         let subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
@@ -2774,6 +2776,7 @@ impl EnvEditor {
             )
             .child(ui::invalid_input(
                 Input::new(&self.name_input)
+                    .hidden_tokens()
                     .id("env-name-input")
                     .w_full()
                     .bg(ui::field_fill(false, cx)),

@@ -2,6 +2,7 @@
 //! one from the current branch, and pulls or pushes the current one.
 //! The model is `branch_picker`; this is the view over it.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::SolidRing as _;
 use std::path::PathBuf;
@@ -91,7 +92,7 @@ pub fn open(
     cx.set_global(OpenPicker(picker.downgrade()));
     let view = cx.new(|cx| {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter branches"));
-        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
+        let new_name = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Branch name"));
         let subscriptions = vec![
             // A switch that landed, or closed the collection, ends the dialog's job; an unmerged
             // branch asks once more before it is forced.
@@ -554,6 +555,8 @@ impl BranchView {
             .gap(SPACE_2)
             .child(ui::padded_input(
                 Input::new(&self.new_name)
+                    .hidden_tokens()
+                    .unmarked_badge("branch-new-name", &self.new_name, cx)
                     .id("branch-new-name")
                     .flex_1()
                     .bg(ui::field_fill(false, cx)),

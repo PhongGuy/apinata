@@ -202,3 +202,9 @@ fn the_unsent_note_skips_the_card_a_unary_call_sends(cx: &mut TestAppContext) {
     assert!(!present(cx, win, ("grpc-message-unsent", 1usize)));
     assert!(present(cx, win, ("grpc-message-unsent", 2usize)));
 }
+
+#[gpui_kit::test]
+fn a_message_title_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (win, _host) = section(cx, two(), None, None);
+    assert_marks_hidden(cx, win, ("grpc-message-title", 0usize));
+}

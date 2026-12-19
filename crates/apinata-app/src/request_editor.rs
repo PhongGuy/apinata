@@ -632,7 +632,7 @@ impl RequestEditor {
             .map(IndexPath::new);
         let method = cx.new(|cx| SelectState::new(methods, selected, window, cx));
         let custom_method =
-            cx.new(|cx| InputState::new(window, cx).placeholder(CUSTOM_METHOD_PLACEHOLDER));
+            crate::hidden_tokens::input(window, cx, |s| s.placeholder(CUSTOM_METHOD_PLACEHOLDER));
 
         // One watch serves every table and section in the section body's scroll area.
         let follow = FocusFollow::default();
@@ -712,7 +712,7 @@ impl RequestEditor {
         let ws_settings = cx.new(|cx| WsSettingsSection::new(window, cx));
         let sio_messages = cx.new(|cx| SioMessagesSection::new(window, cx));
         let sio_settings = cx.new(|cx| SioSettingsSection::new(window, cx));
-        let sio_namespace = cx.new(|cx| InputState::new(window, cx).placeholder("/"));
+        let sio_namespace = crate::hidden_tokens::input(window, cx, |s| s.placeholder("/"));
         let script = cx.new(|cx| {
             ScriptSection::new(
                 &[
@@ -4185,6 +4185,7 @@ impl RequestEditor {
                     }))
                     .child(ui::invalid_input(
                         Input::new(&self.custom_method)
+                            .hidden_tokens()
                             .id("custom-method")
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),
@@ -4483,6 +4484,8 @@ impl RequestEditor {
             .w(style::NAMESPACE_WIDTH)
             .child(ui::padded_input(
                 Input::new(&self.sio_namespace)
+                    .hidden_tokens()
+                    .unmarked_badge("sio-namespace", &self.sio_namespace, cx)
                     .id("sio-namespace")
                     .bg(ui::field_fill(false, cx))
                     .font_family(cx.theme().mono_font_family.clone())

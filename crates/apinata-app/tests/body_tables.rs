@@ -617,3 +617,12 @@ fn each_of_several_files_shows_the_lone_files_parts(cx: &mut TestAppContext) {
     assert_eq!(seen.2, [some("Change\u{2026}"), some("Remove")]);
     assert_eq!(seen.3.as_deref(), Some("Only the selected file is sent."));
 }
+
+#[gpui_kit::test]
+fn the_single_files_content_type_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (win, _) = body(
+        cx,
+        BodySpec::File(vec![typed("data/photo.png", "image/png", true)]),
+    );
+    assert_marks_hidden(cx, win, "body-file-type");
+}

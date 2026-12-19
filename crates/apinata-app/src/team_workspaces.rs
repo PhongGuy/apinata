@@ -4,6 +4,7 @@
 //! can create a seeded workspace there and sees whether the server has a newer release, and
 //! each server has its own sign out.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::fs;
@@ -285,7 +286,7 @@ pub fn open(
             let server = ServerUrl::parse(&account.server).ok()?;
             let mut input = |hint: &str| {
                 let hint = hint.to_owned();
-                cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+                crate::hidden_tokens::input(window, cx, |s| s.placeholder(hint))
             };
             Some(ServerSection {
                 server,
@@ -981,6 +982,8 @@ impl Render for WorkspacesView {
                 let field = |id: &'static str, input: &Entity<InputState>| {
                     div().flex_1().child(ui::padded_input(
                         Input::new(input)
+                            .hidden_tokens()
+                            .unmarked_badge((id, i), input, cx)
                             .id((id, i))
                             .w_full()
                             .disabled(s.creating)

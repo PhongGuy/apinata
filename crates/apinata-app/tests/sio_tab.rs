@@ -167,3 +167,9 @@ fn closing_the_tab_frees_the_session(cx: &mut TestAppContext) {
     act(cx, &s, |a, w, cx| a.close(vec![tab], w, cx));
     wait_real(cx, |_| weak.upgrade().is_none());
 }
+
+#[gpui_kit::test]
+fn the_namespace_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab) = setup(cx);
+    assert_marks_hidden(cx, s.win, "sio-namespace");
+}

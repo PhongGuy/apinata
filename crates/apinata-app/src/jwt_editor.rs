@@ -178,8 +178,7 @@ impl JwtEditor {
         let inputs: Vec<Entity<InputState>> = FIELDS
             .iter()
             .map(|f| {
-                cx.new(|cx| {
-                    let state = InputState::new(window, cx).masked(f.masked());
+                crate::hidden_tokens::input_or_secret(f.masked(), window, cx, |state| {
                     match f.placeholder() {
                         Some(hint) => state.placeholder(hint),
                         None => state,

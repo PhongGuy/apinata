@@ -317,8 +317,7 @@ impl OAuth2Editor {
         let inputs: Vec<Entity<InputState>> = FIELDS
             .iter()
             .map(|f| {
-                cx.new(|cx| {
-                    let state = InputState::new(window, cx).masked(f.masked());
+                crate::hidden_tokens::input_or_secret(f.masked(), window, cx, |state| {
                     match f.description() {
                         Some(hint) => state.placeholder(hint),
                         None => state,

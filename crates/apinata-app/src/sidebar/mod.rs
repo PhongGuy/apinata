@@ -9,6 +9,7 @@ pub mod multi;
 pub mod paste;
 pub mod terms;
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::mock_server::MockState;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
@@ -1279,7 +1280,7 @@ impl Sidebar {
             NodeKind::Broken => broken_stem(&node.path).to_owned(),
             _ => node.name.clone(),
         };
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(old.clone()));
+        let input = crate::hidden_tokens::input(window, cx, |s| s.default_value(old.clone()));
         input.update(cx, |i, cx| {
             i.focus(window, cx);
             i.select_all(window, cx);
@@ -3361,7 +3362,10 @@ impl Render for Sidebar {
                                 && *rid == id
                             {
                                 let field = ui::invalid_input(
-                                    Input::new(input).bg(ui::field_fill(false, cx)),
+                                    Input::new(input)
+                                        .hidden_tokens()
+                                        .id("sidebar-rename-input")
+                                        .bg(ui::field_fill(false, cx)),
                                     div(),
                                     input,
                                     error.is_some(),

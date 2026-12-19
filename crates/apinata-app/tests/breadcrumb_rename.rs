@@ -314,3 +314,10 @@ fn the_crumbs_tooltip_replaces_the_lines_path_tooltip(cx: &mut TestAppContext) {
     );
     assert_eq!(label_of(cx, &s, "breadcrumb-tooltip"), None);
 }
+
+#[gpui_kit::test]
+fn the_rename_field_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (_col, s) = start(cx);
+    double_click_name(cx, &s);
+    assert_focused_marks_hidden_as(cx, s.win, FIELD, "breadcrumb-rename-danger-ring");
+}

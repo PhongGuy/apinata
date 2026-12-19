@@ -3052,3 +3052,163 @@ pub fn bounds_of(
     cx.update_window(win, |_, w, _| w.find(id).bounds())
         .unwrap()
 }
+
+// Replaces the text of the input drawn at `id` by typing, as a paste would. With no `id`
+// the text goes to the input that has focus, for a field a click elsewhere would close.
+fn retype(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: Option<&gpui_kit::ElementId>,
+    text: &str,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.cloned();
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        if let Some(id) = id {
+            w.click(id, cx);
+        }
+        w.press(&key("a"), cx);
+        w.press("backspace", cx);
+        w.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+// Whether a hidden-character token is drawn over byte 1 of some input in the window.
+fn token_drawn(cx: &mut gpui_kit::TestAppContext, win: gpui_kit::AnyWindowHandle) -> bool {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        w.try_find(("hidden-token", 1usize)).is_some()
+    })
+    .unwrap()
+}
+
+/// Types into the input at `id` and checks what a watched one draws: a token for a direction
+/// override, the "+1 hidden" badge named after `badge` for a character that takes no token,
+/// neither for clean text, and the same bounds whatever it holds.
+pub fn assert_marks_hidden_as(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+    badge: impl Into<gpui_kit::ElementId>,
+) {
+    marks_hidden(cx, win, id.into(), badge.into(), true);
+}
+
+/// [`assert_marks_hidden_as`] for the input that has focus, such as a rename field: `frame`
+/// is an element around it whose bounds must hold, and nothing is clicked.
+pub fn assert_focused_marks_hidden_as(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    frame: impl Into<gpui_kit::ElementId>,
+    badge: impl Into<gpui_kit::ElementId>,
+) {
+    marks_hidden(cx, win, frame.into(), badge.into(), false);
+}
+
+fn marks_hidden(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: gpui_kit::ElementId,
+    badge: gpui_kit::ElementId,
+    click: bool,
+) {
+    let target = id.clone();
+    let retype = |cx: &mut gpui_kit::TestAppContext, text: &str| {
+        retype(cx, win, click.then_some(&target), text)
+    };
+    retype(cx, "ab");
+    let plain = bounds_of(cx, win, id.clone());
+    assert!(!token_drawn(cx, win), "{id:?}: clean text has a token");
+    assert_eq!(unmarked_badge(cx, win, badge.clone()), None, "{id:?}");
+
+    retype(cx, "a\u{202e}b");
+    assert!(token_drawn(cx, win), "{id:?}: the override has no token");
+    assert_eq!(unmarked_badge(cx, win, badge.clone()), None, "{id:?}");
+    assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}: token");
+
+    retype(cx, "a\u{1b}b");
+    assert!(!token_drawn(cx, win), "{id:?}: the old token stayed");
+    assert_eq!(
+        unmarked_badge(cx, win, badge.clone()).as_deref(),
+        Some(ONE_UNMARKED),
+        "{id:?}"
+    );
+    assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}: badge");
+    let drawn = bounds_of(cx, win, unmarked_badge_id(badge.clone()));
+    assert!(
+        plain.contains(&drawn.origin) && plain.contains(&drawn.bottom_right()),
+        "{id:?}: badge {drawn:?} outside {plain:?}"
+    );
+
+    retype(cx, "ab");
+    assert!(!token_drawn(cx, win), "{id:?}: clean again");
+    assert_eq!(unmarked_badge(cx, win, badge), None, "{id:?}");
+}
+
+/// [`assert_marks_hidden_as`] for an input whose badge is named after its own id.
+pub fn assert_marks_hidden(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    let id = id.into();
+    assert_marks_hidden_as(cx, win, id.clone(), id);
+}
+
+/// Types hidden characters into the masked input at `id` and checks that nothing describes
+/// them: no token and no badge anywhere in the window, and the same bounds.
+pub fn assert_masked_shows_no_marks(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    let id = id.into();
+    retype(cx, win, Some(&id), "ab");
+    let plain = bounds_of(cx, win, id.clone());
+    retype(cx, win, Some(&id), "a\u{202e}b\u{1b}");
+    assert!(!token_drawn(cx, win), "{id:?}: a masked field drew a token");
+    assert_eq!(unmarked_badges(cx, win), [] as [&str; 0], "{id:?}");
+    assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}");
+}
+
+/// [`assert_marks_hidden_as`] for an input drawn with an invalid cue, whose badge is named
+/// after that cue's ring, `<id>-danger-ring`.
+pub fn assert_marks_hidden_ringed(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: &'static str,
+) {
+    let ring = gpui_kit::SharedString::from(format!("{id}-danger-ring"));
+    assert_marks_hidden_as(cx, win, id, ring);
+}
+
+/// Wheels the section body, where there is one, until the element `id` lies above its
+/// bottom edge.
+pub fn reveal_in_section(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.into();
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let Some(body) = w.try_find("section-body").map(|body| body.bounds()) else {
+            return;
+        };
+        let below = w.find(id).bounds().bottom() - body.bottom();
+        if below > gpui_kit::px(0.) {
+            let up = gpui_kit::point(gpui_kit::px(0.), -below - gpui_kit::px(8.));
+            w.scroll("section-body", gpui_kit::ScrollDelta::Pixels(up), cx);
+        }
+    })
+    .unwrap();
+    frame(cx, win);
+}

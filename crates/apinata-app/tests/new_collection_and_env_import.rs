@@ -519,3 +519,13 @@ fn the_welcome_and_switcher_collection_actions_end_in_an_ellipsis(cx: &mut TestA
     let expected = ["Open collection…", "Import collection…", "New collection…"];
     assert_eq!(switcher, expected.map(|l| Some(l.to_owned())));
 }
+
+#[gpui_kit::test]
+fn the_name_and_location_mark_hidden_characters(cx: &mut TestAppContext) {
+    let (_files, win, _view) = shell(cx, None);
+    switcher_click(cx, win, "switcher-new-collection");
+    frame(cx, win);
+    for id in ["new-collection-name", "new-collection-location"] {
+        assert_marks_hidden(cx, win, id);
+    }
+}
