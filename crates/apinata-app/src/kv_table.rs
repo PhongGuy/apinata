@@ -361,6 +361,7 @@ impl Row {
 struct Bulk {
     editor: Entity<EditorState>,
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     _subs: [Subscription; 2],
     _line_numbers: Option<Subscription>,
 }
@@ -838,12 +839,14 @@ impl KvTable {
             },
         );
         let keys = cx.new(|cx| EditorKeys::new(&editor, cx));
+        let hidden = crate::hidden_inlays::watch(&editor, cx);
         let line_numbers = ui::follow_line_numbers(&editor, window, cx);
         let redraw = cx.observe(&keys, |_, _, cx| cx.notify());
         editor.read(cx).focus_handle(cx).focus(window, cx);
         self.bulk = Some(Bulk {
             editor,
             keys,
+            hidden,
             _subs: [sub, redraw],
             _line_numbers: line_numbers,
         });
@@ -1740,7 +1743,13 @@ impl Render for KvTable {
                 .text_color(cx.theme().danger)
                 .child(message)
         });
-        if let Some(Bulk { editor, keys, .. }) = &self.bulk {
+        if let Some(Bulk {
+            editor,
+            keys,
+            hidden,
+            ..
+        }) = &self.bulk
+        {
             let (editor, keys) = (editor.clone(), keys.clone());
             return v_flex()
                 .gap_1()
@@ -1765,6 +1774,7 @@ impl Render for KvTable {
                         .h(style::EDITOR_HEIGHT)
                         .child(ui::ringed_editor(Editor::new(&editor).h_full(), &editor)),
                 )
+                .children(hidden.note("kv-bulk-hidden", cx))
                 .children(error);
         }
         let mut rows: Vec<_> = self

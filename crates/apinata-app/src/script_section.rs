@@ -45,6 +45,7 @@ struct PhaseEditor {
     // Whether this editor wraps long lines.
     wrap: bool,
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
 }
 
 /// Edits the scripts of some phases; each change goes out as [`Edit::Script`] for its phase.
@@ -414,6 +415,7 @@ impl ScriptSection {
             );
             let id = format!("script-{}-code", phase.as_str()).into();
             let keys = cx.new(|cx| EditorKeys::new(&code, cx));
+            let hidden = crate::hidden_inlays::watch(&code, cx);
             subs.push(cx.observe(&keys, |_, _, cx| cx.notify()));
             editors.push(PhaseEditor {
                 phase,
@@ -424,6 +426,7 @@ impl ScriptSection {
                 baseline: String::new(),
                 wrap: default_wrap,
                 keys,
+                hidden,
             });
         }
         let id = if phases == [ScriptPhase::Tests] {
@@ -935,6 +938,7 @@ impl Render for ScriptSection {
                             // Enter is then typed as a newline; stop it at the accepted word.
                             .on_action(|_: &Enter, _, cx| cx.stop_propagation()),
                     )
+                    .children(e.hidden.note(format!("{}-hidden", e.id), cx))
             }))
     }
 }

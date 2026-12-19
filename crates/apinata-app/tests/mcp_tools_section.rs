@@ -176,3 +176,23 @@ fn call_reads_cancel_while_a_call_runs_and_cancels_it(cx: &mut TestAppContext) {
     );
     assert_eq!(label(cx, s.win, "mcp-call").as_deref(), Some("Call"));
 }
+
+#[gpui_kit::test]
+fn a_hidden_character_in_the_arguments_brings_up_the_note(cx: &mut TestAppContext) {
+    let (_server, _col, s, tab) = setup(cx);
+    let m = model(cx, &s, tab);
+    open_session(cx, &s, &m);
+    m.update(cx, |m, cx| m.set_args("add", "{\"a\": 2}".into(), cx));
+    frame(cx, s.win);
+    assert!(!shown(cx, s.win, "mcp-args-hidden"));
+    type_at_end(cx, s.win, None, "mcp-args", "\u{202e}");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    frame(cx, s.win);
+    assert!(shown(cx, s.win, "mcp-args-hidden"));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.args_for("add")),
+        "{\"a\": 2}\u{202e}"
+    );
+}

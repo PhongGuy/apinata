@@ -845,6 +845,7 @@ pub struct DocsSection {
     /// Set by the first `load` or any `set_mode`; after that only the toggle moves the mode.
     mode_chosen: bool,
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     _sub: Subscription,
     _keys_sub: Subscription,
     _line_numbers: Option<Subscription>,
@@ -868,12 +869,14 @@ impl DocsSection {
         });
         let keys = cx.new(|cx| EditorKeys::new(&code, cx));
         let keys_sub = cx.observe(&keys, |_, _, cx| cx.notify());
+        let hidden = crate::hidden_inlays::watch(&code, cx);
         let line_numbers = ui::follow_line_numbers(&code, window, cx);
         DocsSection {
             code,
             mode: DocsMode::Edit,
             mode_chosen: false,
             keys,
+            hidden,
             _sub: sub,
             _keys_sub: keys_sub,
             _line_numbers: line_numbers,
@@ -973,11 +976,21 @@ impl Render for DocsSection {
         let header = h_flex().gap(SPACE_2).items_center().child(toggle).children(
             crate::editor_keys::mode_label("docs-vim-mode", &self.keys, cx),
         );
-        v_flex().w_full().flex_1().gap(SPACE_2).child(header).child(
-            body.test_support()
-                .w_full()
-                .flex_1()
-                .min_h(style::EDITOR_MIN_HEIGHT),
-        )
+        // The note belongs to the editor, so the preview shows none.
+        let hidden = matches!(self.mode, DocsMode::Edit)
+            .then(|| self.hidden.note("docs-hidden", cx))
+            .flatten();
+        v_flex()
+            .w_full()
+            .flex_1()
+            .gap(SPACE_2)
+            .child(header)
+            .child(
+                body.test_support()
+                    .w_full()
+                    .flex_1()
+                    .min_h(style::EDITOR_MIN_HEIGHT),
+            )
+            .children(hidden)
     }
 }

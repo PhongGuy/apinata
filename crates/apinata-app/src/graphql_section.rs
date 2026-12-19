@@ -80,6 +80,8 @@ pub struct GraphqlSection {
     // The two editors' key maps, so Vim and Emacs keys reach them as they do other editors.
     query_keys: Entity<EditorKeys>,
     variables_keys: Entity<EditorKeys>,
+    query_hidden: crate::hidden_inlays::Watched,
+    variables_hidden: crate::hidden_inlays::Watched,
     vars: Option<Arc<VariableSet>>,
     schema_url: String,
     // The same URL, shared with the query editor's completion provider.
@@ -158,6 +160,8 @@ impl GraphqlSection {
         let builder = cx.new(|cx| BuilderPanel::new(query.clone(), window, cx));
         let query_keys = cx.new(|cx| EditorKeys::new(&query, cx));
         let variables_keys = cx.new(|cx| EditorKeys::new(&variables, cx));
+        let query_hidden = crate::hidden_inlays::watch(&query, cx);
+        let variables_hidden = crate::hidden_inlays::watch(&variables, cx);
         let mut subs = vec![
             cx.observe(&query_keys, |_, _, cx| cx.notify()),
             cx.observe(&variables_keys, |_, _, cx| cx.notify()),
@@ -198,6 +202,8 @@ impl GraphqlSection {
             variables,
             query_keys,
             variables_keys,
+            query_hidden,
+            variables_hidden,
             vars: None,
             schema_url: String::new(),
             completion_url,
@@ -618,6 +624,7 @@ impl GraphqlSection {
         (id, mode_id): (&'static str, &'static str),
         label: &'static str,
         (state, keys): (&Entity<EditorState>, &Entity<EditorKeys>),
+        hidden: &crate::hidden_inlays::Watched,
         note: Option<impl IntoElement>,
         cx: &App,
     ) -> Div {
@@ -647,6 +654,7 @@ impl GraphqlSection {
                             .size_full(),
                         ),
                 )
+                .children(hidden.note(format!("{id}-hidden"), cx))
                 .children(note),
         )
     }
@@ -673,6 +681,7 @@ impl Render for GraphqlSection {
                     ("graphql-query", "graphql-query-vim-mode"),
                     "Query",
                     (&self.query, &self.query_keys),
+                    &self.query_hidden,
                     beautify_error,
                     cx,
                 )
@@ -684,6 +693,7 @@ impl Render for GraphqlSection {
                     ("graphql-variables", "graphql-variables-vim-mode"),
                     "Variables",
                     (&self.variables, &self.variables_keys),
+                    &self.variables_hidden,
                     None::<Div>,
                     cx,
                 )
