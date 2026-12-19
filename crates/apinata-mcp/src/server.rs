@@ -3729,7 +3729,12 @@ pub(crate) fn with_warnings(
     warnings: &[apinata_core::Warning],
     seen: &Redactor,
 ) -> String {
-    (send_time_warnings(warnings, seen).iter())
+    // "The expired token was sent anyway" is untrue of a call that was never made.
+    let said: Vec<_> = (warnings.iter())
+        .filter(|w| **w != apinata_core::Warning::OAuth2TokenExpired)
+        .cloned()
+        .collect();
+    (send_time_warnings(&said, seen).iter())
         .fold(error, |text, warning| format!("{text}; warning: {warning}"))
 }
 
