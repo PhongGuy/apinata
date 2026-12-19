@@ -2717,7 +2717,8 @@ rename-example` and `rm-example` do.
 `add_example` writes a response example by hand without sending anything: a
 `status` from 100 to 599 with an optional status text, at most 100 headers and a
 body under 2 MiB. The name takes at most 256 bytes and the description at most
-16 KiB; the path takes at most 4096 bytes and the environment name at most 256.
+16 KiB. As on every tool, a path takes at most 4096 bytes and an environment name
+at most 256; a longer one is refused before the tool runs.
 The body is saved as written, its kind (JSON, XML, HTML or
 text) taken from the Content-Type header, and a binary Content-Type with a body
 is refused. Secret values, cookies and credential headers are masked as for
