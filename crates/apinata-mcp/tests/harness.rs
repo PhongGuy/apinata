@@ -175,7 +175,14 @@ fn the_guide_states_add_example_limits() {
         .find("`add_example` writes")
         .expect("the add_example paragraph");
     let paragraph = guide[at..].split("\n\n").next().unwrap_or_default();
-    for fact in ["100 headers", "under 2 MiB", "binary", "placeholder"] {
+    for fact in [
+        "100 headers",
+        "under 2 MiB",
+        "binary",
+        "placeholder",
+        "4096 bytes",
+        "was not changed",
+    ] {
         assert!(
             paragraph.contains(fact),
             "{fact} missing from:\n{paragraph}"
