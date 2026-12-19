@@ -152,17 +152,17 @@ impl MarkedText {
         }
     }
 
-    /// As [`MarkedText::new`] for text that follows `lead` in its source, so a joiner at its
-    /// start is judged as it is after `lead`: kept after a letter of a script that needs it.
-    pub fn after(lead: &str, raw: &str) -> MarkedText {
-        let cut = lead.len();
-        let whole = MarkedText::new(format!("{lead}{raw}"));
-        // The lead goes again with any marks it got; every other offset moves back by it.
-        let lead_shown = whole.at(cut);
+    /// As [`MarkedText::new`] for text that sits between `lead` and `trail` in its source, so
+    /// a joiner at either end is judged as it is there: kept after a letter of a script that
+    /// needs it, or before a picture it joins.
+    pub fn between(lead: &str, raw: &str, trail: &str) -> MarkedText {
+        let (cut, end) = (lead.len(), lead.len() + raw.len());
+        let whole = MarkedText::new(format!("{lead}{raw}{trail}"));
+        // The lead and trail go again with any marks they got; offsets move back by the lead.
         MarkedText {
-            text: whole.text[lead_shown..].to_owned().into(),
+            text: whole.text[whole.at(cut)..whole.at(end)].to_owned().into(),
             shifts: (whole.shifts.iter())
-                .filter(|(at, _)| *at >= cut)
+                .filter(|(at, _)| (cut..end).contains(at))
                 .map(|(at, by)| (at - cut, *by))
                 .collect(),
         }

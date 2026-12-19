@@ -509,6 +509,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_properties",
  "insta",
  "jiff 1.0.2",
  "jsonwebtoken",
