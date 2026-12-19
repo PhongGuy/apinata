@@ -375,6 +375,7 @@ mod harness;
 mod header_complete;
 mod header_hints;
 mod hidden_chars_display;
+mod hidden_chars_editors;
 mod hidden_chars_labels;
 mod hidden_chars_notices;
 mod hidden_chars_spike;

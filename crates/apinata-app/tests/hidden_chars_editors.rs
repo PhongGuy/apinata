@@ -1,0 +1,249 @@
+//! Hidden and direction-changing characters in a code editor: each gets a hint named by its
+//! code point, the note under the editor counts them, and "Show next" steps through them.
+
+use crate::support;
+use crate::support::Opened as _;
+
+use apinata_app::hidden_inlays::{self, HiddenScan, LONG_LINE, MAX_INLAYS, hidden_note};
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::v_flex;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement,
+    ParentElement as _, Pixels, Render, Styled as _, Subscription, TestAppContext, Window,
+    WindowOptions, div, px,
+};
+use std::ops::Range;
+use std::time::Duration;
+use support::*;
+
+const RLO: &str = "a\u{202e}bc";
+
+struct Host {
+    editor: Entity<EditorState>,
+    scan: Entity<HiddenScan>,
+    _sub: Subscription,
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(px(600.))
+            .h(px(300.))
+            .child(
+                div()
+                    .id("code")
+                    .test_support()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(&self.editor).h_full()),
+            )
+            .children(hidden_note("note", &self.scan, cx))
+    }
+}
+
+struct Opened {
+    win: AnyWindowHandle,
+    editor: Entity<EditorState>,
+    scan: Entity<HiddenScan>,
+}
+
+// Lets the kit's wait before it asks for hints pass, then draws what came back.
+fn hinted(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    frame(cx, win);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    frame(cx, win);
+    frame(cx, win);
+}
+
+fn opened(cx: &mut TestAppContext, text: &str, wrap: bool) -> Opened {
+    support::init(cx);
+    let text = text.to_owned();
+    let (win, host) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
+                cx.new(|cx| {
+                    let editor = cx.new(|cx| EditorState::new(w, cx).soft_wrap(wrap));
+                    let scan = hidden_inlays::install(&editor, cx);
+                    editor.update(cx, |s, cx| s.set_value(text, w, cx));
+                    let sub = cx.observe(&scan, |_, _, cx| cx.notify());
+                    Host {
+                        editor,
+                        scan,
+                        _sub: sub,
+                    }
+                })
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let (editor, scan) = host.read_with(cx, |h, _| (h.editor.clone(), h.scan.clone()));
+    cx.update_window(win, |_, w, cx| {
+        let handle = editor.read(cx).focus_handle(cx);
+        w.focus(&handle, cx);
+    })
+    .unwrap();
+    hinted(cx, win);
+    Opened { win, editor, scan }
+}
+
+fn note(cx: &mut TestAppContext, o: &Opened) -> Option<String> {
+    let text = o.scan.read_with(cx, |s, _| s.text());
+    assert_eq!(shown(cx, o.win, "note"), text.is_some());
+    text
+}
+
+fn hint_ends(cx: &mut TestAppContext, o: &Opened) -> Vec<usize> {
+    o.scan
+        .read_with(cx, |s, _| s.found().marks.iter().map(|m| m.end).collect())
+}
+
+fn selection(cx: &mut TestAppContext, o: &Opened) -> Range<usize> {
+    o.editor.read_with(cx, |s, _| s.selected_range())
+}
+
+fn value(cx: &mut TestAppContext, o: &Opened) -> String {
+    o.editor.read_with(cx, |s, _| s.value().to_string())
+}
+
+fn show_next(cx: &mut TestAppContext, o: &Opened) {
+    cx.update_window(o.win, |_, w, cx| w.click("note-next", cx))
+        .unwrap();
+    frame(cx, o.win);
+}
+
+fn bounds(cx: &mut TestAppContext, win: AnyWindowHandle, id: &'static str) -> Bounds<Pixels> {
+    cx.update_window(win, |_, w, _| w.find(id).bounds())
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_note_counts_one_and_show_next_selects_it(cx: &mut TestAppContext) {
+    let o = opened(cx, RLO, false);
+    assert_eq!(hint_ends(cx, &o), [4], "one hint, at the character's end");
+    assert_eq!(note(cx, &o).as_deref(), Some("1 hidden character"));
+    assert_eq!(
+        o.scan.read_with(cx, |s, _| s.label()).as_deref(),
+        Some("1 hidden character. First: U+202E on line 1")
+    );
+    show_next(cx, &o);
+    assert_eq!(selection(cx, &o), 1..4);
+    show_next(cx, &o);
+    assert_eq!(selection(cx, &o), 1..4, "a second press wraps to the first");
+    assert_eq!(value(cx, &o), RLO);
+}
+
+#[gpui_kit::test]
+fn show_next_steps_through_every_character_and_wraps(cx: &mut TestAppContext) {
+    let o = opened(cx, "\u{202e}a\nb\u{200b}c", false);
+    assert_eq!(note(cx, &o).as_deref(), Some("2 hidden characters"));
+    assert_eq!(hint_ends(cx, &o), [3, 9]);
+    show_next(cx, &o);
+    assert_eq!(selection(cx, &o), 0..3);
+    show_next(cx, &o);
+    assert_eq!(selection(cx, &o), 6..9);
+    show_next(cx, &o);
+    assert_eq!(selection(cx, &o), 0..3);
+}
+
+#[gpui_kit::test]
+fn deleting_the_selected_character_removes_the_hint_and_the_note(cx: &mut TestAppContext) {
+    let o = opened(cx, RLO, false);
+    show_next(cx, &o);
+    cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    hinted(cx, o.win);
+    assert_eq!(value(cx, &o), "abc");
+    assert_eq!(hint_ends(cx, &o), [] as [usize; 0]);
+    assert_eq!(note(cx, &o), None);
+}
+
+#[gpui_kit::test]
+fn joined_sequences_get_no_hint_and_no_note(cx: &mut TestAppContext) {
+    // A family emoji, Persian with a non-joiner, and a heart with its emoji selector.
+    let text = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{0645}\u{06cc}\u{200c}\u{062e}\u{0648}\u{0627}\u{0647}\u{0645} \u{2764}\u{fe0f}";
+    let o = opened(cx, text, false);
+    assert_eq!(hint_ends(cx, &o), [] as [usize; 0]);
+    assert_eq!(note(cx, &o), None);
+}
+
+#[gpui_kit::test]
+fn an_escape_character_is_marked(cx: &mut TestAppContext) {
+    let o = opened(cx, "a\u{1b}[31mred\tb\r\nc", false);
+    assert_eq!(hint_ends(cx, &o), [2], "tab and the line ending are left");
+    assert_eq!(
+        o.scan.read_with(cx, |s, _| s.label()).as_deref(),
+        Some("1 hidden character. First: U+001B on line 1")
+    );
+}
+
+#[gpui_kit::test]
+fn past_the_cap_the_note_says_how_many_were_not_marked(cx: &mut TestAppContext) {
+    let text = "x\u{200b}\n".repeat(300);
+    let o = opened(cx, &text, false);
+    assert_eq!(hint_ends(cx, &o).len(), MAX_INLAYS);
+    assert_eq!(MAX_INLAYS, 256);
+    assert_eq!(
+        note(cx, &o).as_deref(),
+        Some("300 hidden characters, 44 not marked")
+    );
+}
+
+#[gpui_kit::test]
+fn a_huge_single_line_gets_no_hint_and_still_shows_the_note(cx: &mut TestAppContext) {
+    let mut text = "x".repeat(5 * 1024 * 1024);
+    text.insert(2_000_000, '\u{202e}');
+    let o = opened(cx, &text, false);
+    assert_eq!(hint_ends(cx, &o), [] as [usize; 0]);
+    assert_eq!(
+        note(cx, &o).as_deref(),
+        Some("1 hidden character, 1 not marked")
+    );
+    show_next(cx, &o);
+    assert_eq!(selection(cx, &o), 2_000_000..2_000_003);
+    assert_eq!(o.editor.read_with(cx, |s, _| s.text().len()), text.len());
+}
+
+#[gpui_kit::test]
+fn a_line_at_the_length_limit_is_marked_and_one_past_it_is_not(cx: &mut TestAppContext) {
+    let at_limit = format!("\u{202e}{}", "x".repeat(LONG_LINE - 3));
+    let past = format!("\u{202e}{}", "x".repeat(LONG_LINE - 2));
+    let o = opened(cx, &format!("{at_limit}\n{past}"), false);
+    assert_eq!(hint_ends(cx, &o), [3]);
+    assert_eq!(
+        note(cx, &o).as_deref(),
+        Some("2 hidden characters, 1 not marked")
+    );
+}
+
+#[gpui_kit::test]
+fn show_next_brings_a_character_far_down_into_view(cx: &mut TestAppContext) {
+    let text = format!("{}a\u{202e}b", "line\n".repeat(500));
+    let o = opened(cx, &text, false);
+    let rows = o.editor.read_with(cx, |s, _| s.visible_row_range());
+    assert!(rows.is_some_and(|r| !r.contains(&500)), "starts at the top");
+    show_next(cx, &o);
+    frame(cx, o.win);
+    let rows = o.editor.read_with(cx, |s, _| s.visible_row_range());
+    assert!(rows.is_some_and(|r| r.contains(&500)), "{rows:?}");
+}
+
+#[gpui_kit::test]
+fn the_note_takes_only_its_own_height_from_the_editor(cx: &mut TestAppContext) {
+    let o = opened(cx, "abc", false);
+    let before = bounds(cx, o.win, "code");
+    cx.update_window(o.win, |_, w, cx| w.input("\u{202e}", cx))
+        .unwrap();
+    hinted(cx, o.win);
+    assert!(shown(cx, o.win, "note"));
+    let after = bounds(cx, o.win, "code");
+    let note = bounds(cx, o.win, "note");
+    assert_eq!(after.origin, before.origin, "the editor does not move");
+    assert_eq!(after.size.width, before.size.width);
+    assert!(note.size.height > px(0.));
+    assert!(
+        (before.size.height - after.size.height - note.size.height).abs() < px(0.5),
+        "{before:?} {after:?} {note:?}"
+    );
+}
