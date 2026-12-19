@@ -1626,14 +1626,14 @@ fn var_input(
     secret: bool,
     cx: &App,
 ) -> VarField {
-    // A secret field is never watched, so it has no badge to draw, shown or not.
+    // A secret draws the same marks as any field; while it is masked there are none to draw.
     let input = ui::padded_input(
         Input::new(state)
             .id(id)
             .w_full()
             .bg(ui::field_fill(false, cx))
             .map(|input| match secret {
-                true => input.mask_toggle(),
+                true => input.secret_marks(id, state, cx),
                 false => input.hidden_tokens().unmarked_badge(id, state, cx),
             }),
         state,
