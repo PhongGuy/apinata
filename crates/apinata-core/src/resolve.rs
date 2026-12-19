@@ -477,12 +477,7 @@ impl ResolvedRequest {
                 self.sensitive_values.push(value.clone());
             }
         }
-        // A header a script named may spell one of these values, so its label goes.
-        for warning in &mut self.warnings {
-            if let Warning::HiddenCharacter { place, .. } = warning {
-                place.mask(values);
-            }
-        }
+        mask_hidden(&mut self.warnings, values);
         if self.template_host == written_host {
             return;
         }
@@ -1173,12 +1168,12 @@ pub fn resolve_prepared(
         let lookup = (&vars, &generator);
         let network = resolve_network(ctx, lookup, &names, &url, &mut sensitive_values)?;
         let header_problem = first_header_problem(&headers, &written_headers, &sensitive_values);
-        warnings.extend(hidden_place::finding(
-            HiddenPlace::Url,
-            &url_text,
-            Some(&template),
-            &vars,
-        ));
+        let mut hidden: Vec<Warning> =
+            hidden_place::finding(HiddenPlace::Url, &url_text, Some(&template), &vars)
+                .into_iter()
+                .collect();
+        mask_hidden(&mut hidden, &sensitive_values);
+        warnings.extend(hidden);
         warnings.extend(hidden_header_warnings(
             &headers,
             &written_headers,
@@ -1271,12 +1266,30 @@ fn hidden_header_warnings(
             (HiddenPlace::HeaderName(label.clone()), name, spelled),
             (HiddenPlace::HeaderValue(label), value, written_value),
         ];
-        for (mut place, resolved, written) in places {
-            place.mask(secrets);
+        for (place, resolved, written) in places {
             found.extend(hidden_place::finding(place, resolved, written, vars));
         }
     }
+    mask_hidden(&mut found, secrets);
     found
+}
+
+/// Drops the header label and the variable name of each hidden character warning that spell
+/// one of `secrets`, which a script can do by naming a header or a variable after a value.
+fn mask_hidden(warnings: &mut [Warning], secrets: &[String]) {
+    for warning in warnings {
+        let Warning::HiddenCharacter {
+            place, variable, ..
+        } = warning
+        else {
+            continue;
+        };
+        place.mask(secrets);
+        let leaks = |name: &String| secrets.iter().any(|s| !s.is_empty() && name.contains(s));
+        if variable.as_ref().is_some_and(leaks) {
+            *variable = None;
+        }
+    }
 }
 
 /// An internal form POST to a token endpoint: no redirects, no body files, the network settings
