@@ -208,25 +208,34 @@ fn first_hidden(text: &str, class: HiddenClass) -> Option<(char, usize)> {
     }
 }
 
-/// The variable whose own text holds `c` standing alone, reached from the placeholders of the
-/// `written` texts breadth first. `None` when one of them holds it literally or no variable
-/// followed does.
+/// The variable whose own text holds `c` standing alone, for the first of the `written` texts
+/// that accounts for it. `None` when that text holds it literally or none of them leads to it.
 fn source_variable(c: char, written: &[&str], vars: &Vars) -> Option<String> {
-    let literal = |text: &str| hidden_chars(&literal_text(text)).any(|found| found == c);
-    if written.iter().any(|text| literal(text)) {
-        return None;
+    for text in written {
+        if holds_alone(text, c) {
+            return None;
+        }
+        if let Some(name) = variable_behind(c, text, vars) {
+            return Some(name);
+        }
     }
+    None
+}
+
+/// Whether the literal text of `text`, its placeholders aside, holds `c` standing alone.
+fn holds_alone(text: &str, c: char) -> bool {
+    hidden_chars(&literal_text(text)).any(|found| found == c)
+}
+
+/// The variable whose own text holds `c` standing alone, reached from the placeholders of
+/// `written` breadth first.
+fn variable_behind(c: char, written: &str, vars: &Vars) -> Option<String> {
     let names = |text: &str| -> Vec<String> {
         (placeholders(text).into_iter())
             .map(|(_, name)| name.to_owned())
             .collect()
     };
-    let mut queue: Vec<String> = Vec::new();
-    for inner in written.iter().flat_map(|text| names(text)) {
-        if !queue.contains(&inner) {
-            queue.push(inner);
-        }
-    }
+    let mut queue = names(written);
     let mut next = 0;
     while let Some(name) = queue.get(next).cloned() {
         next += 1;
@@ -237,7 +246,7 @@ fn source_variable(c: char, written: &[&str], vars: &Vars) -> Option<String> {
             continue;
         };
         let text = js::to_text(value);
-        if literal(&text) {
+        if holds_alone(&text, c) {
             return Some(name);
         }
         for inner in names(&text) {
@@ -338,5 +347,11 @@ mod tests {
         );
         let written = ["http://{{host}}/users/:id", "4\u{200b}{{id}}"];
         assert_eq!(source_variable('\u{200b}', &written, &vars), None);
+        // The URL's own variable is named even when a later text holds the character itself.
+        let written = ["http://x.test/{{id}}/:n", "4\u{200b}"];
+        assert_eq!(
+            source_variable('\u{200b}', &written, &vars).as_deref(),
+            Some("id")
+        );
     }
 }

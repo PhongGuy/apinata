@@ -100,7 +100,7 @@ fn borrowed<'a>(headers: &'a [(String, &'static str)]) -> Vec<(&'a str, &'a str)
 
 #[test]
 fn a_warning_stays_four_words_wide() {
-    // Every result and session carries a list of these; a wider one once overflowed a stack.
+    // Results and sessions hold lists of these on deep stacks, so a variant must not widen it.
     assert_eq!(
         std::mem::size_of::<Warning>(),
         4 * std::mem::size_of::<usize>()
