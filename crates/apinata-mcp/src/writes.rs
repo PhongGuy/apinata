@@ -7,6 +7,7 @@ use apinata_core::{Collection, EnvError, ItemError, ItemPath, SaveError, item_op
 
 use crate::apply::{ConfigPatch, RequestPatch, apply_request, folder_patch, stdio_line};
 use crate::dto::{self, ConfigDoc, RequestDoc};
+use crate::limits;
 use crate::markers;
 use crate::reads;
 use crate::redact::Redactor;
@@ -112,6 +113,11 @@ pub(crate) fn write_retrying<T>(
     }
 }
 
+/// A patch or a stored document as the JSON its sizes are read from.
+fn as_json<T: serde::Serialize>(doc: T) -> Result<serde_json::Value, String> {
+    serde_json::to_value(doc).map_err(|e| e.to_string())
+}
+
 /// Apply `patch` to the request it names in the reloaded `c`, save it and return the document
 /// as saved. Errors name the path; a refused section leaves no draft behind. An entry sent as
 /// `seen` masks it keeps its stored value, and any other mask marker is refused.
@@ -136,6 +142,14 @@ pub(crate) fn update_request(
         let unmasked = markers::restored(patch, || dto::request_doc(r), seen, &["path"], "")
             .map_err(|m| Failure::refused(format!("{}: {m}", patch.path)))?;
         let patch = unmasked.as_ref().unwrap_or(patch);
+        // Sizes are judged after unmasking, so a long value read masked is still the stored one.
+        let stored = || dto::request_doc(r).and_then(as_json);
+        limits::checked(
+            "update_request",
+            &as_json(patch).map_err(Failure::refused)?,
+            stored,
+        )
+        .map_err(Failure::refused)?;
         apply_request(r, patch).map_err(|m| Failure::at(&file, format!("{}: {m}", patch.path)))?;
         r.save().map_err(Failure::save)?;
         let mut doc = dto::request_doc(r).map_err(Failure::refused)?;
@@ -177,6 +191,8 @@ pub(crate) fn update_folder(
         let unmasked =
             markers::restored(patch, || Ok(&current), seen, &["path"], "").map_err(named)?;
         let patch = unmasked.as_ref().unwrap_or(patch);
+        let sent = as_json(patch).map_err(Failure::refused)?;
+        limits::checked("update_folder", &sent, || as_json(&current)).map_err(Failure::refused)?;
         let core = folder_patch(&current, patch).map_err(named)?;
         item_ops::update_folder(c, &patch.path, &core).map_err(Failure::item)?;
         reads::folder(c, &patch.path).map_err(Failure::refused)

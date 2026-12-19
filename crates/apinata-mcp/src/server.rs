@@ -680,7 +680,12 @@ const INSTRUCTIONS: &str = "Apinata serves one API collection of YAML request fi
     A value shown as `<secret>`, `<redacted>` or `[redacted]` was masked and is not the real \
     value: an entry \
     sent back to an update tool exactly as read keeps what is stored, and a marker anywhere \
-    else in text to be written is refused, so give such a value as a `{{variable}}`.";
+    else in text to be written is refused, so give such a value as a `{{variable}}`. \
+    Arguments are size limited: a path takes at most 4096 bytes, an \
+    environment name 256 bytes, any other name 1024 bytes, a URL or a \
+    short text such as a description 64 KiB, any other text 2 MiB, and one call 8 MiB of text \
+    in all; a refusal names the argument and its limit. A longer value a file already holds \
+    can be read and sent back unchanged.";
 
 #[tool_router]
 impl ApinataServer {
@@ -3402,8 +3407,10 @@ impl ApinataServer {
         Parameters(args): Parameters<UpdateEnvArgs>,
     ) -> Result<Json<EnvironmentDoc>, String> {
         let (store, seen) = (Arc::clone(&self.store), self.seen());
-        self.with_collection_write(move |c| envs::update(c, &args, store.as_ref(), &seen).map(Json))
-            .await
+        self.with_collection_write(move |c| {
+            envs::update(c, "update_environment", &args, store.as_ref(), &seen).map(Json)
+        })
+        .await
     }
 
     #[tool(
@@ -3477,8 +3484,10 @@ impl ApinataServer {
         Parameters(args): Parameters<UpdateEnvArgs>,
     ) -> Result<Json<EnvironmentDoc>, String> {
         let (store, seen) = (Arc::clone(&self.store), self.seen());
-        self.with_globals(move |g| envs::update(g, &args, store.as_ref(), &seen).map(Json))
-            .await
+        self.with_globals(move |g| {
+            envs::update(g, "update_global_environment", &args, store.as_ref(), &seen).map(Json)
+        })
+        .await
     }
 }
 
@@ -3659,8 +3668,8 @@ impl ServerHandler for ApinataServer {
             .and_then(|a| a.read_only_hint)
             .unwrap_or(false);
         let mutates = announces_list_change(&request.name, read_only);
-        // A mask marker in text a tool would store, or a path or environment name over its
-        // limit, is refused here, before the tool runs. An unknown tool is left to the router.
+        // A mask marker in text a tool would store, or a string over its size limit, is refused
+        // here, before the tool runs. An unknown tool is left to the router.
         let arguments = request.arguments.as_ref().filter(|_| known);
         let refused = markers::refused(&request.name, arguments)
             .or_else(|| limits::refused(&request.name, mutates, arguments));
@@ -3878,82 +3887,68 @@ mod tests {
         }
     }
 
-    /// A new tool's argument that takes a path or an environment name must be size limited,
-    /// and one that only reads like one must be listed as not limited.
+    /// Every string a tool's schema takes must be classed in limits.rs: limited as a kind, or
+    /// listed as free or outside with its reason. A limited one passes at its limit and is
+    /// refused one byte over.
     #[test]
-    fn every_path_and_environment_argument_is_size_limited() {
-        use serde_json::{Map, Value, json};
+    fn every_string_argument_is_size_limited_or_listed() {
+        use limits::Class;
+        use serde_json::{Value, json};
 
         let dir = collection();
         let server = open_server(McpOptions::new(dir.path())).expect("opens");
         let tools = server.tool_router.list_all();
-        // Whether the schema takes a string, or a list of strings when `listed`.
-        fn takes_text(schema: &Value, listed: bool) -> bool {
-            let wanted = if listed { "array" } else { "string" };
-            match schema.get("type") {
-                Some(Value::String(t)) => t == wanted,
-                Some(Value::Array(types)) => types.iter().any(|t| t == wanted),
-                _ => false,
-            }
-        }
+        let mut found = Vec::new();
         let (mut limited, mut unsorted) = (0, Vec::new());
         for tool in &tools {
             let name = tool.name.as_ref();
-            let Some(props) = tool
-                .input_schema
-                .get("properties")
-                .and_then(Value::as_object)
-            else {
-                continue;
-            };
-            for (arg, schema) in props {
-                let listed = takes_text(schema, true)
-                    && schema
-                        .get("items")
-                        .is_some_and(|items| takes_text(items, false));
-                if !listed && !takes_text(schema, false) {
-                    continue;
-                }
-                let Some(kind) = limits::kind(name, arg) else {
-                    let doc = schema.get("description").and_then(Value::as_str);
-                    let exempt = limits::NOT_LIMITED.contains(&(name, arg.as_str()));
-                    if limits::reads_like_one(arg, doc.unwrap_or_default()) && !exempt {
-                        unsorted.push(format!("{name} {arg}"));
+            let schema = Value::Object((*tool.input_schema).clone());
+            for leaf in limits::leaves(&schema) {
+                let class = limits::class(name, &leaf.at);
+                found.push((name, leaf.at.clone()));
+                let kind = match class {
+                    Some(Class::Limited(kind)) if !leaf.closed => kind,
+                    Some(Class::Free(why) | Class::Outside(why)) => {
+                        assert!(!why.is_empty(), "{name} {} has no reason", leaf.at);
+                        continue;
                     }
-                    continue;
+                    None if !leaf.closed => {
+                        unsorted.push(format!("{name} {}", leaf.at));
+                        continue;
+                    }
+                    _ => continue,
                 };
                 limited += 1;
-                let limit = match kind {
-                    limits::Kind::Path => limits::PATH_LIMIT,
-                    limits::Kind::Environment => limits::ENVIRONMENT_LIMIT,
-                };
                 let call = |size: usize| {
-                    let text = json!("x".repeat(size));
-                    let value = if listed { json!(["ok", text]) } else { text };
-                    let args = Map::from_iter([(arg.clone(), value)]);
-                    limits::refused(name, false, Some(&args))
+                    let args = limits::sample(&leaf.at, &"x".repeat(size));
+                    let patch = Value::Object(args.clone());
+                    limits::refused(name, false, Some(&args)).or_else(|| {
+                        let patches = limits::PATCHES.contains(&name);
+                        let stored = || Ok(json!({}));
+                        (patches.then(|| limits::checked(name, &patch, stored).err())).flatten()
+                    })
                 };
-                assert_eq!(call(limit), None, "{name} {arg} at its limit");
-                let refusal = call(limit + 1).unwrap_or_else(|| panic!("{name} {arg} over"));
+                let limit = kind.limit();
+                assert_eq!(call(limit), None, "{name} {} at its limit", leaf.at);
+                let refusal = call(limit + 1).unwrap_or_else(|| panic!("{name} {} over", leaf.at));
                 let size = format!(" is {} bytes; {name} takes a", limit + 1);
-                assert!(refusal.contains(&size), "{name} {arg}: {refusal}");
+                assert!(refusal.contains(&size), "{name} {}: {refusal}", leaf.at);
             }
         }
-        assert!(limited > 40, "only {limited} limited arguments");
+        assert!(limited > 150, "only {limited} limited leaves");
         assert!(
             unsorted.is_empty(),
-            "limit these in limits.rs, or list them there as not limited: {unsorted:?}"
+            "class these in limits.rs, as limited or with a reason not to be: {unsorted:#?}"
         );
-        let known = |tool: &str, arg: &str| {
-            tools.iter().any(|t| {
-                t.name == tool
-                    && t.input_schema
-                        .get("properties")
-                        .is_some_and(|p| p.get(arg).is_some())
-            })
-        };
-        for (tool, arg) in limits::per_tool().chain(limits::NOT_LIMITED.iter().copied()) {
-            assert!(known(tool, arg), "{tool} has no argument {arg}");
+        // A row for a leaf no tool has any more is stale.
+        for (tool, row) in limits::rows() {
+            let beneath = |at: &str| {
+                at.strip_prefix(row)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[', '{']))
+            };
+            let known =
+                (found.iter()).any(|(name, at)| tool.is_none_or(|t| t == *name) && beneath(at));
+            assert!(known, "{tool:?} has no string at {row}");
         }
     }
 
