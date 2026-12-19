@@ -430,10 +430,35 @@ fn a_joiner_cut_to_a_row_start_is_judged_by_the_row_above() {
     let rows = chunk_lines("ab\u{200c}cd", 2);
     assert!(rows.rows[1].starts_with('\u{200c}'), "{:?}", rows.rows);
     assert!(rows.shown_row(1).text().starts_with('\u{fffd}'));
-    // A joiner the row above kept carries the next one, as it does in unbroken text.
+    // A second joiner follows a joiner and no letter, so it is marked as in unbroken text.
     let rows = chunk_lines("\u{645}\u{200c}\u{200c}x", 5);
     assert_eq!(rows.rows[1].as_ref(), "\u{200c}x");
+    assert_eq!(rows.shown_row(1).text().as_ref(), "\u{fffd}x");
+    // The letter a joiner belongs to may lie behind a combining sign, and the cut may fall
+    // before the joiner or before the sign.
+    for text in [
+        "\u{915}\u{94d}\u{200d}\u{937}",
+        "abc\u{915}\u{94d}\u{200d}\u{937}",
+    ] {
+        let rows = chunk_lines(text, 6);
+        let shown: String = (0..rows.len())
+            .map(|ix| rows.shown_row(ix).text().to_string())
+            .collect();
+        assert_eq!(shown, text, "{:?}", rows.rows);
+    }
+    // A letter of a script that never joins lends nothing over the cut either.
+    let rows = chunk_lines("\u{e9}\u{200d}b", 4);
+    assert_eq!(rows.shown_row(1).text().as_ref(), "\u{fffd}b");
+    // A joiner that ends a row is judged with the picture that starts the next one.
+    let rows = chunk_lines("ab\u{1f468}\u{200d}\u{1f469}", 9);
+    assert_eq!(rows.rows[0].as_ref(), "ab\u{1f468}\u{200d}");
+    assert_eq!(rows.shown_row(0).text(), &rows.rows[0]);
     assert_eq!(rows.shown_row(1).text(), &rows.rows[1]);
+    // With a letter or a new line after it, it joins nothing.
+    for text in ["ab\u{1f468}\u{200d}xyz", "ab\u{1f468}\u{200d}\n\u{1f469}"] {
+        let rows = chunk_lines(text, 9);
+        assert_eq!(rows.shown_row(0).text().as_ref(), "ab\u{1f468}\u{fffd}");
+    }
     // A new line starts afresh, whatever the line above ended with.
     let rows = chunk_lines("\u{645}\n\u{200c}x", 1_000);
     assert_eq!(rows.shown_row(1).text().as_ref(), "\u{fffd}x");
