@@ -7,6 +7,7 @@ use crate::common::mcp_server::{McpScript, mcp_server};
 use crate::common::{ROOT, bounded, write_tree};
 use crate::grpc_run::{ECHO_PROTO, item as grpc_item};
 use crate::oauth2_support::{CLIENT_SECRET, Fixture, client_credentials, settings};
+use crate::script_support;
 
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, ItemPath, McpPlan, Outcome,
@@ -164,6 +165,34 @@ async fn a_failed_token_fetch_names_no_secret_in_a_warning() {
     );
     assert_absent(&result, CLIENT_SECRET);
     assert_absent(&result, PIN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_header_a_script_named_after_a_secret_is_not_named_when_the_token_fetch_fails() {
+    let s = denying().await;
+    // The script reads the secret, so only what the script read can keep it out of the label.
+    let code = "req.setHeader(\"X-\" + bru.getEnvVar(\"pin\"), \"c\\u200bd\");";
+    let request = marked_request(&s.uri(), &s.uri(), "")
+        + "runtime:\n  scripts:\n"
+        + &script_support::script("before-request", code);
+    let options = ContextOptions::new().sensitive_env_var("pin", PIN);
+    let fx = fixture(&request, options);
+    let result = send(&fx, &script_support::on()).await;
+    assert!(
+        matches!(result.error, Some(RunError::OAuth2(_))),
+        "{:?}",
+        result.error
+    );
+    assert_eq!(
+        lines(&result.warnings),
+        [
+            IN_URL,
+            IN_VALUE,
+            "hidden character U+200B in the value of a header whose name holds a secret",
+        ]
+    );
+    assert_absent(&result, PIN);
+    assert_absent(&result, CLIENT_SECRET);
 }
 
 #[tokio::test]

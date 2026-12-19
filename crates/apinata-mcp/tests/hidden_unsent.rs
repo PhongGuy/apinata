@@ -128,9 +128,7 @@ async fn send_request_names_the_warnings_when_the_connect_fails_or_the_host_is_r
         let e = server.err("send_request", json!({"path": item})).await;
         assert!(ends_with_warnings(&e, &[IN_URL, IN_VALUE]), "{item}: {e}");
     }
-    let clean = marked_get("c", 4, &closed_port(), "")
-        .replace('\u{202e}', "")
-        .replace('\u{200b}', "");
+    let clean = marked_get("c", 4, &closed_port(), "").replace(['\u{202e}', '\u{200b}'], "");
     let server = TestServer::start(&[("opencollection.yml", ROOT), ("c.yml", &clean)]).await;
     let e = server.err("send_request", json!({"path": "c.yml"})).await;
     assert!(!e.contains("warning"), "{e}");

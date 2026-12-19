@@ -208,7 +208,7 @@ pub(crate) async fn prepare<C>(
                 OAuth2Error::Exec(e) => refused(server, &e, item.path),
                 e => fail(send::oauth2_message(&e, &file, &ctx)),
             };
-            // No target resolves without the token, so the hidden characters are looked for apart.
+            // No target resolves without the token, so its hidden characters are found apart.
             let unsent = apinata_core::unsent_hidden_warnings(&file, &ctx);
             return Err(crate::server::with_warnings(error, &unsent, &server.seen()));
         }

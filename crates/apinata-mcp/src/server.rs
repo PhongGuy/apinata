@@ -1836,7 +1836,7 @@ impl ApinataServer {
                     }
                     e => format!("`{item}`: {}", send::oauth2_message(&e, &file, &ctx)),
                 };
-                // No target resolves without the token, so the hidden characters are looked for apart.
+                // No target resolves without the token, so its hidden characters are found apart.
                 let unsent = unsent_hidden_warnings(&file, &ctx);
                 return Err(with_warnings(error, &unsent, &self.seen()));
             }

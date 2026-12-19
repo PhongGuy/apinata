@@ -1129,7 +1129,12 @@ fn resolve_with(
             }
         }
         let mut derived = Vec::new();
-        if let Some((secrets, expired, token)) = placed {
+        if let Some(PlacedToken {
+            secrets,
+            expired,
+            token,
+        }) = placed
+        {
             derived.extend(token);
             if expired {
                 warnings.push(Warning::OAuth2TokenExpired);
@@ -1238,7 +1243,7 @@ pub(crate) fn hidden_of_unsent(
     ctx: &VarContext,
     read: &[String],
 ) -> Vec<Warning> {
-    // The same resolve a send runs, so nothing is found here that a send would not report.
+    // The resolve a send runs, less the token it would place.
     let Ok(resolved) = resolve_with(prepared, ctx, TokenMode::Skip) else {
         return Vec::new();
     };
@@ -2089,10 +2094,19 @@ fn header_auth(auth: &Mapping) -> Option<(String, String)> {
     }
 }
 
+/// What an oauth2 auth added to a resolve.
+struct PlacedToken {
+    /// The values to hide: the settings' secrets, then the token when one was placed.
+    secrets: Vec<String>,
+    /// Whether the placed token has expired.
+    expired: bool,
+    /// The token placed; `None` when placement was skipped.
+    token: Option<String>,
+}
+
 /// Puts the cached token of an oauth2 `auth` in the header or query parameter its settings
-/// name. Returns the values to hide (the token and the settings' secrets), whether it has
-/// expired and the token itself, or `None` for any other auth. With [`TokenMode::Skip`] the
-/// settings are still read, so their secrets are hidden, and no token is looked up.
+/// name, or returns `None` for any other auth. With [`TokenMode::Skip`] the settings are
+/// still read, so their secrets are hidden, and no token is looked up.
 fn place_oauth2_token(
     auth: &Mapping,
     req: &RequestFile,
@@ -2100,7 +2114,7 @@ fn place_oauth2_token(
     headers: &mut Vec<(String, String)>,
     url: &mut Url,
     mode: TokenMode,
-) -> Result<Option<(Vec<String>, bool, Option<String>)>, ResolveError> {
+) -> Result<Option<PlacedToken>, ResolveError> {
     if auth.get("type").and_then(js::yaml_to_string).as_deref() != Some("oauth2") {
         return Ok(None);
     }
@@ -2117,7 +2131,11 @@ fn place_oauth2_token(
         },
     })?;
     if mode == TokenMode::Skip {
-        return Ok(Some((cfg.secrets, false, None)));
+        return Ok(Some(PlacedToken {
+            secrets: cfg.secrets,
+            expired: false,
+            token: None,
+        }));
     }
     let no_token = || ResolveError::OAuth2NoToken {
         credentials_id: cfg.credentials_id.clone(),
@@ -2148,7 +2166,11 @@ fn place_oauth2_token(
     let expired = entry.has_lapsed(SystemTime::now());
     let mut secrets = cfg.secrets;
     secrets.push(token.clone());
-    Ok(Some((secrets, expired, Some(token))))
+    Ok(Some(PlacedToken {
+        secrets,
+        expired,
+        token: Some(token),
+    }))
 }
 
 /// Signs the token of a jwt `auth` and puts it in the header or query parameter its settings

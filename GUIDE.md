@@ -2028,9 +2028,10 @@ or a script's spelling is not reported.
 
 A request that was never sent is checked too. When the host is refused or the
 connect fails, the failed row keeps its warnings. When an OAuth 2.0 token cannot
-be fetched, the request is checked without the token and only its
-hidden-character warnings are listed, since nothing else was decided about a
-request that did not go out. The app shows them under the error, `apinata run`
+be fetched, the request is checked without the token and its hidden-character
+warnings are listed; the other send-time warnings are left out, since nothing
+else was decided about a request that did not go out. A fetch that was cancelled
+lists none. The app shows them under the error, `apinata run`
 and `apinata send` under the failed row, and the MCP server's `send_request`,
 `run_folder`, `mcp_call` and `grpc_call` after the error text, each as
 `; warning: ...`.
