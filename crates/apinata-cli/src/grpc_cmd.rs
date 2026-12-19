@@ -295,6 +295,9 @@ async fn start(
     if !file.assertions().is_empty() || scripted(file) {
         eprintln!("note: scripts and assertions run in `apinata run`, not on a single gRPC call");
     }
+    if let Err(e) = out::session_warnings(&call_target.warnings(), args.json) {
+        return Ok(Started::Listed(write_failed(&e)));
+    }
     let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
     options = options.deadline(args.max_time.map(Duration::from_secs));
     let session = (executor.call_grpc(&call_target, options).await).map_err(|e| {
