@@ -289,7 +289,8 @@ fn a_huge_single_line_gets_a_bar_and_no_hint_and_the_note_says_so(cx: &mut TestA
     text.insert(2_000_000, '\u{202e}');
     let o = opened(cx, &text, false);
     assert_eq!(hint_ends(cx, &o), [] as [usize; 0]);
-    assert_eq!(framed(cx, &o), [2_000_000..2_000_003], "an outline alone");
+    let bar = 2_000_000..2_000_003;
+    assert_eq!(framed(cx, &o), [bar], "an outline alone");
     assert_eq!(
         note(cx, &o),
         Some(format!("1 hidden character, 1 not marked{OUT_OF_ORDER}"))
@@ -476,7 +477,8 @@ fn every_mark_resolves_to_the_end_of_its_character() {
     );
     assert_eq!(found.count, 7);
     let long_at = text.find(&long).expect("the long line");
-    assert_eq!(found.bars, [long_at..long_at + 3]);
+    let bar = long_at..long_at + 3;
+    assert_eq!(found.bars, [bar]);
     for mark in &found.marks {
         let at = rope.position_to_offset(&Position::new(mark.line, mark.column));
         assert_eq!(at, mark.end, "{mark:?}");
