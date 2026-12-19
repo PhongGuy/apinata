@@ -2623,8 +2623,8 @@ impl ApinataServer {
                        `description` of at most 16 KiB, a `path` of at most 4096 bytes and an \
                        `environment` name of at most 256 bytes. Errors, writing nothing, when \
                        `name` is blank or taken, a value is invalid or over its limit, or the \
-                       secret values cannot be checked. A save that fails says that the \
-                       request file was not changed.",
+                       secret values cannot be checked. A save that cannot write the file \
+                       says that the request file was not changed.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_example(

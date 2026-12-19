@@ -2711,7 +2711,7 @@ becomes its placeholder, in the name, description and status text too, so
 changed. A request whose variables do not resolve under that environment is
 refused, since its secret values cannot be checked. A call refused for its
 path, name, values or a size says that nothing was written, and a save that
-fails says that the request file was not changed.
+cannot write the file says that the request file was not changed.
 
 `update_environment` and `update_global_environment` take an `extends` field: a
 name sets the environment's parent, `null` clears it, and leaving it out keeps it.

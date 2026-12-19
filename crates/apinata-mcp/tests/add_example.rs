@@ -495,13 +495,14 @@ async fn an_environment_over_256_bytes_is_refused_and_one_of_256_passes_the_size
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_write_says_the_request_file_was_not_changed() {
-    use std::os::unix::fs::PermissionsExt;
-
     let server =
         TestServer::start(&[("opencollection.yml", ROOT), ("locked/users.yml", USERS)]).await;
     let folder = server.root().join("locked");
-    let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
-    mode(0o555).expect("read-only");
+    let guard = common::ModeGuard::set(&folder, 0o555);
+    // Permissions are not enforced for root, so the failure cannot be staged there.
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        return;
+    }
     let before = disk(&server, "locked/users.yml");
     let args = json!({"path": "locked/users.yml", "name": "x", "status": 200});
     let message = server.err("add_example", args).await;
@@ -509,7 +510,7 @@ async fn a_failed_write_says_the_request_file_was_not_changed() {
     let left: Vec<_> = (std::fs::read_dir(&folder).expect("folder"))
         .map(|e| e.expect("entry").file_name())
         .collect();
-    mode(0o755).expect("writable again");
+    guard.restore();
     assert!(
         message.ends_with("; the request file was not changed"),
         "{message}"

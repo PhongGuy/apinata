@@ -179,7 +179,7 @@ pub(crate) const AUTHORED_NAME_LIMIT: usize = 256;
 /// The longest `description` it takes, in bytes: with the body limit a whole call stays well
 /// under the transport's line limit.
 pub(crate) const AUTHORED_DESCRIPTION_LIMIT: usize = 16 * 1024;
-/// The longest `path` it takes, in bytes: no file system path is longer.
+/// The longest `path` it takes, in bytes: the usual limit on a file path.
 pub(crate) const AUTHORED_PATH_LIMIT: usize = 4096;
 /// The longest `environment` name it takes, in bytes, as for the example's own name.
 pub(crate) const AUTHORED_ENVIRONMENT_LIMIT: usize = 256;
