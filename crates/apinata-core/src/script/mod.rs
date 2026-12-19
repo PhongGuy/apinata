@@ -48,6 +48,7 @@ use crate::script_trust::script_hash;
 pub use capability::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs};
 pub(crate) use engine::Segment;
 pub use engine::own_script_line;
+pub(crate) use engine::{ENGINE_STACK_BUDGET, on_engine_stack};
 use engine::{Failure, RawVerdict};
 pub use fs_rules::{WriteFolderError, check_write_folder};
 pub use grant_review::{GrantReview, grant_review};

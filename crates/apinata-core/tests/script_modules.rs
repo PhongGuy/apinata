@@ -221,9 +221,9 @@ async fn a_named_pipe_module_is_refused_without_waiting() {
     assert_eq!(console(&result), ["log:Error loading local module ./pipe"]);
 }
 
-/// Half a default thread's stack, and a Windows main thread's: the engine must stop a runaway
-/// script itself well before a thread this small runs out.
-const SMALL_STACK: usize = 1024 * 1024;
+/// Far less than the engine's own stack budget: a script can only end cleanly here when the
+/// engine is entered on a stack of its own.
+const SMALL_STACK: usize = 512 * 1024;
 
 /// An expression item that sets `y` from `expression` after the response.
 fn expression(expression: &str) -> String {
@@ -272,10 +272,19 @@ fn child_runaway_recursion_ends_cleanly_on_a_small_stack() {
     assert_eq!(result.outcome, Outcome::Errored);
     assert!(script_error(&result).contains("stack"), "{result:?}");
 
-    let deep = "const sum = (n) => (n === 0 ? 0 : n + sum(n - 1));\nconsole.log(sum(200));";
-    let result = send_on_a_small_stack(&[], deep, String::new());
+    // Recursion a script may need still runs, as deep as on any other thread.
+    let deep = "const sum = (n) => (n === 0 ? 0 : n + sum(n - 1));\nconsole.log(sum(500));\nlet depth = 0;\nconst down = () => { depth++; down(); };\ntry { down(); } catch (e) { console.log(depth >= FLOOR); }";
+    let deep = deep.replace(
+        "FLOOR",
+        if cfg!(debug_assertions) {
+            "1279"
+        } else {
+            "585"
+        },
+    );
+    let result = send_on_a_small_stack(&[], deep.leak(), String::new());
     assert_eq!(result.outcome, Outcome::Passed, "{result:?}");
-    assert_eq!(console(&result), ["log:20100"]);
+    assert_eq!(console(&result), ["log:125250", "log:true"]);
 
     let runaway = expression("(function f() { return f() + 1; })()");
     let result = send_on_a_small_stack(&[], "1", runaway);

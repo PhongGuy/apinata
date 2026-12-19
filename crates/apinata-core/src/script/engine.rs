@@ -1,8 +1,11 @@
 //! One script phase: a fresh QuickJS runtime that runs a list of segments in order under
 //! time, memory and console limits, and reports what they logged, tested and threw.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
@@ -85,10 +88,35 @@ pub(crate) fn time_limit_message(timeout: Duration) -> String {
     format!("script exceeded the {} s limit", timeout.as_secs_f64())
 }
 
-/// The native stack a script's own calls may use before the engine throws. The engine counts
-/// from where it was entered, so this is half of the smallest stack a script runs on (a 1 MiB
-/// main thread), which leaves the host's frames around the script the other half.
-const SCRIPT_STACK: usize = 512 * 1024;
+/// The native stack the engine lets a script's calls use before it throws a `RangeError`, set
+/// on every runtime so the engine's own default cannot move it. The engine counts from each
+/// entry, so a host function must never call user JavaScript: that would grant a fresh budget.
+pub(crate) const ENGINE_STACK_BUDGET: usize = 1024 * 1024;
+/// The stack an engine entry needs: the budget, plus room for the host's frames around the
+/// engine and for host functions called at the depth limit, which the engine does not check.
+const ENGINE_RED_ZONE: usize = ENGINE_STACK_BUDGET + 512 * 1024;
+/// The stack an entry gets when the thread has less than the red zone left.
+const ENGINE_SEGMENT: usize = 4 * 1024 * 1024;
+const _: () = assert!(
+    ENGINE_RED_ZONE >= ENGINE_STACK_BUDGET + 512 * 1024 && ENGINE_SEGMENT >= ENGINE_RED_ZONE
+);
+
+/// Runs `f`, which enters the engine, with the stack the engine's budget assumes: on the
+/// thread's own stack when enough of it is left, else on a fresh segment for the call.
+pub(crate) fn on_engine_stack<R>(f: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(ENGINE_RED_ZONE, ENGINE_SEGMENT, f)
+}
+
+/// A future whose every poll runs through [`on_engine_stack`].
+struct EngineStack<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for EngineStack<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<F::Output> {
+        on_engine_stack(|| self.0.as_mut().poll(cx))
+    }
+}
 
 fn memory_limit_message(memory: usize) -> String {
     format!("script exceeded the {} MiB memory limit", memory >> 20)
@@ -137,13 +165,14 @@ pub(crate) async fn run_phase(
         budget: limits.console,
         run: PhaseRun::default(),
     }));
-    let mut task = tokio::spawn(drive(
+    let phase = drive(
         segments,
         installers,
         limits,
         cancel.clone(),
         Arc::clone(&sink),
-    ));
+    );
+    let mut task = tokio::spawn(EngineStack(Box::pin(phase)));
     // A caller that drops this future, as an ended outer phase drops a nested run, stops the
     // phase too: the interrupt handler alone misses a script that mostly awaits.
     let _abort = AbortOnDrop(task.abort_handle());
@@ -209,7 +238,7 @@ async fn drive(
         return Some(thrown("the script host could not start"));
     };
     rt.set_memory_limit(limits.memory).await;
-    rt.set_max_stack_size(SCRIPT_STACK).await;
+    rt.set_max_stack_size(ENGINE_STACK_BUDGET).await;
     // The interrupt handler stops running bytecode at the deadline or on cancel; the flag
     // lets the classification below tell a time limit from an ordinary throw.
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -355,7 +384,7 @@ pub(crate) fn bounded_runtime(
 ) -> rquickjs::Result<(Runtime, Arc<AtomicBool>)> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(memory);
-    rt.set_max_stack_size(SCRIPT_STACK);
+    rt.set_max_stack_size(ENGINE_STACK_BUDGET);
     let timed_out = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&timed_out);
     rt.set_interrupt_handler(Some(Box::new(move || {
@@ -372,6 +401,16 @@ pub(crate) fn bounded_runtime(
 /// of `vars` a global and `installers` run over them. `Ok(None)` is `undefined` or a value
 /// without JSON form; a throw reads as `String(error)`, without level or line.
 pub(crate) fn eval_expression(
+    code: &str,
+    vars: &serde_json::Map<String, serde_json::Value>,
+    installers: Vec<Installer>,
+    limits: &Limits,
+) -> Result<Option<serde_json::Value>, Failure> {
+    on_engine_stack(|| eval_here(code, vars, installers, limits))
+}
+
+/// [`eval_expression`] on the stack it is called on.
+fn eval_here(
     code: &str,
     vars: &serde_json::Map<String, serde_json::Value>,
     installers: Vec<Installer>,
@@ -717,6 +756,25 @@ mod tests {
             .iter()
             .map(|c| format!("{}:{}", c.level, c.text))
             .collect()
+    }
+
+    /// Uses about a kibibyte of stack per level.
+    #[inline(never)]
+    fn burn(levels: usize) -> usize {
+        let pad = std::hint::black_box([1u8; 1024]);
+        match levels {
+            0 => usize::from(pad[0]),
+            n => burn(n - 1) + usize::from(pad[n % 1024]),
+        }
+    }
+
+    #[test]
+    fn a_thread_too_small_for_the_engine_gets_a_segment() {
+        let small = std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| on_engine_stack(|| burn(ENGINE_STACK_BUDGET / 1024)))
+            .expect("spawns");
+        assert_eq!(small.join().expect("joins"), ENGINE_STACK_BUDGET / 1024 + 1);
     }
 
     #[test]
