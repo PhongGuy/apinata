@@ -203,11 +203,14 @@ pub(crate) async fn prepare<C>(
     if matches!(token, TokenFor::Always) || reflection {
         let how = AuthorizeOptions::new();
         if let Err(e) = server.exec.prepare_auth(&file, &ctx, &how, &cancel).await {
-            return Err(match e {
-                OAuth2Error::Cancelled => "cancelled; nothing was sent".to_owned(),
+            let error = match e {
+                OAuth2Error::Cancelled => return Err("cancelled; nothing was sent".to_owned()),
                 OAuth2Error::Exec(e) => refused(server, &e, item.path),
                 e => fail(send::oauth2_message(&e, &file, &ctx)),
-            });
+            };
+            // No target resolves without the token, so the hidden characters are looked for apart.
+            let unsent = apinata_core::unsent_hidden_warnings(&file, &ctx);
+            return Err(crate::server::with_warnings(error, &unsent, &server.seen()));
         }
     }
     let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
