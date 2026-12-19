@@ -23,6 +23,8 @@ hdrhistogram.workspace = true
 regress.workspace = true
 # Grapheme clusters, to tell a hidden character standing alone from one inside a sequence.
 unicode-segmentation.workspace = true
+# Script, emoji and Hangul data, to tell a joiner or filler doing its job from a disguise.
+icu_properties.workspace = true
 markdown.workspace = true
 notify-debouncer-full.workspace = true
 thiserror.workspace = true

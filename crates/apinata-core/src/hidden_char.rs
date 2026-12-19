@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use icu_properties::props::{ExtendedPictographic, GeneralCategory, HangulSyllableType, Script};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Whether `c` is a control, bidi, invisible or filler character that a shell must make
@@ -87,35 +89,35 @@ pub struct HiddenChar {
 
 /// The hidden characters of `text` that a shell must mark in place, in text order; those of
 /// one cluster are consecutive and share `cluster`. Yielded: every [`is_hidden_char`] that is
-/// a whole grapheme by itself, except `\t`, `\n` and `\r`; a joiner or non-joiner after an
-/// ASCII character or at a cluster's start; U+034F; and a tag character outside the England,
-/// Scotland and Wales flags. A joiner after a non-ASCII character (an emoji sequence,
-/// Persian, a conjunct) is never yielded, and neither is a variation selector.
+/// a whole grapheme by itself, except `\t`, `\n` and `\r`; a joiner or non-joiner that joins
+/// nothing; U+034F; U+3164 and U+FFA0; U+115F or U+1160 outside a syllable of conjoining
+/// jamo; and a tag character outside the England, Scotland and Wales flags. A joiner stays
+/// unmarked before a pictograph it joins, and after a letter of a script that joins or stacks
+/// its letters (Arabic, the Indic scripts and their like), whatever marks lie between. A
+/// variation selector is never yielded. Every decision is made inside one cluster, so
+/// scanning a cluster by itself finds the same characters.
 pub fn standalone_hidden(text: &str) -> impl Iterator<Item = HiddenChar> {
     // Text with no candidate is the common case, so it is swapped for the empty string and
     // never segmented.
     let scanned = if may_hold_hidden(text) { text } else { "" };
     scanned.grapheme_indices(true).flat_map(|(at, cluster)| {
-        // Inside a cluster a joiner follows `display_safe`'s rule: it stays only after a kept
-        // non-ASCII character. `flag_end` is where the current flag's tags stop.
+        // `flag_end` is where the current flag's tags stop.
         let single = cluster.chars().nth(1).is_none();
         let span = at..at + cluster.len();
-        let mut carrier = false;
         let mut flag_end = 0;
         cluster.char_indices().filter_map(move |(offset, c)| {
             if c == FLAG_BASE {
                 let tags = offset + c.len_utf8();
                 flag_end = tags + rgi_flag_tags_len(&cluster[tags..]);
             }
-            let rides = !carrier && (is_joiner(c) || is_variation_selector(c));
             let found = match c {
-                _ if is_joiner(c) => rides,
-                '\u{034f}' => true,
+                _ if is_joiner(c) => !joiner_joins(cluster, offset),
+                '\u{034f}' | '\u{3164}' | '\u{ffa0}' => true,
+                '\u{115f}' | '\u{1160}' => !filler_fills(cluster, offset),
                 '\u{e0020}'..='\u{e007f}' => offset >= flag_end,
                 '\t' | '\n' | '\r' => false,
                 _ => single && is_hidden_char(c),
             };
-            carrier = !found && !rides && !c.is_ascii();
             found.then(|| HiddenChar {
                 at: at + offset,
                 c,
@@ -134,6 +136,123 @@ fn may_hold_hidden(text: &str) -> bool {
 
 fn is_joiner(c: char) -> bool {
     matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// The scripts whose letters join or stack, so a joiner after one of their letters may be
+/// part of the spelling: each has a letter that joins its neighbours, or a virama.
+const JOINING_SCRIPTS: [Script; 65] = [
+    Script::Adlm,
+    Script::Ahom,
+    Script::Arab,
+    Script::Bali,
+    Script::Batk,
+    Script::Beng,
+    Script::Bhks,
+    Script::Brah,
+    Script::Cakm,
+    Script::Chrs,
+    Script::Deva,
+    Script::Diak,
+    Script::Dogr,
+    Script::Gong,
+    Script::Gonm,
+    Script::Gran,
+    Script::Gujr,
+    Script::Gukh,
+    Script::Guru,
+    Script::Hano,
+    Script::Java,
+    Script::Kawi,
+    Script::Khar,
+    Script::Khmr,
+    Script::Khoj,
+    Script::Knda,
+    Script::Kthi,
+    Script::Lana,
+    Script::Laoo,
+    Script::Mand,
+    Script::Mani,
+    Script::Mlym,
+    Script::Modi,
+    Script::Mong,
+    Script::Mtei,
+    Script::Mymr,
+    Script::Nand,
+    Script::Newa,
+    Script::Nkoo,
+    Script::Orya,
+    Script::Ougr,
+    Script::Phag,
+    Script::Phlp,
+    Script::Rjng,
+    Script::Rohg,
+    Script::Saur,
+    Script::Shrd,
+    Script::Sidd,
+    Script::Sind,
+    Script::Sinh,
+    Script::Sogd,
+    Script::Soyo,
+    Script::Sund,
+    Script::Sylo,
+    Script::Syrc,
+    Script::Takr,
+    Script::Taml,
+    Script::Telu,
+    Script::Tfng,
+    Script::Tglg,
+    Script::Thai,
+    Script::Tibt,
+    Script::Tirh,
+    Script::Tutg,
+    Script::Zanb,
+];
+
+/// Whether the joiner at byte `at` of `cluster` has something to join: a zero-width joiner
+/// right before a pictograph, or either joiner whose base letter is of a joining script.
+fn joiner_joins(cluster: &str, at: usize) -> bool {
+    // The segmenter only keeps a pictograph in the joiner's cluster for an emoji sequence.
+    let (before, joiner_on) = cluster.split_at(at);
+    let mut rest = joiner_on.chars();
+    if rest.next() == Some('\u{200d}')
+        && (rest.next())
+            .is_some_and(|next| CodePointSetData::new::<ExtendedPictographic>().contains(next))
+    {
+        return true;
+    }
+    // The base is the nearest earlier character that is no combining mark. Another joiner
+    // is no mark, so only the first joiner of a run can count as joining.
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let base = before.chars().rev().find(|c| {
+        !matches!(
+            category.get(*c),
+            GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+        )
+    });
+    base.is_some_and(|base| JOINING_SCRIPTS.contains(&CodePointMapData::<Script>::new().get(base)))
+}
+
+/// Whether the jamo filler (U+115F or U+1160) at byte `at` of `cluster` stands in for a
+/// missing jamo of a real syllable: a lead filler right before a vowel, or a vowel filler
+/// right after a lead, a vowel or a lead-vowel syllable, in a cluster that holds a real jamo.
+fn filler_fills(cluster: &str, at: usize) -> bool {
+    let kind = CodePointMapData::<HangulSyllableType>::new();
+    let (before, filler_on) = cluster.split_at(at);
+    let mut rest = filler_on.chars();
+    let fits = if rest.next() == Some('\u{115f}') {
+        (rest.next()).is_some_and(|next| kind.get(next) == HangulSyllableType::VowelJamo)
+    } else {
+        (before.chars().next_back()).is_some_and(|prev| {
+            let prev = kind.get(prev);
+            prev == HangulSyllableType::LeadingJamo
+                || prev == HangulSyllableType::VowelJamo
+                || prev == HangulSyllableType::LVSyllable
+        })
+    };
+    // The two fillers are jamo by type themselves, so a pair of them alone fits and is blank.
+    fits && (cluster.chars()).any(|c| {
+        !matches!(c, '\u{115f}' | '\u{1160}') && kind.get(c) != HangulSyllableType::NotApplicable
+    })
 }
 
 /// The black flag that the subdivision flags are built on.
@@ -431,6 +550,148 @@ mod tests {
         for text in cases {
             assert_eq!(alone(text), [], "{text:?}");
         }
+    }
+
+    const ZWJ: char = '\u{200d}';
+    const ZWNJ: char = '\u{200c}';
+
+    /// Joiners and fillers that do no job where they sit, with every character to mark.
+    const DISGUISES: &[(&str, &[(usize, char)])] = &[
+        // After a letter of a script that never joins: Latin precomposed and decomposed,
+        // Greek, Cyrillic, Han, Hangul, Hebrew.
+        ("\u{e9}\u{200d}b", &[(2, ZWJ)]),
+        ("e\u{301}\u{200d}b", &[(3, ZWJ)]),
+        ("\u{3b1}\u{200c}\u{3b2}", &[(2, ZWNJ)]),
+        ("\u{44f}\u{200d}x", &[(2, ZWJ)]),
+        ("\u{4e2d}\u{200d}\u{6587}", &[(3, ZWJ)]),
+        ("\u{d55c}\u{200d}\u{ae00}", &[(3, ZWJ)]),
+        ("\u{5d0}\u{200d}\u{5d1}", &[(2, ZWJ)]),
+        // A joiner that ends an emoji or sits before a skin tone joins no pictograph.
+        ("\u{1f468}\u{200d}", &[(4, ZWJ)]),
+        ("\u{1f468}\u{200d}\u{1f3fd}", &[(4, ZWJ)]),
+        // The second joiner of a pair follows a joiner, not a letter.
+        ("\u{915}\u{200d}\u{200d}", &[(6, ZWJ)]),
+        // The blank fillers are marked even when a mark or joiner rides on them.
+        ("\u{3164}\u{301}", &[(0, '\u{3164}')]),
+        ("\u{ffa0}\u{200d}", &[(0, '\u{ffa0}'), (3, ZWJ)]),
+        // Jamo fillers outside a real syllable: with a mark, with each other, with no lead.
+        ("\u{115f}\u{301}", &[(0, '\u{115f}')]),
+        ("\u{115f}\u{1160}", &[(0, '\u{115f}'), (3, '\u{1160}')]),
+        ("\u{1160}\u{11a8}", &[(0, '\u{1160}')]),
+        ("\u{1160}", &[(0, '\u{1160}')]),
+    ];
+
+    /// Text whose joiners and fillers do their job, so nothing in it is marked.
+    const HONEST: &[&str] = &[
+        // Bengali ya-phalaa after ra, an Arabic letter with fatha before a non-joiner.
+        "\u{9b0}\u{200d}\u{9cd}\u{9af}",
+        "\u{628}\u{64e}\u{200c}\u{647}",
+        // Kannada and Khmer conjuncts, Burmese asat with a joiner.
+        "\u{cb0}\u{200d}\u{ccd}\u{c95}",
+        "\u{1780}\u{17d2}\u{200d}\u{1781}",
+        "\u{1004}\u{103a}\u{200d}\u{1039}\u{1000}",
+        // Jamo fillers inside a syllable of conjoining jamo.
+        "\u{1100}\u{1160}",
+        "\u{115f}\u{1160}\u{11a8}",
+        // Two pictographs joined into a pair no vendor draws as one.
+        "\u{1f468}\u{200d}\u{1f9a4}",
+    ];
+
+    #[test]
+    fn a_joiner_or_filler_doing_no_job_is_found() {
+        let missed: Vec<&str> = (DISGUISES.iter())
+            .filter(|(text, want)| alone(text) != *want)
+            .map(|(text, _)| *text)
+            .collect();
+        assert_eq!(missed, [""; 0]);
+    }
+
+    #[test]
+    fn a_joiner_or_filler_doing_its_job_is_not_found() {
+        for text in HONEST {
+            assert_eq!(alone(text), [], "{text:?}");
+        }
+    }
+
+    /// Every text the tests above scan.
+    fn corpus() -> Vec<&'static str> {
+        (RIDERS.iter().chain(DISGUISES).map(|(text, _)| *text))
+            .chain(HONEST.iter().copied())
+            .chain([
+                "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+                "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+                "\u{647}\u{200d}",
+                "\u{915}\u{94d}\u{200d}\u{937}",
+                "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+                "\u{d15}\u{d4d}\u{200c}\u{d15}",
+                "1\u{fe0f}\u{20e3}",
+                "\u{115f}\u{1161}",
+                "a\u{200b}b\u{2066}c\u{feff}d\u{7}e\u{ad}f\u{e0041}g\u{2028}h",
+                "\u{202e}\u{200d}",
+                "\u{61c}\u{200d}\u{628}",
+                "a\rb\r\n\u{200d}c",
+            ])
+            .collect()
+    }
+
+    #[test]
+    fn scanning_each_cluster_alone_finds_what_scanning_the_whole_text_finds() {
+        for text in corpus() {
+            let apart: Vec<(usize, char)> = (text.grapheme_indices(true))
+                .flat_map(|(at, cluster)| standalone_hidden(cluster).map(move |h| (at + h.at, h.c)))
+                .collect();
+            assert_eq!(apart, alone(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_joining_scripts_are_the_ones_the_property_data_gives() {
+        use icu_properties::props::{
+            CanonicalCombiningClass, IndicSyllabicCategory, JoiningType, Script,
+        };
+        use icu_properties::{CodePointMapData, PropertyNamesShort};
+        use std::collections::BTreeSet;
+
+        // A script counts when one of its characters joins its neighbours or is a virama.
+        let script = CodePointMapData::<Script>::new();
+        let joining = CodePointMapData::<JoiningType>::new();
+        let class = CodePointMapData::<CanonicalCombiningClass>::new();
+        let indic = CodePointMapData::<IndicSyllabicCategory>::new();
+        let names = PropertyNamesShort::<Script>::new();
+        let name = |s: Script| names.get(s).unwrap_or("?").to_owned();
+        let derived: BTreeSet<String> = ('\0'..=char::MAX)
+            .filter(|c| {
+                [
+                    JoiningType::DualJoining,
+                    JoiningType::LeftJoining,
+                    JoiningType::RightJoining,
+                    JoiningType::JoinCausing,
+                ]
+                .contains(&joining.get(*c))
+                    || class.get(*c) == CanonicalCombiningClass::Virama
+                    || [
+                        IndicSyllabicCategory::Virama,
+                        IndicSyllabicCategory::InvisibleStacker,
+                    ]
+                    .contains(&indic.get(*c))
+            })
+            .map(|c| script.get(c))
+            .filter(|s| ![Script::Common, Script::Inherited].contains(s))
+            .map(name)
+            .collect();
+        let listed: BTreeSet<String> = super::JOINING_SCRIPTS.into_iter().map(name).collect();
+        assert_eq!(listed, derived);
+        assert_eq!(
+            super::JOINING_SCRIPTS.len(),
+            derived.len(),
+            "a script is listed twice"
+        );
+    }
+
+    #[test]
+    fn the_segmenter_follows_the_unicode_version_the_rules_were_checked_against() {
+        assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
     }
 
     #[test]
