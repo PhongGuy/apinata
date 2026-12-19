@@ -42,6 +42,26 @@ async fn ws_exchange_lists_the_warning() {
 }
 
 #[tokio::test]
+async fn ws_exchange_lists_the_places_left_out_as_one_warning() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let mut rows = String::from("  headers:\n");
+    for i in 0..9 {
+        rows.push_str(&format!(
+            "    - name: X-{i}\n      value: \"a{{{{zw}}}}b\"\n"
+        ));
+    }
+    let server = ws_start(&p.ws("/ws"), &rows, "").await;
+    let extra = json!({"messages": [], "until": {"idle_ms": 200}});
+    let r = server.ok("ws_exchange", args("w.yml", false, extra)).await;
+    let warnings = r["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 9, "{r}");
+    assert_eq!(
+        warnings[8], "hidden characters in 1 more place are not listed",
+        "{r}"
+    );
+}
+
+#[tokio::test]
 async fn grpc_call_lists_the_warning() {
     let s = grpc_server().await;
     let under = key_row("metadata") + MESSAGES;

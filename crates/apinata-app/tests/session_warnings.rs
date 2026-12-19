@@ -102,6 +102,25 @@ fn a_websocket_tab_shows_the_warning_above_its_log(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_websocket_tab_shows_the_places_left_out_as_one_row(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let peer = ws_scripted(cx, Script::open(Then::Echo));
+    let col = ws_collection(&peer.ws("/ws"));
+    let mut root = format!("{ROOT}request:\n  headers:\n");
+    for i in 0..9 {
+        root.push_str(&format!("    - name: X-{i}\n      value: \"a\\u200Bb\"\n"));
+    }
+    std::fs::write(col.path().join("opencollection.yml"), root).expect("write");
+    let (_state, model, win) = socket_tab(cx, &col, "echo.yml", false);
+    let lines = model.read_with(cx, |m, _| m.warnings().to_vec());
+    assert_eq!(lines.len(), 9, "{lines:?}");
+    assert_eq!(
+        label(cx, win, "ws-warning", 8).as_deref(),
+        Some("Hidden characters in 1 more place are not listed")
+    );
+}
+
+#[gpui_kit::test]
 fn a_socketio_tab_shows_the_warning_above_its_log(cx: &mut TestAppContext) {
     http_ready(cx);
     let server = sio_serve(cx);

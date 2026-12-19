@@ -389,6 +389,27 @@ async fn a_hidden_character_is_reported_in_warnings_and_sent_as_written() {
 }
 
 #[tokio::test]
+async fn hidden_characters_past_the_eighth_place_are_one_warning() {
+    let mock = mock(ResponseTemplate::new(200)).await;
+    let mut extra = String::from("  headers:\n");
+    for i in 0..9 {
+        extra.push_str(&format!("    - name: X-{i}\n      value: \"a\u{200b}b\"\n"));
+    }
+    let server = start(&get(&format!("{}/", mock.uri()), &extra)).await;
+    let result = server.ok("send_request", json!({"path": "r.yml"})).await;
+    let warnings = result["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 9, "{result}");
+    assert_eq!(
+        warnings[7], "hidden character U+200B in the value of header \"X-7\"",
+        "{result}"
+    );
+    assert_eq!(
+        warnings[8], "hidden characters in 1 more place are not listed",
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn ordinary_international_text_sends_without_a_hidden_character_warning() {
     let mock = mock(ResponseTemplate::new(200)).await;
     // Persian with its zero-width non-joiner, and an emoji with a variation selector.

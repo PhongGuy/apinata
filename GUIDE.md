@@ -2022,7 +2022,11 @@ the URL and each header name and value after variables are filled in, and lists
 one warning per place, such as `hidden character U+200B in the value of header
 "X-Token", from variable "token"`. The warning names the place, the code point of
 the first such character and the variable that holds it, never the value; a
-header whose name holds a secret is not named either. It is the same line in the
+header whose name holds a secret is not named either. A character that reached the
+URL through a path parameter is traced to its variable in the same way. A send
+lists at most 8 places, each once, and then one line such as `hidden characters in
+3 more places are not listed`; a header name longer than 64 characters is cut
+short in its warning. It is the same line in the
 app's response pane, in `apinata run` output and reports, and in the MCP server's
 `send_request` warnings. The request is still sent exactly as written and the
 exit code does not change. Bodies are not checked, and a joiner or filler that
