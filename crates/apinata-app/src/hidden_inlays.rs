@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use apinata_core::standalone_hidden;
+use apinata_core::{HiddenChar, standalone_hidden};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, InlayHintProvider};
@@ -30,11 +30,11 @@ pub const LONG_LINE: usize = 2047;
 /// One hint the scan asks for: where it goes and the character it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
-    /// The byte offset just past the character.
+    /// The byte offset just past the character's grapheme cluster.
     pub end: usize,
     /// The zero-based line of the character.
     pub line: u32,
-    /// The characters from the line's start up to and including this one.
+    /// The characters from the line's start to the end of this one's cluster.
     pub column: u32,
     /// The hidden character.
     pub c: char,
@@ -65,11 +65,10 @@ fn suspect(line: &str) -> bool {
         .any(|b| b >= 0x7f || (b < 0x20 && b != b'\t' && b != b'\r'))
 }
 
-// Where the hint of the hidden character at `at` goes, as a byte offset in its line: the end
-// of its grapheme cluster, since a hint inside a cluster would split how it is shaped. Each
-// one found today is a whole cluster.
-fn hint_end(at: usize, c: char) -> usize {
-    at + c.len_utf8()
+// Where the hint of `hidden` goes, as a byte offset in its line: the end of its grapheme
+// cluster, since a hint inside a cluster would split how it is shaped.
+fn hint_end(hidden: &HiddenChar) -> usize {
+    hidden.cluster.end
 }
 
 /// Finds the stand-alone hidden characters of `text`, line by line. Control characters
@@ -82,10 +81,11 @@ pub fn scan(text: &str) -> Found {
             let long = line.len() > LONG_LINE;
             // The column is counted on from the last mark, so a line is walked once.
             let (mut from, mut column) = (0, 0);
-            for (at, c) in standalone_hidden(line) {
+            for hidden in standalone_hidden(line) {
+                let c = hidden.c;
                 found.count += 1;
                 found.first.get_or_insert((c, line_no + 1));
-                let end = hint_end(at, c);
+                let end = hint_end(&hidden);
                 // One hint per cluster: a second hidden character ending there is only counted.
                 if long || found.marks.len() == MAX_INLAYS || end == from {
                     continue;
@@ -242,7 +242,7 @@ impl HiddenScan {
             // The text is read as it is now: the last scan may be an edit behind.
             let text = editor.value();
             let after = editor.selected_range().end;
-            let mut all = standalone_hidden(&text);
+            let mut all = standalone_hidden(&text).map(|hidden| (hidden.at, hidden.c));
             let first = all.next();
             let next = first
                 .filter(|&(at, _)| at >= after)

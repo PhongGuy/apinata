@@ -71,7 +71,7 @@ pub(crate) fn finding(
 
 /// The hidden characters of `text` that stand alone, in order.
 fn hidden_chars(text: &str) -> impl Iterator<Item = char> {
-    standalone_hidden(text).map(|(_, c)| c)
+    standalone_hidden(text).map(|found| found.c)
 }
 
 /// The first standalone hidden character of `text` and how many more follow it.

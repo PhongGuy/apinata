@@ -333,17 +333,114 @@ fn a_watched_input_is_marked_from_its_first_text_and_after_each_set(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_hidden_character_inside_a_cluster_gets_no_token(cx: &mut TestAppContext) {
-    let (_win, state) = host(cx, "c\u{200d}url \u{1f468}\u{200d}\u{1f469}");
+fn a_joiner_inside_an_emoji_or_a_conjunct_gets_no_token(cx: &mut TestAppContext) {
+    let seed = "\u{1f468}\u{200d}\u{1f469} \u{915}\u{94d}\u{200d}\u{937}";
+    let (_win, state) = host(cx, seed);
     assert_eq!(tokens(cx, &state), []);
-    assert_eq!(value(cx, &state), "c\u{200d}url \u{1f468}\u{200d}\u{1f469}");
+    assert_eq!(value(cx, &state), seed);
+}
+
+#[gpui_kit::test]
+fn a_joiner_after_a_plain_letter_is_named_beside_that_letter(cx: &mut TestAppContext) {
+    let (_win, state) = host(cx, "a\u{200d}b");
+    assert_eq!(tokens(cx, &state), [(0..4, "a U+200D".to_owned())]);
+    assert_eq!(value(cx, &state), "a\u{200d}b");
+}
+
+#[gpui_kit::test]
+fn a_hidden_character_between_a_letter_and_its_mark_gets_one_token(cx: &mut TestAppContext) {
+    let (_win, state) = host(cx, "\u{5d0}\u{34f}\u{5b8}");
+    assert_eq!(
+        tokens(cx, &state),
+        [(0..6, "\u{5d0}\u{5b8} U+034F".to_owned())]
+    );
+}
+
+#[gpui_kit::test]
+fn a_token_names_at_most_eight_characters_and_counts_the_rest(cx: &mut TestAppContext) {
+    let seed: &'static str = format!("a{}", "\u{e0062}".repeat(10)).leak();
+    let (_win, state) = host(cx, seed);
+    let names = ["U+E0062"; 8].join(" ");
+    assert_eq!(tokens(cx, &state), [(0..41, format!("a {names} +2"))]);
+}
+
+#[gpui_kit::test]
+fn every_cluster_holding_a_hidden_character_gets_a_token(cx: &mut TestAppContext) {
+    let (win, state) = host(cx, "clean");
+    for seed in [
+        "c\u{200d}url\u{202e}",
+        "c\u{200c}url",
+        "\u{200d}\u{301}x",
+        "1\u{fe0f}\u{200d}",
+        "a\u{34f}b \u{34f}",
+        "\u{e0041} a\u{e0062}\u{e0063} \u{e0001}",
+        "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}",
+        "\u{1f3f4}\u{e0075}\u{e0073}\u{e0074}\u{e0078}\u{e007f}",
+        "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}\u{e0061}",
+    ] {
+        cx.update_window(win, |_, w, cx| {
+            state.update(cx, |s, cx| s.set_value(seed, w, cx))
+        })
+        .unwrap();
+        let mut want: Vec<Range<usize>> = apinata_core::standalone_hidden(seed)
+            .map(|hidden| hidden.cluster)
+            .collect();
+        want.dedup();
+        assert!(!want.is_empty(), "{seed:?}");
+        let got: Vec<_> = (tokens(cx, &state).into_iter())
+            .map(|(range, _)| range)
+            .collect();
+        assert_eq!(got, want, "{seed:?}");
+        assert_eq!(value(cx, &state), seed);
+    }
 }
 
 #[gpui_kit::test]
 fn joiners_inside_clusters_do_not_keep_a_later_override_unmarked(cx: &mut TestAppContext) {
     let seed: &'static str = format!("{}{RLO}", "a\u{200d}".repeat(200)).leak();
     let (_win, state) = host(cx, seed);
-    assert_eq!(tokens(cx, &state), [(800..803, "U+202E".to_owned())]);
+    let tokens = tokens(cx, &state);
+    assert_eq!(tokens.len(), hidden_tokens::MAX_TOKENS);
+    assert_eq!(tokens.last(), Some(&(800..803, "U+202E".to_owned())));
+    assert_eq!(tokens[0], (0..4, "a U+200D".to_owned()));
+}
+
+#[gpui_kit::test]
+fn overrides_past_the_cap_are_marked_before_other_hidden_characters(cx: &mut TestAppContext) {
+    let riders = "a\u{200d}".repeat(hidden_tokens::MAX_TOKENS);
+    let overrides = RLO.to_string().repeat(hidden_tokens::MAX_TOKENS + 3);
+    let seed: &'static str = format!("{riders}{overrides}").leak();
+    let (_win, state) = host(cx, seed);
+    let tokens = tokens(cx, &state);
+    assert_eq!(tokens.len(), hidden_tokens::MAX_TOKENS);
+    assert!(
+        tokens.iter().all(|(_, label)| label == "U+202E"),
+        "{tokens:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn backspace_after_a_cluster_token_removes_the_cluster_and_undo_restores_it(
+    cx: &mut TestAppContext,
+) {
+    let (win, state) = host(cx, "xa\u{200d}");
+    assert_eq!(tokens(cx, &state), [(1..5, "a U+200D".to_owned())]);
+    cx.update_window(win, |_, w, cx| {
+        w.click("field", cx);
+        w.press("end", cx);
+        w.press("backspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(value(cx, &state), "x");
+    assert_eq!(tokens(cx, &state), []);
+    cx.update_window(win, |_, w, cx| w.press(&secondary("z"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(value(cx, &state), "xa\u{200d}");
+    assert_eq!(tokens(cx, &state), [(1..5, "a U+200D".to_owned())]);
 }
 
 #[gpui_kit::test]
@@ -351,6 +448,83 @@ fn an_input_carries_no_more_tokens_than_the_cap(cx: &mut TestAppContext) {
     let seed: &'static str = "\u{200b}".repeat(hidden_tokens::MAX_TOKENS + 5).leak();
     let (_win, state) = host(cx, seed);
     assert_eq!(tokens(cx, &state).len(), hidden_tokens::MAX_TOKENS);
+}
+
+#[gpui_kit::test]
+fn a_short_value_at_the_cap_keeps_every_token(cx: &mut TestAppContext) {
+    let seed: &'static str = format!("{}{}", "x".repeat(1000), "a\u{200d}".repeat(80)).leak();
+    let (_win, state) = host(cx, seed);
+    assert_eq!(tokens(cx, &state).len(), hidden_tokens::MAX_TOKENS);
+}
+
+#[test]
+fn the_token_cap_shrinks_as_the_value_grows_and_never_reaches_none() {
+    assert_eq!(hidden_tokens::token_cap(0), hidden_tokens::MAX_TOKENS);
+    assert_eq!(hidden_tokens::token_cap(1320), hidden_tokens::MAX_TOKENS);
+    let caps = [10_000, 100_000, 10_000_000].map(hidden_tokens::token_cap);
+    assert!(
+        caps[0] < hidden_tokens::MAX_TOKENS && caps[0] > caps[1],
+        "{caps:?}"
+    );
+    assert!(caps[1] >= caps[2] && caps[2] == 1, "{caps:?}");
+}
+
+// 100 KB of plain text, then 80 joiners after letters and one override at the very end.
+fn long_value_with_a_late_override() -> &'static str {
+    format!("{}{}{RLO}", "x".repeat(100_000), "a\u{200d}".repeat(80)).leak()
+}
+
+#[gpui_kit::test]
+fn a_long_value_carries_fewer_tokens_and_still_marks_a_late_override(cx: &mut TestAppContext) {
+    let seed = long_value_with_a_late_override();
+    let cap = hidden_tokens::token_cap(seed.len());
+    assert!(cap < 8, "{cap}");
+    let (_win, state) = host(cx, seed);
+    let tokens = tokens(cx, &state);
+    assert_eq!(tokens.len(), cap);
+    assert_eq!(
+        tokens.last(),
+        Some(&(100_320..100_323, "U+202E".to_owned()))
+    );
+    assert_eq!(value(cx, &state), seed);
+}
+
+#[gpui_kit::test]
+fn a_mid_length_value_gives_its_tokens_to_overrides_first(cx: &mut TestAppContext) {
+    let seed: &'static str = format!(
+        "{}{}{RLO}{RLO}{RLO}",
+        "x".repeat(10_000),
+        "a\u{200d}".repeat(20)
+    )
+    .leak();
+    let cap = hidden_tokens::token_cap(seed.len());
+    assert_eq!(cap, 9);
+    let (_win, state) = host(cx, seed);
+    let tokens = tokens(cx, &state);
+    let labels: Vec<&str> = tokens.iter().map(|(_, label)| label.as_str()).collect();
+    assert_eq!(labels[..6], ["a U+200D"; 6]);
+    assert_eq!(labels[6..], ["U+202E"; 3]);
+    assert_eq!(tokens[0].0, 10_000..10_004);
+    assert_eq!(tokens[8].0, 10_086..10_089);
+}
+
+#[gpui_kit::test]
+fn marking_a_long_value_at_its_cap_stays_quick(cx: &mut TestAppContext) {
+    let (_win, state) = host(cx, long_value_with_a_late_override());
+    // The fastest of a few runs, so a busy machine cannot fail it; unscaled, one run is
+    // several times the bound.
+    let fastest = (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            cx.update(|cx| hidden_tokens::mark(&state, cx));
+            start.elapsed()
+        })
+        .min()
+        .unwrap();
+    assert!(
+        fastest < std::time::Duration::from_millis(200),
+        "{fastest:?}"
+    );
 }
 
 #[gpui_kit::test]
