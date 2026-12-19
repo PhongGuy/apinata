@@ -3248,10 +3248,23 @@ fn assert_frame_describes_no_secret(
     );
 }
 
+// Where the eye of the input at `id` sits in the frame already drawn.
+fn eye_bounds(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: &gpui_kit::ElementId,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.clone();
+    cx.update_window(win, |_, w, _| w.within(id).find("toggle-mask").bounds())
+        .unwrap()
+}
+
 /// Checks the secret input at `id`, which starts masked: typed while masked it asks for no
 /// tokens, holds none and nothing describes it; shown by its eye it draws the token and the
 /// badge of a plain field; masked again, the very next frame describes nothing. Its bounds
-/// hold throughout.
+/// and its eye's hold throughout, so two presses at one point show it and hide it again.
 pub fn assert_secret_marks_only_while_shown(
     cx: &mut gpui_kit::TestAppContext,
     win: gpui_kit::AnyWindowHandle,
@@ -3281,8 +3294,36 @@ pub fn assert_secret_marks_only_while_shown(
     assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}: masked");
     assert_frame_describes_no_secret(cx, win, &id, &state, "never shown");
 
+    // Two presses at the point the eye is at while masked: shown with its badge, then hidden.
+    let eye = eye_bounds(cx, win, &id);
+    let at = eye.center() - plain.origin;
+    let press_there = |cx: &mut gpui_kit::TestAppContext| {
+        let id = id.clone();
+        cx.update_window(win, |_, w, cx| w.click_at(id, at, cx))
+            .unwrap();
+        cx.update_window(win, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+    };
+    press_there(cx);
+    assert!(
+        !state.read_with(cx, |input, _| input.presentation().is_masked()),
+        "{id:?}: the press on the eye did not show it"
+    );
+    assert_eq!(
+        unmarked_badge(cx, win, id.clone()).as_deref(),
+        Some(ONE_UNMARKED),
+        "{id:?}: shown by a press"
+    );
+    press_there(cx);
+    assert_frame_describes_no_secret(cx, win, &id, &state, "a second press at the same point");
+
     // Shown: the frame after the press has the token, the badge and the value.
     press_eye_one_frame(cx, win, &id);
+    assert_eq!(
+        eye_bounds(cx, win, &id),
+        eye,
+        "{id:?}: the eye moved for the badge"
+    );
     let (token, badge, value, at) = cx
         .update_window(win, |_, w, _| {
             let badge = w.try_find(unmarked_badge_id(id.clone()));
@@ -3330,6 +3371,11 @@ pub fn assert_secret_marks_only_while_shown(
     assert!(!token_drawn(cx, win), "{id:?}: clean text has a token");
     assert_eq!(unmarked_badge(cx, win, id.clone()), None, "{id:?}: clean");
     assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}: shown clean");
+    assert_eq!(
+        eye_bounds(cx, win, &id),
+        eye,
+        "{id:?}: the eye moved, shown clean"
+    );
 }
 
 /// [`assert_marks_hidden_as`] for an input drawn with an invalid cue, whose badge is named

@@ -1367,11 +1367,10 @@ impl NetworkSection {
             ui::padded_input(
                 ui::table_input(state, false, window, cx)
                     // The passphrase has the eye that shows it, like every secret field.
-                    .when(state.entity_id() == passphrase_state, |input| {
-                        input.mask_toggle()
+                    .map(|input| match state.entity_id() == passphrase_state {
+                        true => input.secret_marks((id, ix), state, cx),
+                        false => input.hidden_tokens().unmarked_badge((id, ix), state, cx),
                     })
-                    .hidden_tokens()
-                    .unmarked_badge((id, ix), state, cx)
                     .id((id, ix))
                     .flex_1(),
                 state,

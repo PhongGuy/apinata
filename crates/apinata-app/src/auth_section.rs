@@ -1632,9 +1632,10 @@ fn var_input(
             .id(id)
             .w_full()
             .bg(ui::field_fill(false, cx))
-            .when(secret, Input::mask_toggle)
-            .hidden_tokens()
-            .unmarked_badge(id, state, cx),
+            .map(|input| match secret {
+                true => input.secret_marks(id, state, cx),
+                false => input.hidden_tokens().unmarked_badge(id, state, cx),
+            }),
         state,
     );
     VarField::new(SharedString::from(format!("{id}-vars")), state, input, vars)

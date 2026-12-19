@@ -10,7 +10,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use apinata_core::standalone_hidden;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InlineToken, Input, InputContent, InputState, InputToken};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -236,6 +239,26 @@ pub fn with_unmarked_badge_beside(
     }
 }
 
+// The eye that shows or hides the secret in `state`, drawn and named as the kit's own.
+fn mask_eye(state: &Entity<InputState>, cx: &App) -> AnyElement {
+    let masked = state.read(cx).presentation().is_masked();
+    let (icon, words) = match masked {
+        true => (IconName::Eye, "Show password"),
+        false => (IconName::EyeOff, "Hide password"),
+    };
+    let state = state.clone();
+    Button::new("toggle-mask")
+        .icon(icon)
+        .accessibility_label(words)
+        .xsmall()
+        .text()
+        .tab_stop(false)
+        .on_click(move |_, window, cx| {
+            state.update(cx, |input, cx| input.set_masked(!masked, window, cx));
+        })
+        .into_any_element()
+}
+
 // One grapheme cluster holding hidden characters.
 struct Cluster {
     range: Range<usize>,
@@ -454,6 +477,11 @@ pub trait HiddenTokens {
     /// when something went unmarked. `of` is the input's id, which names the badge.
     fn unmarked_badge(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App)
     -> Self;
+
+    /// Both of the above for a secret field, with the eye that shows it. The eye is the last
+    /// thing in the field and the badge sits before it, so the eye never moves and a second
+    /// press where the first one landed hides the secret again.
+    fn secret_marks(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App) -> Self;
 }
 
 impl HiddenTokens for Input {
@@ -464,6 +492,13 @@ impl HiddenTokens for Input {
         cx: &App,
     ) -> Self {
         with_unmarked_badge_beside(self, of, state, None, false, cx)
+    }
+
+    fn secret_marks(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App) -> Self {
+        let badge = unmarked_badge(badge_id(of), state, cx);
+        let eye = Some(mask_eye(state, cx));
+        self.hidden_tokens()
+            .suffix(ui::suffix_row([badge, eye].into_iter().flatten()))
     }
 
     fn hidden_tokens(self) -> Self {
