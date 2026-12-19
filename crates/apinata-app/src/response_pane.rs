@@ -2954,8 +2954,14 @@ impl ResponsePane {
     }
 
     // The error block: an icon in the view's tone, the headline, the sentence, details
-    // behind a toggle, and when the view offers it a Retry that sends through the key's action.
-    fn error_element(&self, view: &ErrorView, cx: &mut Context<Self>) -> AnyElement {
+    // behind a toggle, when the view offers it a Retry that sends through the key's action,
+    // and under that the `warnings` of a send no other part of the pane lists.
+    fn error_element(
+        &self,
+        view: &ErrorView,
+        warnings: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (icon, colour) = match view.tone {
             ErrorTone::Neutral => (IconName::Ban, cx.theme().muted_foreground),
             ErrorTone::Danger => (IconName::CircleAlert, cx.theme().danger),
@@ -3047,6 +3053,8 @@ impl ResponsePane {
             )
             .child(
                 div()
+                    .id("response-error-title")
+                    .test_support()
                     .when(view.tone == ErrorTone::Danger, |d| d.text_color(colour))
                     .child(view.title),
             )
@@ -3067,6 +3075,15 @@ impl ResponsePane {
                     .children(self.switch_env_buttons(view, cx))
                     .children(self.add_env_button(view, cx)),
             )
+            // Part of the block, so the lines read as this send's and scroll with it.
+            .children((!warnings.is_empty()).then(|| {
+                v_flex()
+                    .max_w_full()
+                    .items_center()
+                    .gap_1()
+                    .pt(style::SPACE_2)
+                    .children(warning_rows("response-warning", warnings, cx))
+            }))
             .children(self.error_cookies_list(cx));
         div()
             .id("response-error")
@@ -3413,7 +3430,8 @@ impl ResponsePane {
         };
         match tab {
             ResponseTab::Body => match error {
-                Some(e) => self.error_element(&e, cx),
+                // The header above the tabs already lists this send's warnings.
+                Some(e) => self.error_element(&e, Vec::new(), cx),
                 None if self
                     .send
                     .read(cx)
@@ -5989,7 +6007,8 @@ impl Render for ResponsePane {
                 if result.response.is_none()
                     && (!sent_without_response(result) || self.body_tab_shown()) =>
             {
-                let error = self.error_element(e, cx);
+                // A request that was never sent still warns of what it holds.
+                let error = self.error_element(e, self.warnings(cx), cx);
                 // An uncaught refusal fails the send with no response, so its notice sits here.
                 let error = match self.capability_block(cx) {
                     Some(block) => v_flex()
@@ -6030,7 +6049,7 @@ impl Render for ResponsePane {
                     .into_any_element()
             }
             (SendState::Cancelled | SendState::Failed(_), Some(e)) => {
-                self.under_history(self.error_element(e, cx), cx)
+                self.under_history(self.error_element(e, Vec::new(), cx), cx)
             }
             (SendState::Cancelled | SendState::Failed(_), None) => div().into_any_element(),
         };

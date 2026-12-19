@@ -354,7 +354,7 @@ pub use request::{RequestFile, RequestKind};
 pub use request_edit::QueryMismatch;
 pub use resolve::{
     AuthSource, Body, HeaderSource, InheritedAuth, InheritedHeader, PreparedRequest,
-    ResolvedRequest, Warning, prepare, resolve, resolve_prepared,
+    ResolvedRequest, Warning, prepare, resolve, resolve_prepared, unsent_hidden_warnings,
 };
 pub use response::{CookieOrigin, HOP_BODY_LIMIT, Hop, Response, SentRequest};
 pub use results_report::{ResponseDetail, ResultsReport};
