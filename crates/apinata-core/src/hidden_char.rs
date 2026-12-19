@@ -28,6 +28,13 @@ pub fn is_hidden_char(c: char) -> bool {
         )
 }
 
+/// Whether `c` changes the direction text is drawn in for more than itself: the embeddings,
+/// overrides and isolates U+202A-U+202E and U+2066-U+2069. These make text read differently
+/// from what is sent; the marks U+200E, U+200F and U+061C are not among them.
+pub fn is_direction_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Whether `c` is a variation selector (U+FE00-U+FE0F, U+E0100-U+E01EF). These only choose
 /// a glyph's style, so a shell drops them rather than marking them.
 pub fn is_variation_selector(c: char) -> bool {

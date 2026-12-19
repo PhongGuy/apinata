@@ -30,7 +30,7 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
-use crate::hidden_place::{self, HiddenFinding, HiddenPlace};
+use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace, HiddenScan};
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -193,6 +193,8 @@ pub enum Warning {
     /// The resolved URL or a header holds a hidden or direction-changing character. The
     /// request is not changed by it. Boxed so every other warning stays small.
     HiddenCharacter(Box<HiddenFinding>),
+    /// This many more places hold such a character than the warnings before it list.
+    HiddenCharactersOmitted(usize),
 }
 
 impl fmt::Display for Warning {
@@ -216,6 +218,13 @@ impl fmt::Display for Warning {
                 return write!(f, "{name} only takes effect in a run; this send ignored it");
             }
             Warning::HiddenCharacter(finding) => return finding.fmt(f),
+            Warning::HiddenCharactersOmitted(count) => {
+                let places = if *count == 1 { "place" } else { "places" };
+                return write!(
+                    f,
+                    "hidden characters in {count} more {places} are not listed"
+                );
+            }
             Warning::ScriptsNotRun => "scripts not executed",
             Warning::ActionsNotRun => "actions other than post-response variables are not executed",
             Warning::EncodeUrlIgnored => "encodeUrl: false is not supported; the URL is normalized",
@@ -952,7 +961,7 @@ pub fn resolve_prepared(
         let (raw_url, spots) = mock_around(&template, &spots, &mut scope.generator.borrow_mut());
         let url = scope.expand(&raw_url)?;
         let written = written_escapes(&raw_url, &spots, &url, &scope.vars);
-        let url = fill_path_params(
+        let (url, path_values) = fill_path_params(
             &url,
             req.document().get(&[req.root_key(), "params"]),
             &scope,
@@ -1142,18 +1151,26 @@ pub fn resolve_prepared(
         let lookup = (&vars, &generator);
         let network = resolve_network(ctx, lookup, &names, &url, &mut sensitive_values)?;
         let header_problem = first_header_problem(&headers, &written_headers, &sensitive_values);
-        let mut hidden: Vec<Warning> =
-            hidden_place::finding(HiddenPlace::Url, &url_text, Some(&template), &vars)
-                .into_iter()
+        let mut hidden = HiddenScan::new(&vars);
+        // The URL as written, then each path parameter value that was filled into it.
+        let only_template = [template.as_str()];
+        let with_values: Vec<&str>;
+        let written_url: &[&str] = if path_values.is_empty() {
+            &only_template
+        } else {
+            with_values = (only_template.into_iter())
+                .chain(path_values.iter().map(String::as_str))
                 .collect();
-        mask_hidden(&mut hidden, &sensitive_values);
-        warnings.extend(hidden);
-        warnings.extend(hidden_header_warnings(
-            &headers,
-            &written_headers,
-            &sensitive_values,
-            &vars,
-        ));
+            &with_values
+        };
+        hidden.check(
+            || HiddenPlace::Url,
+            &url_text,
+            written_url,
+            HiddenClass::All,
+        );
+        check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
+        warnings.extend(hidden.finish(&sensitive_values));
         Ok(ResolvedRequest {
             method,
             url,
@@ -1221,31 +1238,33 @@ fn first_header_problem(
     })
 }
 
-/// One warning for each header name and each header value that holds a hidden character,
-/// in header order, named as `header_label` names the header.
-fn hidden_header_warnings(
+/// Reports each header name and each header value to `scan`, in header order, named as
+/// `header_label` names the header. The label is only copied for a header that has a finding.
+fn check_hidden_headers(
+    scan: &mut HiddenScan,
     headers: &[(String, String)],
     written: &[WrittenHeader],
     secrets: &[String],
-    vars: &Vars,
-) -> Vec<Warning> {
-    let mut found = Vec::new();
+) {
     for (name, value) in headers {
         let (label, entry, masked) = header_label(name, written, secrets);
         // A script may have spelled the name with a secret in it, so the label is judged too.
-        let label = (entry.is_some() || !masked).then(|| label.to_owned());
+        let label = || (entry.is_some() || !masked).then(|| label.to_owned());
         let spelled = entry.map(|entry| entry.spelled.as_str());
         let written_value = entry.map(|entry| entry.value.as_str());
-        let places = [
-            (HiddenPlace::HeaderName(label.clone()), name, spelled),
-            (HiddenPlace::HeaderValue(label), value, written_value),
-        ];
-        for (place, resolved, written) in places {
-            found.extend(hidden_place::finding(place, resolved, written, vars));
-        }
+        scan.check(
+            || HiddenPlace::HeaderName(label()),
+            name,
+            spelled.as_slice(),
+            HiddenClass::All,
+        );
+        scan.check(
+            || HiddenPlace::HeaderValue(label()),
+            value,
+            written_value.as_slice(),
+            HiddenClass::All,
+        );
     }
-    mask_hidden(&mut found, secrets);
-    found
 }
 
 /// The send-time warnings a session kind reports for `request`, masked against `hidden`.
@@ -1260,11 +1279,23 @@ pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> 
     warnings
 }
 
-/// Masks each hidden character warning against `secrets`; see `HiddenFinding::mask`.
-fn mask_hidden(warnings: &mut [Warning], secrets: &[String]) {
-    for warning in warnings {
-        if let Warning::HiddenCharacter(finding) = warning {
-            finding.mask(secrets);
+/// Masks each hidden character warning against `secrets`; see `HiddenFinding::mask`. Two
+/// that read the same once masked are listed once.
+fn mask_hidden(warnings: &mut Vec<Warning>, secrets: &[String]) {
+    let mut at = 0;
+    while at < warnings.len() {
+        let (before, rest) = warnings.split_at_mut(at);
+        let repeat = match &mut rest[0] {
+            Warning::HiddenCharacter(finding) => {
+                finding.mask(secrets);
+                before.contains(&rest[0])
+            }
+            _ => false,
+        };
+        if repeat {
+            warnings.remove(at);
+        } else {
+            at += 1;
         }
     }
 }
@@ -2758,15 +2789,17 @@ fn has_path_param(params: Option<&Value>) -> bool {
 /// Replaces whole `:name` path segments of `url` with their path param's interpolated value.
 ///
 /// The first path param of that name decides: it must be enabled and interpolate to a
-/// non-blank value, else the segment stays as written. The path ends at `?` or `#`.
+/// non-blank value, else the segment stays as written. The path ends at `?` or `#`. The
+/// values filled in come back too, as the params table wrote them.
 fn fill_path_params(
     url: &str,
     params: Option<&Value>,
     scope: &Scope,
-) -> Result<String, ResolveError> {
+) -> Result<(String, Vec<String>), ResolveError> {
     let Some(Value::Sequence(params)) = params else {
-        return Ok(url.to_owned());
+        return Ok((url.to_owned(), Vec::new()));
     };
+    let mut filled = Vec::new();
     let path_start = match authority_span(url) {
         Some(span) => span.end,
         None => url.find('/').unwrap_or(url.len()),
@@ -2783,20 +2816,27 @@ fn fill_path_params(
         });
         let param = param.filter(|p| !js::is_disabled(p));
         let value = match param {
-            Some(p) => Some(scope.expand(&text(p.get("value")))?),
+            Some(p) => {
+                let written = text(p.get("value"));
+                Some((scope.expand(&written)?, written))
+            }
             None => None,
         };
         match value {
-            Some(value) if !js::js_trim(&value).is_empty() => segments.push(value),
+            Some((value, written)) if !js::js_trim(&value).is_empty() => {
+                segments.push(value);
+                filled.push(written);
+            }
             _ => segments.push(segment.to_owned()),
         }
     }
-    Ok(format!(
+    let url = format!(
         "{}{}{}",
         &url[..path_start],
         segments.join("/"),
         &url[path_end..]
-    ))
+    );
+    Ok((url, filled))
 }
 
 /// Reads the request's own `settings`; nothing is inherited from folders or the collection.

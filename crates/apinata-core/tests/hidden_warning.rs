@@ -42,7 +42,29 @@ fn resolved(
     vars: &[(&str, &str)],
     sensitive: &[(&str, &str)],
 ) -> ResolvedRequest {
-    let dir = tree(url, headers, vars);
+    resolved_tree(tree(url, headers, vars), sensitive)
+}
+
+/// As `resolved`, for a GET to `url` whose params table is `params` (name, value, type).
+fn resolved_params(
+    url: &str,
+    params: &[(&str, &str, &str)],
+    vars: &[(&str, &str)],
+    sensitive: &[(&str, &str)],
+) -> ResolvedRequest {
+    let dir = tree(url, &[], vars);
+    let mut request = std::fs::read_to_string(dir.path().join("r.yml")).expect("reads");
+    request.push_str("  params:\n");
+    for (name, value, kind) in params {
+        request.push_str(&format!(
+            "    - name: {name}\n      value: \"{value}\"\n      type: {kind}\n"
+        ));
+    }
+    std::fs::write(dir.path().join("r.yml"), request).expect("writes");
+    resolved_tree(dir, sensitive)
+}
+
+fn resolved_tree(dir: tempfile::TempDir, sensitive: &[(&str, &str)]) -> ResolvedRequest {
     let c = Collection::open(dir.path()).expect("opens");
     assert!(c.load_errors().is_empty(), "{:?}", c.load_errors());
     let mut opts = ContextOptions::new().env("dev");
@@ -57,9 +79,211 @@ fn resolved(
 fn lines(r: &ResolvedRequest) -> Vec<String> {
     r.warnings()
         .iter()
-        .filter(|w| matches!(w, Warning::HiddenCharacter(_)))
+        .filter(|w| {
+            matches!(
+                w,
+                Warning::HiddenCharacter(_) | Warning::HiddenCharactersOmitted(_)
+            )
+        })
         .map(ToString::to_string)
         .collect()
+}
+
+/// `count` headers named `X-0`, `X-1` and on, each with a zero-width space as its value.
+fn marked_headers(count: usize) -> Vec<(String, &'static str)> {
+    (0..count).map(|i| (format!("X-{i}"), "\u{200b}")).collect()
+}
+
+fn borrowed<'a>(headers: &'a [(String, &'static str)]) -> Vec<(&'a str, &'a str)> {
+    headers.iter().map(|(n, v)| (n.as_str(), *v)).collect()
+}
+
+#[test]
+fn a_warning_stays_four_words_wide() {
+    // Every result and session carries a list of these; a wider one once overflowed a stack.
+    assert_eq!(
+        std::mem::size_of::<Warning>(),
+        4 * std::mem::size_of::<usize>()
+    );
+}
+
+#[test]
+fn a_path_parameter_filled_from_a_variable_names_the_variable() {
+    let r = resolved_params(
+        "http://x.test/users/:id",
+        &[("id", "{{id}}", "path")],
+        &[("id", "4\u{200b}2")],
+        &[],
+    );
+    assert_eq!(
+        lines(&r),
+        ["hidden character U+200B in the URL, from variable \"id\""]
+    );
+}
+
+#[test]
+fn a_path_parameter_filled_through_a_chain_names_the_variable_that_holds_the_character() {
+    let r = resolved_params(
+        "http://x.test/users/:id/posts/:post",
+        &[("id", "7", "path"), ("post", "{{outer}}", "path")],
+        &[("outer", "p-{{inner}}"), ("inner", "a\u{202e}b")],
+        &[],
+    );
+    assert_eq!(
+        lines(&r),
+        ["hidden character U+202E in the URL, from variable \"inner\""]
+    );
+}
+
+#[test]
+fn a_path_parameter_value_the_file_wrote_names_no_variable() {
+    let r = resolved_params(
+        "http://x.test/users/:id",
+        &[("id", "4\u{200b}{{n}}", "path")],
+        &[("n", "2")],
+        &[],
+    );
+    assert_eq!(lines(&r), ["hidden character U+200B in the URL"]);
+}
+
+#[test]
+fn a_path_parameter_the_url_does_not_use_is_not_blamed() {
+    let r = resolved_params(
+        "http://x.test/users/{{who}}",
+        &[("id", "{{spare}}", "path")],
+        &[("spare", "4\u{200b}2"), ("who", "a\u{200b}b")],
+        &[],
+    );
+    assert_eq!(
+        lines(&r),
+        ["hidden character U+200B in the URL, from variable \"who\""]
+    );
+}
+
+#[test]
+fn a_secret_path_parameter_names_its_variable_and_never_its_value() {
+    let r = resolved_params(
+        "http://x.test/users/:id",
+        &[("id", "{{token}}", "path")],
+        &[],
+        &[("token", "s3cr\u{200b}et")],
+    );
+    let lines = lines(&r);
+    assert_eq!(
+        lines,
+        ["hidden character U+200B in the URL, from variable \"token\""]
+    );
+    let debug = format!("{:?}", r.warnings());
+    for text in lines.iter().chain([&debug]) {
+        assert!(!text.contains("s3cr") && !text.contains("et\""), "{text}");
+    }
+}
+
+#[test]
+fn a_query_parameter_of_the_table_is_warned_about_once_through_the_url() {
+    let r = resolved_params(
+        "http://x.test/a?q=a\u{200b}b",
+        &[("q", "a\u{200b}b", "query")],
+        &[],
+        &[],
+    );
+    assert_eq!(lines(&r), ["hidden character U+200B in the URL"]);
+}
+
+#[test]
+fn the_ninth_place_is_counted_and_not_listed() {
+    let headers = marked_headers(8);
+    let r = resolved("http://x.test/a\u{202e}b", &borrowed(&headers), &[], &[]);
+    let lines = lines(&r);
+    assert_eq!(lines.len(), 9, "{lines:?}");
+    assert_eq!(lines[0], "hidden character U+202E in the URL");
+    assert_eq!(
+        lines[7],
+        "hidden character U+200B in the value of header \"X-6\""
+    );
+    assert_eq!(lines[8], "hidden characters in 1 more place are not listed");
+    assert_eq!(
+        r.warnings().last(),
+        Some(&Warning::HiddenCharactersOmitted(1))
+    );
+}
+
+#[test]
+fn eight_places_are_all_listed() {
+    let headers = marked_headers(8);
+    let r = resolved("http://x.test/", &borrowed(&headers), &[], &[]);
+    let lines = lines(&r);
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.starts_with("hidden character U+200B"))
+    );
+}
+
+#[test]
+fn a_thousand_places_list_eight_and_count_the_rest() {
+    let headers = marked_headers(1000);
+    let r = resolved("http://x.test/", &borrowed(&headers), &[], &[]);
+    let lines = lines(&r);
+    assert_eq!(lines.len(), 9, "{lines:?}");
+    assert_eq!(
+        lines[8],
+        "hidden characters in 992 more places are not listed"
+    );
+}
+
+#[test]
+fn a_header_written_twice_is_listed_once() {
+    let r = resolved(
+        "http://x.test/",
+        &[
+            ("X-A", "\u{200b}"),
+            ("X-A", "\u{200b}"),
+            ("X-B", "\u{200b}"),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        lines(&r),
+        [
+            "hidden character U+200B in the value of header \"X-A\"",
+            "hidden character U+200B in the value of header \"X-B\"",
+        ]
+    );
+}
+
+#[test]
+fn repeats_do_not_count_toward_the_places_left_out() {
+    let mut headers = marked_headers(9);
+    headers.extend(marked_headers(9));
+    let r = resolved("http://x.test/", &borrowed(&headers), &[], &[]);
+    assert_eq!(
+        lines(&r).last().map(String::as_str),
+        Some("hidden characters in 1 more place are not listed")
+    );
+}
+
+#[test]
+fn a_long_header_name_is_cut_short_in_the_warning() {
+    let name = format!("X-{}", "a".repeat(70));
+    let r = resolved("http://x.test/", &[(&name, "\u{200b}")], &[], &[]);
+    assert_eq!(
+        lines(&r),
+        [format!(
+            "hidden character U+200B in the value of header \"X-{}\u{2026}\"",
+            "a".repeat(61)
+        )]
+    );
+    let name = format!("X-{}", "a".repeat(62));
+    let r = resolved("http://x.test/", &[(&name, "\u{200b}")], &[], &[]);
+    assert_eq!(
+        lines(&r),
+        [format!(
+            "hidden character U+200B in the value of header \"{name}\""
+        )]
+    );
 }
 
 #[test]
@@ -349,5 +573,71 @@ async fn a_variable_a_script_named_after_a_secret_is_not_named() {
         !format!("{:?}", result.warnings).contains("TOPSECRET9"),
         "{:?}",
         result.warnings
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_parameter_from_a_variable_named_after_a_secret_is_not_named() {
+    let s = script_support::ok_server().await;
+    let code = "const pin = bru.getEnvVar(\"pin\");\nbru.setVar(pin, \"a\\u200bb\");\nbru.setVar(\"outer\", \"{{\" + pin + \"}}\");";
+    let file = script_support::scripted(
+        "R",
+        &format!("{}/r/:id", s.uri()),
+        &script_support::script("before-request", code),
+        "",
+    )
+    .replacen(
+        "runtime:",
+        "  params:\n    - name: id\n      value: \"{{outer}}\"\n      type: path\nruntime:",
+        1,
+    );
+    let dir = script_support::write_tree(&[("opencollection.yml", ROOT), ("r.yml", &file)]);
+    let (result, _ctx) = script_support::send_full(
+        dir.path(),
+        "r.yml",
+        script_support::on(),
+        ContextOptions::new().sensitive_env_var("pin", "TOPSECRET9"),
+        ExecOptions::new(),
+    )
+    .await;
+    assert!(result.error.is_none(), "{:?}", result.error);
+    let shown: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(shown, ["hidden character U+200B in the URL"]);
+    assert!(
+        !format!("{:?}", result.warnings).contains("TOPSECRET9"),
+        "{:?}",
+        result.warnings
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headers_a_script_named_after_a_secret_are_listed_once() {
+    let s = script_support::ok_server().await;
+    let code = "const pin = bru.getEnvVar(\"pin\");\nreq.setHeader(\"X-\" + pin, \"a\\u200bb\");\nreq.setHeader(\"Y-\" + pin, \"a\\u200bb\");";
+    let dir = script_support::write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &script_support::scripted(
+                "R",
+                &format!("{}/r", s.uri()),
+                &script_support::script("before-request", code),
+                "",
+            ),
+        ),
+    ]);
+    let (result, _ctx) = script_support::send_full(
+        dir.path(),
+        "r.yml",
+        script_support::on(),
+        ContextOptions::new().sensitive_env_var("pin", "TOPSECRET9"),
+        ExecOptions::new(),
+    )
+    .await;
+    assert!(result.error.is_none(), "{:?}", result.error);
+    let shown: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        ["hidden character U+200B in the value of a header whose name holds a secret"]
     );
 }
