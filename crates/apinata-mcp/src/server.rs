@@ -1516,11 +1516,11 @@ impl ApinataServer {
         let url = seen.scrub(target.url());
         // Scripts and assertions belong to the HTTP flow; a WebSocket item keeps them but never
         // runs them.
-        let warnings = if scripted_or_asserted(&file) {
-            vec!["scripts, tests and assertions do not run on WebSocket requests".to_owned()]
-        } else {
-            Vec::new()
-        };
+        let mut warnings = send_time_warnings(&target.warnings(), &seen);
+        if scripted_or_asserted(&file) {
+            warnings
+                .push("scripts, tests and assertions do not run on WebSocket requests".to_owned());
+        }
         Ok(Json(collector.doc(url, &end, warnings)))
     }
 
@@ -1665,11 +1665,12 @@ impl ApinataServer {
         };
         let (url, method) = (seen.scrub(call_target.url()), seen.scrub(&rpc));
         // A single call runs no hooks, tests or assertions; run_folder does.
-        let warnings = if grpc_checked(&file) {
-            vec!["scripts and assertions run in run_folder, not on a single gRPC call".to_owned()]
-        } else {
-            Vec::new()
-        };
+        let mut warnings = send_time_warnings(&call_target.warnings(), &seen);
+        if grpc_checked(&file) {
+            warnings.push(
+                "scripts and assertions run in run_folder, not on a single gRPC call".to_owned(),
+            );
+        }
         Ok(Json(collector.doc(url, method, end, status, warnings)))
     }
 
@@ -3707,6 +3708,13 @@ fn grpc_checked(file: &RequestFile) -> bool {
         ScriptPhase::Tests,
     ];
     phases.iter().any(|p| !file.script(*p).trim().is_empty()) || !file.assertions().is_empty()
+}
+
+/// A session target's send-time warnings as text, scrubbed like every other line of a result.
+fn send_time_warnings(warnings: &[apinata_core::Warning], seen: &Redactor) -> Vec<String> {
+    (warnings.iter())
+        .map(|warning| seen.scrub(&warning.to_string()))
+        .collect()
 }
 
 /// Marks a host refusal as one of a script's own requests, since the request itself was sent.

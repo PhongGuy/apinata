@@ -1,0 +1,79 @@
+//! `ws_exchange`, `grpc_call` and `mcp_call` list a session request's send-time warnings as
+//! `send_request` does, and a clean request lists none.
+
+use crate::common::grpc_server::grpc_server;
+use crate::common::mcp_server::{McpScript, mcp_server};
+use crate::common::ws_peer::{Script, Then, peer};
+use crate::common::{ROOT, TestServer};
+use crate::grpc_call::{MESSAGES, start as grpc_start};
+use crate::run_folder_mcp::mcp_item;
+use crate::ws_exchange::start as ws_start;
+use serde_json::{Value, json};
+
+const WARNING: &str =
+    "hidden character U+200B in the value of header \"X-Key\", from variable \"zw\"";
+
+/// A header whose value takes the variable `zw`, under a kind's block as `name`.
+fn key_row(name: &str) -> String {
+    format!("  {name}:\n    - name: X-Key\n      value: \"a{{{{zw}}}}b\"\n")
+}
+
+/// Tool arguments for `path` with `zw` a zero width space, or plain text when `clean`.
+fn args(path: &str, clean: bool, extra: Value) -> Value {
+    let mut args = json!({"path": path, "vars": {"zw": if clean { "c" } else { "\u{200b}" }}});
+    for (key, value) in extra.as_object().expect("object") {
+        args[key] = value.clone();
+    }
+    args
+}
+
+#[tokio::test]
+async fn ws_exchange_lists_the_warning() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let server = ws_start(&p.ws("/ws"), &key_row("headers"), "").await;
+    let extra = json!({"messages": [], "until": {"idle_ms": 200}});
+    let r = server
+        .ok("ws_exchange", args("w.yml", false, extra.clone()))
+        .await;
+    assert_eq!(r["warnings"], json!([WARNING]), "{r}");
+    assert_eq!(r["end"], "idle", "{r}");
+    let r = server.ok("ws_exchange", args("w.yml", true, extra)).await;
+    assert!(r.get("warnings").is_none_or(|w| *w == json!([])), "{r}");
+}
+
+#[tokio::test]
+async fn grpc_call_lists_the_warning() {
+    let s = grpc_server().await;
+    let under = key_row("metadata") + MESSAGES;
+    // `encodeUrl: false` is a warning the call survives; gRPC refuses the hidden character.
+    let top = "settings:\n  encodeUrl: false\n";
+    let server = grpc_start(&s.url(false), "/echo.Echo/Unary", &under, top).await;
+    let r = server.ok("grpc_call", args("g.yml", true, json!({}))).await;
+    assert_eq!(
+        r["warnings"],
+        json!(["encodeUrl: false is not supported; the URL is normalized"]),
+        "{r}"
+    );
+    assert_eq!(r["end"], "status", "{r}");
+    let server = grpc_start(&s.url(false), "/echo.Echo/Unary", &under, "").await;
+    let r = server.ok("grpc_call", args("g.yml", true, json!({}))).await;
+    assert!(r.get("warnings").is_none_or(|w| *w == json!([])), "{r}");
+}
+
+#[tokio::test]
+async fn mcp_call_lists_the_warning_on_its_row() {
+    let s = mcp_server(McpScript::default()).await;
+    let calls = [("sum", "add", r#"{"a": 1, "b": 2}"#)];
+    let m = mcp_item("m", 1, &s.url, &key_row("headers"), &calls, "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    let r = server
+        .ok("mcp_call", args("m.yml", false, json!({"call": 0})))
+        .await;
+    assert_eq!(r["item"]["warnings"], json!([WARNING]), "{r}");
+    assert_eq!(r["item"]["outcome"], "passed", "{r}");
+    let r = server
+        .ok("mcp_call", args("m.yml", true, json!({"call": 0})))
+        .await;
+    let listed = &r["item"]["warnings"];
+    assert!(listed.is_null() || *listed == json!([]), "{r}");
+}

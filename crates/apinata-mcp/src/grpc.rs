@@ -501,7 +501,8 @@ pub(crate) struct GrpcCallDoc {
     pub received: u64,
     /// Events not in `events`.
     pub dropped: u64,
-    /// Notes about the call.
+    /// The request's send-time warnings, as send_request lists them, then notes about the
+    /// call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
