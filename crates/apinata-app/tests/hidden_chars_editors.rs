@@ -247,3 +247,28 @@ fn the_note_takes_only_its_own_height_from_the_editor(cx: &mut TestAppContext) {
         "{before:?} {after:?} {note:?}"
     );
 }
+
+// Where the kit will put each hint the scan asks for: its line and column, resolved as the
+// kit resolves them, must land on the byte just past the character.
+#[test]
+fn every_mark_resolves_to_the_end_of_its_character() {
+    use gpui_kit::component::{Rope, RopeExt as _};
+    use lsp_types::Position;
+    let long = format!("\u{200b}{}", "x".repeat(LONG_LINE));
+    let text = format!(
+        "a\u{202e}b\u{200b}c\u{1b}\r\n\u{1f600}\u{00e9}\u{202d}z\n{long}\n\u{feff}\u{4e2d}\u{2060}\n"
+    );
+    let found = hidden_inlays::scan(&text);
+    let rope = Rope::from(text.as_str());
+    let named: String = found.marks.iter().map(|m| m.c).collect();
+    assert_eq!(
+        named, "\u{202e}\u{200b}\u{1b}\u{202d}\u{feff}\u{2060}",
+        "the long line's character is counted and not marked"
+    );
+    assert_eq!(found.count, 7);
+    for mark in &found.marks {
+        let at = rope.position_to_offset(&Position::new(mark.line, mark.column));
+        assert_eq!(at, mark.end, "{mark:?}");
+        assert!(text[..mark.end].ends_with(mark.c), "{mark:?}");
+    }
+}

@@ -304,3 +304,30 @@ fn the_import_curl_editor_shows_the_note(cx: &mut TestAppContext) {
     hinted(cx, s.win);
     assert!(shown(cx, s.win, "import-curl-hidden"));
 }
+
+#[gpui_kit::test]
+fn the_response_body_editor_shows_the_note(cx: &mut TestAppContext) {
+    use apinata_app::body_view::BodyView;
+    let sent = send_once(
+        cx,
+        wiremock::ResponseTemplate::new(200)
+            .set_body_raw("{\"a\":\"x\u{202e}y\"}", "application/json"),
+        "",
+    );
+    support::init(cx);
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| BodyView::new(w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    let result = sent.result.clone();
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.show(Some(result), w, cx))
+    })
+    .unwrap();
+    hinted(cx, win);
+    assert!(shown(cx, win, "body-editor-hidden"));
+}

@@ -1971,9 +1971,10 @@ space or a right-to-left override, is shown where it sits and named by its code
 point (`U+202E`), so a pasted value cannot read differently from what is sent.
 The URL bar and the cells of the tables draw it as a small tag. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
-messages, Socket.IO auth, a table's bulk editor, MCP tool arguments and the
-Import curl box) draw the name right after the character and keep the text after
-it in its own order. A line under the editor counts the hidden characters, and
+messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
+curl box and a response body) draw the name right after the character and keep
+the text after it in its own order. A response body too large for the editor is
+shown as plain rows, without these marks. A line under the editor counts the hidden characters, and
 its Show next button selects each in turn, so Delete removes it. The marks are
 only drawn: the text, a copy, undo and the saved file keep the exact characters.
 A joiner inside an emoji or a script's spelling is left alone. An editor marks at
