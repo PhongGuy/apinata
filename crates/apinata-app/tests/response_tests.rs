@@ -604,6 +604,39 @@ fn dropped_url_credentials_read_as_a_sentence(cx: &mut TestAppContext) {
     assert!(present(cx, win, ("response-warning", 0usize)));
 }
 
+#[gpui_kit::test]
+fn a_sent_hidden_character_shows_as_a_warning_row(cx: &mut TestAppContext) {
+    let extra = "  headers:\n    - name: X-Token\n      value: \"a\u{200b}b\"\n";
+    let s = send_once(cx, ResponseTemplate::new(200), extra);
+    assert_eq!(s.result.response.as_ref().map(|r| r.status()), Some(200));
+    support::init(cx);
+    let model = s.model.clone();
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(model, w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |p, cx| p.warnings(cx)),
+        ["Hidden character U+200B in the value of header \"X-Token\""]
+    );
+    let row = cx
+        .update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            w.try_find(("response-warning", 0usize))
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(
+        row.as_deref(),
+        Some("Hidden character U+200B in the value of header \"X-Token\"")
+    );
+}
+
 // `shown`, with `edit` applied to the sent result before it goes on screen.
 fn shown_edited(
     cx: &mut TestAppContext,

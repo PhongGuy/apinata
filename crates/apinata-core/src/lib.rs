@@ -61,6 +61,7 @@ mod hawk;
 mod header_check;
 mod header_hints;
 mod hidden_char;
+mod hidden_place;
 mod host_guard;
 mod http_version;
 pub mod import;
@@ -282,6 +283,7 @@ pub use grpc_edit::{GrpcMessage, GrpcMethodType, default_grpc_messages};
 pub use header_check::{HeaderNameProblem, invalid_header_name};
 pub use header_hints::{header_description, header_names, header_values};
 pub use hidden_char::{display_safe, is_hidden_char, is_variation_selector, standalone_hidden};
+pub use hidden_place::HiddenPlace;
 pub use http_version::{HttpVersion, HttpVersionPolicy};
 pub use interpolate::{placeholders, unclosed_placeholder};
 pub use item_ops::{

@@ -306,6 +306,7 @@ mod grpc_target;
 mod grpc_walkers;
 mod grpc_well_known;
 mod grpc_wire;
+mod hidden_warning;
 mod host_overrides;
 mod ignore_open;
 mod ignore_reload;
