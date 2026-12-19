@@ -1,6 +1,7 @@
 //! The "AI access" settings of a collection: its trusted and denied hosts from the per-user
 //! trust file, which this view edits in place.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
@@ -48,7 +49,7 @@ impl TrustedHostsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Host or URL"));
+        let input = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Host or URL"));
         let mut subs =
             vec![
                 cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| {
@@ -218,6 +219,8 @@ impl Render for TrustedHostsView {
             .gap_2()
             .child(ui::padded_input(
                 Input::new(&self.input)
+                    .hidden_tokens()
+                    .unmarked_badge("hosts-add", &self.input, cx)
                     .id("hosts-add")
                     .w(style::WIDE_INPUT_WIDTH)
                     .max_w_full()

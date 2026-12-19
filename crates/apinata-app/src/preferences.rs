@@ -2,6 +2,7 @@
 //! the response font size apply at once; the network settings apply from the next send. The
 //! global proxy password goes to the secret store, never to the settings file.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use gpui_kit::assets::IconName;
@@ -255,15 +256,13 @@ impl PreferencesView {
             .map(|b| b.div_ceil(MB).to_string())
             .unwrap_or_default();
         // Both limits that can be lifted say so the same way: an empty field is no limit.
-        let body_cap = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(cap)
-                .placeholder(NO_LIMIT)
+        let body_cap =
+            crate::hidden_tokens::input(window, cx, |s| s.default_value(cap).placeholder(NO_LIMIT));
+        let history_limit = crate::hidden_tokens::input(window, cx, |s| {
+            s.default_value(current.history_limit.to_string())
         });
-        let history_limit = cx
-            .new(|cx| InputState::new(window, cx).default_value(current.history_limit.to_string()));
-        let script_timeout = cx.new(|cx| {
-            InputState::new(window, cx).default_value(current.script_timeout_secs.to_string())
+        let script_timeout = crate::hidden_tokens::input(window, cx, |s| {
+            s.default_value(current.script_timeout_secs.to_string())
         });
         let timeout = current.request_timeout_secs;
         let timeout = if timeout == 0 {
@@ -271,15 +270,14 @@ impl PreferencesView {
         } else {
             timeout.to_string()
         };
-        let request_timeout = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(timeout)
-                .placeholder(NO_LIMIT)
+        let request_timeout = crate::hidden_tokens::input(window, cx, |s| {
+            s.default_value(timeout).placeholder(NO_LIMIT)
         });
         let (zoom_text, editor_text, response_text) = shown_sizes(&current);
-        let zoom = cx.new(|cx| InputState::new(window, cx).default_value(zoom_text));
-        let editor_font = cx.new(|cx| InputState::new(window, cx).default_value(editor_text));
-        let response_font = cx.new(|cx| InputState::new(window, cx).default_value(response_text));
+        let zoom = crate::hidden_tokens::input(window, cx, |s| s.default_value(zoom_text));
+        let editor_font = crate::hidden_tokens::input(window, cx, |s| s.default_value(editor_text));
+        let response_font =
+            crate::hidden_tokens::input(window, cx, |s| s.default_value(response_text));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let ui_font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
@@ -305,7 +303,7 @@ impl PreferencesView {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mut text_input = |text: &str| {
             let text = text.to_string();
-            cx.new(|cx| InputState::new(window, cx).default_value(text))
+            crate::hidden_tokens::input(window, cx, |s| s.default_value(text))
         };
         let proxy = ProxyInputs {
             host: text_input(&current.proxy.host),
@@ -315,17 +313,15 @@ impl PreferencesView {
             bypass: text_input(&current.proxy.bypass),
             pac: {
                 let text = current.proxy.pac_source.clone();
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(PAC_PLACEHOLDER)
-                        .default_value(text)
+                crate::hidden_tokens::input(window, cx, |s| {
+                    s.placeholder(PAC_PLACEHOLDER).default_value(text)
                 })
             },
         };
-        let ca_file = cx.new(|cx| {
+        let ca_file = {
             let shown = current.ca_file.as_ref().map(|p| p.display().to_string());
-            InputState::new(window, cx).default_value(shown.unwrap_or_default())
-        });
+            crate::hidden_tokens::input(window, cx, |s| s.default_value(shown.unwrap_or_default()))
+        };
         let scroll = ScrollHandle::new();
         let keyboard = cx.new(|cx| KeyboardPrefs::new(cx).scrolled_by(scroll.clone()));
         let updates = cx.try_global::<AppState>().map(|s| s.updates.clone());
@@ -773,6 +769,7 @@ impl PreferencesView {
         let id = field.id();
         ui::invalid_input(
             Input::new(self.state(field))
+                .hidden_tokens()
                 .id(id)
                 .w(FORM_INPUT_WIDTH)
                 .bg(ui::field_fill(false, cx)),

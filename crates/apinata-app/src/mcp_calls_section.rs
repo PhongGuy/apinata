@@ -9,6 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::mcp_calls;
 use crate::mcp_list_ui::{cancel_button, empty_line, list_column, pick_row};
 use crate::mcp_model::{McpModel, McpPhase, McpSubject};
@@ -46,7 +47,7 @@ impl EventEmitter<McpCallsEvent> for McpCallsSection {}
 impl McpCallsSection {
     /// An empty section following `model` for Run and Save; `load` fills it.
     pub fn new(model: Entity<McpModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        let title = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Title"));
         // Core trims titles, so a title goes out only once typing is done: on Enter or when
         // the field loses focus, never per keystroke.
         let subs = vec![
@@ -157,6 +158,8 @@ impl McpCallsSection {
                     .gap(SPACE_2)
                     .child(ui::padded_input(
                         Input::new(&self.title)
+                            .hidden_tokens()
+                            .unmarked_badge("mcp-call-title", &self.title, cx)
                             .id("mcp-call-title")
                             .w(style::WIDE_INPUT_WIDTH)
                             .bg(ui::field_fill(false, cx)),

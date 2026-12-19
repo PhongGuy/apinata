@@ -1,6 +1,7 @@
 //! The "Save response as example" dialog and the rules for what can be saved, including the
 //! check that swaps the request's secret values for placeholders before they reach the file.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
@@ -241,8 +242,8 @@ impl SaveExampleForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
-        let description = cx.new(|cx| InputState::new(window, cx));
+        let name = crate::hidden_tokens::input(window, cx, |s| s.default_value(name.to_owned()));
+        let description = crate::hidden_tokens::input(window, cx, |s| s);
         // The Save button's enabled state follows the name, so each keystroke re-renders, and
         // typing in either field updates the kept draft.
         let typed = |this: &mut Self, _, e: &InputEvent, cx: &mut Context<Self>| {
@@ -373,6 +374,8 @@ impl Render for SaveExampleForm {
                 label,
                 ui::padded_input(
                     Input::new(input)
+                        .hidden_tokens()
+                        .unmarked_badge(id, input, cx)
                         .id(id)
                         .w_full()
                         .bg(ui::field_fill(false, cx)),

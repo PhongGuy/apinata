@@ -344,3 +344,9 @@ fn a_socketio_pane_has_no_composer(cx: &mut TestAppContext) {
     assert!(!present(cx, win, "ws-composer"));
     assert!(!present(cx, win, "ws-composer-send"));
 }
+
+#[gpui_kit::test]
+fn the_composer_marks_hidden_characters(cx: &mut TestAppContext) {
+    let (win, _model, _c, _s) = pane(cx);
+    assert_marks_hidden(cx, win, "ws-composer");
+}

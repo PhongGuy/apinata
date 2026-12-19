@@ -16,6 +16,7 @@ use gpui_kit::{
 use crate::body_text::{beautify_json, beautify_xml};
 use crate::command::Edit;
 use crate::editor_keys::EditorKeys;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::request_editor::{KEY_CONTEXT, SendRequest};
 use crate::section::SectionEdit;
 use crate::style::{self, FORM_INPUT_WIDTH, SPACE_1, SPACE_2};
@@ -64,7 +65,7 @@ impl EventEmitter<WsSendRequest> for WsMessagesSection {}
 impl WsMessagesSection {
     /// An empty section; `load` fills it.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        let title = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Title"));
         let type_select = cx.new(|cx| SelectState::new(type_rows("json"), None, window, cx));
         let wrap = crate::settings::wrap_editors(cx);
         let data = cx.new(|cx| {
@@ -503,6 +504,8 @@ impl Render for WsMessagesSection {
                     .gap(SPACE_2)
                     .child(ui::padded_input(
                         Input::new(&self.title)
+                            .hidden_tokens()
+                            .unmarked_badge("ws-message-title", &self.title, cx)
                             .id("ws-message-title")
                             .w(style::WIDE_INPUT_WIDTH)
                             .bg(ui::field_fill(false, cx)),

@@ -12,6 +12,7 @@ use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, 
 use crate::command::Edit;
 use crate::editor_keys::{self, EditorKeys};
 use crate::grpc_messages;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::section::SectionEdit;
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui::{self, SolidRing as _};
@@ -145,7 +146,7 @@ impl GrpcMessagesSection {
     // A blank card whose events look up its current index on each event, never a captured
     // one, since removes above it shift it down.
     fn new_card(&self, window: &mut Window, cx: &mut Context<Self>) -> Card {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        let title = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Title"));
         let wrap = self.wrap;
         let body = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -272,6 +273,8 @@ impl GrpcMessagesSection {
             .gap(SPACE_2)
             .child(ui::padded_input(
                 Input::new(&card.title)
+                    .hidden_tokens()
+                    .unmarked_badge(("grpc-message-title", ix), &card.title, cx)
                     .id(("grpc-message-title", ix))
                     .w(style::WIDE_INPUT_WIDTH)
                     .bg(ui::field_fill(false, cx)),

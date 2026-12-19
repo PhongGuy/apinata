@@ -377,3 +377,12 @@ fn run_reads_cancel_while_a_tool_call_runs(cx: &mut TestAppContext) {
     );
     assert_eq!(run_label(cx, &t).as_deref(), Some("Run"));
 }
+
+#[gpui_kit::test]
+fn the_call_title_marks_hidden_characters(cx: &mut TestAppContext) {
+    let t = setup(cx, true);
+    t.e.update(cx, |e, cx| e.show(Section::Calls, cx));
+    t.e.update(cx, |e, cx| e.select_mcp_call(0, cx));
+    frame(cx, t.s.win);
+    assert_marks_hidden(cx, t.s.win, "mcp-call-title");
+}

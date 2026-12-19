@@ -4,6 +4,7 @@
 //! Every change is a [`GlobalOp`] the workspace applies off the main thread; the dialog only
 //! reads the workspace's published snapshot and its last error.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
@@ -127,7 +128,8 @@ impl GlobalEnvEditor {
             table.set_follow(follow.clone());
             table
         });
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Environment name"));
+        let name_input =
+            crate::hidden_tokens::input(window, cx, |s| s.placeholder("Environment name"));
         let subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx);
@@ -1333,6 +1335,7 @@ impl GlobalEnvEditor {
             )
             .child(ui::invalid_input(
                 Input::new(&self.name_input)
+                    .hidden_tokens()
                     .id("global-env-name-input")
                     .w_full()
                     .bg(ui::field_fill(false, cx)),

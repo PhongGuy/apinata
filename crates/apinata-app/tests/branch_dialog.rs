@@ -1023,3 +1023,12 @@ fn restore_sits_at_the_end_of_the_deleted_notice_line(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn the_new_branch_name_marks_hidden_characters(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    open_dialog(cx, &r);
+    click(cx, &r, "branch-new");
+    assert_marks_hidden(cx, r.win, "branch-new-name");
+}

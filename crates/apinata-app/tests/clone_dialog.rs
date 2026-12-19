@@ -581,3 +581,13 @@ fn enter_while_a_clone_runs_keeps_the_dialog(cx: &mut TestAppContext) {
     assert!(dialog_open(cx, s.win), "the dialog stays open");
     assert_eq!(phase(cx, &view), Phase::Running);
 }
+
+#[gpui_kit::test]
+fn the_url_and_name_mark_hidden_characters(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_col, s) = app(cx, sb.options());
+    open_dialog(cx, &s);
+    for id in ["clone-url", "clone-name"] {
+        assert_marks_hidden(cx, s.win, id);
+    }
+}

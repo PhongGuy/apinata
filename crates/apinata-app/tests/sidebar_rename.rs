@@ -585,3 +585,15 @@ fn the_scratch_row_cannot_be_renamed(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert_eq!(sidebar.read_with(cx, |sb, _| sb.renaming()), None);
 }
+
+#[gpui_kit::test]
+fn the_rename_field_marks_hidden_characters(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    rename(cx, &h, "health.yml");
+    assert_focused_marks_hidden_as(
+        cx,
+        h.win,
+        "sidebar-rename-input",
+        "sidebar-rename-danger-ring",
+    );
+}

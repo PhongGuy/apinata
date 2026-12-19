@@ -2,6 +2,7 @@
 //! sign-on in the browser; a kept session out. The password goes to the server once and is
 //! never stored; the token lands in the keychain.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::sync::Arc;
@@ -98,15 +99,12 @@ pub fn open_for(
 ) -> Entity<JoinView> {
     let notice = expired_account(server, username, cx).then(|| "Your sign-in expired.".to_owned());
     let view = cx.new(|cx| {
-        let server_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("https://team.example.com")
+        let server_input = crate::hidden_tokens::input(window, cx, |s| {
+            s.placeholder("https://team.example.com")
                 .default_value(server.to_owned())
         });
-        let username_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Username")
-                .default_value(username.to_owned())
+        let username_input = crate::hidden_tokens::input(window, cx, |s| {
+            s.placeholder("Username").default_value(username.to_owned())
         });
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let typed = |this: &mut JoinView,
@@ -492,6 +490,8 @@ impl Render for JoinView {
                 label,
                 ui::padded_input(
                     Input::new(input)
+                        .hidden_tokens()
+                        .unmarked_badge(id, input, cx)
                         .id(id)
                         .w_full()
                         .disabled(signing)

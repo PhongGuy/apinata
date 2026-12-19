@@ -243,3 +243,15 @@ fn cancelling_while_signing_in_revokes_the_new_token_and_stores_nothing(cx: &mut
     );
     assert!(!file.exists());
 }
+
+#[gpui_kit::test]
+fn the_server_and_username_mark_hidden_characters_and_the_password_never_does(
+    cx: &mut TestAppContext,
+) {
+    let (_col, s, _secrets) = team_app(cx, |_, _| {});
+    open_join(cx, &s);
+    for id in ["team-join-server", "team-join-username"] {
+        assert_marks_hidden(cx, s.win, id);
+    }
+    assert_masked_shows_no_marks(cx, s.win, "team-join-password");
+}

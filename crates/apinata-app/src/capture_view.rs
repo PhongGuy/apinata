@@ -17,6 +17,7 @@ use apinata_core::capture;
 use crate::capture_model::{
     CaptureModel, CaptureSettings, CaptureState, ImportState, RowKind, recipe_line,
 };
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::runner_view::{option_label, option_row, option_slot};
 use crate::style;
 use crate::ui;
@@ -53,9 +54,8 @@ impl CaptureInputs {
     ) -> Self {
         let s = model.read(cx).settings().clone();
         let mut input = |text: &str, hint: &str| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(hint.to_owned())
+            crate::hidden_tokens::input(window, cx, |s| {
+                s.placeholder(hint.to_owned())
                     .default_value(text.to_owned())
             })
         };
@@ -283,6 +283,8 @@ impl Render for CaptureView {
         let input = |state: &Entity<InputState>, id: &'static str, locked: bool| {
             ui::padded_input(
                 Input::new(state)
+                    .hidden_tokens()
+                    .unmarked_badge(id, state, cx)
                     .id(id)
                     .w(style::FORM_INPUT_WIDTH)
                     .disabled(locked)

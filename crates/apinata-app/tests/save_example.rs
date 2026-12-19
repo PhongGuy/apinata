@@ -1099,3 +1099,22 @@ fn a_failed_example_write_keeps_the_draft(cx: &mut TestAppContext) {
         ("Kept".to_owned(), "Why it matters".to_owned())
     );
 }
+
+#[gpui_kit::test]
+fn the_name_and_description_mark_hidden_characters(cx: &mut TestAppContext) {
+    support::init(cx);
+    let (win, _form) = cx
+        .update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| {
+                    SaveExampleForm::new("example (1)", SecretCheck::Found(Vec::new()), w, cx)
+                })
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    frame(cx, win);
+    for id in ["save-example-name", "save-example-description"] {
+        assert_marks_hidden(cx, win, id);
+    }
+}

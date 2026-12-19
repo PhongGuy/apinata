@@ -1,6 +1,7 @@
 //! The clone dialog: a URL, a parent folder and a folder name in; a cloned collection out.
 //! The form rules live in `clone_form`, the git work in `clone_job`.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
@@ -81,9 +82,10 @@ pub fn open(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) ->
     let home = dirs::home_dir();
     let parent = clone_form::default_parent(saved.as_deref(), home.as_deref());
     let view = cx.new(|cx| {
-        let url =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://host/owner/repo.git"));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+        let url = crate::hidden_tokens::input(window, cx, |s| {
+            s.placeholder("https://host/owner/repo.git")
+        });
+        let name = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Folder name"));
         let typed = |this: &mut CloneView,
                      _: &Entity<InputState>,
                      e: &InputEvent,
@@ -535,6 +537,8 @@ impl CloneView {
                 label,
                 ui::padded_input(
                     Input::new(input)
+                        .hidden_tokens()
+                        .unmarked_badge(id, input, cx)
                         .id(id)
                         .w_full()
                         .bg(ui::field_fill(false, cx)),

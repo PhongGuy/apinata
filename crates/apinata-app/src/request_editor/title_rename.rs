@@ -1,6 +1,7 @@
 //! Renaming the request from the breadcrumb: a double-click, Enter or the sidebar's rename key
 //! on the focused name swaps the name for a field; the rename itself goes through the sidebar's.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use std::path::Path;
 
@@ -55,7 +56,7 @@ impl RequestEditor {
             return;
         };
         let old = view.name.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(old.clone()));
+        let input = crate::hidden_tokens::input(window, cx, |s| s.default_value(old.clone()));
         input.update(cx, |i, cx| {
             i.focus(window, cx);
             i.select_all(window, cx);
@@ -165,7 +166,10 @@ impl RequestEditor {
         let crumb = div().id("breadcrumb-file").test_support().flex_none();
         if let (Some(error), Some(r)) = (editing, &self.title_rename) {
             let field = ui::invalid_input(
-                Input::new(&r.input).xsmall().bg(ui::field_fill(false, cx)),
+                Input::new(&r.input)
+                    .hidden_tokens()
+                    .xsmall()
+                    .bg(ui::field_fill(false, cx)),
                 div(),
                 &r.input,
                 error.is_some(),

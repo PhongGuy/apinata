@@ -352,3 +352,25 @@ fn the_headline_says_whether_the_limits_held(cx: &mut TestAppContext) {
     let failed = element_text(cx, &s, "load-headline");
     assert!(failed.ends_with(" \u{b7} limits failed: rps"), "{failed}");
 }
+
+#[gpui_kit::test]
+fn the_load_inputs_mark_hidden_characters(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    load_tab(cx, &s);
+    for id in [
+        "load-users",
+        "load-duration",
+        "load-ramp",
+        "load-delay",
+        "load-hosts",
+        "load-max-p95",
+        "load-max-p99",
+        "load-max-avg",
+        "load-max-error-rate",
+        "load-min-rps",
+    ] {
+        assert_marks_hidden(cx, s.win, id);
+    }
+}

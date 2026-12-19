@@ -2,6 +2,7 @@
 //! collection is created in. A fetched body goes through the same parse and write path as a
 //! chosen file, so both write identical collections.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::theme::SelectedStyle;
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
@@ -232,7 +233,7 @@ pub fn open(
     let parent = crate::clone_form::default_parent(saved.as_deref(), home.as_deref());
     let default_parent = home.map(|h| h.join(crate::clone_form::DEFAULT_PARENT_DIR));
     let view = cx.new(|cx| {
-        let link = cx.new(|cx| InputState::new(window, cx).placeholder(LINK_PLACEHOLDER));
+        let link = crate::hidden_tokens::input(window, cx, |s| s.placeholder(LINK_PLACEHOLDER));
         ImportLinkDialog {
             shell,
             link,
@@ -1579,6 +1580,8 @@ impl Render for ImportLinkDialog {
             });
         let input = ui::padded_input(
             Input::new(&self.link)
+                .hidden_tokens()
+                .unmarked_badge("import-link", &self.link, cx)
                 .id("import-link")
                 .w_full()
                 .bg(ui::field_fill(false, cx)),

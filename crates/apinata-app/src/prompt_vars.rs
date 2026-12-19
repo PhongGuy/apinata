@@ -1,6 +1,7 @@
 //! The "Input required" dialog that asks for a request's `{{?label}}` prompt variables, and
 //! the per-collection memory of answers given this app session.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::SolidRing as _;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -60,7 +61,7 @@ impl PromptForm {
             .iter()
             .map(|label| {
                 let value = memory.get(label).unwrap_or_default();
-                cx.new(|cx| InputState::new(window, cx).default_value(value))
+                crate::hidden_tokens::input(window, cx, |s| s.default_value(value))
             })
             .collect();
         if let Some(first) = inputs.first() {
@@ -95,12 +96,15 @@ impl Render for PromptForm {
                 .zip(&self.inputs)
                 .enumerate()
                 .map(|(i, (label, input))| {
+                    let id = gpui_kit::SharedString::from(format!("prompt-var-{i}"));
                     ui::form_row(
                         format!("prompt-var-{i}-row"),
                         label.clone(),
                         ui::padded_input(
                             Input::new(input)
-                                .id(format!("prompt-var-{i}"))
+                                .hidden_tokens()
+                                .unmarked_badge(id.clone(), input, cx)
+                                .id(id)
                                 .w_full()
                                 .bg(ui::field_fill(false, cx)),
                             input,
