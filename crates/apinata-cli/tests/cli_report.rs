@@ -280,3 +280,70 @@ async fn path_params_dropping_url_credentials_warn_without_showing_them() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_character_is_warned_about_and_the_run_still_passes() {
+    let s = MockServer::start().await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let env = "name: dev\nvariables:\n  - name: key\n    secret: true\n";
+    let file = get(
+        "Hidden",
+        1,
+        &format!("{}/ok?q=a\u{202e}b", s.uri()),
+        &check("res.status", "eq", "200"),
+    )
+    .replacen(
+        "runtime:",
+        "  headers:\n    - name: X-Key\n      value: \"{{key}}\"\nruntime:",
+        1,
+    );
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", env),
+        ("hidden.yml", &file),
+    ]);
+    for format in ["text", "json"] {
+        let out = apinata()
+            .arg("run")
+            .arg(dir.path())
+            .args(["--env", "dev", "--env-var", "key=SUPER\u{200b}SECRET"])
+            .args(["--format", format])
+            .output()
+            .expect("runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+        assert!(
+            stdout.contains("hidden character U+202E in the URL"),
+            "{stdout}"
+        );
+        let header = match format {
+            "text" => {
+                "   ! hidden character U+200B in the value of header \"X-Key\", from variable \"key\""
+            }
+            _ => {
+                "hidden character U+200B in the value of header \\\"X-Key\\\", from variable \\\"key\\\""
+            }
+        };
+        assert!(stdout.contains(header), "{stdout}");
+        for text in [&stdout, &stderr] {
+            assert!(
+                !text.contains("SUPER") && !text.contains("SECRET"),
+                "{text}"
+            );
+        }
+    }
+    // Both runs sent the header and the query as written.
+    let sent = s.received_requests().await.expect("recorded");
+    assert_eq!(sent.len(), 2);
+    for r in &sent {
+        assert_eq!(
+            r.headers["x-key"].as_bytes(),
+            "SUPER\u{200b}SECRET".as_bytes()
+        );
+        assert_eq!(r.url.query(), Some("q=a%E2%80%AEb"));
+    }
+}

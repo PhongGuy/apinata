@@ -308,6 +308,9 @@ async fn the_send_request_description_covers_the_memory_jar_and_dropped_credenti
          has path params.",
         "A script's `skipRequest`, `stopExecution` or `setNextRequest` call steers a run only: \
          this send ignores it and `warnings` says so.",
+        "`warnings` names a hidden or direction-changing character in the resolved URL or a \
+         header by its place, its code point and the variable it came from; the request is sent \
+         as written.",
     ] {
         assert!(description.contains(phrase), "{phrase}: {description}");
     }
@@ -349,4 +352,50 @@ async fn a_rest_response_with_errors_has_no_graphql_warning() {
         !result["warnings"].to_string().contains("GraphQL"),
         "{result}"
     );
+}
+
+#[tokio::test]
+async fn a_hidden_character_is_reported_in_warnings_and_sent_as_written() {
+    let mock = mock(ResponseTemplate::new(200)).await;
+    let extra = "  headers:\n    - name: X-Token\n      value: \"{{token}}\"\n";
+    let server = start(&get(&format!("{}/a\u{202e}b", mock.uri()), extra)).await;
+    server.set_secret("dev", "token", "hid-\u{200b}Den-4471");
+    let whole = server
+        .call(
+            "send_request",
+            json!({"path": "r.yml", "environment": "dev"}),
+        )
+        .await;
+    let result = whole.structured_content.clone().unwrap_or_default();
+    assert_eq!(result["status"], 200, "{result}");
+    assert_eq!(
+        result["warnings"],
+        json!([
+            "hidden character U+202E in the URL",
+            "hidden character U+200B in the value of header \"X-Token\", from variable \"token\"",
+        ]),
+        "{result}"
+    );
+    let shown = serde_json::to_string(&whole).expect("serialises");
+    for part in ["hid-", "Den-4471"] {
+        assert!(!shown.contains(part), "{shown}");
+    }
+    let received = mock.received_requests().await.expect("recorded");
+    assert_eq!(received[0].url.path(), "/a%E2%80%AEb");
+    assert_eq!(
+        received[0].headers["x-token"].as_bytes(),
+        "hid-\u{200b}Den-4471".as_bytes()
+    );
+}
+
+#[tokio::test]
+async fn ordinary_international_text_sends_without_a_hidden_character_warning() {
+    let mock = mock(ResponseTemplate::new(200)).await;
+    // Persian with its zero-width non-joiner, and an emoji with a variation selector.
+    let text = "\u{0645}\u{06cc}\u{200c}\u{062e}\u{0648}\u{0627}\u{0647}\u{0645} \u{2764}\u{fe0f}";
+    let extra = format!("  headers:\n    - name: X-Text\n      value: \"{text}\"\n");
+    let server = start(&get(&format!("{}/p?q={text}", mock.uri()), &extra)).await;
+    let result = server.ok("send_request", json!({"path": "r.yml"})).await;
+    assert_eq!(result["status"], 200, "{result}");
+    assert_eq!(result["warnings"], json!([]), "{result}");
 }
