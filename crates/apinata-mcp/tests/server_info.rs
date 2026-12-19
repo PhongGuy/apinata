@@ -12,4 +12,8 @@ async fn initialize_reports_apinata_and_its_version_with_instructions() {
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     let instructions = instructions.expect("instructions");
     assert!(instructions.contains("list_items"), "{instructions}");
+    assert!(
+        instructions.contains("any other text 2 MiB, and one call 8 MiB"),
+        "{instructions}"
+    );
 }

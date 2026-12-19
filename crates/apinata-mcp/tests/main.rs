@@ -23,6 +23,7 @@ mod ntlm_support;
 mod add_example;
 mod argument_errors;
 mod argument_limits;
+mod argument_text_limits;
 mod asap_auth;
 mod assertion_checks;
 mod bodies;
