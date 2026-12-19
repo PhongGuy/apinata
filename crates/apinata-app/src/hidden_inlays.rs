@@ -15,7 +15,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{Rope, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Result, SharedString, Subscription, Task,
+    AnyElement, App, Context, Div, Entity, Hsla, Result, SharedString, Subscription, Task,
     TestSupportExt as _, WeakEntity, Window, div,
 };
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Position};
@@ -159,6 +159,8 @@ pub struct HiddenScan {
     editor: Entity<EditorState>,
     found: Found,
     frames: RangeDecorationCollection,
+    // The colour the frames were last drawn in.
+    tone: Option<Hsla>,
 }
 
 struct Hints {
@@ -218,6 +220,7 @@ pub fn install(editor: &Entity<EditorState>, cx: &mut App) -> Entity<HiddenScan>
         editor: editor.clone(),
         found: Found::default(),
         frames,
+        tone: None,
     });
     let provider = Rc::new(Hints {
         scan: scan.downgrade(),
@@ -277,7 +280,7 @@ impl HiddenScan {
     // edge is past the hint, so the label reads as part of the mark, like a token in a cell.
     // A cluster without a hint, on a long line, gets the outline alone: around a character
     // of no width that is a thin bar.
-    fn frame(&self, found: &Found, cx: &mut App) {
+    fn frame(&mut self, found: &Found, cx: &mut App) {
         let danger = cx.theme().danger;
         let over = |range: Range<usize>, style, colour| {
             RangeDecoration::new(range)
@@ -293,7 +296,14 @@ impl HiddenScan {
         });
         let bars =
             (found.bars.iter()).map(|bar| over(bar.clone(), RangeDecorationStyle::Frame, danger));
-        self.frames.set(marks.chain(bars).collect(), cx);
+        let frames: Vec<_> = marks.chain(bars).collect();
+        // Setting redraws the editor, so a fetch that finds what is drawn sets nothing.
+        let drawn = self.frames.get_ranges(cx);
+        if self.tone == Some(danger) && drawn.iter().eq(frames.iter().map(|f| f.range())) {
+            return;
+        }
+        self.tone = Some(danger);
+        self.frames.set(frames, cx);
     }
 
     /// The note's words, or `None` while the editor holds no hidden character.
@@ -373,8 +383,9 @@ pub fn hidden_overlay(
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().popover)
-        // A press on the pill must not place the editor's caret under it.
-        .occlude();
+        // A press on the pill must not place the editor's caret under it; the wheel still
+        // scrolls the text out from under it.
+        .block_mouse_except_scroll();
     let pill = note(pill, id.into(), scan, cx)?;
     // The wrapper takes no pointer: it holds the pill a gap in from the scrollbars, and its
     // width lets a long note wrap in a narrow editor.

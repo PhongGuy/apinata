@@ -411,6 +411,52 @@ fn a_click_on_the_note_does_not_reach_the_editor(cx: &mut TestAppContext) {
     assert_eq!(selection(cx, &o), 0..1);
 }
 
+#[gpui_kit::test]
+fn the_wheel_over_the_note_still_scrolls_the_editor(cx: &mut TestAppContext) {
+    let text = format!("a\u{202e}b\n{}", "line\n".repeat(500));
+    let o = opened(cx, &text, false);
+    let top = |cx: &mut TestAppContext| {
+        (o.editor).read_with(cx, |s, _| s.visible_row_range().map(|rows| rows.start))
+    };
+    assert_eq!(top(cx), Some(0));
+    cx.update_window(o.win, |_, w, cx| {
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.)));
+        w.scroll("note", down, cx)
+    })
+    .unwrap();
+    frame(cx, o.win);
+    assert!(top(cx).is_some_and(|row| row > 0), "{:?}", top(cx));
+}
+
+// A hint fetch that finds what is already drawn must not redraw the editor.
+#[gpui_kit::test]
+fn a_fetch_that_changes_no_frame_does_not_redraw_the_editor(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for text in ["abc", RLO] {
+        let o = opened(cx, text, false);
+        let end = text.len();
+        o.editor
+            .update(cx, |s, cx| s.set_selected_range(end..end, cx));
+        cx.update_window(o.win, |_, w, cx| w.press("x", cx))
+            .unwrap();
+        hinted(cx, o.win);
+        // Typing and deleting leaves the same text, so the next fetch finds the same marks.
+        cx.update_window(o.win, |_, w, cx| w.press("y", cx))
+            .unwrap();
+        cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
+            .unwrap();
+        frame(cx, o.win);
+        let before = framed(cx, &o);
+        let redraws = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&redraws);
+        let _sub = cx.update(|cx| cx.observe(&o.editor, move |_, _| seen.set(seen.get() + 1)));
+        hinted(cx, o.win);
+        assert_eq!(framed(cx, &o), before);
+        assert_eq!(redraws.get(), 0, "for {text:?}");
+    }
+}
+
 // Where the kit will put each hint the scan asks for: its line and column, resolved as the
 // kit resolves them, must land on the byte just past the character.
 #[test]
