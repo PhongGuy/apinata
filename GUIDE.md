@@ -2004,7 +2004,8 @@ between the pictures of an emoji, or after a letter of a script that joins or
 stacks its letters, such as Arabic, Persian, Devanagari, Bengali or Sinhala.
 After any other letter (Latin, Greek, Cyrillic, Hebrew, Chinese, Japanese or
 Korean) it is marked, and so is a second joiner in a row. A Hangul filler is
-marked unless it completes a syllable written in separate jamo. An
+marked unless it completes a syllable written in separate jamo; where a
+replacement character is drawn in place of a mark, every filler is replaced. An
 editor names at most 256 characters, direction-changing ones first. On a line of
 2048 bytes or more a character gets a thin red bar and no name, and the text
 after a direction-changing one may then show out of order. The note still counts

@@ -449,6 +449,16 @@ fn a_joiner_cut_to_a_row_start_is_judged_by_the_row_above() {
     // A letter of a script that never joins lends nothing over the cut either.
     let rows = chunk_lines("\u{e9}\u{200d}b", 4);
     assert_eq!(rows.shown_row(1).text().as_ref(), "\u{fffd}b");
+    // A joiner that ends a row is judged with the picture that starts the next one.
+    let rows = chunk_lines("ab\u{1f468}\u{200d}\u{1f469}", 9);
+    assert_eq!(rows.rows[0].as_ref(), "ab\u{1f468}\u{200d}");
+    assert_eq!(rows.shown_row(0).text(), &rows.rows[0]);
+    assert_eq!(rows.shown_row(1).text(), &rows.rows[1]);
+    // With a letter or a new line after it, it joins nothing.
+    for text in ["ab\u{1f468}\u{200d}xyz", "ab\u{1f468}\u{200d}\n\u{1f469}"] {
+        let rows = chunk_lines(text, 9);
+        assert_eq!(rows.shown_row(0).text().as_ref(), "ab\u{1f468}\u{fffd}");
+    }
     // A new line starts afresh, whatever the line above ended with.
     let rows = chunk_lines("\u{645}\n\u{200c}x", 1_000);
     assert_eq!(rows.shown_row(1).text().as_ref(), "\u{fffd}x");

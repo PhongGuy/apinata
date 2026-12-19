@@ -141,7 +141,9 @@ fn may_hold_hidden(text: &str) -> bool {
 
 /// Whether `text` holds any character [`display_safe`] could replace.
 fn may_need_marks(text: &str) -> bool {
-    text.contains('\r') || may_hold_hidden(text)
+    // A carriage return is only marked when no line feed follows it.
+    let lone_return = || (text.split('\r').skip(1)).any(|rest| !rest.starts_with('\n'));
+    may_hold_hidden(text) || lone_return()
 }
 
 fn is_joiner(c: char) -> bool {
@@ -589,6 +591,8 @@ mod tests {
         ("\u{115f}\u{1160}", &[(0, '\u{115f}'), (3, '\u{1160}')]),
         ("\u{1160}\u{11a8}", &[(0, '\u{1160}')]),
         ("\u{1160}", &[(0, '\u{1160}')]),
+        // A lead filler before a lead jamo fills nothing, though the syllable is real.
+        ("\u{115f}\u{1100}\u{1161}", &[(0, '\u{115f}')]),
     ];
 
     /// Text whose joiners and fillers do their job, so nothing in it is marked.
@@ -603,6 +607,8 @@ mod tests {
         // Jamo fillers inside a syllable of conjoining jamo.
         "\u{1100}\u{1160}",
         "\u{115f}\u{1160}\u{11a8}",
+        "\u{1100}\u{1161}\u{1160}",
+        "\u{ac00}\u{1160}",
         // Two pictographs joined into a pair no vendor draws as one.
         "\u{1f468}\u{200d}\u{1f9a4}",
     ];
@@ -707,7 +713,15 @@ mod tests {
             "plain \u{e9}\u{4e2d}\u{1f600}\ttext\n"
         ));
         assert!(!super::may_need_marks(&"a".repeat(1 << 20)));
-        for held in ["a\u{200d}", "\u{202e}", "a\rb", "\u{fe0f}", "\u{e0041}"] {
+        assert!(!super::may_need_marks("a\r\nb\r\n"));
+        for held in [
+            "a\u{200d}",
+            "\u{202e}",
+            "a\rb",
+            "a\r\n\r",
+            "\u{fe0f}",
+            "\u{e0041}",
+        ] {
             assert!(super::may_need_marks(held), "{held:?}");
         }
     }

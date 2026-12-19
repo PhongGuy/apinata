@@ -898,7 +898,7 @@ pub fn chunk_lines(text: &str, width: usize) -> Chunked {
 
 impl Chunked {
     /// Row `ix` as it is drawn, hidden characters marked. A joiner or variation selector that
-    /// a cut parted from its letter is judged with the end of the row above.
+    /// a cut parted from its letter or its picture is judged with the row on the other side.
     pub fn shown_row(&self, ix: usize) -> crate::ui::MarkedText {
         let row = &self.rows[ix];
         let rides = |c: char| {
@@ -918,10 +918,15 @@ impl Chunked {
             let from = (above.char_indices().rev().take(LEAD_CHARS).last()).map_or(0, |(at, _)| at);
             &above[from..]
         });
-        match lead {
-            Some(lead) => crate::ui::MarkedText::after(lead, row),
-            None => crate::ui::MarkedText::new(row.clone()),
+        // A joiner that ends the row may join a picture the cut moved to the next row.
+        let trail = (row.ends_with('\u{200d}') && self.line_nos.get(ix + 1) == Some(&0))
+            .then(|| self.rows[ix + 1].chars().next())
+            .flatten();
+        if lead.is_none() && trail.is_none() {
+            return crate::ui::MarkedText::new(row.clone());
         }
+        let trail = trail.map(String::from).unwrap_or_default();
+        crate::ui::MarkedText::between(lead.unwrap_or_default(), row, &trail)
     }
 
     /// The number of rows.
