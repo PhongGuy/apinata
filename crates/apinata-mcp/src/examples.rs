@@ -111,12 +111,15 @@ fn new_name(c: &Collection, path: &ItemPath, name: &str) -> Result<String, Strin
 const BLANK_NAME: &str = "the example name must not be blank";
 /// How `add_example` ends a refusal of its own arguments.
 const UNWRITTEN: &str = "nothing was written";
+/// How a failed save ends: the file is replaced by a rename, the save's last step, so an I/O
+/// error leaves its bytes as they were.
+const UNCHANGED: &str = "the request file was not changed";
 
 /// `add_example`'s arguments.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AddExampleArgs {
-    /// Collection-relative path of the request, such as `users/get.yml`.
+    /// Collection-relative path of the request, such as `users/get.yml`; 4096 bytes at most.
     pub path: String,
     /// The example's name, 256 bytes at most; it must not be blank or taken by another
     /// example of the request.
@@ -131,7 +134,8 @@ pub(crate) struct AddExampleArgs {
     pub headers: Option<Vec<ExampleHeader>>,
     /// The body as text, under 2 MiB, saved as written; absent means no body.
     pub body: Option<String>,
-    /// The environment whose secret values are looked for; the server's default when absent.
+    /// The environment whose secret values are looked for, its name 256 bytes at most; the
+    /// server's default when absent.
     pub environment: Option<String>,
 }
 
@@ -175,10 +179,28 @@ pub(crate) const AUTHORED_NAME_LIMIT: usize = 256;
 /// The longest `description` it takes, in bytes: with the body limit a whole call stays well
 /// under the transport's line limit.
 pub(crate) const AUTHORED_DESCRIPTION_LIMIT: usize = 16 * 1024;
+/// The longest `path` it takes, in bytes: no file system path is longer.
+pub(crate) const AUTHORED_PATH_LIMIT: usize = 4096;
+/// The longest `environment` name it takes, in bytes, as for the example's own name.
+pub(crate) const AUTHORED_ENVIRONMENT_LIMIT: usize = 256;
 
-/// Refuse a body at or over `AUTHORED_BODY_LIMIT` and a name or description over its limit,
-/// naming the size and never the text.
+/// Refuse a body at or over `AUTHORED_BODY_LIMIT` and a path, environment name, name or
+/// description over its limit, naming the size and never the text.
 pub(crate) fn check_sizes(args: &AddExampleArgs) -> Result<(), String> {
+    let path = args.path.len();
+    if path > AUTHORED_PATH_LIMIT {
+        return Err(format!(
+            "the path is {path} bytes; add_example takes a path of at most 4096 bytes; nothing \
+             was written"
+        ));
+    }
+    let environment = args.environment.as_deref().map_or(0, str::len);
+    if environment > AUTHORED_ENVIRONMENT_LIMIT {
+        return Err(format!(
+            "the environment is {environment} bytes; add_example takes an environment name of \
+             at most 256 bytes; nothing was written"
+        ));
+    }
     if let Some(n) = args.body.as_deref().map(str::len)
         && n >= AUTHORED_BODY_LIMIT
     {
@@ -270,7 +292,11 @@ pub(crate) fn add(
     let name = new_name(c, &path, &name).map_err(|e| format!("{e}; {UNWRITTEN}"))?;
     let index = c
         .add_example(&path, &name, &description, &example)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            TreeError::Io { .. } => format!("{e}; {UNCHANGED}"),
+            // Anything else was refused before the save reached the file.
+            other => format!("{other}; {UNWRITTEN}"),
+        })?;
     Ok(AddedExample {
         path: args.path,
         name,

@@ -2619,10 +2619,12 @@ impl ApinataServer {
                        (the server's default when absent) is replaced by its placeholder and \
                        cookies and credential headers are masked, so the mock serves the \
                        masked text; `masked` names the headers that changed. At most 100 \
-                       headers, a body under 2 MiB, a `name` of at most 256 bytes and a \
-                       `description` of at most 16 KiB. Errors, writing nothing, when `name` \
-                       is blank or taken, a value is invalid or over its limit, or the secret \
-                       values cannot be checked.",
+                       headers, a body under 2 MiB, a `name` of at most 256 bytes, a \
+                       `description` of at most 16 KiB, a `path` of at most 4096 bytes and an \
+                       `environment` name of at most 256 bytes. Errors, writing nothing, when \
+                       `name` is blank or taken, a value is invalid or over its limit, or the \
+                       secret values cannot be checked. A save that fails says that the \
+                       request file was not changed.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_example(
