@@ -308,9 +308,10 @@ async fn the_send_request_description_covers_the_memory_jar_and_dropped_credenti
          has path params.",
         "A script's `skipRequest`, `stopExecution` or `setNextRequest` call steers a run only: \
          this send ignores it and `warnings` says so.",
-        "`warnings` names a hidden or direction-changing character in the resolved URL or a \
-         header by its place, its code point and the variable it came from; the request is sent \
-         as written.",
+        "`warnings` names a hidden or direction-changing character in the resolved URL, a \
+         header, a basic auth or query API key input, a form field or (direction-changing ones \
+         only) a text body by its place, its code point and the variable it came from; the \
+         request is sent as written.",
     ] {
         assert!(description.contains(phrase), "{phrase}: {description}");
     }
