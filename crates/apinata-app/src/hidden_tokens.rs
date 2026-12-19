@@ -16,6 +16,16 @@ use gpui_kit::{App, Entity, SharedString, Subscription};
 /// the cap bounds the work a pasted wall of hidden characters costs on each keystroke.
 pub const MAX_TOKENS: usize = 64;
 
+/// The most tokens a value of `len` bytes carries: [`MAX_TOKENS`] while it is short, fewer
+/// as it grows, and never none.
+pub fn token_cap(len: usize) -> usize {
+    (TOKEN_BYTES / len.max(1)).clamp(1, MAX_TOKENS)
+}
+
+// The input checks each token with a pass over the whole value, so the work of one marking
+// grows with tokens times bytes; this bounds that product to keep a keystroke quick.
+const TOKEN_BYTES: usize = 100_000;
+
 /// The most code points one token's label spells out.
 const MAX_NAMES: usize = 8;
 
@@ -38,17 +48,15 @@ pub fn set_tokens_calls() -> usize {
 pub fn mark(state: &Entity<InputState>, cx: &mut App) -> bool {
     state.update(cx, |input, cx| {
         let text = input.value();
-        // An ordinary field has nothing to mark and nothing to clear, so it is not touched.
-        if clusters(&text).next().is_none() && input.tokens().is_empty() {
-            return true;
-        }
         // Clusters holding a direction control are taken first, so no number of harmless
-        // marks before one can push it past the cap. Only a token the kit took counts.
+        // marks before one can push it past the cap, and a long value's few tokens go to
+        // them. Only a token the kit took counts.
         let mut content = InputContent::new(text.clone());
+        let cap = token_cap(text.len());
         let mut taken = 0;
         for direction in [true, false] {
             for (cluster, _) in clusters(&text).filter(|&(_, bidi)| bidi == direction) {
-                if taken == MAX_TOKENS {
+                if taken == cap {
                     break;
                 }
                 let held = &text[cluster.clone()];
@@ -58,6 +66,10 @@ pub fn mark(state: &Entity<InputState>, cx: &mut App) -> bool {
                     taken += 1;
                 }
             }
+        }
+        // An ordinary field has nothing to mark and nothing to clear, so it is not touched.
+        if taken == 0 && input.tokens().is_empty() {
+            return true;
         }
         SET_TOKENS_CALLS.set(SET_TOKENS_CALLS.get() + 1);
         input.set_tokens(content, cx).is_ok()

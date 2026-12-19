@@ -451,6 +451,64 @@ fn an_input_carries_no_more_tokens_than_the_cap(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_short_value_at_the_cap_keeps_every_token(cx: &mut TestAppContext) {
+    let seed: &'static str = format!("{}{}", "x".repeat(1000), "a\u{200d}".repeat(80)).leak();
+    let (_win, state) = host(cx, seed);
+    assert_eq!(tokens(cx, &state).len(), hidden_tokens::MAX_TOKENS);
+}
+
+#[test]
+fn the_token_cap_shrinks_as_the_value_grows_and_never_reaches_none() {
+    assert_eq!(hidden_tokens::token_cap(0), hidden_tokens::MAX_TOKENS);
+    assert_eq!(hidden_tokens::token_cap(1320), hidden_tokens::MAX_TOKENS);
+    let caps = [10_000, 100_000, 10_000_000].map(hidden_tokens::token_cap);
+    assert!(
+        caps[0] < hidden_tokens::MAX_TOKENS && caps[0] > caps[1],
+        "{caps:?}"
+    );
+    assert!(caps[1] >= caps[2] && caps[2] == 1, "{caps:?}");
+}
+
+// 100 KB of plain text, then 80 joiners after letters and one override at the very end.
+fn long_value_with_a_late_override() -> &'static str {
+    format!("{}{}{RLO}", "x".repeat(100_000), "a\u{200d}".repeat(80)).leak()
+}
+
+#[gpui_kit::test]
+fn a_long_value_carries_fewer_tokens_and_still_marks_a_late_override(cx: &mut TestAppContext) {
+    let seed = long_value_with_a_late_override();
+    let cap = hidden_tokens::token_cap(seed.len());
+    assert!(cap < 8, "{cap}");
+    let (_win, state) = host(cx, seed);
+    let tokens = tokens(cx, &state);
+    assert_eq!(tokens.len(), cap);
+    assert_eq!(
+        tokens.last(),
+        Some(&(100_320..100_323, "U+202E".to_owned()))
+    );
+    assert_eq!(value(cx, &state), seed);
+}
+
+#[gpui_kit::test]
+fn marking_a_long_value_at_its_cap_stays_quick(cx: &mut TestAppContext) {
+    let (_win, state) = host(cx, long_value_with_a_late_override());
+    // The fastest of a few runs, so a busy machine cannot fail it; unscaled, one run is
+    // several times the bound.
+    let fastest = (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            cx.update(|cx| hidden_tokens::mark(&state, cx));
+            start.elapsed()
+        })
+        .min()
+        .unwrap();
+    assert!(
+        fastest < std::time::Duration::from_millis(200),
+        "{fastest:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn the_inputs_own_undo_and_redo_keep_the_text_and_its_tokens(cx: &mut TestAppContext) {
     let (win, state) = host(cx, "ab");
     for text in ["\u{202e}", "cd"] {
