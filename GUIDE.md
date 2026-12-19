@@ -2003,7 +2003,13 @@ pointing at it shows all of it. A read-only view (generated
 code, a file that could not be loaded, an MCP result) shows it as a line of its
 own only when there is something to count. The marks
 are only drawn: the text, a copy, undo and the saved file keep the exact
-characters. A joiner inside an emoji or a script's spelling is left alone. An
+characters. A zero-width joiner or non-joiner is left alone where it does a job:
+between the pictures of an emoji, or after a letter of a script that joins or
+stacks its letters, such as Arabic, Persian, Devanagari, Bengali or Sinhala.
+After any other letter (Latin, Greek, Cyrillic, Hebrew, Chinese, Japanese or
+Korean) it is marked, and so is a second joiner in a row. A Hangul filler is
+marked unless it completes a syllable written in separate jamo; where a
+replacement character is drawn in place of a mark, every filler is replaced. An
 editor names at most 256 characters, direction-changing ones first. On a line of
 2048 bytes or more a character gets a thin red bar and no name, and the text
 after a direction-changing one may then show out of order. The note still counts
@@ -2023,8 +2029,8 @@ lists at most 8 places, each once, and then one line such as `hidden characters 
 short in its warning. It is the same line in the
 app's response pane, in `apinata run` output and reports, and in the MCP server's
 `send_request` warnings. The request is still sent exactly as written and the
-exit code does not change. Bodies are not checked, and a joiner inside an emoji
-or a script's spelling is not reported.
+exit code does not change. Bodies are not checked, and a joiner or filler that
+does its job, as described above, is not reported.
 
 WebSocket, Socket.IO, gRPC and MCP requests get the same check, and the other
 send-time warnings of an HTTP send, when they connect or call. The app lists them
