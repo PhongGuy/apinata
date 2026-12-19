@@ -482,10 +482,11 @@ fn the_token_fetch_and_connect_fit_a_small_stack() {
         ])
         .output()
         .expect("child");
+    // The count is checked too, so a renamed child cannot pass by matching no test.
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
