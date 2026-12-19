@@ -628,10 +628,15 @@ impl GraphqlSection {
         note: Option<impl IntoElement>,
         cx: &App,
     ) -> Div {
+        // The floor is the note's height, so the head stays as tall when the note joins it.
         let head = h_flex()
+            .min_h(crate::hidden_inlays::NOTE_HEIGHT)
             .gap_2()
             .child(label)
-            .children(editor_keys::mode_label(mode_id, keys, cx));
+            .children(editor_keys::mode_label(mode_id, keys, cx))
+            .child(crate::hidden_inlays::chip_slot(
+                hidden.chip(format!("{id}-hidden"), cx),
+            ));
         v_flex().flex_1().gap_1().child(head).child(
             v_flex()
                 .w_full()
@@ -654,7 +659,6 @@ impl GraphqlSection {
                             .size_full(),
                         ),
                 )
-                .children(hidden.note(format!("{id}-hidden"), cx))
                 .children(note),
         )
     }

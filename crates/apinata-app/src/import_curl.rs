@@ -73,7 +73,7 @@ impl Render for ImportCurlForm {
                         &self.editor,
                     )),
             )
-            .children(self.hidden.note("import-curl-hidden", cx))
+            .child(self.hidden.reserved("import-curl-hidden", cx))
             .children(editor_keys::mode_label(
                 "import-curl-vim-mode",
                 &self.keys,

@@ -234,7 +234,7 @@ impl Render for SioSettingsSection {
                 cx,
             ))
             .child(editor)
-            .children(self.auth_hidden.note("sio-connect-auth-hidden", cx));
+            .child(self.auth_hidden.reserved("sio-connect-auth-hidden", cx));
         v_flex()
             .gap(SPACE_2)
             .child(

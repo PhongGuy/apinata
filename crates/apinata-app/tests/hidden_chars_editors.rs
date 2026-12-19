@@ -1,10 +1,13 @@
 //! Hidden and direction-changing characters in a code editor: each gets a hint named by its
-//! code point, the note under the editor counts them, and "Show next" steps through them.
+//! code point inside a frame, the note in the row kept under the editor counts them, and
+//! "Show next" steps through them.
 
 use crate::support;
 use crate::support::Opened as _;
 
-use apinata_app::hidden_inlays::{self, HiddenScan, LONG_LINE, MAX_INLAYS, hidden_note};
+use apinata_app::hidden_inlays::{
+    self, HiddenScan, LONG_LINE, MAX_INLAYS, NOTE_HEIGHT, hidden_chip, hidden_reserved,
+};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::v_flex;
 use gpui_kit::test::TestWindowExt as _;
@@ -39,7 +42,12 @@ impl Render for Host {
                     .min_h_0()
                     .child(Editor::new(&self.editor).h_full()),
             )
-            .children(hidden_note("note", &self.scan, cx))
+            .child(
+                div()
+                    .id("row")
+                    .test_support()
+                    .child(hidden_reserved("note", &self.scan, cx)),
+            )
     }
 }
 
@@ -97,6 +105,10 @@ fn note(cx: &mut TestAppContext, o: &Opened) -> Option<String> {
 fn hint_ends(cx: &mut TestAppContext, o: &Opened) -> Vec<usize> {
     o.scan
         .read_with(cx, |s, _| s.found().marks.iter().map(|m| m.end).collect())
+}
+
+fn framed(cx: &mut TestAppContext, o: &Opened) -> Vec<Range<usize>> {
+    cx.read(|cx| o.scan.read(cx).framed(cx))
 }
 
 fn selection(cx: &mut TestAppContext, o: &Opened) -> Range<usize> {
@@ -160,6 +172,88 @@ fn deleting_the_selected_character_removes_the_hint_and_the_note(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_marked_cluster_is_filled_and_framed_around_its_hint(cx: &mut TestAppContext) {
+    let o = opened(cx, "a\u{202e}bc\nx\u{200d}y", false);
+    assert_eq!(
+        framed(cx, &o),
+        [1..4, 1..4, 7..11, 7..11],
+        "a fill and a frame over each whole cluster"
+    );
+    let around = (o.editor).read_with(cx, |s, _| s.range_to_bounds(&(1..4)).expect("laid out"));
+    assert!(
+        around.size.width >= px(20.),
+        "the label is inside: {around:?}"
+    );
+    show_next(cx, &o);
+    cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    hinted(cx, o.win);
+    assert_eq!(value(cx, &o), "abc\nx\u{200d}y");
+    assert_eq!(framed(cx, &o), [4..8, 4..8]);
+}
+
+#[gpui_kit::test]
+fn a_clean_editor_has_no_frame(cx: &mut TestAppContext) {
+    let o = opened(cx, "abc", false);
+    assert_eq!(framed(cx, &o), [] as [Range<usize>; 0]);
+}
+
+// An override behind more harmless hidden characters than the cap still gets its hint: it
+// takes the newest one a harmless character holds.
+#[test]
+fn a_direction_control_past_the_cap_takes_a_hint_from_a_harmless_character() {
+    let text = format!("{}a\u{202e}b\u{200b}", "x\u{200b}\n".repeat(300));
+    let found = hidden_inlays::scan(&text);
+    assert_eq!(found.count, 302);
+    assert_eq!(found.marks.len(), MAX_INLAYS);
+    let last = found.marks.last().expect("marks");
+    assert_eq!((last.c, last.line, last.column), ('\u{202e}', 300, 2));
+    assert_eq!((last.start, last.end), (300 * 5 + 1, 300 * 5 + 4));
+    assert_eq!(
+        found.marks[MAX_INLAYS - 2].line,
+        254,
+        "line 255 gave its hint up"
+    );
+    assert!(
+        found.marks.is_sorted_by_key(|m| m.end),
+        "text order is kept"
+    );
+}
+
+#[test]
+fn direction_controls_past_the_cap_are_counted_and_not_marked() {
+    let text = "\u{202e}x\n".repeat(MAX_INLAYS + 4);
+    let found = hidden_inlays::scan(&text);
+    assert_eq!((found.marks.len(), found.unmarked()), (MAX_INLAYS, 4));
+    assert_eq!(found.marks.last().map(|m| m.line), Some(255));
+}
+
+#[test]
+fn a_direction_control_evicts_no_other_direction_control() {
+    // One harmless character, then a full cap of overrides, then one more harmless one.
+    let text = format!("\u{200b}\n{}\u{200b}", "\u{202e}x\n".repeat(MAX_INLAYS));
+    let found = hidden_inlays::scan(&text);
+    assert_eq!(found.marks.len(), MAX_INLAYS);
+    assert!(
+        found.marks.iter().all(|m| m.c == '\u{202e}'),
+        "only overrides"
+    );
+    assert_eq!(found.unmarked(), 2);
+}
+
+#[gpui_kit::test]
+fn the_note_counts_what_the_cap_left_unmarked_behind_an_override(cx: &mut TestAppContext) {
+    let text = format!("{}a\u{202e}b", "x\u{200b}\n".repeat(300));
+    let o = opened(cx, &text, false);
+    assert_eq!(hint_ends(cx, &o).last(), Some(&(300 * 5 + 4)));
+    assert_eq!(
+        note(cx, &o).as_deref(),
+        Some("301 hidden characters, 45 not marked")
+    );
+    assert_eq!(framed(cx, &o).len(), MAX_INLAYS * 2);
+}
+
+#[gpui_kit::test]
 fn joined_sequences_get_no_hint_and_no_note(cx: &mut TestAppContext) {
     // A family emoji, Persian with a non-joiner, and a heart with its emoji selector.
     let text = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{0645}\u{06cc}\u{200c}\u{062e}\u{0648}\u{0627}\u{0647}\u{0645} \u{2764}\u{fe0f}";
@@ -190,15 +284,19 @@ fn past_the_cap_the_note_says_how_many_were_not_marked(cx: &mut TestAppContext) 
     );
 }
 
+const OUT_OF_ORDER: &str = "; a line holding them may show out of order";
+
 #[gpui_kit::test]
-fn a_huge_single_line_gets_no_hint_and_still_shows_the_note(cx: &mut TestAppContext) {
+fn a_huge_single_line_gets_a_bar_and_no_hint_and_the_note_says_so(cx: &mut TestAppContext) {
     let mut text = "x".repeat(5 * 1024 * 1024);
     text.insert(2_000_000, '\u{202e}');
     let o = opened(cx, &text, false);
     assert_eq!(hint_ends(cx, &o), [] as [usize; 0]);
+    let bar = 2_000_000..2_000_003;
+    assert_eq!(framed(cx, &o), [bar], "an outline alone");
     assert_eq!(
-        note(cx, &o).as_deref(),
-        Some("1 hidden character, 1 not marked")
+        note(cx, &o),
+        Some(format!("1 hidden character, 1 not marked{OUT_OF_ORDER}"))
     );
     show_next(cx, &o);
     assert_eq!(selection(cx, &o), 2_000_000..2_000_003);
@@ -206,15 +304,29 @@ fn a_huge_single_line_gets_no_hint_and_still_shows_the_note(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn a_line_at_the_length_limit_is_marked_and_one_past_it_is_not(cx: &mut TestAppContext) {
+fn a_line_at_the_length_limit_is_marked_and_one_past_it_gets_a_bar(cx: &mut TestAppContext) {
     let at_limit = format!("\u{202e}{}", "x".repeat(LONG_LINE - 3));
     let past = format!("\u{202e}{}", "x".repeat(LONG_LINE - 2));
     let o = opened(cx, &format!("{at_limit}\n{past}"), false);
     assert_eq!(hint_ends(cx, &o), [3]);
+    let second = LONG_LINE + 1;
+    assert_eq!(framed(cx, &o), [0..3, 0..3, second..second + 3]);
     assert_eq!(
-        note(cx, &o).as_deref(),
-        Some("2 hidden characters, 1 not marked")
+        note(cx, &o),
+        Some(format!("2 hidden characters, 1 not marked{OUT_OF_ORDER}"))
     );
+}
+
+// A long line's bars share the hints' limit, and a direction control gets one first.
+#[test]
+fn the_bars_of_a_long_line_are_capped_with_direction_controls_first() {
+    let text = format!("ok\n{}a\u{202e}b", "x\u{200b}".repeat(1000));
+    let found = hidden_inlays::scan(&text);
+    assert_eq!((found.count, found.marks.len()), (1001, 0));
+    assert_eq!(found.bars.len(), MAX_INLAYS);
+    let at = 3 + 1000 * 4 + 1;
+    assert_eq!(found.bars.last(), Some(&(at..at + 3)), "the override's bar");
+    assert_eq!(found.bars[MAX_INLAYS - 2], 3 + 254 * 4 + 1..3 + 255 * 4);
 }
 
 #[gpui_kit::test]
@@ -230,22 +342,113 @@ fn show_next_brings_a_character_far_down_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_note_takes_only_its_own_height_from_the_editor(cx: &mut TestAppContext) {
+fn the_reserved_row_keeps_the_editor_still_as_the_note_comes_and_goes(cx: &mut TestAppContext) {
     let o = opened(cx, "abc", false);
-    let before = bounds(cx, o.win, "code");
+    let (code, row) = (bounds(cx, o.win, "code"), bounds(cx, o.win, "row"));
+    let height = apinata_app::style::at_zoom(NOTE_HEIGHT, 1.0);
+    assert_eq!(row.size.height, height, "kept while there is no note");
+    assert!(!shown(cx, o.win, "note"));
     cx.update_window(o.win, |_, w, cx| w.input("\u{202e}", cx))
         .unwrap();
     hinted(cx, o.win);
     assert!(shown(cx, o.win, "note"));
-    let after = bounds(cx, o.win, "code");
+    assert_eq!(bounds(cx, o.win, "code"), code, "the editor keeps its room");
+    assert_eq!(bounds(cx, o.win, "row"), row);
     let note = bounds(cx, o.win, "note");
-    assert_eq!(after.origin, before.origin, "the editor does not move");
-    assert_eq!(after.size.width, before.size.width);
-    assert!(note.size.height > px(0.));
+    assert_eq!(note.size.height, height);
     assert!(
-        (before.size.height - after.size.height - note.size.height).abs() < px(0.5),
-        "{before:?} {after:?} {note:?}"
+        note.top() >= code.bottom(),
+        "under the editor: {note:?} {code:?}"
     );
+    cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    hinted(cx, o.win);
+    assert!(!shown(cx, o.win, "note"));
+    assert_eq!(bounds(cx, o.win, "code"), code);
+}
+
+// The chip is the same note sized to its words, for a toolbar.
+#[gpui_kit::test]
+fn the_chip_is_the_note_with_its_ids_and_no_wider_than_its_words(cx: &mut TestAppContext) {
+    struct Bar(Entity<HiddenScan>);
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(600.))
+                .flex()
+                .children(hidden_chip("chip", &self.0, cx))
+        }
+    }
+    let o = opened(cx, RLO, false);
+    let scan = o.scan.clone();
+    let (win, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
+                cx.new(|_| Bar(scan))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    frame(cx, win);
+    let (chip, label) = cx
+        .update_window(win, |_, w, _| {
+            let chip = w.find("chip");
+            (chip.bounds(), chip.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert!(chip.size.width < px(300.), "sized to its words: {chip:?}");
+    let height = apinata_app::style::at_zoom(NOTE_HEIGHT, 1.0);
+    assert!(chip.size.height <= height, "{chip:?}");
+    assert_eq!(
+        label.as_deref(),
+        Some("1 hidden character. First: U+202E on line 1")
+    );
+    assert!(shown(cx, win, "chip-next"));
+}
+
+#[gpui_kit::test]
+fn show_next_is_the_tab_stop_after_the_editor_and_enter_presses_it(cx: &mut TestAppContext) {
+    let o = opened(cx, RLO, false);
+    cx.update_window(o.win, |_, w, cx| w.focus_next(cx))
+        .unwrap();
+    frame(cx, o.win);
+    let on = cx
+        .update_window(o.win, |_, w, _| w.find("note-next").focused())
+        .unwrap();
+    assert_eq!(on, Some(true), "one Tab from the editor");
+    cx.update_window(o.win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    frame(cx, o.win);
+    assert_eq!(selection(cx, &o), 1..4);
+}
+
+// A hint fetch that finds what is already drawn must not redraw the editor.
+#[gpui_kit::test]
+fn a_fetch_that_changes_no_frame_does_not_redraw_the_editor(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for text in ["abc", RLO] {
+        let o = opened(cx, text, false);
+        let end = text.len();
+        o.editor
+            .update(cx, |s, cx| s.set_selected_range(end..end, cx));
+        cx.update_window(o.win, |_, w, cx| w.press("x", cx))
+            .unwrap();
+        hinted(cx, o.win);
+        // Typing and deleting leaves the same text, so the next fetch finds the same marks.
+        cx.update_window(o.win, |_, w, cx| w.press("y", cx))
+            .unwrap();
+        cx.update_window(o.win, |_, w, cx| w.press("backspace", cx))
+            .unwrap();
+        frame(cx, o.win);
+        let before = framed(cx, &o);
+        let redraws = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&redraws);
+        let _sub = cx.update(|cx| cx.observe(&o.editor, move |_, _| seen.set(seen.get() + 1)));
+        hinted(cx, o.win);
+        assert_eq!(framed(cx, &o), before);
+        assert_eq!(redraws.get(), 0, "for {text:?}");
+    }
 }
 
 // Where the kit will put each hint the scan asks for: its line and column, resolved as the
@@ -266,6 +469,9 @@ fn every_mark_resolves_to_the_end_of_its_character() {
         "the long line's character is counted and not marked"
     );
     assert_eq!(found.count, 7);
+    let long_at = text.find(&long).expect("the long line");
+    let bar = long_at..long_at + 3;
+    assert_eq!(found.bars, [bar]);
     for mark in &found.marks {
         let at = rope.position_to_offset(&Position::new(mark.line, mark.column));
         assert_eq!(at, mark.end, "{mark:?}");
@@ -283,14 +489,14 @@ fn a_hidden_character_inside_a_cluster_is_hinted_at_the_clusters_end() {
     let found = hidden_inlays::scan(text);
     let rope = Rope::from(text);
     let marks: Vec<_> = (found.marks.iter())
-        .map(|m| (m.c, m.end, m.line, m.column))
+        .map(|m| (m.c, m.start..m.end, m.line, m.column))
         .collect();
     assert_eq!(
         marks,
         [
-            ('\u{34f}', 8, 1, 3),
-            ('\u{200d}', 13, 1, 6),
-            ('\u{e0062}', 24, 1, 11)
+            ('\u{34f}', 2..8, 1, 3),
+            ('\u{200d}', 9..13, 1, 6),
+            ('\u{e0062}', 15..24, 1, 11)
         ]
     );
     assert_eq!(

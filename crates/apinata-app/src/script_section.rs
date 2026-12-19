@@ -898,15 +898,33 @@ impl Render for ScriptSection {
                             .gap(SPACE_2)
                             .ring_room(RingSides::ALL)
                             .child(
+                                // A row with no snippet button is floored at the note's
+                                // height, so it stays as tall when the note joins it.
                                 h_flex()
                                     .flex_1()
                                     .min_w_0()
+                                    .when(
+                                        snippets_for(e.phase, self.flavor).next().is_none(),
+                                        |row| row.min_h(crate::hidden_inlays::NOTE_HEIGHT),
+                                    )
                                     .flex_wrap()
                                     .gap(SPACE_1)
                                     .children(
                                         snippets_for(e.phase, self.flavor)
                                             .map(|s| snippet_button(s, e.phase, this.clone(), cx)),
-                                    ),
+                                    )
+                                    // The note ends the buttons' last row, or wraps to its
+                                    // own as a button would, so it pushes none out of view.
+                                    .children((e.hidden.chip(format!("{}-hidden", e.id), cx)).map(
+                                        |chip| {
+                                            h_flex()
+                                                .ml_auto()
+                                                .min_w_0()
+                                                .max_w_full()
+                                                .overflow_hidden()
+                                                .child(chip)
+                                        },
+                                    )),
                             )
                             .children(crate::editor_keys::mode_label(
                                 "script-vim-mode",
@@ -938,7 +956,6 @@ impl Render for ScriptSection {
                             // Enter is then typed as a newline; stop it at the accepted word.
                             .on_action(|_: &Enter, _, cx| cx.stop_propagation()),
                     )
-                    .children(e.hidden.note(format!("{}-hidden", e.id), cx))
             }))
     }
 }
