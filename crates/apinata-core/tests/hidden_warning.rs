@@ -57,7 +57,7 @@ fn resolved(
 fn lines(r: &ResolvedRequest) -> Vec<String> {
     r.warnings()
         .iter()
-        .filter(|w| matches!(w, Warning::HiddenCharacter { .. }))
+        .filter(|w| matches!(w, Warning::HiddenCharacter(_)))
         .map(ToString::to_string)
         .collect()
 }
@@ -66,16 +66,14 @@ fn lines(r: &ResolvedRequest) -> Vec<String> {
 fn a_direction_override_in_the_url_is_named() {
     let r = resolved("http://x.test/a\u{202e}b", &[], &[], &[]);
     assert_eq!(lines(&r), ["hidden character U+202E in the URL"]);
-    assert!(matches!(
-        r.warnings(),
-        [Warning::HiddenCharacter {
-            place: HiddenPlace::Url,
-            code_point: '\u{202e}',
-            more: 0,
-            variable: None,
-            ..
-        }]
-    ));
+    let [Warning::HiddenCharacter(found)] = r.warnings() else {
+        panic!("{:?}", r.warnings());
+    };
+    assert_eq!(found.place, HiddenPlace::Url);
+    assert_eq!(
+        (found.code_point, found.more, found.variable.as_deref()),
+        ('\u{202e}', 0, None)
+    );
 }
 
 #[test]

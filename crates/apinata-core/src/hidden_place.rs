@@ -51,6 +51,46 @@ impl fmt::Display for HiddenPlace {
 /// The most variables followed while looking for the one that holds a character.
 const MAX_FOLLOWED: usize = 64;
 
+/// One place of a resolved request that holds a hidden character, and what is known of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HiddenFinding {
+    /// Where the character sits.
+    pub place: HiddenPlace,
+    /// The first such character there.
+    pub code_point: char,
+    /// How many more such characters the place holds.
+    pub more: usize,
+    /// The variable whose value holds the character, when one could be found.
+    pub variable: Option<String>,
+}
+
+impl HiddenFinding {
+    /// Drops the header label and the variable name when either spells one of `secrets`,
+    /// which a script can do by naming a header or a variable after a value it read.
+    pub(crate) fn mask(&mut self, secrets: &[String]) {
+        self.place.mask(secrets);
+        let leaks = |name: &String| secrets.iter().any(|s| !s.is_empty() && name.contains(s));
+        if self.variable.as_ref().is_some_and(leaks) {
+            self.variable = None;
+        }
+    }
+}
+
+impl fmt::Display for HiddenFinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "hidden character U+{:04X}", u32::from(self.code_point))?;
+        if self.more > 0 {
+            write!(f, " and {} more", self.more)?;
+        }
+        write!(f, " in {}", self.place)?;
+        match &self.variable {
+            Some(name) => write!(f, ", from variable \"{}\"", display_safe(name)),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The warning for `resolved` at `place`, if it holds a hidden character that stands alone.
 /// `written` is the text before interpolation, searched for the variable to name.
 pub(crate) fn finding(
@@ -61,12 +101,12 @@ pub(crate) fn finding(
 ) -> Option<Warning> {
     let (code_point, more) = first_hidden(resolved)?;
     let variable = written.and_then(|written| source_variable(code_point, written, vars));
-    Some(Warning::HiddenCharacter {
+    Some(Warning::HiddenCharacter(Box::new(HiddenFinding {
         place,
         code_point,
         more,
         variable,
-    })
+    })))
 }
 
 /// The hidden characters of `text` that stand alone, in order.

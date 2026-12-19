@@ -30,8 +30,7 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
-use crate::hidden_char::display_safe;
-use crate::hidden_place::{self, HiddenPlace};
+use crate::hidden_place::{self, HiddenFinding, HiddenPlace};
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -192,18 +191,8 @@ pub enum Warning {
     /// An MCP request in a run has its own before-request script, which runs do not run.
     McpPreRequestNotRun,
     /// The resolved URL or a header holds a hidden or direction-changing character. The
-    /// request is not changed by it.
-    #[non_exhaustive]
-    HiddenCharacter {
-        /// Where the character sits.
-        place: HiddenPlace,
-        /// The first such character there.
-        code_point: char,
-        /// How many more such characters the place holds.
-        more: usize,
-        /// The variable whose value holds the character, when one could be found.
-        variable: Option<String>,
-    },
+    /// request is not changed by it. Boxed so every other warning stays small.
+    HiddenCharacter(Box<HiddenFinding>),
 }
 
 impl fmt::Display for Warning {
@@ -226,22 +215,7 @@ impl fmt::Display for Warning {
             Warning::RunControlIgnored(name) => {
                 return write!(f, "{name} only takes effect in a run; this send ignored it");
             }
-            Warning::HiddenCharacter {
-                place,
-                code_point,
-                more,
-                variable,
-            } => {
-                write!(f, "hidden character U+{:04X}", u32::from(*code_point))?;
-                if *more > 0 {
-                    write!(f, " and {more} more")?;
-                }
-                write!(f, " in {place}")?;
-                return match variable {
-                    Some(name) => write!(f, ", from variable \"{}\"", display_safe(name)),
-                    None => Ok(()),
-                };
-            }
+            Warning::HiddenCharacter(finding) => return finding.fmt(f),
             Warning::ScriptsNotRun => "scripts not executed",
             Warning::ActionsNotRun => "actions other than post-response variables are not executed",
             Warning::EncodeUrlIgnored => "encodeUrl: false is not supported; the URL is normalized",
@@ -1274,20 +1248,11 @@ fn hidden_header_warnings(
     found
 }
 
-/// Drops the header label and the variable name of each hidden character warning that spell
-/// one of `secrets`, which a script can do by naming a header or a variable after a value.
+/// Masks each hidden character warning against `secrets`; see `HiddenFinding::mask`.
 fn mask_hidden(warnings: &mut [Warning], secrets: &[String]) {
     for warning in warnings {
-        let Warning::HiddenCharacter {
-            place, variable, ..
-        } = warning
-        else {
-            continue;
-        };
-        place.mask(secrets);
-        let leaks = |name: &String| secrets.iter().any(|s| !s.is_empty() && name.contains(s));
-        if variable.as_ref().is_some_and(leaks) {
-            *variable = None;
+        if let Warning::HiddenCharacter(finding) = warning {
+            finding.mask(secrets);
         }
     }
 }
