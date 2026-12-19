@@ -198,7 +198,7 @@ impl EventEmitter<NetworkAction> for NetworkSection {}
 impl NetworkSection {
     /// A section showing an inherited proxy, for the collection at `root`.
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut input = |masked| cx.new(|cx| InputState::new(window, cx).masked(masked));
+        let mut input = |masked| crate::hidden_tokens::input_or_secret(masked, window, cx, |s| s);
         let (host, port, username, password, bypass) = (
             input(false),
             input(false),
@@ -1026,7 +1026,11 @@ impl NetworkSection {
         // The compact cell input the certificate and host grids use, so the tab has one style.
         let field = |id: &'static str, state: &Entity<InputState>, width: Rems| {
             ui::padded_input(
-                ui::table_input(state, false, window, cx).id(id).w(width),
+                ui::table_input(state, false, window, cx)
+                    .hidden_tokens()
+                    .unmarked_badge(id, state, cx)
+                    .id(id)
+                    .w(width),
                 state,
             )
         };
@@ -1050,6 +1054,7 @@ impl NetworkSection {
                 "Port",
                 ui::invalid_input(
                     ui::table_input(&self.port, false, window, cx)
+                        .hidden_tokens()
                         .id("proxy-port")
                         .w(style::SHORT_INPUT_WIDTH),
                     div().w(style::SHORT_INPUT_WIDTH),

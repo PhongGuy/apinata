@@ -4,6 +4,7 @@
 //! failed row's reason, grouped under a header per data row, and a summary counted from the
 //! rows. A finished row opens its request's tab showing that row's result.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::SolidRing as _;
 use crate::ui::wrapped_text_tooltip;
@@ -265,11 +266,7 @@ impl RunnerView {
                 retry_delay,
                 parallel,
             ] = texts.map(|(text, hint)| {
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(hint)
-                        .default_value(text)
-                })
+                crate::hidden_tokens::input(window, cx, |s| s.placeholder(hint).default_value(text))
             });
             let watch = |input: &Entity<InputState>,
                          push: fn(&mut RunnerModel, String, &mut Context<RunnerModel>),
@@ -1259,6 +1256,8 @@ impl Render for RunnerView {
         let field = |state: &Entity<InputState>, id: &'static str| {
             ui::padded_input(
                 Input::new(state)
+                    .hidden_tokens()
+                    .unmarked_badge(id, state, cx)
                     .id(id)
                     .w(style::FORM_INPUT_WIDTH)
                     .bg(ui::field_fill(false, cx)),
@@ -1444,6 +1443,8 @@ impl Render for RunnerView {
                         option_label("run-delay-label", "Delay (ms)", cx),
                         ui::padded_input(
                             Input::new(&delay)
+                                .hidden_tokens()
+                                .unmarked_badge("run-delay", &delay, cx)
                                 .id("run-delay")
                                 .w(style::FORM_INPUT_WIDTH)
                                 .disabled(parallel_run)

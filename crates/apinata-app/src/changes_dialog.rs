@@ -1,6 +1,7 @@
 //! The Changes dialog: a collection's changed files beside the selected file's changed sections
 //! and line diff, read off the UI thread.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::ops::Range;
@@ -216,8 +217,8 @@ pub fn open_changes(
                 cx.notify();
             }
         });
-        let identity_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
-        let identity_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email"));
+        let identity_name = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Name"));
+        let identity_email = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Email"));
         // Typing in the identity form changes what its Save button allows.
         let identity_changes = [&identity_name, &identity_email].map(|input| {
             cx.subscribe(input, |_: &mut ChangesView, _, e: &InputEvent, cx| {
@@ -1677,11 +1678,17 @@ impl ChangesView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let field = |id: &'static str, input: &Entity<InputState>| {
+            use gpui_kit::Focusable as _;
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            let locked = ui::lock_input(Input::new(input), input, self.busy, window, cx);
             div().flex_1().child(ui::padded_input(
-                ui::lock_input(Input::new(input), input, self.busy, window, cx)
-                    .id(id)
-                    .w_full()
-                    .bg(ui::field_fill(false, cx)),
+                crate::hidden_tokens::with_unmarked_badge_beside(
+                    locked, id, input, None, focused, cx,
+                )
+                .hidden_tokens()
+                .id(id)
+                .w_full()
+                .bg(ui::field_fill(false, cx)),
                 input,
             ))
         };

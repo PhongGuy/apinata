@@ -201,14 +201,11 @@ impl OAuth1Editor {
         let inputs: Vec<Entity<InputState>> = FIELDS
             .iter()
             .map(|f| {
-                cx.new(|cx| {
-                    let state = InputState::new(window, cx).masked(f.masked());
-                    match f {
-                        OAuth1Field::Timestamp | OAuth1Field::Nonce => {
-                            state.placeholder("Generated when sent")
-                        }
-                        _ => state,
+                crate::hidden_tokens::input_or_secret(f.masked(), window, cx, |state| match f {
+                    OAuth1Field::Timestamp | OAuth1Field::Nonce => {
+                        state.placeholder("Generated when sent")
                     }
+                    _ => state,
                 })
             })
             .collect();

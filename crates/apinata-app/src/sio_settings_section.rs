@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::editor_keys::{self, EditorKeys};
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::kv_table::set_text;
 use crate::section::SectionEdit;
 use crate::settings_section::{DIGITS_NOTE, digits};
@@ -58,10 +59,10 @@ impl EventEmitter<SectionEdit> for SioSettingsSection {}
 impl SioSettingsSection {
     /// An empty section; `load` fills it.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let path_input = cx.new(|cx| InputState::new(window, cx).placeholder("/socket.io/"));
+        let path_input = crate::hidden_tokens::input(window, cx, |s| s.placeholder("/socket.io/"));
         let auth_editor = cx.new(|cx| EditorState::new(window, cx).language("json"));
-        let timeout = cx.new(|cx| InputState::new(window, cx).default_value("0"));
-        let ack_timeout = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+        let timeout = crate::hidden_tokens::input(window, cx, |s| s.default_value("0"));
+        let ack_timeout = crate::hidden_tokens::input(window, cx, |s| s.default_value("0"));
         let watch = |field: SioField, input: &Entity<InputState>, cx: &mut Context<Self>| {
             cx.subscribe(input, move |this, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -184,6 +185,7 @@ impl SioSettingsSection {
         let refused = self.invalid == Some(field);
         let input = ui::invalid_input(
             Input::new(state)
+                .hidden_tokens()
                 .id(id)
                 .w(FORM_INPUT_WIDTH)
                 .bg(ui::field_fill(false, cx)),
@@ -212,6 +214,8 @@ impl Render for SioSettingsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = ui::padded_input(
             Input::new(&self.path_input)
+                .hidden_tokens()
+                .unmarked_badge("sio-path", &self.path_input, cx)
                 .id("sio-path")
                 .w(style::WIDE_INPUT_WIDTH)
                 .bg(ui::field_fill(false, cx)),

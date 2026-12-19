@@ -10,6 +10,7 @@ use gpui_kit::{
     Entity, EventEmitter, Focusable, KeyDownEvent, Subscription, TestSupportExt, Window, div,
 };
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::style::{self, FORM_INPUT_WIDTH, RADIUS, SPACE_1};
 use crate::ui;
 
@@ -105,7 +106,7 @@ impl EventEmitter<TagsChanged> for TagField {}
 impl TagField {
     /// An empty chip input.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
+        let input = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Add a tag"));
         let sub = cx.subscribe_in(&input, window, |this, state, e: &InputEvent, window, cx| {
             let changed = match e {
                 InputEvent::Change => {
@@ -238,6 +239,8 @@ impl Render for TagField {
                 div().w_full().child(
                     ui::padded_input(
                         Input::new(&self.input)
+                            .hidden_tokens()
+                            .unmarked_badge("tag-text", &self.input, cx)
                             .id("tag-text")
                             .appearance(false)
                             .bg(ui::field_fill(false, cx)),

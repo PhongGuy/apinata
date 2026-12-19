@@ -1,6 +1,7 @@
 //! A tab on a file that failed to load: why it failed, its raw text read-only, and the few
 //! actions that stay safe on a file the app cannot parse.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use std::path::PathBuf;
 
@@ -219,7 +220,7 @@ impl BrokenView {
         };
         let name = item.file_name();
         let stem = name.strip_suffix(".yml").unwrap_or(name).to_owned();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(stem));
+        let input = crate::hidden_tokens::input(window, cx, |s| s.default_value(stem));
         input.update(cx, |i, cx| {
             i.focus(window, cx);
             i.select_all(window, cx);
@@ -285,7 +286,11 @@ impl Render for BrokenView {
                 .w(gpui_kit::rems(16.))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.end_rename(window, cx)))
                 .child(ui::padded_input(
-                    Input::new(input).xsmall().bg(ui::field_fill(false, cx)),
+                    Input::new(input)
+                        .hidden_tokens()
+                        .unmarked_badge("broken-rename-field", input, cx)
+                        .xsmall()
+                        .bg(ui::field_fill(false, cx)),
                     input,
                 ))
                 .into_any_element(),

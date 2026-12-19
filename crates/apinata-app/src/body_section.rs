@@ -1,6 +1,7 @@
 //! The Body section: a mode picker over a code editor or a key-value table.
 
 use crate::editor_keys::EditorKeys;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::SolidRing as _;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -739,6 +740,8 @@ impl BodySection {
                     .w(style::MODE_SELECT_WIDTH)
                     .child(crate::ui::padded_input(
                         Input::new(&state)
+                            .hidden_tokens()
+                            .unmarked_badge("body-file-type", &state, cx)
                             .id("body-file-type")
                             .aria_label("Content type")
                             .w_full()

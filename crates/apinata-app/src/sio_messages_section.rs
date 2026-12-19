@@ -12,6 +12,7 @@ use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, 
 
 use crate::command::Edit;
 use crate::editor_keys::{self, EditorKeys};
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::section::SectionEdit;
 use crate::sio_messages;
 use crate::style::{self, SPACE_1, SPACE_2};
@@ -129,8 +130,8 @@ impl SioMessagesSection {
     // A blank card whose events look up its current index on each event, never a captured
     // one, since removes above it shift it down.
     fn new_card(&self, window: &mut Window, cx: &mut Context<Self>) -> Card {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        let event = cx.new(|cx| InputState::new(window, cx).placeholder("Event name"));
+        let title = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Title"));
+        let event = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Event name"));
         let wrap = self.wrap;
         let args = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -233,6 +234,8 @@ impl SioMessagesSection {
             .gap(SPACE_2)
             .child(ui::padded_input(
                 Input::new(&card.title)
+                    .hidden_tokens()
+                    .unmarked_badge(("sio-message-title", ix), &card.title, cx)
                     .id(("sio-message-title", ix))
                     .w(style::WIDE_INPUT_WIDTH)
                     .bg(ui::field_fill(false, cx)),
@@ -240,6 +243,8 @@ impl SioMessagesSection {
             ))
             .child(ui::padded_input(
                 Input::new(&card.event)
+                    .hidden_tokens()
+                    .unmarked_badge(("sio-message-event", ix), &card.event, cx)
                     .id(("sio-message-event", ix))
                     .w(style::WIDE_INPUT_WIDTH)
                     .bg(ui::field_fill(false, cx)),

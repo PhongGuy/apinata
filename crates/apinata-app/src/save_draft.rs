@@ -1,6 +1,7 @@
 //! The Save dialog for a draft request: asks for a name and a folder before the draft is
 //! written as a file.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
@@ -99,7 +100,7 @@ impl SaveDraftForm {
         let at = folders.iter().position(|(p, _)| *p == parent).unwrap_or(0);
         let (paths, labels): (Vec<_>, Vec<_>) = folders.into_iter().unzip();
         let labels = ui::id_items("save-draft-folder", labels);
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
+        let name = crate::hidden_tokens::input(window, cx, |s| s.default_value(name.to_owned()));
         let folder = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(at)), window, cx));
         // The Save button's enabled state follows the name, so each keystroke re-renders.
         let name_changes = cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify());
@@ -439,6 +440,8 @@ impl Render for SaveDraftForm {
                     "Name",
                     ui::padded_input(
                         Input::new(&self.name)
+                            .hidden_tokens()
+                            .unmarked_badge("save-draft-name", &self.name, cx)
                             .id("save-draft-name")
                             .w_full()
                             .bg(ui::field_fill(false, cx)),

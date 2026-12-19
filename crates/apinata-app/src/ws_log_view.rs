@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::body_text::format_size;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::log_feed::omitted_label;
 use crate::response_pane::warning_rows;
 use crate::style;
@@ -58,7 +59,7 @@ impl WsLogView {
     /// A pane showing `model`'s log and sending the composer's text through it.
     pub fn new(model: Entity<WsModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Type a message"));
+        let composer = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Type a message"));
         let log = model.read(cx).log();
         let synced = (log.appended(), log.evicted());
         // Rows are measured one by one because an expanded row is taller than the rest; the list
@@ -384,7 +385,10 @@ impl Render for WsLogView {
                         .min_w_0()
                         .aria_label("Message")
                         .child(ui::padded_input(
-                            Input::new(&self.composer).bg(ui::field_fill(false, cx)),
+                            Input::new(&self.composer)
+                                .hidden_tokens()
+                                .unmarked_badge("ws-composer", &self.composer, cx)
+                                .bg(ui::field_fill(false, cx)),
                             &self.composer,
                         )),
                 )

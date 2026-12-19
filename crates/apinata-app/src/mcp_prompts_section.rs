@@ -7,6 +7,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::mcp_list_ui::{cancel_button, empty_line, list_column, listing_empty_text, pick_row};
 use crate::mcp_model::{McpListing, McpModel, McpPhase, McpSubject};
 use crate::style::{self, SPACE_1, SPACE_2};
@@ -94,7 +95,7 @@ impl McpPromptsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ArgCell {
-        let state = cx.new(|cx| InputState::new(window, cx));
+        let state = crate::hidden_tokens::input(window, cx, |s| s);
         let name = arg.name.clone();
         let change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
             let (InputEvent::Change, Some(prompt)) = (event, prompt.as_deref()) else {
@@ -144,6 +145,8 @@ impl McpPromptsSection {
                 )
                 .child(ui::padded_input(
                     Input::new(&c.state)
+                        .hidden_tokens()
+                        .unmarked_badge(("mcp-prompt-arg", ix), &c.state, cx)
                         .id(("mcp-prompt-arg", ix))
                         .aria_label(heading)
                         .w_full()

@@ -2,6 +2,7 @@
 //! and collection scripts, with the hits grouped under their file. Opening a hit opens its
 //! request or settings tab and shows the section that holds the match.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use crate::ui::{ChooseButton as _, LockButton as _};
@@ -646,6 +647,8 @@ impl Render for SearchForm {
                         .gap(style::SPACE_1)
                         .child(crate::ui::padded_input(
                             Input::new(&self.replacement)
+                                .hidden_tokens()
+                                .unmarked_badge("search-replace-input", &self.replacement, cx)
                                 .id("search-replace-input")
                                 .flex_1()
                                 .bg(crate::ui::field_fill(false, cx)),
@@ -706,7 +709,7 @@ pub fn open(
 ) {
     let target = window.focused(cx).unwrap_or(fallback);
     let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search the collection"));
-    let replacement = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
+    let replacement = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Replace with"));
     let form = cx.new(|cx| SearchForm {
         replacing: false,
         replacement,

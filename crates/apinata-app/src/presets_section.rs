@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, EventEmitter, Subscription, Window};
 
 use crate::command::Edit;
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::section::SectionEdit;
 use crate::style;
 use crate::ui;
@@ -28,7 +29,8 @@ impl EventEmitter<SectionEdit> for PresetsSection {}
 impl PresetsSection {
     /// An empty section.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com"));
+        let url =
+            crate::hidden_tokens::input(window, cx, |s| s.placeholder("https://api.example.com"));
         let sub = cx.subscribe(&url, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.emit(cx);
@@ -118,6 +120,8 @@ impl Render for PresetsSection {
                     "Base URL",
                     ui::padded_input(
                         Input::new(&self.url)
+                            .hidden_tokens()
+                            .unmarked_badge("presets-url", &self.url, cx)
                             .id("presets-url")
                             .w(style::WIDE_INPUT_WIDTH)
                             .bg(ui::field_fill(false, cx)),

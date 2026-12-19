@@ -15,6 +15,7 @@ use gpui_kit::{
     relative,
 };
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::load_model::{LoadBound, LoadModel, LoadState};
 use crate::runner_export::{ExportWhat, save_export};
 use crate::runner_model::RunnerModel;
@@ -128,11 +129,7 @@ impl LoadInputs {
             max_error,
             min_rps,
         ] = texts.map(|(text, hint)| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(hint)
-                    .default_value(text)
-            })
+            crate::hidden_tokens::input(window, cx, |s| s.placeholder(hint).default_value(text))
         });
         let watch = |input: &Entity<InputState>,
                      push: fn(&mut LoadModel, &str, &mut Context<LoadModel>),
@@ -283,6 +280,8 @@ pub(crate) fn panel(
     let field = |state: &Entity<InputState>, id: &'static str| {
         ui::padded_input(
             Input::new(state)
+                .hidden_tokens()
+                .unmarked_badge(id, state, cx)
                 .id(id)
                 .w(style::FORM_INPUT_WIDTH)
                 .bg(ui::field_fill(false, cx)),

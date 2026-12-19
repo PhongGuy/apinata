@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::command::{Edit, MOVE_SLOT};
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::jwt_editor::{JwtEdit, JwtEditor, JwtMoveSecret};
 use crate::kv_table::set_text;
 use crate::oauth1_editor::{OAuth1Edit, OAuth1Editor, OAuth1MoveSecret};
@@ -464,7 +465,7 @@ impl AuthSection {
         let places = ui::id_items("auth-placement", PLACEMENTS.iter().map(|(_, l)| *l));
         let placement_select =
             cx.new(|cx| SelectState::new(places, Some(IndexPath::new(0)), window, cx));
-        let mut input = |masked| cx.new(|cx| InputState::new(window, cx).masked(masked));
+        let mut input = |masked| crate::hidden_tokens::input_or_secret(masked, window, cx, |s| s);
         let (username, password, domain, token, key, value) = (
             input(false),
             input(true),
@@ -1450,6 +1451,7 @@ pub(crate) fn checked_field(
 ) -> ui::FormRow {
     let input = ui::missing_input(
         Input::new(state)
+            .hidden_tokens()
             .id(id)
             .w_full()
             .bg(ui::field_fill(false, cx)),
@@ -1624,12 +1626,17 @@ fn var_input(
     secret: bool,
     cx: &App,
 ) -> VarField {
+    // A secret field is never watched, so it has no badge to draw, shown or not.
     let input = ui::padded_input(
         Input::new(state)
+            .hidden_tokens()
             .id(id)
             .w_full()
             .bg(ui::field_fill(false, cx))
-            .when(secret, Input::mask_toggle),
+            .map(|input| match secret {
+                true => input.mask_toggle(),
+                false => input.unmarked_badge(id, state, cx),
+            }),
         state,
     );
     VarField::new(SharedString::from(format!("{id}-vars")), state, input, vars)

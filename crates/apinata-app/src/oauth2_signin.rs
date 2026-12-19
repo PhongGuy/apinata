@@ -1,6 +1,7 @@
 //! The OAuth 2.0 browser sign-in: an `Authorizer` that core drives on tokio, bridged over a
 //! channel to one dialog at a time on the shell window, plus the injectable URL opener.
 
+use crate::hidden_tokens::HiddenTokens as _;
 use crate::ui::SolidRing as _;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -17,8 +18,8 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, ClipboardItem, Entity, Global, Result, SharedString,
-    TestSupportExt, WeakFocusHandle, Window, div,
+    AnyWindowHandle, App, ClipboardItem, Entity, Global, Result, SharedString, TestSupportExt,
+    WeakFocusHandle, Window, div,
 };
 
 use crate::style::SPACE_3;
@@ -201,7 +202,7 @@ fn handle(message: Message, window: &mut Window, cx: &mut App) {
                 .unwrap_or_default();
             let paste = prompt
                 .wants_redirect
-                .then(|| cx.new(|cx| InputState::new(window, cx)));
+                .then(|| crate::hidden_tokens::input(window, cx, |s| s));
             let entry = Entry {
                 id,
                 showing: Showing {
@@ -372,6 +373,8 @@ fn open_dialog(id: u64, paste: Option<Entity<InputState>>, window: &mut Window, 
                     .when_some(paste.clone(), |el, input| {
                         el.child(crate::ui::padded_input(
                             Input::new(&input)
+                                .hidden_tokens()
+                                .unmarked_badge("oauth2-signin-paste", &input, cx)
                                 .id("oauth2-signin-paste")
                                 .w_full()
                                 .bg(crate::ui::field_fill(false, cx)),

@@ -15,7 +15,7 @@ use gpui_kit::component::input::{InlineToken, Input, InputContent, InputState, I
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, EntityId, SharedString, Subscription, Task,
-    TestSupportExt as _, div,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::ui;
@@ -369,6 +369,35 @@ pub fn watch(state: &Entity<InputState>, cx: &mut App) -> Subscription {
     });
     let changed = cx.observe(state, move |state, cx| refresh(&state, &watch, cx));
     Subscription::join(changed, released)
+}
+
+/// A new single-line input, [`watch`]ed for as long as it lives; `build` gives it its
+/// placeholder and first text. Every input that is neither masked nor a search box is made
+/// here, so none shows a hidden character unmarked.
+pub fn input(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(InputState) -> InputState,
+) -> Entity<InputState> {
+    let state = cx.new(|cx| build(InputState::new(window, cx)));
+    // The watch lives in the input's own observers, which go when the input does.
+    watch(&state, cx).detach();
+    state
+}
+
+/// Like [`input`], for a field that may hold a secret: a `secret` one is masked and never
+/// watched, so neither a token nor a count ever describes it, shown or not.
+pub fn input_or_secret(
+    secret: bool,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(InputState) -> InputState,
+) -> Entity<InputState> {
+    if secret {
+        cx.new(|cx| build(InputState::new(window, cx).masked(true)))
+    } else {
+        input(window, cx, build)
+    }
 }
 
 // Most notifies are a caret move, so the text and token count last left behind are kept and
