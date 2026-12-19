@@ -1288,7 +1288,9 @@ impl NetworkSection {
         let size = gpui_kit::rems(PATH_TEXT_REMS).to_pixels(window.rem_size());
         let font = gpui_kit::font(cx.theme().mono_font_family.clone());
         let shown = row.file_room.get().and_then(|room| {
-            if state.focus_handle(cx).is_focused(window) {
+            // The cover would hide the input's badge, so a path with one is shown as it is.
+            let badged = hidden_tokens::unmarked(state, cx) > 0;
+            if badged || state.focus_handle(cx).is_focused(window) {
                 return None;
             }
             let path = state.read(cx).value().to_string();
@@ -1357,13 +1359,12 @@ impl NetworkSection {
         let [domain, file, key, passphrase] = &row.inputs.0;
         let pem = is_pem(&row.cert);
         let field = |id: &'static str, state: &Entity<InputState>, cx: &App| {
-            ui::padded_input(
-                ui::table_input(state, false, window, cx)
-                    .hidden_tokens()
-                    .id((id, ix))
-                    .flex_1(),
-                state,
-            )
+            let field = ui::table_input(state, false, window, cx)
+                .hidden_tokens()
+                .id((id, ix))
+                .flex_1();
+            let field = hidden_tokens::with_unmarked_badge(field, (id, ix), state, cx);
+            ui::padded_input(field, state)
         };
         let picker = |id: &'static str, tip: &str, which: CertField, cx: &mut Context<Self>| {
             ui::icon_button((id, ix), IconName::FolderOpen, tip, None, cx)

@@ -468,3 +468,60 @@ fn a_hidden_character_in_a_certificate_row_is_shown_as_a_token(cx: &mut TestAppC
     assert_eq!(domain.read_with(cx, |i, _| i.value().to_string()), text);
     assert_eq!(sent(cx, &host), None, "marking a cell is not an edit");
 }
+
+#[gpui_kit::test]
+fn a_certificate_row_counts_the_hidden_character_it_could_not_mark(cx: &mut TestAppContext) {
+    let ids = ["cert-domain", "cert-file", "cert-key"].map(|id| (id, 0usize));
+    let (clean, _host) = section(cx, vec![ClientCertificate::pem("a.test", "c.pem", "k.pem")]);
+    assert_eq!(unmarked_badges(cx, clean), [] as [&str; 0]);
+    let plain = ids.map(|id| bounds_of(cx, clean, id));
+
+    let cert = ClientCertificate::pem("a\u{1b}.test", "c\u{1b}.pem", "k\u{1b}.pem");
+    let (win, host) = section(cx, vec![cert]);
+    for id in ids {
+        assert_eq!(
+            unmarked_badge(cx, win, id).as_deref(),
+            Some(ONE_UNMARKED),
+            "{id:?}"
+        );
+    }
+    assert_eq!(
+        ids.map(|id| bounds_of(cx, win, id)),
+        plain,
+        "the badge sits inside the field"
+    );
+    assert_eq!(sent(cx, &host), None, "counting is not an edit");
+}
+
+#[gpui_kit::test]
+fn a_fitted_certificate_path_does_not_cover_its_badge(cx: &mut TestAppContext) {
+    let long = format!("{}/c.pem", "certificates/of/a/deep/folder".repeat(8));
+    let (clean, _host) = section(cx, vec![ClientCertificate::pem("a.test", &long, "k.pem")]);
+    frame(cx, clean);
+    assert!(
+        shown(cx, clean, ("cert-file-shown", 0usize)),
+        "a long path is fitted"
+    );
+    let counted = format!("{long}\u{1b}");
+    let (win, _host) = section(
+        cx,
+        vec![ClientCertificate::pem("a.test", &counted, "k.pem")],
+    );
+    frame(cx, win);
+    assert_eq!(
+        unmarked_badge(cx, win, ("cert-file", 0usize)).as_deref(),
+        Some(ONE_UNMARKED)
+    );
+    assert!(!shown(cx, win, ("cert-file-shown", 0usize)));
+}
+
+#[gpui_kit::test]
+fn a_masked_passphrase_holding_a_control_character_shows_no_badge(cx: &mut TestAppContext) {
+    let cert = with_passphrase(
+        ClientCertificate::pem("a.test", "c.pem", "k.pem"),
+        "p\u{1b}w",
+    );
+    let (win, _host) = section(cx, vec![cert]);
+    assert!(shown(cx, win, ("cert-passphrase", 0usize)));
+    assert_eq!(unmarked_badges(cx, win), [] as [&str; 0]);
+}

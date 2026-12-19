@@ -1236,3 +1236,64 @@ fn a_hidden_character_in_an_extra_parameter_is_shown_as_a_token(cx: &mut TestApp
         "marking a cell is not an edit"
     );
 }
+
+fn with_param(name: &str, value: &str) -> OAuth2Spec {
+    let mut spec = cc();
+    spec.params = vec![OAuth2Param::new(
+        OAuth2Stage::Token,
+        name,
+        value,
+        OAuth2ParamPlacement::Body,
+    )];
+    spec
+}
+
+#[gpui_kit::test]
+fn an_extra_parameter_counts_the_hidden_character_it_could_not_mark(cx: &mut TestAppContext) {
+    let (name, value) = (
+        ("oauth2-param-name", 0usize),
+        ("oauth2-param-value", 0usize),
+    );
+    let (clean, _host, _s) = section(cx, AuthSpec::OAuth2(with_param("ab", "cd")));
+    assert_eq!(unmarked_badges(cx, clean), [] as [&str; 0]);
+    let plain = [name, value].map(|id| bounds_of(cx, clean, id));
+
+    let (win, host, _s) = section(cx, AuthSpec::OAuth2(with_param("a\u{1b}b", "c\u{1b}d")));
+    assert_eq!(unmarked_badge(cx, win, name).as_deref(), Some(ONE_UNMARKED));
+    assert_eq!(
+        unmarked_badge(cx, win, value).as_deref(),
+        Some(ONE_UNMARKED)
+    );
+    assert_eq!(
+        [name, value].map(|id| bounds_of(cx, win, id)),
+        plain,
+        "the badge sits inside the field"
+    );
+    for id in [name, value] {
+        let (field, badge) = (
+            bounds_of(cx, win, id),
+            bounds_of(cx, win, unmarked_badge_id(id)),
+        );
+        assert!(
+            field.contains(&badge.origin) && field.contains(&badge.bottom_right()),
+            "{badge:?} in {field:?}"
+        );
+    }
+    assert!(
+        host.read_with(cx, |h, _| h.edits.is_empty()),
+        "counting is not an edit"
+    );
+}
+
+#[gpui_kit::test]
+fn a_masked_oauth_secret_holding_a_control_character_shows_no_badge(cx: &mut TestAppContext) {
+    let mut spec = OAuth2Spec::new(OAuth2Flow::Password);
+    spec.access_token_url = "https://id.example.com/token".into();
+    spec.client_id = "svc".into();
+    spec.client_secret = "s\u{1b}ecret".into();
+    spec.password = "p\u{1b}w".into();
+    let (win, _host, _s) = section(cx, AuthSpec::OAuth2(spec));
+    assert!(shown(cx, win, OAuth2Field::ClientSecret.id()));
+    assert!(shown(cx, win, OAuth2Field::Password.id()));
+    assert_eq!(unmarked_badges(cx, win), [] as [&str; 0]);
+}

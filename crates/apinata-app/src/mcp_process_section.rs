@@ -250,11 +250,16 @@ impl McpProcessSection {
                 .items_center()
                 .child(
                     div().flex_1().min_w_0().child(ui::padded_input(
-                        Input::new(input)
-                            .hidden_tokens()
-                            .id(("mcp-arg", ix))
-                            .bg(ui::field_fill(false, cx))
-                            .font_family(cx.theme().mono_font_family.clone()),
+                        hidden_tokens::with_unmarked_badge(
+                            Input::new(input)
+                                .hidden_tokens()
+                                .id(("mcp-arg", ix))
+                                .bg(ui::field_fill(false, cx))
+                                .font_family(cx.theme().mono_font_family.clone()),
+                            ("mcp-arg", ix),
+                            input,
+                            cx,
+                        ),
                         input,
                     )),
                 )
@@ -303,11 +308,16 @@ impl Render for McpProcessSection {
                     .gap(SPACE_2)
                     .child(ui::form_heading("mcp-cwd-heading", "Working directory"))
                     .child(ui::padded_input(
-                        Input::new(&self.cwd_input)
-                            .hidden_tokens()
-                            .id("mcp-cwd")
-                            .bg(ui::field_fill(false, cx))
-                            .font_family(cx.theme().mono_font_family.clone()),
+                        hidden_tokens::with_unmarked_badge(
+                            Input::new(&self.cwd_input)
+                                .hidden_tokens()
+                                .id("mcp-cwd")
+                                .bg(ui::field_fill(false, cx))
+                                .font_family(cx.theme().mono_font_family.clone()),
+                            "mcp-cwd",
+                            &self.cwd_input,
+                            cx,
+                        ),
                         &self.cwd_input,
                     )),
             )

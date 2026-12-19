@@ -291,6 +291,58 @@ fn the_process_inputs_mark_hidden_characters_and_keep_their_bytes(cx: &mut TestA
     assert_eq!(view.cwd.as_deref(), Some("sub\u{200b}dir"));
 }
 
+#[gpui_kit::test]
+fn the_process_inputs_count_the_hidden_characters_they_could_not_mark(cx: &mut TestAppContext) {
+    let (_col, s, tab) = stdio(cx, "node");
+    let e = editor(cx, &s, tab);
+    e.update(cx, |e, cx| e.show(Section::Process, cx));
+    frame(cx, s.win);
+    let section = cx.read(|app| e.read(app).mcp_process().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        section.update(cx, |p, cx| {
+            p.set_args(vec!["--out\u{1b}".into(), "plain".into()], w, cx);
+            p.set_cwd("sub\u{1b}dir", w, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (first, second) = (("mcp-arg", 0usize), ("mcp-arg", 1usize));
+    assert_eq!(
+        unmarked_badge(cx, s.win, first).as_deref(),
+        Some(ONE_UNMARKED)
+    );
+    assert_eq!(unmarked_badge(cx, s.win, second), None);
+    assert_eq!(
+        unmarked_badge(cx, s.win, "mcp-cwd").as_deref(),
+        Some(ONE_UNMARKED)
+    );
+
+    // Typing one into a clean row counts it without resizing the row, and deleting it
+    // takes the badge away again.
+    let plain = bounds_of(cx, s.win, second);
+    type_at_end(cx, s.win, None, second, "\u{1b}");
+    assert_eq!(
+        unmarked_badge(cx, s.win, second).as_deref(),
+        Some(ONE_UNMARKED)
+    );
+    assert_eq!(bounds_of(cx, s.win, second), plain);
+    let badge = bounds_of(cx, s.win, unmarked_badge_id(second));
+    assert!(
+        plain.contains(&badge.origin) && plain.contains(&badge.bottom_right()),
+        "{badge:?} in {plain:?}"
+    );
+    cx.update_window(s.win, |_, w, cx| w.press("backspace", cx))
+        .unwrap();
+    assert_eq!(unmarked_badge(cx, s.win, second), None);
+    assert_eq!(bounds_of(cx, s.win, second), plain);
+
+    let view = ws_snap(cx, &s.ws, &s.root).content.requests[&ip("local.yml")]
+        .mcp
+        .clone()
+        .expect("mcp view");
+    assert_eq!(view.args, ["--out\u{1b}".to_owned(), "plain".to_owned()]);
+}
+
 // One watched input by itself, for what the kit's tokens do to text, undo, copy and layout.
 struct Host {
     state: Entity<InputState>,

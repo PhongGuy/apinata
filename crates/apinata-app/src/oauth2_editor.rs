@@ -1249,15 +1249,14 @@ impl OAuth2Editor {
                 // with the inputs above it; key and value share the width the selects leave,
                 // and a narrow pane wraps the row rather than squeezing them below typing room.
                 let cell = |state: &Entity<InputState>, id: &'static str| {
-                    ui::padded_input(
-                        Input::new(state)
-                            .hidden_tokens()
-                            .id((id, ix))
-                            .flex_1()
-                            .min_w(style::SHORT_INPUT_WIDTH)
-                            .bg(ui::field_fill(false, cx)),
-                        state,
-                    )
+                    let field = Input::new(state)
+                        .hidden_tokens()
+                        .id((id, ix))
+                        .flex_1()
+                        .min_w(style::SHORT_INPUT_WIDTH)
+                        .bg(ui::field_fill(false, cx));
+                    let field = hidden_tokens::with_unmarked_badge(field, (id, ix), state, cx);
+                    ui::padded_input(field, state)
                 };
                 h_flex()
                     .flex_wrap()

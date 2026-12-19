@@ -204,6 +204,46 @@ pub fn unmarked_badge(
     Some(badge.into_any_element())
 }
 
+/// The id of the badge of the field whose own id, or whose edge's id, is `of`.
+pub fn badge_id(of: impl Into<ElementId>) -> ElementId {
+    ElementId::from((of.into(), SharedString::from("hidden-unmarked")))
+}
+
+/// `field` with its [`unmarked_badge`] at its trailing edge, inside the field so its size
+/// stays as it was; unchanged when nothing went unmarked. `of` names the badge.
+pub fn with_unmarked_badge(
+    field: Input,
+    of: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    cx: &App,
+) -> Input {
+    with_unmarked_badge_beside(field, of, state, None, false, cx)
+}
+
+/// [`with_unmarked_badge`] for a field that also trails `icon`, which follows the badge. A
+/// read-only field that is `focused` keeps its lock icon after both.
+pub fn with_unmarked_badge_beside(
+    field: Input,
+    of: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    icon: Option<AnyElement>,
+    focused: bool,
+    cx: &App,
+) -> Input {
+    match (unmarked_badge(badge_id(of), state, cx), icon) {
+        (None, None) => field,
+        (None, Some(icon)) => field.suffix(icon),
+        // The badge takes the one slot a locked field's lock icon was in, so that is put back.
+        (Some(badge), icon) => {
+            let locked = focused && state.read(cx).presentation().is_readonly();
+            let lock = locked.then(|| ui::lock_hint(state, cx));
+            field.suffix(ui::suffix_row(
+                [Some(badge), icon, lock].into_iter().flatten(),
+            ))
+        }
+    }
+}
+
 // One grapheme cluster holding hidden characters.
 struct Cluster {
     range: Range<usize>,

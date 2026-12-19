@@ -486,19 +486,8 @@ fn edged_cell(
             .into_any_element(),
         None => ui::invalid_icon(icon.clone(), cx.theme().danger).into_any_element(),
     });
-    let badge_id = ElementId::from((edge_id.clone(), SharedString::from("hidden-unmarked")));
-    let field = match (hidden_tokens::unmarked_badge(badge_id, state, cx), icon) {
-        (None, None) => field,
-        (None, Some(icon)) => field.suffix(icon),
-        // The badge takes the slot a locked cell's lock icon was in, so that is put back.
-        (Some(badge), icon) => {
-            let locked = focused && state.read(cx).presentation().is_readonly();
-            let lock = locked.then(|| ui::lock_hint(state, cx));
-            field.suffix(ui::suffix_row(
-                [Some(badge), icon, lock].into_iter().flatten(),
-            ))
-        }
-    };
+    let field =
+        hidden_tokens::with_unmarked_badge_beside(field, edge_id.clone(), state, icon, focused, cx);
     // The kit sets the field's border first, so this refinement wins over it.
     ui::forward_padding_press(div(), state)
         .relative()

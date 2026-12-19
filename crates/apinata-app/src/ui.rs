@@ -770,7 +770,8 @@ fn refusal_bubble(id: &'static str, message: SharedString, cx: &App) -> Stateful
 /// in greyscale and the High Contrast themes. While it is also focused, a 2px danger ring
 /// covers the frame. The icon is the input's suffix, present in both states so text never
 /// shifts on a focus change. `frame` carries the caller's layout (width, border); tests find
-/// the overlays by the two ids.
+/// the overlays by the two ids. A watched input's "+N hidden" badge, named after the ring,
+/// sits ahead of the icon.
 pub fn invalid_input(
     input: Input,
     frame: Div,
@@ -782,7 +783,15 @@ pub fn invalid_input(
 ) -> Div {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     let danger = cx.theme().danger;
-    let input = input.when(invalid, |input| input.suffix(invalid_icon(icon_id, danger)));
+    let icon = invalid.then(|| invalid_icon(icon_id, danger).into_any_element());
+    let input = crate::hidden_tokens::with_unmarked_badge_beside(
+        input,
+        ring_id.clone(),
+        state,
+        icon,
+        focused,
+        cx,
+    );
     frame
         .relative()
         .child(padded_input(input, state))
