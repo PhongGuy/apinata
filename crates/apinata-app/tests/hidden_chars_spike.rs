@@ -35,9 +35,9 @@ impl InlayHintProvider for EndHints {
     ) -> Task<Result<Vec<InlayHint>>> {
         let source = text.to_string();
         let hints = standalone_hidden(&source)
-            .map(|(at, c)| InlayHint {
-                position: text.offset_to_position(at + c.len_utf8()),
-                label: InlayHintLabel::String(format!("U+{:04X}", u32::from(c))),
+            .map(|hidden| InlayHint {
+                position: text.offset_to_position(hidden.cluster.end),
+                label: InlayHintLabel::String(format!("U+{:04X}", u32::from(hidden.c))),
                 kind: Some(InlayHintKind::PARAMETER),
                 text_edits: None,
                 tooltip: None,
