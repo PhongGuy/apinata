@@ -98,7 +98,8 @@ const ENGINE_RED_ZONE: usize = ENGINE_STACK_BUDGET + 512 * 1024;
 /// The stack an entry gets when the thread has less than the red zone left.
 const ENGINE_SEGMENT: usize = 4 * 1024 * 1024;
 const _: () = assert!(
-    ENGINE_RED_ZONE >= ENGINE_STACK_BUDGET + 512 * 1024 && ENGINE_SEGMENT >= ENGINE_RED_ZONE
+    ENGINE_RED_ZONE >= ENGINE_STACK_BUDGET + 512 * 1024 && ENGINE_SEGMENT >= ENGINE_RED_ZONE,
+    "an engine entry needs its budget plus the host's margin, and a segment that holds both"
 );
 
 /// Runs `f`, which enters the engine, with the stack the engine's budget assumes: on the
@@ -758,7 +759,7 @@ mod tests {
             .collect()
     }
 
-    /// Uses about a kibibyte of stack per level.
+    /// Uses at least a kibibyte of stack per level.
     #[inline(never)]
     fn burn(levels: usize) -> usize {
         let pad = std::hint::black_box([1u8; 1024]);
