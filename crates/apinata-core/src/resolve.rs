@@ -477,6 +477,12 @@ impl ResolvedRequest {
                 self.sensitive_values.push(value.clone());
             }
         }
+        // A header a script named may spell one of these values, so its label goes.
+        for warning in &mut self.warnings {
+            if let Warning::HiddenCharacter { place, .. } = warning {
+                place.mask(values);
+            }
+        }
         if self.template_host == written_host {
             return;
         }
@@ -1256,13 +1262,19 @@ fn hidden_header_warnings(
 ) -> Vec<Warning> {
     let mut found = Vec::new();
     for (name, value) in headers {
-        let (label, entry, _) = header_label(name, written, secrets);
+        let (label, entry, masked) = header_label(name, written, secrets);
+        // A script may have spelled the name with a secret in it, so the label is judged too.
+        let label = (entry.is_some() || !masked).then(|| label.to_owned());
         let spelled = entry.map(|entry| entry.spelled.as_str());
-        let in_name = HiddenPlace::HeaderName(label.to_owned());
-        found.extend(hidden_place::finding(in_name, name, spelled, vars));
         let written_value = entry.map(|entry| entry.value.as_str());
-        let in_value = HiddenPlace::HeaderValue(label.to_owned());
-        found.extend(hidden_place::finding(in_value, value, written_value, vars));
+        let places = [
+            (HiddenPlace::HeaderName(label.clone()), name, spelled),
+            (HiddenPlace::HeaderValue(label), value, written_value),
+        ];
+        for (mut place, resolved, written) in places {
+            place.mask(secrets);
+            found.extend(hidden_place::finding(place, resolved, written, vars));
+        }
     }
     found
 }

@@ -274,3 +274,45 @@ async fn the_request_is_sent_with_its_bytes_as_written_and_the_result_carries_th
         String::from_utf8_lossy(&seen)
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_header_a_script_named_after_a_secret_is_not_named() {
+    let s = script_support::ok_server().await;
+    let code = "req.setHeader(\"X-\" + bru.getEnvVar(\"pin\"), \"a\\u200bb\");";
+    let dir = script_support::write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &script_support::scripted(
+                "R",
+                &format!("{}/r", s.uri()),
+                &script_support::script("before-request", code),
+                "",
+            ),
+        ),
+    ]);
+    let (result, _ctx) = script_support::send_full(
+        dir.path(),
+        "r.yml",
+        script_support::on(),
+        ContextOptions::new().sensitive_env_var("pin", "TOPSECRET9"),
+        ExecOptions::new(),
+    )
+    .await;
+    assert!(result.error.is_none(), "{:?}", result.error);
+    let shown: Vec<String> = result.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        ["hidden character U+200B in the value of a header whose name holds a secret"]
+    );
+    assert!(
+        !format!("{:?}", result.warnings).contains("TOPSECRET9"),
+        "{:?}",
+        result.warnings
+    );
+    let sent = s.received_requests().await.expect("recorded");
+    assert_eq!(
+        sent[0].headers["x-topsecret9"].as_bytes(),
+        "a\u{200b}b".as_bytes()
+    );
+}

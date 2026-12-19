@@ -1982,14 +1982,16 @@ most 256 characters and none on a line of 2048 bytes or more; the line under the
 editor still counts those and says how many are not marked.
 
 Such a character can also arrive where no editor shows it: through a variable, a
-`.env` file, a secret or a script. So every send checks the URL and each header
-name and value after variables are filled in, and lists one warning per place,
-such as `hidden character U+200B in the value of header "X-Token", from variable
-"token"`. The warning names the place, the code point of the first such character
-and the variable that holds it, never the value. It is the same line in the app's
-response pane, in `apinata run` output and reports, and in the MCP server's
+`.env` file, a secret or a script. So a send of an HTTP or GraphQL request checks
+the URL and each header name and value after variables are filled in, and lists
+one warning per place, such as `hidden character U+200B in the value of header
+"X-Token", from variable "token"`. The warning names the place, the code point of
+the first such character and the variable that holds it, never the value; a
+header whose name holds a secret is not named either. It is the same line in the
+app's response pane, in `apinata run` output and reports, and in the MCP server's
 `send_request` warnings. The request is still sent exactly as written and the
-exit code does not change. Bodies are not checked, and a joiner inside an emoji
+exit code does not change. Bodies are not checked, WebSocket, Socket.IO, gRPC and
+MCP requests are not checked, and a joiner inside an emoji
 or a script's spelling is not reported.
 
 New collection opens a dialog with a Name and a Location (type it or use

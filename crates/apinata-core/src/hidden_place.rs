@@ -8,28 +8,42 @@ use crate::js;
 use crate::resolve::Warning;
 
 /// Where in a resolved request a hidden character sits. A header is named as the request
-/// file spells it, so no resolved secret is quoted.
+/// file spells it, or not at all (`None`) when its name holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HiddenPlace {
     /// The URL as interpolated, before it is parsed.
     Url,
     /// The name of this header.
-    HeaderName(String),
+    HeaderName(Option<String>),
     /// The value of this header.
-    HeaderValue(String),
+    HeaderValue(Option<String>),
+}
+
+impl HiddenPlace {
+    /// Drops a header label that holds any of `secrets`, so the place is named without it.
+    pub(crate) fn mask(&mut self, secrets: &[String]) {
+        let (HiddenPlace::HeaderName(label) | HiddenPlace::HeaderValue(label)) = self else {
+            return;
+        };
+        let leaks =
+            |label: &String| (secrets.iter()).any(|s| !s.is_empty() && label.contains(s.as_str()));
+        if label.as_ref().is_some_and(leaks) {
+            *label = None;
+        }
+    }
 }
 
 impl fmt::Display for HiddenPlace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            HiddenPlace::Url => f.write_str("the URL"),
-            HiddenPlace::HeaderName(label) => {
-                write!(f, "the name of header \"{}\"", display_safe(label))
-            }
-            HiddenPlace::HeaderValue(label) => {
-                write!(f, "the value of header \"{}\"", display_safe(label))
-            }
+        let (part, label) = match self {
+            HiddenPlace::Url => return f.write_str("the URL"),
+            HiddenPlace::HeaderName(label) => ("name", label),
+            HiddenPlace::HeaderValue(label) => ("value", label),
+        };
+        match label {
+            Some(label) => write!(f, "the {part} of header \"{}\"", display_safe(label)),
+            None => write!(f, "the {part} of a header whose name holds a secret"),
         }
     }
 }
@@ -55,17 +69,22 @@ pub(crate) fn finding(
     })
 }
 
+/// The hidden characters of `text` that stand alone, in order.
+fn hidden_chars(text: &str) -> impl Iterator<Item = char> {
+    standalone_hidden(text).map(|(_, c)| c)
+}
+
 /// The first standalone hidden character of `text` and how many more follow it.
 fn first_hidden(text: &str) -> Option<(char, usize)> {
-    let mut found = standalone_hidden(text).map(|(_, c)| c);
+    let mut found = hidden_chars(text);
     let first = found.next()?;
     Some((first, found.count()))
 }
 
-/// The variable whose own text holds `c`, reached from the placeholders of `written` breadth
+/// The variable whose own text holds `c` standing alone, reached from the placeholders of `written` breadth
 /// first. `None` when `written` holds it literally or no variable followed does.
 fn source_variable(c: char, written: &str, vars: &Vars) -> Option<String> {
-    if literal_text(written).contains(c) {
+    if hidden_chars(&literal_text(written)).any(|found| found == c) {
         return None;
     }
     let names = |text: &str| -> Vec<String> {
@@ -84,7 +103,7 @@ fn source_variable(c: char, written: &str, vars: &Vars) -> Option<String> {
             continue;
         };
         let text = js::to_text(value);
-        if literal_text(&text).contains(c) {
+        if hidden_chars(&literal_text(&text)).any(|found| found == c) {
             return Some(name);
         }
         for inner in names(&text) {
@@ -110,6 +129,21 @@ mod tests {
     fn variables_that_name_each_other_end_the_search() {
         let vars = vars(json!({ "a": "{{b}}", "b": "{{a}}" }));
         assert_eq!(source_variable('\u{202e}', "{{a}}", &vars), None);
+    }
+
+    #[test]
+    fn a_joiner_bound_into_a_word_is_not_taken_for_the_one_standing_alone() {
+        let persian = "\u{0645}\u{06cc}\u{200c}\u{062e}";
+        let vars = vars(json!({ "a": persian, "b": "\u{200c}x" }));
+        assert_eq!(
+            source_variable('\u{200c}', "{{a}}{{b}}", &vars).as_deref(),
+            Some("b")
+        );
+        let written = format!("{persian}{{{{b}}}}");
+        assert_eq!(
+            source_variable('\u{200c}', &written, &vars).as_deref(),
+            Some("b")
+        );
     }
 
     #[test]
