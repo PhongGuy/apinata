@@ -1977,10 +1977,14 @@ most two code points of one character and counts the rest (`a U+200D U+200D +6`)
 rest the pointer on it for the full list. A field marks at most 64 characters,
 fewer in a very long value, and a `+N hidden` badge at the end of the field says
 how many it left unmarked, control characters included. A masked value shows
-neither a tag nor a badge, and the secret fields of the auth, proxy and sign-in
-forms (a password, a token, a client secret, a private key) show neither even
-while revealed, so nothing describes a secret. A search or filter box shows
-neither as well, since its text is never saved or sent. The code editors
+neither a tag nor a badge, and no count either, so nothing describes a secret
+while it is hidden. Show it with its eye button and it is marked like any other
+field, which is how to check a pasted token or password for a stray character;
+hide it again and the marks go at once. That covers secret variable values and
+the secret fields of the auth editors, the collection's proxy password and a
+certificate passphrase. The password fields of Preferences and of the team
+sign-in form have no eye button and are never marked. A search or filter box
+shows neither as well, since its text is never saved or sent. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
 curl box and a response body, and the read-only views of generated code, a file

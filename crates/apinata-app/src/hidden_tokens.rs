@@ -10,7 +10,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use apinata_core::standalone_hidden;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InlineToken, Input, InputContent, InputState, InputToken};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -236,6 +239,26 @@ pub fn with_unmarked_badge_beside(
     }
 }
 
+// The eye that shows or hides the secret in `state`, drawn and named as the kit's own.
+fn mask_eye(state: &Entity<InputState>, cx: &App) -> AnyElement {
+    let masked = state.read(cx).presentation().is_masked();
+    let (icon, words) = match masked {
+        true => (IconName::Eye, "Show password"),
+        false => (IconName::EyeOff, "Hide password"),
+    };
+    let state = state.clone();
+    Button::new("toggle-mask")
+        .icon(icon)
+        .accessibility_label(words)
+        .xsmall()
+        .text()
+        .tab_stop(false)
+        .on_click(move |_, window, cx| {
+            state.update(cx, |input, cx| input.set_masked(!masked, window, cx));
+        })
+        .into_any_element()
+}
+
 // One grapheme cluster holding hidden characters.
 struct Cluster {
     range: Range<usize>,
@@ -353,7 +376,8 @@ fn seen(state: &Entity<InputState>, cx: &App) -> (SharedString, usize) {
 /// Marks `state` now and again whenever it changes, for as long as the subscription lives.
 /// Typing, a paste, an undo and the app setting the text all notify, and setting the text
 /// drops the tokens, so each is followed by a fresh marking. A long value is planned off the
-/// UI thread and marked once the plan is back, unless the text changed meanwhile.
+/// UI thread and marked once the plan is back, unless the text changed meanwhile. A masked
+/// input is left alone until it is shown.
 pub fn watch(state: &Entity<InputState>, cx: &mut App) -> Subscription {
     let id = state.entity_id();
     WATCHES.with(|watches| *watches.borrow_mut().entry(id).or_default() += 1);
@@ -372,8 +396,8 @@ pub fn watch(state: &Entity<InputState>, cx: &mut App) -> Subscription {
 }
 
 /// A new single-line input, [`watch`]ed for as long as it lives; `build` gives it its
-/// placeholder and first text. Every input that is neither masked nor a search box is made
-/// here, so none shows a hidden character unmarked.
+/// placeholder and first text. Every input that is not a search box is made here, so none
+/// shows a hidden character unmarked.
 pub fn input(
     window: &mut Window,
     cx: &mut App,
@@ -385,24 +409,28 @@ pub fn input(
     state
 }
 
-/// Like [`input`], for a field that may hold a secret: a `secret` one is masked and never
-/// watched, so neither a token nor a count ever describes it, shown or not.
+/// Like [`input`], for a field that may hold a secret: a `secret` one starts masked. It is
+/// marked only while it is shown; masked, neither a token nor a count describes it.
 pub fn input_or_secret(
     secret: bool,
     window: &mut Window,
     cx: &mut App,
     build: impl FnOnce(InputState) -> InputState,
 ) -> Entity<InputState> {
-    if secret {
-        cx.new(|cx| build(InputState::new(window, cx).masked(true)))
-    } else {
-        input(window, cx, build)
-    }
+    input(window, cx, |state| build(state.masked(secret)))
 }
 
 // Most notifies are a caret move, so the text and token count last left behind are kept and
 // nothing is derived while they still hold. A refused mark is tried again each time.
 fn refresh(state: &Entity<InputState>, watch: &Rc<RefCell<Watch>>, cx: &mut App) {
+    // A masked field is not looked at: nothing is planned or asked of it, a plan under way is
+    // dropped and its count is forgotten. The notify that shows it marks it afresh.
+    if state.read(cx).presentation().is_masked() {
+        let mut watch = watch.borrow_mut();
+        (watch.marked, watch.pending) = (false, None);
+        record(watch.id, 0);
+        return;
+    }
     let now = seen(state, cx);
     {
         let watch = watch.borrow();
@@ -449,6 +477,11 @@ pub trait HiddenTokens {
     /// when something went unmarked. `of` is the input's id, which names the badge.
     fn unmarked_badge(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App)
     -> Self;
+
+    /// Both of the above for a secret field, with the eye that shows it. The eye is the last
+    /// thing in the field and the badge sits before it, so the eye never moves and a second
+    /// press where the first one landed hides the secret again.
+    fn secret_marks(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App) -> Self;
 }
 
 impl HiddenTokens for Input {
@@ -459,6 +492,13 @@ impl HiddenTokens for Input {
         cx: &App,
     ) -> Self {
         with_unmarked_badge_beside(self, of, state, None, false, cx)
+    }
+
+    fn secret_marks(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App) -> Self {
+        let badge = unmarked_badge(badge_id(of), state, cx);
+        let eye = Some(mask_eye(state, cx));
+        self.hidden_tokens()
+            .suffix(ui::suffix_row([badge, eye].into_iter().flatten()))
     }
 
     fn hidden_tokens(self) -> Self {

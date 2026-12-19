@@ -3177,6 +3177,207 @@ pub fn assert_masked_shows_no_marks(
     assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}");
 }
 
+/// What the secret-field checks type: an override, which takes a token, and a control
+/// character, which only the badge counts.
+pub const SECRET_TEXT: &str = "a\u{202e}b\u{1b}";
+
+// Presses the eye of the input at `id` and draws exactly one frame, with no settling pass
+// between the press and the draw.
+fn press_eye_one_frame(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: &gpui_kit::ElementId,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.clone();
+    cx.update_window(win, |_, w, cx| w.within(id).click("toggle-mask", cx))
+        .unwrap();
+    cx.update_window(win, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+}
+
+// Checks the frame already drawn, without drawing another: nothing in the window names,
+// counts or carries the hidden characters or the value of the masked input at `id`.
+fn assert_frame_describes_no_secret(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: &gpui_kit::ElementId,
+    state: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    when: &str,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::base::test_support::{snapshots, texts};
+    use gpui_kit::test::TestWindowExt as _;
+    // A name or a count of a hidden character, or any piece of text that holds one raw.
+    let telling = |s: &str| {
+        s.contains("U+")
+            || s.contains("hidden")
+            || s.contains("not marked")
+            || s.contains(['\u{202e}', '\u{1b}'])
+    };
+    let (token, value, told, drawn) = cx
+        .update_window(win, |_, w, _| {
+            let all = snapshots(w);
+            let token = (all.iter()).any(|e| {
+                (e.path().last()).is_some_and(|last| format!("{last:?}").contains("hidden-token"))
+            });
+            let told: Vec<String> = (all.iter())
+                .flat_map(|e| [e.label(), e.value(), e.description()])
+                .flatten()
+                .filter(|s| telling(s))
+                .map(str::to_owned)
+                .collect();
+            let drawn: Vec<String> = (texts(w).iter())
+                .map(|t| t.text().to_owned())
+                .filter(|s| telling(s))
+                .collect();
+            let value = w.find(id.clone()).value().map(str::to_owned);
+            (token, value, told, drawn)
+        })
+        .unwrap();
+    assert!(!token, "{id:?} {when}: a token element is drawn");
+    assert_eq!(value, None, "{id:?} {when}: an accessible value");
+    assert_eq!(told, [] as [&str; 0], "{id:?} {when}: accessible text");
+    assert_eq!(drawn, [] as [&str; 0], "{id:?} {when}: drawn text");
+    let unmarked = cx.read(|cx| apinata_app::hidden_tokens::unmarked(state, cx));
+    assert_eq!(unmarked, 0, "{id:?} {when}: a count");
+    assert!(
+        state.read_with(cx, |input, _| input.presentation().is_masked()),
+        "{id:?} {when}: not masked"
+    );
+}
+
+// Where the eye of the input at `id` sits in the frame already drawn.
+fn eye_bounds(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: &gpui_kit::ElementId,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.clone();
+    cx.update_window(win, |_, w, _| w.within(id).find("toggle-mask").bounds())
+        .unwrap()
+}
+
+/// Checks the secret input at `id`, which starts masked: typed while masked it asks for no
+/// tokens, holds none and nothing describes it; shown by its eye it draws the token and the
+/// badge of a plain field; masked again, the very next frame describes nothing. Its bounds
+/// and its eye's hold throughout, so two presses at one point show it and hide it again.
+pub fn assert_secret_marks_only_while_shown(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let id = id.into();
+    retype(cx, win, Some(&id), "ab");
+    let state = cx
+        .update_window(win, |_, w, cx| w.focused_input(cx))
+        .unwrap()
+        .and_then(|input| input.as_input().cloned())
+        .unwrap_or_else(|| panic!("{id:?}: no focused input"));
+    let plain = bounds_of(cx, win, id.clone());
+
+    // Typed while masked and never shown: no request for tokens, none held, nothing told.
+    let calls = apinata_app::hidden_tokens::set_tokens_calls();
+    retype(cx, win, Some(&id), SECRET_TEXT);
+    assert_eq!(
+        apinata_app::hidden_tokens::set_tokens_calls(),
+        calls,
+        "{id:?}: typing while masked asked the input for tokens"
+    );
+    assert_eq!(hidden_tokens(cx, &state), [], "{id:?}: never shown");
+    assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}: masked");
+    assert_frame_describes_no_secret(cx, win, &id, &state, "never shown");
+
+    // Two presses at the point the eye is at while masked: shown with its badge, then hidden.
+    let eye = eye_bounds(cx, win, &id);
+    let at = eye.center() - plain.origin;
+    let press_there = |cx: &mut gpui_kit::TestAppContext| {
+        let id = id.clone();
+        cx.update_window(win, |_, w, cx| w.click_at(id, at, cx))
+            .unwrap();
+        cx.update_window(win, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+    };
+    press_there(cx);
+    assert!(
+        !state.read_with(cx, |input, _| input.presentation().is_masked()),
+        "{id:?}: the press on the eye did not show it"
+    );
+    assert_eq!(
+        unmarked_badge(cx, win, id.clone()).as_deref(),
+        Some(ONE_UNMARKED),
+        "{id:?}: shown by a press"
+    );
+    press_there(cx);
+    assert_frame_describes_no_secret(cx, win, &id, &state, "a second press at the same point");
+
+    // Shown: the frame after the press has the token, the badge and the value.
+    press_eye_one_frame(cx, win, &id);
+    assert_eq!(
+        eye_bounds(cx, win, &id),
+        eye,
+        "{id:?}: the eye moved for the badge"
+    );
+    let (token, badge, value, at) = cx
+        .update_window(win, |_, w, _| {
+            let badge = w.try_find(unmarked_badge_id(id.clone()));
+            (
+                w.try_find(("hidden-token", 1usize)).is_some(),
+                badge.as_ref().and_then(|e| e.label().map(str::to_owned)),
+                w.find(id.clone()).value().map(str::to_owned),
+                (w.find(id.clone()).bounds(), badge.map(|e| e.bounds())),
+            )
+        })
+        .unwrap();
+    assert!(token, "{id:?}: shown, the override has no token");
+    assert_eq!(badge.as_deref(), Some(ONE_UNMARKED), "{id:?}: shown");
+    assert_eq!(value.as_deref(), Some(SECRET_TEXT), "{id:?}: shown");
+    assert_eq!(hidden_tokens(cx, &state), rlo_token(), "{id:?}: shown");
+    assert_eq!(at.0, plain, "{id:?}: shown with a token and a badge");
+    let drawn = at.1.expect("the badge");
+    assert!(
+        plain.contains(&drawn.origin) && plain.contains(&drawn.bottom_right()),
+        "{id:?}: badge {drawn:?} outside {plain:?}"
+    );
+
+    // Masked again: the one frame after the press already describes nothing.
+    press_eye_one_frame(cx, win, &id);
+    assert_frame_describes_no_secret(cx, win, &id, &state, "masked again");
+    assert_eq!(
+        bounds_of(cx, win, id.clone()),
+        plain,
+        "{id:?}: masked again"
+    );
+    let calls = apinata_app::hidden_tokens::set_tokens_calls();
+    retype(cx, win, Some(&id), "a\u{202e}b\u{1b}c");
+    assert_eq!(
+        apinata_app::hidden_tokens::set_tokens_calls(),
+        calls,
+        "{id:?}: typing while masked again asked the input for tokens"
+    );
+    frame(cx, win);
+    assert_frame_describes_no_secret(cx, win, &id, &state, "typed masked again");
+
+    // Shown and clean, the field is the size it always was and carries no mark.
+    press_eye_one_frame(cx, win, &id);
+    assert!(token_drawn(cx, win), "{id:?}: shown again, no token");
+    retype(cx, win, Some(&id), "ab");
+    assert!(!token_drawn(cx, win), "{id:?}: clean text has a token");
+    assert_eq!(unmarked_badge(cx, win, id.clone()), None, "{id:?}: clean");
+    assert_eq!(bounds_of(cx, win, id.clone()), plain, "{id:?}: shown clean");
+    assert_eq!(
+        eye_bounds(cx, win, &id),
+        eye,
+        "{id:?}: the eye moved, shown clean"
+    );
+}
+
 /// [`assert_marks_hidden_as`] for an input drawn with an invalid cue, whose badge is named
 /// after that cue's ring, `<id>-danger-ring`.
 pub fn assert_marks_hidden_ringed(
