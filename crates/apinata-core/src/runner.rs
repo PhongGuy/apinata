@@ -2359,6 +2359,8 @@ struct McpSlot {
     last: usize,
     skipped: bool,
     hidden: Vec<String>,
+    /// The target's send-time warnings, which every row of the item carries.
+    warnings: Vec<Warning>,
     setup: Result<McpLive, RunError>,
     facts: Option<(McpServerInfo, Vec<String>)>,
     calls: Vec<McpCallRecord>,
@@ -2473,16 +2475,16 @@ async fn open_mcp(
         opened.nesting.clone(),
         started,
     ));
-    let (skipped, hidden, setup) = match setup.await {
+    let (skipped, hidden, warnings, setup) = match setup.await {
         McpSetup::Cancelled => {
             opened.stopped = true;
             return opened;
         }
         McpSetup::Skipped(hidden) => {
             let message = "skipped before connect".to_owned();
-            (true, hidden, Err(RunError::Refused { message }))
+            (true, hidden, Vec::new(), Err(RunError::Refused { message }))
         }
-        McpSetup::Ready(hidden, setup) => (false, hidden, setup),
+        McpSetup::Ready(hidden, warnings, setup) => (false, hidden, warnings, setup),
     };
     let facts = setup.as_ref().ok().map(|live| {
         let names = live.tools.iter().map(|t| t.name.clone()).collect();
@@ -2493,6 +2495,7 @@ async fn open_mcp(
         last,
         skipped,
         hidden,
+        warnings,
         setup,
         facts,
         calls: Vec::new(),
@@ -2878,6 +2881,8 @@ async fn bare_mcp(
     {
         let hold = opened.nesting.hold.as_ref();
         let extra = slot.as_ref().map(|s| s.hidden.clone()).unwrap_or_default();
+        row.warnings
+            .extend(slot.iter().flat_map(|s| s.warnings.iter().cloned()));
         match slot.as_ref() {
             Some(open) if !opened.stopped => match &open.setup {
                 _ if open.skipped => {
@@ -3031,6 +3036,7 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
         };
         open.last = saved.unwrap_or(0);
         extra.extend_from_slice(&open.hidden);
+        result.warnings.extend(open.warnings.iter().cloned());
         if open.skipped {
             result.outcome = Outcome::Skipped;
             result.skipped_by = Some(SkipCause::ScriptSkip);
@@ -3439,8 +3445,9 @@ enum McpSetup {
     Cancelled,
     /// Before-connect skipped the item, hiding these values; every row is skipped.
     Skipped(Vec<String>),
-    /// The values the target hides, and the live session or the error each call reports.
-    Ready(Vec<String>, Result<McpLive, RunError>),
+    /// The values the target hides, its send-time warnings, and the live session or the error
+    /// each call reports.
+    Ready(Vec<String>, Vec<Warning>, Result<McpLive, RunError>),
 }
 
 /// Runs an MCP item's before-connect script into `record`, then resolves, consents to and
@@ -3486,7 +3493,7 @@ async fn setup_mcp(
         match end {
             PhaseEnd::Ran => {}
             PhaseEnd::Failed(message) => {
-                return McpSetup::Ready(read, Err(RunError::Script { phase, message }));
+                return McpSetup::Ready(read, Vec::new(), Err(RunError::Script { phase, message }));
             }
             PhaseEnd::Cancelled => return McpSetup::Cancelled,
         }
@@ -3513,17 +3520,18 @@ async fn setup_mcp(
                 }
                 e => RunError::OAuth2(e),
             };
-            return McpSetup::Ready(read, Err(error));
+            return McpSetup::Ready(read, Vec::new(), Err(error));
         }
     }
     let mut target = match prepare_mcp_seeded(request, ctx, root, seed) {
         Ok(target) => target.cap_call_timeout(exec.run_timeout_cap()),
-        Err(e) => return McpSetup::Ready(read, Err(RunError::Resolve(e))),
+        Err(e) => return McpSetup::Ready(read, Vec::new(), Err(RunError::Resolve(e))),
     };
     target.add_hidden(&read);
     let hidden = target.hidden_values();
+    let warnings = target.warnings();
     if let Some(message) = opts.mcp_guard.as_ref().and_then(|guard| guard(&target)) {
-        return McpSetup::Ready(hidden, Err(RunError::Refused { message }));
+        return McpSetup::Ready(hidden, warnings, Err(RunError::Refused { message }));
     }
     // Without a consent the connect refuses a stdio target before anything spawns.
     let mut options = McpOptions::new();
@@ -3554,7 +3562,7 @@ async fn setup_mcp(
         Some(Ok(session)) => Arc::new(session),
         Some(Err(e)) => {
             let error = consent_refusal(&e, seed.is_some(), before.as_ref(), &target);
-            return McpSetup::Ready(hidden, Err(error));
+            return McpSetup::Ready(hidden, warnings, Err(error));
         }
     };
     // A launched child can outlive the run, so the app gets a handle that cannot keep it alive.
@@ -3566,7 +3574,7 @@ async fn setup_mcp(
             session,
             tools: Vec::new(),
         };
-        return McpSetup::Ready(hidden, Ok(live));
+        return McpSetup::Ready(hidden, warnings, Ok(live));
     }
     let setup = match cancel.run(Box::pin(session.list_tools())).await {
         None => {
@@ -3580,7 +3588,7 @@ async fn setup_mcp(
             Err(mcp_error(&e))
         }
     };
-    McpSetup::Ready(hidden, setup)
+    McpSetup::Ready(hidden, warnings, setup)
 }
 
 /// What one gRPC send works from.
@@ -3648,7 +3656,11 @@ async fn call_grpc(
     }
     let (call_cancel, _call_guard) = cancel.child_until_dropped();
     let hook = state.as_deref();
-    let started = match start_grpc(send, call_cancel, hook).await {
+    // The target's send-time warnings stand on the row however the start ends.
+    let mut warned = Vec::new();
+    let started = start_grpc(send, call_cancel, hook, &mut warned).await;
+    result.warnings.extend(warned);
+    let started = match started {
         Ok(started) => started,
         Err(Some(e)) => {
             result.error = Some(e);
@@ -3801,6 +3813,7 @@ async fn start_grpc(
     send: GrpcSend<'_>,
     call_cancel: CancelHandle,
     hook: Option<&HostState>,
+    warned: &mut Vec<Warning>,
 ) -> Result<GrpcStarted, Option<RunError>> {
     let GrpcSend {
         request,
@@ -3842,6 +3855,7 @@ async fn start_grpc(
     }
     let mut connection = connection_target().map_err(resolve)?;
     connection.add_hidden(&read);
+    *warned = connection.warnings();
     // Judge the connection before any proto loads or reflection reaches the server.
     check_grpc_target(opts, &connection)?;
     let mask = Redactor::new(&connection.hidden_values());
@@ -3861,6 +3875,7 @@ async fn start_grpc(
     // The method's shape comes from the schema, which the server honours.
     let mut target = call_target().map_err(resolve)?;
     target.add_hidden(&read);
+    *warned = target.warnings();
     let method = request.grpc_method();
     let Some(kind) = schema.method_type(&method) else {
         let message = GrpcError::UnknownMethod { method }.to_string();

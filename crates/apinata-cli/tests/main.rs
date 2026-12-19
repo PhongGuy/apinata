@@ -138,6 +138,7 @@ mod cli_secret_console;
 mod cli_select;
 mod cli_self_update;
 mod cli_send;
+mod cli_session_warnings;
 mod cli_show_response;
 mod cli_socketio;
 mod cli_socketio_emits;

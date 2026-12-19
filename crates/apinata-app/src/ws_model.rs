@@ -124,6 +124,7 @@ pub struct WsModel {
     sio: bool,
     mask: Option<Arc<SecretMask>>,
     end: Option<SioEnd>,
+    warnings: Vec<String>,
 }
 
 /// One send asked of the queue; saved messages are read from the draft when their turn comes.
@@ -172,6 +173,7 @@ impl WsModel {
             sio: false,
             mask: None,
             end: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -204,6 +206,7 @@ impl WsModel {
         self.send_error = None;
         self.sio = sio;
         self.mask = None;
+        self.warnings.clear();
         self.restart_log(cx);
         self.phase = WsPhase::Connecting;
         cx.notify();
@@ -309,6 +312,25 @@ impl WsModel {
             }
         }
         cx.notify();
+    }
+
+    /// The send-time warnings of the request this attempt resolved, as displayed; empty
+    /// until it resolves and for a clean request.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Keeps `warnings` as those of attempt `attempt`, unless it has been replaced.
+    fn keep_warnings(
+        &mut self,
+        attempt: u64,
+        warnings: &[apinata_core::Warning],
+        cx: &mut Context<Self>,
+    ) {
+        if attempt == self.attempt {
+            self.warnings = crate::response_pane::warning_texts(warnings);
+            cx.notify();
+        }
     }
 
     /// Queues the selected saved message of `item`'s current draft.
@@ -566,6 +588,8 @@ async fn open_session(
             Err(e) => return Some(Err(e.to_string().into())),
         };
         keep_mask(&target.hidden_values(), cx).ok()?;
+        this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
+            .ok()?;
         let url = target.url().to_owned();
         let task = cx.update(|cx| {
             tokio_bridge::spawn(cx, async move {
@@ -579,6 +603,8 @@ async fn open_session(
             Err(e) => return Some(Err(e.to_string().into())),
         };
         keep_mask(&target.hidden_values(), cx).ok()?;
+        this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
+            .ok()?;
         let url = target.url().to_owned();
         let task = cx.update(|cx| {
             tokio_bridge::spawn(cx, async move {
