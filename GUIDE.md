@@ -1972,7 +1972,9 @@ point (`U+202E`), so a pasted value cannot read differently from what is sent.
 The URL bar and the cells of the tables draw it as a small tag. A tag names at
 most two code points of one character and counts the rest (`a U+200D U+200D +6`);
 rest the pointer on it for the full list. A field marks at most 64 characters,
-fewer in a very long value. In the URL bar and a table cell, a `+N hidden` badge
+fewer in a very long value. In the URL bar, a table cell, an OAuth 2.0
+additional parameter, a host override, a client certificate's domain and paths,
+an MCP argument or working directory and the cookie form, a `+N hidden` badge
 at the end of the field says how many it left unmarked, control characters
 included; a masked value shows no badge. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC

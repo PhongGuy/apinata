@@ -1275,3 +1275,55 @@ fn a_hidden_character_typed_into_the_cookie_form_is_shown_as_a_token(cx: &mut Te
         assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), text);
     }
 }
+
+#[gpui_kit::test]
+fn a_cookie_form_field_counts_the_hidden_character_it_could_not_mark(cx: &mut TestAppContext) {
+    let (win, _exec, view) = dialog(cx, true);
+    click(cx, win, "jar-add");
+    replace_input(cx, win, None, "jar-form-name", "ab");
+    replace_input(cx, win, None, "jar-form-value", "cd");
+    assert_eq!(unmarked_badges(cx, win), [] as [&str; 0]);
+    let plain = ["jar-form-name", "jar-form-value"].map(|id| bounds_of(cx, win, id));
+
+    replace_input(cx, win, None, "jar-form-name", "a\u{1b}b");
+    assert_eq!(
+        unmarked_badge(cx, win, "jar-form-name-danger-ring").as_deref(),
+        Some(ONE_UNMARKED)
+    );
+    assert_eq!(unmarked_badge(cx, win, "jar-form-value-danger-ring"), None);
+    assert_eq!(
+        ["jar-form-name", "jar-form-value"].map(|id| bounds_of(cx, win, id)),
+        plain,
+        "the badge sits inside the field"
+    );
+    let input = view
+        .read_with(cx, |v, _| v.form_input(CookieField::Name))
+        .expect("the form is open");
+    assert_eq!(
+        input.read_with(cx, |i, _| i.value().to_string()),
+        "a\u{1b}b"
+    );
+    // Taking the character out takes the badge away.
+    replace_input(cx, win, None, "jar-form-name", "ab");
+    assert_eq!(unmarked_badges(cx, win), [] as [&str; 0]);
+}
+
+#[gpui_kit::test]
+fn a_refused_cookie_form_field_keeps_its_icon_beside_the_badge(cx: &mut TestAppContext) {
+    let (win, _exec, _view) = dialog(cx, true);
+    click(cx, win, "jar-add");
+    replace_input(cx, win, None, "jar-form-domain", "bad\u{1b} domain");
+    replace_input(cx, win, None, "jar-form-name", "sid");
+    click(cx, win, "jar-form-save");
+    cx.run_until_parked();
+    assert!(present(cx, win, "jar-form-domain-invalid-icon"));
+    assert_eq!(
+        unmarked_badge(cx, win, "jar-form-domain-danger-ring").as_deref(),
+        Some(ONE_UNMARKED)
+    );
+    let (badge, icon) = (
+        bounds_of(cx, win, unmarked_badge_id("jar-form-domain-danger-ring")),
+        bounds_of(cx, win, "jar-form-domain-invalid-icon"),
+    );
+    assert!(badge.right() <= icon.left(), "{badge:?} {icon:?}");
+}
