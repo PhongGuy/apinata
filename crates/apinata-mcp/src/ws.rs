@@ -164,7 +164,8 @@ pub(crate) struct WsExchangeDoc {
     pub received: u64,
     /// Events not in `events`: evicted by the session or past the size cap.
     pub dropped: u64,
-    /// Notes about the exchange.
+    /// The request's send-time warnings, as send_request lists them, then notes about the
+    /// exchange.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

@@ -17,6 +17,7 @@ use gpui_kit::{
 use crate::grpc_call_model::{GrpcCallModel, GrpcCallPhase, call_badge};
 use crate::grpc_log::{grpc_expanded, grpc_row};
 use crate::log_feed::omitted_label;
+use crate::response_pane::warning_rows;
 use crate::style;
 use crate::ui::SolidRing as _;
 use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header, log_change, splice_ends};
@@ -200,6 +201,7 @@ impl Render for GrpcLogView {
         let badge = call_badge(model.phase());
         let dropped = usize::try_from(model.log().dropped()).unwrap_or(usize::MAX);
         let send_error = model.send_error().map(str::to_owned);
+        let warnings = model.warnings().to_vec();
         let can_end = *model.phase() == GrpcCallPhase::Open && model.streams_input();
 
         let theme = cx.theme();
@@ -255,6 +257,7 @@ impl Render for GrpcLogView {
             .gap_1()
             .p_2()
             .child(header)
+            .children(warning_rows("grpc-log-warning", warnings, cx))
             .children(send_error.map(|error| {
                 div()
                     .id("grpc-log-send-error")

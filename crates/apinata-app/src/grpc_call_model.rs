@@ -73,6 +73,7 @@ pub struct GrpcCallModel {
     queue: Option<Task<()>>,
     /// End stream was asked for, so later cards are refused before the stream reports it.
     input_ended: bool,
+    warnings: Vec<String>,
 }
 
 /// A card to send or the end of the request stream, run in the order asked for.
@@ -114,6 +115,7 @@ impl GrpcCallModel {
             jobs: None,
             queue: None,
             input_ended: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -132,6 +134,7 @@ impl GrpcCallModel {
         self.kind = None;
         self.send_error = None;
         self.last_error = None;
+        self.warnings.clear();
         self.phase = GrpcCallPhase::Starting;
         cx.notify();
         let cancel = CancelHandle::new();
@@ -159,12 +162,32 @@ impl GrpcCallModel {
             m.schema_for_send(root, item.clone(), inputs, cx)
         });
         self.starting = Some(cx.spawn(async move |this, cx| {
-            let Some(result) = open_call(&this, draft, schema, exec, cancel, cx).await else {
+            let call = open_call(&this, attempt, draft, schema, exec, cancel, cx);
+            let Some(result) = call.await else {
                 return;
             };
             let _ = this.update(cx, |m, cx| m.finish_start(attempt, result, cx));
         }));
         true
+    }
+
+    /// The send-time warnings of the request this attempt resolved, as displayed; empty
+    /// until it resolves and for a clean request.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Keeps `warnings` as those of attempt `attempt`, unless it has been replaced.
+    fn keep_warnings(
+        &mut self,
+        attempt: u64,
+        warnings: &[apinata_core::Warning],
+        cx: &mut Context<Self>,
+    ) {
+        if attempt == self.attempt {
+            self.warnings = crate::response_pane::warning_texts(warnings);
+            cx.notify();
+        }
     }
 
     /// Applies a start result; one for an attempt other than the current one is dropped.
@@ -422,6 +445,7 @@ pub fn call_deadline(kind: GrpcMethodType, request_timeout: Option<Duration>) ->
 /// went away.
 async fn open_call(
     this: &WeakEntity<GrpcCallModel>,
+    attempt: u64,
     draft: DraftAnswer,
     schema: Task<Result<apinata_core::GrpcSchema, String>>,
     exec: Arc<apinata_core::Executor>,
@@ -432,10 +456,6 @@ async fn open_call(
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
-    let schema = match schema.await {
-        Ok(schema) => schema,
-        Err(message) => return Some(Err(message)),
-    };
     let (context, how, timeout) = this
         .update(cx, |_, cx| {
             let context = settings::with_send_settings(&prepared.context, cx);
@@ -444,6 +464,17 @@ async fn open_call(
         })
         .ok()?;
     let file = prepared.file;
+    // Kept before the schema loads, so a failed reflection still shows them.
+    if let Ok(connection) = prepare_grpc_connection(&file, &context) {
+        this.update(cx, |m, cx| {
+            m.keep_warnings(attempt, &connection.warnings(), cx);
+        })
+        .ok()?;
+    }
+    let schema = match schema.await {
+        Ok(schema) => schema,
+        Err(message) => return Some(Err(message)),
+    };
     // Until the call target exists, its connection side names the values to hide.
     let early_mask = || {
         let hidden = prepare_grpc_connection(&file, &context)
@@ -479,6 +510,8 @@ async fn open_call(
         Err(e) => return Some(Err(early_mask().redact(&e.to_string()))),
     };
     let mask = SecretMask::new(&target.hidden_values());
+    this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
+        .ok()?;
     let options = GrpcOptions::new(schema)
         .authorize(how)
         .deadline(call_deadline(kind, timeout))
