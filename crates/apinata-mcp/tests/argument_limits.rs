@@ -234,3 +234,22 @@ async fn a_take_spec_entry_is_measured_without_its_field_list() {
          bytes; nothing was written"
     );
 }
+
+#[tokio::test]
+async fn a_take_spec_entry_cannot_hide_its_size_behind_a_colon() {
+    let server = start().await;
+    let call = |entry: String| json!({"text": "{}", "update": true, "take_spec": [entry]});
+    // Neither a long field list nor a path after a colon is left unmeasured.
+    for entry in [
+        format!("a:{}", "x".repeat(PATH_LIMIT)),
+        format!("a:{}", "p/".repeat(PATH_LIMIT / 2)),
+        format!("a:{}", "p.".repeat(PATH_LIMIT / 2)),
+    ] {
+        let message = reply(&server, "import_collection", call(entry)).await;
+        assert!(
+            message.starts_with("a `take_spec` entry is 4098 bytes; import_collection takes"),
+            "{}",
+            cut(&message)
+        );
+    }
+}

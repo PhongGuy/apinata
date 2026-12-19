@@ -67,11 +67,20 @@ pub(crate) fn kind(tool: &str, name: &str) -> Option<Kind> {
         .then_some(Kind::Environment)
 }
 
+/// The longest field list a `take_spec` entry may carry after its path, in bytes.
+const FIELD_LIST_LIMIT: usize = 256;
+
 /// The bytes of `text` that count against the limit of the argument `name`: all of it, but a
-/// `take_spec` entry without the field list after its last colon.
+/// `take_spec` entry without its field list, which is short and holds no path separator.
 fn measured(name: &str, text: &str) -> usize {
     match text.rsplit_once(':') {
-        Some((path, _)) if name == "take_spec" => path.len(),
+        Some((path, list))
+            if name == "take_spec"
+                && list.len() <= FIELD_LIST_LIMIT
+                && !list.contains(['/', '.']) =>
+        {
+            path.len()
+        }
         _ => text.len(),
     }
 }
