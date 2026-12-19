@@ -316,7 +316,10 @@ impl GrpcMessagesSection {
                         &card.body,
                     )),
             )
-            .children(card.hidden.note(format!("grpc-message-hidden-{ix}"), cx))
+            .child(
+                card.hidden
+                    .reserved(format!("grpc-message-hidden-{ix}"), cx),
+            )
     }
 }
 

@@ -128,6 +128,22 @@ fn invalid(error: serde_json::Error) -> PostmanError {
     }
 }
 
+/// The names taken among one folder's items, folders and requests apart.
+#[derive(Default)]
+struct Names {
+    folders: HashSet<String>,
+    requests: HashSet<String>,
+}
+
+/// A folder that has its name and place, whose children are not yet mapped.
+struct OpenFolder {
+    item: Item,
+    crumb: String,
+    base_name: String,
+    name: String,
+    seq: u64,
+}
+
 /// Map the siblings in `list`, whose parent's breadcrumb is `parent` (empty at the root).
 /// Folder and request names are deduplicated separately; `seq` is the input position, so a
 /// skipped item leaves a gap.
@@ -136,133 +152,169 @@ fn items(
     parent: &str,
     unwritten: &mut Vec<ImportNote>,
 ) -> Result<Vec<ImportedItem>, PostmanError> {
-    let mut folder_names = HashSet::new();
-    let mut request_names = HashSet::new();
+    let mut names = Names::default();
     let mut out = Vec::new();
     for (index, value) in list.iter().enumerate() {
         let seq = index as u64 + 1;
-        let crumb = |label: String| {
-            if parent.is_empty() {
-                label
-            } else {
-                format!("{parent} / {label}")
-            }
-        };
-        // Arrays pass the reference's `typeof === 'object'` check and read as memberless.
-        let item = match value {
-            Value::Object(_) => Item::deserialize(value).map_err(invalid)?,
-            Value::Array(_) => Item::default(),
-            _ => {
-                unwritten.push(ImportNote::new(
-                    crumb(format!("Item {seq}")),
-                    NoteKind::Dropped,
-                    "the item is not an object",
-                ));
-                continue;
-            }
-        };
-        let crumb = crumb(name_or(item.name.as_ref(), &format!("Item {seq}")));
-
-        if !truthy(item.request.as_ref()) {
-            let base_name = name_or(item.name.as_ref(), "Untitled Folder");
-            let name = unique(&mut folder_names, base_name.clone());
-            let children = match &item.item {
-                Some(Value::Array(children)) => items(children, &crumb, unwritten)?,
-                Some(Value::String(s)) if !s.is_empty() => {
-                    return Err(PostmanError::Invalid {
-                        message: format!("the items of folder `{crumb}` are not a list"),
-                    });
-                }
-                _ => Vec::new(),
-            };
-            let mut notes = Vec::new();
-            let auth = details::auth(
-                item.auth.as_ref(),
-                AuthSpec::Inherit,
-                format!("{crumb} / auth"),
-                &mut notes,
-            );
-            details::folder_behavior(
-                item.protocol_profile_behavior.as_ref(),
-                format!("{crumb} / protocolProfileBehavior"),
-                &mut notes,
-            );
-            let scripts = notes::folder(&item, &crumb, &mut notes);
-            renamed(&base_name, &name, "folder", &crumb, &mut notes);
-            out.push(ImportedItem::Folder(ImportedFolder {
-                scripts,
-                name,
-                seq,
-                docs: transform_description(item.description.as_ref()),
-                auth,
-                headers: Vec::new(),
-                vars: Vec::new(),
-                items: children,
-                notes,
-            }));
-            continue;
-        }
-
-        let request = match &item.request {
-            Some(value @ Value::Object(_)) => Request::deserialize(value).map_err(invalid)?,
-            _ => Request::default(),
-        };
-        let Some(method) = request
-            .method
-            .as_ref()
-            .and_then(Value::as_str)
-            .filter(|m| !js::js_trim(m).is_empty())
-        else {
-            unwritten.push(ImportNote::new(
-                crumb,
-                NoteKind::Dropped,
-                "the request has no method",
-            ));
+        // This is the one frame a nesting level costs, so the folder is held boxed.
+        let Some(open) = item(value, seq, parent, &mut names, &mut out, unwritten)? else {
             continue;
         };
-        let base_name = name_or(item.name.as_ref(), "Untitled Request");
-        let body = match &request.body {
-            Some(value @ Value::Object(_)) => Body::deserialize(value).map_err(invalid)?,
-            _ => Body::default(),
+        let children = match &open.item.item {
+            Some(Value::Array(children)) => items(children, &open.crumb, unwritten)?,
+            Some(Value::String(s)) if !s.is_empty() => return Err(not_a_list(&open.crumb)),
+            _ => Vec::new(),
         };
-        match http_request(&request, &body, method, &crumb) {
-            Ok((mut out_request, mut notes)) => {
-                out_request.auth = details::auth(
-                    request.auth.as_ref(),
-                    AuthSpec::Inherit,
-                    format!("{crumb} / request.auth"),
-                    &mut notes,
-                );
-                out_request.settings = Some(details::settings(
-                    item.protocol_profile_behavior.as_ref(),
-                    &crumb,
-                    &mut notes,
-                ));
-                out_request.omitted_headers =
-                    details::omitted_headers(item.protocol_profile_behavior.as_ref());
-                // The reference reads only `request.description`; one beside it is lost.
-                if kept_description(item.description.as_ref()).is_some() {
-                    notes.push(ImportNote::new(
-                        format!("{crumb} / description"),
-                        NoteKind::Dropped,
-                        "the item description is not kept; only the request's is",
-                    ));
-                }
-                out_request.scripts = notes::request(&item, &request, &body, &crumb, &mut notes);
-                let name = unique(&mut request_names, base_name.clone());
-                renamed(&base_name, &name, "request", &crumb, &mut notes);
-                out.push(ImportedItem::Request(ImportedRequestItem {
-                    name,
-                    seq,
-                    request: out_request,
-                    notes,
-                    operation_id: None,
-                }));
-            }
-            Err(detail) => unwritten.push(ImportNote::new(crumb, NoteKind::Dropped, detail)),
-        }
+        close_folder(open, children, &mut out);
     }
     Ok(out)
+}
+
+fn not_a_list(crumb: &str) -> PostmanError {
+    PostmanError::Invalid {
+        message: format!("the items of folder `{crumb}` are not a list"),
+    }
+}
+
+/// Map one sibling: a request is added to `out`, or left out with a note in `unwritten`; a
+/// folder is returned named, for the caller to map its children.
+fn item(
+    value: &Value,
+    seq: u64,
+    parent: &str,
+    names: &mut Names,
+    out: &mut Vec<ImportedItem>,
+    unwritten: &mut Vec<ImportNote>,
+) -> Result<Option<Box<OpenFolder>>, PostmanError> {
+    let crumb = |label: String| {
+        if parent.is_empty() {
+            label
+        } else {
+            format!("{parent} / {label}")
+        }
+    };
+    // Arrays pass the reference's `typeof === 'object'` check and read as memberless.
+    let item = match value {
+        Value::Object(_) => Item::deserialize(value).map_err(invalid)?,
+        Value::Array(_) => Item::default(),
+        _ => {
+            unwritten.push(ImportNote::new(
+                crumb(format!("Item {seq}")),
+                NoteKind::Dropped,
+                "the item is not an object",
+            ));
+            return Ok(None);
+        }
+    };
+    let crumb = crumb(name_or(item.name.as_ref(), &format!("Item {seq}")));
+
+    if !truthy(item.request.as_ref()) {
+        let base_name = name_or(item.name.as_ref(), "Untitled Folder");
+        let name = unique(&mut names.folders, base_name.clone());
+        return Ok(Some(Box::new(OpenFolder {
+            item,
+            crumb,
+            base_name,
+            name,
+            seq,
+        })));
+    }
+
+    let request = match &item.request {
+        Some(value @ Value::Object(_)) => Request::deserialize(value).map_err(invalid)?,
+        _ => Request::default(),
+    };
+    let Some(method) = request
+        .method
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|m| !js::js_trim(m).is_empty())
+    else {
+        unwritten.push(ImportNote::new(
+            crumb,
+            NoteKind::Dropped,
+            "the request has no method",
+        ));
+        return Ok(None);
+    };
+    let base_name = name_or(item.name.as_ref(), "Untitled Request");
+    let body = match &request.body {
+        Some(value @ Value::Object(_)) => Body::deserialize(value).map_err(invalid)?,
+        _ => Body::default(),
+    };
+    match http_request(&request, &body, method, &crumb) {
+        Ok((mut out_request, mut notes)) => {
+            out_request.auth = details::auth(
+                request.auth.as_ref(),
+                AuthSpec::Inherit,
+                format!("{crumb} / request.auth"),
+                &mut notes,
+            );
+            out_request.settings = Some(details::settings(
+                item.protocol_profile_behavior.as_ref(),
+                &crumb,
+                &mut notes,
+            ));
+            out_request.omitted_headers =
+                details::omitted_headers(item.protocol_profile_behavior.as_ref());
+            // The reference reads only `request.description`; one beside it is lost.
+            if kept_description(item.description.as_ref()).is_some() {
+                notes.push(ImportNote::new(
+                    format!("{crumb} / description"),
+                    NoteKind::Dropped,
+                    "the item description is not kept; only the request's is",
+                ));
+            }
+            out_request.scripts = notes::request(&item, &request, &body, &crumb, &mut notes);
+            let name = unique(&mut names.requests, base_name.clone());
+            renamed(&base_name, &name, "request", &crumb, &mut notes);
+            out.push(ImportedItem::Request(ImportedRequestItem {
+                name,
+                seq,
+                request: out_request,
+                notes,
+                operation_id: None,
+            }));
+        }
+        Err(detail) => unwritten.push(ImportNote::new(crumb, NoteKind::Dropped, detail)),
+    }
+    Ok(None)
+}
+
+/// Add the folder `open` to `out` with `children` as its items.
+fn close_folder(open: Box<OpenFolder>, children: Vec<ImportedItem>, out: &mut Vec<ImportedItem>) {
+    let OpenFolder {
+        item,
+        crumb,
+        base_name,
+        name,
+        seq,
+    } = *open;
+    let mut notes = Vec::new();
+    let auth = details::auth(
+        item.auth.as_ref(),
+        AuthSpec::Inherit,
+        format!("{crumb} / auth"),
+        &mut notes,
+    );
+    details::folder_behavior(
+        item.protocol_profile_behavior.as_ref(),
+        format!("{crumb} / protocolProfileBehavior"),
+        &mut notes,
+    );
+    let scripts = notes::folder(&item, &crumb, &mut notes);
+    renamed(&base_name, &name, "folder", &crumb, &mut notes);
+    out.push(ImportedItem::Folder(ImportedFolder {
+        scripts,
+        name,
+        seq,
+        docs: transform_description(item.description.as_ref()),
+        auth,
+        headers: Vec::new(),
+        vars: Vec::new(),
+        items: children,
+        notes,
+    }));
 }
 
 /// A `Renamed` note when `unique` gave the `kind` item `base` another name.

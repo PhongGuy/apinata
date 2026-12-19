@@ -1763,6 +1763,9 @@ impl Render for KvTable {
                         .justify_end()
                         .gap_2()
                         .items_center()
+                        .child(crate::hidden_inlays::chip_slot(
+                            hidden.chip("kv-bulk-hidden", cx),
+                        ))
                         .children(editor_keys::mode_label("kv-bulk-vim-mode", &keys, cx))
                         .children(self.bulk_toggle(cx)),
                 )
@@ -1774,7 +1777,6 @@ impl Render for KvTable {
                         .h(style::EDITOR_HEIGHT)
                         .child(ui::ringed_editor(Editor::new(&editor).h_full(), &editor)),
                 )
-                .children(hidden.note("kv-bulk-hidden", cx))
                 .children(error);
         }
         let mut rows: Vec<_> = self

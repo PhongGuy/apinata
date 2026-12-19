@@ -588,6 +588,7 @@ mod session_log_runner_secrets;
 mod session_log_send;
 mod session_warnings;
 mod siblings;
+mod small_stack_walks;
 mod socketio_connect;
 mod socketio_edit;
 mod socketio_fixtures;

@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Module, Runtime};
 
-use super::engine::{SCRIPT_FILE, Segment, attribute, bounded_runtime, error_line, wrap};
+use super::engine::{
+    SCRIPT_FILE, Segment, attribute, bounded_runtime, error_line, on_engine_stack, wrap,
+};
 use crate::ScriptOptions;
 
 /// One compile problem of one segment. `sloppy_only` is true when the code is valid for the
@@ -20,9 +22,11 @@ pub(crate) struct Problem {
 /// Compile-only check of every segment; never evaluates, never calls. Fails only when the
 /// engine cannot start, so the caller can say the scripts went unchecked.
 pub(crate) fn syntax_problems(segments: &[Segment]) -> Result<Vec<Problem>, rquickjs::Error> {
-    let rt = check_runtime()?;
-    let ctx = Context::full(&rt)?;
-    Ok(ctx.with(|ctx| syntax_problems_in(&ctx, segments)))
+    on_engine_stack(|| {
+        let rt = check_runtime()?;
+        let ctx = Context::full(&rt)?;
+        Ok(ctx.with(|ctx| syntax_problems_in(&ctx, segments)))
+    })
 }
 
 /// How long a check's runtime may run bytecode; a parse runs none of the checked code.
@@ -92,11 +96,13 @@ pub(crate) fn parses_sloppy(ctx: &Ctx<'_>, source: &str) -> bool {
 /// side runs as, checked without running it. An engine that cannot start counts as parsing,
 /// so the caller still asks before anything runs.
 pub(crate) fn parses_as_template(text: &str) -> bool {
-    let Ok(rt) = check_runtime() else { return true };
-    let Ok(ctx) = Context::full(&rt) else {
-        return true;
-    };
-    ctx.with(|ctx| parses_as_template_in(&ctx, text))
+    on_engine_stack(|| {
+        let Ok(rt) = check_runtime() else { return true };
+        let Ok(ctx) = Context::full(&rt) else {
+            return true;
+        };
+        ctx.with(|ctx| parses_as_template_in(&ctx, text))
+    })
 }
 
 /// The same on a caller-supplied check context, so a test can inject a probe global.
@@ -119,6 +125,16 @@ mod tests {
             phase: crate::ScriptPhase::PreRequest,
             code: code.to_owned(),
         }
+    }
+
+    #[test]
+    fn deeply_nested_source_is_a_problem_on_a_small_stack() {
+        let nested = "(".repeat(100_000);
+        let small = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || syntax_problems(&[seg("request", &nested)]).expect("engine starts"))
+            .expect("spawns");
+        assert_eq!(small.join().expect("joins").len(), 1);
     }
 
     fn errors(segs: &[Segment]) -> Vec<String> {

@@ -554,6 +554,7 @@ dependencies = [
  "similar",
  "socket2",
  "socketioxide",
+ "stacker",
  "sync_wrapper",
  "tar",
  "tempfile",

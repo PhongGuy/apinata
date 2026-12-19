@@ -976,10 +976,11 @@ impl Render for DocsSection {
         let header = h_flex().gap(SPACE_2).items_center().child(toggle).children(
             crate::editor_keys::mode_label("docs-vim-mode", &self.keys, cx),
         );
-        // The note belongs to the editor, so the preview shows none.
-        let hidden = matches!(self.mode, DocsMode::Edit)
-            .then(|| self.hidden.note("docs-hidden", cx))
-            .flatten();
+        // The note belongs to the editor: the preview has no row for it and fills the pane.
+        let hidden = match self.mode {
+            DocsMode::Edit => Some(self.hidden.reserved("docs-hidden", cx)),
+            DocsMode::Preview => None,
+        };
         v_flex()
             .w_full()
             .flex_1()

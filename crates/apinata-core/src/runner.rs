@@ -2103,9 +2103,15 @@ async fn send_parallel_one(
     let result = if request.kind() == RequestKind::Grpc {
         Box::pin(send_grpc(path, request, ctx, &exec, opts, cancel, protobuf)).await
     } else if opts.stream.is_some() {
-        send_streaming_one(index, path, request, ctx, &exec, opts, cancel, &mut emit).await
+        Box::pin(send_streaming_one(
+            index, path, request, ctx, &exec, opts, cancel, &mut emit,
+        ))
+        .await
     } else {
-        send_retrying_one(index, path, request, ctx, &exec, opts, cancel, &mut emit).await
+        Box::pin(send_retrying_one(
+            index, path, request, ctx, &exec, opts, cancel, &mut emit,
+        ))
+        .await
     };
     let journal = jar.take_journal();
     (
@@ -4103,7 +4109,7 @@ pub(crate) async fn run_nested(
     let opts = Arc::clone(&child.opts);
     // A caller phase that ends drops this future, and the guard then stops the nested run.
     let (cancel, _stop) = state.cancel.child_until_dropped();
-    Ok(send_at(
+    let send = send_at(
         path,
         &request,
         &state.ctx,
@@ -4111,8 +4117,8 @@ pub(crate) async fn run_nested(
         &opts,
         &cancel,
         child,
-    )
-    .await)
+    );
+    Ok(Box::pin(send).await)
 }
 
 /// The item path and file of the request a script names: `.yml` is added unless present, and
@@ -4168,7 +4174,8 @@ async fn send_at(
     let mut result = RequestResult::new(path, request, Outcome::Errored);
     // The record collects every phase's entries, so whichever step ends the send, they are kept.
     let mut record = Record::default();
-    exchange(
+    // Boxed, so the senders that hold this future by value do not carry the whole exchange.
+    Box::pin(exchange(
         &mut result,
         &mut record,
         request,
@@ -4177,7 +4184,7 @@ async fn send_at(
         opts,
         cancel,
         nesting,
-    )
+    ))
     .await;
     settle(
         &mut result,
@@ -4978,6 +4985,40 @@ impl RequestResult {
 mod tests {
     use super::*;
     use crate::script::RunnerControl;
+
+    /// The size of the future `make` returns, without calling it.
+    fn future_size<F>(_make: impl FnOnce() -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    /// A send's exchange is boxed, so the senders that hold a send by value stay small: a
+    /// script's task holds the nested run, and a parallel run holds one send per slot.
+    #[test]
+    #[allow(unreachable_code, clippy::diverging_sub_expression)]
+    fn the_senders_hold_their_exchange_boxed() {
+        let never = || -> ! { unreachable!() };
+        let nested = future_size(|| run_nested(never(), never(), never()));
+        let one = future_size(|| send_one(never(), never(), never(), never(), never(), never()));
+        let parallel = future_size(|| {
+            send_parallel_one(
+                never(),
+                never(),
+                never(),
+                never(),
+                never(),
+                never(),
+                never(),
+                never(),
+                never(),
+                never(),
+            )
+        });
+        let limit = 4 * 1024;
+        assert!(
+            nested < limit && one < limit && parallel < limit,
+            "nested {nested}, one {one}, parallel {parallel}"
+        );
+    }
 
     #[test]
     fn a_result_rebuilt_from_parts_never_claims_to_hide_nothing() {

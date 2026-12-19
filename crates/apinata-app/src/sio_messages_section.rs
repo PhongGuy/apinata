@@ -290,7 +290,7 @@ impl SioMessagesSection {
                         &card.args,
                     )),
             )
-            .children(card.hidden.note(format!("sio-message-hidden-{ix}"), cx))
+            .child(card.hidden.reserved(format!("sio-message-hidden-{ix}"), cx))
     }
 }
 
