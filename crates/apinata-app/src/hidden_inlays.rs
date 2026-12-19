@@ -416,13 +416,14 @@ pub fn hidden_reserved(
 
 /// Where a toolbar row holds its chip: the room the row's own controls leave at its end.
 /// A chip wider than that room is cut from its start, so it never pushes a control away.
-pub fn chip_slot(chip: AnyElement) -> Div {
+/// The slot stays in the row while empty, so the row's gaps are the same with the chip.
+pub fn chip_slot(chip: Option<AnyElement>) -> Div {
     h_flex()
         .flex_1()
         .min_w_0()
         .overflow_hidden()
         .justify_end()
-        .child(chip)
+        .children(chip)
 }
 
 // The note's words and its "Show next" button in `row`, which is the line or the chip.

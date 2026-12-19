@@ -634,11 +634,9 @@ impl GraphqlSection {
             .gap_2()
             .child(label)
             .children(editor_keys::mode_label(mode_id, keys, cx))
-            .children(
-                hidden
-                    .chip(format!("{id}-hidden"), cx)
-                    .map(crate::hidden_inlays::chip_slot),
-            );
+            .child(crate::hidden_inlays::chip_slot(
+                hidden.chip(format!("{id}-hidden"), cx),
+            ));
         v_flex().flex_1().gap_1().child(head).child(
             v_flex()
                 .w_full()

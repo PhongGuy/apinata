@@ -937,12 +937,11 @@ impl Render for BodySection {
                         &self.keys,
                         cx,
                     ))
-                    .children(
+                    .child(crate::hidden_inlays::chip_slot(
                         code_shown
                             .then(|| self.hidden.chip("body-hidden", cx))
-                            .flatten()
-                            .map(crate::hidden_inlays::chip_slot),
-                    ),
+                            .flatten(),
+                    )),
             )
             .child(content)
     }

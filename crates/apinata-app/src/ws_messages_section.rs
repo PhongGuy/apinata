@@ -528,11 +528,9 @@ impl Render for WsMessagesSection {
                         &self.keys,
                         cx,
                     ))
-                    .children(
-                        self.hidden
-                            .chip("ws-message-hidden", cx)
-                            .map(crate::hidden_inlays::chip_slot),
-                    ),
+                    .child(crate::hidden_inlays::chip_slot(
+                        self.hidden.chip("ws-message-hidden", cx),
+                    )),
             ))
             // The error row shares the editor's floor, as the body's does, so the editor
             // grows into the pane yet a short pane keeps the error in view.

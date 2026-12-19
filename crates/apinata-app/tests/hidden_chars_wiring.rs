@@ -509,3 +509,62 @@ fn the_response_bodys_note_and_its_value_button_do_not_overlap(cx: &mut TestAppC
     }
     assert!(seen > 0, "the value button showed on some row of {text:?}");
 }
+
+// A pane this narrow has no room left in its toolbars.
+fn narrow(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    cx.simulate_window_resize(win, gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(600.)));
+    hinted(cx, win);
+}
+
+#[gpui_kit::test]
+fn a_narrow_body_toolbar_cuts_the_note_and_keeps_its_controls(cx: &mut TestAppContext) {
+    use apinata_app::body_section::BodySection;
+    let (win, host) = host_section(cx, |w, cx| BodySection::new(PathBuf::from("/c"), w, cx));
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    cx.update_window(win, |_, w, cx| {
+        s.update(cx, |s, cx| s.load(&BodySpec::Xml("<a/>".into()), w, cx))
+    })
+    .unwrap();
+    narrow(cx, win);
+    let ids = ["body-mode", "body-wrap-toggle", "body-code"];
+    let before = ids.map(|id| bounds_of(cx, win, id));
+    type_override(cx, win, "body-code");
+    assert!(shown(cx, win, "body-hidden"));
+    assert_eq!(ids.map(|id| bounds_of(cx, win, id)), before);
+}
+
+#[gpui_kit::test]
+fn a_narrow_script_toolbar_wraps_the_note_and_keeps_its_controls(cx: &mut TestAppContext) {
+    let (win, host) = host_section(cx, |w, cx| {
+        ScriptSection::new(&[PreRequest, PostResponse], w, cx)
+    });
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let code = apinata_app::snapshot::ScriptCode {
+        pre_request: "let a = 1;".into(),
+        ..Default::default()
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
+        .unwrap();
+    narrow(cx, win);
+    let editor = gpui_kit::SharedString::from(format!("script-{}-code", PreRequest.as_str()));
+    let (wrap, code) = (
+        bounds_of(cx, win, "script-wrap-toggle"),
+        bounds_of(cx, win, editor.clone()),
+    );
+    type_override(cx, win, editor.clone());
+    let (wrap_with, code_with) = (
+        bounds_of(cx, win, "script-wrap-toggle"),
+        bounds_of(cx, win, editor),
+    );
+    assert_eq!(
+        (wrap_with.left(), wrap_with.size),
+        (wrap.left(), wrap.size),
+        "Wrap keeps its place in the row"
+    );
+    // The note takes a row of its own at worst, as one more button would.
+    let lost = code.size.height - code_with.size.height;
+    assert!(
+        lost >= gpui_kit::px(0.) && lost <= gpui_kit::px(32.),
+        "{code:?} to {code_with:?}"
+    );
+}
