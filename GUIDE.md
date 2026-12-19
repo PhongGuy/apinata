@@ -1974,15 +1974,22 @@ The URL bar and the cells of the tables draw it as a small tag. The code editors
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
 curl box and a response body, and the read-only views of generated code, a file
 that could not be loaded, an MCP result and an MCP tool's input schema) draw the
-name right after the character and keep the text after it in its own order. A
+name right after the character, inside a red outline around both, and keep the
+text after it in its own order. A
 response body too large for the editor is shown as plain rows, which draw each
 such character as a replacement character (`U+FFFD`) instead, as the console,
-the compare and changes dialogs and the History palette do. A line under the editor counts the hidden characters, and
-its Show next button selects each in turn, so Delete removes it where the text can be edited. The marks are
-only drawn: the text, a copy, undo and the saved file keep the exact characters.
-A joiner inside an emoji or a script's spelling is left alone. An editor marks at
-most 256 characters and none on a line of 2048 bytes or more; the line under the
-editor still counts those and says how many are not marked.
+the compare and changes dialogs and the History palette do. A small note over the
+editor's bottom-right corner counts the hidden characters, and its Show next
+button selects each in turn, so Delete removes it where the text can be edited. The note floats over the text, so nothing moves
+when it appears or goes; scroll past the end to read what is under it. Under an
+MCP result, which is as tall as its text, it is a line below instead. The marks
+are only drawn: the text, a copy, undo and the saved file keep the exact
+characters. A joiner inside an emoji or a script's spelling is left alone. An
+editor names at most 256 characters, direction-changing ones first. On a line of
+2048 bytes or more a character gets a thin red bar and no name, and the text
+after a direction-changing one may then show out of order. The note still counts
+every character, says how many are not marked, and says so when such a line may
+show out of order.
 
 Such a character can also arrive where no editor shows it: through a variable, a
 `.env` file, a secret or a script. So a send of an HTTP or GraphQL request checks
