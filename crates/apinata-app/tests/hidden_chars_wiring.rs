@@ -651,10 +651,12 @@ fn a_narrow_body_toolbar_cuts_the_notes_end_not_its_start(cx: &mut TestAppContex
     hinted(cx, win);
     // With room, the words are whole and end at the button.
     let whole = bounds_of(cx, win, "body-hidden-text");
-    sized(cx, win, 440.);
+    // Mode, Beautify, Minify and Wrap leave about a hundred pixels here: less than the note,
+    // more than its button.
+    sized(cx, win, 520.);
     let wrap = bounds_of(cx, win, "body-wrap-toggle");
     assert!(bounds_of(cx, win, "body-hidden-text").size.width < whole.size.width);
-    the_note_keeps_its_start(cx, win, "body-hidden", 440., Some(wrap));
+    the_note_keeps_its_start(cx, win, "body-hidden", 520., Some(wrap));
     sized(cx, win, 1536.);
     assert_eq!(bounds_of(cx, win, "body-hidden-text"), whole);
 }
