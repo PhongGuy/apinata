@@ -1629,13 +1629,12 @@ fn var_input(
     // A secret field is never watched, so it has no badge to draw, shown or not.
     let input = ui::padded_input(
         Input::new(state)
-            .hidden_tokens()
             .id(id)
             .w_full()
             .bg(ui::field_fill(false, cx))
             .map(|input| match secret {
                 true => input.mask_toggle(),
-                false => input.unmarked_badge(id, state, cx),
+                false => input.hidden_tokens().unmarked_badge(id, state, cx),
             }),
         state,
     );

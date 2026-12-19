@@ -21,7 +21,9 @@ enum Why {
 }
 
 // Each file that calls `InputState::new`, how many times, and why those inputs are not made
-// by `hidden_tokens::input`. A file with two kinds has two rows.
+// by `hidden_tokens::input`. A file with two kinds has two rows. The certificate fields of
+// network_section.rs count as watched: their one maker masks the passphrase and the file
+// watches the rest.
 const MADE_BY_HAND: &[(&str, usize, Why)] = &[
     ("assertions_section.rs", 1, Why::Watched),
     ("cookie_jar.rs", 1, Why::Watched),

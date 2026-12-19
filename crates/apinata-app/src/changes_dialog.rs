@@ -1680,15 +1680,17 @@ impl ChangesView {
         let field = |id: &'static str, input: &Entity<InputState>| {
             use gpui_kit::Focusable as _;
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
-            let locked = ui::lock_input(Input::new(input), input, self.busy, window, cx);
             div().flex_1().child(ui::padded_input(
-                crate::hidden_tokens::with_unmarked_badge_beside(
-                    locked, id, input, None, focused, cx,
-                )
-                .hidden_tokens()
-                .id(id)
-                .w_full()
-                .bg(ui::field_fill(false, cx)),
+                ui::lock_input(Input::new(input), input, self.busy, window, cx)
+                    .hidden_tokens()
+                    .map(|field| {
+                        crate::hidden_tokens::with_unmarked_badge_beside(
+                            field, id, input, None, focused, cx,
+                        )
+                    })
+                    .id(id)
+                    .w_full()
+                    .bg(ui::field_fill(false, cx)),
                 input,
             ))
         };
