@@ -898,12 +898,15 @@ impl Render for ScriptSection {
                             .gap(SPACE_2)
                             .ring_room(RingSides::ALL)
                             .child(
-                                // The floor is the note's height: a row with no snippet
-                                // button stays as tall when the note joins it.
+                                // A row with no snippet button is floored at the note's
+                                // height, so it stays as tall when the note joins it.
                                 h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .min_h(crate::hidden_inlays::NOTE_HEIGHT)
+                                    .when(
+                                        snippets_for(e.phase, self.flavor).next().is_none(),
+                                        |row| row.min_h(crate::hidden_inlays::NOTE_HEIGHT),
+                                    )
                                     .flex_wrap()
                                     .gap(SPACE_1)
                                     .children(

@@ -571,3 +571,28 @@ fn a_narrow_script_toolbar_gives_the_note_a_row_and_takes_it_from_the_editor(
         "{code:?} to {code_with:?}"
     );
 }
+
+// An MCP script pane offers no snippet button, so the note is alone in its toolbar row.
+#[gpui_kit::test]
+fn the_note_in_a_script_toolbar_with_no_snippets_moves_no_editor(cx: &mut TestAppContext) {
+    use apinata_app::script_section::ScriptFlavor;
+    let (win, host) = host_section(cx, |w, cx| {
+        ScriptSection::with_flavor(
+            &[PostResponse, apinata_core::ScriptPhase::Tests],
+            ScriptFlavor::Mcp,
+            w,
+            cx,
+        )
+    });
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    let code = apinata_app::snapshot::ScriptCode {
+        post_response: "let a = 1;".into(),
+        ..Default::default()
+    };
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&code, w, cx)))
+        .unwrap();
+    hinted(cx, win);
+    let editor = gpui_kit::SharedString::from(format!("script-{}-code", PostResponse.as_str()));
+    let note = format!("{editor}-hidden");
+    the_editor_stays_put(cx, win, editor, &note);
+}
