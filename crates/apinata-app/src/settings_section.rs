@@ -976,14 +976,10 @@ impl Render for DocsSection {
         let header = h_flex().gap(SPACE_2).items_center().child(toggle).children(
             crate::editor_keys::mode_label("docs-vim-mode", &self.keys, cx),
         );
-        // The note belongs to the editor, so the preview keeps its row empty: the row stays
-        // either way, and switching views moves nothing.
+        // The note belongs to the editor: the preview has no row for it and fills the pane.
         let hidden = match self.mode {
-            DocsMode::Edit => self.hidden.reserved("docs-hidden", cx),
-            DocsMode::Preview => div()
-                .h(crate::hidden_inlays::NOTE_HEIGHT)
-                .flex_none()
-                .into_any_element(),
+            DocsMode::Edit => Some(self.hidden.reserved("docs-hidden", cx)),
+            DocsMode::Preview => None,
         };
         v_flex()
             .w_full()
@@ -996,6 +992,6 @@ impl Render for DocsSection {
                     .flex_1()
                     .min_h(style::EDITOR_MIN_HEIGHT),
             )
-            .child(hidden)
+            .children(hidden)
     }
 }

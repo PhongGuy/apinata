@@ -140,6 +140,13 @@ fn every_socketio_card_args_editor_takes_vim_keys(cx: &mut TestAppContext) {
         x_at_start(cx, win, "sio-messages", ("sio-message-args", ix));
     }
     assert_eq!(sio_args(cx, &st), ["\"hi\"]", "{\"n\": 1}]", "]"]);
+    // Four cards, each with the row kept under its editor, need a taller window to be in view.
+    cx.simulate_window_resize(
+        win,
+        gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(2600.)),
+    );
+    frame(cx, win);
+    frame(cx, win);
     cx.update_window(win, |_, w, cx| {
         w.within("sio-messages").click("sio-message-add", cx)
     })
