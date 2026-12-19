@@ -1969,14 +1969,18 @@ when the variable list is open, Enter picks the variable instead.
 A hidden or direction-changing character in what you edit, such as a zero-width
 space or a right-to-left override, is shown where it sits and named by its code
 point (`U+202E`), so a pasted value cannot read differently from what is sent.
-The URL bar and the cells of the tables draw it as a small tag. A tag names at
+Every single-line field draws it as a small tag: the URL bar, the cells of the
+tables, the auth fields (OAuth 2.0 addresses, client id and scope among them),
+the proxy fields of a collection and of Preferences, names you type for a
+request, folder, environment or branch, and the number fields. A tag names at
 most two code points of one character and counts the rest (`a U+200D U+200D +6`);
 rest the pointer on it for the full list. A field marks at most 64 characters,
-fewer in a very long value. In the URL bar, a table cell, an OAuth 2.0
-additional parameter, a host override, a client certificate's domain and paths,
-an MCP argument or working directory and the cookie form, a `+N hidden` badge
-at the end of the field says how many it left unmarked, control characters
-included; a masked value shows no badge. The code editors
+fewer in a very long value, and a `+N hidden` badge at the end of the field says
+how many it left unmarked, control characters included. A masked value shows
+neither a tag nor a badge, and the secret fields of the auth, proxy and sign-in
+forms (a password, a token, a client secret, a private key) show neither even
+while revealed, so nothing describes a secret. A search or filter box shows
+neither as well, since its text is never saved or sent. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
 curl box and a response body, and the read-only views of generated code, a file
