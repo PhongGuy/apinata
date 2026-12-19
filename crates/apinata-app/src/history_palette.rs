@@ -554,8 +554,8 @@ impl Columns {
         let widest = entries
             .iter()
             .map(|e| {
-                let run = text.to_run(e.detail.len());
-                let line = e.detail.clone().into();
+                let line = crate::ui::display_safe_shared(e.detail.clone());
+                let run = text.to_run(line.len());
                 window
                     .text_system()
                     .shape_line(line, size, &[run], None)
@@ -610,6 +610,55 @@ fn confirm(e: &HistoryEntry, target: &FocusHandle, window: &mut Window, cx: &mut
     window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
 }
 
+/// A row's texts as they are drawn, hidden characters marked, each with the search's ranges
+/// moved to the same characters of the marked text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownRow {
+    /// The request's name; a draft's is its target without the method.
+    pub name: String,
+    /// The ranges of `name` to highlight.
+    pub name_found: Vec<Range<usize>>,
+    /// The target without its method; empty when the row has none.
+    pub target: String,
+    /// The ranges of `target` to highlight.
+    pub target_found: Vec<Range<usize>>,
+    /// The status (a failure's reason) and the age.
+    pub detail: String,
+    /// The ranges of `detail` to highlight.
+    pub detail_found: Vec<Range<usize>>,
+    /// Where `detail` splits into the status and the age after it.
+    pub split: usize,
+}
+
+/// What the row of `entry` draws for the match `found`.
+pub fn shown_row(entry: &HistoryEntry, found: &HistoryMatch) -> ShownRow {
+    // The tag column shows the method, so the text that names the send drops it: a draft's
+    // name, or a saved request's target.
+    let (target, target_found) = after_method(&entry.target, &entry.method, &found.target);
+    let (name, name_found) = match entry.tag {
+        Some(UNSAVED_TAG) => after_method(&entry.label, &entry.method, &found.name),
+        _ => (entry.label.clone(), found.name.clone()),
+    };
+    // The search indexes the text as stored, so every range moves with the marks.
+    let marked = |text: String, ranges: &[Range<usize>]| {
+        let shown = crate::ui::MarkedText::new(text);
+        let ranges = ranges.iter().map(|r| shown.range(r)).collect();
+        (shown, ranges)
+    };
+    let (name, name_found) = marked(name, &name_found);
+    let (target, target_found) = marked(target, &target_found);
+    let (detail, detail_found) = marked(entry.detail.clone(), &found.detail);
+    ShownRow {
+        split: detail.at(status_end(entry)),
+        name: name.text().to_string(),
+        name_found,
+        target: target.text().to_string(),
+        target_found,
+        detail: detail.text().to_string(),
+        detail_found,
+    }
+}
+
 // A row shows the sidebar's method tag, the request's name, the send's URL muted and
 // truncated (whole on hover), the status and age in a shared column, then its tag, explained
 // on hover, in a column of its own. The search's hits are highlighted in each.
@@ -619,161 +668,157 @@ fn history_row(
     found: &HistoryMatch,
     columns: Columns,
 ) -> CommandItem {
-    let (detail, tag, method) = (entry.detail.clone(), entry.tag, entry.method.clone());
+    let (tag, method) = (entry.tag, entry.method.clone());
     let unverified = entry.unverified;
     let class = status_class(entry);
-    let split = status_end(entry);
-    let mut found = found.clone();
-    // The tag column shows the method, so the text that names the send drops it: a draft's
-    // name, or a saved request's target.
-    let (target, target_found) = after_method(&entry.target, &method, &found.target);
-    found.target = target_found;
-    let (label, name_found) = match entry.tag {
-        Some(UNSAVED_TAG) => after_method(&entry.label, &method, &found.name),
-        _ => (entry.label.clone(), found.name.clone()),
-    };
-    found.name = name_found;
-    CommandItem::new()
-        .label(entry.label.clone())
-        .child(move |_, cx| {
-            crate::palette::count_row_build();
-            let muted = cx.theme().muted_foreground;
-            let (_, colour) = crate::body_find::match_colours(cx);
-            let marked = |text: &str, ranges: &[Range<usize>]| {
-                let style = HighlightStyle {
-                    background_color: Some(colour),
-                    ..Default::default()
-                };
-                StyledText::new(text.to_owned())
-                    .with_highlights(ranges.iter().map(|r| (r.clone(), style)))
+    let ShownRow {
+        name: label,
+        name_found,
+        target,
+        target_found,
+        detail,
+        detail_found,
+        split,
+    } = shown_row(entry, found);
+    CommandItem::new().label(label.clone()).child(move |_, cx| {
+        crate::palette::count_row_build();
+        let muted = cx.theme().muted_foreground;
+        let (_, colour) = crate::body_find::match_colours(cx);
+        let marked = |text: &str, ranges: &[Range<usize>]| {
+            let style = HighlightStyle {
+                background_color: Some(colour),
+                ..Default::default()
             };
-            let target = (!target.is_empty()).then(|| {
-                let tip = target.clone();
-                div()
-                    .id(("history-target", r))
-                    .test_support()
-                    .aria_label(target.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(muted)
-                    .child(marked(&target, &found.target))
-                    .tooltip(crate::ui::tooltip(move |window, cx| {
-                        Tooltip::new(tip.clone()).build(window, cx)
-                    }))
-            });
-            // A highlighted name or detail changes its id, so tests can tell a hit from a
-            // plain row.
-            let name_id = if found.name.is_empty() {
-                "history-name"
-            } else {
-                "history-name-match"
-            };
-            let detail_id = if found.detail.is_empty() {
-                "history-detail"
-            } else {
-                "history-detail-match"
-            };
-            let method_tag = crate::ui::method_tag(&method);
-            h_flex()
+            StyledText::new(text.to_owned())
+                .with_highlights(ranges.iter().map(|r| (r.clone(), style)))
+        };
+        let target = (!target.is_empty()).then(|| {
+            let tip = target.clone();
+            div()
+                .id(("history-target", r))
+                .test_support()
+                .aria_label(target.clone())
                 .flex_1()
                 .min_w_0()
-                .gap(style::SPACE_2)
-                .justify_between()
-                .child(
+                .truncate()
+                .text_color(muted)
+                .child(marked(&target, &target_found))
+                .tooltip(crate::ui::tooltip(move |window, cx| {
+                    Tooltip::new(tip.clone()).build(window, cx)
+                }))
+        });
+        // A highlighted name or detail changes its id, so tests can tell a hit from a
+        // plain row.
+        let name_id = if name_found.is_empty() {
+            "history-name"
+        } else {
+            "history-name-match"
+        };
+        let detail_id = if detail_found.is_empty() {
+            "history-detail"
+        } else {
+            "history-detail-match"
+        };
+        let method_tag = crate::ui::method_tag(&method);
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(style::SPACE_2)
+            .justify_between()
+            .child(
+                div()
+                    .id(("history-method", r))
+                    .test_support()
+                    .flex_none()
+                    .aria_label(method_tag.label().clone())
+                    .child(method_tag),
+            )
+            // The name truncates within two fifths of the row, so a long one never pushes
+            // the target or the fixed columns out of sight.
+            .child(
+                div()
+                    .id((name_id, r))
+                    .test_support()
+                    .aria_label(label.clone())
+                    .min_w_0()
+                    .max_w(relative(0.4))
+                    .truncate()
+                    .child(marked(&label, &name_found)),
+            )
+            // A row with no target fills its place, so the detail stays right.
+            .when(target.is_none(), |row| row.child(div().flex_1()))
+            .children(target)
+            // A send made without a certificate check shows the editor's open lock before
+            // its status; the fixed columns stay put since the target gives the room.
+            .when(unverified, |row| {
+                row.child(
                     div()
-                        .id(("history-method", r))
+                        .id(("history-unverified", r))
                         .test_support()
                         .flex_none()
-                        .aria_label(method_tag.label().clone())
-                        .child(method_tag),
+                        .aria_label(UNVERIFIED_LINE)
+                        .text_color(cx.theme().warning)
+                        .child(Icon::new(IconName::LockOpen).small())
+                        .tooltip(crate::ui::text_tooltip(
+                            "history-unverified-tooltip",
+                            UNVERIFIED_LINE,
+                        )),
                 )
-                // The name truncates within two fifths of the row, so a long one never pushes
-                // the target or the fixed columns out of sight.
-                .child(
-                    div()
-                        .id((name_id, r))
-                        .test_support()
-                        .aria_label(label.clone())
-                        .min_w_0()
-                        .max_w(relative(0.4))
-                        .truncate()
-                        .child(marked(&label, &found.name)),
-                )
-                // A row with no target fills its place, so the detail stays right.
-                .when(target.is_none(), |row| row.child(div().flex_1()))
-                .children(target)
-                // A send made without a certificate check shows the editor's open lock before
-                // its status; the fixed columns stay put since the target gives the room.
-                .when(unverified, |row| {
-                    row.child(
+            })
+            // The status takes the response status line's colour and the age stays muted;
+            // the search only highlights inside the status, so its ranges carry over.
+            .child(
+                h_flex()
+                    .id((detail_id, r))
+                    .test_support()
+                    .flex_none()
+                    .overflow_hidden()
+                    .aria_label(detail.clone())
+                    .w(columns.detail)
+                    .child(
                         div()
-                            .id(("history-unverified", r))
+                            .id(("history-status", r))
                             .test_support()
-                            .flex_none()
-                            .aria_label(UNVERIFIED_LINE)
-                            .text_color(cx.theme().warning)
-                            .child(Icon::new(IconName::LockOpen).small())
-                            .tooltip(crate::ui::text_tooltip(
-                                "history-unverified-tooltip",
-                                UNVERIFIED_LINE,
-                            )),
+                            .aria_label(detail[..split].to_owned())
+                            .min_w_0()
+                            .truncate()
+                            .text_color(class.color(cx))
+                            .child(marked(&detail[..split], &detail_found)),
                     )
-                })
-                // The status takes the response status line's colour and the age stays muted;
-                // the search only highlights inside the status, so its ranges carry over.
-                .child(
-                    h_flex()
-                        .id((detail_id, r))
-                        .test_support()
-                        .flex_none()
-                        .overflow_hidden()
-                        .aria_label(detail.clone())
-                        .w(columns.detail)
-                        .child(
+                    .when(split < detail.len(), |cell| {
+                        cell.child(
                             div()
-                                .id(("history-status", r))
-                                .test_support()
-                                .aria_label(detail[..split].to_owned())
+                                .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(class.color(cx))
-                                .child(marked(&detail[..split], &found.detail)),
+                                .text_color(muted)
+                                .child(detail[split..].to_owned()),
                         )
-                        .when(split < detail.len(), |cell| {
-                            cell.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(muted)
-                                    .child(detail[split..].to_owned()),
-                            )
-                        }),
+                    }),
+            )
+            // Every row keeps the tag slot last while any send is tagged, so tags line up
+            // whatever the detail.
+            .when(columns.tagged, |row| {
+                row.child(
+                    div()
+                        .id(("history-tag-slot", r))
+                        .test_support()
+                        .flex_none()
+                        .w(style::HISTORY_TAG_WIDTH)
+                        .children(tag.map(|tag| {
+                            div()
+                                .id(("history-tag", r))
+                                .test_support()
+                                .aria_label(tag)
+                                .flex_none()
+                                .text_color(muted)
+                                .child(tag)
+                                .tooltip(crate::ui::text_tooltip(
+                                    "history-tag-tooltip",
+                                    tag_tip(tag),
+                                ))
+                        })),
                 )
-                // Every row keeps the tag slot last while any send is tagged, so tags line up
-                // whatever the detail.
-                .when(columns.tagged, |row| {
-                    row.child(
-                        div()
-                            .id(("history-tag-slot", r))
-                            .test_support()
-                            .flex_none()
-                            .w(style::HISTORY_TAG_WIDTH)
-                            .children(tag.map(|tag| {
-                                div()
-                                    .id(("history-tag", r))
-                                    .test_support()
-                                    .aria_label(tag)
-                                    .flex_none()
-                                    .text_color(muted)
-                                    .child(tag)
-                                    .tooltip(crate::ui::text_tooltip(
-                                        "history-tag-tooltip",
-                                        tag_tip(tag),
-                                    ))
-                            })),
-                    )
-                })
-        })
+            })
+    })
 }
