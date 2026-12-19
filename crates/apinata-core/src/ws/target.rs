@@ -6,7 +6,9 @@ use std::time::Duration;
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{ResolvedRequest, expand_text, prepare_unchecked, resolve_prepared};
+use crate::resolve::{
+    ResolvedRequest, Warning, expand_text, prepare_unchecked, resolve_prepared, session_warnings,
+};
 use crate::session_log::Redactor;
 use crate::subscription::handshake::offered;
 
@@ -55,6 +57,12 @@ impl WsTarget {
     /// tokens derived from them, for a shell that masks its own text as the session does.
     pub fn hidden_values(&self) -> Vec<String> {
         hidden_values(&self.request)
+    }
+
+    /// What the resolved handshake request does not honour or should be looked at, as an
+    /// HTTP send reports it; never that scripts or actions did not run, which the session kind decides.
+    pub fn warnings(&self) -> Vec<Warning> {
+        session_warnings(&self.request, &self.hidden_values())
     }
 
     /// The item this target was resolved from.
