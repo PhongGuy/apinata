@@ -484,6 +484,7 @@ dependencies = [
  "sha2",
  "similar",
  "socket2",
+ "stacker",
  "sync_wrapper",
  "tar",
  "tempfile",

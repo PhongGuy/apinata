@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::script::{ENGINE_STACK_BUDGET, on_engine_stack};
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Function, Runtime, Value};
 
@@ -64,10 +65,23 @@ fn evaluate_with(
     resolve: Resolver,
     in_flight: &'static AtomicUsize,
 ) -> Result<String, EvalError> {
+    on_engine_stack(|| evaluate_here(script, url, host, step, resolve, in_flight))
+}
+
+/// `evaluate_with` on the stack it is called on.
+fn evaluate_here(
+    script: &str,
+    url: &str,
+    host: &str,
+    step: Duration,
+    resolve: Resolver,
+    in_flight: &'static AtomicUsize,
+) -> Result<String, EvalError> {
     let no_host =
         |e: rquickjs::Error| EvalError::Script(format!("the PAC sandbox could not start: {e}"));
     let rt = Runtime::new().map_err(no_host)?;
     rt.set_memory_limit(MEMORY_LIMIT);
+    rt.set_max_stack_size(ENGINE_STACK_BUDGET);
     // One deadline, moved forward before the call; `hit` tells a timeout from a throw.
     let deadline = Arc::new(Mutex::new(Instant::now() + step));
     let hit = Arc::new(AtomicBool::new(false));
@@ -325,6 +339,19 @@ mod tests {
     fn run(body: &str) -> Result<String, EvalError> {
         let script = format!("function FindProxyForURL(url, host) {{ {body} }}");
         evaluate(&script, "http://a.test/", "a.test")
+    }
+
+    #[test]
+    fn a_runaway_pac_file_is_a_script_error_on_a_small_stack() {
+        let small = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| run("return FindProxyForURL(url, host) + 1;"))
+            .expect("spawns");
+        let answer = small.join().expect("joins");
+        assert!(
+            matches!(&answer, Err(EvalError::Script(text)) if text.contains("stack")),
+            "{answer:?}"
+        );
     }
 
     /// `String(<expr>)` evaluated inside `FindProxyForURL`.
