@@ -85,6 +85,11 @@ pub(crate) fn time_limit_message(timeout: Duration) -> String {
     format!("script exceeded the {} s limit", timeout.as_secs_f64())
 }
 
+/// The native stack a script's own calls may use before the engine throws. The engine counts
+/// from where it was entered, so this is half of the smallest stack a script runs on (a 1 MiB
+/// main thread), which leaves the host's frames around the script the other half.
+const SCRIPT_STACK: usize = 512 * 1024;
+
 fn memory_limit_message(memory: usize) -> String {
     format!("script exceeded the {} MiB memory limit", memory >> 20)
 }
@@ -204,6 +209,7 @@ async fn drive(
         return Some(thrown("the script host could not start"));
     };
     rt.set_memory_limit(limits.memory).await;
+    rt.set_max_stack_size(SCRIPT_STACK).await;
     // The interrupt handler stops running bytecode at the deadline or on cancel; the flag
     // lets the classification below tell a time limit from an ordinary throw.
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -349,6 +355,7 @@ pub(crate) fn bounded_runtime(
 ) -> rquickjs::Result<(Runtime, Arc<AtomicBool>)> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(memory);
+    rt.set_max_stack_size(SCRIPT_STACK);
     let timed_out = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&timed_out);
     rt.set_interrupt_handler(Some(Box::new(move || {

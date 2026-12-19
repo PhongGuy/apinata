@@ -14,6 +14,9 @@ use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Function, Run
 pub(crate) const STEP_LIMIT: Duration = Duration::from_secs(1);
 /// The heap a PAC script may allocate.
 pub(crate) const MEMORY_LIMIT: usize = 16 << 20;
+/// The native stack a PAC script's calls may use before the engine throws, well under the
+/// stack of the thread it runs on.
+const STACK_LIMIT: usize = 512 << 10;
 /// How long one DNS lookup may block. The interrupt handler cannot stop a lookup, so this keeps a
 /// slow resolver from carrying a step far past its budget while leaving room for a few lookups.
 pub(crate) const DNS_LIMIT: Duration = Duration::from_millis(250);
@@ -68,6 +71,7 @@ fn evaluate_with(
         |e: rquickjs::Error| EvalError::Script(format!("the PAC sandbox could not start: {e}"));
     let rt = Runtime::new().map_err(no_host)?;
     rt.set_memory_limit(MEMORY_LIMIT);
+    rt.set_max_stack_size(STACK_LIMIT);
     // One deadline, moved forward before the call; `hit` tells a timeout from a throw.
     let deadline = Arc::new(Mutex::new(Instant::now() + step));
     let hit = Arc::new(AtomicBool::new(false));
