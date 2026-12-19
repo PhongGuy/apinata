@@ -2745,6 +2745,19 @@ refused, since its secret values cannot be checked. A call refused for its
 path, name, values or a size says that nothing was written, and a save that
 cannot write the file says that the request file was not changed.
 
+Every other text a tool takes is size limited as well, nested ones included (a
+file path inside a request's body, a header name, a message title). A name,
+title, tag or method takes at most 1024 bytes; a URL, description, commit
+message, search query or pattern at most 64 KiB; a body, docs text, message or
+any value at most 2 MiB; and one call at most 8 MiB of text in all. A refusal
+names the argument, its size and the limit, and nothing is written. The text
+given to `import_collection` and `import_request` has no limit of its own, and
+neither has an argument that only picks something stored, such as the example
+`delete_example` names. A request, folder or environment that already holds a
+longer value still opens with the read tools, and `update_request`,
+`update_folder` and `update_environment` accept that value sent back unchanged
+beside other edits; only a new or changed value is measured.
+
 `update_environment` and `update_global_environment` take an `extends` field: a
 name sets the environment's parent, `null` clears it, and leaving it out keeps it.
 They refuse the same parents `apinata env extends` does, with the same message, and
