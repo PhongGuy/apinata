@@ -119,7 +119,7 @@ impl GrpcTarget {
     }
 
     /// What the resolved call's request does not honour or should be looked at, as an
-    /// HTTP send reports it; never that scripts did not run, which the session kind decides.
+    /// HTTP send reports it; never that scripts or actions did not run, which the session kind decides.
     pub fn warnings(&self) -> Vec<Warning> {
         session_warnings(&self.request, &self.hidden_values())
     }

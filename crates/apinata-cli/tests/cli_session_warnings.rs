@@ -146,6 +146,7 @@ async fn grpc_prints_the_warning_and_keeps_its_exit_code() {
     // A listing calls nothing, so it stays one object.
     let listed = grpc(&dir, &["--list", "--json", "--env-var", ZW]).await;
     assert_eq!(listed.stdout.lines().count(), 1, "{}", listed.stdout);
+    assert_eq!(marked(&listed.stderr), [WARNING], "{}", listed.stderr);
 }
 
 const SUM: (&str, &str, &str) = ("sum", "add", r#"{"a": 1, "b": 2}"#);

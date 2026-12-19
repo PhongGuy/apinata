@@ -269,6 +269,11 @@ async fn start(
         return Err((EXIT_FAILED, SecretMask::new(&hidden).redact(&e.to_string())));
     }
     let grpc_target = prepare_grpc_connection(file, ctx).map_err(failed)?;
+    // Said before the schema loads, so a failed reflection or call still shows them; a
+    // listing keeps its one JSON object, so there they go to stderr.
+    if let Err(e) = out::session_warnings(&grpc_target.warnings(), args.json && !args.list) {
+        return Ok(Started::Listed(write_failed(&e)));
+    }
     let mask = SecretMask::new(&grpc_target.hidden_values());
     let schema_failed =
         |e: apinata_core::GrpcSchemaError| (EXIT_FAILED, mask.redact(&e.to_string()));
@@ -294,9 +299,6 @@ async fn start(
     let chosen = to_send(file, &rpc, kind, named).map_err(usage)?;
     if !file.assertions().is_empty() || scripted(file) {
         eprintln!("note: scripts and assertions run in `apinata run`, not on a single gRPC call");
-    }
-    if let Err(e) = out::session_warnings(&call_target.warnings(), args.json) {
-        return Ok(Started::Listed(write_failed(&e)));
     }
     let mut options = GrpcOptions::new(schema).authorize(AuthorizeOptions::new());
     options = options.deadline(args.max_time.map(Duration::from_secs));

@@ -456,10 +456,6 @@ async fn open_call(
         Ok(prepared) => prepared,
         Err(message) => return Some(Err(message)),
     };
-    let schema = match schema.await {
-        Ok(schema) => schema,
-        Err(message) => return Some(Err(message)),
-    };
     let (context, how, timeout) = this
         .update(cx, |_, cx| {
             let context = settings::with_send_settings(&prepared.context, cx);
@@ -468,6 +464,17 @@ async fn open_call(
         })
         .ok()?;
     let file = prepared.file;
+    // Kept before the schema loads, so a failed reflection still shows them.
+    if let Ok(connection) = prepare_grpc_connection(&file, &context) {
+        this.update(cx, |m, cx| {
+            m.keep_warnings(attempt, &connection.warnings(), cx);
+        })
+        .ok()?;
+    }
+    let schema = match schema.await {
+        Ok(schema) => schema,
+        Err(message) => return Some(Err(message)),
+    };
     // Until the call target exists, its connection side names the values to hide.
     let early_mask = || {
         let hidden = prepare_grpc_connection(&file, &context)

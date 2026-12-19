@@ -220,7 +220,11 @@ pub(crate) async fn prepare<C>(
     }
     .map_err(|e| match e {
         GrpcSchemaError::Refused(e) => refused(server, &e, item.path),
-        e => fail(format!("{e}; {unsent}")),
+        e => crate::server::with_warnings(
+            fail(format!("{e}; {unsent}")),
+            &target.warnings(),
+            &server.seen(),
+        ),
     })?;
     Ok(Prepared {
         ctx,

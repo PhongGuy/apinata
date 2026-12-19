@@ -58,21 +58,6 @@ macro_rules! outln {
     ($($arg:tt)*) => { $crate::out::write(format_args!("{}\n", format_args!($($arg)*))) };
 }
 
-#[cfg(test)]
-mod tests {
-    use super::exit_code_for;
-    use std::io;
-
-    #[test]
-    fn a_closed_pipe_exits_0_and_any_other_write_failure_exits_3() {
-        assert_eq!(
-            exit_code_for(&io::Error::from(io::ErrorKind::BrokenPipe)),
-            0
-        );
-        assert_eq!(exit_code_for(&io::Error::other("disk full")), 3);
-    }
-}
-
 /// Prints a session request's send-time warnings before it connects: one `! <warning>` line
 /// each on stderr, or with `json` one `{"warnings":[...]}` line on stdout; nothing for none.
 pub fn session_warnings(warnings: &[apinata_core::Warning], json: bool) -> std::io::Result<()> {
@@ -90,4 +75,19 @@ pub fn session_warnings(warnings: &[apinata_core::Warning], json: bool) -> std::
         eprintln!("! {line}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_code_for;
+    use std::io;
+
+    #[test]
+    fn a_closed_pipe_exits_0_and_any_other_write_failure_exits_3() {
+        assert_eq!(
+            exit_code_for(&io::Error::from(io::ErrorKind::BrokenPipe)),
+            0
+        );
+        assert_eq!(exit_code_for(&io::Error::other("disk full")), 3);
+    }
 }

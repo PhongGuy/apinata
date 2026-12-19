@@ -1483,11 +1483,13 @@ impl ApinataServer {
             .await
             .map_err(|e| {
                 let seen = self.seen();
-                seen.scrub(
-                    &self
-                        .trust
-                        .refusal(&e, &args.path, self.inbox.as_ref(), &seen),
-                )
+                let error = seen.scrub(&self.trust.refusal(
+                    &e,
+                    &args.path,
+                    self.inbox.as_ref(),
+                    &seen,
+                ));
+                with_warnings(error, &target.warnings(), &seen)
             })?;
         // A message that does not resolve is already an Error event, so sending goes on; a
         // closed or stalled socket ends the sending and collect reports why.
@@ -1602,7 +1604,11 @@ impl ApinataServer {
                     GrpcError::Resolve(e) => send::resolve_message(&e, &file, &ctx),
                     GrpcError::OAuth2(OAuth2Error::Exec(e)) => grpc::refused(self, &e, &args.path),
                     GrpcError::OAuth2(e) => send::oauth2_message(&e, &file, &ctx),
-                    e => format!("{e}; the call was not made"),
+                    e => with_warnings(
+                        format!("{e}; the call was not made"),
+                        &call_target.warnings(),
+                        &self.seen(),
+                    ),
                 })
             })?;
 
@@ -3708,6 +3714,17 @@ fn grpc_checked(file: &RequestFile) -> bool {
         ScriptPhase::Tests,
     ];
     phases.iter().any(|p| !file.script(*p).trim().is_empty()) || !file.assertions().is_empty()
+}
+
+/// A tool error with the target's send-time warnings after it, since an error has no
+/// `warnings` list and a failed connect is when they explain the most.
+pub(crate) fn with_warnings(
+    error: String,
+    warnings: &[apinata_core::Warning],
+    seen: &Redactor,
+) -> String {
+    (send_time_warnings(warnings, seen).iter())
+        .fold(error, |text, warning| format!("{text}; warning: {warning}"))
 }
 
 /// A session target's send-time warnings as text, scrubbed like every other line of a result.

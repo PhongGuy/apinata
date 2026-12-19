@@ -77,3 +77,27 @@ async fn mcp_call_lists_the_warning_on_its_row() {
     let listed = &r["item"]["warnings"];
     assert!(listed.is_null() || *listed == json!([]), "{r}");
 }
+
+#[tokio::test]
+async fn a_failed_connect_or_call_names_the_warning_after_its_error() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let server = ws_start(&p.ws("/nope"), &key_row("headers"), "").await;
+    let extra = json!({"messages": []});
+    let e = server
+        .err("ws_exchange", args("w.yml", false, extra.clone()))
+        .await;
+    assert!(e.contains("404"), "{e}");
+    assert!(e.ends_with(&format!("; warning: {WARNING}")), "{e}");
+    let e = server.err("ws_exchange", args("w.yml", true, extra)).await;
+    assert!(!e.contains("warning"), "{e}");
+
+    // gRPC refuses the hidden character itself, so the call's error carries the warning.
+    let s = grpc_server().await;
+    let under = key_row("metadata") + MESSAGES;
+    let server = grpc_start(&s.url(false), "/echo.Echo/Unary", &under, "").await;
+    let e = server
+        .err("grpc_call", args("g.yml", false, json!({})))
+        .await;
+    assert!(e.contains("non-ASCII"), "{e}");
+    assert!(e.ends_with(&format!("; warning: {WARNING}")), "{e}");
+}

@@ -1997,9 +1997,12 @@ WebSocket, Socket.IO, gRPC and MCP requests get the same check, and the other
 send-time warnings of an HTTP send, when they connect or call. The app lists them
 above the tab's log (for MCP, above its status row). `apinata ws`, `socketio` and
 `grpc` print each as a `! ` line on stderr before connecting, or with `--json` as
-one `{"warnings": [...]}` line first on stdout. `apinata mcp-call` and `apinata
+one `{"warnings": [...]}` line first on stdout (`grpc --list` keeps them on
+stderr). `apinata mcp-call` and `apinata
 run` print them under the call's row, and the MCP server's `ws_exchange`,
-`grpc_call` and `mcp_call` results list them in `warnings`.
+`grpc_call` and `mcp_call` results list them in `warnings`, and a failed connect
+or call names them after its error. Scripts and actions are not part of this:
+each of these kinds says what it runs in its own notes.
 
 New collection opens a dialog with a Name and a Location (type it or use
 Browse…). The collection goes into a new folder named after it inside the

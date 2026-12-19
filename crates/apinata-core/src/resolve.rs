@@ -1249,10 +1249,11 @@ fn hidden_header_warnings(
 }
 
 /// The send-time warnings a session kind reports for `request`, masked against `hidden`.
-/// Whether scripts run is each session kind's own matter, so that warning is left out.
+/// Which scripts and actions run is each session kind's own matter, and the HTTP wording
+/// would be untrue for them, so those two warnings are left out.
 pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = (request.warnings.iter())
-        .filter(|warning| **warning != Warning::ScriptsNotRun)
+        .filter(|w| !matches!(w, Warning::ScriptsNotRun | Warning::ActionsNotRun))
         .cloned()
         .collect();
     mask_hidden(&mut warnings, hidden);

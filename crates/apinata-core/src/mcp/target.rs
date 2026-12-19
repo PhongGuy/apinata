@@ -78,7 +78,7 @@ impl McpTarget {
     }
 
     /// What the resolved endpoint request does not honour or should be looked at, as an HTTP
-    /// send reports it; never that scripts did not run. Empty for stdio.
+    /// send reports it; never that scripts or actions did not run. Empty for stdio.
     pub fn warnings(&self) -> Vec<Warning> {
         match &self.endpoint {
             Endpoint::Http { request, .. } => session_warnings(request, &self.hidden_values()),
