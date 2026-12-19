@@ -9,9 +9,9 @@ use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::v_flex;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Pixels, Render, Styled as _, Subscription, TestAppContext, Window,
-    WindowOptions, div, px,
+    AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, TestAppContext, TestSupportExt as _, Window, WindowOptions, div, px,
 };
 use std::ops::Range;
 use std::time::Duration;
@@ -226,7 +226,7 @@ fn show_next_brings_a_character_far_down_into_view(cx: &mut TestAppContext) {
     show_next(cx, &o);
     frame(cx, o.win);
     let rows = o.editor.read_with(cx, |s, _| s.visible_row_range());
-    assert!(rows.is_some_and(|r| r.contains(&500)), "{rows:?}");
+    assert!(rows.clone().is_some_and(|r| r.contains(&500)), "{rows:?}");
 }
 
 #[gpui_kit::test]

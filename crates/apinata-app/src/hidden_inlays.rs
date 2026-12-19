@@ -12,8 +12,8 @@ use gpui_kit::component::input::{EditorState, InlayHintProvider};
 use gpui_kit::component::{Rope, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Result, SharedString, Task, TestSupportExt as _, WeakEntity,
-    Window, div,
+    AnyElement, App, Context, Entity, Result, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Position};
 
@@ -60,10 +60,8 @@ impl Found {
 // Whether a line may hold a hidden character at all: every one is non-ASCII or an ASCII
 // control, so plain lines are skipped without cutting them into clusters.
 fn suspect(line: &str) -> bool {
-    false
-        && line
-            .bytes()
-            .any(|b| b >= 0x7f || (b < 0x20 && b != b'\t' && b != b'\r'))
+    line.bytes()
+        .any(|b| b >= 0x7f || (b < 0x20 && b != b'\t' && b != b'\r'))
 }
 
 /// Finds the stand-alone hidden characters of `text`, line by line. Control characters
@@ -168,6 +166,34 @@ pub fn install(editor: &Entity<EditorState>, cx: &mut App) -> Entity<HiddenScan>
         state.lsp_mut().inlay_hint_provider = Some(provider);
     });
     scan
+}
+
+/// An editor's scan together with the redraw of the view that shows its note.
+pub struct Watched {
+    scan: Entity<HiddenScan>,
+    _redraw: Subscription,
+}
+
+/// [`install`]s the scan on `editor` and redraws the view being built whenever it changes.
+pub fn watch<V: 'static>(editor: &Entity<EditorState>, cx: &mut Context<V>) -> Watched {
+    let scan = install(editor, cx);
+    let redraw = cx.observe(&scan, |_, _, cx| cx.notify());
+    Watched {
+        scan,
+        _redraw: redraw,
+    }
+}
+
+impl Watched {
+    /// The editor's scan.
+    pub fn scan(&self) -> &Entity<HiddenScan> {
+        &self.scan
+    }
+
+    /// The [`hidden_note`] of this editor, for the slot right under it.
+    pub fn note(&self, id: impl Into<SharedString>, cx: &App) -> Option<AnyElement> {
+        hidden_note(id, &self.scan, cx)
+    }
 }
 
 impl HiddenScan {
