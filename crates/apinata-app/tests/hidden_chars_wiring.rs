@@ -534,7 +534,9 @@ fn a_narrow_body_toolbar_cuts_the_note_and_keeps_its_controls(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn a_narrow_script_toolbar_wraps_the_note_and_keeps_its_controls(cx: &mut TestAppContext) {
+fn a_narrow_script_toolbar_gives_the_note_a_row_and_takes_it_from_the_editor(
+    cx: &mut TestAppContext,
+) {
     let (win, host) = host_section(cx, |w, cx| {
         ScriptSection::new(&[PreRequest, PostResponse], w, cx)
     });
@@ -561,10 +563,11 @@ fn a_narrow_script_toolbar_wraps_the_note_and_keeps_its_controls(cx: &mut TestAp
         (wrap.left(), wrap.size),
         "Wrap keeps its place in the row"
     );
-    // The note takes a row of its own at worst, as one more button would.
+    // With no room beside the buttons the note wraps to a row of its own, as one more
+    // button would: the editor gives up that one row and no more.
     let lost = code.size.height - code_with.size.height;
     assert!(
-        lost >= gpui_kit::px(0.) && lost <= gpui_kit::px(32.),
+        lost > gpui_kit::px(0.) && lost <= gpui_kit::px(32.),
         "{code:?} to {code_with:?}"
     );
 }

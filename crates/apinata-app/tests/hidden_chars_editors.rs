@@ -345,7 +345,8 @@ fn show_next_brings_a_character_far_down_into_view(cx: &mut TestAppContext) {
 fn the_reserved_row_keeps_the_editor_still_as_the_note_comes_and_goes(cx: &mut TestAppContext) {
     let o = opened(cx, "abc", false);
     let (code, row) = (bounds(cx, o.win, "code"), bounds(cx, o.win, "row"));
-    assert_eq!(row.size.height, NOTE_HEIGHT, "kept while there is no note");
+    let height = apinata_app::style::at_zoom(NOTE_HEIGHT, 1.0);
+    assert_eq!(row.size.height, height, "kept while there is no note");
     assert!(!shown(cx, o.win, "note"));
     cx.update_window(o.win, |_, w, cx| w.input("\u{202e}", cx))
         .unwrap();
@@ -354,7 +355,7 @@ fn the_reserved_row_keeps_the_editor_still_as_the_note_comes_and_goes(cx: &mut T
     assert_eq!(bounds(cx, o.win, "code"), code, "the editor keeps its room");
     assert_eq!(bounds(cx, o.win, "row"), row);
     let note = bounds(cx, o.win, "note");
-    assert_eq!(note.size.height, NOTE_HEIGHT);
+    assert_eq!(note.size.height, height);
     assert!(
         note.top() >= code.bottom(),
         "under the editor: {note:?} {code:?}"
@@ -396,7 +397,8 @@ fn the_chip_is_the_note_with_its_ids_and_no_wider_than_its_words(cx: &mut TestAp
         })
         .unwrap();
     assert!(chip.size.width < px(300.), "sized to its words: {chip:?}");
-    assert!(chip.size.height <= NOTE_HEIGHT, "{chip:?}");
+    let height = apinata_app::style::at_zoom(NOTE_HEIGHT, 1.0);
+    assert!(chip.size.height <= height, "{chip:?}");
     assert_eq!(
         label.as_deref(),
         Some("1 hidden character. First: U+202E on line 1")

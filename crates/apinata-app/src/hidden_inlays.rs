@@ -15,8 +15,8 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{Rope, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Hsla, Pixels, Result, SharedString, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Div, Entity, Hsla, Rems, Result, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Position};
 
@@ -26,8 +26,9 @@ use crate::ui::SolidRing as _;
 /// every character.
 pub const MAX_INLAYS: usize = 256;
 
-/// The height of the note as a row, so a reserved row and a shown note match.
-pub const NOTE_HEIGHT: Pixels = px(24.);
+/// The height of the note as a row, so a reserved row and a shown note match. It grows
+/// with the interface zoom, as the note's button does.
+pub const NOTE_HEIGHT: Rems = crate::style::ui(24.);
 
 /// A line longer than this many bytes gets no hint, only a bar at each hidden character,
 /// which is still counted: a hint makes the kit measure the whole line's wrapping the slow

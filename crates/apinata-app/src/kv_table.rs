@@ -1760,6 +1760,7 @@ impl Render for KvTable {
                         .id("kv-head")
                         .test_support()
                         .w_full()
+                        .min_h(crate::hidden_inlays::NOTE_HEIGHT)
                         .justify_end()
                         .gap_2()
                         .items_center()

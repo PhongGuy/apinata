@@ -1986,7 +1986,9 @@ such character as a replacement character (`U+FFFD`) instead, as the console,
 the compare and changes dialogs and the History palette do. A note counts the
 hidden characters, and its Show next button selects each in turn, so Delete
 removes it where the text can be edited. The note comes and goes without moving
-the editor you type in: it sits in the editor's own toolbar where there is one
+the editor you type in, except in a script pane too narrow to hold it beside the
+snippet buttons, where it takes one row of its own. It sits in the editor's own
+toolbar where there is one
 (request body, scripts, GraphQL, a WebSocket message, a table's bulk editor and
 the response body's corner controls), and in a row kept free under the editor
 where there is none (Socket.IO and gRPC messages, Socket.IO auth, MCP tool
