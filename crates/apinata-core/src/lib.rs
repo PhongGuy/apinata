@@ -283,7 +283,8 @@ pub use grpc_edit::{GrpcMessage, GrpcMethodType, default_grpc_messages};
 pub use header_check::{HeaderNameProblem, invalid_header_name};
 pub use header_hints::{header_description, header_names, header_values};
 pub use hidden_char::{
-    HiddenChar, display_safe, is_hidden_char, is_variation_selector, standalone_hidden,
+    HiddenChar, display_safe, is_direction_control, is_hidden_char, is_variation_selector,
+    standalone_hidden,
 };
 pub use hidden_place::{HiddenFinding, HiddenPlace};
 pub use http_version::{HttpVersion, HttpVersionPolicy};

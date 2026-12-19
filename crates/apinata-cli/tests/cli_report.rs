@@ -282,6 +282,52 @@ async fn path_params_dropping_url_credentials_warn_without_showing_them() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hidden_characters_past_the_eighth_place_are_counted_on_one_line() {
+    let s = MockServer::start().await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let headers: String = (0..9)
+        .map(|i| format!("    - name: X-{i}\n      value: \"a\u{200b}b\"\n"))
+        .collect();
+    let file = get(
+        "Hidden",
+        1,
+        &format!("{}/ok", s.uri()),
+        &check("res.status", "eq", "200"),
+    )
+    .replacen("runtime:", &format!("  headers:\n{headers}runtime:"), 1);
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("hidden.yml", &file)]);
+    let out = apinata().arg("run").arg(dir.path()).output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    let marked: Vec<&str> = (stdout.lines())
+        .filter(|line| line.starts_with("   ! "))
+        .collect();
+    assert_eq!(marked.len(), 9, "{stdout}");
+    assert_eq!(
+        marked[8],
+        "   ! hidden characters in 1 more place are not listed"
+    );
+    let (code, report) = run_json(dir.path(), &[]);
+    assert_eq!(code, 0);
+    insta::assert_json_snapshot!(report["results"][0]["warnings"], @r#"
+    [
+      "hidden character U+200B in the value of header \"X-0\"",
+      "hidden character U+200B in the value of header \"X-1\"",
+      "hidden character U+200B in the value of header \"X-2\"",
+      "hidden character U+200B in the value of header \"X-3\"",
+      "hidden character U+200B in the value of header \"X-4\"",
+      "hidden character U+200B in the value of header \"X-5\"",
+      "hidden character U+200B in the value of header \"X-6\"",
+      "hidden character U+200B in the value of header \"X-7\"",
+      "hidden characters in 1 more place are not listed"
+    ]
+    "#);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hidden_character_is_warned_about_and_the_run_still_passes() {
     let s = MockServer::start().await;
     Mock::given(path("/ok"))

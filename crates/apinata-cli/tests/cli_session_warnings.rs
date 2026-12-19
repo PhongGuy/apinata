@@ -60,6 +60,26 @@ fn json_warnings(stdout: &str) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_prints_the_places_left_out_as_one_line() {
+    let p = peer(Script::open(Then::Say(vec![Frame::Close(1000, "done")]))).await;
+    let mut rows = String::from("  headers:\n");
+    for i in 0..9 {
+        rows.push_str(&format!(
+            "    - name: X-{i}\n      value: \"a{{{{zw}}}}b\"\n"
+        ));
+    }
+    let dir = ws_collection(&p.ws("/ws"), &rows, "");
+    let text = ws(&dir, &["--no-messages", "--env-var", ZW]).await;
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    let marked = marked(&text.stderr);
+    assert_eq!(marked.len(), 9, "{}", text.stderr);
+    assert_eq!(
+        marked[8],
+        "hidden characters in 1 more place are not listed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ws_prints_the_warning_and_keeps_its_exit_code() {
     let closing = || Script::open(Then::Say(vec![Frame::Close(1000, "done")]));
     let p = peer(closing()).await;
