@@ -180,13 +180,12 @@ async fn mcp_rows(url: &str, clean: bool) -> Vec<Arc<RequestResult>> {
 }
 
 #[tokio::test]
-async fn every_mcp_call_row_carries_the_warning() {
+async fn the_first_mcp_call_row_carries_the_session_warning() {
     let server = mcp_server(McpScript::default()).await;
     let rows = mcp_rows(&server.url, false).await;
     assert_eq!(rows.len(), 2);
-    for row in &rows {
-        assert_eq!(lines(&row.warnings), [IN_VALUE], "{:?}", row.error);
-    }
+    assert_eq!(lines(&rows[0].warnings), [IN_VALUE], "{:?}", rows[0].error);
+    assert_eq!(rows[1].warnings, [], "{:?}", rows[1].error);
     assert_eq!(rows[0].outcome, Outcome::Passed, "{:?}", rows[0].error);
 
     let clean = mcp_rows(&server.url, true).await;
