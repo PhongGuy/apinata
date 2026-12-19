@@ -3,6 +3,8 @@
 //! it saves and copies, stays the real bytes.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
+use std::ops::Range;
 
 use apinata_core::standalone_hidden;
 use gpui_kit::component::ActiveTheme as _;
@@ -13,6 +15,9 @@ use gpui_kit::{App, Entity, SharedString, Subscription};
 /// The most tokens one input carries; a field with that many is plainly flagged already, and
 /// the cap bounds the work a pasted wall of hidden characters costs on each keystroke.
 pub const MAX_TOKENS: usize = 64;
+
+/// The most code points one token's label spells out.
+const MAX_NAMES: usize = 8;
 
 const TOKEN_ID: &str = "hidden-char";
 
@@ -26,33 +31,91 @@ pub fn set_tokens_calls() -> usize {
     SET_TOKENS_CALLS.get()
 }
 
-/// Derives `state`'s tokens from its text as it is now: one per hidden character that is a
-/// whole grapheme, labelled `U+202E` style. Whether the input took them or needed none; it
-/// refuses during an IME composition and when masked.
+/// Derives `state`'s tokens from its text as it is now: one per grapheme cluster holding a
+/// hidden character, labelled with the cluster's visible rest and each code point, `U+202E`
+/// or `a U+200D` style. Whether the input took them or needed none; it refuses during an IME
+/// composition and when masked.
 pub fn mark(state: &Entity<InputState>, cx: &mut App) -> bool {
     state.update(cx, |input, cx| {
         let text = input.value();
-        // The kit takes no token whose text is a control character or a line or paragraph
-        // separator, so those are left.
-        let mut alone = standalone_hidden(&text)
-            .filter(|&(_, c)| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
-            .take(MAX_TOKENS)
-            .peekable();
         // An ordinary field has nothing to mark and nothing to clear, so it is not touched.
-        if alone.peek().is_none() && input.tokens().is_empty() {
+        if clusters(&text).next().is_none() && input.tokens().is_empty() {
             return true;
         }
+        // Clusters holding a direction control are taken first, so no number of harmless
+        // marks before one can push it past the cap. Only a token the kit took counts.
         let mut content = InputContent::new(text.clone());
-        for (at, c) in alone {
-            let token = InlineToken::new(TOKEN_ID, c.to_string())
-                .with_label(format!("U+{:04X}", u32::from(c)));
-            if let Ok(next) = content.clone().with_token(at..at + c.len_utf8(), token) {
-                content = next;
+        let mut taken = 0;
+        for direction in [true, false] {
+            for (cluster, _) in clusters(&text).filter(|&(_, bidi)| bidi == direction) {
+                if taken == MAX_TOKENS {
+                    break;
+                }
+                let held = &text[cluster.clone()];
+                let token = InlineToken::new(TOKEN_ID, held.to_owned()).with_label(label(held));
+                if let Ok(next) = content.clone().with_token(cluster, token) {
+                    content = next;
+                    taken += 1;
+                }
             }
         }
         SET_TOKENS_CALLS.set(SET_TOKENS_CALLS.get() + 1);
         input.set_tokens(content, cx).is_ok()
     })
+}
+
+/// Each grapheme cluster of `text` that holds a hidden character a token can show, in text
+/// order, and whether one of them is a direction control.
+fn clusters(text: &str) -> impl Iterator<Item = (Range<usize>, bool)> {
+    // The kit takes no token whose text is a control character or a line or paragraph
+    // separator, so those are left. One cluster's characters arrive together.
+    let mut hidden = standalone_hidden(text)
+        .filter(|hidden| !hidden.c.is_control() && !matches!(hidden.c, '\u{2028}' | '\u{2029}'))
+        .peekable();
+    std::iter::from_fn(move || {
+        let first = hidden.next()?;
+        let mut bidi = is_direction_control(first.c);
+        while let Some(more) = hidden.next_if(|more| more.cluster == first.cluster) {
+            bidi |= is_direction_control(more.c);
+        }
+        Some((first.cluster, bidi))
+    })
+}
+
+/// Whether `c` can reorder the text drawn around it.
+fn is_direction_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// The label for one `cluster`: what stays visible of it, then the code point of each hidden
+/// character, the first [`MAX_NAMES`] by name and the rest as a count.
+fn label(cluster: &str) -> String {
+    let mut hidden = standalone_hidden(cluster).peekable();
+    let mut rest = String::new();
+    let mut names = String::new();
+    let mut found = 0;
+    for (at, c) in cluster.char_indices() {
+        if hidden.next_if(|hidden| hidden.at == at).is_none() {
+            rest.push(c);
+            continue;
+        }
+        if found < MAX_NAMES {
+            let _ = write!(names, " U+{:04X}", u32::from(c));
+        }
+        found += 1;
+    }
+    if found > MAX_NAMES {
+        let _ = write!(names, " +{}", found - MAX_NAMES);
+    }
+    // A cluster that is all hidden has no visible rest, so its label is the names alone.
+    if rest.is_empty() {
+        names.trim_start().to_owned()
+    } else {
+        rest + &names
+    }
 }
 
 /// Marks `state` now and again whenever it changes, for as long as the subscription lives.
