@@ -1769,12 +1769,13 @@ impl Render for KvTable {
                 .child(
                     editor_keys::scope(div().id("kv-bulk-text"), &keys, cx)
                         .test_support()
+                        .relative()
                         .w_full()
                         .min_h(style::EDITOR_MIN_HEIGHT)
                         .h(style::EDITOR_HEIGHT)
-                        .child(ui::ringed_editor(Editor::new(&editor).h_full(), &editor)),
+                        .child(ui::ringed_editor(Editor::new(&editor).h_full(), &editor))
+                        .children(hidden.overlay("kv-bulk-hidden", cx)),
                 )
-                .children(hidden.note("kv-bulk-hidden", cx))
                 .children(error);
         }
         let mut rows: Vec<_> = self

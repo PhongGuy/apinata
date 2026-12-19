@@ -641,6 +641,7 @@ impl GraphqlSection {
                 .child(
                     editor_keys::scope(div().id(id), keys, cx)
                         .test_support()
+                        .relative()
                         .w_full()
                         .flex_1()
                         .min_h_0()
@@ -652,9 +653,9 @@ impl GraphqlSection {
                                 self.vars.clone(),
                             )
                             .size_full(),
-                        ),
+                        )
+                        .children(hidden.overlay(format!("{id}-hidden"), cx)),
                 )
-                .children(hidden.note(format!("{id}-hidden"), cx))
                 .children(note),
         )
     }

@@ -152,14 +152,15 @@ impl McpToolsSection {
                     cell
                 };
                 cell.test_support()
+                    .relative()
                     .w_full()
                     .flex_1()
                     .min_h_0()
                     .child(editor)
-            })
-            .children(match keyed {
-                true => self.hidden.note("mcp-args-hidden", cx),
-                false => self.schema_hidden.note("mcp-schema-hidden", cx),
+                    .children(match keyed {
+                        true => self.hidden.overlay("mcp-args-hidden", cx),
+                        false => self.schema_hidden.overlay("mcp-schema-hidden", cx),
+                    })
             })
     }
 }

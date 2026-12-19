@@ -949,11 +949,14 @@ impl Render for DocsSection {
         );
         // The preview takes the editor's slot so switching views never moves the layout.
         let body = match self.mode {
-            DocsMode::Edit => {
-                crate::editor_keys::scope(div().id("docs-code"), &self.keys, cx).child(
-                    ui::ringed_editor(Editor::new(&self.code).h_full(), &self.code),
-                )
-            }
+            // The note belongs to the editor, so the preview shows none.
+            DocsMode::Edit => crate::editor_keys::scope(div().id("docs-code"), &self.keys, cx)
+                .relative()
+                .child(ui::ringed_editor(
+                    Editor::new(&self.code).h_full(),
+                    &self.code,
+                ))
+                .children(self.hidden.overlay("docs-hidden", cx)),
             DocsMode::Preview => {
                 let text = self.preview_text(cx);
                 let content = if text.trim().is_empty() {
@@ -976,21 +979,11 @@ impl Render for DocsSection {
         let header = h_flex().gap(SPACE_2).items_center().child(toggle).children(
             crate::editor_keys::mode_label("docs-vim-mode", &self.keys, cx),
         );
-        // The note belongs to the editor, so the preview shows none.
-        let hidden = matches!(self.mode, DocsMode::Edit)
-            .then(|| self.hidden.note("docs-hidden", cx))
-            .flatten();
-        v_flex()
-            .w_full()
-            .flex_1()
-            .gap(SPACE_2)
-            .child(header)
-            .child(
-                body.test_support()
-                    .w_full()
-                    .flex_1()
-                    .min_h(style::EDITOR_MIN_HEIGHT),
-            )
-            .children(hidden)
+        v_flex().w_full().flex_1().gap(SPACE_2).child(header).child(
+            body.test_support()
+                .w_full()
+                .flex_1()
+                .min_h(style::EDITOR_MIN_HEIGHT),
+        )
     }
 }

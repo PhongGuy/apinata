@@ -361,14 +361,15 @@ impl Render for BrokenView {
             div()
                 .id("broken-raw")
                 .test_support()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .child(ui::ringed_editor(
                     Editor::new(&self.raw).readonly(true).h_full(),
                     &self.raw,
-                )),
+                ))
+                .children(self.hidden.overlay("broken-hidden", cx)),
         )
-        .children(self.hidden.note("broken-hidden", cx))
     }
 }
 

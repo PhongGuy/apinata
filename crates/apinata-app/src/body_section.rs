@@ -848,6 +848,7 @@ impl Render for BodySection {
                 .child(
                     crate::editor_keys::scope(div().id("body-code"), &self.keys, cx)
                         .test_support()
+                        .relative()
                         .w_full()
                         .flex_1()
                         .min_h_0()
@@ -862,9 +863,9 @@ impl Render for BodySection {
                                 self.vars.clone(),
                             )
                             .size_full(),
-                        ),
+                        )
+                        .children(self.hidden.overlay("body-hidden", cx)),
                 )
-                .children(self.hidden.note("body-hidden", cx))
                 .children(self.json_error().map(|message| {
                     div()
                         .id("body-json-error")

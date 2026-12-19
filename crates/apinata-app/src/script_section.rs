@@ -930,15 +930,16 @@ impl Render for ScriptSection {
                     .child(
                         crate::editor_keys::scope(div().id(e.id.clone()), &e.keys, cx)
                             .test_support()
+                            .relative()
                             .w_full()
                             .flex_1()
                             .min_h(style::SCRIPT_EDITOR_MIN_HEIGHT)
                             .child(ui::ringed_editor(Editor::new(&e.code).h_full(), &e.code))
+                            .children(e.hidden.overlay(format!("{}-hidden", e.id), cx))
                             // Accepting a completion lets Enter bubble on, and an unhandled
                             // Enter is then typed as a newline; stop it at the accepted word.
                             .on_action(|_: &Enter, _, cx| cx.stop_propagation()),
                     )
-                    .children(e.hidden.note(format!("{}-hidden", e.id), cx))
             }))
     }
 }

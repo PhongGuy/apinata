@@ -66,14 +66,15 @@ impl Render for ImportCurlForm {
             .child(
                 editor_keys::scope(div().id("import-curl-input"), &self.keys, cx)
                     .test_support()
+                    .relative()
                     .w_full()
                     .h(style::EDITOR_MIN_HEIGHT)
                     .child(ui::ringed_editor(
                         Editor::new(&self.editor).h_full(),
                         &self.editor,
-                    )),
+                    ))
+                    .children(self.hidden.overlay("import-curl-hidden", cx)),
             )
-            .children(self.hidden.note("import-curl-hidden", cx))
             .children(editor_keys::mode_label(
                 "import-curl-vim-mode",
                 &self.keys,
