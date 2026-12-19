@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -118,6 +119,70 @@ pub fn display_safe_shared(text: impl Into<SharedString>) -> SharedString {
     match apinata_core::display_safe(&text) {
         Cow::Borrowed(_) => text,
         Cow::Owned(shown) => shown.into(),
+    }
+}
+
+/// Text marked as [`display_safe`] marks it, with the way from a byte offset in the raw text
+/// to the same character in the marked one, so ranges found in the raw text still fit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedText {
+    text: SharedString,
+    // Each marked character's raw offset and how many bytes its mark is longer, in text order.
+    shifts: Vec<(usize, isize)>,
+}
+
+impl MarkedText {
+    /// Marks `raw`; text with nothing to mark keeps its allocation.
+    pub fn new(raw: impl Into<SharedString>) -> MarkedText {
+        let raw: SharedString = raw.into();
+        let Cow::Owned(shown) = apinata_core::display_safe(&raw) else {
+            return MarkedText {
+                text: raw,
+                shifts: Vec::new(),
+            };
+        };
+        // A mark replaces one character with one, so both texts are walked in step.
+        let shifts = (raw.char_indices().zip(shown.chars()))
+            .filter(|((_, c), s)| c != s)
+            .map(|((at, c), s)| (at, s.len_utf8() as isize - c.len_utf8() as isize))
+            .collect();
+        MarkedText {
+            text: shown.into(),
+            shifts,
+        }
+    }
+
+    /// As [`MarkedText::new`] for text that follows `lead` in its source, so a joiner at its
+    /// start is judged as it is after `lead`: kept after a letter of a script that needs it.
+    pub fn after(lead: char, raw: &str) -> MarkedText {
+        let cut = lead.len_utf8();
+        let whole = MarkedText::new(format!("{lead}{raw}"));
+        // The lead's mark, if it got one, goes with it; every other offset moves back by it.
+        let lead_shown = whole.text.chars().next().map_or(0, char::len_utf8);
+        MarkedText {
+            text: whole.text[lead_shown..].to_owned().into(),
+            shifts: (whole.shifts.iter())
+                .filter(|(at, _)| *at >= cut)
+                .map(|(at, by)| (at - cut, *by))
+                .collect(),
+        }
+    }
+
+    /// The marked text.
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
+    /// Where byte offset `raw` of the raw text lies in the marked text.
+    pub fn at(&self, raw: usize) -> usize {
+        let before = self.shifts.partition_point(|(at, _)| *at < raw);
+        let shift: isize = self.shifts[..before].iter().map(|(_, by)| by).sum();
+        raw.saturating_add_signed(shift).min(self.text.len())
+    }
+
+    /// `range` of the raw text as the same characters of the marked text.
+    pub fn range(&self, range: &Range<usize>) -> Range<usize> {
+        self.at(range.start)..self.at(range.end)
     }
 }
 

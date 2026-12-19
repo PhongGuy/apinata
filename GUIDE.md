@@ -1972,9 +1972,12 @@ point (`U+202E`), so a pasted value cannot read differently from what is sent.
 The URL bar and the cells of the tables draw it as a small tag. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
-curl box and a response body) draw the name right after the character and keep
-the text after it in its own order. A response body too large for the editor is
-shown as plain rows, without these marks. A line under the editor counts the hidden characters, and
+curl box and a response body, and the read-only views of generated code, a file
+that could not be loaded, an MCP result and an MCP tool's input schema) draw the
+name right after the character and keep the text after it in its own order. A
+response body too large for the editor is shown as plain rows, which draw each
+such character as a replacement character (`U+FFFD`) instead, as the console,
+the compare and changes dialogs and the History palette do. A line under the editor counts the hidden characters, and
 its Show next button selects each in turn, so Delete removes it. The marks are
 only drawn: the text, a copy, undo and the saved file keep the exact characters.
 A joiner inside an emoji or a script's spelling is left alone. An editor marks at

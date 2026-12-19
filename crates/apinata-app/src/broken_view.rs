@@ -73,6 +73,7 @@ pub struct BrokenView {
     read_for: Option<(PathBuf, String)>,
     rename: Option<(Entity<InputState>, Subscription)>,
     focus: FocusHandle,
+    hidden: crate::hidden_inlays::Watched,
     _observer: Subscription,
     _line_numbers: Option<Subscription>,
 }
@@ -89,6 +90,7 @@ impl BrokenView {
         let raw = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
         let observer = cx.observe(&workspace, |this, _, cx| this.sync(cx));
         let line_numbers = ui::follow_line_numbers(&raw, window, cx);
+        let hidden = crate::hidden_inlays::watch(&raw, cx);
         let mut view = BrokenView {
             workspace,
             tab,
@@ -98,6 +100,7 @@ impl BrokenView {
             read_for: None,
             rename: None,
             focus: cx.focus_handle().tab_stop(true),
+            hidden,
             _observer: observer,
             _line_numbers: line_numbers,
         };
@@ -288,10 +291,10 @@ impl Render for BrokenView {
                 .into_any_element(),
             None => div()
                 .text_size(style::TEXT_TITLE)
-                .child(item.file_name().to_owned())
+                .child(ui::display_safe(item.file_name().to_owned()))
                 .into_any_element(),
         };
-        let place = item.to_path(&root_dir).display().to_string();
+        let place = ui::display_safe(item.to_path(&root_dir).display().to_string());
         let button = |id: &'static str, label: &'static str| {
             Button::new(id).solid_ring(cx).small().label(label)
         };
@@ -348,7 +351,9 @@ impl Render for BrokenView {
                 .id("broken-error")
                 .test_support()
                 .text_color(cx.theme().danger)
-                .child(format!("This file could not be loaded: {message}")),
+                .child(ui::display_safe(format!(
+                    "This file could not be loaded: {message}"
+                ))),
         )
         .child(actions)
         .children(note.map(|(id, text)| div().id(id).test_support().text_color(muted).child(text)))
@@ -363,6 +368,7 @@ impl Render for BrokenView {
                     &self.raw,
                 )),
         )
+        .children(self.hidden.note("broken-hidden", cx))
     }
 }
 

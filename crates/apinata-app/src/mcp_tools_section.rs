@@ -21,6 +21,7 @@ pub struct McpToolsSection {
     args: Entity<EditorState>,
     keys: Entity<EditorKeys>,
     hidden: crate::hidden_inlays::Watched,
+    schema_hidden: crate::hidden_inlays::Watched,
     // The raw schema the schema editor was last filled from, so a reconnect that changes the
     // selected tool's schema refills it as a new pick does.
     schema_for: Option<String>,
@@ -52,6 +53,7 @@ impl McpToolsSection {
         });
         let keys = cx.new(|cx| EditorKeys::new(&args, cx));
         let hidden = crate::hidden_inlays::watch(&args, cx);
+        let schema_hidden = crate::hidden_inlays::watch(&schema, cx);
         let numbers = [
             ui::follow_line_numbers(&schema, window, cx),
             ui::follow_line_numbers(&args, window, cx),
@@ -81,6 +83,7 @@ impl McpToolsSection {
             args,
             keys,
             hidden,
+            schema_hidden,
             schema_for: None,
             _subs: subs,
         };
@@ -154,11 +157,10 @@ impl McpToolsSection {
                     .min_h_0()
                     .child(editor)
             })
-            .children(
-                keyed
-                    .then(|| self.hidden.note("mcp-args-hidden", cx))
-                    .flatten(),
-            )
+            .children(match keyed {
+                true => self.hidden.note("mcp-args-hidden", cx),
+                false => self.schema_hidden.note("mcp-schema-hidden", cx),
+            })
     }
 }
 

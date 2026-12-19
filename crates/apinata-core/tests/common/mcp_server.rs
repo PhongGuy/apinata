@@ -62,6 +62,8 @@ pub struct McpScript {
     /// `resources/list` and `prompts/list` also offer `file:///slow` and `slow`, which answer
     /// only once cancelled or after 30 s.
     pub slow_offers: bool,
+    /// `tools/list` also offers `odd`, whose schema describes itself with U+202E and U+200B.
+    pub odd_tool: bool,
 }
 
 /// A running fixture server: its MCP endpoint URL and what it saw.
@@ -207,7 +209,13 @@ impl ServerHandler for Fixture {
         let listed = if script.no_tools {
             Vec::new()
         } else {
-            tools(script.tools_changed)
+            let mut listed = tools(script.tools_changed);
+            if script.odd_tool {
+                let schema =
+                    json!({"type": "object", "description": "re\u{202e}fund sh\u{200b}op"});
+                listed.push(Tool::new("odd", "Describes itself oddly", object(schema)));
+            }
+            listed
         };
         let mut page = ListToolsResult::with_all_items(listed);
         if script.endless_pages {

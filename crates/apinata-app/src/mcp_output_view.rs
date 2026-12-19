@@ -56,6 +56,8 @@ pub struct McpOutputView {
     tests_filter: Option<TestFilter>,
     /// One read-only editor per block of the shown outcome, with the block's label.
     blocks: Vec<(String, Entity<EditorState>)>,
+    // Each block's hidden character scan, in block order.
+    block_hidden: Vec<crate::hidden_inlays::Watched>,
     /// Re-renders on each block editor's layout, since a block's height follows its rows.
     block_subs: Vec<Subscription>,
     /// The outcome the blocks were built from.
@@ -93,6 +95,7 @@ impl McpOutputView {
             tab: McpOutputTab::Result,
             tests_filter: None,
             blocks: Vec::new(),
+            block_hidden: Vec::new(),
             block_subs: Vec::new(),
             shown_call: None,
             scroll: ScrollHandle::new(),
@@ -111,6 +114,12 @@ impl McpOutputView {
     /// Whether the block editors wrap long lines.
     pub fn wrap(&self) -> bool {
         self.wrap
+    }
+
+    /// The text of result block `ix`, as its read-only editor holds it.
+    pub fn block_text(&self, ix: usize, cx: &App) -> Option<String> {
+        let (_, state) = self.blocks.get(ix)?;
+        Some(state.read(cx).value().to_string())
     }
 
     /// The result column's scroll handle.
@@ -199,6 +208,9 @@ impl McpOutputView {
                 ui::sync_editor_text(&state, &block.body, window, cx);
                 (block.label.clone(), state)
             })
+            .collect();
+        self.block_hidden = (self.blocks.iter())
+            .map(|(_, state)| crate::hidden_inlays::watch(state, cx))
             .collect();
         let mut subs: Vec<Subscription> = (self.blocks.iter())
             .map(|(_, state)| cx.observe(state, |_, _, cx| cx.notify()))
@@ -397,6 +409,10 @@ impl McpOutputView {
                         .w_full()
                         .h(block_height(state.read(cx), max, window))
                         .child(Editor::new(state).readonly(true).h_full()),
+                )
+                .children(
+                    (self.block_hidden.get(ix))
+                        .and_then(|hidden| hidden.note(format!("mcp-block-hidden-{ix}"), cx)),
                 )
         });
         v_flex()

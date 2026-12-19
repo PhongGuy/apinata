@@ -49,13 +49,20 @@ fn pane_after_send(
     cx: &mut TestAppContext,
     col: &tempfile::TempDir,
 ) -> gpui_kit::Entity<ResponsePane> {
+    window_after_send(cx, col).1
+}
+
+fn window_after_send(
+    cx: &mut TestAppContext,
+    col: &tempfile::TempDir,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<ResponsePane>) {
     let (_state, ws, root) = open_dir(cx, col);
     let model = sender(cx, &ws);
     model.update(cx, |m, cx| m.send(&root, ip("a.yml"), cx));
     finished(cx, &model);
     support::init(cx);
     let m = model.clone();
-    let (_win, view) = cx
+    let (win, view) = cx
         .update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
                 cx.new(|cx| ResponsePane::new(m, w, cx))
@@ -64,7 +71,7 @@ fn pane_after_send(
         .opened(cx)
         .unwrap();
     cx.run_until_parked();
-    view
+    (win, view)
 }
 
 #[test]
@@ -385,4 +392,29 @@ fn a_pac_send_shows_its_route_on_the_timeline_and_its_fallback_as_a_warning(
         lines[0].starts_with("PAC: could not be fetched: "),
         "{lines:?}"
     );
+}
+
+#[gpui_kit::test]
+fn a_pac_script_error_is_drawn_marked_on_the_timeline(cx: &mut TestAppContext) {
+    tokio(cx);
+    let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("odd.pac");
+    // The escapes are JavaScript's, so the script throws the characters themselves.
+    std::fs::write(
+        &script,
+        r#"function FindProxyForURL(url, host) { throw new Error("ro\u202Eute z\u200Bw"); }"#,
+    )
+    .unwrap();
+    cx.update(|cx| executor::install(&pac(script.to_str().unwrap()), &MemoryStore::new(), cx))
+        .unwrap();
+    let (win, pane) = window_after_send(cx, &col);
+    let lines = pane.read_with(cx, |p, cx| p.hop_pac_lines(cx));
+    assert!(lines[0].contains("ro\u{202e}ute z\u{200b}w"), "{lines:?}");
+    pane.update(cx, |p, cx| {
+        p.set_tab(apinata_app::response_pane::ResponseTab::Timeline, cx)
+    });
+    let all = crate::hidden_chars_labels::seen(cx, win);
+    crate::hidden_chars_labels::assert_marked(&all, &["ro\u{fffd}ute z\u{fffd}w"]);
 }

@@ -1,5 +1,6 @@
 //! The line-diff row renderer shared by the Changes dialog and the Compare tab.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -81,6 +82,8 @@ impl DiffPalette {
 
 /// One numbered, tinted diff row; `ix` keys its element ids.
 pub fn diff_row(ix: usize, row: &DiffRow, palette: &DiffPalette) -> impl IntoElement + use<> {
+    // The row keeps the file's text; only what is drawn has its hidden characters marked.
+    let text = crate::ui::display_safe_shared(row.text.clone());
     let (muted, number) = (palette.muted, palette.number);
     let number_color = palette.number_color(row.kind);
     let glyph_color = palette.glyph_color(row.kind);
@@ -126,5 +129,5 @@ pub fn diff_row(ix: usize, row: &DiffRow, palette: &DiffPalette) -> impl IntoEle
                 .font_weight(FontWeight::BOLD)
                 .child(row.kind.gutter()),
         )
-        .child(row.text.clone())
+        .child(div().child(text.clone()).test_text(text))
 }
