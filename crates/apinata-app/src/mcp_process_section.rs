@@ -252,6 +252,7 @@ impl McpProcessSection {
                     div().flex_1().min_w_0().child(ui::padded_input(
                         Input::new(input)
                             .hidden_tokens()
+                            .unmarked_badge(("mcp-arg", ix), input, cx)
                             .id(("mcp-arg", ix))
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),
@@ -305,6 +306,7 @@ impl Render for McpProcessSection {
                     .child(ui::padded_input(
                         Input::new(&self.cwd_input)
                             .hidden_tokens()
+                            .unmarked_badge("mcp-cwd", &self.cwd_input, cx)
                             .id("mcp-cwd")
                             .bg(ui::field_fill(false, cx))
                             .font_family(cx.theme().mono_font_family.clone()),

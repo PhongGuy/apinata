@@ -1288,7 +1288,9 @@ impl NetworkSection {
         let size = gpui_kit::rems(PATH_TEXT_REMS).to_pixels(window.rem_size());
         let font = gpui_kit::font(cx.theme().mono_font_family.clone());
         let shown = row.file_room.get().and_then(|room| {
-            if state.focus_handle(cx).is_focused(window) {
+            // The cover would hide the input's badge, so a path with one is shown as it is.
+            let badged = hidden_tokens::unmarked(state, cx) > 0;
+            if badged || state.focus_handle(cx).is_focused(window) {
                 return None;
             }
             let path = state.read(cx).value().to_string();
@@ -1360,6 +1362,7 @@ impl NetworkSection {
             ui::padded_input(
                 ui::table_input(state, false, window, cx)
                     .hidden_tokens()
+                    .unmarked_badge((id, ix), state, cx)
                     .id((id, ix))
                     .flex_1(),
                 state,

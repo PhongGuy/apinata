@@ -2996,3 +2996,59 @@ pub fn hidden_tokens(
 pub fn rlo_token() -> Vec<(std::ops::Range<usize>, String)> {
     vec![(1..4, "U+202E".to_owned())]
 }
+
+/// What the badge of a field holding one hidden character without a token is called.
+pub const ONE_UNMARKED: &str = "+1 hidden: 1 hidden character not marked";
+
+/// The id of the "+N hidden" badge of the field, or the field's edge, with id `of`.
+pub fn unmarked_badge_id(of: impl Into<gpui_kit::ElementId>) -> gpui_kit::ElementId {
+    let part = gpui_kit::SharedString::from("hidden-unmarked");
+    gpui_kit::ElementId::from((of.into(), part))
+}
+
+/// The accessible name of the "+N hidden" badge of `of`, while one is drawn.
+pub fn unmarked_badge(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    of: impl Into<gpui_kit::ElementId>,
+) -> Option<String> {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    frame(cx, win);
+    let id = unmarked_badge_id(of);
+    cx.update_window(win, |_, w, _| {
+        w.try_find(id).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+/// The accessible name of every "+N hidden" badge drawn in the window, whatever its id.
+pub fn unmarked_badges(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+) -> Vec<String> {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::base::test_support::snapshots;
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        (snapshots(w).iter())
+            .filter_map(|e| e.label().map(str::to_owned))
+            .filter(|label| label.ends_with("not marked"))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Where the element `id` sits in a fresh frame.
+pub fn bounds_of(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    frame(cx, win);
+    let id = id.into();
+    cx.update_window(win, |_, w, _| w.find(id).bounds())
+        .unwrap()
+}

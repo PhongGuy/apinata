@@ -1252,6 +1252,7 @@ impl OAuth2Editor {
                     ui::padded_input(
                         Input::new(state)
                             .hidden_tokens()
+                            .unmarked_badge((id, ix), state, cx)
                             .id((id, ix))
                             .flex_1()
                             .min_w(style::SHORT_INPUT_WIDTH)

@@ -439,3 +439,27 @@ fn a_hidden_character_in_a_host_override_is_shown_as_a_token(cx: &mut TestAppCon
     assert_eq!(name.read_with(cx, |i, _| i.value().to_string()), text);
     assert_eq!(sent(cx, &host), None, "marking a cell is not an edit");
 }
+
+#[gpui_kit::test]
+fn a_host_override_counts_the_hidden_character_it_could_not_mark(cx: &mut TestAppContext) {
+    let ids = [("host-name", 0usize), ("host-address", 0usize)];
+    let (clean, _host) = section(cx, vec![HostOverride::new("a.test", "127.0.0.1")]);
+    assert_eq!(unmarked_badges(cx, clean), [] as [&str; 0]);
+    let plain = ids.map(|id| bounds_of(cx, clean, id));
+
+    let rows = vec![HostOverride::new("a\u{1b}.test", "127.0.0.1\u{1b}")];
+    let (win, host) = section(cx, rows);
+    for ring in ["host-danger-ring", "address-danger-ring"] {
+        assert_eq!(
+            unmarked_badge(cx, win, (ring, 0usize)).as_deref(),
+            Some(ONE_UNMARKED),
+            "{ring}"
+        );
+    }
+    assert_eq!(
+        ids.map(|id| bounds_of(cx, win, id)),
+        plain,
+        "the badge sits inside the field"
+    );
+    assert_eq!(sent(cx, &host), None, "counting is not an edit");
+}
