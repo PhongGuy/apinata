@@ -146,7 +146,7 @@ fn the_connection_card_over_http_has_addresses_and_no_tls(cx: &mut TestAppContex
 }
 
 /// Serve `ok` over TLS on 127.0.0.1 with the fixture certificate; returns the base URL.
-fn https_server(cx: &mut TestAppContext) -> String {
+pub(crate) fn https_server(cx: &mut TestAppContext) -> String {
     let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
     https_server_replying(cx, reply.to_vec())
 }

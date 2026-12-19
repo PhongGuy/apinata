@@ -148,11 +148,13 @@ pub fn compare_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    // A header or body value is the server's own text, so it is drawn marked.
+    let shown = crate::ui::display_safe;
     let change = |text: String, window: &mut Window, cx: &mut App| {
         cut_line(
             ("compare-text", ix).into(),
             ("compare-text-width", ix).into(),
-            text.into(),
+            shown(text).into(),
             window,
             cx,
         )
@@ -174,11 +176,11 @@ pub fn compare_row(
             .into_any_element(),
         CompareRow::Note(text) => line()
             .text_color(p.muted)
-            .child(text.clone())
+            .child(shown(text.clone()))
             .into_any_element(),
-        CompareRow::Status { old, new } => {
-            line().child(format!("{old} -> {new}")).into_any_element()
-        }
+        CompareRow::Status { old, new } => line()
+            .child(shown(format!("{old} -> {new}")))
+            .into_any_element(),
         CompareRow::Header {
             kind,
             name,
@@ -192,6 +194,7 @@ pub fn compare_row(
                 _ => (p.changed, None, format!("{name}: {old} -> {new}")),
             };
             // The label reads what is drawn, so a masked row names no real value.
+            let text = shown(text);
             let row = line()
                 .aria_label(SharedString::from(text.clone()))
                 .bg(tint)

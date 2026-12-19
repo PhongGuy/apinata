@@ -424,3 +424,17 @@ fn a_long_changed_header_ends_inside_its_row_and_tips_in_full(cx: &mut TestAppCo
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_header_change_is_drawn_with_its_hidden_characters_marked(cx: &mut TestAppContext) {
+    let fx = live_pair(
+        cx,
+        &[("x-note", "plain")],
+        &[("x-note", "re\u{202e}fund sh\u{200b}op")],
+    );
+    let rows = row_labels(cx, fx.win);
+    let want = "x-note: plain -> re\u{fffd}fund sh\u{fffd}op";
+    assert!(rows.iter().any(|(_, label)| label == want), "{rows:?}");
+    let all = crate::hidden_chars_labels::seen(cx, fx.win);
+    crate::hidden_chars_labels::assert_marked(&all, &[want]);
+}

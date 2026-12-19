@@ -17,6 +17,7 @@ use apinata_core::{
     Assertion, FilterError, JsonFilter, ParsedJson, ParsedXml, RequestResult, XmlFilter,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::input::InputEditorStyle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState};
@@ -3641,10 +3642,14 @@ impl BodyView {
                         let tails = this.row_tails[tail_lo..tail_hi]
                             .iter()
                             .map(|(m, _, range)| (range.clone(), colour(*m)));
+                        // The matches index the row as received, so they move with its marks.
+                        let shown = this.chunked.shown_row(ix);
                         let highlights = tails
-                            .chain((lo..hi).map(|m| (this.row_matches[m].1.clone(), colour(m))));
-                        let text = StyledText::new(this.chunked.rows[ix].clone())
-                            .with_highlights(highlights);
+                            .chain((lo..hi).map(|m| (this.row_matches[m].1.clone(), colour(m))))
+                            .map(|(range, style)| (shown.range(&range), style));
+                        let text = StyledText::new(shown.text().clone())
+                            .with_highlights(highlights)
+                            .test_text(shown.text().clone());
                         h_flex()
                             .id(("body-line", ix))
                             .test_support()

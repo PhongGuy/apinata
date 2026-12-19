@@ -68,6 +68,7 @@ use crate::import_collection::{
 };
 use crate::imports::{self, ImportRequestArgs, ImportedRequestResult};
 use crate::items::{self, ItemList, ListItemsArgs};
+use crate::limits;
 use crate::load::{self, LoadArgs, LoadResult};
 use crate::markers;
 use crate::mcp_call::{self, McpCallArgs, McpCallDoc};
@@ -3649,19 +3650,24 @@ impl ServerHandler for ApinataServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // A mask marker in text a tool would store is refused here, before the tool runs.
-        if let Some(message) = markers::refused(&request.name, request.arguments.as_ref()) {
-            let refusal = CallToolResult::error(vec![ContentBlock::text(message)]);
-            return Ok(CallToolResponse::Complete(refusal));
-        }
         // A tool that writes collection files may have changed the listing, even when it then
         // failed, so it is compared with what the client last saw.
-        let read_only = self
-            .get_tool(&request.name)
+        let tool = self.get_tool(&request.name);
+        let known = tool.is_some();
+        let read_only = tool
             .and_then(|tool| tool.annotations)
             .and_then(|a| a.read_only_hint)
             .unwrap_or(false);
         let mutates = announces_list_change(&request.name, read_only);
+        // A mask marker in text a tool would store, or a path or environment name over its
+        // limit, is refused here, before the tool runs. An unknown tool is left to the router.
+        let arguments = request.arguments.as_ref().filter(|_| known);
+        let refused = markers::refused(&request.name, arguments)
+            .or_else(|| limits::refused(&request.name, mutates, arguments));
+        if let Some(message) = refused {
+            let refusal = CallToolResult::error(vec![ContentBlock::text(message)]);
+            return Ok(CallToolResponse::Complete(refusal));
+        }
         let peer = context.peer.clone();
         // Held until the listing is recorded and announced, even if this call is cancelled.
         let _write = mutates.then(|| self.writes.enter());
@@ -3864,6 +3870,85 @@ mod tests {
                 tools.iter().any(|t| t.name == *listed),
                 "{listed} is not a tool"
             );
+        }
+    }
+
+    /// A new tool's argument that takes a path or an environment name must be size limited,
+    /// and one that only reads like one must be listed as not limited.
+    #[test]
+    fn every_path_and_environment_argument_is_size_limited() {
+        use serde_json::{Map, Value, json};
+
+        let dir = collection();
+        let server = open_server(McpOptions::new(dir.path())).expect("opens");
+        let tools = server.tool_router.list_all();
+        // Whether the schema takes a string, or a list of strings when `listed`.
+        fn takes_text(schema: &Value, listed: bool) -> bool {
+            let wanted = if listed { "array" } else { "string" };
+            match schema.get("type") {
+                Some(Value::String(t)) => t == wanted,
+                Some(Value::Array(types)) => types.iter().any(|t| t == wanted),
+                _ => false,
+            }
+        }
+        let (mut limited, mut unsorted) = (0, Vec::new());
+        for tool in &tools {
+            let name = tool.name.as_ref();
+            let Some(props) = tool
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+            else {
+                continue;
+            };
+            for (arg, schema) in props {
+                let listed = takes_text(schema, true)
+                    && schema
+                        .get("items")
+                        .is_some_and(|items| takes_text(items, false));
+                if !listed && !takes_text(schema, false) {
+                    continue;
+                }
+                let Some(kind) = limits::kind(name, arg) else {
+                    let doc = schema.get("description").and_then(Value::as_str);
+                    let exempt = limits::NOT_LIMITED.contains(&(name, arg.as_str()));
+                    if limits::reads_like_one(arg, doc.unwrap_or_default()) && !exempt {
+                        unsorted.push(format!("{name} {arg}"));
+                    }
+                    continue;
+                };
+                limited += 1;
+                let limit = match kind {
+                    limits::Kind::Path => limits::PATH_LIMIT,
+                    limits::Kind::Environment => limits::ENVIRONMENT_LIMIT,
+                };
+                let call = |size: usize| {
+                    let text = json!("x".repeat(size));
+                    let value = if listed { json!(["ok", text]) } else { text };
+                    let args = Map::from_iter([(arg.clone(), value)]);
+                    limits::refused(name, false, Some(&args))
+                };
+                assert_eq!(call(limit), None, "{name} {arg} at its limit");
+                let refusal = call(limit + 1).unwrap_or_else(|| panic!("{name} {arg} over"));
+                let size = format!(" is {} bytes; {name} takes a", limit + 1);
+                assert!(refusal.contains(&size), "{name} {arg}: {refusal}");
+            }
+        }
+        assert!(limited > 40, "only {limited} limited arguments");
+        assert!(
+            unsorted.is_empty(),
+            "limit these in limits.rs, or list them there as not limited: {unsorted:?}"
+        );
+        let known = |tool: &str, arg: &str| {
+            tools.iter().any(|t| {
+                t.name == tool
+                    && t.input_schema
+                        .get("properties")
+                        .is_some_and(|p| p.get(arg).is_some())
+            })
+        };
+        for (tool, arg) in limits::per_tool().chain(limits::NOT_LIMITED.iter().copied()) {
+            assert!(known(tool, arg), "{tool} has no argument {arg}");
         }
     }
 

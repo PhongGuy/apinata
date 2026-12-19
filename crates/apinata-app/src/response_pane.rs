@@ -3629,7 +3629,7 @@ impl ResponsePane {
                                             .child(text),
                                     )
                                 })
-                                .when_some(override_line(h), |hop, text| {
+                                .when_some(override_line(h).map(ui::display_safe), |hop, text| {
                                     hop.child(
                                         div()
                                             .id("hop-override")
@@ -3640,17 +3640,20 @@ impl ResponsePane {
                                             .child(text),
                                     )
                                 })
-                                .when_some(pac_line(h, result), |hop, text| {
-                                    hop.child(
-                                        div()
-                                            .id("hop-pac")
-                                            .test_support()
-                                            .aria_label(text.clone())
-                                            .text_size(style::TEXT_SMALL)
-                                            .text_color(muted)
-                                            .child(text),
-                                    )
-                                })
+                                .when_some(
+                                    pac_line(h, result).map(ui::display_safe),
+                                    |hop, text| {
+                                        hop.child(
+                                            div()
+                                                .id("hop-pac")
+                                                .test_support()
+                                                .aria_label(text.clone())
+                                                .text_size(style::TEXT_SMALL)
+                                                .text_color(muted)
+                                                .child(text),
+                                        )
+                                    },
+                                )
                                 .child(heading("hop-request-heading", "Request headers"))
                                 .child(table(
                                     [
@@ -6232,6 +6235,8 @@ pub(crate) fn warning_rows(
 ) -> impl Iterator<Item = impl IntoElement> {
     let muted = cx.theme().muted_foreground;
     lines.into_iter().enumerate().map(move |(ix, line)| {
+        // A warning can quote a proxy script's or a server's own words.
+        let line = ui::display_safe(line);
         div()
             .id((prefix, ix))
             .test_support()

@@ -579,7 +579,7 @@ fn hops_omitted_label(n: usize) -> String {
 fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let mono = cx.theme().mono_font_family.clone();
-    // A custom method and the bodies are drawn as marked text; a logged URL is percent-encoded.
+    // Every line that can quote the request, a response or a proxy script is drawn marked.
     let shown = ui::display_safe;
     let heading = |text: &'static str| {
         div()
@@ -627,13 +627,13 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
             .text_color(muted)
             .child(text)
     });
-    let error = e.error.as_ref().map(|text| {
+    let error = e.error.clone().map(shown).map(|text| {
         div()
             .id("dock-error")
             .test_support()
             .aria_label(text.clone())
             .text_color(cx.theme().danger)
-            .child(text.clone())
+            .child(text)
     });
     // A tab still showing this exchange exports it the way the tab does; otherwise the log's
     // entry, already redacted, exports as it stands.
@@ -658,7 +658,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
         )
     });
     let hops = e.hops.iter().enumerate().map(|(ix, h)| {
-        let label = hop_label(h);
+        let label = shown(hop_label(h));
         let timing = hop_timing_label(h).map(|text| {
             div()
                 .id(("dock-hop-timing", ix))
@@ -667,7 +667,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
                 .text_color(muted)
                 .child(text)
         });
-        let pac = hop_pac_label(h).map(|text| {
+        let pac = hop_pac_label(h).map(shown).map(|text| {
             div()
                 .id(("dock-hop-pac", ix))
                 .test_support()
@@ -688,7 +688,7 @@ fn detail_pane(e: &NetworkEntry, area: Option<WeakEntity<TabArea>>, cx: &App) ->
                 })
                 .child(text)
         });
-        let mapped = hop_override_label(h).map(|text| {
+        let mapped = hop_override_label(h).map(shown).map(|text| {
             div()
                 .id(("dock-hop-override", ix))
                 .test_support()
