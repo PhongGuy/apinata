@@ -179,28 +179,10 @@ pub(crate) const AUTHORED_NAME_LIMIT: usize = 256;
 /// The longest `description` it takes, in bytes: with the body limit a whole call stays well
 /// under the transport's line limit.
 pub(crate) const AUTHORED_DESCRIPTION_LIMIT: usize = 16 * 1024;
-/// The longest `path` it takes, in bytes: the usual limit on a file path.
-pub(crate) const AUTHORED_PATH_LIMIT: usize = 4096;
-/// The longest `environment` name it takes, in bytes, as for the example's own name.
-pub(crate) const AUTHORED_ENVIRONMENT_LIMIT: usize = 256;
-
-/// Refuse a body at or over `AUTHORED_BODY_LIMIT` and a path, environment name, name or
-/// description over its limit, naming the size and never the text.
+/// Refuse a body at or over `AUTHORED_BODY_LIMIT` and a name or description over its limit,
+/// naming the size and never the text. The path and environment name are limited for every
+/// tool before any runs.
 pub(crate) fn check_sizes(args: &AddExampleArgs) -> Result<(), String> {
-    let path = args.path.len();
-    if path > AUTHORED_PATH_LIMIT {
-        return Err(format!(
-            "the path is {path} bytes; add_example takes a path of at most 4096 bytes; nothing \
-             was written"
-        ));
-    }
-    let environment = args.environment.as_deref().map_or(0, str::len);
-    if environment > AUTHORED_ENVIRONMENT_LIMIT {
-        return Err(format!(
-            "the environment is {environment} bytes; add_example takes an environment name of \
-             at most 256 bytes; nothing was written"
-        ));
-    }
     if let Some(n) = args.body.as_deref().map(str::len)
         && n >= AUTHORED_BODY_LIMIT
     {

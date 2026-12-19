@@ -17,12 +17,12 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
 use wiremock::ResponseTemplate;
 
-const MARK: char = '\u{fffd}';
-const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
-const PERSIAN: &str = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+pub(crate) const MARK: char = '\u{fffd}';
+pub(crate) const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+pub(crate) const PERSIAN: &str = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
 
 #[track_caller]
-fn assert_unmarked(all: &[String], wants: &[&str]) {
+pub(crate) fn assert_unmarked(all: &[String], wants: &[&str]) {
     for want in wants {
         assert!(all.iter().any(|t| t.contains(want)), "{want:?} in {all:?}");
     }
@@ -31,7 +31,7 @@ fn assert_unmarked(all: &[String], wants: &[&str]) {
 }
 
 // A dock window over `log`, polling, on `tab`.
-fn dock(
+pub(crate) fn dock(
     cx: &mut TestAppContext,
     log: &SessionLog,
     tab: DockTab,
@@ -68,7 +68,7 @@ fn send(cx: &mut TestAppContext, log: &SessionLog, method: &str, uri: &str, body
 }
 
 // The dock's Network tab with the one logged exchange selected.
-fn network_detail(cx: &mut TestAppContext, log: &SessionLog) -> AnyWindowHandle {
+pub(crate) fn network_detail(cx: &mut TestAppContext, log: &SessionLog) -> AnyWindowHandle {
     let (win, dock) = dock(cx, log, DockTab::Network);
     dock.update(cx, |d, cx| {
         d.poll(cx);

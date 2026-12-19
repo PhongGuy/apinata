@@ -128,6 +128,7 @@ pub struct GenerateCodeView {
     text: String,
     select: Entity<ui::IdSelect>,
     editor: Entity<EditorState>,
+    hidden: crate::hidden_inlays::Watched,
     _picked: Subscription,
     _line_numbers: Option<Subscription>,
 }
@@ -153,6 +154,7 @@ impl GenerateCodeView {
                 .soft_wrap(false)
         });
         let line_numbers = ui::follow_line_numbers(&editor, window, cx);
+        let hidden = crate::hidden_inlays::watch(&editor, cx);
         let picked = cx.subscribe_in(
             &select,
             window,
@@ -172,6 +174,7 @@ impl GenerateCodeView {
             text: String::new(),
             select,
             editor,
+            hidden,
             _picked: picked,
             _line_numbers: line_numbers,
         };
@@ -289,6 +292,8 @@ impl Render for GenerateCodeView {
                 Editor::new(&self.editor).readonly(true).h_full(),
                 &self.editor,
             ));
+        // The note takes its own line, so the code keeps its height.
+        let hidden = self.hidden.note("generate-code-hidden", cx);
         // Copy sits outside the code, which the kit editor's paddings cannot make room for:
         // right of the target when stacked, under it when side by side, so the code keeps the
         // short layout's whole height. The kit body clips flush with the view, so the padding
@@ -306,7 +311,8 @@ impl Render for GenerateCodeView {
                         .flex_none()
                         .gap_2()
                         .child(target)
-                        .child(h_flex().gap_2().justify_end().children(reveal).child(copy)),
+                        .child(h_flex().gap_2().justify_end().children(reveal).child(copy))
+                        .children(hidden),
                 )
                 .child(preview.h(preview_h).flex_1())
         } else {
@@ -323,6 +329,7 @@ impl Render for GenerateCodeView {
                         .child(div().flex_none().child(copy)),
                 )
                 .child(preview.h(preview_h))
+                .children(hidden)
         }
     }
 }

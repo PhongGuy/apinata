@@ -1972,10 +1972,13 @@ point (`U+202E`), so a pasted value cannot read differently from what is sent.
 The URL bar and the cells of the tables draw it as a small tag. The code editors
 (body, scripts, GraphQL query and variables, docs, WebSocket, Socket.IO and gRPC
 messages, Socket.IO auth, a table's bulk editor, MCP tool arguments, the Import
-curl box and a response body) draw the name right after the character and keep
-the text after it in its own order. A response body too large for the editor is
-shown as plain rows, without these marks. A line under the editor counts the hidden characters, and
-its Show next button selects each in turn, so Delete removes it. The marks are
+curl box and a response body, and the read-only views of generated code, a file
+that could not be loaded, an MCP result and an MCP tool's input schema) draw the
+name right after the character and keep the text after it in its own order. A
+response body too large for the editor is shown as plain rows, which draw each
+such character as a replacement character (`U+FFFD`) instead, as the console,
+the compare and changes dialogs and the History palette do. A line under the editor counts the hidden characters, and
+its Show next button selects each in turn, so Delete removes it where the text can be edited. The marks are
 only drawn: the text, a copy, undo and the saved file keep the exact characters.
 A joiner inside an emoji or a script's spelling is left alone. An editor marks at
 most 256 characters and none on a line of 2048 bytes or more; the line under the
@@ -2714,7 +2717,8 @@ rename-example` and `rm-example` do.
 `add_example` writes a response example by hand without sending anything: a
 `status` from 100 to 599 with an optional status text, at most 100 headers and a
 body under 2 MiB. The name takes at most 256 bytes and the description at most
-16 KiB; the path takes at most 4096 bytes and the environment name at most 256.
+16 KiB. As on every tool, a path takes at most 4096 bytes and an environment name
+at most 256; a longer one is refused before the tool runs.
 The body is saved as written, its kind (JSON, XML, HTML or
 text) taken from the Content-Type header, and a binary Content-Type with a body
 is refused. Secret values, cookies and credential headers are masked as for
