@@ -5990,15 +5990,24 @@ impl Render for ResponsePane {
                     && (!sent_without_response(result) || self.body_tab_shown()) =>
             {
                 let error = self.error_element(e, cx);
-                // An uncaught refusal fails the send with no response, so its notice sits here.
-                let error = match self.capability_block(cx) {
-                    Some(block) => v_flex()
+                // A request that was never sent still warns of what it holds, and an uncaught
+                // refusal fails the send with no response, so both sit under the error.
+                let warnings = self.warnings(cx);
+                let block = self.capability_block(cx);
+                let error = if warnings.is_empty() && block.is_none() {
+                    error
+                } else {
+                    let notes = v_flex()
+                        .gap_2()
+                        .ring_room(RingSides::LEFT)
+                        .children(warning_rows("response-warning", warnings, cx))
+                        .children(block);
+                    v_flex()
                         .size_full()
                         .gap_2()
                         .child(div().flex_1().min_h_0().w_full().child(error))
-                        .child(div().ring_room(RingSides::LEFT).child(block))
-                        .into_any_element(),
-                    None => error,
+                        .child(notes)
+                        .into_any_element()
                 };
                 self.under_history(error, cx)
             }

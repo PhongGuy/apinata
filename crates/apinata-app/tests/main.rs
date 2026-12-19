@@ -596,6 +596,7 @@ mod response_tab_keys;
 mod response_tests;
 mod response_tests_layout;
 mod response_timing;
+mod response_unsent_warnings;
 mod restore_disk;
 mod ring_gap;
 mod ring_room;
