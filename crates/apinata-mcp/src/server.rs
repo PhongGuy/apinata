@@ -2398,6 +2398,9 @@ impl ApinataServer {
                        query is sent. \
                        `warnings` also reports when credentials in the URL were not sent because \
                        the request has path params. \
+                       `warnings` names a hidden or direction-changing character in the \
+                       resolved URL or a header by its place, its code point and the variable \
+                       it came from; the request is sent as written. \
                        A script's `skipRequest`, `stopExecution` or `setNextRequest` call steers \
                        a run only: this send ignores it and `warnings` says so. \
                        The server's cookie jar is held in memory only: it lasts for the server \

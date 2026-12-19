@@ -30,6 +30,7 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
+use crate::hidden_place::{self, HiddenFinding, HiddenPlace};
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -189,6 +190,9 @@ pub enum Warning {
     GrpcMessageHooksNotRun,
     /// An MCP request in a run has its own before-request script, which runs do not run.
     McpPreRequestNotRun,
+    /// The resolved URL or a header holds a hidden or direction-changing character. The
+    /// request is not changed by it. Boxed so every other warning stays small.
+    HiddenCharacter(Box<HiddenFinding>),
 }
 
 impl fmt::Display for Warning {
@@ -211,6 +215,7 @@ impl fmt::Display for Warning {
             Warning::RunControlIgnored(name) => {
                 return write!(f, "{name} only takes effect in a run; this send ignored it");
             }
+            Warning::HiddenCharacter(finding) => return finding.fmt(f),
             Warning::ScriptsNotRun => "scripts not executed",
             Warning::ActionsNotRun => "actions other than post-response variables are not executed",
             Warning::EncodeUrlIgnored => "encodeUrl: false is not supported; the URL is normalized",
@@ -403,7 +408,8 @@ impl ResolvedRequest {
         &self.settings.omit_headers
     }
 
-    /// What Apinata will not honour for this request, in variant order, each at most once.
+    /// What Apinata will not honour for this request, in variant order, each at most once,
+    /// then one warning per place that holds a hidden character.
     pub fn warnings(&self) -> &[Warning] {
         &self.warnings
     }
@@ -445,6 +451,7 @@ impl ResolvedRequest {
                 self.sensitive_values.push(value.clone());
             }
         }
+        mask_hidden(&mut self.warnings, values);
         if self.template_host == written_host {
             return;
         }
@@ -1015,7 +1022,7 @@ pub fn resolve_prepared(
         // Untouched headers take auth afterwards, as today; edited ones already hold it.
         let untouched = pristine.is_some();
         let mut headers = Vec::new();
-        let mut written_names: Vec<(String, String)> = Vec::new();
+        let mut written_headers: Vec<WrittenHeader> = Vec::new();
         for (i, (name, value)) in pristine.unwrap_or(edited).into_iter().enumerate() {
             let written = name.clone();
             let name = scope.expand(&name)?;
@@ -1023,8 +1030,13 @@ pub fn resolve_prepared(
             if !untouched && auth_slot == Some(i) && name.is_empty() {
                 continue;
             }
-            written_names.push((name.clone(), written));
-            set_header(&mut headers, name, scope.expand(&value)?);
+            let expanded = scope.expand(&value)?;
+            written_headers.push(WrittenHeader {
+                name: name.clone(),
+                spelled: written,
+                value,
+            });
+            set_header(&mut headers, name, expanded);
         }
         if let Some(auth) = &auth {
             apply_auth(auth, &scope, &mut headers, &mut url, untouched)?;
@@ -1129,7 +1141,19 @@ pub fn resolve_prepared(
         );
         let lookup = (&vars, &generator);
         let network = resolve_network(ctx, lookup, &names, &url, &mut sensitive_values)?;
-        let header_problem = first_header_problem(&headers, &written_names, &sensitive_values);
+        let header_problem = first_header_problem(&headers, &written_headers, &sensitive_values);
+        let mut hidden: Vec<Warning> =
+            hidden_place::finding(HiddenPlace::Url, &url_text, Some(&template), &vars)
+                .into_iter()
+                .collect();
+        mask_hidden(&mut hidden, &sensitive_values);
+        warnings.extend(hidden);
+        warnings.extend(hidden_header_warnings(
+            &headers,
+            &written_headers,
+            &sensitive_values,
+            &vars,
+        ));
         Ok(ResolvedRequest {
             method,
             url,
@@ -1154,31 +1178,83 @@ pub fn resolve_prepared(
     outcome.map_err(|e| e.with_hint(|name| ctx.undefined_hint(&req, name)))
 }
 
-/// The first header the HTTP stack would reject. `written` pairs a resolved name with the name
-/// as the file spells it, the latest entry winning as `set_header` does. A header the file never
-/// wrote (auth, body) is named as resolved, or as an auth header when a secret is in its name,
-/// so no message echoes secret text.
+/// One header the request file wrote: its resolved name, then its name and value as written.
+struct WrittenHeader {
+    name: String,
+    spelled: String,
+    value: String,
+}
+
+/// How a message names resolved header `name`, the entry the file wrote for it (the latest
+/// winning, as `set_header` does) and whether the name holds secret text. A header the file
+/// never wrote (auth, body) is named as resolved, or as an auth header when a secret is in
+/// its name, so no message echoes secret text.
+fn header_label<'a>(
+    name: &'a str,
+    written: &'a [WrittenHeader],
+    secrets: &[String],
+) -> (&'a str, Option<&'a WrittenHeader>, bool) {
+    let masked = secrets
+        .iter()
+        .any(|s| !s.is_empty() && name.contains(s.as_str()));
+    let entry = written
+        .iter()
+        .rev()
+        .find(|entry| entry.name.eq_ignore_ascii_case(name));
+    let label = match entry {
+        Some(entry) => entry.spelled.as_str(),
+        None if masked => "an authentication header",
+        None => name,
+    };
+    (label, entry, masked)
+}
+
+/// The first header the HTTP stack would reject, named as `header_label` names it.
 fn first_header_problem(
     headers: &[(String, String)],
-    written: &[(String, String)],
+    written: &[WrittenHeader],
     secrets: &[String],
 ) -> Option<String> {
     headers.iter().find_map(|(name, value)| {
-        let masked = secrets
-            .iter()
-            .any(|s| !s.is_empty() && name.contains(s.as_str()));
-        let spelled = written
-            .iter()
-            .rev()
-            .find(|(expanded, _)| expanded.eq_ignore_ascii_case(name))
-            .map(|(_, spelled)| spelled.as_str());
-        let label = match spelled {
-            Some(spelled) => spelled,
-            None if masked => "an authentication header",
-            None => name.as_str(),
-        };
+        let (label, _, masked) = header_label(name, written, secrets);
         header_problem(label, name, value, masked)
     })
+}
+
+/// One warning for each header name and each header value that holds a hidden character,
+/// in header order, named as `header_label` names the header.
+fn hidden_header_warnings(
+    headers: &[(String, String)],
+    written: &[WrittenHeader],
+    secrets: &[String],
+    vars: &Vars,
+) -> Vec<Warning> {
+    let mut found = Vec::new();
+    for (name, value) in headers {
+        let (label, entry, masked) = header_label(name, written, secrets);
+        // A script may have spelled the name with a secret in it, so the label is judged too.
+        let label = (entry.is_some() || !masked).then(|| label.to_owned());
+        let spelled = entry.map(|entry| entry.spelled.as_str());
+        let written_value = entry.map(|entry| entry.value.as_str());
+        let places = [
+            (HiddenPlace::HeaderName(label.clone()), name, spelled),
+            (HiddenPlace::HeaderValue(label), value, written_value),
+        ];
+        for (place, resolved, written) in places {
+            found.extend(hidden_place::finding(place, resolved, written, vars));
+        }
+    }
+    mask_hidden(&mut found, secrets);
+    found
+}
+
+/// Masks each hidden character warning against `secrets`; see `HiddenFinding::mask`.
+fn mask_hidden(warnings: &mut [Warning], secrets: &[String]) {
+    for warning in warnings {
+        if let Warning::HiddenCharacter(finding) = warning {
+            finding.mask(secrets);
+        }
+    }
 }
 
 /// An internal form POST to a token endpoint: no redirects, no body files, the network settings
