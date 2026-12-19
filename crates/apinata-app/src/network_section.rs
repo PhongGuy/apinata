@@ -1359,12 +1359,14 @@ impl NetworkSection {
         let [domain, file, key, passphrase] = &row.inputs.0;
         let pem = is_pem(&row.cert);
         let field = |id: &'static str, state: &Entity<InputState>, cx: &App| {
-            let field = ui::table_input(state, false, window, cx)
-                .hidden_tokens()
-                .id((id, ix))
-                .flex_1();
-            let field = hidden_tokens::with_unmarked_badge(field, (id, ix), state, cx);
-            ui::padded_input(field, state)
+            ui::padded_input(
+                ui::table_input(state, false, window, cx)
+                    .hidden_tokens()
+                    .unmarked_badge((id, ix), state, cx)
+                    .id((id, ix))
+                    .flex_1(),
+                state,
+            )
         };
         let picker = |id: &'static str, tip: &str, which: CertField, cx: &mut Context<Self>| {
             ui::icon_button((id, ix), IconName::FolderOpen, tip, None, cx)

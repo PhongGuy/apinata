@@ -250,16 +250,12 @@ impl McpProcessSection {
                 .items_center()
                 .child(
                     div().flex_1().min_w_0().child(ui::padded_input(
-                        hidden_tokens::with_unmarked_badge(
-                            Input::new(input)
-                                .hidden_tokens()
-                                .id(("mcp-arg", ix))
-                                .bg(ui::field_fill(false, cx))
-                                .font_family(cx.theme().mono_font_family.clone()),
-                            ("mcp-arg", ix),
-                            input,
-                            cx,
-                        ),
+                        Input::new(input)
+                            .hidden_tokens()
+                            .unmarked_badge(("mcp-arg", ix), input, cx)
+                            .id(("mcp-arg", ix))
+                            .bg(ui::field_fill(false, cx))
+                            .font_family(cx.theme().mono_font_family.clone()),
                         input,
                     )),
                 )
@@ -308,16 +304,12 @@ impl Render for McpProcessSection {
                     .gap(SPACE_2)
                     .child(ui::form_heading("mcp-cwd-heading", "Working directory"))
                     .child(ui::padded_input(
-                        hidden_tokens::with_unmarked_badge(
-                            Input::new(&self.cwd_input)
-                                .hidden_tokens()
-                                .id("mcp-cwd")
-                                .bg(ui::field_fill(false, cx))
-                                .font_family(cx.theme().mono_font_family.clone()),
-                            "mcp-cwd",
-                            &self.cwd_input,
-                            cx,
-                        ),
+                        Input::new(&self.cwd_input)
+                            .hidden_tokens()
+                            .unmarked_badge("mcp-cwd", &self.cwd_input, cx)
+                            .id("mcp-cwd")
+                            .bg(ui::field_fill(false, cx))
+                            .font_family(cx.theme().mono_font_family.clone()),
                         &self.cwd_input,
                     )),
             )

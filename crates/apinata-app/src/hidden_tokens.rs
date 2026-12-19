@@ -210,18 +210,8 @@ pub fn badge_id(of: impl Into<ElementId>) -> ElementId {
 }
 
 /// `field` with its [`unmarked_badge`] at its trailing edge, inside the field so its size
-/// stays as it was; unchanged when nothing went unmarked. `of` names the badge.
-pub fn with_unmarked_badge(
-    field: Input,
-    of: impl Into<ElementId>,
-    state: &Entity<InputState>,
-    cx: &App,
-) -> Input {
-    with_unmarked_badge_beside(field, of, state, None, false, cx)
-}
-
-/// [`with_unmarked_badge`] for a field that also trails `icon`, which follows the badge. A
-/// read-only field that is `focused` keeps its lock icon after both.
+/// stays as it was, ahead of `icon` when it trails one; `of` names the badge. A read-only
+/// field that is `focused` keeps its lock icon after both.
 pub fn with_unmarked_badge_beside(
     field: Input,
     of: impl Into<ElementId>,
@@ -431,9 +421,23 @@ pub trait HiddenTokens {
     /// Draws the input's tokens in the danger tone; one holding several hidden characters
     /// lists them in a tooltip.
     fn hidden_tokens(self) -> Self;
+
+    /// Adds the "+N hidden" badge of `state`, the input's own state, at the trailing edge
+    /// when something went unmarked. `of` is the input's id, which names the badge.
+    fn unmarked_badge(self, of: impl Into<ElementId>, state: &Entity<InputState>, cx: &App)
+    -> Self;
 }
 
 impl HiddenTokens for Input {
+    fn unmarked_badge(
+        self,
+        of: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        cx: &App,
+    ) -> Self {
+        with_unmarked_badge_beside(self, of, state, None, false, cx)
+    }
+
     fn hidden_tokens(self) -> Self {
         self.token(|token, _, cx| {
             let danger = cx.theme().danger;
