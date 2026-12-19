@@ -46,6 +46,7 @@ pub struct SioSettingsSection {
     auth_editor: Entity<EditorState>,
     // The auth editor's key map, so Vim and Emacs keys reach it as they do other editors.
     auth_keys: Entity<EditorKeys>,
+    auth_hidden: crate::hidden_inlays::Watched,
     timeout: Entity<InputState>,
     ack_timeout: Entity<InputState>,
     invalid: Option<SioField>,
@@ -70,6 +71,7 @@ impl SioSettingsSection {
             })
         };
         let auth_keys = cx.new(|cx| EditorKeys::new(&auth_editor, cx));
+        let auth_hidden = crate::hidden_inlays::watch(&auth_editor, cx);
         let follow_numbers = ui::follow_line_numbers(&auth_editor, window, cx);
         // The path and auth go out per keystroke, so Connect never reads a stale draft.
         let mut subs = vec![
@@ -104,6 +106,7 @@ impl SioSettingsSection {
             path_input,
             auth_editor,
             auth_keys,
+            auth_hidden,
             timeout,
             ack_timeout,
             invalid: None,
@@ -230,7 +233,8 @@ impl Render for SioSettingsSection {
                 &self.auth_keys,
                 cx,
             ))
-            .child(editor);
+            .child(editor)
+            .children(self.auth_hidden.note("sio-connect-auth-hidden", cx));
         v_flex()
             .gap(SPACE_2)
             .child(

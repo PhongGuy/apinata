@@ -237,6 +237,7 @@ pub struct BodySection {
     wrap: bool,
     default_wrap: bool,
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     _subs: Vec<Subscription>,
 }
 
@@ -322,6 +323,7 @@ impl BodySection {
             }),
         ]);
         let keys = cx.new(|cx| EditorKeys::new(&code, cx));
+        let hidden = crate::hidden_inlays::watch(&code, cx);
         subs.push(cx.observe(&keys, |_, _, cx| cx.notify()));
         BodySection {
             root,
@@ -342,6 +344,7 @@ impl BodySection {
             wrap: default_wrap,
             default_wrap,
             keys,
+            hidden,
             _subs: subs,
         }
     }
@@ -861,6 +864,7 @@ impl Render for BodySection {
                             .size_full(),
                         ),
                 )
+                .children(self.hidden.note("body-hidden", cx))
                 .children(self.json_error().map(|message| {
                     div()
                         .id("body-json-error")

@@ -381,6 +381,7 @@ mod hidden_chars_notices;
 mod hidden_chars_panels;
 mod hidden_chars_spike;
 mod hidden_chars_tables;
+mod hidden_chars_wiring;
 mod history_drafts;
 mod history_extras;
 mod history_failures;

@@ -33,6 +33,7 @@ struct ImportCurlForm {
     editor: Entity<EditorState>,
     // The editor's key map, so Vim and Emacs keys reach it as they do other editors.
     keys: Entity<EditorKeys>,
+    hidden: crate::hidden_inlays::Watched,
     error: Option<SharedString>,
     _redraw: Subscription,
     _line_numbers: Option<Subscription>,
@@ -72,6 +73,7 @@ impl Render for ImportCurlForm {
                         &self.editor,
                     )),
             )
+            .children(self.hidden.note("import-curl-hidden", cx))
             .children(editor_keys::mode_label(
                 "import-curl-vim-mode",
                 &self.keys,
@@ -96,6 +98,7 @@ pub fn open(workspace: &Entity<Workspace>, root: PathBuf, window: &mut Window, c
             _redraw: cx.observe(&keys, |_, _, cx| cx.notify()),
             _line_numbers: ui::follow_line_numbers(&editor, window, cx),
             keys,
+            hidden: crate::hidden_inlays::watch(&editor, cx),
             error: None,
         }
     });
