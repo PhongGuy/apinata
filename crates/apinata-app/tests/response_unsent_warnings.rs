@@ -7,7 +7,10 @@ use crate::support::Opened as _;
 use apinata_app::response_pane::ResponsePane;
 use apinata_core::{RequestResult, RunError};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Pixels, ScrollDelta,
+    TestAppContext, WindowOptions, point, px, size,
+};
 use std::sync::Arc;
 use support::*;
 use wiremock::ResponseTemplate;
@@ -58,7 +61,7 @@ fn sent(
 fn rows(cx: &mut TestAppContext, win: AnyWindowHandle) -> Vec<String> {
     cx.update_window(win, |_, w, cx| {
         w.render_frame(cx);
-        (0..8usize)
+        (0..16usize)
             .map_while(|ix| w.try_find(("response-warning", ix)))
             .filter_map(|e| e.label().map(str::to_owned))
             .collect()
@@ -112,4 +115,105 @@ fn a_failed_send_without_warnings_shows_no_warning_row(cx: &mut TestAppContext) 
     assert!(result.response.is_none());
     assert!(present(cx, win, "response-error"));
     assert_eq!(rows(cx, win), [] as [&str; 0]);
+}
+
+/// Scrolls the error block by `dy` and draws again.
+fn scroll_error(cx: &mut TestAppContext, win: AnyWindowHandle, dy: Pixels) {
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        w.scroll("response-error", ScrollDelta::Pixels(point(px(0.), dy)), cx);
+    })
+    .unwrap();
+    frame(cx, win);
+}
+
+/// Scrolls the error block from its top until `id` is in view, and returns where it then sits
+/// with the block's own bounds.
+fn brought_into_view(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<ElementId> + Clone,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    scroll_error(cx, win, px(4000.));
+    let block = bounds_of(cx, win, "response-error");
+    let at = bounds_of(cx, win, id.clone());
+    if at.bottom() > block.bottom() {
+        scroll_error(cx, win, block.bottom() - at.bottom());
+    }
+    (bounds_of(cx, win, id), block)
+}
+
+#[gpui_kit::test]
+fn nine_warning_lines_scroll_with_the_error_block_in_a_short_pane(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let mut text = request("a", &format!("{}/ok", closed_port()));
+    text.push_str("  headers:\n");
+    for i in 0..9 {
+        text.push_str(&format!("    - name: X-{i}\n      value: \"a\u{200b}b\"\n"));
+    }
+    let (_result, win, _view) = sent(cx, &text);
+    cx.simulate_window_resize(win, size(px(600.), px(300.)));
+    frame(cx, win);
+    let listed = rows(cx, win);
+    assert_eq!(listed.len(), 9, "{listed:?}");
+    assert_eq!(
+        listed[8],
+        "Hidden characters in 1 more place are not listed"
+    );
+
+    // The rows belong to the block: they sit under Retry and move when the block scrolls.
+    scroll_error(cx, win, px(4000.));
+    let retry = bounds_of(cx, win, "response-retry");
+    let first = bounds_of(cx, win, ("response-warning", 0usize));
+    assert!(first.top() >= retry.bottom(), "{first:?} {retry:?}");
+    scroll_error(cx, win, px(-4000.));
+    let moved = bounds_of(cx, win, ("response-warning", 0usize));
+    assert!(moved.top() < first.top(), "{moved:?} {first:?}");
+
+    // Nothing is clipped: Retry and every row can be scrolled into the block's bounds.
+    let within = |at: Bounds<Pixels>, block: Bounds<Pixels>| {
+        at.top() >= block.top() - px(1.) && at.bottom() <= block.bottom() + px(1.)
+    };
+    let (at, block) = brought_into_view(cx, win, "response-retry");
+    assert!(block.size.height <= px(300.), "{block:?}");
+    assert!(within(at, block), "retry {at:?} in {block:?}");
+    for ix in 0..9usize {
+        let (at, block) = brought_into_view(cx, win, ("response-warning", ix));
+        assert!(within(at, block), "row {ix} {at:?} in {block:?}");
+    }
+}
+
+/// The error title's offset from the icon, and the gaps above the icon and below `last`.
+fn block_layout(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    last: impl Into<ElementId>,
+) -> (Pixels, Pixels, Pixels) {
+    cx.simulate_window_resize(win, size(px(700.), px(600.)));
+    frame(cx, win);
+    let block = bounds_of(cx, win, "response-error");
+    let icon = bounds_of(cx, win, "response-error-icon");
+    let title = bounds_of(cx, win, "response-error-title");
+    let last = bounds_of(cx, win, last);
+    (
+        title.top() - icon.top(),
+        icon.top() - block.top(),
+        block.bottom() - last.bottom(),
+    )
+}
+
+#[gpui_kit::test]
+fn one_warning_keeps_the_error_block_centred(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let plain = request("a", &format!("{}/ok", closed_port()));
+    let (_result, win, _view) = sent(cx, &plain);
+    let (title_plain, above, below) = block_layout(cx, win, "response-retry");
+    assert!((above - below).abs() <= px(2.), "{above:?} {below:?}");
+
+    let warned = format!("{plain}  headers:\n    - name: X-Token\n      value: \"a\u{200b}b\"\n");
+    let (_result, win, _view) = sent(cx, &warned);
+    assert_eq!(rows(cx, win).len(), 1);
+    let (title, above, below) = block_layout(cx, win, ("response-warning", 0usize));
+    assert_eq!(title, title_plain);
+    assert!((above - below).abs() <= px(2.), "{above:?} {below:?}");
 }
