@@ -212,12 +212,36 @@ impl Redactor {
     /// located in the URL as written, so no cut splits a secret holding `&` or `=` into pieces
     /// no form matches, and no masked delimiter keeps a part from being cut.
     pub(crate) fn cut_url(&self, url: &str) -> String {
+        self.cut(url, false)
+    }
+
+    /// [`Redactor::cut_url`] that leaves the host and port as written, for an error whose
+    /// reader names the server from its URL before masking the text it shows.
+    pub(crate) fn cut_url_keeping_host(&self, url: &str) -> String {
+        self.cut(url, true)
+    }
+
+    fn cut(&self, url: &str, keep_host: bool) -> String {
         let cuts = crate::resolve::url_cuts(url);
         let mut spans: Vec<(usize, usize, bool)> = (cuts.into_iter())
             .map(|cut| (cut.start, cut.end, false))
             .collect();
+        let host = crate::encode_url::authority_span(url)
+            .filter(|_| keep_host)
+            .map(|span| match url[span.clone()].rfind('@') {
+                Some(at) => span.start + at + 1..span.end,
+                None => span,
+            });
         if !self.forms.is_empty() {
-            spans.extend((self.spans(url).into_iter()).map(|(start, end)| (start, end, true)));
+            let inside = |start: usize, end: usize| {
+                (host.as_ref()).is_some_and(|h| h.start <= start && end <= h.end)
+            };
+            let forms = self.spans(url).into_iter();
+            spans.extend(
+                forms
+                    .filter(|(start, end)| !inside(*start, *end))
+                    .map(|(start, end)| (start, end, true)),
+            );
         }
         self.replaced(url, spans)
     }

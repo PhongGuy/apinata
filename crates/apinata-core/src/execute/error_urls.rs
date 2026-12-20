@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 use crate::resolve::{ResolvedRequest, redact_url};
 use crate::session_log::Redactor;
 
-/// Writes a send's URLs into its errors: the request's secrets masked in the whole URL, and
-/// its userinfo and query values hidden.
+/// Writes a send's URLs into its errors: the request's secrets masked in the whole URL but its
+/// host, which readers of the error name the server by, and its userinfo and query values hidden.
 #[derive(Default)]
 pub(crate) struct ErrorUrls {
     values: Vec<String>,
@@ -32,7 +32,7 @@ impl ErrorUrls {
             return redact_url(url);
         }
         // Built on the first error only, as most sends never name a URL in one.
-        (self.mask.get_or_init(|| Redactor::new(&self.values))).cut_url(url)
+        (self.mask.get_or_init(|| Redactor::new(&self.values))).cut_url_keeping_host(url)
     }
 }
 
@@ -94,22 +94,24 @@ mod tests {
     // and in its common encodings only, wherever it stands, and nothing more is taken.
     #[test]
     fn a_short_or_ordinary_secret_takes_no_more_than_the_value_mask() {
-        let url = "http://api.test:8080/api/items/42?page=2&error=none#top";
+        let (server, rest) = ("://api.test:8080", "/api/items/42?page=2&error=none#top");
+        let url = format!("http{server}{rest}");
         for secret in [
             "4", "ap", "api", "error", "api.test", "items", "http", "8080",
         ] {
             let values = [secret];
-            let masked = Redactor::new(&values).redact(url);
-            let shown = urls(&values).show(url);
+            let masked = Redactor::new(&values).redact(rest);
+            let shown = urls(&values).show(&url);
+            // The host and port stay as written, also when they equal the secret.
+            let origin = format!("{}{server}", Redactor::new(&values).redact("http"));
+            let Some(shown) = shown.strip_prefix(origin.as_str()) else {
+                panic!("{secret}: {shown}");
+            };
             // Outside the query values, which the cut hides whole, the two texts agree.
-            let cut = |text: &str| text.split(['?', '#']).next().map(str::to_owned);
-            assert_eq!(cut(&shown), cut(&masked), "{secret}");
-            assert_eq!(
-                shown.matches("[redacted]").count(),
-                masked.matches("[redacted]").count(),
-                "{secret}: {shown} against {masked}"
-            );
+            let path = |text: &str| text.split('?').next().map(str::to_owned);
+            assert_eq!(path(shown), path(&masked), "{secret}");
             assert!(shown.ends_with("#top"), "{secret}: {shown}");
+            assert!(shown.contains("error=<redacted>") || secret == "error");
         }
     }
 
@@ -118,19 +120,26 @@ mod tests {
         let url = "http://api.test:8080/api/items/42?page=2";
         assert_eq!(
             urls(&["api"]).show(url),
-            "http://[redacted].test:8080/[redacted]/items/42?page=<redacted>"
+            "http://api.test:8080/[redacted]/items/42?page=<redacted>"
         );
         assert_eq!(
             urls(&["items"]).show(url),
             "http://api.test:8080/api/[redacted]/42?page=<redacted>"
         );
         assert_eq!(
-            urls(&["api.test"]).show(url),
-            "http://[redacted]:8080/api/items/42?page=<redacted>"
-        );
-        assert_eq!(
             urls(&["zz"]).show(url),
             "http://api.test:8080/api/items/42?page=<redacted>"
         );
+    }
+
+    // A reader takes the server's name from the URL, so a secret host is left for it to mask.
+    #[test]
+    fn the_host_and_port_stay_as_written() {
+        let shown = urls(&["api.test", "8080"]).show("http://api.test:8080/api.test/8080?k=v");
+        assert_eq!(
+            shown,
+            "http://api.test:8080/[redacted]/[redacted]?k=<redacted>"
+        );
+        assert!(url::Url::parse(&shown).is_ok_and(|u| u.host_str() == Some("api.test")));
     }
 }
