@@ -215,9 +215,9 @@ impl Redactor {
         self.replaced(text, spans.collect())
     }
 
-    /// `url` with every form redacted and its userinfo and query values hidden. Both are
-    /// located in the URL as written, so no cut splits a secret holding `&` or `=` into pieces
-    /// no form matches, and no masked delimiter keeps a part from being cut.
+    /// `url` with its userinfo and query values hidden and every form outside them redacted.
+    /// Both are located in the URL as written, so no cut splits a secret holding `&` or `=`
+    /// into pieces no form matches, and no masked delimiter keeps a part from being cut.
     pub(crate) fn cut_url(&self, url: &str) -> String {
         self.cut(url, Forms::All)
     }

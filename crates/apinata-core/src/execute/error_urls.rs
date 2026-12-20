@@ -141,15 +141,21 @@ mod tests {
     // so a short or ordinary secret takes what the value mask takes and nothing more.
     #[test]
     fn a_short_or_ordinary_secret_takes_no_more_than_the_value_mask() {
-        let (server, rest) = ("http://api.test:8080", "/api/items/42");
-        for secret in ["4", "ap", "api", "api.test", "items", "8080", "error", "zz"] {
+        let (server, rest) = ("://api.test:8080", "/api/items/42");
+        for secret in [
+            "4", "ap", "api", "api.test", "items", "8080", "error", "http", "top", "zz",
+        ] {
             let values = [secret];
-            let shown = urls(&values).show(&format!("{server}{rest}?page=2&error=none#top"));
-            let masked = Redactor::new(&values).redact(rest);
-            let name = Redactor::new(&values).redact("error");
-            let want = format!("{server}{masked}?page=<redacted>&{name}=<redacted>#top");
+            let shown = urls(&values).show(&format!("http{server}{rest}?page=2&error=none#top"));
+            let part = |text: &str| Redactor::new(&values).redact(text);
+            let (scheme, path, name, end) = (part("http"), part(rest), part("error"), part("top"));
+            let want = format!("{scheme}{server}{path}?page=<redacted>&{name}=<redacted>#{end}");
             assert_eq!(shown, want, "{secret}");
         }
+        assert_eq!(
+            urls(&["top"]).show("http://h.test/a#top"),
+            "http://h.test/a#[redacted]"
+        );
     }
 
     // A reader takes the server's name from the URL, so a secret host is left for it to mask.
