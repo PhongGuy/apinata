@@ -77,6 +77,22 @@ pub fn session_warnings(warnings: &[apinata_core::Warning], json: bool) -> std::
     Ok(())
 }
 
+/// Prints, as [`session_warnings`] does, the hidden characters of a session request that did
+/// not resolve for want of an OAuth 2.0 token; nothing for any other error.
+pub fn unsent_session_warnings(
+    e: &apinata_core::ResolveError,
+    file: &apinata_core::RequestFile,
+    ctx: &apinata_core::VarContext,
+    json: bool,
+) -> std::io::Result<()> {
+    match e {
+        apinata_core::ResolveError::OAuth2NoToken { .. } => {
+            session_warnings(&apinata_core::unsent_hidden_warnings(file, ctx), json)
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::exit_code_for;
