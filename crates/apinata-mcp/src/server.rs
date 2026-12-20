@@ -2428,6 +2428,8 @@ impl ApinataServer {
                        field or (direction-changing ones only) a text body by its place, its \
                        code point and the variable it came from; the request is sent as \
                        written. \
+                       A request an approved script sends or runs is checked the same way and \
+                       listed in `warnings` as such; the script itself is never told. \
                        A script's `skipRequest`, `stopExecution` or `setNextRequest` call steers \
                        a run only: this send ignores it and `warnings` says so. \
                        The server's cookie jar is held in memory only: it lasts for the server \

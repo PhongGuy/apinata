@@ -59,6 +59,7 @@ mod grpc_methods;
 mod harness;
 mod hawk_auth;
 mod hidden_places;
+mod hidden_script_sends;
 mod hidden_unsent;
 mod host_overrides;
 mod http_version;

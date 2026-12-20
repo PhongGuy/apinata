@@ -30,7 +30,7 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
-use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace, HiddenScan};
+use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask};
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -1426,12 +1426,13 @@ pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> 
 /// Masks each hidden character warning against `secrets`; see `HiddenFinding::mask`. Two
 /// that read the same once masked are listed once.
 fn mask_hidden(warnings: &mut Vec<Warning>, secrets: &[String]) {
+    let secrets = LabelMask::new(secrets);
     let mut at = 0;
     while at < warnings.len() {
         let (before, rest) = warnings.split_at_mut(at);
         let repeat = match &mut rest[0] {
             Warning::HiddenCharacter(finding) => {
-                finding.mask(secrets);
+                finding.mask(&secrets);
                 before.contains(&rest[0])
             }
             _ => false,

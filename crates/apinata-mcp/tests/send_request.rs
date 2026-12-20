@@ -312,6 +312,8 @@ async fn the_send_request_description_covers_the_memory_jar_and_dropped_credenti
          header, a basic auth or query API key input, a form field or (direction-changing ones \
          only) a text body by its place, its code point and the variable it came from; the \
          request is sent as written.",
+        "A request an approved script sends or runs is checked the same way and listed in \
+         `warnings` as such; the script itself is never told.",
     ] {
         assert!(description.contains(phrase), "{phrase}: {description}");
     }

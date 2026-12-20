@@ -15,6 +15,7 @@ use super::engine::Installer;
 use super::fs_scope::MAX_FS_BYTES;
 use super::host::HostState;
 use crate::execute::{ExecError, SendTag};
+use crate::hidden_place::{LabelMask, SentHit, SentPart};
 use crate::resolve::{ScriptBody, ScriptSend, script_request};
 use crate::response::Response;
 use crate::secret_names::log_values;
@@ -75,6 +76,7 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
+    note_hidden(state, &config, &sensitive);
     // A zero or unusable timeout means none, as in axios; a huge one is capped as timers are.
     let timeout = config
         .timeout
@@ -122,6 +124,33 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
             e.script_text(&resolved)
         })?;
     Ok(response_value(&response, raw, bytes, bin))
+}
+
+/// Keeps the hidden characters of the request `config` describes on the send's state, before
+/// anything can refuse it, with any name that spells one of `read` left out. A body sent as
+/// bytes is not looked at.
+fn note_hidden(state: &HostState, config: &Config, read: &[String]) {
+    let headers = config.headers.iter().flat_map(|(name, value)| {
+        [
+            (SentPart::HeaderName(name), name.as_str()),
+            (SentPart::HeaderValue(name), value.as_str()),
+        ]
+    });
+    let body = config.body.as_deref().map(|text| (SentPart::Body, text));
+    let parts = std::iter::once((SentPart::Url, config.url.as_str()))
+        .chain(body)
+        .chain(headers);
+    let mask = LabelMask::new(read);
+    // A clean request, the usual one, takes no lock and builds nothing.
+    let mut sink = None;
+    for (part, text) in parts {
+        let Some(hit) = SentHit::of(part, text) else {
+            continue;
+        };
+        let sink =
+            sink.get_or_insert_with(|| state.hidden.lock().unwrap_or_else(PoisonError::into_inner));
+        sink.note_sent(hit, &mask);
+    }
 }
 
 /// The response as the script sees it, its body shaped by the config's `raw`, `bytes` and `bin`.
