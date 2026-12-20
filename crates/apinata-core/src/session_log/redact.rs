@@ -87,7 +87,6 @@ impl Drop for Restore {
 enum Forms {
     All,
     OutsideHost,
-    Split,
 }
 
 impl Redactor {
@@ -229,12 +228,6 @@ impl Redactor {
         self.cut(url, Forms::OutsideHost)
     }
 
-    /// [`Redactor::cut_url`] that redacts only the forms a cut would split, for a text that is
-    /// redacted again where it is shown: whatever stays is whole, so that mask still finds it.
-    pub(crate) fn cut_url_unsplit(&self, url: &str) -> String {
-        self.cut(url, Forms::Split)
-    }
-
     fn cut(&self, url: &str, forms: Forms) -> String {
         let cuts = crate::resolve::url_cuts(url);
         let host =
@@ -242,12 +235,15 @@ impl Redactor {
                 Some(at) => span.start + at + 1..span.end,
                 None => span,
             });
-        let wanted = |start: usize, end: usize| match forms {
-            Forms::All => true,
-            Forms::OutsideHost => {
-                !(host.as_ref()).is_some_and(|h| h.start <= start && end <= h.end)
-            }
-            Forms::Split => cuts.iter().any(|cut| start < cut.end && cut.start < end),
+        // A form inside a cut part is left to the cut, so the part reads the same whether or
+        // not a secret stands in it.
+        let within = |part: &std::ops::Range<usize>, start: usize, end: usize| {
+            part.start <= start && end <= part.end
+        };
+        let wanted = |start: usize, end: usize| {
+            let kept = matches!(forms, Forms::OutsideHost)
+                && host.as_ref().is_some_and(|h| within(h, start, end));
+            !kept && !cuts.iter().any(|cut| within(cut, start, end))
         };
         let mut spans = Vec::new();
         if !self.forms.is_empty() {

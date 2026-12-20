@@ -3,7 +3,10 @@
 use crate::support;
 use crate::support::Opened as _;
 
+use apinata_app::download_model::{DownloadModel, DownloadState};
+use apinata_app::request_editor::Section;
 use apinata_app::response_pane::ResponsePane;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
 use support::*;
 
@@ -112,4 +115,83 @@ fn the_error_block_shows_no_piece_of_a_secret(cx: &mut TestAppContext) {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+// The markers `shown` holds, raw or percent-encoded.
+fn leaked(shown: &str) -> Vec<String> {
+    let plain = shown.to_ascii_lowercase();
+    let decoded = percent_decoded(shown).to_ascii_lowercase();
+    (markers().into_iter())
+        .filter(|m| plain.contains(m) || decoded.contains(m))
+        .collect()
+}
+
+fn dotenv() -> String {
+    format!("APINATA_ERR_TOK=\"{SECRET}\"\nAPINATA_ERR_UI=\"{USERINFO}\"\n")
+}
+
+// A failed download's toast is the error as it is, with no result row to mask it.
+#[gpui_kit::test]
+fn a_failed_download_shows_no_piece_of_a_secret(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let base = closed_port();
+    let file = request("a", &format!("{base}/{TOK}/x"));
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (".env", &dotenv()),
+        ("a.yml", &file),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let out = tempfile::tempdir().unwrap();
+    let dl = cx.new(|_| DownloadModel::new(ws.clone()));
+    dl.update(cx, |m, cx| {
+        m.start(&root, ip("a.yml"), out.path().join("f.bin"), cx)
+    });
+    wait_real(cx, |cx| !dl.read_with(cx, |m, _| m.is_running()));
+    let shown = dl.read_with(cx, |m, _| {
+        assert!(
+            matches!(m.state(), DownloadState::Failed(_)),
+            "{}",
+            m.describe()
+        );
+        m.describe()
+    });
+    let found = leaked(&shown);
+    assert!(found.is_empty(), "{found:?} show in {shown}");
+}
+
+// The token panel shows a failed fetch's transport text as the error line or its tooltip.
+#[gpui_kit::test]
+fn a_failed_token_fetch_shows_no_piece_of_a_secret(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let base = closed_port();
+    let auth = format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{base}/{TOK}/token\"\n    credentials:\n      clientId: app\n    tokenConfig:\n      id: main\n"
+    );
+    let file = format!("{}{auth}", request("a", "http://x.test/r"));
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (".env", &dotenv()),
+        ("a.yml", &file),
+    ]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, view) = editor_for(cx, &ws, &root, "a.yml", false);
+    cx.update_window(win, |_, w, cx| {
+        w.click(("section", Section::Auth as usize), cx);
+        w.render_frame(cx)
+    })
+    .unwrap();
+    let panel = view
+        .read_with(cx, |v, cx| {
+            v.auth().read(cx).oauth2().read(cx).token_panel().cloned()
+        })
+        .expect("a token panel");
+    wait_real(cx, |cx| !panel.read_with(cx, |p, _| p.is_busy()));
+    panel.update(cx, |p, cx| p.get_token(cx));
+    wait_real(cx, |cx| !panel.read_with(cx, |p, _| p.is_busy()));
+    let (error, detail) = panel.read_with(cx, |p, _| (p.error(), p.error_detail()));
+    assert!(error.is_some() && detail.is_some(), "{error:?} {detail:?}");
+    let shown = format!("{error:?}\n{detail:?}");
+    let found = leaked(&shown);
+    assert!(found.is_empty(), "{found:?} show in {shown}");
 }

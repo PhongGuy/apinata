@@ -469,3 +469,24 @@ async fn a_script_cannot_read_the_team_token() {
     assert!(result.error.is_none(), "{:?}", result.error);
     assert_eq!(console(&result), ["log:undefined|b"]);
 }
+
+// A script is trusted with the values it builds a URL from, so its own failed send names them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_script_send_quotes_its_url_to_the_script() {
+    let s = ok().await;
+    let closed = dead_port();
+    let code = format!(
+        "try {{\n  await bru.sendRequest({{ method: 'get', url: 'http://127.0.0.1:{closed}/' + bru.getEnvVar('tok') + '/x' }});\n}} catch (e) {{\n  console.log(String(e));\n}}"
+    );
+    let request = scripted(
+        "R",
+        &format!("{}/r", s.uri()),
+        &script("before-request", &code),
+        "",
+    );
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &request)]);
+    let (result, _) = send_full(dir.path(), "r.yml", on(), secret_ctx(), ExecOptions::new()).await;
+    let logged = console(&result);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].contains(SECRET), "{logged:?}");
+}

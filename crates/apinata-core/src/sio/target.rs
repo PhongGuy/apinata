@@ -249,7 +249,7 @@ pub fn prepare_sio(file: &RequestFile, vars: &VarContext) -> Result<SioTarget, R
 /// `EIO=4&transport=websocket`; user pairs keep their written encoding.
 fn engine_url(request: &ResolvedRequest, path: &str) -> Result<String, ResolveError> {
     let mut parsed = Url::parse(request.url()).map_err(|_| ResolveError::InvalidUrl {
-        url: ErrorUrls::of(request).show_masked(request.url()),
+        url: ErrorUrls::of(request).show(request.url()),
     })?;
     parsed.set_path(path);
     let kept: Vec<String> = parsed

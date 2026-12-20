@@ -2,11 +2,12 @@
 
 use std::sync::OnceLock;
 
+use super::ExecError;
 use crate::resolve::{ResolvedRequest, redact_url};
 use crate::session_log::Redactor;
 
-/// Writes a send's URLs into its errors: the userinfo and query values hidden, and no secret
-/// left in pieces by that cut.
+/// Writes a send's URLs into its errors: every secret of the request outside the host masked,
+/// and the userinfo and query values hidden.
 #[derive(Default)]
 pub(crate) struct ErrorUrls {
     values: Vec<String>,
@@ -26,27 +27,39 @@ impl ErrorUrls {
         }
     }
 
-    /// `url` for an error that is masked again where it is shown, as a result row's is: a
-    /// secret the cut would split is masked whole, and any other stays for that mask.
+    /// `url` as an error names it. The host and port stay as written, since readers of the
+    /// error name the server from its URL.
     pub(crate) fn show(&self, url: &str) -> String {
-        match self.mask() {
-            Some(mask) => mask.cut_url_unsplit(url),
-            None => redact_url(url),
+        if self.values.is_empty() {
+            return redact_url(url);
         }
+        // Built on the first error only, as most sends never name a URL in one.
+        (self.mask.get_or_init(|| Redactor::new(&self.values))).cut_url_keeping_host(url)
     }
+}
 
-    /// `url` for an error handed to the caller as it is, as a session's is: every secret
-    /// outside the host masked, since the caller names the server from the URL.
-    pub(crate) fn show_masked(&self, url: &str) -> String {
-        match self.mask() {
-            Some(mask) => mask.cut_url_keeping_host(url),
-            None => redact_url(url),
+impl ExecError {
+    /// The error's text for a script that sent or ran `req`. A script is trusted with the
+    /// values of its request, so the request's own URL is named with only its userinfo and
+    /// query values hidden; every other reader gets the masked `Display` text.
+    pub(crate) fn script_text(&self, req: &ResolvedRequest) -> String {
+        let text = self.to_string();
+        let (ExecError::Ntlm { url, .. }
+        | ExecError::Timeout { url, .. }
+        | ExecError::Connect { url, .. }
+        | ExecError::Proxy { url, .. }
+        | ExecError::Transport { url, .. }
+        | ExecError::BodyCut { url, .. }) = self
+        else {
+            return text;
+        };
+        // A later hop's URL is not the script's own, so it stays masked.
+        match text.strip_prefix(url.as_str()) {
+            Some(rest) if ErrorUrls::of(req).show(req.url()) == *url => {
+                format!("{}{rest}", redact_url(req.url()))
+            }
+            _ => text,
         }
-    }
-
-    // Built on the first error only, as most sends never name a URL in one.
-    fn mask(&self) -> Option<&Redactor> {
-        (!self.values.is_empty()).then(|| self.mask.get_or_init(|| Redactor::new(&self.values)))
     }
 }
 
@@ -68,22 +81,14 @@ mod tests {
     }
 
     #[test]
-    fn a_form_encoded_query_name_stays_whole_or_is_masked() {
-        let url = "http://h.test/x?a+b%26c=v";
-        assert_eq!(
-            urls(&["a b&c"]).show(url),
-            "http://h.test/x?a+b%26c=<redacted>"
-        );
-        let shown = urls(&["a b&c"]).show_masked(url);
+    fn a_form_encoded_query_name_is_masked() {
+        let shown = urls(&["a b&c"]).show("http://h.test/x?a+b%26c=v");
         assert_eq!(shown, "http://h.test/x?[redacted]=<redacted>");
     }
 
     #[test]
-    fn a_whole_secret_outside_the_cut_parts_is_left_for_the_later_mask() {
-        let url = "http://h.test/api/s3%20cr/et/items?page=2";
-        let shown = urls(&["s3 cr/et"]).show(url);
-        assert_eq!(shown, "http://h.test/api/s3%20cr/et/items?page=<redacted>");
-        let shown = urls(&["s3 cr/et"]).show_masked(url);
+    fn a_path_segment_is_masked_and_plain_text_is_kept() {
+        let shown = urls(&["s3 cr/et"]).show("http://h.test/api/s3%20cr/et/items?page=2");
         assert_eq!(shown, "http://h.test/api/[redacted]/items?page=<redacted>");
     }
 
@@ -110,6 +115,17 @@ mod tests {
         assert_eq!(urls(&["zz-absent"]).show(url), want);
     }
 
+    // A cut part reads the same whether or not a secret stands in it, so the mark does not
+    // tell which query value or userinfo holds one.
+    #[test]
+    fn a_secret_inside_a_cut_part_keeps_the_cut_mark() {
+        let url = "http://u2:p2@h.test/a?page=2&q=v2x&k";
+        let want = "http://<redacted>@h.test/a?page=<redacted>&q=<redacted>&<redacted>";
+        for secret in ["2", "v2x", "p2", "u2:p2", "k"] {
+            assert_eq!(urls(&[secret]).show(url), want, "{secret}");
+        }
+    }
+
     // A delimiter that is itself a secret is masked where it stands and still ends its part.
     #[test]
     fn a_secret_that_is_a_delimiter_keeps_the_cut() {
@@ -121,44 +137,28 @@ mod tests {
         }
     }
 
-    // A value under four characters is matched as written and in its common encodings only.
-    // Here neither it nor a common word or the host takes any text outside the cut parts.
+    // A value under four characters is matched as written and in its common encodings only,
+    // so a short or ordinary secret takes what the value mask takes and nothing more.
     #[test]
-    fn a_short_or_ordinary_secret_takes_nothing_outside_the_cut_parts() {
-        let url = "http://api.test:8080/api/items/42?page=2&error=none#top";
-        for secret in [
-            "4", "ap", "api", "error", "api.test", "items", "http", "8080", "top",
-        ] {
-            let shown = urls(&[secret]).show(url);
-            let Some(query) = shown.strip_prefix("http://api.test:8080/api/items/42?") else {
-                panic!("{secret}: {shown}");
-            };
-            assert!(query.ends_with("#top"), "{secret}: {shown}");
-            assert_eq!(shown.matches("<redacted>").count(), 2, "{secret}: {shown}");
+    fn a_short_or_ordinary_secret_takes_no_more_than_the_value_mask() {
+        let (server, rest) = ("http://api.test:8080", "/api/items/42");
+        for secret in ["4", "ap", "api", "api.test", "items", "8080", "error", "zz"] {
+            let values = [secret];
+            let shown = urls(&values).show(&format!("{server}{rest}?page=2&error=none#top"));
+            let masked = Redactor::new(&values).redact(rest);
+            let name = Redactor::new(&values).redact("error");
+            let want = format!("{server}{masked}?page=<redacted>&{name}=<redacted>#top");
+            assert_eq!(shown, want, "{secret}");
         }
-        assert_eq!(
-            urls(&["error"]).show(url),
-            "http://api.test:8080/api/items/42?page=<redacted>&error=<redacted>#top"
-        );
-        assert_eq!(
-            urls(&["none"]).show(url),
-            "http://api.test:8080/api/items/42?page=<redacted>&error=[redacted]#top"
-        );
     }
 
-    // A session's error takes what the value mask takes, and keeps the server for its reader.
+    // A reader takes the server's name from the URL, so a secret host is left for it to mask.
     #[test]
-    fn a_session_url_masks_what_the_value_mask_does_outside_the_host() {
-        let (server, rest) = ("http://api.test:8080", "/api/items/42");
-        for secret in ["4", "ap", "api", "api.test", "items", "8080", "zz"] {
-            let values = [secret];
-            let shown = urls(&values).show_masked(&format!("{server}{rest}?page=2"));
-            let masked = Redactor::new(&values).redact(rest);
-            assert_eq!(
-                shown,
-                format!("{server}{masked}?page=<redacted>"),
-                "{secret}"
-            );
-        }
+    fn the_host_and_port_stay_as_written() {
+        let shown = urls(&["api.test", "8080"]).show("http://api.test:8080/api.test/8080?k=v");
+        assert_eq!(
+            shown,
+            "http://api.test:8080/[redacted]/[redacted]?k=<redacted>"
+        );
     }
 }

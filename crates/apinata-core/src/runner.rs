@@ -1204,6 +1204,8 @@ pub struct RequestResult {
     pub unanswered: Option<SentRequest>,
     /// The credentials a send that got no response placed, for redaction.
     failed_derived: Vec<String>,
+    /// A failed send's error as a script that ran this request reads it.
+    error_for_script: Option<String>,
     /// Each post-response variable and what became of it; empty when no response arrived.
     pub post_response_vars: Vec<VarOutcome>,
     /// Each enabled assertion and its verdict, when a response arrived.
@@ -4517,6 +4519,7 @@ async fn exchange(
             if matches!(e, ExecError::Cancelled) {
                 result.outcome = Outcome::Cancelled;
             }
+            result.error_for_script = Some(e.script_text(&resolved));
             result.error = Some(RunError::Exec(e));
             return;
         }
@@ -4803,6 +4806,7 @@ impl RequestResult {
             timeline: Vec::new(),
             unanswered: None,
             failed_derived: Vec::new(),
+            error_for_script: None,
             post_response_vars: Vec::new(),
             assertions,
             tests: Vec::new(),
@@ -4867,6 +4871,7 @@ impl RequestResult {
             timeline: Vec::new(),
             unanswered: None,
             failed_derived: Vec::new(),
+            error_for_script: None,
             post_response_vars: Vec::new(),
             assertions: Vec::new(),
             tests: Vec::new(),
@@ -4923,6 +4928,12 @@ impl RequestResult {
         self.response
             .as_ref()
             .map_or(&self.failed_derived, Response::derived_credentials)
+    }
+
+    /// A failed send's error as the script that ran this request reads it: the request's own
+    /// URL named with only its userinfo and query values hidden.
+    pub(crate) fn error_for_script(&self) -> Option<&str> {
+        self.error_for_script.as_deref()
     }
 
     /// `text` with every value the session log hides for this send replaced by `[redacted]`,

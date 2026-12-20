@@ -79,6 +79,8 @@ fn shown(result: &RequestResult) -> Vec<(&'static str, String)> {
     ];
     if let Some(e) = &result.error {
         out.push(("error", result.redact(&e.to_string())));
+        // Some callers show the error as it is, so its own text must hold no secret either.
+        out.push(("bare error", format!("{e} {e:?}")));
         out.push(("hinted line", result.redact(&e.hinted_line())));
     }
     for w in &result.warnings {
@@ -306,11 +308,7 @@ async fn no_piece_of_a_secret_shows_when_the_proxy_is_closed() {
             let exec = apinata_core::Executor::new(ExecOptions::new()).expect("client");
             let err = exec.send(r.request()).await.expect_err("unreachable");
             let case = format!("{protocol} proxy {url}");
-            // A whole secret in the path is the result row's to mask, so the bare error is
-            // checked where the secret stands in a part the error cuts.
-            if !url.ends_with("/x") {
-                found.extend(leaks(&format!("{err} {err:?}"), &case));
-            }
+            found.extend(leaks(&format!("{err} {err:?}"), &case));
             found.extend(leaks(&format!("{:?}", r.request()), &case));
         }
     }
