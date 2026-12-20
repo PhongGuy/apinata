@@ -47,6 +47,8 @@ async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Val
     match run_nested(state, path, deadline).await {
         Ok(result) => {
             note_read(state, result.script_sensitive_values().iter().cloned());
+            // The script is handed the parsed URL, with what parsing left of a secret.
+            note_read(state, result.url_left().iter().cloned());
             // The row keeps what the request held; the script is handed none of it.
             let mut hidden = state.hidden.lock().unwrap_or_else(PoisonError::into_inner);
             hidden.absorb(&result.path.to_string(), &result.warnings);

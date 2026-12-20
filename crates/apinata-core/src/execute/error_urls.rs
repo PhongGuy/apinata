@@ -2,39 +2,81 @@
 
 use std::sync::OnceLock;
 
+use url::Url;
+
 use super::ExecError;
 use crate::resolve::{ResolvedRequest, redact_url};
 use crate::session_log::Redactor;
 
-/// Writes a send's URLs into its errors: every secret of the request outside the host masked,
-/// and the userinfo and query values hidden.
+/// Writes a send's URLs into its errors: every secret of the request masked, and the userinfo
+/// and query values hidden. The server is kept unless a secret supplied it.
 #[derive(Default)]
 pub(crate) struct ErrorUrls {
-    values: Vec<String>,
+    values: Hidden,
     mask: OnceLock<Redactor>,
+}
+
+/// What a send's error URLs hide: values wherever they stand, and the host and port a secret
+/// supplied, if any.
+#[derive(Clone, Default)]
+struct Hidden {
+    texts: Vec<String>,
+    host: Option<String>,
+    port: Option<String>,
+}
+
+impl FromIterator<String> for Hidden {
+    fn from_iter<I: IntoIterator<Item = String>>(texts: I) -> Hidden {
+        Hidden {
+            texts: texts.into_iter().collect(),
+            ..Hidden::default()
+        }
+    }
 }
 
 impl ErrorUrls {
     /// The mask of what `req` substituted, its auth's credentials and what was derived from
     /// them, which a redirect may echo in its `Location`.
     pub(crate) fn of(req: &ResolvedRequest) -> ErrorUrls {
-        let mut values = req.sensitive_values().to_vec();
-        values.extend_from_slice(req.auth_secrets());
-        values.extend_from_slice(req.derived());
+        let texts = (req.sensitive_values().iter())
+            .chain(req.auth_secrets())
+            .chain(req.derived());
+        let server = req.url_secrets();
+        ErrorUrls {
+            values: Hidden {
+                texts: texts.cloned().collect(),
+                host: server.host.clone(),
+                port: server.port.clone(),
+            },
+            mask: OnceLock::new(),
+        }
+    }
+
+    /// The same URLs with `texts` hidden as well.
+    pub(crate) fn also(&self, texts: Vec<String>) -> ErrorUrls {
+        let mut values = self.values.clone();
+        values.texts.extend(texts);
         ErrorUrls {
             values,
             mask: OnceLock::new(),
         }
     }
 
-    /// `url` as an error names it. The host and port stay as written, since readers of the
-    /// error name the server from its URL.
+    /// `url` as an error names it. The host and port stay as written unless a secret supplied
+    /// them, since readers of the error name the server from its URL.
     pub(crate) fn show(&self, url: &str) -> String {
-        if self.values.is_empty() {
+        if self.values.texts.is_empty() {
             return redact_url(url);
         }
         // Built on the first error only, as most sends never name a URL in one.
-        (self.mask.get_or_init(|| Redactor::new(&self.values))).cut_url_keeping_host(url)
+        let mask = self.mask.get_or_init(|| Redactor::new(&self.values.texts));
+        let Hidden { host, port, .. } = &self.values;
+        let supplied = |part: &Option<String>, read: fn(&Url) -> Option<String>| {
+            part.is_some() && Url::parse(url).is_ok_and(|url| read(&url) == *part)
+        };
+        let keep_host = !supplied(host, |url| url.host_str().map(str::to_owned));
+        let keep_port = !supplied(port, |url| url.port().map(|p| p.to_string()));
+        mask.cut_url_keeping(url, keep_host, keep_port)
     }
 }
 

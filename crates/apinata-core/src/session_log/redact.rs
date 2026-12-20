@@ -82,11 +82,12 @@ impl Drop for Restore {
     }
 }
 
-// Which forms [`Redactor::cut`] redacts besides the parts it cuts.
+// Which forms [`Redactor::cut`] redacts besides the parts it cuts: all, or those outside the
+// parts of the server that are kept.
 #[derive(Clone, Copy)]
 enum Forms {
     All,
-    OutsideHost,
+    Keeping { host: bool, port: bool },
 }
 
 impl Redactor {
@@ -222,15 +223,15 @@ impl Redactor {
         self.cut(url, Forms::All)
     }
 
-    /// [`Redactor::cut_url`] that leaves the host and port as written, for an error whose
-    /// reader names the server from its URL before masking the text it shows.
-    pub(crate) fn cut_url_keeping_host(&self, url: &str) -> String {
-        self.cut(url, Forms::OutsideHost)
+    /// [`Redactor::cut_url`] that leaves the `host` and the `port` as written where asked, for
+    /// an error whose reader names the server from its URL.
+    pub(crate) fn cut_url_keeping(&self, url: &str, host: bool, port: bool) -> String {
+        self.cut(url, Forms::Keeping { host, port })
     }
 
     fn cut(&self, url: &str, forms: Forms) -> String {
         let cuts = crate::resolve::url_cuts(url);
-        let host =
+        let server =
             crate::encode_url::authority_span(url).map(|span| match url[span.clone()].rfind('@') {
                 Some(at) => span.start + at + 1..span.end,
                 None => span,
@@ -241,8 +242,13 @@ impl Redactor {
             part.start <= start && end <= part.end
         };
         let wanted = |start: usize, end: usize| {
-            let kept = matches!(forms, Forms::OutsideHost)
-                && host.as_ref().is_some_and(|h| within(h, start, end));
+            let kept = match (forms, &server) {
+                (Forms::Keeping { host, port }, Some(server)) => {
+                    let split = server.start + host_len(&url[server.clone()]);
+                    within(server, start, end) && (host || start >= split) && (port || end <= split)
+                }
+                _ => false,
+            };
             !kept && !cuts.iter().any(|cut| within(cut, start, end))
         };
         let mut spans = Vec::new();
@@ -577,6 +583,14 @@ impl Redactor {
     pub(crate) fn redact_url(&self, url: &str) -> String {
         self.redact(&crate::redact_url_userinfo(url))
     }
+}
+
+// The length of the host in `host:port`, whose own colons stand in brackets.
+fn host_len(server: &str) -> usize {
+    let from = server.find(']').unwrap_or(0);
+    server[from..]
+        .find(':')
+        .map_or(server.len(), |at| from + at)
 }
 
 /// Bytes a text spells out as a list, with the text range each byte was read from.

@@ -1329,6 +1329,7 @@ impl Executor {
                 Err(_) => &buf.placed,
             };
             values.extend(placed.iter().map(String::as_str));
+            values.extend(req.derived().iter().map(String::as_str));
             let issued = match &result {
                 Ok(response) if tag.response_tokens => issued_tokens(response.text()),
                 _ => Vec::new(),
@@ -1360,6 +1361,7 @@ impl Executor {
                 Some(hold) => {
                     let own: Vec<String> = (req.sensitive_values().iter())
                         .chain(req.auth_secrets())
+                        .chain(&req.url_secrets().left)
                         .chain(&issued)
                         .cloned()
                         .collect();
@@ -1419,7 +1421,7 @@ impl Executor {
         raw: Option<&RawUpgrade>,
         grpc: Option<&GrpcLeg>,
     ) -> Result<Response, ExecError> {
-        let urls = Arc::clone(&buf.urls);
+        let mut urls = Arc::clone(&buf.urls);
         // Read the cookie switches once, so every hop of this send follows one policy. A request
         // can only turn the jar off for itself, never back on.
         let store_cookies = self.store_cookies_enabled() && !req.cookies_disabled();
@@ -2031,6 +2033,10 @@ impl Executor {
                 .then(|| hop_headers.get("location")?.to_str().ok())
                 .flatten()
                 .and_then(|location| uds::join(&url, location));
+            let relative =
+                (hop_headers.get("location").and_then(|l| l.to_str().ok())).is_some_and(|l| {
+                    !l.trim_start().starts_with(['/', '\\']) && Url::parse(l).is_err()
+                });
             let stopped_at_limit = target.is_some() && limit > 0 && followed >= limit;
             let next = target.filter(|_| followed < limit);
             // A refused handshake names the ws URL and why; it is a response, not an ExecError.
@@ -2335,6 +2341,15 @@ impl Executor {
                 continue;
             }
 
+            // A relative redirect keeps the start of this path, which may hold part of a secret.
+            if let Some(next) = next.as_ref().filter(|_| relative) {
+                let left = req.secrets_left_in(next);
+                if !left.is_empty() {
+                    left.iter().for_each(|text| buf.place(text));
+                    urls = Arc::new(urls.also(left));
+                    buf.urls = Arc::clone(&urls);
+                }
+            }
             let Some(next) = next else {
                 // Renaming is the commit: an error above this line dropped the guard and the
                 // temp file with it.

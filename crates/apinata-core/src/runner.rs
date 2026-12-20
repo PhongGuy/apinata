@@ -1206,6 +1206,8 @@ pub struct RequestResult {
     failed_derived: Vec<String>,
     /// A failed send's error as a script that ran this request reads it.
     error_for_script: Option<String>,
+    // What URL parsing left of the request's secrets, which a script that ran it can read.
+    url_left: Vec<String>,
     /// Each post-response variable and what became of it; empty when no response arrived.
     pub post_response_vars: Vec<VarOutcome>,
     /// Each enabled assertion and its verdict, when a response arrived.
@@ -4458,6 +4460,7 @@ async fn exchange(
     }
     // What was substituted, OS environment values included, hides in the result as in the entry.
     record.substituted = resolved.sensitive_values().to_vec();
+    result.url_left.clone_from(&resolved.url_secrets().left);
     result.warnings = resolved.warnings().to_vec();
     if state.is_some() {
         result.warnings.retain(|w| *w != Warning::ScriptsNotRun);
@@ -4813,6 +4816,7 @@ impl RequestResult {
             unanswered: None,
             failed_derived: Vec::new(),
             error_for_script: None,
+            url_left: Vec::new(),
             post_response_vars: Vec::new(),
             assertions,
             tests: Vec::new(),
@@ -4878,6 +4882,7 @@ impl RequestResult {
             unanswered: None,
             failed_derived: Vec::new(),
             error_for_script: None,
+            url_left: Vec::new(),
             post_response_vars: Vec::new(),
             assertions: Vec::new(),
             tests: Vec::new(),
@@ -4934,6 +4939,11 @@ impl RequestResult {
         self.response
             .as_ref()
             .map_or(&self.failed_derived, Response::derived_credentials)
+    }
+
+    /// What URL parsing left of the request's secrets, in the URL a script that ran it reads.
+    pub(crate) fn url_left(&self) -> &[String] {
+        &self.url_left
     }
 
     /// A failed send's error as the script that ran this request reads it: the request's own

@@ -150,6 +150,7 @@ mod trust;
 pub mod update;
 mod url_params;
 mod url_password;
+mod url_secrets;
 mod utc;
 mod variable_set;
 pub mod watch;
