@@ -1,7 +1,10 @@
 //! A row that was never sent still prints the hidden characters its request holds, as text
 //! and as JSON, and an MCP item prints its session's warning once.
 
-use crate::common::mcp_peer::{collection as mcp_collection, http_block, http_peer, item};
+use crate::cli_grpc::{collection as grpc_collection, grpc_with, messages};
+use crate::common::mcp_peer::{
+    collection as mcp_collection, http_block, http_peer, item, mcp_call,
+};
 use crate::common::{ROOT, apinata, run_json, write_tree};
 use std::path::Path;
 use wiremock::matchers::{method, path};
@@ -166,4 +169,128 @@ async fn run_names_an_mcp_items_session_warning_once() {
     let all = shown(&text);
     assert_eq!(text.status.code(), Some(0), "{all}");
     assert_eq!(marked(&all), [warning], "{all}");
+}
+
+/// Client-credentials auth lines against `provider`, indented under a kind's block.
+fn auth(provider: &str) -> String {
+    format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{provider}/token\"\n    credentials:\n      clientId: app\n      clientSecret: {CLIENT_SECRET}\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
+    )
+}
+
+const IN_KEY: &str = "hidden character U+200B in the value of header \"X-Key\"";
+const KEY_ROW: &str = "    - name: X-Key\n      value: \"a\u{200b}b\"\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_prints_the_warning_of_a_call_whose_token_fetch_failed() {
+    let under = format!("  metadata:\n{KEY_ROW}")
+        + &messages(&[("m", "{\"text\":\"hi\"}")])
+        + &auth(&closed_port());
+    let dir = grpc_collection("http://127.0.0.1:9", "/echo.Echo/Unary", &under, "");
+    let cache = tempfile::TempDir::new().expect("tempdir");
+    let cache = cache.path().join("tokens").to_string_lossy().into_owned();
+    let envs = [
+        ("APINATA_TEST_TOKEN_CACHE", cache.as_str()),
+        ("APINATA_TEST_TOKEN_KEY", KEY),
+    ];
+    for list in [&[][..], &["--list"][..]] {
+        let text = grpc_with(&dir, list, &envs).await;
+        let all = format!("{}{}", text.stdout, text.stderr);
+        assert_eq!(text.code, 2, "{all}");
+        assert_eq!(marked(&text.stderr), [IN_KEY], "{all}");
+        assert!(text.stderr.contains("error: "), "{all}");
+        assert!(!all.contains(CLIENT_SECRET), "{all}");
+    }
+
+    let json = grpc_with(&dir, &["--json"], &envs).await;
+    let all = format!("{}{}", json.stdout, json.stderr);
+    assert_eq!(json.code, 2, "{all}");
+    assert_eq!(
+        json.stdout.lines().next(),
+        Some(
+            serde_json::json!({ "warnings": [IN_KEY] })
+                .to_string()
+                .as_str()
+        ),
+        "{all}"
+    );
+    assert!(!all.contains(CLIENT_SECRET), "{all}");
+}
+
+/// `apinata <command> <dir>/<file> ARGS` with an empty token cache of its own.
+fn session(command: &str, dir: &Path, file: &str, args: &[&str]) -> std::process::Output {
+    let cache = tempfile::TempDir::new().expect("tempdir");
+    apinata()
+        .arg(command)
+        .arg(dir.join(file))
+        .args(args)
+        .env("APINATA_TEST_TOKEN_CACHE", cache.path().join("tokens"))
+        .env("APINATA_TEST_TOKEN_KEY", KEY)
+        .output()
+        .expect("runs")
+}
+
+/// A session command that finds no cached token still prints the request's hidden
+/// characters, as text and as JSON.
+fn names_the_warning_without_a_token(command: &str, dir: &Path, file: &str) {
+    let text = session(command, dir, file, &["--no-messages"]);
+    let all = shown(&text);
+    assert_eq!(text.status.code(), Some(2), "{all}");
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert_eq!(marked(&stderr), [IN_KEY], "{all}");
+    assert!(stderr.contains("error: "), "{all}");
+    assert!(!all.contains(CLIENT_SECRET), "{all}");
+
+    let json = session(command, dir, file, &["--no-messages", "--json"]);
+    let all = shown(&json);
+    assert_eq!(json.status.code(), Some(2), "{all}");
+    assert_eq!(
+        String::from_utf8_lossy(&json.stdout).lines().next(),
+        Some(
+            serde_json::json!({ "warnings": [IN_KEY] })
+                .to_string()
+                .as_str()
+        ),
+        "{all}"
+    );
+    assert!(!all.contains(CLIENT_SECRET), "{all}");
+}
+
+#[test]
+fn ws_prints_the_warning_when_no_token_is_cached() {
+    let under = format!("  headers:\n{KEY_ROW}") + &auth(&closed_port());
+    let dir = crate::cli_ws::collection("ws://127.0.0.1:9/ws", &under, "");
+    names_the_warning_without_a_token("ws", dir.path(), "w.yml");
+}
+
+#[test]
+fn socketio_prints_the_warning_when_no_token_is_cached() {
+    let under = format!("  headers:\n{KEY_ROW}") + &auth(&closed_port());
+    let dir = crate::cli_socketio::sio_collection("http://127.0.0.1:9", &under);
+    names_the_warning_without_a_token("socketio", dir.path(), "s.yml");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_call_prints_the_warning_of_a_session_whose_token_fetch_failed() {
+    let block =
+        format!("mcp:\n  transport: http\n  url: http://127.0.0.1:9/mcp\n  headers:\n{KEY_ROW}")
+            + &auth(&closed_port());
+    let dir = mcp_collection(&item(&block, &[("sum", "add", r#"{"a": 1, "b": 2}"#)], ""));
+    let cache = tempfile::TempDir::new().expect("tempdir");
+    let cache = cache.path().join("tokens").to_string_lossy().into_owned();
+    let envs = [
+        ("APINATA_TEST_TOKEN_CACHE", cache.as_str()),
+        ("APINATA_TEST_TOKEN_KEY", KEY),
+    ];
+    let text = mcp_call(dir.path(), &["peer.yml", "--call", "sum"], &envs).await;
+    let all = format!("{}{}", text.stdout, text.stderr);
+    assert_eq!(text.code, Some(2), "{all}");
+    assert_eq!(marked(&all), [IN_KEY], "{all}");
+    assert!(!all.contains(CLIENT_SECRET), "{all}");
+
+    let json = mcp_call(dir.path(), &["peer.yml", "--call", "sum", "--json"], &envs).await;
+    let all = format!("{}{}", json.stdout, json.stderr);
+    assert_eq!(json.code, Some(2), "{all}");
+    assert!(all.contains(IN_KEY.replace('"', "\\\"").as_str()), "{all}");
+    assert!(!all.contains(CLIENT_SECRET), "{all}");
 }
