@@ -23,9 +23,9 @@ use apinata_app::ui::{self, Notice, PushToast as _};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, InputEvent as _, Modifiers,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
-    size,
+    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, InputEvent as _, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
+    VisualTestContext, Window, px, size,
 };
 
 const LIST: &str = "notices-list";
@@ -853,4 +853,119 @@ fn focus_moves_to_the_rows_other_button_when_the_focused_one_goes(cx: &mut TestA
     frame(cx, s.win);
     frame(cx, s.win);
     assert!(holds_focus(cx, s.win, ("test-other", id)));
+}
+
+// A held key.
+
+// A key going down as the platform reports it. X11 reports a repeat as one more fresh press,
+// so `held` is what the platform says, not whether the key was already down.
+fn key_down(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str, held: bool) {
+    let down = KeyDownEvent {
+        keystroke: Keystroke::parse_with_os(key, apinata_app::shortcuts::HOST_OS).unwrap(),
+        is_held: held,
+        prefer_character_input: false,
+    };
+    cx.update_window(win, |_, w, cx| {
+        w.dispatch_event(down.to_platform_input(), cx)
+    })
+    .unwrap();
+    frame(cx, win);
+}
+
+fn key_up(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str) {
+    let keystroke = Keystroke::parse_with_os(key, apinata_app::shortcuts::HOST_OS).unwrap();
+    let up = KeyUpEvent { keystroke };
+    cx.update_window(win, |_, w, cx| w.dispatch_event(up.to_platform_input(), cx))
+        .unwrap();
+    frame(cx, win);
+}
+
+// The palette with the command typed, one Enter away from the list.
+fn at_the_command(cx: &mut TestAppContext, s: &Started) {
+    press_in_shell(cx, s, &key("shift-p"));
+    frame(cx, s.win);
+    in_window(cx, s.win, |w, cx| w.input("recent notices", cx));
+}
+
+#[gpui_kit::test]
+fn the_enter_that_chose_the_command_runs_nothing_while_held(cx: &mut TestAppContext) {
+    for reported in [true, false] {
+        let (s, _col) = app(cx);
+        let (action, runs) = counted("test-undo", "Undo");
+        push(cx, s.win, ui::info_toast("Deleted").action(action));
+        toasts_go(cx, s.win);
+        at_the_command(cx, &s);
+        key_down(cx, s.win, "enter", false);
+        assert!(is_open(cx, s.win));
+        for _ in 0..3 {
+            key_down(cx, s.win, "enter", reported);
+        }
+        key_up(cx, s.win, "enter");
+        assert_eq!(runs.get(), 0, "repeats reported as held: {reported}");
+        assert!(is_open(cx, s.win));
+        platform_press(cx, s.win, "enter");
+        frame(cx, s.win);
+        assert_eq!(runs.get(), 1, "a fresh press runs it");
+    }
+}
+
+#[gpui_kit::test]
+fn the_first_enter_runs_after_the_bell_was_clicked_or_pressed(cx: &mut TestAppContext) {
+    for by in ["mouse", "enter", "space"] {
+        let (s, _col) = app(cx);
+        let (action, runs) = counted("test-undo", "Undo");
+        push(cx, s.win, ui::info_toast("Deleted").action(action));
+        toasts_go(cx, s.win);
+        match by {
+            "mouse" => {
+                // An Enter whose release went to a dialog, so the window's own tree never saw it.
+                at_the_command(cx, &s);
+                key_down(cx, s.win, "enter", false);
+                key_up(cx, s.win, "enter");
+                click(cx, s.win, "notices-close");
+                let bell = bounds(cx, s.win, "open-notices").center();
+                mouse_click(cx, s.win, bell);
+                frame(cx, s.win);
+            }
+            key => {
+                tab_to(cx, s.win, "open-notices");
+                key_down(cx, s.win, key, false);
+                key_up(cx, s.win, key);
+            }
+        }
+        assert!(is_open(cx, s.win), "{by}");
+        key_down(cx, s.win, "enter", false);
+        assert_eq!(runs.get(), 1, "{by}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_held_key_does_not_press_a_button_that_got_focus(cx: &mut TestAppContext) {
+    for (key, reported) in [
+        ("enter", true),
+        ("enter", false),
+        ("space", true),
+        ("space", false),
+    ] {
+        let (s, _col) = app(cx);
+        let (first, _) = counted("test-undo", "Undo");
+        let (second, runs) = counted("test-other", "Show details");
+        let notice =
+            ui::info_toast("Two").actions_below(gpui_kit::rems(0.5), true, [first, second]);
+        push(cx, s.win, notice);
+        toasts_go(cx, s.win);
+        let id = id_of(cx, "Two");
+        open(cx, s.win);
+        press_key(cx, s.win, "tab");
+        assert!(holds_focus(cx, s.win, ("test-undo", id)));
+        key_down(cx, s.win, key, false);
+        press_key(cx, s.win, "tab");
+        assert!(holds_focus(cx, s.win, ("test-other", id)));
+        key_down(cx, s.win, key, reported);
+        key_up(cx, s.win, key);
+        assert_eq!(runs.get(), 0, "{key} {reported}");
+        key_down(cx, s.win, key, false);
+        key_up(cx, s.win, key);
+        assert_eq!(runs.get(), 1, "{key} {reported}: a fresh press");
+    }
 }

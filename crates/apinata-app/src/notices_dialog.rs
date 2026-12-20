@@ -4,7 +4,6 @@
 use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -13,9 +12,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    actions, div, px,
+    IntoElement, KeyDownEvent, KeyUpEvent, ParentElement as _, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, actions, div, px,
 };
 use jiff::ZonedDateTime;
 
@@ -143,15 +142,19 @@ pub struct NoticesView {
     list_focus: FocusHandle,
     // Where focus goes as an action closes the dialog.
     target: FocusHandle,
+    // The Enter or Space that is down, until it is let go.
+    down: Option<SharedString>,
     _observing: [Subscription; 3],
 }
 
 /// Opens the Recent notices dialog over `window`. Focus goes back to what holds it now, or to
-/// `fallback`.
+/// `fallback`. `enter_down` says the Enter that asked for it is still down, so its repeats run
+/// nothing.
 pub fn open(
     workspace: &Entity<Workspace>,
     sidebar: &Entity<Sidebar>,
     fallback: FocusHandle,
+    enter_down: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -165,6 +168,7 @@ pub fn open(
         follow: FocusFollow::default(),
         list_focus: cx.focus_handle().tab_stop(true),
         target,
+        down: enter_down.then(|| "enter".into()),
         // What an action needs may go while the list is open: its collection, its environment
         // or its place in the tree's undo history.
         _observing: [
@@ -227,8 +231,27 @@ impl NoticesView {
         }
     }
 
-    // Arrows, Home and End move the selection; the page keys scroll alone, since a long
-    // notice can be taller than the list.
+    // Only a fresh press acts: a repeat stops here, before the list or a button takes it. X11
+    // reports a repeat as one more press, so the key must also have been let go since.
+    fn hold(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "enter" | "space") {
+            return;
+        }
+        if event.is_held || self.down.as_deref() == Some(key) {
+            cx.stop_propagation();
+        }
+        self.down = Some(key.to_owned().into());
+    }
+
+    fn let_go(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.down.as_deref() == Some(event.keystroke.key.as_str()) {
+            self.down = None;
+        }
+    }
+
+    // Arrows, Home and End move the selection and Enter runs its notice's action; the page
+    // keys scroll alone, since a long notice can be taller than the list.
     fn step(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() || !self.list_focus.is_focused(window) {
             return;
@@ -241,6 +264,10 @@ impl NoticesView {
             "end" => last,
             "pageup" => return self.page(1., cx),
             "pagedown" => return self.page(-1., cx),
+            "enter" => {
+                cx.stop_propagation();
+                return self.run_first(window, cx);
+            }
             _ => return,
         };
         cx.stop_propagation();
@@ -420,16 +447,9 @@ impl Render for NoticesView {
             .id("notices-list")
             .test_support()
             .track_focus(&self.list_focus)
+            // Enter is unbound here as in a footer, so it arrives as a key that can be held.
+            .key_context(ui::DIALOG_FOOTER_CONTEXT)
             .on_key_down(cx.listener(Self::step))
-            // Enter in the list runs the selected notice's action; a button takes its own.
-            .on_action(cx.listener(|view, _: &Confirm, window, cx| {
-                if view.list_focus.is_focused(window) {
-                    cx.stop_propagation();
-                    view.run_first(window, cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
             .role(Role::ListBox)
             .aria_label(if none {
                 format!("{TITLE}: {EMPTY}")
@@ -480,6 +500,8 @@ impl Render for NoticesView {
         v_flex()
             .id("notices-dialog")
             .test_support()
+            .capture_key_down(cx.listener(Self::hold))
+            .capture_key_up(cx.listener(Self::let_go))
             .max_h(crate::dialog_frame::titled_body_room(window))
             .child(list)
             .child(div().flex_none().child(footer))

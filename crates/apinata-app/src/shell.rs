@@ -223,6 +223,8 @@ pub struct Shell {
     focus: FocusHandle,
     // What held focus before the shell's own handle took it; see `refocus`.
     stand_in: Rc<StandIn>,
+    // Whether the last key pressed in this window was an Enter not yet seen let go.
+    enter_down: Rc<Cell<bool>>,
     // Whether the app menu's popup is open; its tooltip shows only while it is closed.
     app_menu_open: Rc<Cell<bool>>,
     approvals: Option<Entity<Approvals>>,
@@ -583,10 +585,13 @@ impl Shell {
             }
         }));
         let me = window.window_handle();
+        let enter_down = Rc::new(Cell::new(false));
         subscriptions.push(cx.intercept_keystrokes({
             let (stand_in, shell) = (Rc::clone(&stand_in), focus.clone());
-            move |_, window, cx| {
+            let enter_down = Rc::clone(&enter_down);
+            move |event, window, cx| {
                 if window.window_handle() == me {
+                    enter_down.set(event.keystroke.key == "enter");
                     stand_in.hold(&shell, window, cx);
                 }
             }
@@ -611,6 +616,7 @@ impl Shell {
             sidebar_auto_hidden: false,
             focus,
             stand_in,
+            enter_down,
             app_menu_open: Rc::default(),
             requested_title_bar,
             approvals,
@@ -1090,7 +1096,11 @@ impl Shell {
 
     fn open_notices(&mut self, _: &OpenNotices, window: &mut Window, cx: &mut Context<Self>) {
         let (workspace, sidebar) = (self.workspace.clone(), self.sidebar.clone());
-        crate::notices_dialog::open(&workspace, &sidebar, self.focus.clone(), window, cx);
+        // A dialog over the shell keeps the key's release to itself, so a mouse press since
+        // also counts as one.
+        let enter_down = self.enter_down.get() && window.last_input_was_keyboard();
+        let home = self.focus.clone();
+        crate::notices_dialog::open(&workspace, &sidebar, home, enter_down, window, cx);
     }
 
     // The lists are read through the store queue so sends saved just before are in them; a
@@ -3539,6 +3549,10 @@ impl Render for Shell {
             .id("shell")
             .key_context(SHELL_CONTEXT)
             .track_focus(&self.focus)
+            .capture_key_up({
+                let enter_down = Rc::clone(&self.enter_down);
+                move |_, _, _| enter_down.set(false)
+            })
             .capture_any_mouse_down({
                 let stand_in = Rc::clone(&self.stand_in);
                 let shell = self.focus.clone();
