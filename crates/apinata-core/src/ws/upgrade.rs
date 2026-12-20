@@ -46,12 +46,12 @@ impl Executor {
         let response = self
             .send_as(req, &CancelHandle::new(), &tag)
             .await
-            .map_err(ws_named)?;
+            .map_err(|e| ws_named(e, &ErrorUrls::of(req)))?;
         // The hop loop fills the slot only on an accepted 101; any other end names its refusal.
         match raw.take() {
             Some(opened) => Ok((response, opened)),
             None => {
-                let shown = ErrorUrls::of(req).show(req.url());
+                let shown = ErrorUrls::of(req).show_masked(req.url());
                 let message = match response.stream_end() {
                     Some(StreamEnd::Error(why)) => why.clone(),
                     _ => format!(
@@ -67,8 +67,9 @@ impl Executor {
 }
 
 /// A failure to connect names the hop as the person wrote it, `ws` or `wss`, rather than the
-/// `http` URL the handshake runs over. The hop URL is already redacted, so only the scheme moves.
-fn ws_named(mut e: ExecError) -> ExecError {
+/// `http` URL the handshake runs over. No result row masks a session's error, so the secrets
+/// the hop URL still holds whole are masked here.
+fn ws_named(mut e: ExecError, urls: &ErrorUrls) -> ExecError {
     if let ExecError::Connect { url, .. }
     | ExecError::Timeout { url, .. }
     | ExecError::Transport { url, .. }
@@ -78,9 +79,9 @@ fn ws_named(mut e: ExecError) -> ExecError {
         let ws = match url.split_once(':') {
             Some(("http", rest)) => format!("ws:{rest}"),
             Some(("https", rest)) => format!("wss:{rest}"),
-            _ => return e,
+            _ => url.clone(),
         };
-        *url = ws;
+        *url = urls.show_masked(&ws);
     }
     e
 }

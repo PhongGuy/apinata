@@ -41,7 +41,7 @@ pub(crate) fn ws_url(urls: &ErrorUrls, url: &Url) -> String {
         "https" => format!("wss{}", &text[5..]),
         _ => text.to_owned(),
     };
-    urls.show(&ws)
+    urls.show_masked(&ws)
 }
 
 /// RFC 6455's Sec-WebSocket-Accept for `key`: base64(SHA-1(key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11)).

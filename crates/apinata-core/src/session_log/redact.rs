@@ -82,6 +82,14 @@ impl Drop for Restore {
     }
 }
 
+// Which forms [`Redactor::cut`] redacts besides the parts it cuts.
+#[derive(Clone, Copy)]
+enum Forms {
+    All,
+    OutsideHost,
+    Split,
+}
+
 impl Redactor {
     /// The forms of every non-empty value, from `wire_forms` with its length floors.
     pub(crate) fn new<S: AsRef<str>>(values: &[S]) -> Redactor {
@@ -212,37 +220,45 @@ impl Redactor {
     /// located in the URL as written, so no cut splits a secret holding `&` or `=` into pieces
     /// no form matches, and no masked delimiter keeps a part from being cut.
     pub(crate) fn cut_url(&self, url: &str) -> String {
-        self.cut(url, false)
+        self.cut(url, Forms::All)
     }
 
     /// [`Redactor::cut_url`] that leaves the host and port as written, for an error whose
     /// reader names the server from its URL before masking the text it shows.
     pub(crate) fn cut_url_keeping_host(&self, url: &str) -> String {
-        self.cut(url, true)
+        self.cut(url, Forms::OutsideHost)
     }
 
-    fn cut(&self, url: &str, keep_host: bool) -> String {
+    /// [`Redactor::cut_url`] that redacts only the forms a cut would split, for a text that is
+    /// redacted again where it is shown: whatever stays is whole, so that mask still finds it.
+    pub(crate) fn cut_url_unsplit(&self, url: &str) -> String {
+        self.cut(url, Forms::Split)
+    }
+
+    fn cut(&self, url: &str, forms: Forms) -> String {
         let cuts = crate::resolve::url_cuts(url);
-        let mut spans: Vec<(usize, usize, bool)> = (cuts.into_iter())
-            .map(|cut| (cut.start, cut.end, false))
-            .collect();
-        let host = crate::encode_url::authority_span(url)
-            .filter(|_| keep_host)
-            .map(|span| match url[span.clone()].rfind('@') {
+        let host =
+            crate::encode_url::authority_span(url).map(|span| match url[span.clone()].rfind('@') {
                 Some(at) => span.start + at + 1..span.end,
                 None => span,
             });
+        let wanted = |start: usize, end: usize| match forms {
+            Forms::All => true,
+            Forms::OutsideHost => {
+                !(host.as_ref()).is_some_and(|h| h.start <= start && end <= h.end)
+            }
+            Forms::Split => cuts.iter().any(|cut| start < cut.end && cut.start < end),
+        };
+        let mut spans = Vec::new();
         if !self.forms.is_empty() {
-            let inside = |start: usize, end: usize| {
-                (host.as_ref()).is_some_and(|h| h.start <= start && end <= h.end)
-            };
-            let forms = self.spans(url).into_iter();
+            let found = self.spans(url).into_iter();
             spans.extend(
-                forms
-                    .filter(|(start, end)| !inside(*start, *end))
+                found
+                    .filter(|(start, end)| wanted(*start, *end))
                     .map(|(start, end)| (start, end, true)),
             );
         }
+        spans.extend(cuts.iter().map(|cut| (cut.start, cut.end, false)));
         self.replaced(url, spans)
     }
 
