@@ -1,7 +1,7 @@
 //! `bru.runRequest`: an async host function that runs another request of the collection one
 //! nesting level deeper, wrapped by `run_request.js`.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -47,6 +47,10 @@ async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Val
     match run_nested(state, path, deadline).await {
         Ok(result) => {
             note_read(state, result.script_sensitive_values().iter().cloned());
+            // The row keeps what the request held; the script is handed none of it.
+            let mut hidden = state.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+            hidden.absorb(&result.path.to_string(), &result.warnings);
+            drop(hidden);
             if let Some(RunError::Exec(e)) = &result.error {
                 record_refusal(state, e);
             }

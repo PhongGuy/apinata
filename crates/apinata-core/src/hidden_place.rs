@@ -1,13 +1,17 @@
 //! Finds a hidden character in a place of a resolved request and names the variable it came from.
 //! Every place of a send reports through one [`HiddenScan`], which lists a bounded number.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 
 use crate::hidden_char::{display_safe, is_direction_control, standalone_hidden};
 use crate::interpolate::{Vars, literal_text, lookup, placeholders};
 use crate::js;
 use crate::resolve::Warning;
+use crate::secret_names::wide_searched;
+use crate::session_log::Redactor;
 
 /// Where in a resolved request a hidden character sits. A header or a form field is named as
 /// the request file spells it, or not at all (`None`) when its name holds a secret.
@@ -30,24 +34,63 @@ pub enum HiddenPlace {
     Body,
     /// An auth input, named by its field from a fixed list and never by what it holds.
     Auth(&'static str),
+    /// A place of a request a script sent itself, which has no file to name a variable from.
+    ScriptSend(Box<HiddenPlace>),
+    /// A place of a request a script ran from the collection, named by its path in it or
+    /// not at all (`None`) when the path holds a secret.
+    RanRequest {
+        /// The request's path in the collection.
+        path: Option<String>,
+        /// Where in that request the character sits.
+        inner: Box<HiddenPlace>,
+    },
 }
 
 impl HiddenPlace {
-    /// Drops a header or field label that holds any of `secrets`, so the place is named
-    /// without it.
-    pub(crate) fn mask(&mut self, secrets: &[String]) {
-        let label = match self {
+    /// The label this place is named by, and the place it wraps.
+    fn parts_mut(&mut self) -> (Option<&mut Option<String>>, Option<&mut HiddenPlace>) {
+        match self {
             HiddenPlace::HeaderName(label)
             | HiddenPlace::HeaderValue(label)
             | HiddenPlace::FieldName(label)
             | HiddenPlace::FieldValue(label)
-            | HiddenPlace::FieldFile(label) => label,
-            HiddenPlace::Url | HiddenPlace::Body | HiddenPlace::Auth(_) => return,
-        };
-        let leaks =
-            |label: &String| (secrets.iter()).any(|s| !s.is_empty() && label.contains(s.as_str()));
-        if label.as_ref().is_some_and(leaks) {
+            | HiddenPlace::FieldFile(label) => (Some(label), None),
+            HiddenPlace::Url | HiddenPlace::Body | HiddenPlace::Auth(_) => (None, None),
+            HiddenPlace::ScriptSend(inner) => (None, Some(inner)),
+            HiddenPlace::RanRequest { path, inner } => (Some(path), Some(inner)),
+        }
+    }
+
+    /// Drops every label and path that `mask` finds a secret in, so the place is named
+    /// without it. A label as long as a finding keeps one may have been cut.
+    #[cfg(test)]
+    pub(crate) fn mask(&mut self, mask: &LabelMask) {
+        self.mask_kept(mask, MAX_LABEL_CHARS);
+    }
+
+    /// As [`Self::mask`], for labels that are whole up to `whole` characters.
+    fn mask_kept(&mut self, mask: &LabelMask, whole: usize) {
+        let (label, inner) = self.parts_mut();
+        if let Some(label) = label
+            && label
+                .as_deref()
+                .is_some_and(|label| mask.leaks(label, whole))
+        {
             *label = None;
+        }
+        if let Some(inner) = inner {
+            inner.mask_kept(mask, whole);
+        }
+    }
+
+    /// Cuts every label and path to `chars` characters and one more.
+    fn clip(&mut self, chars: usize) {
+        let (label, inner) = self.parts_mut();
+        if let Some(Some(label)) = label {
+            clip(label, chars);
+        }
+        if let Some(inner) = inner {
+            inner.clip(chars);
         }
     }
 }
@@ -58,6 +101,30 @@ impl fmt::Display for HiddenPlace {
             HiddenPlace::Url => return f.write_str("the URL"),
             HiddenPlace::Body => return f.write_str("the body"),
             HiddenPlace::Auth(field) => return write!(f, "the {field}"),
+            HiddenPlace::ScriptSend(inner) => {
+                return write!(f, "{inner} of a request a script sent");
+            }
+            HiddenPlace::RanRequest { path, inner } => {
+                return match (path, inner.as_ref()) {
+                    (Some(path), HiddenPlace::ScriptSend(sent)) => {
+                        let path = Shown(path);
+                        write!(
+                            f,
+                            "{sent} of a request the scripts of request \"{path}\" sent"
+                        )
+                    }
+                    (Some(path), inner) => {
+                        write!(
+                            f,
+                            "{inner} of request \"{}\" that a script ran",
+                            Shown(path)
+                        )
+                    }
+                    // With no request to name, a send of its scripts reads as any script's.
+                    (None, HiddenPlace::ScriptSend(_)) => write!(f, "{inner}"),
+                    (None, inner) => write!(f, "{inner} of a request a script ran"),
+                };
+            }
             HiddenPlace::HeaderName(label) => ("name", "header", label),
             HiddenPlace::HeaderValue(label) => ("value", "header", label),
             HiddenPlace::FieldName(label) => ("name", "form field", label),
@@ -74,22 +141,85 @@ impl fmt::Display for HiddenPlace {
 /// The most characters of a label a warning shows; a longer one ends in an ellipsis.
 const MAX_LABEL_CHARS: usize = 64;
 
-/// A label as a warning prints it: made visible, then cut by char so a long name cannot
-/// bury the line.
+/// The most characters of a name a sink keeps to judge it by once the row's values are known.
+const MAX_KEPT_CHARS: usize = 256;
+
+/// Cuts `label` to one character more than `chars`, which still tells that there was more.
+fn clip(label: &mut String, chars: usize) {
+    if let Some((end, _)) = label.char_indices().nth(chars + 1) {
+        label.truncate(end);
+        label.shrink_to_fit();
+    }
+}
+
+/// A name as a warning quotes it, on one line: hidden characters made visible, a control
+/// drawn as U+FFFD and a quote or backslash escaped. A long name is cut between characters,
+/// never inside an escape, and ends in an ellipsis.
 struct Shown<'a>(&'a str);
 
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let safe = display_safe(self.0);
-        match safe.char_indices().nth(MAX_LABEL_CHARS) {
-            None => f.write_str(&safe),
-            Some(_) => {
-                let cut = safe.char_indices().nth(MAX_LABEL_CHARS - 1);
-                let end = cut.map_or(safe.len(), |(at, _)| at);
-                write!(f, "{}\u{2026}", &safe[..end])
+        let width = |c: char| if matches!(c, '"' | '\\') { 2 } else { 1 };
+        let whole: usize = safe.chars().map(width).sum();
+        let room = match whole > MAX_LABEL_CHARS {
+            true => MAX_LABEL_CHARS - 1,
+            false => MAX_LABEL_CHARS,
+        };
+        let mut used = 0;
+        for c in safe.chars() {
+            used += width(c);
+            if used > room {
+                break;
+            }
+            match c {
+                '"' | '\\' => {
+                    f.write_char('\\')?;
+                    f.write_char(c)?;
+                }
+                c if c.is_control() => f.write_char('\u{fffd}')?,
+                c => f.write_char(c)?,
             }
         }
+        match whole > MAX_LABEL_CHARS {
+            true => f.write_char('\u{2026}'),
+            false => Ok(()),
+        }
     }
+}
+
+/// Decides whether a name spells a secret, raw or in a form a redactor knows it by
+/// (percent-encoded, base64, hex). The forms are built when a name is first judged, so a
+/// send with nothing to name pays nothing.
+pub(crate) struct LabelMask<'a> {
+    values: &'a [String],
+    redactor: OnceCell<Redactor>,
+}
+
+impl<'a> LabelMask<'a> {
+    pub(crate) fn new(values: &'a [String]) -> Self {
+        LabelMask {
+            values,
+            redactor: OnceCell::new(),
+        }
+    }
+
+    /// Whether `label` holds one of the values. A label longer than `whole` characters was
+    /// cut, so what it held cannot be told: it leaks whenever there is a value to hold.
+    fn leaks(&self, label: &str, whole: usize) -> bool {
+        if label.is_empty() || self.values.iter().all(String::is_empty) {
+            return false;
+        }
+        let redactor = self.redactor.get_or_init(|| Redactor::new(self.values));
+        redactor.holds(label.as_bytes()) || label.chars().count() > whole
+    }
+}
+
+/// The values a row's scripts read, then those of `hides`, what the row hides besides, that
+/// can stand for a secret inside a name; a short ASCII one is in too many names.
+pub(crate) fn label_secrets(read: &[String], hides: &[String]) -> Vec<String> {
+    let long = hides.iter().filter(|v| wide_searched(v));
+    read.iter().chain(long).cloned().collect()
 }
 
 /// The most variables followed while looking for the one that holds a character.
@@ -110,13 +240,25 @@ pub struct HiddenFinding {
 }
 
 impl HiddenFinding {
-    /// Drops the place's label and the variable name when either spells one of `secrets`,
-    /// which a script can do by naming a header or a variable after a value it read.
-    pub(crate) fn mask(&mut self, secrets: &[String]) {
-        self.place.mask(secrets);
-        let leaks = |name: &String| secrets.iter().any(|s| !s.is_empty() && name.contains(s));
-        if self.variable.as_ref().is_some_and(leaks) {
+    /// Drops the place's labels and the variable name where `mask` finds a secret, which a
+    /// script can put there by naming a header or a variable after a value it read.
+    pub(crate) fn mask(&mut self, mask: &LabelMask) {
+        self.mask_kept(mask, MAX_LABEL_CHARS);
+    }
+
+    /// As [`Self::mask`], for names that are whole up to `whole` characters.
+    fn mask_kept(&mut self, mask: &LabelMask, whole: usize) {
+        self.place.mask_kept(mask, whole);
+        if (self.variable.as_deref()).is_some_and(|name| mask.leaks(name, whole)) {
             self.variable = None;
+        }
+    }
+
+    /// Cuts the names the finding holds to `chars` characters and one more.
+    fn clip(&mut self, chars: usize) {
+        self.place.clip(chars);
+        if let Some(name) = &mut self.variable {
+            clip(name, chars);
         }
     }
 }
@@ -129,7 +271,7 @@ impl fmt::Display for HiddenFinding {
         }
         write!(f, " in {}", self.place)?;
         match &self.variable {
-            Some(name) => write!(f, ", from variable \"{}\"", display_safe(name)),
+            Some(name) => write!(f, ", from variable \"{}\"", Shown(name)),
             None => Ok(()),
         }
     }
@@ -185,11 +327,13 @@ impl<'a> HiddenScan<'a> {
     /// The warnings of the send, in the order checked: each finding masked against `secrets`,
     /// repeats dropped, the first [`MAX_HIDDEN_PLACES`] listed and the rest counted.
     pub(crate) fn finish(self, secrets: &[String]) -> Vec<Warning> {
+        let mask = LabelMask::new(secrets);
         let mut seen = HashSet::new();
         let mut listed = Vec::new();
         let mut omitted = 0;
         for mut finding in self.found {
-            finding.mask(secrets);
+            finding.mask_kept(&mask, usize::MAX);
+            finding.clip(MAX_LABEL_CHARS);
             if seen.contains(&finding) {
                 continue;
             }
@@ -206,6 +350,217 @@ impl<'a> HiddenScan<'a> {
         }
         listed
     }
+}
+
+/// A part of a request a script sent, with the header's name where it is one.
+#[derive(Clone, Copy, Hash)]
+pub(crate) enum SentPart<'a> {
+    Url,
+    Body,
+    HeaderName(&'a str),
+    HeaderValue(&'a str),
+}
+
+/// A hidden character in a part of a request a script sent. It borrows the script's text,
+/// so finding one allocates nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct SentHit<'a> {
+    part: SentPart<'a>,
+    code_point: char,
+    more: usize,
+}
+
+impl<'a> SentHit<'a> {
+    /// The hit in `text`, the text of `part`. A body is free text, checked for direction
+    /// controls only.
+    pub(crate) fn of(part: SentPart<'a>, text: &str) -> Option<Self> {
+        let class = match part {
+            SentPart::Body => HiddenClass::Direction,
+            _ => HiddenClass::All,
+        };
+        let (code_point, more) = first_hidden(text, class)?;
+        Some(SentHit {
+            part,
+            code_point,
+            more,
+        })
+    }
+
+    /// What a sink keeps of the hit: masked by `mask` on the whole name, which is then cut
+    /// to what the sink judges again. Such text is built at run time, so no variable is named.
+    fn kept(&self, mask: &LabelMask) -> Kept {
+        let place = match self.part {
+            SentPart::Url => HiddenPlace::Url,
+            SentPart::Body => HiddenPlace::Body,
+            SentPart::HeaderName(name) => HiddenPlace::HeaderName(Some(name.to_owned())),
+            SentPart::HeaderValue(name) => HiddenPlace::HeaderValue(Some(name.to_owned())),
+        };
+        let mut finding = HiddenFinding {
+            place: HiddenPlace::ScriptSend(Box::new(place)),
+            code_point: self.code_point,
+            more: self.more,
+            variable: None,
+        };
+        finding.mask_kept(mask, usize::MAX);
+        finding.clip(MAX_KEPT_CHARS);
+        Kept {
+            finding,
+            whole: MAX_KEPT_CHARS,
+        }
+    }
+}
+
+/// The most places a sink tells apart. Past it a place met again is counted again, which
+/// only raises the count of the closing warning.
+pub(crate) const MAX_SINK_KEYS: usize = 4096;
+
+/// A finding a sink lists, with the length up to which its names are whole. A name of a
+/// script's own send is kept longer than a warning shows, to be judged when the row ends.
+#[derive(Debug, Clone, PartialEq)]
+struct Kept {
+    finding: HiddenFinding,
+    whole: usize,
+}
+
+impl Kept {
+    /// The finding as a row shows it: masked by `mask`, then cut to a warning's length.
+    fn shown(&self, mask: &LabelMask) -> HiddenFinding {
+        let mut finding = self.finding.clone();
+        finding.mask_kept(mask, self.whole);
+        finding.clip(MAX_LABEL_CHARS);
+        finding
+    }
+}
+
+/// What the scripts of one row found in the requests they sent and ran: the first
+/// [`MAX_HIDDEN_PLACES`] findings, a count of the others, and a bounded set of hashes that
+/// keeps a repeat from counting. Its size does not grow with what a script does.
+#[derive(Default)]
+pub(crate) struct HiddenSink {
+    listed: Vec<Kept>,
+    seen: HashSet<u64>,
+    omitted: usize,
+}
+
+impl HiddenSink {
+    /// Takes the place `key` stands for as `places` places, unless it is known already. The
+    /// finding is only built while the list has room for it.
+    fn note(&mut self, key: u64, places: usize, build: impl FnOnce() -> Option<Kept>) {
+        if self.seen.contains(&key) {
+            return;
+        }
+        if self.seen.len() < MAX_SINK_KEYS {
+            self.seen.insert(key);
+        }
+        let listed = (self.listed.len() < MAX_HIDDEN_PLACES)
+            .then(build)
+            .flatten();
+        match listed {
+            // Two names can mask to one finding, which takes one place of the list.
+            Some(kept) if self.listed.contains(&kept) => {}
+            Some(kept) => self.listed.push(kept),
+            None => self.omitted = self.omitted.saturating_add(places),
+        }
+    }
+
+    /// Takes a hit in a request a script sent.
+    pub(crate) fn note_sent(&mut self, hit: SentHit<'_>, mask: &LabelMask) {
+        let key = hash_of(&("sent", hit.part, hit.code_point, hit.more));
+        self.note(key, 1, || Some(hit.kept(mask)));
+    }
+
+    /// Takes the hidden-character warnings of the row of the request at `path`, which a
+    /// script ran. A finding from a request run deeper keeps that request's name. What the
+    /// row counted without listing is counted once for each count `path` gives.
+    pub(crate) fn absorb(&mut self, path: &str, warnings: &[Warning]) {
+        for warning in warnings {
+            match warning {
+                Warning::HiddenCharacter(finding) => {
+                    let deeper = matches!(finding.place, HiddenPlace::RanRequest { .. });
+                    let key = match deeper {
+                        true => hash_of(&("ran", finding)),
+                        false => hash_of(&("ran", path, finding)),
+                    };
+                    self.note(key, 1, || {
+                        let mut finding = finding.as_ref().clone();
+                        if !deeper {
+                            finding.place = HiddenPlace::RanRequest {
+                                path: Some(path.to_owned()),
+                                inner: Box::new(finding.place),
+                            };
+                        }
+                        finding.clip(MAX_LABEL_CHARS);
+                        Some(Kept {
+                            finding,
+                            whole: MAX_LABEL_CHARS,
+                        })
+                    });
+                }
+                Warning::HiddenCharactersOmitted(count) => {
+                    self.note(hash_of(&("unlisted", path, count)), *count, || None);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Takes on what `earlier` holds, for a row whose phases ran on two hosts. The findings
+    /// are masked by `mask`, made of what the earlier host's scripts read, which the later
+    /// host never learns.
+    pub(crate) fn adopt(&mut self, earlier: &HiddenSink, mask: &LabelMask) {
+        for kept in &earlier.listed {
+            let mut kept = kept.clone();
+            kept.finding.mask_kept(mask, kept.whole);
+            match self.listed.len() < MAX_HIDDEN_PLACES {
+                true => self.listed.push(kept),
+                false => self.omitted = self.omitted.saturating_add(1),
+            }
+        }
+        let room = MAX_SINK_KEYS.saturating_sub(self.seen.len());
+        self.seen.extend(earlier.seen.iter().take(room));
+        self.omitted = self.omitted.saturating_add(earlier.omitted);
+    }
+
+    /// Adds what the sink holds to `warnings`, the row's own: each finding masked by `mask`,
+    /// repeats dropped, the row kept to [`MAX_HIDDEN_PLACES`] with its own places first, and
+    /// everything unlisted counted in the row's one closing warning.
+    pub(crate) fn report(&self, warnings: &mut Vec<Warning>, mask: &LabelMask) {
+        let mut seen: HashSet<HiddenFinding> = (warnings.iter())
+            .filter_map(|warning| match warning {
+                Warning::HiddenCharacter(finding) => Some(finding.as_ref().clone()),
+                _ => None,
+            })
+            .collect();
+        let mut omitted = self.omitted;
+        for kept in &self.listed {
+            let finding = kept.shown(mask);
+            if seen.contains(&finding) {
+                continue;
+            }
+            if seen.len() < MAX_HIDDEN_PLACES {
+                warnings.push(Warning::HiddenCharacter(Box::new(finding.clone())));
+            } else {
+                omitted = omitted.saturating_add(1);
+            }
+            seen.insert(finding);
+        }
+        if omitted == 0 {
+            return;
+        }
+        let counted = warnings.iter_mut().find_map(|warning| match warning {
+            Warning::HiddenCharactersOmitted(count) => Some(count),
+            _ => None,
+        });
+        match counted {
+            Some(count) => *count = count.saturating_add(omitted),
+            None => warnings.push(Warning::HiddenCharactersOmitted(omitted)),
+        }
+    }
+}
+
+/// A 64-bit hash of `value`, the same for equal values throughout the process.
+fn hash_of(value: &impl Hash) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
 }
 
 /// The hidden characters of `text` that stand alone, in order.
@@ -304,8 +659,13 @@ fn variable_behind(c: char, written: &str, vars: &Vars) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HiddenClass, HiddenPlace, HiddenScan, source_variable};
+    use super::{
+        HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, HiddenSink, LabelMask,
+        MAX_HIDDEN_PLACES, MAX_KEPT_CHARS, MAX_LABEL_CHARS, MAX_SINK_KEYS, SentHit, SentPart,
+        label_secrets, source_variable,
+    };
     use crate::interpolate::Vars;
+    use crate::resolve::Warning;
     use serde_json::json;
     use std::cell::Cell;
 
@@ -435,7 +795,7 @@ mod tests {
             HiddenPlace::FieldFile,
         ] {
             let mut place = make(Some("x-TOPSECRET9".to_owned()));
-            place.mask(&secrets);
+            place.mask(&LabelMask::new(&secrets));
             assert_eq!(place, make(None));
             assert!(
                 place
@@ -443,11 +803,11 @@ mod tests {
                     .ends_with("of a form field whose name holds a secret")
             );
             let mut place = make(Some("plain".to_owned()));
-            place.mask(&secrets);
+            place.mask(&LabelMask::new(&secrets));
             assert_eq!(place, make(Some("plain".to_owned())));
         }
         let mut place = HiddenPlace::Auth("password of basic auth");
-        place.mask(&secrets);
+        place.mask(&LabelMask::new(&secrets));
         assert_eq!(place.to_string(), "the password of basic auth");
         assert_eq!(HiddenPlace::Body.to_string(), "the body");
     }
@@ -467,6 +827,547 @@ mod tests {
         assert_eq!(
             source_variable('\u{200b}', &written, &vars).as_deref(),
             Some("id")
+        );
+    }
+
+    const MARKED: &str = "v\u{200b}";
+
+    /// A zero-width space in the value of script-sent header `name`.
+    fn sent_header(name: &str) -> SentHit<'_> {
+        SentHit::of(SentPart::HeaderValue(name), MARKED).expect("found")
+    }
+
+    fn ran(path: Option<&str>, inner: HiddenPlace) -> HiddenPlace {
+        HiddenPlace::RanRequest {
+            path: path.map(str::to_owned),
+            inner: Box::new(inner),
+        }
+    }
+
+    fn shown(warnings: &[Warning]) -> Vec<String> {
+        warnings.iter().map(ToString::to_string).collect()
+    }
+
+    fn reported(sink: &HiddenSink, secrets: &[String]) -> Vec<Warning> {
+        let mut warnings = Vec::new();
+        sink.report(&mut warnings, &LabelMask::new(secrets));
+        warnings
+    }
+
+    #[test]
+    fn a_script_send_checks_a_body_for_direction_controls_only() {
+        assert!(SentHit::of(SentPart::Body, "a\u{200b}b").is_none());
+        assert!(SentHit::of(SentPart::Url, "a\u{200b}b").is_some());
+        let hit = SentHit::of(SentPart::Body, "a\u{202e}b\u{2066}").expect("found");
+        let found = hit.kept(&LabelMask::new(&[])).shown(&LabelMask::new(&[]));
+        assert_eq!((found.code_point, found.more), ('\u{202e}', 1));
+        assert_eq!(found.variable, None);
+        assert_eq!(
+            found.to_string(),
+            "hidden character U+202E and 1 more in the body of a request a script sent"
+        );
+    }
+
+    #[test]
+    fn a_ran_request_is_named_by_its_path_or_not_at_all() {
+        let sent = HiddenPlace::ScriptSend(Box::new(HiddenPlace::Url));
+        for (place, text) in [
+            (
+                ran(Some("users/get.yml"), HiddenPlace::Url),
+                "the URL of request \"users/get.yml\" that a script ran",
+            ),
+            (
+                ran(Some("users/get.yml"), sent.clone()),
+                "the URL of a request the scripts of request \"users/get.yml\" sent",
+            ),
+            (
+                ran(None, HiddenPlace::Url),
+                "the URL of a request a script ran",
+            ),
+            (ran(None, sent), "the URL of a request a script sent"),
+        ] {
+            assert_eq!(place.to_string(), text);
+        }
+        let long = ran(Some(&"p".repeat(100)), HiddenPlace::Body);
+        let cut = format!("{}\u{2026}", "p".repeat(63));
+        assert_eq!(
+            long.to_string(),
+            format!("the body of request \"{cut}\" that a script ran")
+        );
+    }
+
+    #[test]
+    fn masking_reaches_the_path_and_the_label_inside_a_wrapper() {
+        let secrets = ["TOPSECRET".to_owned()];
+        let mask = LabelMask::new(&secrets);
+        let label = || Some("X-TOPSECRET".to_owned());
+        let mut place = ran(
+            Some("a/TOPSECRET.yml"),
+            HiddenPlace::ScriptSend(Box::new(HiddenPlace::HeaderName(label()))),
+        );
+        place.mask(&mask);
+        let bare = HiddenPlace::ScriptSend(Box::new(HiddenPlace::HeaderName(None)));
+        assert_eq!(place, ran(None, bare));
+        assert!(!format!("{place} {place:?}").contains("TOPSECRET"));
+        let mut kept = ran(Some("a/b.yml"), HiddenPlace::FieldValue(label()));
+        kept.mask(&mask);
+        assert_eq!(kept, ran(Some("a/b.yml"), HiddenPlace::FieldValue(None)));
+    }
+
+    // The forms a script can give a secret: percent-encoded, base64 and hex, in any place.
+    #[test]
+    fn an_encoded_secret_is_found_in_every_kind_of_name() {
+        let secrets = ["p@ss w0rd".to_owned()];
+        let mask = LabelMask::new(&secrets);
+        for form in [
+            "p@ss w0rd",
+            "p%40ss%20w0rd",
+            "p%40ss+w0rd",
+            "cEBzcyB3MHJk",
+            "704073732077307264",
+            "704073732077307264".to_uppercase().as_str(),
+        ] {
+            let label = || Some(format!("X-{form}"));
+            let places: [fn(Option<String>) -> HiddenPlace; 5] = [
+                HiddenPlace::HeaderName,
+                HiddenPlace::HeaderValue,
+                HiddenPlace::FieldName,
+                HiddenPlace::FieldValue,
+                HiddenPlace::FieldFile,
+            ];
+            for make in places {
+                let mut finding = HiddenFinding {
+                    place: ran(label().as_deref(), make(label())),
+                    code_point: '\u{200b}',
+                    more: 0,
+                    variable: label(),
+                };
+                finding.mask(&mask);
+                assert_eq!(finding.place, ran(None, make(None)), "{form}");
+                assert_eq!(finding.variable, None, "{form}");
+            }
+        }
+        let mut plain = HiddenPlace::HeaderName(Some("X-Password".to_owned()));
+        plain.mask(&mask);
+        assert_eq!(
+            plain,
+            HiddenPlace::HeaderName(Some("X-Password".to_owned()))
+        );
+    }
+
+    // A value the row only hides must be long enough to stand for a secret in a name.
+    #[test]
+    fn a_short_hidden_value_does_not_unname_a_label() {
+        let read = ["7".to_owned()];
+        let hides = [
+            "1".to_owned(),
+            "v1".to_owned(),
+            "abc".to_owned(),
+            "abcd".to_owned(),
+        ];
+        let secrets = label_secrets(&read, &hides);
+        assert_eq!(secrets, ["7", "abcd"]);
+        let mask = LabelMask::new(&secrets);
+        for (name, masked) in [
+            ("X-Api-V1", false),
+            ("X-abc", false),
+            ("X-abcd", true),
+            ("X-7", true),
+        ] {
+            let mut place = HiddenPlace::HeaderName(Some(name.to_owned()));
+            place.mask(&mask);
+            assert_eq!(place == HiddenPlace::HeaderName(None), masked, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_finding_keeps_a_long_name_cut() {
+        let name = format!("X-{}TAIL", "n".repeat(300));
+        let finding = sent_header(&name)
+            .kept(&LabelMask::new(&[]))
+            .shown(&LabelMask::new(&[]));
+        let HiddenPlace::ScriptSend(inner) = &finding.place else {
+            panic!("{finding:?}");
+        };
+        let HiddenPlace::HeaderValue(Some(label)) = inner.as_ref() else {
+            panic!("{finding:?}");
+        };
+        assert_eq!(label.chars().count(), MAX_LABEL_CHARS + 1);
+        assert!(!format!("{finding:?}").contains("TAIL"));
+        // The request's own places are kept cut as well, the variable's name included.
+        let held = format!("V{}TAIL", "n".repeat(300));
+        let mut vars = Vars::default();
+        vars.insert(held.clone(), json!(MARKED));
+        let mut scan = HiddenScan::new(&vars);
+        let place = || HiddenPlace::FieldValue(Some(name.clone()));
+        let written = format!("{{{{{held}}}}}");
+        scan.check(place, MARKED, &[&written], HiddenClass::All);
+        let warnings = scan.finish(&[]);
+        assert!(
+            shown(&warnings)[0].contains("from variable"),
+            "{warnings:?}"
+        );
+        assert!(!format!("{warnings:?}").contains("TAIL"));
+    }
+
+    // Kept cut, a name can end inside a secret, of which it would show the start.
+    #[test]
+    fn a_name_cut_inside_a_secret_is_not_named() {
+        let secrets = ["TOPSECRET-VALUE".to_owned()];
+        let name = format!("{}TOPSECRET-VALUE", "n".repeat(MAX_LABEL_CHARS - 5));
+        let mut finding = sent_header(&name)
+            .kept(&LabelMask::new(&[]))
+            .shown(&LabelMask::new(&[]));
+        assert!(format!("{finding:?}").contains("TOPSEC"));
+        finding.mask(&LabelMask::new(&secrets));
+        assert!(
+            !format!("{finding:?} {finding}").contains("TOPS"),
+            "{finding:?}"
+        );
+    }
+
+    // The same holds for the spellings a script can give the value before the cut.
+    #[test]
+    fn a_name_cut_inside_an_encoded_secret_is_not_named() {
+        let secret = "TOPSECRET-VALUE-0123456789-abcdefghij-KLMN";
+        let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+        let escaped: String = secret.bytes().map(|b| format!("%{b:02X}")).collect();
+        let spaced: String = secret.chars().flat_map(|c| [c, '\u{200b}']).collect();
+        let secrets = [secret.to_owned()];
+        for spelled in [hex.clone(), hex.to_uppercase(), escaped, spaced] {
+            let name = format!("X{spelled}");
+            let mut finding = sent_header(&name)
+                .kept(&LabelMask::new(&[]))
+                .shown(&LabelMask::new(&[]));
+            finding.mask(&LabelMask::new(&secrets));
+            let HiddenPlace::ScriptSend(inner) = &finding.place else {
+                panic!("{finding:?}");
+            };
+            assert_eq!(**inner, HiddenPlace::HeaderValue(None), "{spelled}");
+        }
+    }
+
+    // No start of a value shows at a cut, however short, in any spelling, and whenever the
+    // value is learnt; the finding the sink holds never grows past the cut.
+    #[test]
+    fn a_name_cut_one_character_into_a_secret_is_not_named() {
+        let secret = "k@y w0rd";
+        let secrets = [secret.to_owned()];
+        let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+        for spelled in [secret, "k%40y%20w0rd", "a0B5IHcwcmQ=", hex.as_str()] {
+            for lead in [62, 63, 64] {
+                let name = format!("{}{spelled}", "n".repeat(lead));
+                let mut sink = HiddenSink::default();
+                sink.note_sent(sent_header(&name), &LabelMask::new(&[]));
+                let kept = format!("{:?}", sink.listed);
+                assert!(kept.len() < 4 * MAX_LABEL_CHARS, "{kept}");
+                let lines = shown(&reported(&sink, &secrets));
+                assert!(
+                    lines[0].contains("whose name holds a secret"),
+                    "{spelled} {lead}: {lines:?}"
+                );
+            }
+        }
+        let mut sink = HiddenSink::default();
+        sink.note_sent(sent_header(&"m".repeat(70)), &LabelMask::new(&[]));
+        let cut = format!("\"{}\u{2026}\"", "m".repeat(63));
+        assert!(shown(&reported(&sink, &secrets))[0].contains(&cut));
+    }
+
+    /// The one line a row shows for a script-sent header `name`, its values learnt afterwards.
+    fn line_of(name: &str, values: &[String]) -> String {
+        let mut sink = HiddenSink::default();
+        sink.note_sent(sent_header(name), &LabelMask::new(&[]));
+        let kept = format!("{:?}", sink.listed);
+        assert!(kept.len() < 600, "{}", kept.len());
+        let warnings = reported(&sink, values);
+        assert!(format!("{warnings:?}").len() < 250, "{warnings:?}");
+        shown(&warnings).remove(0)
+    }
+
+    // A name is judged whole when the value is learnt, so any spelling found uncut is found.
+    #[test]
+    fn a_long_name_is_judged_whole_against_a_value_learnt_later() {
+        let secrets = ["k@y w0rd".to_owned()];
+        for name in [
+            format!("{}%6B@y w0rd", "n".repeat(57)),
+            format!("{}%6b%40y%20w0rd", "n".repeat(57)),
+            format!("{}6b 40 79 20 77 30 72 64", "n".repeat(50)),
+            format!("{}6b4079207730726{}", "n".repeat(50), "4"),
+        ] {
+            let line = line_of(&name, &secrets);
+            assert!(line.contains("whose name holds a secret"), "{name}: {line}");
+        }
+        let cut = format!("\"{}\u{2026}\"", "m".repeat(63));
+        assert!(line_of(&"m".repeat(70), &secrets).contains(&cut));
+        // An empty value is no secret, and says nothing about a cut name.
+        assert!(line_of(&"m".repeat(70), &[String::new()]).contains(&cut));
+    }
+
+    // Past what the sink keeps of a name, it cannot be judged: it is named only when the
+    // row has nothing to hide.
+    #[test]
+    fn a_name_longer_than_the_sink_keeps_is_named_only_with_nothing_to_hide() {
+        let name = format!("{}k@y", "n".repeat(300));
+        let cut = format!("\"{}\u{2026}\"", "n".repeat(63));
+        assert!(line_of(&name, &[]).contains(&cut));
+        let line = line_of(&name, &["other-value".to_owned()]);
+        assert!(line.contains("whose name holds a secret"), "{line}");
+    }
+
+    // A name that reaches a sink cut, or passes from one host's sink to the next, is judged
+    // by the same rule; the sink keeps no more of a name than it judges.
+    #[test]
+    fn a_cut_name_is_left_out_through_absorb_and_adopt_when_there_is_a_value() {
+        let secrets = ["other-value".to_owned()];
+        let long = "p".repeat(300);
+        let url = HiddenFinding {
+            place: HiddenPlace::Url,
+            code_point: '\u{200b}',
+            more: 0,
+            variable: None,
+        };
+        let mut ran_long = HiddenSink::default();
+        ran_long.absorb(&long, &[Warning::HiddenCharacter(Box::new(url))]);
+        let named = format!(
+            "of request \"{}\u{2026}\" that a script ran",
+            "p".repeat(63)
+        );
+        assert!(shown(&reported(&ran_long, &[]))[0].ends_with(&named));
+        let line = shown(&reported(&ran_long, &secrets)).remove(0);
+        assert!(
+            line.ends_with("the URL of a request a script ran"),
+            "{line}"
+        );
+
+        let mut earlier = HiddenSink::default();
+        earlier.note_sent(sent_header(&long), &LabelMask::new(&[]));
+        let kept = format!("{:?}", earlier.listed);
+        assert!(kept.contains(&"p".repeat(MAX_KEPT_CHARS + 1)), "{kept}");
+        assert!(!kept.contains(&"p".repeat(MAX_KEPT_CHARS + 2)), "{kept}");
+        let mut later = HiddenSink::default();
+        later.adopt(&earlier, &LabelMask::new(&secrets));
+        let line = shown(&reported(&later, &[])).remove(0);
+        assert!(line.contains("whose name holds a secret"), "{line}");
+    }
+
+    #[test]
+    fn a_short_hidden_value_that_is_not_ascii_still_counts() {
+        let hides = ["\u{e9}1".to_owned(), "v1".to_owned()];
+        assert_eq!(label_secrets(&[], &hides), ["\u{e9}1"]);
+    }
+
+    // Names that read the same once masked take one place of the eight, not one each.
+    #[test]
+    fn names_that_mask_alike_leave_room_for_other_places() {
+        let secrets = ["TOPSECRET".to_owned()];
+        let mask = LabelMask::new(&secrets);
+        let mut sink = HiddenSink::default();
+        for i in 0..8 {
+            sink.note_sent(sent_header(&format!("X-TOPSECRET-{i}")), &mask);
+        }
+        sink.note_sent(sent_header("X-Other"), &mask);
+        let lines = shown(&reported(&sink, &secrets));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains("\"X-Other\""), "{lines:?}");
+    }
+
+    #[test]
+    fn a_cut_never_splits_an_escape() {
+        let name = format!("{}\"y", "x".repeat(62));
+        let place = HiddenPlace::HeaderName(Some(name));
+        let cut = format!("{}\u{2026}", "x".repeat(62));
+        assert_eq!(place.to_string(), format!("the name of header \"{cut}\""));
+        let fits = format!("{}\\", "x".repeat(62));
+        let place = HiddenPlace::HeaderName(Some(fits));
+        let whole = format!("{}\\\\", "x".repeat(62));
+        assert_eq!(place.to_string(), format!("the name of header \"{whole}\""));
+    }
+
+    #[test]
+    fn the_sink_lists_each_place_once_and_counts_past_the_limit_without_repeats() {
+        let mask = LabelMask::new(&[]);
+        let mut sink = HiddenSink::default();
+        for _round in 0..3 {
+            for i in 0..20 {
+                sink.note_sent(sent_header(&format!("X-{i}")), &mask);
+            }
+        }
+        assert_eq!(sink.listed.len(), MAX_HIDDEN_PLACES);
+        assert_eq!(sink.omitted, 12);
+        let mut warnings = vec![Warning::EncodeUrlIgnored];
+        sink.report(&mut warnings, &mask);
+        assert_eq!(warnings.len(), 10);
+        assert_eq!(warnings[9], Warning::HiddenCharactersOmitted(12));
+    }
+
+    // The sink's size is fixed, whatever a script sends; only its count goes on growing.
+    #[test]
+    fn a_million_distinct_places_leave_the_sink_at_its_bound() {
+        let mask = LabelMask::new(&[]);
+        let mut sink = HiddenSink::default();
+        let mut name = String::new();
+        for i in 0..1_000_000 {
+            name.clear();
+            name.push_str("X-");
+            name.push_str(&i.to_string());
+            sink.note_sent(sent_header(&name), &mask);
+        }
+        assert_eq!(sink.listed.len(), MAX_HIDDEN_PLACES);
+        assert_eq!(sink.seen.len(), MAX_SINK_KEYS);
+        assert!(
+            sink.seen.capacity() <= 2 * MAX_SINK_KEYS,
+            "{}",
+            sink.seen.capacity()
+        );
+        let warnings = reported(&sink, &[]);
+        assert_eq!(warnings.len(), MAX_HIDDEN_PLACES + 1);
+        let unlisted = 1_000_000 - MAX_HIDDEN_PLACES;
+        assert_eq!(warnings[8], Warning::HiddenCharactersOmitted(unlisted));
+        // Sixteen rows up a chain of ran requests, each sink is as small and says the same.
+        let mut row = warnings;
+        for depth in 0..16 {
+            let mut above = HiddenSink::default();
+            for _again in 0..3 {
+                above.absorb(&format!("level-{depth}.yml"), &row);
+            }
+            assert!(above.seen.len() <= MAX_HIDDEN_PLACES + 1);
+            row = reported(&above, &[]);
+            assert_eq!(row.len(), MAX_HIDDEN_PLACES + 1);
+            assert_eq!(row[8], Warning::HiddenCharactersOmitted(unlisted));
+        }
+        assert!(shown(&row)[0].ends_with("the scripts of request \"level-0.yml\" sent"));
+    }
+
+    // Past its bound the sink cannot tell a repeat, so the count may run high, never low.
+    #[test]
+    fn past_its_bound_the_sink_counts_a_repeat_again() {
+        let mask = LabelMask::new(&[]);
+        let mut sink = HiddenSink::default();
+        let total = MAX_SINK_KEYS + 100;
+        for _round in 0..2 {
+            for i in 0..total {
+                sink.note_sent(sent_header(&format!("X-{i}")), &mask);
+            }
+        }
+        assert_eq!(sink.seen.len(), MAX_SINK_KEYS);
+        assert_eq!(sink.omitted, total - MAX_HIDDEN_PLACES + 100);
+    }
+
+    #[test]
+    fn the_rows_own_places_fill_the_limit_first_and_its_closing_count_grows() {
+        let vars = Vars::default();
+        let mut own = HiddenScan::new(&vars);
+        for i in 0..10 {
+            let place = || HiddenPlace::HeaderValue(Some(format!("X-{i}")));
+            own.check(place, MARKED, &[], HiddenClass::All);
+        }
+        let mut warnings = own.finish(&[]);
+        let before = shown(&warnings);
+        let mask = LabelMask::new(&[]);
+        let mut sink = HiddenSink::default();
+        sink.note_sent(sent_header("X-S"), &mask);
+        sink.report(&mut warnings, &mask);
+        assert_eq!(shown(&warnings)[..8], before[..8]);
+        assert_eq!(warnings[8], Warning::HiddenCharactersOmitted(3));
+        assert_eq!(warnings.len(), 9);
+    }
+
+    #[test]
+    fn labels_that_read_the_same_once_masked_are_reported_once() {
+        let mask = LabelMask::new(&[]);
+        let mut sink = HiddenSink::default();
+        sink.note_sent(sent_header("X-TOPSECRET-a"), &mask);
+        sink.note_sent(sent_header("X-TOPSECRET-b"), &mask);
+        assert_eq!(
+            shown(&reported(&sink, &["TOPSECRET".to_owned()])),
+            [
+                "hidden character U+200B in the value of a header whose name holds a secret of a request a script sent"
+            ]
+        );
+    }
+
+    #[test]
+    fn absorbing_a_row_names_its_request_once_and_counts_its_unlisted_places_once() {
+        let url = HiddenFinding {
+            place: HiddenPlace::Url,
+            code_point: '\u{200b}',
+            more: 0,
+            variable: Some("id".to_owned()),
+        };
+        let deeper = HiddenFinding {
+            place: ran(Some("deep/b.yml"), HiddenPlace::Body),
+            ..url.clone()
+        };
+        let row = [
+            Warning::HiddenCharacter(Box::new(url)),
+            Warning::HiddenCharacter(Box::new(deeper)),
+            Warning::EncodeUrlIgnored,
+            Warning::HiddenCharactersOmitted(4),
+        ];
+        let mut sink = HiddenSink::default();
+        for _ in 0..5 {
+            sink.absorb("a.yml", &row);
+        }
+        assert_eq!(
+            shown(&reported(&sink, &[])),
+            [
+                "hidden character U+200B in the URL of request \"a.yml\" that a script ran, from variable \"id\"",
+                "hidden character U+200B in the body of request \"deep/b.yml\" that a script ran, from variable \"id\"",
+                "hidden characters in 4 more places are not listed",
+            ]
+        );
+        // The same count from another request is four more places.
+        sink.absorb("c.yml", &row[3..]);
+        assert_eq!(reported(&sink, &[])[2], Warning::HiddenCharactersOmitted(8));
+    }
+
+    #[test]
+    fn a_label_is_quoted_on_one_line() {
+        let place = HiddenPlace::HeaderName(Some("a\"b\nc\\d\te\u{202e}".to_owned()));
+        assert_eq!(
+            place.to_string(),
+            "the name of header \"a\\\"b\u{fffd}c\\\\d\u{fffd}e\u{fffd}\""
+        );
+        let finding = HiddenFinding {
+            place: HiddenPlace::Url,
+            code_point: '\u{200b}',
+            more: 0,
+            variable: Some("a\"\nb".to_owned()),
+        };
+        assert!(
+            finding
+                .to_string()
+                .ends_with("from variable \"a\\\"\u{fffd}b\"")
+        );
+    }
+
+    #[test]
+    fn adopting_masks_against_what_the_earlier_host_read() {
+        let none = LabelMask::new(&[]);
+        let mut earlier = HiddenSink::default();
+        earlier.note_sent(sent_header("X-TOPSECRET"), &none);
+        let read = ["TOPSECRET".to_owned()];
+        let mut later = HiddenSink::default();
+        later.adopt(&earlier, &LabelMask::new(&read));
+        assert!(!format!("{:?}", later.listed).contains("TOPSECRET"));
+    }
+
+    #[test]
+    fn adopting_an_earlier_sink_keeps_its_places_and_its_count() {
+        let mask = LabelMask::new(&[]);
+        let mut earlier = HiddenSink::default();
+        for i in 0..10 {
+            earlier.note_sent(sent_header(&format!("X-{i}")), &mask);
+        }
+        let mut later = HiddenSink::default();
+        later.adopt(&earlier, &mask);
+        later.note_sent(sent_header("X-0"), &mask);
+        later.note_sent(sent_header("X-9"), &mask);
+        assert_eq!(reported(&later, &[]).len(), 9);
+        assert_eq!(
+            reported(&later, &[])[8],
+            Warning::HiddenCharactersOmitted(2)
         );
     }
 }

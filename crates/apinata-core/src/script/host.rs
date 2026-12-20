@@ -13,8 +13,9 @@ use crate::assertion::AssertionOutcome;
 use crate::context::VarContext;
 use crate::cookies::SetCookie;
 use crate::execute::{ExecError, Executor};
+use crate::hidden_place::{HiddenSink, LabelMask, label_secrets};
 use crate::request::RequestFile;
-use crate::resolve::PreparedRequest;
+use crate::resolve::{PreparedRequest, Warning};
 use crate::response::Response;
 use crate::runner::{Guard, Nesting};
 
@@ -32,6 +33,8 @@ pub(crate) struct HostState {
     pub(crate) sensitive: Arc<Mutex<Vec<String>>>,
     /// The host policy's refusals of a script's own sends, once each, so a caller can ask for them.
     pub(crate) refused: Mutex<Vec<ExecError>>,
+    /// The hidden characters found in the requests the scripts sent and ran, for the row.
+    pub(crate) hidden: Mutex<HiddenSink>,
     /// The run's executor, guard and cancel handle, which a script's own sends go through.
     pub(crate) exec: Arc<Executor>,
     pub(crate) guard: Option<Guard>,
@@ -110,6 +113,7 @@ impl HostState {
             mode,
             sensitive: Arc::new(Mutex::new(Vec::new())),
             refused: Mutex::new(Vec::new()),
+            hidden: Mutex::default(),
             exec,
             guard,
             cancel,
@@ -214,6 +218,23 @@ impl HostState {
         let mut capability =
             (self.capability_refused.lock()).unwrap_or_else(PoisonError::into_inner);
         earlier.report_refusals(&mut scripts, &mut capability);
+        // This host never learns what the earlier scripts read, so their labels are masked now.
+        let read = (earlier.sensitive.lock()).unwrap_or_else(PoisonError::into_inner);
+        let found = (earlier.hidden.lock()).unwrap_or_else(PoisonError::into_inner);
+        let mut hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        hidden.adopt(&found, &LabelMask::new(&read));
+    }
+
+    /// Adds what the scripts' own requests held to `warnings`, the row's, with every label
+    /// left out that spells a value a script read so far or one of `hides`, what the row
+    /// itself hides.
+    pub(crate) fn report_hidden(&self, warnings: &mut Vec<Warning>, hides: &[String]) {
+        let read = (self.sensitive.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let secrets = label_secrets(&read, hides);
+        let hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        hidden.report(warnings, &LabelMask::new(&secrets));
     }
 
     /// Records a cookie row a script of `phase` made.
