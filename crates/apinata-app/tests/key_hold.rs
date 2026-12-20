@@ -343,6 +343,59 @@ fn a_tap_that_closes_an_alert_leaves_the_next_press_fresh(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_release_nothing_saw_is_taken_for_granted_after_a_second(cx: &mut TestAppContext) {
+    for reported in REPORTED {
+        for (gap, presses) in [(999, 0), (1000, 1)] {
+            let (win, asked) = asking(cx);
+            on_the_button(cx, win);
+            cx.update_window(win, |_, w, cx| ui::alert("Failed", "It did.", w, cx))
+                .unwrap();
+            frame(cx, win);
+            frame(cx, win);
+            key_down(cx, win, "enter", false);
+            assert!(!dialog_open(cx, win));
+            cx.executor().advance_clock(Duration::from_millis(gap));
+            frame(cx, win);
+            assert!(holds_focus(cx, win, "asks"));
+            key_down(cx, win, "enter", reported);
+            key_up(cx, win, "enter");
+            assert_eq!(asked.get(), presses, "{gap} ms, reported {reported}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_slow_first_repeat_is_still_held_while_focus_stays_put(cx: &mut TestAppContext) {
+    for reported in REPORTED {
+        let (win, _) = asking(cx);
+        on_the_button(cx, win);
+        key_down(cx, win, "enter", false);
+        cx.update_window(win, |_, w, cx| drop(ask(question(), w, cx)))
+            .unwrap();
+        frame(cx, win);
+        cx.executor().advance_clock(Duration::from_secs(3));
+        key_down(cx, win, "enter", reported);
+        assert!(confirm_open(cx), "repeats reported as held: {reported}");
+        key_up(cx, win, "enter");
+        tap(cx, win, "enter");
+        assert!(!confirm_open(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn shift_tapped_between_two_presses_costs_neither(cx: &mut TestAppContext) {
+    let (win, _) = asking(cx);
+    on_the_button(cx, win);
+    tap(cx, win, "enter");
+    assert!(confirm_open(cx));
+    let mut v = VisualTestContext::from_window(win, cx);
+    v.simulate_modifiers_change(Modifiers::shift());
+    v.simulate_modifiers_change(Modifiers::default());
+    key_down(cx, win, "enter", false);
+    assert!(!confirm_open(cx), "the second press answers");
+}
+
+#[gpui_kit::test]
 fn a_key_held_as_an_alert_closes_does_not_press_the_button_behind(cx: &mut TestAppContext) {
     for reported in REPORTED {
         let (win, asked) = asking(cx);

@@ -12,8 +12,8 @@ use gpui_kit::{
     MouseDownEvent, Render, Stateful, Styled as _, Subscription, WeakFocusHandle, Window, canvas,
 };
 
-// With nothing focused a release reaches no one, so there a key this long without a repeat
-// counts as let go. Platforms start repeating sooner by default.
+// With nothing focused a release reaches no one, so only there a key silent this long counts as
+// let go. One second clears the longest usual delay before a held key repeats, about 0.6 s.
 const SILENCE: Duration = Duration::from_secs(1);
 
 /// Guards every window opened after this; calling it again changes nothing.
